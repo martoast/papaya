@@ -96,5 +96,16 @@ Addressed every finding in `origin/chat-qa:docs/chat/reviews/chat-infra-7871ce3.
     - Results: `go vet` clean; `PASS` (`ok github.com/martoast/papaya/cmd/papaya-runner 6.170s`, incl. `TestStartReturnsPromptlyAndAgentInheritsOnlyStdioFDs`); `PASS` (`ok github.com/martoast/papaya/test/arch 0.290s`, all 7 arch tests)
     - Exit status: `0`
 
+- **Hub-side runner SSH client (`internal/runner`) — isolated candidate on `chat-infra-runner-client` (code commit `0149f4b`, based on `origin/chat` `670a583`):**
+  - Implemented `internal/runner/client.go` and `internal/runner/client_test.go`:
+    - `EnsureBinary`: probes remote `papaya-runner version`, detects remote OS/arch via `uname -s && uname -m`, atomically uploads (temp file in target dir, `chmod 0700`, `mv -f`, temp cleanup on failure) when missing or outdated, and verifies the uploaded version.
+    - `Start`: enforces bounded startup deadline (`StartTimeout`, default `30s`) so a stalled runner cannot block the hub; treats already-running threads as idempotent `nil` (`873988b`).
+    - `Attach`: streams `papaya-runner attach` over `sshx.OpenExec`, reads `hello` (`Proc`, `LogID`, `ProcSeq`, `ResumeSeq`), routes write `ack`/`err` frames (mapping `ErrStaleProcess`, `ErrReadOnly`, `ErrClosing`, `ErrStopped`, `ErrNotFound`), supports `Write`, `SetIdleOK`, `Tail`, `Untail`, `MCPResult`, `Stop(ctx, proc, force)`, and `Close`.
+    - `List`, `Stop` (requiring confirmed `StateStopped`), `RemoveState` (strictly validated thread ID), and `EffectiveIdentity(ctx, Target)` (runs `id -u` once over SSH and caches numeric UID per `(Host, User)`).
+  - Verification evidence (tested on `0149f4b`, uncached `-count=1`, behind `/tmp/papaya-chat-build.lock`):
+    - Command: `docker run --rm --cpus 1.5 -e GOFLAGS=-buildvcs=false -e GOCACHE=/cache/build -e GOMODCACHE=/cache/mod -v papaya-chat-gocache:/cache -v "$PWD":/src -w /src golang:1.26 sh -c 'go vet ./internal/runner/... && go test -race -count=1 -timeout 60s -v ./internal/runner/... && go test -count=1 -timeout 60s -v ./test/arch/...'`
+    - Results: `go vet` clean; `PASS` (`ok github.com/martoast/papaya/internal/runner 4.449s`, all 3 suites via fake sshd + real `papaya-runner`); `PASS` (`ok github.com/martoast/papaya/test/arch 0.274s`, all 7 arch tests)
+    - Exit status: `0`
+
 ## Blocked
 - None.
