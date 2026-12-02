@@ -1,0 +1,44 @@
+{
+ "items": [
+  {
+   "id": "t_test/tool:toolu_01JE7kgqHsLLpY6wGNZRbjWe",
+   "threadId": "t_test",
+   "pos": 1900,
+   "type": "command",
+   "status": "completed",
+   "payload": {
+    "input": "sleep 8",
+    "description": "Sleep for 8 seconds",
+    "output": "(Bash completed with no output)",
+    "outputBytes": 31
+   },
+   "startedAt": 1700000000190,
+   "completedAt": 1700000000290,
+   "updatedAt": 1700000000290
+  },
+  {
+   "id": "t_test/msg:msg_011ChcPqFTzVMZuH4TrLRjmT:1",
+   "threadId": "t_test",
+   "pos": 3800,
+   "type": "assistant_message",
+   "status": "completed",
+   "payload": {
+    "text": "PURPLE",
+    "final": true
+   },
+   "startedAt": 1700000000410,
+   "completedAt": 1700000000410,
+   "updatedAt": 1700000000460
+  }
+ ],
+ "requests": null,
+ "trace": [
+  "control initialize ok=true verified=true",
+  "phase tools",
+  "run running",
+  "init",
+  "phase connecting",
+  "steer delivered",
+  "turn end completed idle=true"
+ ]
+}

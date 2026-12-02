@@ -471,7 +471,8 @@ type Request struct {
 	ItemID     string          `json:"itemId,omitempty"`
 	Kind       string          `json:"kind"`
 	Status     string          `json:"status"`
-	NativeID   string          `json:"-"` // the agent's request_id
+	NativeID   string          `json:"-"` // the agent's request_id; repeats across processes, never an identity
+	Proc       string          `json:"-"` // the agent process instance that asked
 	Payload    json.RawMessage `json:"payload"`
 	Answer     json.RawMessage `json:"answer,omitempty"`
 	AnsweredBy string          `json:"answeredBy,omitempty"`
