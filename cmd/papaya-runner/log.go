@@ -502,14 +502,12 @@ func ReadLastSeqReadOnly(dir string) int64 {
 		}
 		r := bufio.NewReaderSize(f, 64*1024)
 		for {
-			// ReadBytes('\n') returns err == nil ONLY when a terminating '\n'
-			// is present. Any unterminated final record returns io.EOF and is
-			// ignored even if its bytes parse as valid JSON.
-			raw, rerr := r.ReadBytes('\n')
-			if rerr != nil {
-				break
-			}
-			if len(raw) > runner.MaxLineBytes+4096 {
+			// Use the bounded reader so an oversized or damaged segment cannot
+			// allocate in proportion to its size, and require a terminating
+			// '\n' so an unterminated final record is ignored even when its
+			// bytes parse as valid JSON.
+			raw, oversize, terminated, rerr := readLineLimitedEx(r, runner.MaxLineBytes+4096)
+			if rerr != nil || oversize || !terminated {
 				break
 			}
 			trimmed := bytes.TrimSpace(raw)
@@ -750,6 +748,13 @@ func listSegments(dir string) ([]segmentFile, error) {
 // buffering unbounded input. If a line exceeds limit bytes, the remainder of
 // that line is discarded and oversize=true is returned.
 func readLineLimited(r *bufio.Reader, limit int) (line []byte, oversize bool, err error) {
+	line, oversize, _, err = readLineLimitedEx(r, limit)
+	return line, oversize, err
+}
+
+// readLineLimitedEx is readLineLimited with terminated reporting whether the
+// line ended with '\n' (as opposed to hitting io.EOF without a newline).
+func readLineLimitedEx(r *bufio.Reader, limit int) (line []byte, oversize bool, terminated bool, err error) {
 	var buf []byte
 	for {
 		frag, readErr := r.ReadSlice('\n')
@@ -765,8 +770,9 @@ func readLineLimited(r *bufio.Reader, limit int) (line []byte, oversize bool, er
 			continue
 		}
 		if readErr != nil && !errors.Is(readErr, io.EOF) {
-			return nil, false, readErr
+			return nil, false, false, readErr
 		}
+		hasNL := len(frag) > 0 && frag[len(frag)-1] == '\n'
 		if !oversize {
 			if len(buf)+len(frag) > limit {
 				oversize = true
@@ -776,13 +782,13 @@ func readLineLimited(r *bufio.Reader, limit int) (line []byte, oversize bool, er
 			}
 		}
 		if errors.Is(readErr, io.EOF) && len(buf) == 0 && !oversize {
-			return nil, false, io.EOF
+			return nil, false, false, io.EOF
 		}
 		if oversize {
-			return nil, true, nil
+			return nil, true, hasNL, nil
 		}
 		buf = bytes.TrimRight(buf, "\r\n")
-		return buf, false, nil
+		return buf, false, hasNL, nil
 	}
 }
 
