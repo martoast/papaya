@@ -85,6 +85,21 @@ type Chat struct {
 	// for readers that hold the read side or no side.
 	latchMu sync.Mutex
 	latch   map[string]bool
+	// startPending are the configured machines whose identity was loaded
+	// from disk at start and has not been verified in this process yet
+	// (chat_restart.go). While it holds any, approvals are paused
+	// install-wide and the commit gate refuses, as for the latch. Seeded
+	// once, under the write side, before the hub serves; a host leaves it
+	// when it is verified in this run or is no longer configured. Guarded by
+	// latchMu.
+	startPending map[string]bool
+	// verifyFlipped is set when a verification made a host trusted that was
+	// not trusted in this run before, so the pass that did it tells every
+	// open socket to rebuild its caller (a new hello) once it is done.
+	verifyFlipped atomic.Bool
+	// markerErr replaces the result of writing a quarantine marker
+	// (chat_restart.go); a test seam like saveIDErr.
+	markerErr atomic.Pointer[func(host string) error]
 
 	// recGen is the generation of each machine identity record, raised by
 	// every write and every transition of it; recMu orders the record
@@ -92,6 +107,13 @@ type Chat struct {
 	// records"). It is taken after the gate, never before it.
 	recMu  sync.Mutex
 	recGen map[string]uint64
+	// runVerified are the hosts whose identity was confirmed on the actual
+	// endpoint in THIS process (a verification that matched the record, a
+	// first identification, or an acceptance). A record read from disk is
+	// trusted only once its host is here: what a previous process knew,
+	// including a quarantine it could not record, is not evidence now
+	// (reviews/chat-core-b7-d3111be.md). Guarded by recMu.
+	runVerified map[string]bool
 
 	// vis is the visibility rule of the Server the Chat is enabled on, for
 	// the thread manager (Visible); srv is that Server (DialTarget).
@@ -318,11 +340,16 @@ func NewChat(o ChatOptions) *Chat {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &Chat{opts: o, ctx: ctx, cancel: cancel, onePerson: pilotOnePerson, kick: make(chan struct{}, 1),
-		sessionCap: maxSessionsPerLogin, latch: map[string]bool{}, recGen: map[string]uint64{}, open: map[*chatSocket]struct{}{}}
+		sessionCap: maxSessionsPerLogin, latch: map[string]bool{}, startPending: map[string]bool{},
+		recGen: map[string]uint64{}, runVerified: map[string]bool{}, open: map[*chatSocket]struct{}{}}
 	c.ids.src = o.Identify
 	c.ids.mem = map[string]setup.MachineID{}
 	c.ids.retry = map[string]time.Time{}
 	c.claims.path = claimJournalPath(o.StateDir)
+	// A quarantine a previous process could not record in the settings but
+	// did mark beside them holds again, before anything can be asked
+	// (chat_restart.go). Nothing can hold the gate yet.
+	c.loadMarkers()
 	return c
 }
 
@@ -368,7 +395,7 @@ func OpenChat(stateDir string) (*Chat, error) {
 		st.Close()
 		return nil, fmt.Errorf("chat: resume threads: %w", err)
 	}
-	c = NewChat(ChatOptions{Store: st, Manager: m, StateDir: filepath.Join(root, "chat")})
+	c = NewChat(ChatOptions{Store: st, Manager: m, StateDir: chatStateDir(root)})
 	c.closers = []func() error{func() error { m.Close(); return nil }, st.Close}
 	if _, err := c.CheckClaims(ctx); err != nil {
 		log.Printf("chat: check stranded account claims: %v", err)
@@ -420,6 +447,20 @@ func (c *Chat) nudgeNode(node string) {
 	}
 }
 
+// nudgeAll makes every open socket rebuild its caller now, and send a new
+// hello if what it says changed: approvals resumed after start-up
+// verification, or after an operator's request was applied. It never waits.
+func (c *Chat) nudgeAll() {
+	c.sockMu.Lock()
+	defer c.sockMu.Unlock()
+	for k := range c.open {
+		select {
+		case k.nudge <- struct{}{}:
+		default:
+		}
+	}
+}
+
 // Wait blocks until every chat socket has ended and all of its goroutines
 // (subscriptions, sidebar, pumps) have returned.
 func (c *Chat) Wait() { c.sockets.Wait() }
@@ -464,8 +505,9 @@ func (c *Chat) writeGate() {
 // policy transition, the quarantine included, takes the write side, so a
 // transition is entirely before the commit's gate or entirely after the
 // commit returned. While the fail-closed latch holds (a quarantine that
-// could not be recorded, so the policy version may not have moved), or the
-// chat has closed, it refuses: the read side is released and ok is false,
+// could not be recorded, so the policy version may not have moved), while a
+// machine loaded from disk at start is not yet verified in this process
+// (chat_restart.go), or once the chat has closed, it refuses: the read side is released and ok is false,
 // and the manager writes nothing.
 //
 // The linearisation point of a decision's commit against the policy is the
@@ -482,7 +524,7 @@ func (c *Chat) CommitGate(ctx context.Context) (release func(), ok bool) {
 	}
 	if readSideHeld(ctx) {
 		// The latch cannot change while the read side is held.
-		if c.latched() || c.ctx.Err() != nil {
+		if c.approvalsHeld() || c.ctx.Err() != nil {
 			return nil, false
 		}
 		return func() {}, true
@@ -491,7 +533,7 @@ func (c *Chat) CommitGate(ctx context.Context) (release func(), ok bool) {
 		h()
 	}
 	c.gate.RLock()
-	if c.latched() || c.ctx.Err() != nil {
+	if c.approvalsHeld() || c.ctx.Err() != nil {
 		c.gate.RUnlock()
 		return nil, false
 	}
@@ -529,17 +571,24 @@ func (s *Server) EnableChat(c *Chat) {
 	c.srv.CompareAndSwap(nil, s)
 	s.chat = c
 	c.verifyOnce.Do(func() {
+		// Start-up is fail closed (chat_restart.go): every machine whose
+		// identity was loaded from disk is marked not yet verified in this
+		// run, under the write side and before the verifier or any request
+		// can run, and the verifier checks them at once.
+		start := s.seedStartup()
 		c.bg.Add(1)
-		go c.runVerifier(s)
+		go c.runVerifier(s, start)
 	})
 }
 
-// runVerifier checks every machine identity again on each tick and whenever
-// the machine list was saved, until the Chat closes.
-func (c *Chat) runVerifier(s *Server) {
+// runVerifier checks, first, the machines start-up left unverified (start),
+// then every machine identity again on each tick and whenever the machine
+// list was saved, until the Chat closes.
+func (c *Chat) runVerifier(s *Server, start []string) {
 	defer c.bg.Done()
 	t := c.opts.NewVerifyTicker(c.opts.VerifyEvery)
 	defer t.Stop()
+	s.startupVerify(c.ctx, start)
 	for {
 		select {
 		case <-c.ctx.Done():

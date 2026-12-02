@@ -94,3 +94,13 @@ func SetCommitGateWait(c *Chat, f func()) { c.commitGateWait = f }
 // SetBeforeIDSave makes every verification call f with the host after its
 // remote lookup, just before it takes the write side to save what it found.
 func SetBeforeIDSave(c *Chat, f func(host string)) { c.beforeIDSave = f }
+
+// SetMarkerErr makes writing a quarantine marker fail with what f returns
+// (nil: as normal). Safe while the hub runs.
+func SetMarkerErr(c *Chat, f func(host string) error) {
+	if f == nil {
+		c.markerErr.Store(nil)
+		return
+	}
+	c.markerErr.Store(&f)
+}

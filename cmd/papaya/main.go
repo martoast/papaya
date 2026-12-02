@@ -39,6 +39,9 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "chat-enrol-code" {
 		os.Exit(enrolCodeCommand(os.Args[2:], os.Stdout, os.Stderr))
 	}
+	if len(os.Args) > 1 && os.Args[1] == "chat-machine" {
+		os.Exit(machineCommand(os.Args[2:], os.Stdout, os.Stderr))
+	}
 	var (
 		addr    = flag.String("addr", ":80", "tailnet listen address")
 		verbose = flag.Bool("verbose", false, "log verbose tailscale backend output")
@@ -495,6 +498,42 @@ func issueEnrolCode(stateDir, login string, ttl time.Duration, now time.Time) (c
 		return "", "", fmt.Errorf("record the code in the audit trail (so none was issued): %w", err)
 	}
 	return code, who, nil
+}
+
+// machineCommand is `papaya chat-machine accept|remove NAME...`, run by an
+// operator on the hub host. It is the way out when approvals are paused
+// because a machine cannot be verified (after a restart every machine is
+// verified again before approvals resume, and while they are paused no
+// session can be confirmed, so nothing over HTTP that needs one can fix it):
+// remove takes a setup machine out of use; accept records what answers for
+// it now as its identity. Each queues a request that the hub applies, as an
+// audited policy change, on its next verification pass: at start, on the
+// periodic check, or when an admin asks for a check
+// (POST /api/chat/machines/verify).
+func machineCommand(args []string, stdout, stderr io.Writer) int {
+	if len(args) < 2 || (args[0] != httpapi.OperatorAccept && args[0] != httpapi.OperatorRemove) {
+		fmt.Fprintln(stderr, "usage: papaya chat-machine accept|remove NAME...")
+		return 2
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		fmt.Fprintf(stderr, "configuration invalid:\n%v\n", err)
+		return 1
+	}
+	return queueMachineRequests(cfg.StateDir, args[0], args[1:], time.Now(), stdout, stderr)
+}
+
+// queueMachineRequests queues one request per machine under stateDir.
+func queueMachineRequests(stateDir, action string, machines []string, now time.Time, stdout, stderr io.Writer) int {
+	for _, m := range machines {
+		if _, err := httpapi.QueueMachineRequest(stateDir, action, m, now); err != nil {
+			fmt.Fprintf(stderr, "papaya chat-machine: %s: %v\n", m, err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "Queued: %s %s.\n", action, m)
+	}
+	fmt.Fprintln(stdout, "Papaya applies it at its next machine check: restart Papaya to apply it now, or it is applied within 10 minutes.")
+	return 0
 }
 
 // sortedKeys returns map keys in a stable order for logging.

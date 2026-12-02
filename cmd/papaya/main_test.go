@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -121,4 +123,39 @@ func TestTheOperatorCommandIssuesAnAuditedSingleUseCode(t *testing.T) {
 	_, who, err = issueEnrolCode(state, "other@example.com", time.Minute, now)
 	require.NoError(t, err)
 	require.Equal(t, "other@example.com", who)
+}
+
+// `papaya chat-machine` queues one request per machine where the hub reads
+// them (its chat state directory), mode 600, and refuses what is not a
+// machine name; the hub's side is tested in internal/httpapi
+// (TestAMachineUnreachableAtStartKeepsApprovalsPaused).
+func TestTheOperatorCommandQueuesMachineRequests(t *testing.T) {
+	state := t.TempDir()
+	now := time.UnixMilli(1_800_000_000_000)
+	var out, errOut strings.Builder
+	require.Equal(t, 0, queueMachineRequests(state, httpapi.OperatorRemove, []string{"spare", "Box."}, now, &out, &errOut), errOut.String())
+	require.Contains(t, out.String(), "remove spare")
+
+	dir := filepath.Join(state, "chat", "operator")
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Len(t, entries, 2)
+	var got []string
+	for _, e := range entries {
+		fi, err := e.Info()
+		require.NoError(t, err)
+		require.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
+		raw, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		require.NoError(t, err)
+		var req struct{ Action, Machine string }
+		require.NoError(t, json.Unmarshal(raw, &req))
+		require.Equal(t, httpapi.OperatorRemove, req.Action)
+		got = append(got, req.Machine)
+	}
+	require.ElementsMatch(t, []string{"spare", "box"}, got)
+
+	errOut.Reset()
+	require.Equal(t, 1, queueMachineRequests(state, httpapi.OperatorAccept, []string{"a b"}, now, &out, &errOut))
+	require.Contains(t, errOut.String(), "not a machine name")
+	require.Equal(t, 2, machineCommand([]string{"forget", "spare"}, &out, &errOut), "an unknown action")
 }

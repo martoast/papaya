@@ -120,7 +120,8 @@ func (s *Server) dialTarget(ctx context.Context, target, user string) (*TargetCo
 }
 
 // targetRecord resolves a target key to the recorded identity to dial: one
-// whose key is target, not quarantined and not latched. Any alias of the
+// whose key is target, not quarantined, not latched, and confirmed in this
+// process. Any alias of the
 // key that is quarantined or latched refuses the target: one of its names
 // answers differently now. The setup machine with that identity is preferred
 // (by name order), else the host first recorded for it.
@@ -137,6 +138,7 @@ func (s *Server) targetRecord(target string) (setup.MachineID, error) {
 		c.ids.mu.Unlock()
 	}
 	var cands []setup.MachineID
+	unconfirmed := false
 	for _, r := range all {
 		if claimKey(r) != target {
 			continue
@@ -144,9 +146,18 @@ func (s *Server) targetRecord(target string) (setup.MachineID, error) {
 		if r.Changed || s.chat.isLatched(r.Host) {
 			return setup.MachineID{}, errQuarantined{r.Host}
 		}
+		if !s.chat.verifiedRun(r.Host) {
+			// Not confirmed in this process yet (a record loaded from disk):
+			// not a name to dial for new work until the verifier checked it.
+			unconfirmed = true
+			continue
+		}
 		cands = append(cands, r)
 	}
 	if len(cands) == 0 {
+		if unconfirmed {
+			s.chat.kickVerifier()
+		}
 		return setup.MachineID{}, errQuarantined{target}
 	}
 	if st := s.store(); st != nil {

@@ -43,7 +43,9 @@ import (
 // created on it. Identities are verified when a machine is first needed
 // (inline, at most once per verifyRetry while it fails), again on every
 // verifyEvery tick and whenever the machine list is saved, and on demand
-// (POST /api/chat/machines/verify). They persist in the settings file.
+// (POST /api/chat/machines/verify). They persist in the settings file, but a
+// record read from disk is trusted only once it was verified again in this
+// process (chat_restart.go).
 
 const (
 	// defaultVerifyEvery is how often every machine identity is checked
@@ -128,16 +130,51 @@ func (s *Server) identityOf(ctx context.Context, host string) (setup.MachineID, 
 	if h == "" {
 		return setup.MachineID{}, false
 	}
-	if s.chat.isLatched(h) {
+	c := s.chat
+	if c.isLatched(h) {
 		// A quarantine of h could not be recorded: whatever the record says,
 		// h is not trusted (the fail-closed latch).
 		m, _ := s.recordedID(h)
 		return m, false
 	}
 	if m, ok := s.recordedID(h); ok {
+		if !m.Changed && !c.verifiedRun(h) {
+			// A record this process has not confirmed (loaded from disk, or
+			// left by a host that was not configured when the hub started)
+			// is not trusted until the verifier checks it, which cannot run
+			// here: it may take the write side. Ask for a pass, at most once
+			// per verifyRetry while the host does not answer.
+			if !c.waitingRetry(h) {
+				c.kickVerifier()
+			}
+			return m, false
+		}
 		return m, !m.Changed
 	}
 	return s.verifyHost(ctx, h, verifyNew)
+}
+
+// verifiedRun reports whether h's identity was confirmed in this process.
+func (c *Chat) verifiedRun(h string) bool {
+	c.recMu.Lock()
+	defer c.recMu.Unlock()
+	return c.runVerified[h]
+}
+
+// waitingRetry reports whether h failed an identification less than
+// verifyRetry ago.
+func (c *Chat) waitingRetry(h string) bool {
+	c.ids.mu.Lock()
+	t, waiting := c.ids.retry[h]
+	c.ids.mu.Unlock()
+	return waiting && c.now().Before(t)
+}
+
+// trusted reports whether h, whose record is rec (had: there is one), is a
+// verified machine now: recorded, not quarantined, not latched, and
+// confirmed in this process.
+func (c *Chat) trusted(h string, rec setup.MachineID, had bool) bool {
+	return had && !rec.Changed && !c.isLatched(h) && c.verifiedRun(h)
 }
 
 // How verifyHost treats a host that already has a record.
@@ -222,7 +259,11 @@ func (s *Server) snapRecord(h string) recordSnap {
 // generation are still what snap saw; saved is false when they moved (the
 // answer is then discarded, nothing written). Every attempt raises the
 // generation, a failed one too (what the file holds is then unknown).
-func (s *Server) saveRecordIf(h string, snap *recordSnap, m setup.MachineID) (saved bool, err error) {
+// verified says m was just confirmed on h's actual endpoint (a matching
+// verification, a first identification, an acceptance): h is then trusted
+// in this run, set under the same lock as the record. Any other save (a
+// quarantine) takes that away.
+func (s *Server) saveRecordIf(h string, snap *recordSnap, m setup.MachineID, verified bool) (saved bool, err error) {
 	c := s.chat
 	c.recMu.Lock()
 	defer c.recMu.Unlock()
@@ -233,18 +274,26 @@ func (s *Server) saveRecordIf(h string, snap *recordSnap, m setup.MachineID) (sa
 		}
 	}
 	c.recGen[h]++
+	if !verified {
+		delete(c.runVerified, h)
+	}
 	if err := s.saveID(m); err != nil {
 		return false, err
+	}
+	if verified {
+		c.runVerified[h] = true
 	}
 	return true, nil
 }
 
 // raiseRecordGen marks a transition of h's record that may write nothing
-// (a quarantine whose persistence fails). The caller holds the write side.
+// (a quarantine whose persistence fails): its generation rises and h is no
+// longer trusted in this run. The caller holds the write side.
 func (c *Chat) raiseRecordGen(h string) {
 	c.recMu.Lock()
 	defer c.recMu.Unlock()
 	c.recGen[h]++
+	delete(c.runVerified, h)
 }
 
 // verifyHost identifies h and records the answer as mode says. A failure
@@ -258,13 +307,12 @@ func (s *Server) verifyHost(ctx context.Context, h string, mode verifyMode) (set
 	snap := s.snapRecord(h)
 	old, had := snap.rec, snap.had
 	if mode == verifyNew {
-		if had {
-			return old, !old.Changed
+		if had || c.isLatched(h) {
+			// Never changes a record (it may run under the read side): a
+			// record not yet confirmed in this run waits for the verifier.
+			return old, c.trusted(h, old, had)
 		}
-		c.ids.mu.Lock()
-		t, waiting := c.ids.retry[h]
-		c.ids.mu.Unlock()
-		if waiting && now.Before(t) {
+		if c.waitingRetry(h) {
 			return setup.MachineID{}, false
 		}
 	}
@@ -274,7 +322,7 @@ func (s *Server) verifyHost(ctx context.Context, h string, mode verifyMode) (set
 		c.ids.retry[h] = now.Add(verifyRetry)
 		c.ids.mu.Unlock()
 		log.Printf("chat: machine %s is not verified: %v", h, err)
-		return old, had && !old.Changed && !c.isLatched(h)
+		return old, c.trusted(h, old, had)
 	}
 	c.ids.mu.Lock()
 	delete(c.ids.retry, h)
@@ -283,32 +331,38 @@ func (s *Server) verifyHost(ctx context.Context, h string, mode verifyMode) (set
 		hook(h)
 	}
 	switch {
+	case c.isLatched(h):
+		// A quarantine of h could not be recorded (in this process, or in a
+		// previous one that left a marker). Whatever h answers now,
+		// recording that quarantine is the only way out of the latch (then
+		// the admin accepts); a matching answer never lifts it. With no
+		// record, what answers now is recorded quarantined.
+		log.Printf("chat: machine %s has a quarantine that was not recorded; recording it again", h)
+		against := old
+		if !had {
+			against = m
+		}
+		s.quarantine(ctx, h, against)
+		cur, _ := s.recordedID(h)
+		return cur, false
 	case !had:
 		// The first record of h: created only if none appeared meanwhile. It
 		// may run under the read side (an authority build), so it does not
 		// take the write side; recMu orders it against every other writer,
 		// and no transition touches a host that has no record.
-		saved, err := s.saveRecordIf(h, &snap, m)
+		saved, err := s.saveRecordIf(h, &snap, m, true)
 		if err != nil {
 			log.Printf("chat: record the identity of %s: %v", h, err)
 			return setup.MachineID{}, false
 		}
 		if !saved {
 			cur, ok := s.recordedID(h)
-			return cur, ok && !cur.Changed && !c.isLatched(h)
+			return cur, c.trusted(h, cur, ok)
 		}
 	case old.Changed:
 		// Quarantined: only an admin's acceptance leaves it, whatever this
 		// answer says.
 		return old, false
-	case c.isLatched(h):
-		// A quarantine of h could not be recorded. Whatever h answers now,
-		// recording that quarantine is the only way out of the latch (then
-		// the admin accepts); a matching answer never lifts it.
-		log.Printf("chat: machine %s has a quarantine that was not recorded; recording it again", h)
-		s.quarantine(ctx, h, old)
-		cur, _ := s.recordedID(h)
-		return cur, false
 	case !old.SameEndpoint(m):
 		log.Printf("chat: machine %s answers differently from when it was verified; it is quarantined until an admin accepts it", h)
 		s.quarantine(ctx, h, old)
@@ -316,23 +370,44 @@ func (s *Server) verifyHost(ctx context.Context, h string, mode verifyMode) (set
 		return cur, false
 	default:
 		// Still answering as recorded: the refresh, under the write side, and
-		// only if nothing happened to h since the snapshot.
+		// only if nothing happened to h since the snapshot. It is also what
+		// makes a record loaded from disk trusted in this run.
 		m.FirstAt = old.FirstAt
-		c.writeGate()
-		defer c.gate.Unlock()
-		saved, err := s.saveRecordIf(h, &snap, m)
-		if err != nil {
-			log.Printf("chat: record the identity of %s: %v", h, err)
-			return old, !c.isLatched(h)
-		}
-		if !saved {
-			log.Printf("chat: the verification of %s is out of date (its record changed meanwhile); its answer is discarded", h)
-			cur, _ := s.recordedID(h)
-			return cur, !cur.Changed && !c.isLatched(h)
+		if !s.refresh(h, &snap, m) {
+			cur, ok := s.recordedID(h)
+			return cur, c.trusted(h, cur, ok)
 		}
 	}
-	m, _ = s.recordedID(h)
-	return m, !m.Changed && !c.isLatched(h)
+	m, ok := s.recordedID(h)
+	return m, c.trusted(h, m, ok)
+}
+
+// refresh records m, which h answered just now exactly as its record says,
+// under the write side and only if the record did not move since snap. A
+// save that fails still confirms h in this run: its endpoint matched the
+// record, which stays as it was. It reports whether h is confirmed.
+func (s *Server) refresh(h string, snap *recordSnap, m setup.MachineID) bool {
+	c := s.chat
+	c.writeGate()
+	defer c.gate.Unlock()
+	wasTrusted := c.verifiedRun(h)
+	saved, err := s.saveRecordIf(h, snap, m, true)
+	switch {
+	case err != nil:
+		log.Printf("chat: record the identity of %s: %v", h, err)
+		// The record on disk is the one that matched; trust it in this run.
+		c.recMu.Lock()
+		c.runVerified[h] = true
+		c.recMu.Unlock()
+	case !saved:
+		log.Printf("chat: the verification of %s is out of date (its record changed meanwhile); its answer is discarded", h)
+		return false
+	}
+	c.clearPending(h)
+	if !wasTrusted {
+		c.verifyFlipped.Store(true)
+	}
+	return true
 }
 
 // quarantine takes host h out of use as a policy transition, on evidence
@@ -372,7 +447,7 @@ func (s *Server) quarantine(ctx context.Context, h string, against setup.Machine
 	c.raiseRecordGen(h)
 	rec.Changed = true
 	err := c.policyChangeLocked(ctx, func(int64) error {
-		_, err := s.saveRecordIf(h, nil, rec)
+		_, err := s.saveRecordIf(h, nil, rec, false)
 		return err
 	})
 	if err != nil {
@@ -382,9 +457,19 @@ func (s *Server) quarantine(ctx context.Context, h string, against setup.Machine
 			c.gen.Add(1)
 		}
 		log.Printf("chat: the quarantine of %s could not be recorded (%v); approvals stay off until it is", h, err)
+		// The latch lives only in this process. A marker beside the
+		// settings carries it over a restart; if that cannot be written
+		// either, the next start still trusts no record before verifying
+		// it (chat_restart.go).
+		if merr := c.writeMarker(h); merr != nil {
+			log.Printf("chat: the quarantine marker of %s could not be written either (%v); a restart re-verifies every machine before trusting it", h, merr)
+		}
 		return
 	}
 	c.setLatch(h, false)
+	// Durably recorded now: the marker, if a failed attempt left one, has
+	// done its work.
+	c.dropMarker(h)
 }
 
 // setLatch sets or lifts the fail-closed latch of h. The caller holds the
@@ -413,6 +498,15 @@ func (c *Chat) latched() bool {
 	return len(c.latch) > 0
 }
 
+// approvalsHeld reports whether approvals are off install-wide for a reason
+// kept in memory: the fail-closed latch holds a host, or a machine loaded
+// from disk at start is not yet verified in this run.
+func (c *Chat) approvalsHeld() bool {
+	c.latchMu.Lock()
+	defer c.latchMu.Unlock()
+	return len(c.latch) > 0 || len(c.startPending) > 0
+}
+
 // MachineStatus is one configured machine and its identity, as
 // POST /api/chat/machines/verify answers.
 type MachineStatus struct {
@@ -423,11 +517,16 @@ type MachineStatus struct {
 	NotTailnet bool   `json:"notTailnet,omitempty"`
 }
 
-// VerifyMachines identifies every configured machine again, now, and
-// reports each one's identity. A machine that cannot be identified keeps the
-// identity it last proved, or stays quarantined; one that answers
-// differently is quarantined (a policy change).
+// VerifyMachines applies the operator's queued requests (chat_restart.go),
+// then identifies every configured machine again, now, and reports each
+// one's identity. A machine that cannot be identified keeps the identity it
+// last proved in this run, or stays unverified or quarantined; one that
+// answers differently is quarantined (a policy change). When the pass made
+// any machine trusted that was not, every open socket is told at once.
 func (s *Server) VerifyMachines(ctx context.Context) []MachineStatus {
+	c := s.chat
+	applied := s.applyOperatorRequests(ctx)
+	s.prunePending()
 	hosts, _ := s.sessionMachines()
 	out := make([]MachineStatus, 0, len(hosts))
 	for _, h := range uniq(hosts) {
@@ -436,6 +535,9 @@ func (s *Server) VerifyMachines(ctx context.Context) []MachineStatus {
 		}
 		m, ok := s.verifyHost(ctx, h, verifyAgain)
 		out = append(out, MachineStatus{Host: h, Verified: ok, Changed: m.Changed, NodeID: m.NodeID, NotTailnet: m.NotTailnet})
+	}
+	if applied || c.verifyFlipped.Swap(false) {
+		c.nudgeAll()
 	}
 	return out
 }
@@ -465,7 +567,7 @@ func (s *Server) workerNodeExcept(ctx context.Context, f connFacts, throughQuara
 // those machines (or its node id is unknown).
 func (s *Server) machineStanding(ctx context.Context, f connFacts, throughQuarantine bool) (paused, worker bool) {
 	worker = f.node == ""
-	if !throughQuarantine && s.chat.latched() {
+	if !throughQuarantine && s.chat.approvalsHeld() {
 		paused = true
 	}
 	hosts, complete := s.sessionMachines()
