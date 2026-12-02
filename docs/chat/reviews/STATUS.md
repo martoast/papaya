@@ -147,3 +147,5 @@ List follow-up [`be342d9`](chat-infra-b2fix3-be342d9.md) is accepted. Focused Li
 Packaging merged in `2a1ca34` at accepted SHA `26c8069`. The packaging files checked match the accepted candidate. Build, vet, config, runner-binary lookup, both command packages and architecture checks pass as reported. B8 and production wiring are under revision.
 
 Packaging assertion follow-up [`d748188`](chat-infra-pack2-d748188.md) is accepted. Git integration [`4a45e7f`](chat-infra-gitx-4a45e7f.md), outside the pilot, needs changes to bind revert to the approved workspace and classify disconnects that lose the mutation marker.
+
+UI [`55a12cd`](chat-ui-2-55a12cd.md) is accepted and supersedes `61da216`. It retains the session-cap behavior and cleans up hello waiters during reconnect. B9 `89d05f4` remains accepted.
