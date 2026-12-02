@@ -160,5 +160,21 @@ Addressed every finding in `origin/chat-qa:docs/chat/reviews/chat-infra-7871ce3.
       - Results: `gofmt -l internal/runner` empty; `go vet` clean; `PASS` (`ok github.com/martoast/papaya/internal/runner 7.725s`, all 12 suites); `PASS` (`ok github.com/martoast/papaya/test/arch 0.322s`, all 7 arch tests)
       - Exit status: `0`
 
+- **Try-out pilot packaging (`chat-infra-pack`, code commit `31db3d3`, based on `origin/chat` `77de0f7`):**
+  - **Shared version stamp (`internal/version/version.go`, `cmd/papaya/main.go`, `cmd/papaya-runner/meta.go`):** both `papaya` (exposing `-version`) and `papaya-runner` (`version` subcommand) stamp `github.com/martoast/papaya/internal/version.Version` identically via `-ldflags="-X ..."`.
+  - **Release image & runner binary lookup (`Dockerfile`, `.github/workflows/release.yml`, `internal/runnerbin/`, `internal/config/config.go`):**
+    - `Dockerfile` adds `ARG PAPAYA_VERSION=0.1.0` and `ARG INCLUDE_RUNNER=0` with a dedicated `runners` stage copying cross-compiled `CGO_ENABLED=0` `papaya-runner-{linux-amd64,linux-arm64,darwin-arm64}` binaries into `/usr/local/share/papaya/runners`.
+    - **Size cost:** **0 bytes** added to default terminal-only builds (`INCLUDE_RUNNER=0`); **~12.2 MB (`13M` on disk)** when `INCLUDE_RUNNER=1` (`linux/amd64` 4.2 MB, `linux/arm64` 4.0 MB, `darwin/arm64` 4.0 MB). `.github/workflows/release.yml` passes `PAPAYA_VERSION` and `INCLUDE_RUNNER=1` for release images.
+    - One config value with sane default: `Config.RunnerBinDir` from `PAPAYA_RUNNER_BIN_DIR` (defaults to `runnerbin.DefaultDir` = `/usr/local/share/papaya/runners`); `internal/runnerbin` provides `DirProvider`, `NormalizeUname`, `LookupUname`, and `BinaryName`.
+  - **Try-out compose & operator page (`deploy/docker-compose.chat-pilot.yml`, `docs/chat/pilot-try-out.md`):** separate compose stack (`papaya-chat`, dedicated `papaya-chat-state` volume, `PAPAYA_CHAT=1`, `PAPAYA_CHAT_PILOT=single-person`, `INCLUDE_RUNNER=1`, no host port bound, generic names only) and operator guide aligned with `origin/chat-core-b7:docs/chat/progress/henry-b7.md` (first start + Tailscale sign-in, `papaya chat-enrol-code` inside container, first-device enrolment & session cookie, machine verification & quarantine, turning chat off).
+  - Verification evidence (tested on `31db3d3`, uncached `-count=1`, behind `/tmp/papaya-chat-build.lock`):
+    - Command: `flock /tmp/papaya-chat-build.lock nice -n 15 docker run --rm --cpus 1.5 -e GOFLAGS=-buildvcs=false -e GOCACHE=/cache/build -e GOMODCACHE=/cache/mod -v papaya-chat-gocache:/cache -v "$PWD":/src -w /src golang:1.26 sh -c 'test -z "$(gofmt -l internal/version internal/runnerbin internal/config cmd/papaya/main.go cmd/papaya-runner/meta.go)" && go vet ./internal/version/... ./internal/runnerbin/... ./internal/config/... ./cmd/papaya/... ./cmd/papaya-runner/... && go test -race -count=1 -timeout 5m -v ./internal/runnerbin/... ./internal/config/... && go test -count=1 -timeout 60s -v ./test/arch/...'`
+    - Results: `gofmt -l` empty; `go vet` clean; `PASS` (`ok github.com/martoast/papaya/internal/runnerbin 168.639s`, builds all 3 `papaya-runner` targets + `cmd/papaya` with identical stamped version, checks ELF/Mach-O headers, `uname` mappings, unsupported errors); `PASS` (`ok github.com/martoast/papaya/internal/config 1.030s`); `PASS` (`ok github.com/martoast/papaya/test/arch 0.363s`, all 7 arch tests)
+    - Exit status: `0`
+  - **Follow-up (gated cross-build test + restart re-verification note):**
+    - Split `internal/runnerbin/runnerbin_test.go` into always-on fast unit test `TestUnameMappingAndDirProvider` and `TestCrossBuildRunnersVersionMatchAndUnameLookup` gated behind `PAPAYA_TEST_CROSSBUILD=1` (and skipped under `-short`).
+    - Documented in `docs/chat/pilot-try-out.md` that after a hub restart approvals are paused until every configured machine is re-verified, and an unreachable machine keeps approvals paused.
+    - Verification evidence (routine run without `PAPAYA_TEST_CROSSBUILD=1`, uncached `-count=1`): `gofmt -l` empty; `go vet` clean; `PASS` (`ok github.com/martoast/papaya/internal/runnerbin 1.042s`, `TestUnameMappingAndDirProvider` PASS, cross-build SKIP); `PASS` (`ok github.com/martoast/papaya/internal/config 1.053s`); `PASS` (`ok github.com/martoast/papaya/test/arch 0.336s`); exit `0`.
+
 ## Blocked
 - None.

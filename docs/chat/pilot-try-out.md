@@ -1,0 +1,114 @@
+# Trying the Single-Person Chat Pilot
+
+This guide explains how to run a **second, separate** Papaya container to try
+the single-person chat pilot without touching an existing terminal-only Papaya
+instance.
+
+Use [`deploy/docker-compose.chat-pilot.yml`](../../deploy/docker-compose.chat-pilot.yml):
+it creates a dedicated state volume (`papaya-chat-state`), joins the tailnet
+under its own device name (`papaya-chat`), binds no host ports, and builds the
+container with `INCLUDE_RUNNER=1` so pre-built `papaya-runner` binaries for
+`linux/amd64`, `linux/arm64`, and `darwin/arm64` are available at
+`/usr/local/share/papaya/runners` (configurable via `PAPAYA_RUNNER_BIN_DIR`).
+
+## Pilot requirements
+
+- `PAPAYA_CHAT=1` requires `PAPAYA_CHAT_PILOT=single-person`.
+- Exactly **one** human admin may be authorized (no teammates and no `tag:`
+  admins). Adding a teammate while chat is enabled is refused (`409`), and if
+  settings ever contain more than one person, chat shuts off (`503`) while
+  terminals keep working.
+- Chat needs a **person device** (such as your phone or laptop) that is **not**
+  one of the configured worker machines where agents run.
+
+## 1. First start and Tailscale sign-in
+
+Start the separate stack:
+
+```sh
+docker compose -f deploy/docker-compose.chat-pilot.yml up -d --build
+```
+
+Watch the logs for the Tailscale sign-in link (unless you supplied `TS_AUTHKEY`):
+
+```sh
+docker compose -f deploy/docker-compose.chat-pilot.yml logs -f papaya-chat
+```
+
+Open the printed URL in your browser to join `papaya-chat` to your tailnet.
+Once joined, open `https://papaya-chat.<your-tailnet>.ts.net` (or `http://papaya-chat`
+before a tailnet HTTPS certificate is issued).
+
+At startup, the hub never prints an enrolment code; it prints only the
+instruction to issue one from the hub host.
+
+## 2. Issue a one-time enrolment code inside the container
+
+Run the operator command inside the running container:
+
+```sh
+docker compose -f deploy/docker-compose.chat-pilot.yml exec papaya-chat papaya chat-enrol-code
+```
+
+- The command reads the state directory from the container's environment, binds
+  a single-use 256-bit code to the login Papaya is signed in with (use
+  `-login <login>` if running as a tagged node, and optional `-ttl 15m`),
+  appends `device.enrol.code.issue` to the audit log, and prints the code only
+  on your terminal.
+- The code expires after 15 minutes by default and is consumed on first use.
+
+## 3. Enrol your first device and start a session
+
+From your personal device (phone or laptop signed in to the tailnet as that
+same login, and **not** listed as a worker machine):
+
+1. Open the chat UI on `papaya-chat`.
+2. Enter a device label and the one-time code from step 2 (this calls
+   `PUT /api/chat/devices/<your-node-id>` with `{"label": ..., "proof": "<code>"}`).
+3. Confirm it is you to mint a 12-hour person session cookie (`HttpOnly`,
+   `Secure`, `SameSite=Strict`). Sessions are held in memory, so restarting the
+   hub requires confirming again.
+
+**Recovery if you remove or lose your last device:** removing the last enrolled
+device does **not** reopen first-device bootstrap, and team/machine changes
+continue to require an approving session. To recover, run
+`papaya chat-enrol-code` inside the container again and enrol a new device.
+
+## 4. Adding a machine, verification, and quarantine
+
+Once a device is enrolled, saving the machine list (`PUT /api/setup/machines`)
+requires an enrolled person device with an active session.
+
+- **Verification:** The hub records the verified endpoint identity of each
+  configured machine (`node:<tailnet-node-id>` for Tailscale SSH, or
+  `ssh:<host-key>@<address>` for plain SSH) on first use, after every machine
+  list save, every 10 minutes, and on demand (`POST /api/chat/machines/verify`).
+  Every chat connection verifies that the remote endpoint reached actually
+  matches the recorded identity before any chat work is sent.
+- **Quarantine:** If a machine's endpoint identity changes unexpectedly (for
+  example, a hostname was reassigned to a different host or a host key
+  changed), the hub **quarantines** that host before sending anything, refuses
+  chat work to it, and pauses approvals install-wide. Inspect why the identity
+  changed; if the change is expected, accept the new identity from an enrolled
+  non-worker device with a live session to lift the quarantine and resume
+  approvals.
+- **After a hub restart:** Approvals start paused until every configured
+  machine has been re-verified. If a configured machine cannot be reached,
+  approvals stay paused until it is reachable and re-verified (or removed from
+  the machine list).
+
+## 5. Turning chat off
+
+To disable chat while keeping terminals working:
+
+1. Set `PAPAYA_CHAT: "0"` (or remove `PAPAYA_CHAT`) in
+   `deploy/docker-compose.chat-pilot.yml`.
+2. Recreate the container:
+
+   ```sh
+   docker compose -f deploy/docker-compose.chat-pilot.yml up -d
+   ```
+
+All chat HTTP routes and `/ws/chat` are disabled immediately, existing terminal
+functionality continues normally, and the SQLite chat database inside
+`papaya-chat-state` is left intact on disk.
