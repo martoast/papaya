@@ -1,0 +1,936 @@
+package claude
+
+import (
+	"encoding/json"
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/martoast/papaya/internal/agent"
+	"github.com/martoast/papaya/internal/runner"
+)
+
+// session turns one thread's runner lines into updates. It holds only what is
+// needed to interpret the next line: open blocks, open tools, the active turn.
+//
+// Apply is deterministic. Feeding the same lines in the same order always
+// produces the same updates with the same ids, which is what makes replaying a
+// runner log after a crash safe (docs/chat/03-data-model.md section 3.6).
+type session struct {
+	thread agent.Thread
+	w      agent.Writer
+	nextID int
+
+	// the turn in progress
+	turnUUID     string          // uuid of the user message that opened it
+	turnOpen     bool            // a turn is running
+	interrupting bool            // an interrupt was sent for this turn
+	steers       map[string]bool // steer uuids sent and not yet started
+	lastText     *agent.Item     // newest assistant text item of the turn
+	phaseSent    bool
+
+	// streaming blocks of the message being streamed, by block index
+	msgID    string
+	msgBlock map[int]*block
+	textN    map[string]int // message id -> text/thinking blocks started
+	doneN    map[string]int // message id -> text/thinking blocks finalized
+
+	tools    map[string]*agent.Item    // tool_use id -> its item
+	requests map[string]*agent.Request // agent request id -> request
+	reqItem  map[string]*agent.Item    // agent request id -> approval/question/plan item
+	pending  map[string]string         // our control request id -> subtype
+	bg       map[string]bool           // background task ids still running
+	reqInput map[string]canUseTool     // agent request id -> what it asked, for the answer
+}
+
+type block struct {
+	itemID string
+	typ    string
+	pos    int64
+	text   strings.Builder
+	dirty  bool
+}
+
+func newSession(t agent.Thread, w agent.Writer) *session {
+	return &session{
+		thread: t, w: w,
+		steers: map[string]bool{}, msgBlock: map[int]*block{},
+		textN: map[string]int{}, doneN: map[string]int{},
+		tools: map[string]*agent.Item{}, requests: map[string]*agent.Request{},
+		reqItem: map[string]*agent.Item{}, pending: map[string]string{}, bg: map[string]bool{},
+		reqInput: map[string]canUseTool{},
+	}
+}
+
+// ---- wire shapes (only the fields we read; everything else is ignored) ----
+
+type wireLine struct {
+	Type      string          `json:"type"`
+	Subtype   string          `json:"subtype"`
+	UUID      string          `json:"uuid"`
+	SessionID string          `json:"session_id"`
+	RequestID string          `json:"request_id"`
+	Request   json.RawMessage `json:"request"`
+	Response  json.RawMessage `json:"response"`
+	Event     json.RawMessage `json:"event"`
+	Message   json.RawMessage `json:"message"`
+	Priority  string          `json:"priority"`
+
+	// command_lifecycle
+	CommandUUID string `json:"command_uuid"`
+	State       string `json:"state"`
+
+	// system/init, system/status
+	Model          string   `json:"model"`
+	PermissionMode string   `json:"permissionMode"`
+	Version        string   `json:"claude_code_version"`
+	SlashCommands  []string `json:"slash_commands"`
+	Status         *string  `json:"status"`
+
+	// system/compact_boundary
+	CompactMetadata *struct {
+		Trigger   string `json:"trigger"`
+		PreTokens int    `json:"pre_tokens"`
+	} `json:"compact_metadata"`
+
+	// system/api_retry
+	Attempt      int    `json:"attempt"`
+	MaxRetries   int    `json:"max_retries"`
+	RetryDelayMs int64  `json:"retry_delay_ms"`
+	Error        string `json:"error"`
+
+	// system/task_*
+	TaskID         string `json:"task_id"`
+	ToolUseID      string `json:"tool_use_id"`
+	IsBackgrounded bool   `json:"is_backgrounded"`
+
+	// result
+	IsError bool            `json:"is_error"`
+	Result  string          `json:"result"`
+	Usage   json.RawMessage `json:"usage"`
+	Errors  []string        `json:"errors"`
+
+	// rate_limit_event
+	RateLimitInfo json.RawMessage `json:"rate_limit_info"`
+
+	// user (tool results)
+	ToolUseResult json.RawMessage `json:"tool_use_result"`
+}
+
+type wireMessage struct {
+	ID      string          `json:"id"`
+	Role    string          `json:"role"`
+	Content json.RawMessage `json:"content"`
+}
+
+type wireBlock struct {
+	Type      string          `json:"type"`
+	Text      string          `json:"text"`
+	Thinking  string          `json:"thinking"`
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	Input     json.RawMessage `json:"input"`
+	ToolUseID string          `json:"tool_use_id"`
+	Content   json.RawMessage `json:"content"`
+	IsError   bool            `json:"is_error"`
+}
+
+type wireEvent struct {
+	Type    string `json:"type"`
+	Index   int    `json:"index"`
+	Message *struct {
+		ID string `json:"id"`
+	} `json:"message"`
+	ContentBlock *struct {
+		Type string `json:"type"`
+	} `json:"content_block"`
+	Delta *struct {
+		Type     string `json:"type"`
+		Text     string `json:"text"`
+		Thinking string `json:"thinking"`
+	} `json:"delta"`
+}
+
+// pos places an item in the timeline: the log line that first produced it,
+// times 100, plus a counter within that line. It never moves afterwards.
+func pos(seq int64, n int) int64 { return seq*100 + int64(n) }
+
+func mustJSON(v any) json.RawMessage {
+	b, err := json.Marshal(v)
+	if err != nil {
+		panic(fmt.Sprintf("claude: marshal payload: %v", err))
+	}
+	return b
+}
+
+func (s *session) item(id string, p int64, typ string, status agent.ItemStatus, payload any, at int64) *agent.Item {
+	return &agent.Item{
+		ID: id, ThreadID: s.thread.ID, Pos: p, Type: typ, Status: status,
+		Payload: mustJSON(payload), StartedAt: at, UpdatedAt: at,
+	}
+}
+
+func itemUpdate(it *agent.Item) agent.Update {
+	c := *it
+	return agent.Update{Item: &c}
+}
+
+// Apply feeds one runner log line.
+func (s *session) Apply(line runner.Line) ([]agent.Update, error) {
+	if line.Src == runner.SrcRunner {
+		return s.applyRunner(line)
+	}
+	var m wireLine
+	if err := json.Unmarshal(line.Line, &m); err != nil {
+		return nil, nil // not ours to interpret; the log keeps it
+	}
+	if line.Src == runner.SrcHub {
+		return s.applyHub(line, m), nil
+	}
+	switch m.Type {
+	case "system":
+		return s.applySystem(line, m), nil
+	case "command_lifecycle":
+		return s.applyLifecycle(m), nil
+	case "stream_event":
+		return s.applyStream(line, m), nil
+	case "assistant":
+		return s.applyAssistant(line, m), nil
+	case "user":
+		return s.applyToolResults(line, m), nil
+	case "control_request":
+		return s.applyControlRequest(line, m), nil
+	case "control_cancel_request":
+		return s.applyCancel(line, m), nil
+	case "control_response":
+		return s.applyControlResponse(m), nil
+	case "result":
+		return s.applyResult(line, m), nil
+	case "rate_limit_event":
+		return []agent.Update{{Thread: &agent.ThreadDelta{Limits: m.RateLimitInfo}}}, nil
+	}
+	return nil, nil // unknown types are ignored, never an error
+}
+
+// applyRunner handles the runner's own lifecycle lines. An agent that exits
+// mid-turn ends the turn as failed and settles everything left open.
+func (s *session) applyRunner(line runner.Line) ([]agent.Update, error) {
+	var r struct {
+		Event  string `json:"event"`
+		Reason string `json:"reason"`
+		Code   int    `json:"code"`
+		Stderr string `json:"stderr"`
+	}
+	if err := json.Unmarshal(line.Line, &r); err != nil || r.Event != "exit" {
+		return nil, nil
+	}
+	if !s.turnOpen {
+		return nil, nil
+	}
+	f := &agent.Failure{Class: agent.FailAgentExit, Message: fmt.Sprintf("the agent exited (%s, code %d)", r.Reason, r.Code), Stderr: r.Stderr}
+	out := s.settleOpen(line, agent.ItemFailed)
+	out = append(out, agent.Update{TurnEnd: &agent.TurnEnd{Status: agent.RunFailed, Failure: f}})
+	s.endTurn()
+	return out, nil
+}
+
+// applyHub reads what the hub wrote to the agent. The hub's own state (the
+// user message item, the run) is the thread manager's; here we only keep what
+// later agent lines must be matched against, and rebuild request outcomes so a
+// replay of the log reproduces them.
+func (s *session) applyHub(line runner.Line, m wireLine) []agent.Update {
+	switch m.Type {
+	case "user":
+		if m.Priority == "next" && s.turnOpen {
+			s.steers[m.UUID] = true
+			return nil
+		}
+		if !s.turnOpen {
+			s.turnUUID, s.turnOpen, s.interrupting, s.lastText = m.UUID, true, false, nil
+		}
+	case "control_request":
+		var r struct {
+			Subtype string `json:"subtype"`
+		}
+		_ = json.Unmarshal(m.Request, &r)
+		s.pending[m.RequestID] = r.Subtype
+		if r.Subtype == "interrupt" {
+			s.interrupting = true
+		}
+	case "control_response":
+		var env struct {
+			RequestID string `json:"request_id"`
+			Response  struct {
+				Behavior     string            `json:"behavior"`
+				Message      string            `json:"message"`
+				Interrupt    bool              `json:"interrupt"`
+				UpdatedInput json.RawMessage   `json:"updatedInput"`
+				Permissions  []json.RawMessage `json:"updatedPermissions"`
+			} `json:"response"`
+		}
+		if json.Unmarshal(m.Response, &env) != nil {
+			return nil
+		}
+		req, ok := s.requests[env.RequestID]
+		if !ok {
+			return nil
+		}
+		return s.resolve(line, req, env.Response.Behavior, env.Response.Message, env.Response.Interrupt, len(env.Response.Permissions) > 0, env.Response.UpdatedInput)
+	}
+	return nil
+}
+
+func (s *session) applySystem(line runner.Line, m wireLine) []agent.Update {
+	switch m.Subtype {
+	case "init":
+		d := &agent.ThreadDelta{Commands: m.SlashCommands}
+		if m.SessionID != "" {
+			d.NativeSessionID = &m.SessionID
+		}
+		if m.Model != "" {
+			d.Model = &m.Model
+		}
+		if pm := papayaMode(m.PermissionMode); pm != "" {
+			d.PermMode = &pm
+		}
+		if m.Version != "" {
+			d.AgentVersion = &m.Version
+		}
+		return []agent.Update{{Thread: d}}
+	case "status":
+		var out []agent.Update
+		if pm := papayaMode(m.PermissionMode); pm != "" {
+			out = append(out, agent.Update{Thread: &agent.ThreadDelta{PermMode: &pm}})
+		}
+		if m.Status != nil && *m.Status == "requesting" && !s.phaseSent && s.turnOpen {
+			s.phaseSent = true
+			ph := agent.PhaseConnecting
+			out = append(out, agent.Update{Thread: &agent.ThreadDelta{Phase: &ph}})
+		}
+		return out
+	case "compact_boundary":
+		c := agent.Compaction{}
+		if m.CompactMetadata != nil {
+			c.BeforeTokens, c.Trigger = m.CompactMetadata.PreTokens, m.CompactMetadata.Trigger
+		}
+		it := s.item("claude:compact:"+m.UUID, pos(line.Seq, 0), agent.ItemCompaction, agent.ItemCompleted, c, line.Time)
+		it.CompletedAt = line.Time
+		return []agent.Update{itemUpdate(it)}
+	case "api_retry":
+		e := agent.ErrorItem{Class: agent.FailAPI, Message: m.Error, Retry: &agent.Retry{Attempt: m.Attempt, Max: m.MaxRetries, DelayMs: m.RetryDelayMs}}
+		if e.Message == "" {
+			e.Message = "The request is being retried"
+		}
+		it := s.item("claude:retry:"+s.turnUUID, pos(line.Seq, 0), agent.ItemError, agent.ItemRunning, e, line.Time)
+		return []agent.Update{itemUpdate(it)}
+	case "task_started":
+		if m.IsBackgrounded {
+			s.bg[m.TaskID] = true
+		}
+	case "task_notification":
+		delete(s.bg, m.TaskID)
+	}
+	return nil
+}
+
+// applyLifecycle reads the agent's delivery receipts. A steer is delivered when
+// its uuid is "started".
+func (s *session) applyLifecycle(m wireLine) []agent.Update {
+	if m.State == "started" && s.steers[m.CommandUUID] {
+		delete(s.steers, m.CommandUUID)
+		return []agent.Update{{Steer: &agent.SteerUpdate{MessageID: m.CommandUUID, State: agent.SteerDelivered}}}
+	}
+	if m.State == "started" && m.CommandUUID == s.turnUUID {
+		return []agent.Update{{Run: &agent.RunUpdate{Status: agent.RunRunning}}}
+	}
+	return nil
+}
+
+// applyStream accumulates text and thinking as they are produced. Nothing is
+// emitted here: Flush hands out the text on the thread manager's timer, and the
+// "assistant" line commits the finished block.
+func (s *session) applyStream(line runner.Line, m wireLine) []agent.Update {
+	var e wireEvent
+	if json.Unmarshal(m.Event, &e) != nil {
+		return nil
+	}
+	switch e.Type {
+	case "message_start":
+		if e.Message != nil {
+			s.msgID = e.Message.ID
+			s.msgBlock = map[int]*block{}
+		}
+	case "content_block_start":
+		if e.ContentBlock == nil || s.msgID == "" {
+			return nil
+		}
+		typ := ""
+		switch e.ContentBlock.Type {
+		case "text":
+			typ = agent.ItemAssistantMessage
+		case "thinking":
+			typ = agent.ItemReasoning
+		default:
+			return nil
+		}
+		n := s.textN[s.msgID]
+		s.textN[s.msgID] = n + 1
+		s.msgBlock[e.Index] = &block{itemID: blockID(s.msgID, n), typ: typ, pos: pos(line.Seq, 0)}
+	case "content_block_delta":
+		b := s.msgBlock[e.Index]
+		if b == nil || e.Delta == nil {
+			return nil
+		}
+		switch e.Delta.Type {
+		case "text_delta":
+			b.text.WriteString(e.Delta.Text)
+			b.dirty = true
+		case "thinking_delta":
+			b.text.WriteString(e.Delta.Thinking)
+			b.dirty = true
+		}
+	}
+	return nil
+}
+
+func blockID(msgID string, n int) string { return fmt.Sprintf("claude:%s:%d", msgID, n) }
+
+// Flush returns the text of blocks that changed since the last call.
+func (s *session) Flush(nowMs int64) []agent.Update {
+	var out []agent.Update
+	idx := make([]int, 0, len(s.msgBlock))
+	for i := range s.msgBlock {
+		idx = append(idx, i)
+	}
+	sort.Ints(idx)
+	for _, i := range idx {
+		b := s.msgBlock[i]
+		if !b.dirty {
+			continue
+		}
+		b.dirty = false
+		out = append(out, agent.Update{Stream: &agent.StreamUpdate{ItemID: b.itemID, Type: b.typ, Pos: b.pos, Text: b.text.String()}})
+	}
+	return out
+}
+
+// applyAssistant commits finished blocks. With partial messages on, the agent
+// sends one "assistant" line per finished content block.
+func (s *session) applyAssistant(line runner.Line, m wireLine) []agent.Update {
+	var msg wireMessage
+	if json.Unmarshal(m.Message, &msg) != nil {
+		return nil
+	}
+	var blocks []wireBlock
+	if json.Unmarshal(msg.Content, &blocks) != nil {
+		return nil
+	}
+	var out []agent.Update
+	for i, b := range blocks {
+		switch b.Type {
+		case "text", "thinking":
+			n := s.doneN[msg.ID]
+			s.doneN[msg.ID] = n + 1
+			id := blockID(msg.ID, n)
+			p := pos(line.Seq, i)
+			if sb := s.findBlock(id); sb != nil {
+				p = sb.pos // keep the position the stream gave it
+				sb.dirty = false
+			}
+			var it *agent.Item
+			if b.Type == "text" {
+				it = s.item(id, p, agent.ItemAssistantMessage, agent.ItemCompleted, agent.AssistantMessage{Text: b.Text}, line.Time)
+				s.lastText = it
+			} else {
+				if strings.TrimSpace(b.Thinking) == "" {
+					continue // thinking the agent did not disclose: nothing to show
+				}
+				it = s.item(id, p, agent.ItemReasoning, agent.ItemCompleted, agent.Reasoning{Text: b.Thinking}, line.Time)
+			}
+			it.CompletedAt = line.Time
+			out = append(out, itemUpdate(it))
+		case "tool_use":
+			if it := s.toolItem(line, i, b); it != nil {
+				s.tools[b.ID] = it
+				out = append(out, itemUpdate(it))
+			}
+		}
+	}
+	return out
+}
+
+func (s *session) findBlock(id string) *block {
+	for _, b := range s.msgBlock {
+		if b.itemID == id {
+			return b
+		}
+	}
+	return nil
+}
+
+// toolItem builds the timeline item for a tool call. Questions and plans get
+// their item from the permission request instead, so they return nil here.
+func (s *session) toolItem(line runner.Line, n int, b wireBlock) *agent.Item {
+	var in map[string]json.RawMessage
+	_ = json.Unmarshal(b.Input, &in)
+	str := func(k string) string {
+		var v string
+		_ = json.Unmarshal(in[k], &v)
+		return v
+	}
+	id, p := "claude:tool:"+b.ID, pos(line.Seq, n)
+	switch b.Name {
+	case "AskUserQuestion", "ExitPlanMode":
+		return nil
+	case "Bash":
+		var bg bool
+		_ = json.Unmarshal(in["run_in_background"], &bg)
+		return s.item(id, p, agent.ItemCommand, agent.ItemRunning, agent.Command{Input: str("command"), Description: str("description"), Background: bg}, line.Time)
+	case "Edit", "MultiEdit":
+		return s.item(id, p, agent.ItemFileChange, agent.ItemRunning, agent.FileChange{Path: str("file_path"), Kind: "edit"}, line.Time)
+	case "Write":
+		return s.item(id, p, agent.ItemFileChange, agent.ItemRunning, agent.FileChange{Path: str("file_path"), Kind: "create"}, line.Time)
+	case "NotebookEdit":
+		return s.item(id, p, agent.ItemFileChange, agent.ItemRunning, agent.FileChange{Path: str("notebook_path"), Kind: "notebook"}, line.Time)
+	case "Read":
+		return s.item(id, p, agent.ItemFileRead, agent.ItemRunning, agent.FileRead{Path: str("file_path")}, line.Time)
+	case "Grep", "Glob":
+		return s.item(id, p, agent.ItemSearch, agent.ItemRunning, agent.Search{Tool: b.Name, Pattern: str("pattern"), Path: str("path")}, line.Time)
+	case "WebSearch":
+		return s.item(id, p, agent.ItemWeb, agent.ItemRunning, agent.Web{Query: str("query")}, line.Time)
+	case "WebFetch":
+		return s.item(id, p, agent.ItemWeb, agent.ItemRunning, agent.Web{URL: str("url")}, line.Time)
+	case "TodoWrite":
+		var todos []struct {
+			Content string `json:"content"`
+			Status  string `json:"status"`
+		}
+		_ = json.Unmarshal(in["todos"], &todos)
+		tl := agent.TodoList{}
+		for _, t := range todos {
+			tl.Steps = append(tl.Steps, agent.TodoStep{Text: t.Content, Status: t.Status})
+		}
+		// one list per turn: later TodoWrite calls update the same item
+		return s.item("claude:todo:"+s.turnUUID, p, agent.ItemTodoList, agent.ItemRunning, tl, line.Time)
+	case "Agent", "Task":
+		return s.item(id, p, agent.ItemSubagent, agent.ItemRunning, agent.Subagent{Name: str("subagent_type"), Prompt: str("prompt")}, line.Time)
+	}
+	t := agent.Tool{Name: b.Name, Input: b.Input}
+	if strings.HasPrefix(b.Name, "mcp__") {
+		if parts := strings.SplitN(b.Name, "__", 3); len(parts) == 3 {
+			t.Server, t.Name = parts[1], parts[2]
+		}
+	}
+	return s.item(id, p, agent.ItemTool, agent.ItemRunning, t, line.Time)
+}
+
+// maxStoredOutput caps what an item keeps of a tool's output. The full text
+// stays in the runner log.
+const maxStoredOutput = 256 << 10
+
+func tail(sv string, max int) (string, bool) {
+	if len(sv) <= max {
+		return sv, false
+	}
+	return sv[len(sv)-max:], true
+}
+
+// applyToolResults completes tool items from a "user" line carrying
+// tool_result blocks.
+func (s *session) applyToolResults(line runner.Line, m wireLine) []agent.Update {
+	var msg wireMessage
+	if json.Unmarshal(m.Message, &msg) != nil {
+		return nil
+	}
+	var blocks []wireBlock
+	if json.Unmarshal(msg.Content, &blocks) != nil {
+		return nil // a plain-text user echo
+	}
+	var res struct {
+		Stdout      string `json:"stdout"`
+		Stderr      string `json:"stderr"`
+		Interrupted bool   `json:"interrupted"`
+		IsImage     bool   `json:"isImage"`
+	}
+	_ = json.Unmarshal(m.ToolUseResult, &res)
+	var out []agent.Update
+	for _, b := range blocks {
+		if b.Type != "tool_result" {
+			continue
+		}
+		it, ok := s.tools[b.ToolUseID]
+		if !ok {
+			continue
+		}
+		delete(s.tools, b.ToolUseID)
+		text := resultText(b.Content)
+		it.Status, it.CompletedAt, it.UpdatedAt = agent.ItemCompleted, line.Time, line.Time
+		if b.IsError {
+			it.Status = agent.ItemFailed
+		}
+		switch it.Type {
+		case agent.ItemCommand:
+			var c agent.Command
+			_ = json.Unmarshal(it.Payload, &c)
+			full := res.Stdout
+			if res.Stderr != "" {
+				if full != "" {
+					full += "\n"
+				}
+				full += res.Stderr
+			}
+			if full == "" {
+				full = text
+			}
+			c.OutputBytes = int64(len(full))
+			c.Output, c.Truncated = tail(full, maxStoredOutput)
+			if res.Interrupted {
+				it.Status = agent.ItemInterrupted
+			}
+			it.Payload = mustJSON(c)
+		case agent.ItemFileRead:
+			var r agent.FileRead
+			_ = json.Unmarshal(it.Payload, &r)
+			r.IsImage = res.IsImage
+			it.Payload = mustJSON(r)
+		case agent.ItemTool:
+			var t agent.Tool
+			_ = json.Unmarshal(it.Payload, &t)
+			t.Output, _ = tail(text, maxStoredOutput)
+			t.Failed = b.IsError
+			it.Payload = mustJSON(t)
+		case agent.ItemSubagent:
+			var sa agent.Subagent
+			_ = json.Unmarshal(it.Payload, &sa)
+			sa.Result, _ = tail(text, maxStoredOutput)
+			it.Payload = mustJSON(sa)
+		case agent.ItemTodoList:
+			it.Status = agent.ItemRunning // the list stays live until the turn ends
+			it.CompletedAt = 0
+			s.tools["todo:"+s.turnUUID] = it
+		}
+		out = append(out, itemUpdate(it))
+	}
+	return out
+}
+
+// resultText flattens a tool_result's content, which is a string or a list of
+// blocks, to its text.
+func resultText(raw json.RawMessage) string {
+	var sv string
+	if json.Unmarshal(raw, &sv) == nil {
+		return sv
+	}
+	var blocks []wireBlock
+	if json.Unmarshal(raw, &blocks) != nil {
+		return ""
+	}
+	var parts []string
+	for _, b := range blocks {
+		if b.Type == "text" {
+			parts = append(parts, b.Text)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+type canUseTool struct {
+	Subtype     string            `json:"subtype"`
+	ToolName    string            `json:"tool_name"`
+	DisplayName string            `json:"display_name"`
+	Input       json.RawMessage   `json:"input"`
+	ToolUseID   string            `json:"tool_use_id"`
+	Description string            `json:"description"`
+	Title       string            `json:"title"`
+	Reason      string            `json:"decision_reason"`
+	BlockedPath string            `json:"blocked_path"`
+	Suggestions []json.RawMessage `json:"permission_suggestions"`
+}
+
+// applyControlRequest turns a permission request into a request row and the
+// card that shows it. Other request kinds are answered by the thread manager
+// with a default; they produce nothing here.
+func (s *session) applyControlRequest(line runner.Line, m wireLine) []agent.Update {
+	var r canUseTool
+	if json.Unmarshal(m.Request, &r) != nil || r.Subtype != "can_use_tool" {
+		return nil
+	}
+	req := &agent.Request{
+		ID: "claude:req:" + m.RequestID, ThreadID: s.thread.ID, NativeID: m.RequestID,
+		Status: agent.ReqPending, CreatedAt: line.Time,
+	}
+	var it *agent.Item
+	p := pos(line.Seq, 0)
+	switch r.ToolName {
+	case "AskUserQuestion":
+		var in struct {
+			Questions []agent.QuestionSpec `json:"questions"`
+		}
+		_ = json.Unmarshal(r.Input, &in)
+		q := agent.Question{RequestID: req.ID, Questions: in.Questions}
+		req.Kind, req.Payload = agent.ReqQuestion, mustJSON(q)
+		it = s.item("claude:question:"+m.RequestID, p, agent.ItemQuestion, agent.ItemWaiting, q, line.Time)
+	case "ExitPlanMode":
+		var in struct {
+			Plan string `json:"plan"`
+		}
+		_ = json.Unmarshal(r.Input, &in)
+		pl := agent.Plan{Markdown: in.Plan, RequestID: req.ID}
+		req.Kind, req.Payload = agent.ReqPlan, mustJSON(pl)
+		it = s.item("claude:plan:"+m.RequestID, p, agent.ItemPlan, agent.ItemWaiting, pl, line.Time)
+	default:
+		a := agent.Approval{
+			RequestID: req.ID, Kind: approvalKind(r.ToolName), Title: approvalTitle(r),
+			Detail: approvalDetail(r), Reason: r.Reason, ToolName: r.ToolName, Input: r.Input,
+			Options: []agent.ApprovalOption{{ID: agent.DecideAllow, Label: "Allow"}},
+		}
+		if len(r.Suggestions) > 0 {
+			a.Options = append(a.Options, agent.ApprovalOption{ID: agent.DecideAllowSession, Label: "Always allow this session"})
+		}
+		a.Options = append(a.Options, agent.ApprovalOption{ID: agent.DecideDeny, Label: "Deny"})
+		req.Kind, req.Payload = a.Kind, mustJSON(a)
+		it = s.item("claude:approval:"+m.RequestID, p, agent.ItemApproval, agent.ItemWaiting, a, line.Time)
+	}
+	req.ItemID = it.ID
+	s.requests[m.RequestID], s.reqItem[m.RequestID] = req, it
+	s.reqInput[m.RequestID] = r
+	rc := *req
+	out := []agent.Update{{Request: &rc}, itemUpdate(it)}
+	if tool, ok := s.tools[r.ToolUseID]; ok {
+		tool.Status, tool.UpdatedAt = agent.ItemWaiting, line.Time
+		out = append(out, itemUpdate(tool))
+	}
+	return append(out, agent.Update{Run: &agent.RunUpdate{Status: agent.RunWaiting}})
+}
+
+func approvalKind(tool string) string {
+	switch tool {
+	case "Bash":
+		return agent.ReqCommand
+	case "Edit", "MultiEdit", "Write", "NotebookEdit":
+		return agent.ReqFileChange
+	case "Read":
+		return agent.ReqFileRead
+	}
+	return agent.ReqTool
+}
+
+func approvalTitle(r canUseTool) string {
+	if r.Title != "" {
+		return r.Title
+	}
+	switch approvalKind(r.ToolName) {
+	case agent.ReqCommand:
+		return "Run a command"
+	case agent.ReqFileChange:
+		return "Change a file"
+	case agent.ReqFileRead:
+		return "Read a file"
+	}
+	name := r.DisplayName
+	if name == "" {
+		name = r.ToolName
+	}
+	return "Use " + name
+}
+
+func approvalDetail(r canUseTool) string {
+	var in map[string]json.RawMessage
+	_ = json.Unmarshal(r.Input, &in)
+	for _, k := range []string{"command", "file_path", "notebook_path", "url", "query"} {
+		var v string
+		if json.Unmarshal(in[k], &v) == nil && v != "" {
+			return v
+		}
+	}
+	return r.Description
+}
+
+// resolve records the answer the hub sent for a request.
+func (s *session) resolve(line runner.Line, req *agent.Request, behavior, message string, interrupt, remembered bool, updated json.RawMessage) []agent.Update {
+	decision := agent.DecideDeny
+	switch {
+	case behavior == "allow" && remembered:
+		decision = agent.DecideAllowSession
+	case behavior == "allow":
+		decision = agent.DecideAllow
+	case interrupt:
+		decision = agent.DecideCancel
+	}
+	req.Status, req.ResolvedAt = agent.ReqResolved, line.Time
+	answer := agent.Response{Decision: decision, Feedback: message}
+	if req.Kind == agent.ReqQuestion && behavior == "allow" {
+		var in struct {
+			Answers map[string]string `json:"answers"`
+		}
+		_ = json.Unmarshal(updated, &in)
+		answer = agent.Response{Answers: in.Answers}
+	}
+	req.Answer = mustJSON(answer)
+	rc := *req
+	out := []agent.Update{{Request: &rc}}
+	if it := s.reqItem[req.NativeID]; it != nil {
+		it.Status, it.CompletedAt, it.UpdatedAt = agent.ItemCompleted, line.Time, line.Time
+		switch it.Type {
+		case agent.ItemApproval:
+			var a agent.Approval
+			_ = json.Unmarshal(it.Payload, &a)
+			a.Decision, a.Feedback = decision, message
+			it.Payload = mustJSON(a)
+		case agent.ItemPlan:
+			var p agent.Plan
+			_ = json.Unmarshal(it.Payload, &p)
+			p.Decision = decision
+			it.Payload = mustJSON(p)
+		case agent.ItemQuestion:
+			var q agent.Question
+			_ = json.Unmarshal(it.Payload, &q)
+			var in struct {
+				Answers map[string]string `json:"answers"`
+			}
+			_ = json.Unmarshal(updated, &in)
+			q.Answers = in.Answers
+			it.Payload = mustJSON(q)
+		}
+		out = append(out, itemUpdate(it))
+	}
+	delete(s.requests, req.NativeID)
+	delete(s.reqItem, req.NativeID)
+	delete(s.reqInput, req.NativeID)
+	return append(out, agent.Update{Run: &agent.RunUpdate{Status: agent.RunRunning}})
+}
+
+// applyCancel closes a request the agent withdrew.
+func (s *session) applyCancel(line runner.Line, m wireLine) []agent.Update {
+	req, ok := s.requests[m.RequestID]
+	if !ok {
+		return nil
+	}
+	out := []agent.Update{{RequestCancelled: req.NativeID}}
+	if it := s.reqItem[m.RequestID]; it != nil {
+		it.Status, it.CompletedAt, it.UpdatedAt = agent.ItemCancelled, line.Time, line.Time
+		out = append(out, itemUpdate(it))
+	}
+	delete(s.requests, m.RequestID)
+	delete(s.reqItem, m.RequestID)
+	return out
+}
+
+// applyControlResponse reads the agent's answers to our own requests.
+func (s *session) applyControlResponse(m wireLine) []agent.Update {
+	var env struct {
+		RequestID string `json:"request_id"`
+		Response  struct {
+			Model string `json:"model"`
+			Mode  string `json:"mode"`
+		} `json:"response"`
+	}
+	if json.Unmarshal(m.Response, &env) != nil {
+		return nil
+	}
+	sub := s.pending[env.RequestID]
+	delete(s.pending, env.RequestID)
+	switch sub {
+	case "initialize":
+		ph := agent.PhaseTools
+		return []agent.Update{{Thread: &agent.ThreadDelta{Phase: &ph}}}
+	case "set_model":
+		if env.Response.Model != "" {
+			return []agent.Update{{Thread: &agent.ThreadDelta{Model: &env.Response.Model}}}
+		}
+	case "set_permission_mode":
+		if pm := papayaMode(env.Response.Mode); pm != "" {
+			return []agent.Update{{Thread: &agent.ThreadDelta{PermMode: &pm}}}
+		}
+	}
+	return nil
+}
+
+// settleOpen closes everything a turn left open, so no row spins forever.
+func (s *session) settleOpen(line runner.Line, status agent.ItemStatus) []agent.Update {
+	var out []agent.Update
+	for id, it := range s.tools {
+		it.Status, it.CompletedAt, it.UpdatedAt = status, line.Time, line.Time
+		if it.Type == agent.ItemTodoList {
+			it.Status = agent.ItemCompleted
+		}
+		out = append(out, itemUpdate(it))
+		delete(s.tools, id)
+	}
+	for id, req := range s.requests {
+		out = append(out, agent.Update{RequestCancelled: req.NativeID})
+		if it := s.reqItem[id]; it != nil {
+			it.Status, it.CompletedAt, it.UpdatedAt = agent.ItemCancelled, line.Time, line.Time
+			out = append(out, itemUpdate(it))
+		}
+		delete(s.requests, id)
+		delete(s.reqItem, id)
+	}
+	sortUpdates(out)
+	return out
+}
+
+// applyResult ends the turn.
+func (s *session) applyResult(line runner.Line, m wireLine) []agent.Update {
+	end := &agent.TurnEnd{Status: agent.RunCompleted, Result: m.Result, Usage: m.Usage}
+	settle := agent.ItemCompleted
+	switch {
+	case s.interrupting:
+		end.Status, settle = agent.RunInterrupted, agent.ItemInterrupted
+	case m.IsError:
+		end.Status, settle = agent.RunFailed, agent.ItemFailed
+		msg := strings.Join(m.Errors, "; ")
+		if msg == "" {
+			msg = m.Subtype
+		}
+		end.Failure = &agent.Failure{Class: agent.FailUnknown, Message: msg}
+	}
+	out := s.settleOpen(line, settle)
+	if end.Status == agent.RunCompleted && s.lastText != nil {
+		var a agent.AssistantMessage
+		_ = json.Unmarshal(s.lastText.Payload, &a)
+		a.Final = true
+		s.lastText.Payload, s.lastText.UpdatedAt = mustJSON(a), line.Time
+		out = append(out, itemUpdate(s.lastText))
+	}
+	out = append(out, agent.Update{TurnEnd: end})
+	s.endTurn()
+	return out
+}
+
+func (s *session) endTurn() {
+	s.turnOpen, s.interrupting, s.phaseSent, s.lastText, s.turnUUID = false, false, false, nil, ""
+	s.msgBlock = map[int]*block{}
+	s.msgID = ""
+	// steers the turn never took become the next runs: the thread manager
+	// sees no "delivered" for them and requeues.
+	for id := range s.steers {
+		delete(s.steers, id)
+	}
+}
+
+// IdleOK reports whether closing the agent now would lose nothing.
+func (s *session) IdleOK() bool {
+	return !s.turnOpen && len(s.requests) == 0 && len(s.bg) == 0
+}
+
+// sortUpdates orders item updates by position so output never depends on map
+// iteration order.
+func sortUpdates(u []agent.Update) {
+	key := func(x agent.Update) (int64, string) {
+		if x.Item != nil {
+			return x.Item.Pos, x.Item.ID
+		}
+		return 1<<62 - 1, x.RequestCancelled
+	}
+	for i := 1; i < len(u); i++ {
+		for j := i; j > 0; j-- {
+			ap, ai := key(u[j-1])
+			bp, bi := key(u[j])
+			if ap < bp || (ap == bp && ai <= bi) {
+				break
+			}
+			u[j-1], u[j] = u[j], u[j-1]
+		}
+	}
+}

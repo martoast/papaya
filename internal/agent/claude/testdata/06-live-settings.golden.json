@@ -1,0 +1,10 @@
+{
+ "items": null,
+ "requests": null,
+ "trace": [
+  "phase tools",
+  "mode accept-edits",
+  "mode accept-edits",
+  "model claude-sonnet-5-5"
+ ]
+}

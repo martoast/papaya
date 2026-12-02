@@ -102,7 +102,8 @@ type Update struct {
 	Run              *RunUpdate   // the active run changed
 	Thread           *ThreadDelta // session id, model, context, limits, phase
 	Steer            *SteerUpdate
-	Output           *OutputDelta // live command output; never stored
+	Output           *OutputDelta  // live command output; never stored
+	Stream           *StreamUpdate // text still streaming; never stored (12 R2)
 	TurnEnd          *TurnEnd
 }
 
@@ -128,6 +129,15 @@ type ThreadDelta struct {
 type SteerUpdate struct {
 	MessageID string
 	State     string // SteerDelivered | SteerRequeued
+}
+
+// StreamUpdate is the whole text so far of a block that is still streaming.
+// The committed Item with the same ID replaces it when the block ends.
+type StreamUpdate struct {
+	ItemID string
+	Type   string // ItemAssistantMessage | ItemReasoning
+	Pos    int64
+	Text   string
 }
 
 type OutputDelta struct {

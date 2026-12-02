@@ -1,0 +1,136 @@
+{
+ "items": [
+  {
+   "id": "claude:tool:toolu_01QMp9FF3nCVM5DyLHCGz5yw",
+   "threadId": "t_test",
+   "pos": 1600,
+   "type": "command",
+   "status": "completed",
+   "payload": {
+    "input": "touch d.txt",
+    "description": "Create empty file d.txt",
+    "output": "(Bash completed with no output)",
+    "outputBytes": 31
+   },
+   "startedAt": 1700000000160,
+   "completedAt": 1700000000230,
+   "updatedAt": 1700000000230
+  },
+  {
+   "id": "claude:approval:2e5bd055-ca79-4c94-a5ba-ec7caa8971ee",
+   "threadId": "t_test",
+   "pos": 1800,
+   "type": "approval",
+   "status": "completed",
+   "payload": {
+    "requestId": "claude:req:2e5bd055-ca79-4c94-a5ba-ec7caa8971ee",
+    "kind": "command",
+    "title": "Run a command",
+    "detail": "touch d.txt",
+    "toolName": "Bash",
+    "input": {
+     "command": "touch d.txt",
+     "description": "Create empty file d.txt"
+    },
+    "options": [
+     {
+      "id": "allow",
+      "label": "Allow"
+     },
+     {
+      "id": "allow_session",
+      "label": "Always allow this session"
+     },
+     {
+      "id": "deny",
+      "label": "Deny"
+     }
+    ],
+    "decision": "allow"
+   },
+   "startedAt": 1700000000180,
+   "completedAt": 1700000000220,
+   "updatedAt": 1700000000220
+  },
+  {
+   "id": "claude:tool:toolu_01W9nst5yB5dPGdDnoySWj2b",
+   "threadId": "t_test",
+   "pos": 3300,
+   "type": "command",
+   "status": "completed",
+   "payload": {
+    "input": "ls d.txt",
+    "description": "Confirm d.txt exists",
+    "output": "d.txt",
+    "outputBytes": 5
+   },
+   "startedAt": 1700000000330,
+   "completedAt": 1700000000370,
+   "updatedAt": 1700000000370
+  },
+  {
+   "id": "claude:msg_011ChcPehkF5vcCCJAn2yqzg:0",
+   "threadId": "t_test",
+   "pos": 4000,
+   "type": "assistant_message",
+   "status": "completed",
+   "payload": {
+    "text": "done",
+    "final": true
+   },
+   "startedAt": 1700000000420,
+   "completedAt": 1700000000420,
+   "updatedAt": 1700000000460
+  }
+ ],
+ "requests": [
+  {
+   "id": "claude:req:2e5bd055-ca79-4c94-a5ba-ec7caa8971ee",
+   "threadId": "t_test",
+   "itemId": "claude:approval:2e5bd055-ca79-4c94-a5ba-ec7caa8971ee",
+   "kind": "command",
+   "status": "resolved",
+   "payload": {
+    "requestId": "claude:req:2e5bd055-ca79-4c94-a5ba-ec7caa8971ee",
+    "kind": "command",
+    "title": "Run a command",
+    "detail": "touch d.txt",
+    "toolName": "Bash",
+    "input": {
+     "command": "touch d.txt",
+     "description": "Create empty file d.txt"
+    },
+    "options": [
+     {
+      "id": "allow",
+      "label": "Allow"
+     },
+     {
+      "id": "allow_session",
+      "label": "Always allow this session"
+     },
+     {
+      "id": "deny",
+      "label": "Deny"
+     }
+    ]
+   },
+   "answer": {
+    "decision": "allow"
+   },
+   "createdAt": 1700000000180,
+   "resolvedAt": 1700000000220
+  }
+ ],
+ "trace": [
+  "phase tools",
+  "run running",
+  "init",
+  "phase connecting",
+  "request command pending",
+  "run waiting",
+  "request command resolved",
+  "run running",
+  "turn end completed idle=true"
+ ]
+}
