@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -24,6 +25,18 @@ func (f *chatFix) startupDone() {
 	f.t.Helper()
 	f.verifyTicks <- f.clock.Now()
 	f.verifyTicks <- f.clock.Now()
+}
+
+// waitFor waits for ch to be closed; a test whose hub never gets there
+// fails instead of hanging (the bound is a failure guard, not a
+// synchronisation).
+func waitFor(t *testing.T, ch <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("%s never happened", what)
+	}
 }
 
 // commitGateOpen reports whether the commit gate would let a decision's
@@ -125,8 +138,9 @@ func TestAnUnrecordedQuarantineDoesNotDisappearOnRestart(t *testing.T) {
 	f.restart()
 	entered, release := f.ident.hold(t, spareHost)
 	f.server(rootPhone) // the hub serves; its start-up pass begins
-	<-entered           // spare's start-up verification has not answered
 	f.requirePaused("before start-up verification completes")
+	waitFor(t, entered, "spare's start-up verification") // asked, not answered
+	f.requirePaused("while spare's start-up verification is unanswered")
 	require.Error(t, dialErr(f, "node:nSpare"), "no new work on a machine not verified in this run")
 
 	release() // spare answers as another node
@@ -213,7 +227,7 @@ func TestACleanRestartPausesUntilEveryMachineIsVerified(t *testing.T) {
 	entered, release := f.ident.hold(t, spareHost)
 	w := f.dial(rootPhone, dialOpts{}) // serves; start-up pass begins
 	require.Equal(t, agent.ApprovalPaused, w.hello.Capabilities.Approval)
-	<-entered // box and bobbox may be verified; spare is not
+	waitFor(t, entered, "spare's start-up verification") // box and bobbox may be verified; spare is not
 	f.requirePaused("until every machine is verified")
 
 	release()
