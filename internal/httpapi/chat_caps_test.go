@@ -217,7 +217,7 @@ func TestEveryConnectionStartsWithHello(t *testing.T) {
 		{"the same device without its session", rootPhone, "", agent.ApprovalConfirm},
 		{"a machine Papaya runs work on", rootBox, "", agent.ApprovalOtherDevice},
 		{"a teammate's device that is not enrolled", alicePhone, "", agent.ApprovalOtherDevice},
-		{"the session cookie on another node", rootDesk, phone, agent.ApprovalOtherDevice},
+		{"the session cookie on another node, an admin's unenrolled device", rootDesk, phone, agent.ApprovalEnrol},
 	} {
 		w := f.dial(c.id, dialOpts{cookie: c.cookie})
 		require.Equal(t, httpapi.HelloFrame{Type: "hello", Capabilities: pilotCaps(c.may)}, w.hello, c.name)

@@ -110,6 +110,10 @@ type Chat struct {
 	sockMu  sync.Mutex
 	closing bool
 	sockets sync.WaitGroup
+	// open are the open chat sockets, so a device enrolled or removed can
+	// tell its own sockets at once (nudgeNode). Guarded by sockMu.
+	open map[*chatSocket]struct{}
+
 	closers []func() error
 }
 
@@ -301,7 +305,7 @@ func NewChat(o ChatOptions) *Chat {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &Chat{opts: o, ctx: ctx, cancel: cancel, onePerson: pilotOnePerson, kick: make(chan struct{}, 1),
-		sessionCap: maxSessionsPerLogin, latch: map[string]bool{}}
+		sessionCap: maxSessionsPerLogin, latch: map[string]bool{}, open: map[*chatSocket]struct{}{}}
 	c.ids.src = o.Identify
 	c.ids.mem = map[string]setup.MachineID{}
 	c.ids.retry = map[string]time.Time{}
@@ -371,6 +375,34 @@ func (c *Chat) Close() error {
 		errs = append(errs, f())
 	}
 	return errors.Join(errs...)
+}
+
+// track adds or removes an open socket.
+func (c *Chat) track(k *chatSocket, open bool) {
+	c.sockMu.Lock()
+	defer c.sockMu.Unlock()
+	if open {
+		c.open[k] = struct{}{}
+	} else {
+		delete(c.open, k)
+	}
+}
+
+// nudgeNode makes every open socket of node rebuild its caller now, and send
+// a new hello if what it says changed: a device enrolled or removed learns it
+// at once rather than on the slow ticker. It never waits: a socket already
+// nudged needs no second nudge.
+func (c *Chat) nudgeNode(node string) {
+	c.sockMu.Lock()
+	defer c.sockMu.Unlock()
+	for k := range c.open {
+		if k.facts.node == node {
+			select {
+			case k.nudge <- struct{}{}:
+			default:
+			}
+		}
+	}
 }
 
 // Wait blocks until every chat socket has ended and all of its goroutines
@@ -460,11 +492,11 @@ func (c *Chat) kickVerifier() {
 // chatRoutes registers the chat API. Every route sits behind the tailnet
 // identity middleware and the cross-origin guard like the others.
 func (s *Server) chatRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/chat/devices", s.chatOn(s.adminOnly(s.listDevices)))
-	mux.HandleFunc("PUT /api/chat/devices/{nodeId}", s.chatOn(s.adminOnly(s.browserOnly(s.enrolDevice))))
-	mux.HandleFunc("DELETE /api/chat/devices/{nodeId}", s.chatOn(s.adminOnly(s.browserOnly(s.removeDevice))))
-	mux.HandleFunc("POST /api/chat/session", s.chatOn(s.browserOnly(s.mintSession)))
-	mux.HandleFunc("DELETE /api/chat/session", s.chatOn(s.browserOnly(s.endSession)))
+	mux.HandleFunc("GET /api/chat/devices", s.chatOn(s.chatAdminOnly(s.listDevices)))
+	mux.HandleFunc("PUT /api/chat/devices/{nodeId}", s.chatOn(s.chatAdminOnly(s.chatBrowserOnly(s.enrolDevice))))
+	mux.HandleFunc("DELETE /api/chat/devices/{nodeId}", s.chatOn(s.chatAdminOnly(s.chatBrowserOnly(s.removeDevice))))
+	mux.HandleFunc("POST /api/chat/session", s.chatOn(s.chatBrowserOnly(s.mintSession)))
+	mux.HandleFunc("DELETE /api/chat/session", s.chatOn(s.chatBrowserOnly(s.endSession)))
 	mux.HandleFunc("POST /api/chat/machines/verify", s.chatOn(s.adminOnly(s.browserOnly(s.verifyMachinesRoute))))
 	mux.HandleFunc("POST /api/threads", s.chatOn(s.browserOnly(s.createThread)))
 	mux.HandleFunc("GET /api/threads", s.chatOn(s.listThreads))

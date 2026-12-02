@@ -104,6 +104,8 @@ type chatSocket struct {
 	// shellResync asks the sidebar poller for a fresh snapshot: the writer
 	// dropped a sidebar frame authorised under an older policy.
 	shellResync atomic.Bool
+	// nudge asks watchApproval for a rebuild now (Chat.nudgeNode).
+	nudge chan struct{}
 }
 
 // cmdLane is the commands of one thread waiting on one socket, in arrival
@@ -172,7 +174,9 @@ func (s *Server) serveChatWS(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithCancel(c.ctx)
 	k := &chatSocket{s: s, c: c, sock: sock, req: r, facts: f, token: sessionToken(r), ctx: ctx, cancel: cancel,
-		subs: map[string]*chatSub{}, lanes: map[string]*cmdLane{}, slots: make(chan struct{}, maxCommandsInFlight)}
+		subs: map[string]*chatSub{}, lanes: map[string]*cmdLane{}, slots: make(chan struct{}, maxCommandsInFlight), nudge: make(chan struct{}, 1)}
+	c.track(k, true)
+	defer c.track(k, false)
 	k.run()
 }
 
@@ -261,8 +265,9 @@ func (k *chatSocket) approvalLocked(approval string) bool {
 	return k.send(HelloFrame{Type: frameHello, Capabilities: chatCapabilities(approval)})
 }
 
-// watchApproval rebuilds the caller on a slow ticker, so a socket that sends
-// nothing still learns that its session expired, or that its device was
+// watchApproval rebuilds the caller on a slow ticker, and at once when its
+// device is enrolled or removed (nudge), so a socket that sends nothing still
+// learns that its session expired, or that its device was
 // enrolled, removed or made a machine, and gets a new hello frame.
 func (k *chatSocket) watchApproval() {
 	defer k.wg.Done()
@@ -273,6 +278,7 @@ func (k *chatSocket) watchApproval() {
 		case <-k.ctx.Done():
 			return
 		case <-t.C():
+		case <-k.nudge:
 		}
 		if _, _, err := k.caller(); errors.Is(err, errNoLongerMember) {
 			k.sock.Close()
