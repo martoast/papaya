@@ -32,26 +32,23 @@ Addressed every finding in `origin/chat-qa:docs/chat/reviews/chat-infra-7871ce3.
    - Exit status: `0`
 
 ## In progress
-- **B2 (`cmd/papaya-runner`) — runner-only candidate on `chat-infra-b2` (code commit `6338f35`, based on `origin/chat` `df71914`, supersedes `f3a2704`):**
-  - Addressed all 6 BLOCKING and 2 SHOULD findings from `origin/chat-qa:docs/chat/reviews/chat-infra-f3a2704.md` plus `873988b` (`hello.LogID`, `hello.ProcSeq`):
-    - **BLOCKING 1 (`daemon.go`):** sequence-ordered live publisher (`pubMu`, `publishedSeq`, `pendingLines`) guarantees contiguous `Seq` order without holding `EventLog.mu` over network I/O. Covered by `TestLiveStreamOrderWithImmediateReplyAndPublishPause`.
-    - **BLOCKING 2 (`log.go`, `daemon.go`):** dedupe ACKs ONLY durable `"written"` state with matching `Proc` and canonical SHA-256 `PayloadHash`; `"logged"`-only retries are rejected; disk failures on intent, `written`/`write_failed`, or agent stdout fail closed and retire the process. Covered by `TestWriteFailClosedAndDedupeSemantics` (4 subtests).
-    - **BLOCKING 3 (`daemon.go`, `log.go`):** writer authority bound to exact `(writerSub, writerGen)`, linearized under `EventLog.mu` before intent and stdin dispatch; equal-gen attaches cannot both write; `mcp_result` replies bound to owning writer and pending calls fail cleanly on takeover. Covered by `TestWriterOwnershipEqualGenAndBlockedWriteAcrossTakeover` and `TestMCPCLIHandshakeStaleAndSupersededReplies`.
-    - **BLOCKING 4 (`main.go`, `daemon.go`, `meta.go`):** exclusive non-blocking `flock` on `<threadDir>/runner.lock` serializes one-runner-per-thread launch before socket unlink/listen; `cmdStop` requires positive `StateStopped` confirmation or verified process exit (treating Linux zombie/dead states as exited) and returns `errStopUnconfirmed` on timeout, disconnected socket, missing identity, or failed signal. Covered by `TestConfirmedStopFailuresAndSingleInstanceLaunch`.
-    - **BLOCKING 5 (`log.go`, `daemon.go`):** `ReplayUpTo` replays a bounded watermark from stable files without holding `EventLog.mu`; subscribers are bounded by both frames (`256`) and bytes (`4MB`) with non-blocking `emit` that disconnects stalled readers without blocking appends or healthy readers. Covered by `TestStalledSubscriberDoesNotBlockAppendOrHealthyReader`.
-    - **BLOCKING 6 (`test/arch`):** based on `origin/chat` `df71914` with exact `cmd/papaya-runner` unix-socket exemption; all 7 arch tests pass.
-    - **SHOULD 1 (`daemon.go`):** `readsPending` + `writesInFlight` guards reject `idle_ok(true)` while a write is in flight or an agent line is read and waiting to append. Covered by `TestIdleEligibilityDuringInFlightWriteAndPendingRead`.
-    - **SHOULD 2 (`main.go`, `daemon.go`, `runner_test.go`):** documented OS-account vs process-token boundaries; tested actual `cmdMCP` CLI handshake over `runner.sock` with stale and superseded writer replies.
-    - **`873988b` (`meta.go`, `daemon.go`, `main.go`):** `hello` frame carries persistent `LogID` and running `ProcSeq` (`0` when stopped).
-  - Verification evidence (tested on `6338f35`, uncached `-count=1`, behind `/tmp/papaya-chat-build.lock`):
-    1. **`go vet` + Runner `-race` (19 suites / 25 cases) + Architecture (7 tests) + Terminal regression (`internal/hub` + `test`):**
+- **B2 (`cmd/papaya-runner`) — runner-only candidate on `chat-infra-b2` (code commit `29a0afe`, based on `origin/chat` `a220692`, supersedes `983ea19`):**
+  - Addressed all 3 BLOCKING + 2 SHOULD findings from `origin/chat-qa:docs/chat/reviews/chat-infra-009711e.md` plus `4d02304` (`stop.Proc`, `hello.ResumeSeq`) and all prior `f3a2704` items:
+    - **BLOCKING 1 (`daemon.go`, `log.go`, `runner_test.go`):** `reserveDispatch` + `dispatchCond` linearizes writer takeover against reserved stdin dispatch under `d.mu` (Stop remains able to interrupt a stalled write); `setIdleOKFrom` and `requestStopFrom` enforce writer authority inside the same `d.mu` critical section as state mutation. Covered by `TestTakeoverLinearizedWithReservedStdinDispatch` (controlled pause after reservation, verified against actual stdin bytes).
+    - **BLOCKING 2 (`meta.go`, `daemon.go`, `main.go`, `runner_test.go`):** `pgidAlive` verifies the entire agent process group has drained (no non-zombie descendants in `-pgid`) before confirming `StateStopped` on both the daemon path and the socket-fallback path; otherwise reports unconfirmed. Covered by `TestStopWaitsForProcessGroupDescendantsDaemonAndFallback` (2 subtests).
+    - **BLOCKING 3 (`log.go`, `daemon.go`, `runner_test.go`):** failed physical write or `Sync` quarantines `EventLog` (closing `curFile`, refusing all subsequent appends so sequences are never reused); restart (`OpenEventLog`) validates strict contiguous sequences, cleanly truncates a torn tail at EOF of the last segment while preserving earlier logged-only unknown delivery state, and rejects mid-file corruption or sequence gaps; `ReplayUpTo` rejects gaps rather than advertising `synced`. Covered by `TestLogQuarantineAfterPhysicalWriteAndTornTailRecovery` (2 subtests).
+    - **SHOULD 1 (`daemon.go`, `runner_test.go`):** single valid lines larger than `maxSubBytes` (up to `MaxLineBytes`) are admitted without self-evicting a healthy reader during the paired hub/written/agent burst, while stalled readers still disconnect promptly. Covered by `TestOversizeSingleLineAboveQueueBudgetDelivered`.
+    - **SHOULD 2 (`daemon.go`):** `forwardMCPCall` guards writer lookup and `mcpPending` waiter registration together under `d.mu -> d.mcpMu` so writer takeover cannot race past an unregistered waiter.
+    - **`4d02304` (`log.go`, `daemon.go`, `main.go`):** `stop` frame carries `Proc` (non-empty mismatch returns `ErrStaleProcess`; empty `Proc` is unconditional force stop); `hello` carries `ResumeSeq` (`EventLog.ResumeSeqFor`).
+  - Verification evidence (tested on `29a0afe`, uncached `-count=1`, behind `/tmp/papaya-chat-build.lock`):
+    1. **`go vet` + Runner `-race` (23 suites / 33 cases) + Architecture (7 tests) + Terminal regression (`internal/hub` + `test`):**
        - Command: `docker run --rm --cpus 1.5 -e GOFLAGS=-buildvcs=false -e GOCACHE=/cache/build -e GOMODCACHE=/cache/mod -v papaya-chat-gocache:/cache -v "$PWD":/src -w /src golang:1.26 sh -c 'go vet ./cmd/papaya-runner/... && go test -race -count=1 -timeout 60s -v ./cmd/papaya-runner/... && go test -count=1 -timeout 60s -v ./test/arch/... && go test -race -count=1 -timeout 60s -v ./internal/hub -run TestClientDeathSparesSessionsOnAReplacement && go test -race -count=1 -timeout 60s -v ./test -run "^(TestEchoRoundTrip|TestSessionReachesConnectedState|TestPTYCreatedWithRealDimensions|TestResizePropagates|TestReattachReplaysRing|TestProcessSurvivesDisconnect|TestClientDeathClosesAllSessions)$"'`
        - Results:
          - `go vet ./cmd/papaya-runner/...`: clean
-         - `cmd/papaya-runner`: `PASS` (19 suites / 25 cases, `ok 3.958s`)
-         - `test/arch`: `PASS` (all 7 arch tests, `ok 0.220s`)
-         - `internal/hub`: `PASS` (`TestClientDeathSparesSessionsOnAReplacement`, `ok 1.021s`)
-         - `test`: `PASS` (all 7 terminal session/reconnect tests, `ok 3.608s`)
+         - `cmd/papaya-runner`: `PASS` (23 suites / 33 cases, `ok 4.838s`)
+         - `test/arch`: `PASS` (all 7 arch tests, `ok 0.250s`)
+         - `internal/hub`: `PASS` (`TestClientDeathSparesSessionsOnAReplacement`, `ok 1.026s`)
+         - `test`: `PASS` (all 7 terminal session/reconnect tests, `ok 3.473s`)
        - Exit status: `0`
 
 ## Blocked
