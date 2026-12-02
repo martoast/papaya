@@ -106,6 +106,9 @@ type batch struct {
 	// modeHandled is the id of a permission change whose outcome the mode
 	// machinery reports; the generic control notice stays away from it.
 	modeHandled string
+	// owed is a retirement fenced by fenceIfOver whose rows retireOver has
+	// not classified yet in this batch.
+	owed *owedRetire
 }
 
 func (a *actor) newBatch() *batch {

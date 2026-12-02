@@ -19,27 +19,39 @@ package threads
 //   - handoff.cancel(id): one row is withdrawn, a permission change whose
 //     confirmation deadline passed before it was handed over (mode.go).
 //
+// On any event that must stop dispatch, the fence or cancellation is
+// installed, and the current reservation captured, before any call that can
+// block.
+//
 // If the fence or the cancel comes first, the reservation is refused: the
 // sender reports the row withheld and it is never written, and the actor
 // records it undeliverable. If the reservation comes first, the row counts as
 // handed to the transport even though Conn.Write may not have returned: its
 // outcome is uncertain, so the actor records it unknown (12 R1) unless an
-// acknowledgement or the log's written record proves it sent. fence returns
-// the reserved row under the lock, and the actor classifies the rows of the
-// fenced process from that answer while still holding it (classify), so a row
-// can never be both counted as withheld and written.
+// acknowledgement or the log's written record proves it sent. fence and
+// cancel answer, under the lock, which row the sender had reserved; the actor
+// keeps that answer and classifies with it afterwards. That is sound because
+// the set of rows that may have left is closed the moment the fence or cancel
+// is in: nothing more of the fenced process, and never the cancelled row, can
+// be reserved after it, so a row not reserved then (and not logged) can never
+// be written, whatever the actor waits for next.
 //
 // Lock order: handoff.mu is a leaf. It is held only to read and record these
 // few fields: no I/O, channel operation or other lock is ever taken under it,
 // so neither goroutine can block the other for longer than that. The store is
-// never called under it; the actor reads the rows to classify before taking
-// it, which is safe because only the actor queues rows, and the sender can
-// reserve only what is already queued.
+// never called under it, and never between deciding to stop dispatch and
+// installing the fence or cancel: the outbox is read only afterwards, while
+// the sender is already refusing what it must not write.
 //
-// After a fence the actor commits the retirement. If that commit fails, the
-// actor stops (fail): its link is dropped and the fence stays in force until
-// then, so nothing more is written, and a fresh actor recovers the
-// classification by replaying the log, which shows the violation again.
+// After a fence or cancel the actor reads the outbox and commits the
+// classification. If the read or the commit fails, the actor stops (fail):
+// its link is dropped and the fence or cancel stays in force until then, so
+// nothing unreserved is written, and the error is recorded on the thread. A
+// fresh actor completes the classification on recovery: it replays the log,
+// which shows the violation, or the mode the process may run at, again; and a
+// permission change given up on at its deadline carries the durable record of
+// that (its notice, stored with the failure), so it is given up on again
+// before anything is dispatched.
 
 import (
 	"bytes"
@@ -174,13 +186,14 @@ func (g *handoff) reserve(id, proc string) bool {
 	return true
 }
 
-// fence refuses every later reservation for proc and, under the same lock,
-// calls classify with the row already reserved ("" if none).
-func (g *handoff) fence(proc string, classify func(reserved string)) {
+// fence refuses every later reservation for proc and returns, read under the
+// same lock, the row already reserved ("" if none): the only row of proc that
+// may still be written, besides those the runner has logged.
+func (g *handoff) fence(proc string) (reserved string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.fenced = proc
-	classify(g.reserved)
+	return g.reserved
 }
 
 // cancel withdraws one row. It reports true when the cancel wins (the row will
@@ -330,6 +343,19 @@ type actor struct {
 	parked        []cmdMsg
 	broken        error // a store write failed: no more lines are applied
 	finished      bool  // the failure is recorded; the actor ends so a fresh one can replay
+
+	// retiredHeld is the row the sender had reserved when retired's fence
+	// went up ("" if none), captured under the sender's lock (handoff.fence).
+	retiredHeld string
+	// modeSent is the last permission change the runner acknowledged or
+	// logged: one that may have reached the agent even once it is neither
+	// logged nor with the sender any more (giveUpMode).
+	modeSent string
+	// givenUp is a permission change given up on at its deadline whose
+	// give-up is not committed yet. It is withdrawn from the sender already;
+	// should the actor fail, recordFailure stores its notice with the
+	// failure, so a fresh actor gives it up again instead of sending it.
+	givenUp *modeChange
 
 	mode         modeState
 	modeTimer    Timer // the confirmation deadline of mode.wait
@@ -896,8 +922,10 @@ func (a *actor) dropLink() {
 // detach handles a broken connection: the thread keeps its state, shows
 // offline, and the actor reattaches with backoff.
 func (a *actor) detach() {
-	a.flushQuiet()
+	// The link goes first: flushQuiet calls the store, and nothing more may
+	// be handed to a connection that is being given up meanwhile.
 	a.dropLink()
+	a.flushQuiet()
 	a.startAsked = false
 	a.setOffline(true)
 	a.scheduleRetry()
@@ -933,7 +961,7 @@ func (a *actor) setWarm() {
 	if !a.warm {
 		a.warm = true
 		if err := a.resumeModeWait(); err != nil {
-			a.fail(fmt.Errorf("read outbox: %w", err))
+			a.fail(err)
 			return
 		}
 		// The mode the log shows the running process at is known only now,
@@ -996,44 +1024,47 @@ func (a *actor) handleStopResult(r stopResult) {
 	}
 }
 
-// fence retires proc in memory, at once: under the sender's lock nothing more
-// is written for it from now on, and rows, the pending outbox read just
-// before, are classified under that same lock (the reservation protocol at
-// the top of this file). A row already handed to the runner (logged, or
-// reserved by the sender) has an unknown outcome; every other row addressed
-// to proc is undeliverable, and a row for no process in particular waits for
-// the next one. The marks are committed afterwards, with the retirement; nil
-// rows (a replayed line, whose states are stored already) only fence.
-func (a *actor) fence(proc, reason string, rows []store.OutboxEntry) []mark {
-	a.retired, a.retiredReason = proc, reason
-	var marks []mark
-	classify := func(reserved string) {
-		for _, r := range rows {
-			rec, logged := a.logged[r.ID]
-			switch {
-			case (logged && rec.proc == proc) || (reserved != "" && r.ID == reserved):
-				marks = append(marks, mark{row: r, state: store.OutboxUnknown, reason: reasonUnconfirmed})
-			case r.Proc == proc:
-				marks = append(marks, mark{row: r, state: store.OutboxUndeliverable, reason: reasonRetired(reason)})
-			}
-		}
+// fenceNow retires proc in memory and fences it under the sender's lock,
+// capturing the row the sender had already reserved (the reservation protocol
+// at the top of this file). It makes no call that can block, so it is the
+// first thing done on any event that must stop dispatch to proc; the rows are
+// read and classified only afterwards (fenceWithOutbox). A replayed violation,
+// whose rows' states are stored already, only fences.
+func (a *actor) fenceNow(proc, reason string) {
+	a.retired, a.retiredReason, a.retiredHeld = proc, reason, ""
+	if a.link != nil {
+		a.retiredHeld = a.link.gate.fence(proc)
 	}
-	if a.link == nil {
-		classify("") // no sender: nothing can be reserved
-		return marks
-	}
-	a.link.gate.fence(proc, classify)
-	return marks
 }
 
-// fenceWithOutbox reads the pending outbox and fences proc with it. A failed
-// read still fences, with nothing classified, and is returned for the caller
-// to fail the actor on.
+// fenceWithOutbox fences proc, unless it is fenced already, and only then
+// reads the pending outbox and classifies the rows of proc with the
+// reservation captured by the fence: a row logged for proc, or reserved when
+// the fence went up, has an unknown outcome; every other row addressed to
+// proc is undeliverable, and a row for no process in particular waits for the
+// next one. The marks are committed afterwards, with the retirement.
+//
+// A failed read leaves the fence in place and is returned for the caller to
+// fail the actor on (the top of this file): nothing unreserved is written in
+// the meantime, and a fresh actor classifies the rows on recovery.
 func (a *actor) fenceWithOutbox(proc, reason string) ([]mark, error) {
+	if a.retired != proc {
+		a.fenceNow(proc, reason)
+	}
+	a.retiredReason = reason
 	rows, err := a.store().PendingOutbox(a.ctx, a.id)
-	marks := a.fence(proc, reason, rows)
 	if err != nil {
 		return nil, fmt.Errorf("read outbox: %w", err)
+	}
+	var marks []mark
+	for _, r := range rows {
+		rec, logged := a.logged[r.ID]
+		switch {
+		case (logged && rec.proc == proc) || (a.retiredHeld != "" && r.ID == a.retiredHeld):
+			marks = append(marks, mark{row: r, state: store.OutboxUnknown, reason: reasonUnconfirmed})
+		case r.Proc == proc:
+			marks = append(marks, mark{row: r, state: store.OutboxUndeliverable, reason: reasonRetired(reason)})
+		}
 	}
 	return marks, nil
 }
@@ -1088,17 +1119,19 @@ func (a *actor) applyLine(f runner.RunnerFrame) {
 	b := a.newBatch()
 	var marks []mark
 	// A process that broke the approval protocol is fenced before anything
-	// else is done with the line, and before its retirement is committed: a
-	// row the sender has not reserved by now is never written (the
-	// reservation protocol at the top of this file).
+	// else is done with the line, before the outbox is read and before its
+	// retirement is committed: a row the sender has not reserved by now is
+	// never written (the reservation protocol at the top of this file).
 	fatal := fatalOf(ups)
 	if fatal != nil && fatal.Proc != a.proc {
 		fatal = nil // about a process that is not the running one: nothing to retire
 	}
 	if fatal != nil {
-		if replay {
-			a.fence(fatal.Proc, fatal.Reason, nil) // its rows were settled when it was committed
-		} else {
+		// The fence and the capture of the reservation come before any call
+		// that can block: the outbox read below may take its time, and the
+		// sender must already be refusing this process's rows while it does.
+		a.fenceNow(fatal.Proc, fatal.Reason)
+		if !replay { // a replayed line's rows were settled when it was committed
 			m, err := a.fenceWithOutbox(fatal.Proc, fatal.Reason)
 			if err != nil {
 				a.fail(err)
@@ -1117,6 +1150,9 @@ func (a *actor) applyLine(f runner.RunnerFrame) {
 	case runner.SrcHub:
 		if line.ID != "" {
 			a.logged[line.ID] = logRec{proc: line.Proc, seq: line.Seq}
+			if _, _, ok := parseModeRow(line.ID); ok {
+				a.modeSent = line.ID
+			}
 			if !a.warm && b.mode.wait == nil && line.Proc != "" && line.Proc == a.proc {
 				if err := b.catchUpModeLine(line.ID, line.Proc); err != nil {
 					a.fail(err)
@@ -1164,7 +1200,8 @@ func (a *actor) applyLine(f runner.RunnerFrame) {
 			}
 			startOpt = agent.LaunchOptions{AllowFullAccess: launched == agent.ModeFull}
 			b.mode.processStarted(launched, b.t.PermMode)
-			a.proc, a.retired, a.retiredReason, a.startAsked, a.launchMode, a.hold = ev.Proc, "", "", false, "", holdNone
+			a.proc, a.retired, a.retiredReason, a.retiredHeld = ev.Proc, "", "", ""
+			a.startAsked, a.launchMode, a.hold = false, "", holdNone
 			started = ev.Proc
 		case runner.EventExit:
 			if ev.Proc != a.proc {
@@ -1191,13 +1228,23 @@ func (a *actor) applyLine(f runner.RunnerFrame) {
 			b.modeHandled = mo.oc.ID // its notice is the mode machinery's
 		}
 	}
+	if !replay {
+		// A process this line leaves above what it is allowed is fenced now,
+		// before applyUpdates and the rest call the store (the reservation
+		// protocol at the top of this file); retireOver classifies its rows
+		// later in this batch. Only an agent line tells a mode, and such a
+		// line has made no store call by this point. What it reports is taken
+		// here for the decision; applyUpdates takes it again, to the same end.
+		b.noteReports(ups)
+		var unconfirmed *modeChange
+		if settled != nil && !mo.confirmed() {
+			unconfirmed = settled
+		}
+		b.fenceIfOver(unconfirmed, authorised, a.warm)
+	}
 	if replay {
 		a.sess.Flush(line.Time) // text of a committed past: nothing to show
-		for _, u := range ups {
-			if u.Thread != nil && u.Thread.PermMode != nil {
-				b.mode.noteReported(*u.Thread.PermMode, b.t.PermMode)
-			}
-		}
+		b.noteReports(ups)
 		if fatal != nil {
 			b.endModeWait(replay)
 		}
@@ -1257,6 +1304,12 @@ func (a *actor) applyLine(f runner.RunnerFrame) {
 		}
 		marks = append(marks, m...)
 	}
+	m, err := b.retireOwed()
+	if err != nil {
+		a.fail(err)
+		return
+	}
+	marks = append(marks, m...)
 	if err := b.settleRows(marks, &line); err != nil {
 		a.fail(err)
 		return
@@ -1510,6 +1563,9 @@ func (a *actor) handleSendResult(r sendResult) {
 		// The row's process was fenced, or the row cancelled, before the
 		// sender reserved it; whoever did that settled the row.
 	case r.err == nil:
+		if _, _, ok := parseModeRow(r.row.ID); ok {
+			a.modeSent = r.row.ID
+		}
 		// Also a row recorded unknown while this write was in flight (a
 		// permission change given up on): the acknowledgement proves it sent.
 		if err := a.settle([]mark{{row: r.row, state: store.OutboxSent, seq: r.seq}}); err != nil {
@@ -1565,6 +1621,12 @@ func (a *actor) recordFailure() {
 	b.t.LastError = "Papaya could not save this thread's progress and stopped it; it resumes from the last saved point when used again."
 	b.t.LastErrorClass = agent.FailUnknown
 	b.putItem(b.notice(noticeID(a.id, "store", a.m.cfg.NewID("n")), b.managerPos(), "warn", b.t.LastError))
+	if mc := a.givenUp; mc != nil {
+		// The durable record that this change was given up on, and withdrawn
+		// from the sender: a fresh actor gives it up again (resumeModeWait,
+		// catchUpModeLine) instead of sending it after all.
+		b.putItem(b.notice(noticeID(a.id, "mode", mc.id), b.managerPos(), "warn", msgModeTimedOut))
+	}
 	if a.commit(b) == nil {
 		a.finished = true
 	}

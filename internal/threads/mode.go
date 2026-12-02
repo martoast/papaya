@@ -84,6 +84,10 @@ const reasonModeUnconfirmed = "the agent did not confirm the permission change"
 // the transport before its deadline passed: it may have reached the agent.
 const reasonModeGivenUp = "handed to the runner before Papaya stopped waiting for the agent to confirm it"
 
+// msgModeTimedOut is the notice of a person's raise given up on at its
+// deadline, and of any change whose give-up a failed actor could not commit.
+const msgModeTimedOut = "The agent did not confirm the permission change in time; the thread keeps its previous setting."
+
 // modeRowID names the outbox row of a permission change after what it asks.
 // The row id is the agent's correlation id, so the purpose and the mode asked
 // for come back with the agent's answer, and survive a hub restart, without a
@@ -301,42 +305,86 @@ func (b *batch) resolveMode(mo *modeOutcome, live bool) *modeChange {
 }
 
 // giveUpMode ends the change in flight as not confirmed (no answer before the
-// deadline). Its row is withdrawn from the sender if the sender has not
-// reserved it yet (handoff.cancel): it is then never written and is
+// deadline). First, before any call that can block, its row is withdrawn
+// from the sender by its id (withdraw; the reservation protocol at the top of
+// actor.go): if the sender has not reserved it, it is never written and is
 // undeliverable, and the observed mode stays. A row already handed to the
 // transport (reserved, logged or acknowledged) may reach the agent: it is
 // unknown unless an acknowledgement proves it sent, and the observed mode is
-// the worse of the two.
-func (b *batch) giveUpMode() (*modeChange, []mark, error) {
-	mc := b.mode.wait
-	if mc == nil {
-		return nil, nil, nil
-	}
+// the worse of the two. A process this leaves above what it is allowed is
+// fenced at the same point (fenceIfOver). Only then is the outbox read and
+// the outcome committed.
+//
+// An error leaves the withdrawal and any fence in place and is returned for
+// the caller to fail the actor on; givenUp keeps the change, so the failure is
+// recorded with the notice that marks it given up on (recordFailure).
+func (a *actor) giveUpMode() error {
+	mc := a.mode.wait
+	authorised := a.authorised()
+	handed := a.withdraw(mc.id)
+	a.givenUp = mc
+	b := a.newBatch()
 	b.mode.wait = nil
-	a := b.a
-	rows, err := a.store().PendingOutbox(a.ctx, a.id)
-	if err != nil {
-		return nil, nil, err
-	}
-	var marks []mark
-	reached := true // a row no longer pending was acknowledged
-	for _, r := range rows {
-		if r.ID != mc.id {
-			continue
-		}
-		_, logged := a.logged[r.ID]
-		inSender := a.inflight != nil && a.inflight.ID == r.ID && a.link != nil
-		if logged || (inSender && !a.link.gate.cancel(r.ID)) {
-			marks = append(marks, mark{row: r, state: store.OutboxUnknown, reason: reasonModeGivenUp, quiet: true})
-			continue
-		}
-		reached = false
-		marks = append(marks, mark{row: r, state: store.OutboxUndeliverable, reason: reasonModeUnconfirmed, quiet: true})
-	}
-	if reached {
+	if handed {
 		b.mode.agent = b.assumeWorst(mc.target)
 	}
-	return mc, marks, nil
+	b.fenceIfOver(mc, authorised, true)
+
+	rows, err := a.store().PendingOutbox(a.ctx, a.id)
+	if err != nil {
+		return fmt.Errorf("read outbox: %w", err)
+	}
+	var marks []mark
+	if i := slices.IndexFunc(rows, func(r store.OutboxEntry) bool { return r.ID == mc.id }); i >= 0 {
+		mk := mark{row: rows[i], state: store.OutboxUndeliverable, reason: reasonModeUnconfirmed, quiet: true}
+		if handed {
+			mk.state, mk.reason = store.OutboxUnknown, reasonModeGivenUp
+		}
+		marks = append(marks, mk)
+	}
+	if !mc.fails {
+		// The notice is also the durable record that this change was given
+		// up on (catchUpModeLine, resumeModeWait).
+		b.putItem(b.notice(noticeID(a.id, "mode", mc.id), b.managerPos(), "warn", msgModeTimedOut))
+	}
+	m, err := b.modeNotConfirmed(mc, "no answer in time", authorised)
+	if err != nil {
+		return err
+	}
+	marks = append(marks, m...)
+	if m, err = b.fenceOverSetting(); err != nil {
+		return err
+	}
+	marks = append(marks, m...)
+	if m, err = b.retireOwed(); err != nil {
+		return err
+	}
+	marks = append(marks, m...)
+	if err := b.settleRows(marks, nil); err != nil {
+		return err
+	}
+	if err := a.commit(b); err != nil {
+		return err
+	}
+	a.givenUp = nil
+	a.stopRetired()
+	return nil
+}
+
+// withdraw takes row id back from the sender, if the sender has not reserved
+// it (handoff.cancel), and reports whether the row may have reached the
+// runner all the same: logged, reserved before the cancel, or acknowledged.
+// Only a row with the sender can be reserved; one not handed to it yet is
+// queued by this actor alone, which settles it before it would. withdraw
+// makes no call that can block.
+func (a *actor) withdraw(id string) (handed bool) {
+	if _, logged := a.logged[id]; logged {
+		return true
+	}
+	if a.inflight != nil && a.inflight.ID == id && a.link != nil {
+		return !a.link.gate.cancel(id)
+	}
+	return a.modeSent == id
 }
 
 // voidMode ends the change in flight because its process ended or was
@@ -464,10 +512,14 @@ func (a *actor) authorised() string {
 // above limit, through the same retirement as a protocol violation: what it
 // was not yet handed is withheld, and its stop names it, so the next run
 // starts in a new process launched in the mode it is allowed.
+//
+// The process may be fenced already by fenceIfOver, earlier in this batch:
+// its rows are then classified with the reservation captured then.
 func (b *batch) retireOver(limit, notice string) ([]mark, error) {
 	a := b.a
 	proc, observed := a.proc, b.mode.agent
-	marks, err := a.fenceWithOutbox(proc, "it may run in "+observed+", above the "+limit+" it is allowed")
+	b.owed = nil
+	marks, err := a.fenceWithOutbox(proc, overReason(observed, limit))
 	if err != nil {
 		return nil, err
 	}
@@ -477,12 +529,72 @@ func (b *batch) retireOver(limit, notice string) ([]mark, error) {
 	return marks, nil
 }
 
+// overReason is the retirement reason of a process that may run in observed,
+// above limit.
+func overReason(observed, limit string) string {
+	return "it may run in " + observed + ", above the " + limit + " it is allowed"
+}
+
+// owedRetire is a retirement decided and fenced early in a batch
+// (fenceIfOver) and classified later in it (retireOver).
+type owedRetire struct{ limit, notice string }
+
+// noteReports takes the modes the agent reported about itself in a line as
+// the observed mode (threadDelta does the same; taking one twice changes
+// nothing).
+func (b *batch) noteReports(ups []agent.Update) {
+	for _, u := range ups {
+		if u.Thread != nil && u.Thread.PermMode != nil {
+			b.mode.noteReported(*u.Thread.PermMode, b.t.PermMode)
+		}
+	}
+}
+
+// fenceIfOver fences the running process at once when what the batch now
+// knows of its mode leaves it above what it is allowed: above authorised, the
+// effective mode of the work in hand, after unconfirmed, a change made for a
+// run, was not confirmed (modeNotConfirmed); or, with setting, above the
+// setting with no change in flight (fenceOverSetting). Those two make the
+// decision again later in the batch, after calls to the store; this takes it
+// from memory alone and fences under the sender's lock before any of them
+// (the reservation protocol at the top of actor.go). retireOver then reads
+// and classifies the rows with the reservation captured here.
+func (b *batch) fenceIfOver(unconfirmed *modeChange, authorised string, setting bool) {
+	a := b.a
+	if a.proc == "" || a.retiredRunning() {
+		return
+	}
+	var o owedRetire
+	switch {
+	case unconfirmed != nil && unconfirmed.purpose != modeBySet && b.over(authorised):
+		o = owedRetire{limit: authorised, notice: noticeID(a.id, "mode", unconfirmed.id)}
+	case setting && b.mode.wait == nil && b.over(b.t.PermMode):
+		o = owedRetire{limit: b.t.PermMode, notice: noticeID(a.id, "over", a.proc)}
+	default:
+		return
+	}
+	a.fenceNow(a.proc, overReason(b.mode.agent, o.limit))
+	b.owed = &o
+}
+
+// retireOwed classifies a retirement fenced by fenceIfOver that neither
+// modeNotConfirmed nor fenceOverSetting took up. They decide on the same
+// state, so this only keeps a fence from going unclassified should they ever
+// drift apart.
+func (b *batch) retireOwed() ([]mark, error) {
+	if b.owed == nil {
+		return nil, nil
+	}
+	return b.retireOver(b.owed.limit, b.owed.notice)
+}
+
 // fenceOverSetting retires the running process when it may run above the
 // setting with no change in flight, whatever made it so: the agent's own
-// report, an answer naming another mode, or a change given up on.
+// report, an answer naming another mode, or a change given up on. A process
+// fenceIfOver fenced for this in the same batch is retired here too.
 func (b *batch) fenceOverSetting() ([]mark, error) {
 	a := b.a
-	if a.proc == "" || a.retiredRunning() || b.mode.wait != nil || !b.over(b.t.PermMode) {
+	if a.proc == "" || (a.retiredRunning() && b.owed == nil) || b.mode.wait != nil || !b.over(b.t.PermMode) {
 		return nil, nil
 	}
 	return b.retireOver(b.t.PermMode, noticeID(a.id, "over", a.proc))
@@ -593,14 +705,16 @@ func (a *actor) requestMode(purpose, target string) error {
 // resumeModeWait finds, once the session has caught up after a restart, a
 // change written for the running process and never handed to the runner: the
 // work behind it waits for it as before the restart. One handed to the runner
-// was seen in the log and is already being waited for.
+// was seen in the log and is already being waited for. One whose notice is
+// stored was given up on at its deadline by an actor that failed before
+// committing the rest: it is given up on again at once.
 func (a *actor) resumeModeWait() error {
 	if a.mode.wait != nil || a.proc == "" {
 		return nil
 	}
 	rows, err := a.store().PendingOutbox(a.ctx, a.id)
 	if err != nil {
-		return err
+		return fmt.Errorf("read outbox: %w", err)
 	}
 	for i := len(rows) - 1; i >= 0; i-- {
 		r := rows[i]
@@ -609,6 +723,17 @@ func (a *actor) resumeModeWait() error {
 		}
 		if mc := newModeChange(r.ID, r.Proc, a.thread.PermMode); mc != nil {
 			a.mode.wait = mc
+			// An actor that gave this change up at its deadline and failed
+			// before committing that stored its notice with the failure: it is
+			// given up again now, before anything is dispatched, and is never
+			// sent after all.
+			_, err := a.store().GetItem(a.ctx, noticeID(a.id, "mode", mc.id))
+			switch {
+			case err == nil:
+				return a.giveUpMode()
+			case !errors.Is(err, store.ErrNotFound):
+				return fmt.Errorf("read the notice of %s: %w", mc.id, err)
+			}
 			a.syncModeTimer()
 			return nil
 		}
@@ -643,38 +768,9 @@ func (a *actor) modeDeadline() {
 	if a.broken != nil || a.mode.wait == nil {
 		return
 	}
-	authorised := a.authorised()
-	b := a.newBatch()
-	mc, marks, err := b.giveUpMode()
-	if err != nil {
+	if err := a.giveUpMode(); err != nil {
 		a.fail(err)
 		return
 	}
-	if !mc.fails {
-		// The notice is also the durable record that this change was given
-		// up on (catchUpModeLine).
-		b.putItem(b.notice(noticeID(a.id, "mode", mc.id), b.managerPos(), "warn",
-			"The agent did not confirm the permission change in time; the thread keeps its previous setting."))
-	}
-	m, err := b.modeNotConfirmed(mc, "no answer in time", authorised)
-	if err != nil {
-		a.fail(err)
-		return
-	}
-	marks = append(marks, m...)
-	if m, err = b.fenceOverSetting(); err != nil {
-		a.fail(err)
-		return
-	}
-	marks = append(marks, m...)
-	if err := b.settleRows(marks, nil); err != nil {
-		a.fail(err)
-		return
-	}
-	if err := a.commit(b); err != nil {
-		a.fail(err)
-		return
-	}
-	a.stopRetired()
 	a.pump()
 }
