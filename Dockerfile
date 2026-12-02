@@ -14,6 +14,7 @@ RUN npm run build
 # joining the tailnet in-process instead of running tailscaled.
 FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS build
 ARG TARGETOS TARGETARCH
+ARG PAPAYA_VERSION=0.1.0
 RUN apk add --no-cache git
 WORKDIR /src
 
@@ -25,7 +26,34 @@ COPY --from=web /w/dist ./web/dist
 
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /papaya ./cmd/papaya
+    CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} \
+    go build -trimpath \
+    -ldflags="-s -w -X github.com/martoast/papaya/internal/version.Version=${PAPAYA_VERSION}" \
+    -o /papaya ./cmd/papaya
+
+# --- runner binaries (optional; 0 bytes added when INCLUDE_RUNNER=0) ---
+FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS runners
+ARG PAPAYA_VERSION=0.1.0
+ARG INCLUDE_RUNNER=0
+WORKDIR /src
+
+COPY go.mod go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
+
+COPY . .
+
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    mkdir -p /runners && \
+    if [ "${INCLUDE_RUNNER}" = "1" ]; then \
+      for target in linux/amd64 linux/arm64 darwin/arm64; do \
+        os=${target%/*}; arch=${target#*/}; \
+        CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" \
+          go build -trimpath \
+          -ldflags="-s -w -X github.com/martoast/papaya/internal/version.Version=${PAPAYA_VERSION}" \
+          -o "/runners/papaya-runner-${os}-${arch}" ./cmd/papaya-runner; \
+      done; \
+    fi
 
 # --- runtime ---
 # alpine rather than scratch: CA certificates are needed to reach the Tailscale
@@ -33,10 +61,11 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 FROM alpine:3.20
 RUN apk add --no-cache ca-certificates \
  && adduser -D -u 10001 papaya \
- && mkdir -p /var/lib/papaya /etc/papaya \
+ && mkdir -p /var/lib/papaya /etc/papaya /usr/local/share/papaya/runners \
  && chown -R papaya /var/lib/papaya
 
 COPY --from=build /papaya /usr/local/bin/papaya
+COPY --from=runners /runners/ /usr/local/share/papaya/runners/
 
 USER papaya
 

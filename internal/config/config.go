@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/martoast/papaya/internal/runnerbin"
 )
 
 // Config is the fully validated runtime configuration.
@@ -100,6 +102,11 @@ type Config struct {
 	InsecureSkipHostKey bool
 
 	DetachedTTL time.Duration
+
+	// RunnerBinDir is the directory containing pre-built papaya-runner binaries
+	// (papaya-runner-<os>-<arch>) that the hub uploads via EnsureBinary.
+	// Defaults to runnerbin.DefaultDir ("/usr/local/share/papaya/runners").
+	RunnerBinDir string
 }
 
 // Load reads configuration from the process environment.
@@ -217,6 +224,11 @@ func loadFrom(get func(string) string) (*Config, error) {
 		bind(err)
 	} else if c.DetachedTTL <= 0 {
 		bind(errors.New("PAPAYA_DETACHED_TTL must be positive"))
+	}
+
+	c.RunnerBinDir = strings.TrimSpace(get("PAPAYA_RUNNER_BIN_DIR"))
+	if c.RunnerBinDir == "" {
+		c.RunnerBinDir = runnerbin.DefaultDir
 	}
 
 	// No TS_AUTHKEY is not an error any more: papaya prints a "Sign in with

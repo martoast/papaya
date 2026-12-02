@@ -63,5 +63,8 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            PAPAYA_VERSION=${{ steps.meta.outputs.version }}
+            INCLUDE_RUNNER=1
           cache-from: type=gha
           cache-to: type=gha,mode=max
