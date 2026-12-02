@@ -432,3 +432,16 @@ func TestFixtureCheckerRejects(t *testing.T) {
 		}
 	}
 }
+
+// The hello frame is read by the browser field by field: its JSON names are
+// part of the contract, and an empty model list is a list, never null.
+func TestHelloFrameShape(t *testing.T) {
+	b, err := json.Marshal(HelloFrame{Type: FrameHello, Capabilities: Capabilities{CommandStatus: true, Models: []string{}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = `{"type":"hello","capabilities":{"commandStatus":true,"planMode":false,"steer":false,"queueEdit":false,"attachments":false,"approveHere":false,"models":[]}}`
+	if string(b) != want {
+		t.Fatalf("hello frame:\n got %s\nwant %s", b, want)
+	}
+}
