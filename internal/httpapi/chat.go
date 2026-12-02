@@ -581,9 +581,11 @@ func (c *Chat) DispatchGate(ctx context.Context, d threads.DispatchInfo) (releas
 //     either: the change may have removed its sender, and the gate cannot
 //     tell which change it was, so it takes the stricter reading;
 //   - a row the manager wrote on its own (store.AuthorityNone, no version:
-//     an initialize line, a queued message started when the run before it
-//     ended, a mode change for a run) has no caller whose authority could
-//     end, and keeps the machine checks only;
+//     the initialize line of a process) has no caller whose authority could
+//     end, and keeps the machine checks only; the lines the manager writes
+//     on a queued run's behalf (its turn, the permission change made for
+//     it) carry the run's sender's authorisation (agent.Run Decider) and are
+//     judged as that sender's;
 //   - a row whose authority is not recorded (store.AuthorityUnknown: stored
 //     before the store kept it) or is anything else is refused.
 //
