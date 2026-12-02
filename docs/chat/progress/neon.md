@@ -113,5 +113,18 @@ Addressed every finding in `origin/chat-qa:docs/chat/reviews/chat-infra-7871ce3.
     - Results: `gofmt -l cmd/papaya-runner` empty; `go vet` clean; `PASS` (`ok github.com/martoast/papaya/cmd/papaya-runner 7.503s`, incl. `TestCorrelatedStopAckAndStaleRefusal` and `TestListIsReadOnlyAndDoesNotTruncateTornTail`); `PASS` (`ok github.com/martoast/papaya/test/arch 0.306s`, all 7 arch tests)
     - Exit status: `0`
 
+- **Git checkpoints, diffs & safe revert (`internal/gitx`) — isolated candidate on `chat-infra-gitx` (code commit `febf644`, merged `origin/chat` `5969512`):**
+  - Implemented `internal/gitx/gitx.go` and `internal/gitx/gitx_test.go` per `docs/chat/07-git.md`:
+    - `TransportAcquirer` interface (with `Pool` fallback) for verified SSH transport acquisition, plus `openExecContext` bounding SSH session/exec setup and draining stdout/stderr after `LimitReader`.
+    - `Checkpoint`: one shell script over `sshx.OpenExec` using `umask 077`, private `mktemp -d` (`GIT_INDEX_FILE="$tmp_dir/index"` cleaned via `trap EXIT`), fallback `GIT_AUTHOR_*`/`GIT_COMMITTER_*`, hidden ref `refs/papaya/checkpoints/<thread>/<run>-<phase>`, 5 s default timeout for `before`, never modifying the user's branch, `HEAD`, or real staging index; maps non-repo to `ErrNotGitRepo`.
+    - `DiffSummary` (`--no-renames --numstat` + `--name-status` → `[]agent.CheckpointFile`) and `DiffPatch` (bounded to 8 MiB).
+    - `PreviewRevert` (temp index diff against `targetRef` without mutating worktree/index; maps missing ref to `ErrRefNotFound`).
+    - `Revert`: refuses with `ErrRevertUnsafe` when `liveThreadsInCwd > 1`, verifies `targetRef` exists (`ErrRefNotFound`) before taking a `pre-revert` safety checkpoint, restores worktree (`git restore --source <ref> --worktree --staged -- .`, `git clean -fd -- .`, `git reset -q` guarded for unborn `HEAD`).
+    - `DeleteThreadCheckpoints`: removes all `refs/papaya/checkpoints/<thread>/*`.
+  - Verification evidence (tested on `febf644`, uncached `-count=1`, behind `/tmp/papaya-chat-build.lock`):
+    - Command: `flock /tmp/papaya-chat-build.lock nice -n 15 docker run --rm --cpus 1.5 -e GOFLAGS=-buildvcs=false -e GOCACHE=/cache/build -e GOMODCACHE=/cache/mod -v papaya-chat-gocache:/cache -v "$PWD":/src -w /src golang:1.26 sh -c 'gofmt -l internal/gitx && test -z "$(gofmt -l internal/gitx)" && go vet ./internal/gitx/... && go test -race -count=1 -timeout 90s -v ./internal/gitx/... && go test -count=1 -timeout 60s -v ./test/arch/...'`
+    - Results: `gofmt -l internal/gitx` empty; `go vet` clean; `PASS` (`ok github.com/martoast/papaya/internal/gitx 1.742s`, all 3 suites via fake sshd + temp git repos); `PASS` (`ok github.com/martoast/papaya/test/arch 0.338s`, all 7 arch tests)
+    - Exit status: `0`
+
 ## Blocked
 - None.
