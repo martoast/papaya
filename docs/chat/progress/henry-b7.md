@@ -901,3 +901,34 @@ Undo checks (narrow `-run`, each fix removed alone, then restored):
 The four new httpapi tests 100 times under `-race`, and the cmd test 100
 times: ok (26.5 s, 1.6 s). Then the full command twice in a row; the results
 are below.
+
+Both full runs: gofmt and vet clean, and every package ok:
+
+```
+ok  github.com/martoast/papaya/internal/httpapi
+ok  github.com/martoast/papaya/internal/hub
+ok  github.com/martoast/papaya/internal/setup
+ok  github.com/martoast/papaya/internal/tsnode
+ok  github.com/martoast/papaya/internal/threads
+ok  github.com/martoast/papaya/internal/threads/memstore
+ok  github.com/martoast/papaya/internal/store
+ok  github.com/martoast/papaya/internal/sshx
+ok  github.com/martoast/papaya/internal/runner
+ok  github.com/martoast/papaya/internal/agent
+ok  github.com/martoast/papaya/internal/agent/claude
+ok  github.com/martoast/papaya/internal/config
+ok  github.com/martoast/papaya/cmd/papaya
+ok  github.com/martoast/papaya/test/arch
+ok  github.com/martoast/papaya/test
+ok  github.com/martoast/papaya/test/fakeagent
+```
+
+**Limits that remain.** Those of the fourth revision, plus:
+- The hub applies operator requests only at a verification pass. Nothing
+  wakes it when a request is queued, so the command tells the operator to
+  restart Papaya or wait up to 10 minutes.
+- An operator acceptance whose machine never answers stays queued until it
+  is superseded (for example by a removal); it is retried on every pass.
+- A machine with no record at start is still identified inline on first
+  need rather than in the start-up pass. It is untrusted until then, exactly
+  like a machine with a record.
