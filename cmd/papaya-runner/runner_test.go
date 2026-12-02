@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -2056,4 +2058,75 @@ func TestOversizeSingleLineAboveQueueBudgetDelivered(t *testing.T) {
 
 	require.NoError(t, writeFrame(c, runner.HubFrame{Kind: "stop", Force: true}))
 	require.NoError(t, <-done)
+}
+
+// TestStartReturnsPromptlyAndAgentInheritsOnlyStdioFDs is a regression test for
+// the ready-pipe fd-3 leak: `papaya-runner start` must return promptly while
+// the agent stays alive, and on Linux the agent process must inherit ONLY
+// stdin (0), stdout (1), and stderr (2) — never the ready pipe, runner.sock,
+// runner.lock, or log files.
+func TestStartReturnsPromptlyAndAgentInheritsOnlyStdioFDs(t *testing.T) {
+	binDir := t.TempDir()
+	bin := filepath.Join(binDir, "papaya-runner")
+	build := exec.Command("go", "build", "-o", bin, ".")
+	out, err := build.CombinedOutput()
+	require.NoError(t, err, "build papaya-runner: %s", string(out))
+
+	// Short path under /tmp for Unix socket sun_path limit.
+	stateDir, err := os.MkdirTemp("/tmp", "pr-fd-")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(stateDir) })
+	require.NoError(t, os.Chmod(stateDir, 0o700))
+
+	projDir := filepath.Join(stateDir, "proj")
+	require.NoError(t, os.MkdirAll(projDir, 0o700))
+
+	specBytes, err := json.Marshal(runner.Spec{
+		Thread: "t_fd_check",
+		Agent:  "fake",
+		Argv:   []string{"/bin/sh", "-c", "sleep 30"},
+		Cwd:    projDir,
+	})
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	startCmd := exec.CommandContext(ctx, bin, "--state-dir", stateDir, "start", "--thread", "t_fd_check", "--spec", "-")
+	startCmd.Stdin = bytes.NewReader(specBytes)
+	startOut, err := startCmd.CombinedOutput()
+	require.NoError(t, err, "papaya-runner start failed or timed out: %s", string(startOut))
+
+	t.Cleanup(func() {
+		stopCtx, stopCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stopCancel()
+		_ = exec.CommandContext(stopCtx, bin, "--state-dir", stateDir, "stop", "--thread", "t_fd_check", "--force").Run()
+	})
+
+	var resp struct {
+		OK       bool `json:"ok"`
+		AgentPID int  `json:"agentPid"`
+	}
+	require.NoError(t, json.Unmarshal(bytes.TrimSpace(startOut), &resp))
+	require.True(t, resp.OK)
+	require.Greater(t, resp.AgentPID, 0)
+
+	if runtime.GOOS == "linux" {
+		entries, err := os.ReadDir(fmt.Sprintf("/proc/%d/fd", resp.AgentPID))
+		require.NoError(t, err)
+		var fds []string
+		for _, e := range entries {
+			fds = append(fds, e.Name())
+		}
+		sort.Strings(fds)
+		require.Equal(t, []string{"0", "1", "2"}, fds,
+			"agent process must inherit only stdin/stdout/stderr, got fds %v", fds)
+	}
+
+	// Cleanly stop the runner.
+	stopCtx, stopCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stopCancel()
+	stopOut, err := exec.CommandContext(stopCtx, bin, "--state-dir", stateDir, "stop", "--thread", "t_fd_check", "--force").CombinedOutput()
+	require.NoError(t, err, "stop failed: %s", string(stopOut))
+	require.Contains(t, string(stopOut), `"stopped"`)
 }

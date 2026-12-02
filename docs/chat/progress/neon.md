@@ -87,5 +87,14 @@ Addressed every finding in `origin/chat-qa:docs/chat/reviews/chat-infra-7871ce3.
       - Command: `flock /tmp/papaya-chat-build.lock nice -n 15 docker run --rm --cpus 1.5 -e GOFLAGS=-buildvcs=false -e GOCACHE=/cache/build -e GOMODCACHE=/cache/mod -v papaya-chat-gocache:/cache -v "$PWD":/src -w /src golang:1.26 sh -c 'gofmt -l cmd internal test | head; go build ./... && GOOS=darwin GOARCH=arm64 go build -o /dev/null ./cmd/papaya-runner/ && go vet ./cmd/papaya-runner/... && go test -race -count=1 ./cmd/papaya-runner/... && go test -count=1 ./test/arch/... && go test -race -count=1 ./internal/hub/... ./internal/sshx/...'`
       - Result of each run: `gofmt -l` empty, linux and darwin/arm64 builds and vet clean; exit status `0`. Runs: runner 4.929s / 4.962s / 4.956s. Last run: `ok cmd/papaya-runner 4.956s`, `ok test/arch 0.224s`, `ok internal/hub 1.067s`, `ok internal/sshx 8.391s`, exit `0`.
 
+- **B2 fix (`cmd/papaya-runner`) — ready-pipe fd-3 CLOEXEC & bounded `start` read on `chat-infra-b2fix` (code commit `59a978f`, based on `origin/chat` `f972bba`):**
+  - `cmdServe` (`cmd/papaya-runner/main.go`): calls `syscall.CloseOnExec(3)` before wrapping fd 3 so the spawned agent child never inherits the ready pipe write end.
+  - `cmdStart` (`cmd/papaya-runner/main.go`): uses bounded single-line `readLineLimited(bufio.NewReaderSize(pr, 4096), 64<<10)` instead of `io.ReadAll(pr)` so `start` returns as soon as `_serve` writes the ready frame.
+  - Regression test (`cmd/papaya-runner/runner_test.go`): `TestStartReturnsPromptlyAndAgentInheritsOnlyStdioFDs` builds the real `papaya-runner`, runs `start` with a long-lived agent under a 5 s deadline, and inspects `/proc/<agentPid>/fd` on Linux to assert the agent inherits ONLY `["0", "1", "2"]` (no ready pipe, `runner.sock`, `runner.lock`, or log files).
+  - Verification evidence (tested on `59a978f`, uncached `-count=1`, behind `/tmp/papaya-chat-build.lock`):
+    - Command: `docker run --rm --cpus 1.5 -e GOFLAGS=-buildvcs=false -e GOCACHE=/cache/build -e GOMODCACHE=/cache/mod -v papaya-chat-gocache:/cache -v "$PWD":/src -w /src golang:1.26 sh -c 'go vet ./cmd/papaya-runner/... && go test -race -count=1 -timeout 60s -v ./cmd/papaya-runner/... && go test -count=1 -timeout 60s -v ./test/arch/...'`
+    - Results: `go vet` clean; `PASS` (`ok github.com/martoast/papaya/cmd/papaya-runner 6.170s`, incl. `TestStartReturnsPromptlyAndAgentInheritsOnlyStdioFDs`); `PASS` (`ok github.com/martoast/papaya/test/arch 0.290s`, all 7 arch tests)
+    - Exit status: `0`
+
 ## Blocked
 - None.
