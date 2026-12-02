@@ -30,6 +30,13 @@ var (
 	// taken over writer ownership for this thread.
 	ErrReadOnly = errors.New("runner: attach superseded by newer generation")
 
+	// ErrStaleProcess is returned when a write names an agent process instance
+	// that is no longer the running one.
+	ErrStaleProcess = errors.New("runner: write is for an earlier agent process")
+
+	// ErrClosing is returned when a write races an idle close (12 R6).
+	ErrClosing = errors.New("runner: agent is closing")
+
 	// ErrStopped is returned when writing to a runner whose agent has exited.
 	ErrStopped = errors.New("runner: agent is stopped")
 
@@ -91,6 +98,7 @@ type RunnerFrame struct {
 	State    State  `json:"state,omitempty"`
 	LastSeq  int64  `json:"lastSeq,omitempty"`
 	AgentPID int    `json:"agentPid,omitempty"`
+	Proc     int64  `json:"proc,omitempty"` // agent process instance; rises on every agent start
 
 	// line / synced / ack
 	Seq  int64           `json:"seq,omitempty"`
@@ -126,7 +134,9 @@ type HubFrame struct {
 	// attach
 	Gen int64 `json:"gen,omitempty"`
 
-	// write
+	// write. Proc names the agent process instance this line is for (12 R1);
+	// the runner refuses a write for any other instance.
+	Proc   int64           `json:"proc,omitempty"`
 	ID     string          `json:"id,omitempty"`
 	Line   json.RawMessage `json:"line,omitempty"`
 	Redact []string        `json:"redact,omitempty"` // JSON Pointer paths replaced with "[redacted]" in log
@@ -171,7 +181,10 @@ type Conn interface {
 	// id is an idempotency key deduplicated by the runner.
 	// redact lists JSON Pointer paths scrubbed before writing to events.*.ndjson.
 	// Returns the sequence number assigned to the logged hub line.
-	Write(ctx context.Context, id string, line json.RawMessage, redact []string) (int64, error)
+	// proc is the agent process instance the line is for; ErrStaleProcess if
+	// the runner is on another one. An ack means durably logged and fully
+	// written to that process's stdin, nothing more (12 R1).
+	Write(ctx context.Context, proc int64, id string, line json.RawMessage, redact []string) (int64, error)
 
 	// SetIdleOK updates the hub's hint on whether idle-closing the agent is safe.
 	SetIdleOK(ctx context.Context, ok bool) error

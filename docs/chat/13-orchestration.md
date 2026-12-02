@@ -115,6 +115,27 @@ to N helpers on this machine at my permission level or lower`.
    reviewer by the file-based route used tonight; a proper cross-owner member
    needs the consent design.
 
+### Starting a team is not one step
+
+From Neon's review of the runner and storage side:
+
+- **Preflight before the card.** Before the person sees a team card, the hub
+  checks each proposed member: the agent kind is installed and signed in on
+  that machine, a slot is free under the machine's agent cap, there is disk
+  for a worktree. Failures show on the card next to the member, not after
+  Start.
+- **Members start one at a time per machine.** Worktree creation and agent
+  start are serialised per machine so four members do not stampede a small
+  box. Each member has a provisioning state on the card: pending, starting,
+  running, failed (with the reason and Retry).
+- **A partly started team is a valid state.** The lead is told which members
+  are running and which failed; it can proceed, or ask for a replacement.
+- **One writer per folder.** Two members that write may not share a folder
+  unless each has its own worktree. The hub refuses the proposal otherwise.
+- **The budget is enforced.** When `maxHours` is reached the hub pauses the
+  team (no new turns start; running turns finish), tells the lead and the
+  person, and offers Extend or Stop.
+
 ## 13.5 Templates
 
 A team that worked can be saved as a template: roles, agent kinds, models,
