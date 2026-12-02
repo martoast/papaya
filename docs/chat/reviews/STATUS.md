@@ -15,9 +15,9 @@ QA tracking starts at `7063cc1`. States track package review progress, including
 | B5 | accepted |
 | B6 | changes requested |
 | B7 | not started |
-| U1 | not started |
-| U2 | not started |
-| U3 | not started |
+| U1 | changes requested |
+| U2 | changes requested |
+| U3 | changes requested |
 | U4 | not started |
 | U5 | not started |
 | U6 | not started |
@@ -59,3 +59,5 @@ B2 runner-only `983ea19` is isolated correctly. The runner code is identical to 
 B4 `31b4d95` remains under changes requested for private-path ancestor validation. B2 `4353d02` remains under changes requested for safe fallback Stop and conclusive group-drain verification.
 
 B6 `c454efd` needs changes in full-access command gating, mode-change dispatch, Fatal sender fencing, reconnect-before-start and durable progress cursors.
+
+UI `59914f0` (U1–U3) needs changes to production fixture gating, subscription lifecycle, touch targets and checklist evidence. The Markdown rendering approach is accepted.
