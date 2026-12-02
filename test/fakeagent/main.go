@@ -1,7 +1,8 @@
 // Command fakeagent is a deterministic test agent that speaks Claude Code's
 // stream-json protocol by replaying recordings from internal/agent/claude/testdata
-// (or synthesizing valid turns when no fixture is given), answering control
-// requests, and exposing fault-injection switches for end-to-end tests.
+// in strict oracle mode (or running in explicit synthetic mode when no fixture
+// is configured), answering control requests, and exposing fault-injection
+// switches for end-to-end tests.
 package main
 
 import (
@@ -21,6 +22,7 @@ import (
 
 type config struct {
 	fixture    string
+	synthetic  bool
 	delay      time.Duration
 	fast       bool
 	slowBoot   time.Duration
@@ -28,6 +30,8 @@ type config struct {
 	crashCode  int
 	hangStop   bool
 	sessionID  string
+	permMode   string
+	model      string
 }
 
 type recordedLine struct {
@@ -40,6 +44,16 @@ type scriptStep struct {
 	inSubtype string // for control_request: "initialize", "interrupt", etc.
 	inRaw     json.RawMessage
 	outs      []json.RawMessage
+}
+
+type controlRespEnv struct {
+	Type     string `json:"type"`
+	Response struct {
+		Subtype   string         `json:"subtype"`
+		RequestID string         `json:"request_id"`
+		Error     string         `json:"error"`
+		Response  map[string]any `json:"response"`
+	} `json:"response"`
 }
 
 func main() {
@@ -56,9 +70,12 @@ func main() {
 func parseConfig(args []string) config {
 	cfg := config{
 		fixture:   os.Getenv("FAKEAGENT_FIXTURE"),
+		synthetic: os.Getenv("FAKEAGENT_SYNTHETIC") == "1" || strings.EqualFold(os.Getenv("FAKEAGENT_SYNTHETIC"), "true"),
 		fast:      os.Getenv("FAKEAGENT_FAST") == "1" || strings.EqualFold(os.Getenv("FAKEAGENT_FAST"), "true"),
 		hangStop:  os.Getenv("FAKEAGENT_HANG_STOP") == "1" || strings.EqualFold(os.Getenv("FAKEAGENT_HANG_STOP"), "true"),
 		crashCode: 1,
+		permMode:  "default",
+		model:     "fake-model",
 	}
 	if d, err := time.ParseDuration(os.Getenv("FAKEAGENT_DELAY")); err == nil && d > 0 {
 		cfg.delay = d
@@ -94,6 +111,8 @@ func parseConfig(args []string) config {
 		switch key {
 		case "--fixture":
 			cfg.fixture = nextVal()
+		case "--synthetic":
+			cfg.synthetic = true
 		case "--delay":
 			if d, err := time.ParseDuration(nextVal()); err == nil {
 				cfg.delay = d
@@ -116,9 +135,17 @@ func parseConfig(args []string) config {
 			cfg.hangStop = true
 		case "--session-id", "--resume":
 			cfg.sessionID = nextVal()
-		// Tolerate Claude CLI flags with values.
+		case "--permission-mode":
+			if v := nextVal(); v != "" {
+				cfg.permMode = v
+			}
+		case "--model":
+			if v := nextVal(); v != "" {
+				cfg.model = v
+			}
+		// Tolerate remaining Claude CLI flags with values.
 		case "--output-format", "--input-format", "--permission-prompt-tool",
-			"--permission-mode", "--model", "--effort", "--add-dir":
+			"--effort", "--add-dir":
 			_ = nextVal()
 		// Tolerate boolean Claude CLI flags.
 		case "--verbose", "--include-partial-messages", "--allow-dangerously-skip-permissions":
@@ -145,18 +172,23 @@ func loadScript(path string) ([]scriptStep, error) {
 
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 64*1024), 32<<20)
+	lineNum := 0
 	for sc.Scan() {
+		lineNum++
 		line := bytes.TrimSpace(sc.Bytes())
 		if len(line) == 0 {
 			continue
 		}
 		var rec recordedLine
 		if err := json.Unmarshal(line, &rec); err != nil {
-			return nil, fmt.Errorf("parse fixture line: %w", err)
+			return nil, fmt.Errorf("fixture line %d: parse error: %w", lineNum, err)
 		}
 		switch rec.Dir {
 		case "in":
 			typ, sub := classifyMessage(rec.Line)
+			if typ == "" {
+				return nil, fmt.Errorf("fixture line %d: input record missing type", lineNum)
+			}
 			steps = append(steps, scriptStep{
 				inType:    typ,
 				inSubtype: sub,
@@ -169,6 +201,8 @@ func loadScript(path string) ([]scriptStep, error) {
 				cur = &steps[len(steps)-1]
 			}
 			cur.outs = append(cur.outs, append(json.RawMessage(nil), rec.Line...))
+		default:
+			return nil, fmt.Errorf("fixture line %d: invalid dir %q (must be \"in\" or \"out\")", lineNum, rec.Dir)
 		}
 	}
 	if err := sc.Err(); err != nil {
@@ -199,6 +233,62 @@ func extractRequestIDAndUUID(raw json.RawMessage) (reqID, uuid string) {
 	return env.RequestID, env.UUID
 }
 
+// isAllowedOutOfBandControl returns true for read-only/settings control
+// requests that may legitimately arrive out-of-band while not awaiting a
+// scripted control_response.
+func isAllowedOutOfBandControl(subtype string) bool {
+	switch subtype {
+	case "get_context_usage", "mcp_status", "set_model", "set_permission_mode", "mcp_set_servers":
+		return true
+	default:
+		return false
+	}
+}
+
+// validateControlResponse enforces strict oracle matching for a scripted
+// control_response step: valid JSON, matching request_id, matching subtype,
+// matching behavior ("allow"/"deny") when present, and updatedInput shape when
+// expected by the recording.
+func validateControlResponse(expectedRaw, actualRaw json.RawMessage) error {
+	var exp, act controlRespEnv
+	if err := json.Unmarshal(expectedRaw, &exp); err != nil {
+		return fmt.Errorf("malformed expected control_response in fixture: %w", err)
+	}
+	if err := json.Unmarshal(actualRaw, &act); err != nil {
+		return fmt.Errorf("malformed control_response: %w", err)
+	}
+	if act.Type != "control_response" {
+		return fmt.Errorf("expected control_response, got type %q", act.Type)
+	}
+	if act.Response.RequestID == "" || act.Response.RequestID != exp.Response.RequestID {
+		return fmt.Errorf("control_response request_id %q != expected %q", act.Response.RequestID, exp.Response.RequestID)
+	}
+	if act.Response.Subtype != exp.Response.Subtype {
+		return fmt.Errorf("control_response subtype %q != expected %q", act.Response.Subtype, exp.Response.Subtype)
+	}
+	if expBeh, ok := exp.Response.Response["behavior"].(string); ok && expBeh != "" {
+		actBeh, _ := act.Response.Response["behavior"].(string)
+		if actBeh != expBeh {
+			return fmt.Errorf("control_response behavior %q != expected %q", actBeh, expBeh)
+		}
+	}
+	if expUpd, ok := exp.Response.Response["updatedInput"].(map[string]any); ok && len(expUpd) > 0 {
+		actUpd, ok := act.Response.Response["updatedInput"].(map[string]any)
+		if !ok || len(actUpd) == 0 {
+			return errors.New("control_response missing required updatedInput object")
+		}
+	}
+	return nil
+}
+
+type synthState struct {
+	sessionID    string
+	currentMode  string
+	currentModel string
+	turnNum      int
+	initEmitted  bool
+}
+
 func run(cfg config, stdin io.Reader, stdout, _ io.Writer) (int, error) {
 	if cfg.hangStop {
 		// Trap and ignore SIGINT/SIGTERM so the runner must escalate to SIGKILL.
@@ -211,6 +301,9 @@ func run(cfg config, stdin io.Reader, stdout, _ io.Writer) (int, error) {
 	if err != nil {
 		return 1, err
 	}
+	// Scripted oracle mode whenever a fixture is provided (unless --synthetic is
+	// explicitly set alongside empty fixture).
+	scripted := cfg.fixture != ""
 
 	if cfg.slowBoot > 0 {
 		time.Sleep(cfg.slowBoot)
@@ -257,6 +350,11 @@ func run(cfg config, stdin io.Reader, stdout, _ io.Writer) (int, error) {
 	if sessionID == "" {
 		sessionID = "00000000-0000-4000-8000-000000000001"
 	}
+	synth := &synthState{
+		sessionID:    sessionID,
+		currentMode:  cfg.permMode,
+		currentModel: cfg.model,
+	}
 
 	sc := bufio.NewScanner(stdin)
 	sc.Buffer(make([]byte, 64*1024), 32<<20)
@@ -266,31 +364,82 @@ func run(cfg config, stdin io.Reader, stdout, _ io.Writer) (int, error) {
 			continue
 		}
 		msgType, subtype := classifyMessage(raw)
+		if msgType == "" {
+			return 1, fmt.Errorf("malformed input JSON at step %d", stepIdx+1)
+		}
 		reqID, userUUID := extractRequestIDAndUUID(raw)
 
-		// Match current script step if compatible.
-		if stepIdx < len(steps) && stepMatches(steps[stepIdx], msgType, subtype) {
+		if scripted {
+			if stepIdx >= len(steps) {
+				if msgType == "control_request" && isAllowedOutOfBandControl(subtype) {
+					crashed, err := emit(synth.controlResponse(reqID, subtype, raw))
+					if err != nil {
+						return 1, err
+					}
+					if crashed {
+						return cfg.crashCode, nil
+					}
+					continue
+				}
+				return 1, fmt.Errorf("unexpected %s(%s) after final fixture step %d", msgType, subtype, len(steps))
+			}
+
 			st := steps[stepIdx]
-			stepIdx++
-			for _, out := range st.outs {
-				patched := patchOutLine(out, reqID, userUUID, cfg.sessionID)
-				crashed, err := emit(patched)
+			if st.inType == "control_response" {
+				// While a scripted approval/question response is pending, enforce
+				// strict oracle validation: wrong ID, wrong decision, malformed
+				// body, or an unexpected user turn MUST fail without releasing
+				// the scripted success output.
+				if err := validateControlResponse(st.inRaw, raw); err != nil {
+					return 1, fmt.Errorf("step %d: %w", stepIdx+1, err)
+				}
+				stepIdx++
+				for _, out := range st.outs {
+					crashed, err := emit(patchOutLine(out, reqID, userUUID, cfg.sessionID))
+					if err != nil {
+						return 1, err
+					}
+					if crashed {
+						return cfg.crashCode, nil
+					}
+				}
+				continue
+			}
+
+			if stepMatches(st, msgType, subtype) {
+				stepIdx++
+				for _, out := range st.outs {
+					crashed, err := emit(patchOutLine(out, reqID, userUUID, cfg.sessionID))
+					if err != nil {
+						return 1, err
+					}
+					if crashed {
+						return cfg.crashCode, nil
+					}
+				}
+				continue
+			}
+
+			// Deliberate exception: supported out-of-band controls when not
+			// awaiting a scripted control_response.
+			if msgType == "control_request" && isAllowedOutOfBandControl(subtype) {
+				crashed, err := emit(synth.controlResponse(reqID, subtype, raw))
 				if err != nil {
 					return 1, err
 				}
 				if crashed {
 					return cfg.crashCode, nil
 				}
+				continue
 			}
-			continue
+
+			return 1, fmt.Errorf("step %d: expected %s(%s), got %s(%s)", stepIdx+1, st.inType, st.inSubtype, msgType, subtype)
 		}
 
-		// Out-of-band control_request or synthetic fallback when no fixture
-		// (or after fixture steps are exhausted).
+		// Explicit synthetic mode (no --fixture).
 		switch msgType {
 		case "control_request":
-			resp := synthesizeControlResponse(reqID, subtype)
-			crashed, err := emit(resp)
+			crashed, err := emit(synth.controlResponse(reqID, subtype, raw))
 			if err != nil {
 				return 1, err
 			}
@@ -298,7 +447,7 @@ func run(cfg config, stdin io.Reader, stdout, _ io.Writer) (int, error) {
 				return cfg.crashCode, nil
 			}
 		case "user":
-			for _, out := range synthesizeTurn(raw, userUUID, sessionID) {
+			for _, out := range synth.turn(raw, userUUID) {
 				crashed, err := emit(out)
 				if err != nil {
 					return 1, err
@@ -308,11 +457,22 @@ func run(cfg config, stdin io.Reader, stdout, _ io.Writer) (int, error) {
 				}
 			}
 		case "control_response":
-			// No pending script step; ignore.
+			// No scripted approval pending in synthetic mode.
 		}
 	}
 	if err := sc.Err(); err != nil && !errors.Is(err, io.EOF) {
 		return 1, err
+	}
+
+	if cfg.hangStop {
+		// B3 BLOCKING 2: stay alive across stdin EOF and SIGINT/SIGTERM until
+		// terminated by SIGKILL.
+		select {}
+	}
+
+	if scripted && stepIdx < len(steps) {
+		return 1, fmt.Errorf("incomplete fixture replay at EOF: stopped before step %d/%d (expected %s)",
+			stepIdx+1, len(steps), steps[stepIdx].inType)
 	}
 	return 0, nil
 }
@@ -367,7 +527,12 @@ func patchOutLine(raw json.RawMessage, reqID, userUUID, overrideSessionID string
 	return out
 }
 
-func synthesizeControlResponse(reqID, subtype string) json.RawMessage {
+func (s *synthState) controlResponse(reqID, subtype string, raw json.RawMessage) json.RawMessage {
+	var env struct {
+		Request map[string]any `json:"request"`
+	}
+	_ = json.Unmarshal(raw, &env)
+
 	inner := map[string]any{}
 	switch subtype {
 	case "initialize":
@@ -376,13 +541,28 @@ func synthesizeControlResponse(reqID, subtype string) json.RawMessage {
 			"agents":                      []any{},
 			"models":                      []any{map[string]any{"value": "default", "displayName": "Default"}},
 			"capabilities":                []any{},
-			"current_permission_mode":     "default",
+			"current_permission_mode":     s.currentMode,
 			"session_state":               "idle",
 			"claude_code_version":         "2.1.334-fake",
 			"output_style":                "default",
 			"pid":                         os.Getpid(),
 			"account":                     map[string]any{},
 			"pending_permission_requests": []any{},
+		}
+	case "set_permission_mode":
+		if m, ok := env.Request["mode"].(string); ok && m != "" {
+			s.currentMode = m
+		}
+		inner = map[string]any{
+			"mode":                    s.currentMode,
+			"current_permission_mode": s.currentMode,
+		}
+	case "set_model":
+		if m, ok := env.Request["model"].(string); ok && m != "" {
+			s.currentModel = m
+		}
+		inner = map[string]any{
+			"model": s.currentModel,
 		}
 	case "get_context_usage":
 		inner = map[string]any{
@@ -391,6 +571,8 @@ func synthesizeControlResponse(reqID, subtype string) json.RawMessage {
 		}
 	case "mcp_status":
 		inner = map[string]any{"mcpServers": []any{}}
+	case "mcp_set_servers":
+		inner = map[string]any{"added": []any{}, "removed": []any{}, "errors": map[string]any{}}
 	}
 	resp := map[string]any{
 		"type": "control_response",
@@ -400,11 +582,12 @@ func synthesizeControlResponse(reqID, subtype string) json.RawMessage {
 			"response":   inner,
 		},
 	}
-	raw, _ := json.Marshal(resp)
-	return raw
+	b, _ := json.Marshal(resp)
+	return b
 }
 
-func synthesizeTurn(userRaw json.RawMessage, userUUID, sessionID string) []json.RawMessage {
+func (s *synthState) turn(userRaw json.RawMessage, userUUID string) []json.RawMessage {
+	s.turnNum++
 	var text string
 	var u struct {
 		Message struct {
@@ -412,42 +595,62 @@ func synthesizeTurn(userRaw json.RawMessage, userUUID, sessionID string) []json.
 		} `json:"message"`
 	}
 	if json.Unmarshal(userRaw, &u) == nil {
-		if s, ok := u.Message.Content.(string); ok {
-			text = s
+		if str, ok := u.Message.Content.(string); ok {
+			text = str
 		}
 	}
 	if text == "" {
 		text = "ok"
 	}
 	reply := "fakeagent: " + text
+	cmdUUID := userUUID
+	if cmdUUID == "" {
+		cmdUUID = fmt.Sprintf("cmd-fake-%d", s.turnNum)
+	}
+	msgID := fmt.Sprintf("msg_fake_%d", s.turnNum)
 
 	mustMarshal := func(v any) json.RawMessage {
 		b, _ := json.Marshal(v)
 		return b
 	}
-	var out []json.RawMessage
-	if userUUID != "" {
-		out = append(out,
-			mustMarshal(map[string]any{"type": "command_lifecycle", "command_uuid": userUUID, "state": "queued", "session_id": sessionID}),
-			mustMarshal(map[string]any{"type": "command_lifecycle", "command_uuid": userUUID, "state": "started", "session_id": sessionID}),
-		)
+	out := []json.RawMessage{
+		mustMarshal(map[string]any{
+			"type":         "command_lifecycle",
+			"command_uuid": cmdUUID,
+			"state":        "queued",
+			"uuid":         fmt.Sprintf("lc-q-%d", s.turnNum),
+			"session_id":   s.sessionID,
+		}),
+		mustMarshal(map[string]any{
+			"type":         "command_lifecycle",
+			"command_uuid": cmdUUID,
+			"state":        "started",
+			"uuid":         fmt.Sprintf("lc-s-%d", s.turnNum),
+			"session_id":   s.sessionID,
+		}),
+	}
+	if !s.initEmitted {
+		s.initEmitted = true
+		out = append(out, mustMarshal(map[string]any{
+			"type":            "system",
+			"subtype":         "init",
+			"session_id":      s.sessionID,
+			"model":           s.currentModel,
+			"permissionMode":  s.currentMode,
+			"tools":           []string{"Bash"},
+			"uuid":            "sys-init-1",
+		}))
 	}
 	out = append(out,
 		mustMarshal(map[string]any{
-			"type":       "system",
-			"subtype":    "init",
-			"session_id": sessionID,
-			"model":      "fake-model",
-			"tools":      []string{"Bash"},
-		}),
-		mustMarshal(map[string]any{
 			"type":       "assistant",
-			"session_id": sessionID,
+			"session_id": s.sessionID,
+			"uuid":       fmt.Sprintf("asst-%d", s.turnNum),
 			"message": map[string]any{
-				"id":      "msg_fake_1",
+				"id":      msgID,
 				"type":    "message",
 				"role":    "assistant",
-				"model":   "fake-model",
+				"model":   s.currentModel,
 				"content": []any{map[string]any{"type": "text", "text": reply}},
 			},
 		}),
@@ -456,7 +659,15 @@ func synthesizeTurn(userRaw json.RawMessage, userUUID, sessionID string) []json.
 			"subtype":    "success",
 			"is_error":   false,
 			"result":     reply,
-			"session_id": sessionID,
+			"session_id": s.sessionID,
+			"uuid":       fmt.Sprintf("res-%d", s.turnNum),
+		}),
+		mustMarshal(map[string]any{
+			"type":         "command_lifecycle",
+			"command_uuid": cmdUUID,
+			"state":        "completed",
+			"uuid":         fmt.Sprintf("lc-c-%d", s.turnNum),
+			"session_id":   s.sessionID,
 		}),
 	)
 	return out

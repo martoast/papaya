@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -51,74 +52,138 @@ func TestReplayPlainToolAndPatchIDs(t *testing.T) {
 	require.Contains(t, lines[len(lines)-1], `"completed"`)
 }
 
-func TestReplayApprovePausesForControlResponse(t *testing.T) {
-	cfg := config{
-		fixture: testdataPath("02-approve.ndjson"),
-		fast:    true,
+// TestApprovalOraclePositiveAndNegativeCases verifies B3 BLOCKING 1:
+//   - Correct request_id + allow releases the scripted success path.
+//   - Wrong request_id fails without emitting a scripted result.
+//   - Wrong decision (deny when fixture expects allow) fails without result.
+//   - Sending a next user message before answering the approval fails without
+//     synthesizing a turn or emitting a scripted result.
+func TestApprovalOraclePositiveAndNegativeCases(t *testing.T) {
+	runApproveCase := func(t *testing.T, replyFn func(reqID string) string) (code int, err error, out string) {
+		t.Helper()
+		cfg := config{
+			fixture: testdataPath("02-approve.ndjson"),
+			fast:    true,
+		}
+		inR, inW := io.Pipe()
+		outR, outW := io.Pipe()
+
+		type res struct {
+			code int
+			err  error
+		}
+		done := make(chan res, 1)
+		go func() {
+			c, e := run(cfg, inR, outW, io.Discard)
+			outW.Close()
+			done <- res{code: c, err: e}
+		}()
+
+		sc := bufio.NewScanner(outR)
+		sc.Buffer(make([]byte, 64*1024), 4<<20)
+
+		var collected strings.Builder
+		_, werr := io.WriteString(inW, `{"type":"control_request","request_id":"init-1","request":{"subtype":"initialize"}}`+"\n")
+		require.NoError(t, werr)
+		require.True(t, sc.Scan())
+		collected.WriteString(sc.Text() + "\n")
+
+		_, werr = io.WriteString(inW, `{"type":"user","message":{"role":"user","content":"touch d.txt"},"uuid":"u1"}`+"\n")
+		require.NoError(t, werr)
+
+		var reqID string
+		for sc.Scan() {
+			line := sc.Text()
+			collected.WriteString(line + "\n")
+			var env struct {
+				Type      string `json:"type"`
+				RequestID string `json:"request_id"`
+				Request   struct {
+					Subtype string `json:"subtype"`
+				} `json:"request"`
+			}
+			if json.Unmarshal([]byte(line), &env) == nil && env.Type == "control_request" && env.Request.Subtype == "can_use_tool" {
+				reqID = env.RequestID
+				break
+			}
+		}
+		require.NotEmpty(t, reqID)
+
+		go func() {
+			_, _ = io.WriteString(inW, replyFn(reqID)+"\n")
+			_ = inW.Close()
+		}()
+
+		for sc.Scan() {
+			collected.WriteString(sc.Text() + "\n")
+		}
+		r := <-done
+		return r.code, r.err, collected.String()
 	}
 
-	inR, inW := io.Pipe()
-	outR, outW := io.Pipe()
+	t.Run("valid_allow_succeeds", func(t *testing.T) {
+		code, err, out := runApproveCase(t, func(reqID string) string {
+			return `{"type":"control_response","response":{"subtype":"success","request_id":"` + reqID + `","response":{"behavior":"allow"}}}`
+		})
+		require.NoError(t, err)
+		require.Equal(t, 0, code)
+		require.Contains(t, out, `"type":"result"`)
+	})
 
-	done := make(chan int, 1)
-	go func() {
-		code, _ := run(cfg, inR, outW, io.Discard)
-		outW.Close()
-		done <- code
-	}()
+	t.Run("wrong_request_id_rejected_no_result", func(t *testing.T) {
+		code, err, out := runApproveCase(t, func(_ string) string {
+			return `{"type":"control_response","response":{"subtype":"success","request_id":"wrong-id-999","response":{"behavior":"allow"}}}`
+		})
+		require.Error(t, err)
+		require.NotEqual(t, 0, code)
+		require.Contains(t, err.Error(), "request_id")
+		require.NotContains(t, out, `"type":"result"`)
+	})
 
-	sc := bufio.NewScanner(outR)
-	sc.Buffer(make([]byte, 64*1024), 4<<20)
+	t.Run("wrong_decision_deny_rejected_no_result", func(t *testing.T) {
+		code, err, out := runApproveCase(t, func(reqID string) string {
+			return `{"type":"control_response","response":{"subtype":"success","request_id":"` + reqID + `","response":{"behavior":"deny","message":"no"}}}`
+		})
+		require.Error(t, err)
+		require.NotEqual(t, 0, code)
+		require.Contains(t, err.Error(), "behavior")
+		require.NotContains(t, out, `"type":"result"`)
+	})
 
-	// Step 1: initialize.
-	_, err := io.WriteString(inW, `{"type":"control_request","request_id":"init-1","request":{"subtype":"initialize"}}`+"\n")
-	require.NoError(t, err)
-	require.True(t, sc.Scan())
-	require.Contains(t, sc.Text(), `"request_id":"init-1"`)
-
-	// Step 2: user prompt triggers can_use_tool control_request and pauses.
-	_, err = io.WriteString(inW, `{"type":"user","message":{"role":"user","content":"touch d.txt"},"uuid":"u1"}`+"\n")
-	require.NoError(t, err)
-
-	var reqID string
-	for sc.Scan() {
-		line := sc.Text()
-		var env struct {
-			Type      string `json:"type"`
-			RequestID string `json:"request_id"`
-			Request   struct {
-				Subtype string `json:"subtype"`
-			} `json:"request"`
-		}
-		if json.Unmarshal([]byte(line), &env) == nil && env.Type == "control_request" && env.Request.Subtype == "can_use_tool" {
-			reqID = env.RequestID
-			break
-		}
-	}
-	require.NotEmpty(t, reqID, "expected can_use_tool control_request from 02-approve.ndjson")
-
-	// Step 3: send control_response asynchronously (io.Pipe is unbuffered and
-	// 02-approve.ndjson may emit trailing status lines right after can_use_tool).
-	go func() {
-		_, _ = io.WriteString(inW, `{"type":"control_response","response":{"subtype":"success","request_id":"`+reqID+`","response":{"behavior":"allow"}}}`+"\n")
-		_ = inW.Close()
-	}()
-
-	sawResult := false
-	for sc.Scan() {
-		if strings.Contains(sc.Text(), `"type":"result"`) {
-			sawResult = true
-		}
-	}
-	require.True(t, sawResult)
-	require.Equal(t, 0, <-done)
+	t.Run("next_user_message_before_answer_rejected_no_result", func(t *testing.T) {
+		code, err, out := runApproveCase(t, func(_ string) string {
+			return `{"type":"user","message":{"role":"user","content":"skip approval"},"uuid":"u2"}`
+		})
+		require.Error(t, err)
+		require.NotEqual(t, 0, code)
+		require.NotContains(t, out, `"type":"result"`)
+		require.NotContains(t, out, `"fakeagent:"`)
+	})
 }
 
-func TestFaultSwitchesCrashAfterSlowBootAndSynthetic(t *testing.T) {
-	// Crash mid-turn after 3 lines.
+func TestFixtureValidationMalformedDirAndIncompleteEOF(t *testing.T) {
+	// Malformed direction rejected with line number.
+	badPath := filepath.Join(t.TempDir(), "bad.ndjson")
+	require.NoError(t, os.WriteFile(badPath, []byte(`{"dir":"sideways","line":{"type":"user"}}`+"\n"), 0o600))
+	code, err := run(config{fixture: badPath}, strings.NewReader(""), io.Discard, io.Discard)
+	require.Error(t, err)
+	require.NotEqual(t, 0, code)
+	require.Contains(t, err.Error(), "invalid dir")
+
+	// Incomplete input at EOF rejected with step number.
+	in := `{"type":"control_request","request_id":"r1","request":{"subtype":"initialize"}}` + "\n"
+	var out bytes.Buffer
+	code, err = run(config{fixture: testdataPath("01-plain-tool.ndjson"), fast: true}, strings.NewReader(in), &out, io.Discard)
+	require.Error(t, err)
+	require.NotEqual(t, 0, code)
+	require.Contains(t, err.Error(), "step 2/")
+}
+
+func TestFaultSwitchesCrashMidTurnSlowBootAndMultiTurnSynthetic(t *testing.T) {
+	// Crash mid-turn after 4 lines: user turn must have started, NO result emitted.
 	cfg := config{
 		fixture:    testdataPath("01-plain-tool.ndjson"),
-		crashAfter: 3,
+		crashAfter: 4,
 		crashCode:  42,
 	}
 	in := `{"type":"control_request","request_id":"r1","request":{"subtype":"initialize"}}` + "\n" +
@@ -127,19 +192,43 @@ func TestFaultSwitchesCrashAfterSlowBootAndSynthetic(t *testing.T) {
 	code, err := run(cfg, strings.NewReader(in), &out, io.Discard)
 	require.NoError(t, err)
 	require.Equal(t, 42, code)
-	require.Len(t, strings.Split(strings.TrimSpace(out.String()), "\n"), 3)
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	require.Len(t, lines, 4)
+	require.Contains(t, out.String(), `"state":"started"`, "user turn must have started before crash")
+	require.NotContains(t, out.String(), `"type":"result"`, "no result may be emitted before mid-turn crash")
 
-	// Slow boot + synthetic fallback (no fixture).
+	// Multi-turn synthetic mode + slow boot + real control outcome shapes.
 	start := time.Now()
+	multiIn := strings.Join([]string{
+		`{"type":"control_request","request_id":"c1","request":{"subtype":"initialize"}}`,
+		`{"type":"control_request","request_id":"c2","request":{"subtype":"set_permission_mode","mode":"acceptEdits"}}`,
+		`{"type":"user","message":{"role":"user","content":"turn one"},"uuid":"u-turn-1"}`,
+		`{"type":"user","message":{"role":"user","content":"turn two"},"uuid":"u-turn-2"}`,
+	}, "\n") + "\n"
 	var synOut bytes.Buffer
-	code, err = run(config{slowBoot: 60 * time.Millisecond}, strings.NewReader(in), &synOut, io.Discard)
+	code, err = run(config{synthetic: true, slowBoot: 60 * time.Millisecond}, strings.NewReader(multiIn), &synOut, io.Discard)
 	require.NoError(t, err)
 	require.Equal(t, 0, code)
 	require.GreaterOrEqual(t, time.Since(start), 50*time.Millisecond)
-	require.Contains(t, synOut.String(), `"fakeagent: hi"`)
+
+	body := synOut.String()
+	// set_permission_mode must return its actual effective mode.
+	require.Contains(t, body, `"request_id":"c2"`)
+	require.Contains(t, body, `"mode":"acceptEdits"`)
+	// system:init emitted only once across two turns.
+	require.Equal(t, 1, strings.Count(body, `"subtype":"init"`))
+	// Both turns have distinct message IDs and correlated lifecycle events.
+	require.Contains(t, body, `"id":"msg_fake_1"`)
+	require.Contains(t, body, `"id":"msg_fake_2"`)
+	require.Contains(t, body, `"command_uuid":"u-turn-1"`)
+	require.Contains(t, body, `"command_uuid":"u-turn-2"`)
+	require.Equal(t, 2, strings.Count(body, `"state":"completed"`))
 }
 
-func TestHangStopIgnoresSIGTERMUntilSIGKILL(t *testing.T) {
+// TestHangStopSurvivesStdinEOFAndBothGracefulSignals verifies B3 BLOCKING 2:
+// in --hang-stop mode, closing stdin AND sending SIGINT and SIGTERM leaves the
+// process alive until forced termination with SIGKILL.
+func TestHangStopSurvivesStdinEOFAndBothGracefulSignals(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "fakeagent")
 	build := exec.Command("go", "build", "-o", bin, ".")
 	out, err := build.CombinedOutput()
@@ -148,7 +237,6 @@ func TestHangStopIgnoresSIGTERMUntilSIGKILL(t *testing.T) {
 	cmd := exec.Command(bin, "--hang-stop")
 	stdin, err := cmd.StdinPipe()
 	require.NoError(t, err)
-	defer stdin.Close()
 	stdout, err := cmd.StdoutPipe()
 	require.NoError(t, err)
 
@@ -167,22 +255,32 @@ func TestHangStopIgnoresSIGTERMUntilSIGKILL(t *testing.T) {
 	require.True(t, sc.Scan())
 	require.Contains(t, sc.Text(), `"request_id":"r1"`)
 
-	// Send SIGTERM: --hang-stop must ignore it.
+	// Close stdin (as papaya-runner Stop does) AND send both SIGINT and SIGTERM.
+	require.NoError(t, stdin.Close())
+	require.NoError(t, cmd.Process.Signal(syscall.SIGINT))
 	require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
+
 	waitDone := make(chan error, 1)
 	go func() { waitDone <- cmd.Wait() }()
 
 	select {
 	case err := <-waitDone:
-		t.Fatalf("fakeagent exited on SIGTERM despite --hang-stop: %v", err)
-	case <-time.After(150 * time.Millisecond):
+		t.Fatalf("fakeagent exited on stdin EOF + SIGINT + SIGTERM despite --hang-stop: %v", err)
+	case <-time.After(200 * time.Millisecond):
 	}
+	// Process must still be alive.
+	require.NoError(t, syscall.Kill(cmd.Process.Pid, 0))
 
-	// Escalate to SIGKILL -> exits promptly.
+	// Escalate to SIGKILL -> exits due to SIGKILL.
 	require.NoError(t, cmd.Process.Signal(syscall.SIGKILL))
 	select {
 	case err := <-waitDone:
-		require.Error(t, err)
+		var ee *exec.ExitError
+		require.ErrorAs(t, err, &ee)
+		ws, ok := ee.Sys().(syscall.WaitStatus)
+		require.True(t, ok)
+		require.True(t, ws.Signaled())
+		require.Equal(t, syscall.SIGKILL, ws.Signal())
 	case <-time.After(2 * time.Second):
 		t.Fatal("fakeagent did not exit after SIGKILL")
 	}
