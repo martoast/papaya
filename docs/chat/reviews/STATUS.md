@@ -155,3 +155,5 @@ UI [`55a12cd`](chat-ui-2-55a12cd.md) is accepted and supersedes `61da216`. It re
 Runner test synchronization [`d0b6758`](chat-infra-flake-d0b6758.md) is accepted. Both affected packages report 30 passing race runs each.
 
 Integration head `cb59f96` includes the accepted B8 `78682a7`, B9 `89d05f4`, UI `55a12cd`, packaging follow-up `d748188`, and List fix `be342d9`. The first full race run reported one runner-client test failure. Three immediate reruns of that package passed. Build, vet, architecture and the other internal and command race suites passed as reported. The test synchronization fix `d0b6758` was already accepted in QA commit `b182762`. A clean full run remains pending after that fix is merged. The wiring revision still needs durable authorization context at dequeue, including after restart.
+
+Git integration [`9ee7216`](chat-infra-gitx-9ee7216.md), outside the pilot, needs changes to bind the approved mutation scope and classify transport loss while exec acceptance is outstanding.
