@@ -19,7 +19,7 @@
 // A process that breaks the approval protocol (the adapter's Update.Fatal) is
 // retired: what was not yet handed to it is cancelled, it is stopped, and work
 // continues in a new process. A person's forced stop (forcestop.go) retires
-// the process the same way and ends its run cancelled.
+// the process the same way and ends its run interrupted.
 //
 // A run executes at an effective permission mode, capped by what its sender
 // may run; only a person on an enrolled device may run full access, and the

@@ -1316,20 +1316,26 @@ func (a *actor) applyLine(f runner.RunnerFrame) {
 		return
 	}
 	activeBefore := b.t.ActiveRunID
-	// The end of a force-stopped process ends the run it stopped as
-	// cancelled, whether the session reports the turn over or never saw it
-	// open; the runs after it continue in the next process.
-	cancel := stopped != nil && !stopped.stale && activeBefore != "" && activeBefore == stopped.runID
-	if cancel {
-		ups = asCancelled(ups)
+	// The end of a force-stopped process ends the run it stopped, whether
+	// the session reports the turn over or never saw it open: interrupted
+	// ("you stopped it"), or cancelled if its message never reached the
+	// agent (forcestop.go). The runs after it continue in the next process.
+	halt := stopped != nil && !stopped.stale && activeBefore != "" && activeBefore == stopped.runID
+	if halt {
+		ups = asInterrupted(ups)
 	}
 	if err := b.applyUpdates(ups, line); err != nil {
 		a.fail(err)
 		return
 	}
-	if cancel && b.t.ActiveRunID == stopped.runID {
+	if halt && b.t.ActiveRunID == stopped.runID {
+		status, err := b.stoppedStatus(stopped.runID, marks)
+		if err != nil {
+			a.fail(err)
+			return
+		}
 		marks = append(marks, b.stoppedTurn(stopped.runID))
-		if err := b.endRun(agent.RunCancelled, nil, nil); err != nil {
+		if err := b.endRun(status, nil, nil); err != nil {
 			a.fail(err)
 			return
 		}

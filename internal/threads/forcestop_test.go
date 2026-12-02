@@ -99,7 +99,7 @@ func terminalEvents(h *harness, threadID, runID string) []agent.RunStatus {
 // The stop is fenced before Stop is called: with Stop stalled, a row of the
 // process that the sender had not reserved is undeliverable ("stopped") and
 // never written, while the one it had reserved is unknown until its
-// acknowledgement. The exit then ends the run cancelled, says who stopped
+// acknowledgement. The exit then ends the run interrupted, says who stopped
 // it, answers the command, and the next message starts the next process with
 // resume.
 func TestForcedStopFencesBeforeStopping(t *testing.T) {
@@ -137,10 +137,10 @@ func TestForcedStopFencesBeforeStopping(t *testing.T) {
 	if !ack.OK || ack.RunID != a1.RunID || ack.ItemID != forcedItemID(th.ID, "run1.1") {
 		t.Fatalf("forced stop: %+v", ack)
 	}
-	waitFor(t, "the run cancelled", func() bool {
-		return h.runs(th.ID)[0].Status == agent.RunCancelled && h.thread(th.ID).Status == agent.ThreadIdle
+	waitFor(t, "the run interrupted", func() bool {
+		return h.runs(th.ID)[0].Status == agent.RunInterrupted && h.thread(th.ID).Status == agent.ThreadIdle
 	})
-	if st := terminalEvents(h, th.ID, a1.RunID); !slices.Equal(st, []agent.RunStatus{agent.RunCancelled}) {
+	if st := terminalEvents(h, th.ID, a1.RunID); !slices.Equal(st, []agent.RunStatus{agent.RunInterrupted}) {
 		t.Fatalf("final statuses announced: %v", st)
 	}
 	it, in := forcedItem(t, h, th.ID, "run1.1")
@@ -225,7 +225,7 @@ func TestForcedStopOfAnEndedProcess(t *testing.T) {
 // Stop is stuck and the process does not end: at the deadline the thread
 // says it could not confirm the stop and the waiting command is told; the
 // fence stays, so nothing more is dispatched to that process. Its exit, when
-// it comes, still ends the run cancelled and its open request.
+// it comes, still ends the run interrupted and cancels its open request.
 func TestForcedStopConfirmationDeadline(t *testing.T) {
 	h := newHarness(t)
 	th := h.create(askOnce())
@@ -261,7 +261,7 @@ func TestForcedStopConfirmationDeadline(t *testing.T) {
 	}
 
 	close(gate) // the stop finally acts: the runner logs the exit
-	waitFor(t, "the run cancelled", func() bool { return h.runs(th.ID)[0].Status == agent.RunCancelled })
+	waitFor(t, "the run interrupted", func() bool { return h.runs(th.ID)[0].Status == agent.RunInterrupted })
 	if r, err := h.st.GetRequest(bg, req.ID); err != nil || r.Status != agent.ReqCancelled {
 		t.Fatalf("the open request: %+v %v", r, err)
 	}
@@ -269,7 +269,7 @@ func TestForcedStopConfirmationDeadline(t *testing.T) {
 	if n := len(h.r.writesTo(th.ID, "run1.1")); n != writes {
 		t.Fatalf("%d writes to the stopped process", n-writes)
 	}
-	if st := terminalEvents(h, th.ID, a1.RunID); !slices.Equal(st, []agent.RunStatus{agent.RunCancelled}) {
+	if st := terminalEvents(h, th.ID, a1.RunID); !slices.Equal(st, []agent.RunStatus{agent.RunInterrupted}) {
 		t.Fatalf("final statuses announced: %v", st)
 	}
 }
@@ -318,7 +318,7 @@ func TestDoubleForcedStop(t *testing.T) {
 			t.Fatalf("receipt %s: %+v %v", id, stored, ok)
 		}
 	}
-	waitFor(t, "the run cancelled", func() bool { return h.runs(th.ID)[0].Status == agent.RunCancelled })
+	waitFor(t, "the run interrupted", func() bool { return h.runs(th.ID)[0].Status == agent.RunInterrupted })
 	// With the run over, a further forced stop has nothing to stop.
 	if ack := h.mustDo(alice, forceStop(th.ID, "c-3")); ack.RunID != "" || len(h.r.stopsOf()) != 1 {
 		t.Fatalf("a stop with no run: %+v, stops %v", ack, h.r.stopsOf())
@@ -413,7 +413,7 @@ func TestForcedStopRefusedWritesNothing(t *testing.T) {
 }
 
 // A forced stop in flight survives a hub restart: the fresh actor fences the
-// process again, asks the runner again, and the exit ends the run cancelled.
+// process again, asks the runner again, and the exit ends the run interrupted.
 func TestForcedStopSurvivesARestart(t *testing.T) {
 	h := newHarness(t)
 	th := h.create(askOnce())
@@ -436,11 +436,11 @@ func TestForcedStopSurvivesARestart(t *testing.T) {
 		t.Fatalf("an answer to the stopped process after a restart: %+v", a)
 	}
 	h.r.exit(th.ID, "killed", 137)
-	waitFor(t, "the run cancelled", func() bool { return h.runs(th.ID)[0].Status == agent.RunCancelled })
+	waitFor(t, "the run interrupted", func() bool { return h.runs(th.ID)[0].Status == agent.RunInterrupted })
 	if n := len(h.r.writesTo(th.ID, "run1.1")); n != writes {
 		t.Fatalf("%d writes to the stopped process", n-writes)
 	}
-	if st := terminalEvents(h, th.ID, a1.RunID); !slices.Equal(st, []agent.RunStatus{agent.RunCancelled}) {
+	if st := terminalEvents(h, th.ID, a1.RunID); !slices.Equal(st, []agent.RunStatus{agent.RunInterrupted}) {
 		t.Fatalf("final statuses: %v", st)
 	}
 	h.send(th.ID, "again")
@@ -448,7 +448,8 @@ func TestForcedStopSurvivesARestart(t *testing.T) {
 }
 
 // With no process running the run (none has started for it), a forced stop
-// has nothing to ask the runner: the run ends cancelled at once.
+// has nothing to ask the runner: the run ends at once, cancelled, since its
+// message never reached an agent.
 func TestForcedStopBeforeAnyProcess(t *testing.T) {
 	h := newHarness(t)
 	h.backoff = time.Hour

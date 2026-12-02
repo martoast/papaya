@@ -30,8 +30,11 @@ package threads
 // The outcome is whichever comes first of two:
 //
 //   - the exit of that process in the runner log: the stop is confirmed. The
-//     run it stopped ends cancelled (agent.RunCancelled; the run's interrupt
-//     item says who stopped it), the requests of that process are cancelled
+//     run it stopped ends interrupted (agent.RunInterrupted, shown as "you
+//     stopped it"; the run's interrupt item says who stopped it and that it
+//     was forced). Only a run whose message never reached the agent ends
+//     cancelled (agent.RunCancelled: the contract keeps it for work that
+//     never reached the agent). The requests of that process are cancelled
 //     as at any process end, and queued work starts in the next process,
 //     launched with resume;
 //   - the runner refusing the stop as stale: that process had already ended.
@@ -266,8 +269,8 @@ func (a *actor) commitDecision(c cmdMsg, b *batch, hash string) (agent.Ack, bool
 
 // cancelUnstarted stops a run no process runs: none has started for it (the
 // machine may be unreachable). There is nothing to ask the runner; the run
-// ends cancelled in this batch, and its message, if no runner has it, is
-// never sent.
+// ends in this batch, cancelled when its message never reached an agent
+// (stoppedStatus), and its message, if no runner has it, is never sent.
 func (a *actor) cancelUnstarted(c cmdMsg, b *batch) agent.Ack {
 	active := b.t.ActiveRunID
 	payload, err := marshal(agent.Interrupt{By: c.caller.Login, Forced: true, Done: true})
@@ -279,12 +282,16 @@ func (a *actor) cancelUnstarted(c cmdMsg, b *batch) agent.Ack {
 		Status: agent.ItemCompleted, Payload: payload, StartedAt: b.now, CompletedAt: b.now, UpdatedAt: b.now,
 	}
 	b.putItem(it)
+	status, err := b.stoppedStatus(active, nil)
+	if err != nil {
+		return nack(c.cmd, CodeBusy, err.Error())
+	}
 	if turn := b.stoppedTurn(active); !a.handedToRunner(turn.row.ID) {
 		if err := b.settleRows([]mark{turn}, nil); err != nil {
 			return nack(c.cmd, CodeBusy, err.Error())
 		}
 	}
-	if err := b.endRun(agent.RunCancelled, nil, nil); err != nil {
+	if err := b.endRun(status, nil, nil); err != nil {
 		return nack(c.cmd, CodeBusy, err.Error())
 	}
 	b.audit = append(b.audit, auditOf(c.caller, a.thread, b.now, c.cmd.Type, active))
@@ -432,15 +439,42 @@ func (b *batch) stoppedTurn(runID string) mark {
 	return mark{row: store.OutboxEntry{ID: id}, state: store.OutboxUndeliverable, reason: reasonStopped, quiet: true}
 }
 
-// asCancelled turns the turn end in ups, the session's account of a process
-// end, into the cancellation of the run a forced stop ended.
-func asCancelled(ups []agent.Update) []agent.Update {
+// stoppedStatus is the final status of run, ended by a forced stop without a
+// turn the session saw open: cancelled when its message never reached an
+// agent (not with the runner or the sender, not marked unknown in marks, and
+// not stored sent or unknown), interrupted otherwise.
+func (b *batch) stoppedStatus(runID string, marks []mark) (agent.RunStatus, error) {
+	id := msgOfItem(b.a.id, b.runs[runID].UserItemID)
+	if b.a.handedToRunner(id) {
+		return agent.RunInterrupted, nil
+	}
+	for _, mk := range marks {
+		if mk.row.ID == id && mk.state == store.OutboxUnknown {
+			return agent.RunInterrupted, nil
+		}
+	}
+	rows, err := b.a.store().ListOutbox(b.a.ctx, b.a.id)
+	if err != nil {
+		return "", fmt.Errorf("read outbox: %w", err)
+	}
+	for _, r := range rows {
+		if r.ID == id && (r.State == store.OutboxSent || r.State == store.OutboxUnknown) {
+			return agent.RunInterrupted, nil
+		}
+	}
+	return agent.RunCancelled, nil
+}
+
+// asInterrupted turns the turn end in ups, the session's account of a process
+// end, into the interruption of the run a forced stop ended: its turn was
+// open, so it had reached the agent.
+func asInterrupted(ups []agent.Update) []agent.Update {
 	out := make([]agent.Update, len(ups))
 	copy(out, ups)
 	for i, u := range out {
 		if u.TurnEnd != nil {
 			te := *u.TurnEnd
-			te.Status, te.Failure = agent.RunCancelled, nil
+			te.Status, te.Failure = agent.RunInterrupted, nil
 			out[i].TurnEnd = &te
 		}
 	}
