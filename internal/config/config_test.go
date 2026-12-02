@@ -484,6 +484,8 @@ func TestChatIsOffUnlessAskedFor(t *testing.T) {
 	e["PAPAYA_CHAT"] = "maybe"
 	_, err = loadFrom(env(e))
 	require.Error(t, err, "a value that is not a boolean is refused, not read as off")
+}
+
 func TestRunnerBinDirDefaultAndOverride(t *testing.T) {
 	e := base()
 	cfg, err := loadFrom(env(e))
