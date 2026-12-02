@@ -40,7 +40,35 @@ function sharedDrafts() {
   return drafts
 }
 
-const attached = new WeakMap() // socket -> { store, holders: Map<threadId, count> }
+const attached = new WeakMap()
+const connections = new Set() // { connection, socket }
+
+// A person session minted elsewhere on the page (Settings > Devices) reaches
+// no open socket: every chat connection reconnects to read its new hello.
+// The asker learns how many connections there are (detail.onCount) and what
+// each NEW hello says about approving (detail.onHello): that hello, not the
+// session request, is the confirmation.
+globalThis.addEventListener?.('papaya:chat-session', (e) => {
+  const d = e?.detail ?? {}
+  d.onCount?.(connections.size)
+  for (const { connection, socket } of connections) {
+    // Already without a hello (closed): its next hello is the new one.
+    const now = socket.capabilities?.() ?? {}
+    let closedOnce = !now.approval && !now.approveHere
+    const off = socket.watchCapabilities((caps) => {
+      // The first change is the old connection's capabilities clearing; the
+      // hello of the new connection follows.
+      if (!caps.approval && !caps.approveHere) {
+        closedOnce = true
+        return
+      }
+      if (!closedOnce) return
+      off()
+      d.onHello?.(caps.approval ?? (caps.approveHere ? 'here' : 'other_device'))
+    })
+    connection.refresh()
+  }
+}) // socket -> { store, holders: Map<threadId, count> }
 
 function attach(socket) {
   let entry = attached.get(socket)
@@ -73,6 +101,7 @@ function attach(socket) {
       // One reconnect owner per socket, on the page's shared policy (connection.js).
       connection: createConnection({ socket, reachability }),
     }
+    connections.add({ connection: entry.connection, socket })
     // "Confirm it is you": mint a person session, then reconnect for a new hello.
     entry.session = createSessionConfirm({ connection: entry.connection, socket })
     attached.set(socket, entry)

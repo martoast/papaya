@@ -19,7 +19,7 @@ const selectThread = (store, threadId) => store.selectThread(threadId)
 
 /** This connection's capabilities from the hub's hello (all false until it arrives). */
 export function useCapabilities(socket) {
-  const APPROVAL = new Set(['here', 'confirm', 'other_device', 'paused'])
+  const APPROVAL = new Set(['here', 'confirm', 'enrol', 'other_device', 'paused'])
   const read = () => {
     const raw = socket?.capabilities?.() ?? {}
     const approval = APPROVAL.has(raw.approval) ? raw.approval : raw.approveHere === true ? 'here' : null
@@ -70,7 +70,7 @@ function Header({ store, threadId, onBack, stale, approval, session }) {
         <span class="chat-status-text">{statusLabel(thread)}</span>
         {stale ? <span class="chat-stale-mark">· not live</span> : null}
       </span>
-      {approval === 'confirm' ? <ApprovalGate approval={approval} session={session} compact /> : null}
+      {approval === 'confirm' || approval === 'enrol' ? <ApprovalGate approval={approval} session={session} compact /> : null}
     </header>
   )
 }

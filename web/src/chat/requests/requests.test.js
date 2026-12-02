@@ -54,8 +54,8 @@ test('forbidden is shown as the device rule; unknown retries with the same clien
   assert.deepEqual(socket.forgotten, ['k2'])
   socket.sent[2].reject(new CommandError('unknown', 'lost'))
   await tick()
-  r.respond('a_1', { decision: 'deny' })
-  assert.equal(socket.sent[3].c.clientId, 'k3', 'a different answer is a new command')
+  assert.equal(await r.respond('a_1', { decision: 'deny' }), false, 'a different answer while unknown is refused')
+  assert.equal(socket.sent.length, 3)
 })
 
 const Q = [
@@ -153,12 +153,22 @@ test('nothing is answered for a request no longer pending', async () => {
 
 import { createSessionConfirm } from './session.js'
 
+const SECURE = { isSecureContext: true }
+
+test('confirm it is you on a page that cannot keep the session: nothing is sent, the reason says HTTPS', async () => {
+  let fetched = 0
+  const s = createSessionConfirm({ win: { isSecureContext: false }, connection: { refresh: () => {} }, socket: { watchCapabilities: () => () => {} }, fetchImpl: async () => (fetched++, { ok: true, status: 204 }) })
+  assert.equal(await s.confirm(), false)
+  assert.equal(fetched, 0)
+  assert.match(s.state.reason, /^Approvals need Papaya over HTTPS/)
+})
+
 test('confirm it is you: mint, reconnect, back to idle on the new hello; a refusal stays with its reason', async () => {
   const capFns = new Set()
   const socket = { watchCapabilities: (fn) => (capFns.add(fn), () => capFns.delete(fn)) }
   let refreshed = 0
   const calls = []
-  const ok = createSessionConfirm({ connection: { refresh: () => refreshed++ }, socket, fetchImpl: async (url, init) => (calls.push([url, init.method, init.body]), { ok: true, status: 204 }) })
+  const ok = createSessionConfirm({ win: SECURE, connection: { refresh: () => refreshed++ }, socket, fetchImpl: async (url, init) => (calls.push([url, init.method, init.body]), { ok: true, status: 204 }) })
   assert.equal(await ok.confirm(), true)
   assert.deepEqual(calls, [['/api/chat/session', 'POST', undefined]])
   assert.equal(refreshed, 1)
@@ -166,9 +176,48 @@ test('confirm it is you: mint, reconnect, back to idle on the new hello; a refus
   for (const fn of capFns) fn({ approval: 'here' })
   assert.equal(ok.state.phase, 'idle')
 
-  const refused = createSessionConfirm({ connection: { refresh: () => refreshed++ }, socket, fetchImpl: async () => ({ ok: false, status: 403, json: async () => ({ error: 'This device is not enrolled.' }) }) })
+  const refused = createSessionConfirm({ win: SECURE, connection: { refresh: () => refreshed++ }, socket, fetchImpl: async () => ({ ok: false, status: 403, json: async () => ({ error: 'This device is not enrolled.' }) }) })
   assert.equal(await refused.confirm(), false)
   assert.deepEqual(refused.state, { phase: 'refused', reason: 'This device is not enrolled.' })
   assert.equal(await refused.confirm(), false, 'stays refused: no second request')
   assert.equal(refreshed, 1)
+})
+
+test('while an answer is unknown, only the same answer goes (same id); a changed body is refused at the boundary', async () => {
+  const socket = fake()
+  let n = 0
+  const r = createResponder({ socket, newClientId: () => `k${++n}` })
+  r.respond('a_1', { decision: 'deny', feedback: 'Use npm ci.' })
+  socket.sent[0].reject(new CommandError('unknown', 'lost'))
+  await tick()
+  // Changed feedback, changed decision, answers instead: nothing is sent.
+  assert.equal(await r.respond('a_1', { decision: 'deny', feedback: 'Use pnpm.' }), false)
+  assert.equal(await r.respond('a_1', { decision: 'allow' }), false)
+  assert.equal(await r.respond('a_1', { answers: { q: 'x' } }), false)
+  assert.equal(socket.sent.length, 1)
+  // The same answer goes again with the same id.
+  r.respond('a_1', { decision: 'deny', feedback: 'Use npm ci.' })
+  assert.equal(socket.sent.length, 2)
+  assert.equal(socket.sent[1].c.clientId, 'k1')
+  // A definite refusal of it ends the wait: a new answer may go, with a new id.
+  socket.sent[1].reject(new CommandError('busy', 'busy'))
+  await tick()
+  r.respond('a_1', { decision: 'allow' })
+  assert.equal(socket.sent[2].c.clientId, 'k2')
+})
+
+test('confirm it is you: a network or temporary server failure can be tried again; a refusal cannot', async () => {
+  const socket = { watchCapabilities: () => () => {} }
+  let refreshed = 0
+  const answers = [() => Promise.reject(new TypeError('network')), async () => ({ ok: false, status: 503, json: async () => ({ error: 'Busy.' }) }), async () => ({ ok: true, status: 204 })]
+  let calls = 0
+  const s = createSessionConfirm({ win: SECURE, connection: { refresh: () => refreshed++ }, socket, fetchImpl: () => answers[calls++]() })
+  assert.equal(await s.confirm(), false)
+  assert.equal(s.state.phase, 'failed')
+  assert.match(s.state.reason, /could not be reached/)
+  assert.equal(await s.confirm(), false)
+  assert.deepEqual(s.state, { phase: 'failed', reason: 'Busy. Try again.' })
+  assert.equal(await s.confirm(), true, 'the third try works')
+  assert.equal(refreshed, 1)
+  assert.equal(calls, 3)
 })
