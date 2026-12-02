@@ -56,8 +56,23 @@ type Target struct {
 	User string
 }
 
+// TransportAcquirer acquires an authenticated, identity-verified *ssh.Client
+// for a Target so callers (such as B7) can enforce verified transports.
+type TransportAcquirer interface {
+	Acquire(ctx context.Context, t Target) (*ssh.Client, func(), error)
+}
+
+type poolAcquirer struct {
+	pool *sshx.Pool
+}
+
+func (p poolAcquirer) Acquire(ctx context.Context, t Target) (*ssh.Client, func(), error) {
+	return p.pool.Acquire(ctx, t.Host, t.User)
+}
+
 // Config configures a gitx Client.
 type Config struct {
+	Acquirer          TransportAcquirer
 	Pool              *sshx.Pool
 	CheckpointTimeout time.Duration // default 5 s (07-git.md §7.1)
 	OpTimeout         time.Duration // default 30 s
@@ -65,13 +80,19 @@ type Config struct {
 
 // Client runs git checkpoint, diff, and revert scripts over sshx.OpenExec.
 type Client struct {
-	cfg Config
+	cfg      Config
+	acquirer TransportAcquirer
 }
 
-// NewClient constructs a gitx Client backed by sshx.Pool.
+// NewClient constructs a gitx Client backed by cfg.Acquirer (or cfg.Pool when
+// cfg.Acquirer is nil).
 func NewClient(cfg Config) (*Client, error) {
-	if cfg.Pool == nil {
-		return nil, errors.New("gitx: sshx.Pool is required")
+	acquirer := cfg.Acquirer
+	if acquirer == nil {
+		if cfg.Pool == nil {
+			return nil, errors.New("gitx: TransportAcquirer or sshx.Pool is required")
+		}
+		acquirer = poolAcquirer{pool: cfg.Pool}
 	}
 	if cfg.CheckpointTimeout <= 0 {
 		cfg.CheckpointTimeout = defaultCheckpointTimeout
@@ -79,7 +100,7 @@ func NewClient(cfg Config) (*Client, error) {
 	if cfg.OpTimeout <= 0 {
 		cfg.OpTimeout = defaultOpTimeout
 	}
-	return &Client{cfg: cfg}, nil
+	return &Client{cfg: cfg, acquirer: acquirer}, nil
 }
 
 func shellQuote(s string) string {
@@ -144,7 +165,7 @@ func (c *Client) execScript(ctx context.Context, t Target, timeout time.Duration
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	sshClient, release, err := c.cfg.Pool.Acquire(runCtx, t.Host, t.User)
+	sshClient, release, err := c.acquirer.Acquire(runCtx, t)
 	if err != nil {
 		return nil, nil, -1, err
 	}
