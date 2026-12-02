@@ -260,6 +260,46 @@ func TestPoolOnDeathFires(t *testing.T) {
 		"a dead connection must be evicted from the pool")
 }
 
+// TestPoolAddOnDeathMultipleListeners verifies that terminals (OnDeath) and
+// chat threads (AddOnDeath) can all observe the same pool's connection deaths,
+// and that unsubscribing stops further notifications.
+func TestPoolAddOnDeathMultipleListeners(t *testing.T) {
+	srv := harness.NewSSHServer(t, harness.AuthNone)
+	p, _ := newTestPool(t, map[string]string{"devbox-1": srv.Addr}, srv.KnownHostsFile(t, "devbox-1"))
+
+	gotLegacy := make(chan *ssh.Client, 2)
+	gotA := make(chan *ssh.Client, 2)
+	gotB := make(chan *ssh.Client, 2)
+	gotRemoved := make(chan *ssh.Client, 2)
+
+	p.OnDeath = func(_, _ string, c *ssh.Client, _ error) { gotLegacy <- c }
+	p.AddOnDeath(func(_, _ string, c *ssh.Client, _ error) { gotA <- c })
+	p.AddOnDeath(func(_, _ string, c *ssh.Client, _ error) { gotB <- c })
+	unsub := p.AddOnDeath(func(_, _ string, c *ssh.Client, _ error) { gotRemoved <- c })
+	unsub()
+	unsub() // idempotent
+
+	ctx := testCtx(t)
+	client, _, err := p.Acquire(ctx, "devbox-1", "tester")
+	require.NoError(t, err)
+
+	srv.DropAllConns()
+
+	for name, ch := range map[string]chan *ssh.Client{"OnDeath": gotLegacy, "A": gotA, "B": gotB} {
+		select {
+		case c := <-ch:
+			require.Same(t, client, c, "listener %s must receive the dead client", name)
+		case <-time.After(10 * time.Second):
+			t.Fatalf("listener %s never fired", name)
+		}
+	}
+	select {
+	case <-gotRemoved:
+		t.Fatal("unsubscribed listener must not fire")
+	default:
+	}
+}
+
 // writeKnownHosts merges per-server known_hosts entries into one file so a
 // single pool can verify several hosts.
 func writeKnownHosts(t *testing.T, servers map[string]*harness.SSHServer) string {

@@ -11,13 +11,17 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -68,9 +72,19 @@ type SSHServer struct {
 	// server was asked to do this" from "the server was never asked".
 	execs      []string
 	execHang   chan struct{}
+	realExec   bool
 	shellHang  chan struct{}
 	shellHeld  chan struct{}
 	workspaces []string
+}
+
+// EnableRealExec makes non-PTY exec requests run a real local command via
+// /bin/sh -c with separate stdin, stdout, stderr, and exit status, so tests
+// for sshx.OpenExec and papaya-runner cross a genuine SSH channel.
+func (s *SSHServer) EnableRealExec() {
+	s.mu.Lock()
+	s.realExec = true
+	s.mu.Unlock()
 }
 
 // SetWorkspaces sets the tmux sessions the fake host reports, so a test can
@@ -358,6 +372,16 @@ type winChange struct {
 func (s *SSHServer) handleSession(ch ssh.Channel, reqs <-chan *ssh.Request) {
 	defer ch.Close()
 
+	sessCtx, cancelSess := context.WithCancel(context.Background())
+	defer cancelSess()
+	go func() {
+		select {
+		case <-s.stopped:
+			cancelSess()
+		case <-sessCtx.Done():
+		}
+	}()
+
 	dims := &Dims{Cols: 0, Rows: 0}
 	s.mu.Lock()
 	s.nextID++
@@ -408,6 +432,7 @@ func (s *SSHServer) handleSession(ch ssh.Channel, reqs <-chan *ssh.Request) {
 			s.mu.Lock()
 			s.execs = append(s.execs, e.Command)
 			hang := s.execHang
+			realExec := s.realExec
 			s.mu.Unlock()
 
 			// A command asked for alongside a PTY is an interactive session —
@@ -423,9 +448,23 @@ func (s *SSHServer) handleSession(ch ssh.Channel, reqs <-chan *ssh.Request) {
 				continue
 			}
 
+			s.wg.Add(1)
 			go func(cmd string) {
+				defer s.wg.Done()
 				if hang != nil {
-					<-hang // a host that accepts the command and never answers
+					select {
+					case <-hang: // a host that accepts the command and never answers
+					case <-sessCtx.Done():
+						ch.Close()
+						return
+					}
+				}
+				if realExec {
+					code := s.runRealExec(sessCtx, ch, cmd)
+					ch.CloseWrite()
+					ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{code}))
+					ch.Close()
+					return
 				}
 				s.execute(ch, cmd, dims)
 				ch.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
@@ -590,6 +629,49 @@ func (s *SSHServer) runSFTP(ch ssh.Channel) {
 	}
 	defer srv.Close()
 	srv.Serve()
+}
+
+func (s *SSHServer) runRealExec(ctx context.Context, ch ssh.Channel, command string) uint32 {
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", command)
+	if s.RootDir != "" {
+		cmd.Dir = s.RootDir
+	}
+	stdinPipe, err := cmd.StdinPipe()
+	if err != nil {
+		return 1
+	}
+	cmd.Stdout = ch
+	cmd.Stderr = ch.Stderr()
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.WaitDelay = 2 * time.Second
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return nil
+		}
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
+
+	if err := cmd.Start(); err != nil {
+		stdinPipe.Close()
+		return 1
+	}
+
+	// Copy channel stdin in our own goroutine instead of setting cmd.Stdin = ch.
+	// os/exec's internal stdin copier blocks cmd.Wait() until the reader returns
+	// EOF, which deadlocks whenever a command exits without the client closing stdin.
+	go func() {
+		defer stdinPipe.Close()
+		_, _ = io.Copy(stdinPipe, ch)
+	}()
+
+	if err := cmd.Wait(); err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) && ee.ExitCode() >= 0 {
+			return uint32(ee.ExitCode())
+		}
+		return 1
+	}
+	return 0
 }
 
 // CountingDialer counts dials so tests can assert that the pool opens one
