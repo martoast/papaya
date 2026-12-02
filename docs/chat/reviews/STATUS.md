@@ -141,3 +141,5 @@ UI follow-up [`95b28fa`](chat-ui-2-95b28fa.md) is accepted. Settings waits for t
 Integration head `b53d2e2` contains the accepted UI follow-up `95b28fa` and fake-agent fix `807ca72`. Go build, fixture validation, fake-agent tests and architecture checks pass as reported. The B9 session-cap change `89d05f4` and corresponding UI delta `61da216` were already accepted in QA commit `be0708f`. The hello listener cleanup remains a follow-up.
 
 Packaging [`26c8069`](chat-infra-pack-26c8069.md) is accepted. The default and runner-enabled image builds are evidenced. Verified production wiring and real browser checks remain pilot prerequisites.
+
+List follow-up [`be342d9`](chat-infra-b2fix3-be342d9.md) is accepted. Focused List race evidence covers the change. Run the full runner suite on the merge result.
