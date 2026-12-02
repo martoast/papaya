@@ -1,5 +1,9 @@
 # Trying the Single-Person Chat Pilot
 
+> **Pilot procedure prerequisites:** This is a pilot procedure and requires the
+> verified production runner wiring and the real browser checks to be completed
+> before following these steps.
+
 This guide explains how to run a **second, separate** Papaya container to try
 the single-person chat pilot without touching an existing terminal-only Papaya
 instance.
@@ -88,10 +92,12 @@ requires an enrolled person device with an active session.
 - **Quarantine:** If a machine's endpoint identity changes unexpectedly (for
   example, a hostname was reassigned to a different host or a host key
   changed), the hub **quarantines** that host before sending anything, refuses
-  chat work to it, and pauses approvals install-wide. Inspect why the identity
-  changed; if the change is expected, accept the new identity from an enrolled
-  non-worker device with a live session to lift the quarantine and resume
-  approvals.
+  chat work to it, and pauses approvals install-wide (so HTTP actions that
+  require an approving session are refused while paused). Inspect why the
+  identity changed; if the change is expected, use the hub-host operator
+  recovery below (`papaya chat-machine accept <name>`, or
+  `papaya chat-machine remove <name>` if retiring the machine) to lift the
+  quarantine and resume approvals.
 - **After a hub restart:** Approvals start paused until every configured
   machine with a recorded identity has been re-verified. If a configured machine
   cannot be reached, approvals stay paused until it answers a later check, or

@@ -44,15 +44,22 @@ COPY . .
 
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
-    mkdir -p /runners && \
+    set -eu; \
+    mkdir -p /runners; \
     if [ "${INCLUDE_RUNNER}" = "1" ]; then \
-      for target in linux/amd64 linux/arm64 darwin/arm64; do \
-        os=${target%/*}; arch=${target#*/}; \
-        CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" \
-          go build -trimpath \
-          -ldflags="-s -w -X github.com/martoast/papaya/internal/version.Version=${PAPAYA_VERSION}" \
-          -o "/runners/papaya-runner-${os}-${arch}" ./cmd/papaya-runner; \
+      LDFLAGS="-s -w -X github.com/martoast/papaya/internal/version.Version=${PAPAYA_VERSION}"; \
+      CGO_ENABLED=0 GOOS=linux  GOARCH=amd64 go build -trimpath -ldflags="${LDFLAGS}" -o /runners/papaya-runner-linux-amd64  ./cmd/papaya-runner; \
+      CGO_ENABLED=0 GOOS=linux  GOARCH=arm64 go build -trimpath -ldflags="${LDFLAGS}" -o /runners/papaya-runner-linux-arm64  ./cmd/papaya-runner; \
+      CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="${LDFLAGS}" -o /runners/papaya-runner-darwin-arm64 ./cmd/papaya-runner; \
+      for bin in \
+        /runners/papaya-runner-linux-amd64 \
+        /runners/papaya-runner-linux-arm64 \
+        /runners/papaya-runner-darwin-arm64; do \
+        test -f "$bin" && test -x "$bin"; \
+        size=$(wc -c < "$bin"); \
+        test "$size" -gt 1000000; \
       done; \
+      ls -la /runners; \
     fi
 
 # --- runtime ---
