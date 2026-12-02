@@ -71,10 +71,37 @@ type idCacheEntry struct {
 	id     AccountIdentity
 }
 
-// SSHClientConfig configures an SSHClient backed by a caller-supplied sshx.Pool.
-// SSHClient never dials SSH connections by host name itself; all connections
-// come from Pool.
+// TransportAcquirer acquires an authenticated, identity-verified *ssh.Client
+// for a Target and registers death notifications for transport-bound caches
+// and per-transport open limits. Callers such as B7 supply an implementation
+// backed by their checked connection handle so runner operations never dial by
+// unverified hostname.
+type TransportAcquirer interface {
+	Acquire(ctx context.Context, t Target) (*ssh.Client, func(), error)
+	AddOnDeath(fn sshx.DeathFunc) func()
+}
+
+type poolAcquirer struct {
+	pool *sshx.Pool
+}
+
+func (p poolAcquirer) Acquire(ctx context.Context, t Target) (*ssh.Client, func(), error) {
+	return p.pool.Acquire(ctx, t.Host, t.User)
+}
+
+func (p poolAcquirer) AddOnDeath(fn sshx.DeathFunc) func() {
+	return p.pool.AddOnDeath(fn)
+}
+
+// SSHClientConfig configures an SSHClient backed by a caller-supplied
+// TransportAcquirer (or fallback sshx.Pool). SSHClient never dials SSH
+// connections by host name itself; all connections come from Acquirer/Pool.
 type SSHClientConfig struct {
+	// Acquirer supplies identity-verified SSH transports for all runner
+	// operations (EnsureBinary, Start, Attach, List, Stop, RemoveState,
+	// EffectiveIdentity, ResolveEffectiveIdentity). When nil, Pool is wrapped
+	// as the default acquirer.
+	Acquirer        TransportAcquirer
 	Pool            *sshx.Pool
 	ExpectedVersion string
 	// RemoteBinPath is the path to papaya-runner on the remote host.
@@ -97,9 +124,10 @@ type SSHClientConfig struct {
 }
 
 // SSHClient implements Client by running papaya-runner subcommands over
-// non-PTY SSH exec channels on pooled SSH connections.
+// non-PTY SSH exec channels on caller-supplied SSH transports.
 type SSHClient struct {
 	cfg          SSHClientConfig
+	acquirer     TransportAcquirer
 	idMu         sync.Mutex
 	idCache      map[idCacheKey]idCacheEntry
 	openMu       sync.Mutex
@@ -108,10 +136,15 @@ type SSHClient struct {
 
 var _ Client = (*SSHClient)(nil)
 
-// NewSSHClient creates a Client backed by the caller-supplied sshx.Pool.
+// NewSSHClient creates a Client backed by cfg.Acquirer (or cfg.Pool when
+// cfg.Acquirer is nil).
 func NewSSHClient(cfg SSHClientConfig) (*SSHClient, error) {
-	if cfg.Pool == nil {
-		return nil, errors.New("runner: sshx.Pool is required")
+	acquirer := cfg.Acquirer
+	if acquirer == nil {
+		if cfg.Pool == nil {
+			return nil, errors.New("runner: TransportAcquirer or sshx.Pool is required")
+		}
+		acquirer = poolAcquirer{pool: cfg.Pool}
 	}
 	if cfg.RemoteBinPath == "" {
 		cfg.RemoteBinPath = defaultRemoteBinPath
@@ -127,10 +160,11 @@ func NewSSHClient(cfg SSHClientConfig) (*SSHClient, error) {
 	}
 	c := &SSHClient{
 		cfg:          cfg,
+		acquirer:     acquirer,
 		idCache:      make(map[idCacheKey]idCacheEntry),
 		pendingOpens: make(map[*ssh.Client]int),
 	}
-	cfg.Pool.AddOnDeath(func(_, _ string, dead *ssh.Client, _ error) {
+	acquirer.AddOnDeath(func(_, _ string, dead *ssh.Client, _ error) {
 		c.idMu.Lock()
 		for k, v := range c.idCache {
 			if v.client == dead {
@@ -414,7 +448,7 @@ func (c *SSHClient) execCaptureOnClient(ctx context.Context, sshClient *ssh.Clie
 }
 
 func (c *SSHClient) execCapture(ctx context.Context, t Target, cmd string, stdin []byte) (stdout, stderr []byte, err error) {
-	sshClient, release, err := c.cfg.Pool.Acquire(ctx, t.Host, t.User)
+	sshClient, release, err := c.acquirer.Acquire(ctx, t)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -428,8 +462,8 @@ type versionResp struct {
 	Arch    string `json:"arch"`
 }
 
-func (c *SSHClient) probeVersion(ctx context.Context, t Target) (versionResp, error) {
-	out, stderr, err := c.execCapture(ctx, t, c.runnerCmdPrefix()+" version", nil)
+func (c *SSHClient) probeVersionOnClient(ctx context.Context, sshClient *ssh.Client) (versionResp, error) {
+	out, stderr, err := c.execCaptureOnClient(ctx, sshClient, c.runnerCmdPrefix()+" version", nil)
 	if err != nil {
 		return versionResp{}, fmt.Errorf("probe version: %w (%s)", err, strings.TrimSpace(string(stderr)))
 	}
@@ -466,17 +500,25 @@ func normalizePlatform(unameS, unameM string) (goos, goarch string, err error) {
 // 077, chmod 0700, mv -f) if missing or outdated. Existing non-regular-file
 // destinations (such as directories or symlinks) are refused.
 func (c *SSHClient) EnsureBinary(ctx context.Context, t Target) (string, error) {
-	if vr, err := c.probeVersion(ctx, t); err == nil && vr.Version != "" {
+	sshClient, release, err := c.acquirer.Acquire(ctx, t)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+
+	if vr, err := c.probeVersionOnClient(ctx, sshClient); err == nil && vr.Version != "" {
 		if c.cfg.ExpectedVersion == "" || vr.Version == c.cfg.ExpectedVersion {
 			return vr.Version, nil
 		}
+	} else if ctx.Err() != nil {
+		return "", ctx.Err()
 	}
 
 	if c.cfg.BinaryProvider == nil {
 		return "", errors.New("runner: binary missing or outdated and no BinaryProvider configured")
 	}
 
-	out, stderr, err := c.execCapture(ctx, t, "uname -s && uname -m", nil)
+	out, stderr, err := c.execCaptureOnClient(ctx, sshClient, "uname -s && uname -m", nil)
 	if err != nil {
 		return "", fmt.Errorf("runner: detect remote platform: %w (%s)", err, strings.TrimSpace(string(stderr)))
 	}
@@ -548,11 +590,11 @@ mv -f "$tmp" "$bin"
 trap - EXIT`,
 		binExpr,
 	)
-	if _, ustderr, err := c.execCapture(ctx, t, uploadCmd, binBytes); err != nil {
+	if _, ustderr, err := c.execCaptureOnClient(ctx, sshClient, uploadCmd, binBytes); err != nil {
 		return "", fmt.Errorf("runner: atomic upload failed: %w (%s)", err, strings.TrimSpace(string(ustderr)))
 	}
 
-	vr, err := c.probeVersion(ctx, t)
+	vr, err := c.probeVersionOnClient(ctx, sshClient)
 	if err != nil {
 		return "", fmt.Errorf("runner: verify uploaded binary: %w", err)
 	}
@@ -587,7 +629,7 @@ func (c *SSHClient) resolveIdentityOnClient(ctx context.Context, sshClient *ssh.
 // For claim creation and account reassignment (12 T3), call
 // ResolveEffectiveIdentity so a remapped login never reuses a cached UID.
 func (c *SSHClient) EffectiveIdentity(ctx context.Context, t Target) (AccountIdentity, error) {
-	sshClient, release, err := c.cfg.Pool.Acquire(ctx, t.Host, t.User)
+	sshClient, release, err := c.acquirer.Acquire(ctx, t)
 	if err != nil {
 		return AccountIdentity{}, err
 	}
@@ -616,7 +658,7 @@ func (c *SSHClient) EffectiveIdentity(ctx context.Context, t Target) (AccountIde
 // SSH target without serving a cached value, updating the cache entry on
 // success. Use this for account claim creation and reassignment (12 T3).
 func (c *SSHClient) ResolveEffectiveIdentity(ctx context.Context, t Target) (AccountIdentity, error) {
-	sshClient, release, err := c.cfg.Pool.Acquire(ctx, t.Host, t.User)
+	sshClient, release, err := c.acquirer.Acquire(ctx, t)
 	if err != nil {
 		return AccountIdentity{}, err
 	}
@@ -651,9 +693,12 @@ type startReadyResp struct {
 	AgentPID  int    `json:"agentPid,omitempty"`
 }
 
-// probeThreadReadyAttach performs a live read-only attach probe (gen=0, no
-// writer takeover, no event-log open/repair) to confirm that an existing runner
-// daemon is serving a running agent process.
+// probeThreadReadyAttach performs a live attach probe at gen=0 (no event-log
+// open/repair) to confirm that an existing runner daemon is serving a running
+// agent process, closing immediately after reading hello. Generation 0 never
+// displaces any positive-generation writer, and if no writer existed yet, any
+// concurrent or subsequent real attach (gen >= 1) immediately supersedes gen=0
+// under the daemon's writer selection rules.
 func (c *SSHClient) probeThreadReadyAttach(ctx context.Context, t Target, threadID string) (bool, error) {
 	conn, err := c.Attach(ctx, t, threadID, 0, 0)
 	if err != nil {
@@ -797,25 +842,25 @@ func extractSSHExitStatus(err error) (int, bool) {
 	return 0, false
 }
 
-func isNotFoundEvidence(waitErr error, stderrStr string) bool {
-	if code, ok := extractSSHExitStatus(waitErr); ok && code == 127 {
-		return true
-	}
-	lower := strings.ToLower(stderrStr)
-	return strings.Contains(lower, "not found") ||
-		strings.Contains(lower, "no such file or directory") ||
-		strings.Contains(stderrStr, ErrNotFound.Error())
+// isMissingBinaryExit reports true ONLY when the remote command completed with
+// POSIX exit status 127 ("command not found"). Dropped channels, missing exit
+// statuses, cancellation, or other non-zero exit codes with incidental stderr
+// phrases are never misclassified as ErrNotFound.
+func isMissingBinaryExit(waitErr error) bool {
+	code, ok := extractSSHExitStatus(waitErr)
+	return ok && code == 127
 }
 
 // Attach opens a streaming attach session to threadID over a non-PTY SSH exec
-// channel. When no runner binary or thread exists on t (evidenced by exit
-// status 127 or stderr indicating missing binary/thread), Attach returns
-// ErrNotFound; transport failures remain transport errors.
+// channel. Missing-runner classification requires either a structured runner
+// refusal (Kind "err" with ErrNotFound) or a completed SSH exit status 127
+// ("command not found") on EOF; transport drops, cancellation, malformed hello
+// frames, and non-127 exits remain errors.
 func (c *SSHClient) Attach(ctx context.Context, t Target, threadID string, afterSeq int64, gen int64) (Conn, error) {
 	if err := validateThreadID(threadID); err != nil {
 		return nil, err
 	}
-	sshClient, release, err := c.cfg.Pool.Acquire(ctx, t.Host, t.User)
+	sshClient, release, err := c.acquirer.Acquire(ctx, t)
 	if err != nil {
 		return nil, err
 	}
@@ -827,9 +872,8 @@ func (c *SSHClient) Attach(ctx context.Context, t Target, threadID string, after
 		return nil, err
 	}
 
-	// Capture a bounded prefix of stderr for startup diagnostics (such as
-	// missing remote binary / exit 127), then drain the rest so a verbose
-	// runner can never stall the channel.
+	// Capture a bounded prefix of stderr for startup diagnostics, then drain
+	// the rest so a verbose runner can never stall the channel.
 	var stderrMu sync.Mutex
 	var stderrHead bytes.Buffer
 	stderrDone := make(chan struct{})
@@ -871,11 +915,10 @@ func (c *SSHClient) Attach(ctx context.Context, t Target, threadID string, after
 		return nil, ctx.Err()
 	case res := <-firstCh:
 		if res.err != nil {
-			// Inspect exit status and stderr on EOF before closing so a missing
-			// remote binary (exit 127 / "not found") maps to ErrNotFound while a
-			// real transport drop remains a transport error.
+			// Only inspect ex.Wait() for a completed exit-127 missing-binary
+			// status when stdout ended cleanly at EOF and ctx is still active.
 			var waitErr error
-			if errors.Is(res.err, io.EOF) || errors.Is(res.err, io.ErrUnexpectedEOF) {
+			if ctx.Err() == nil && errors.Is(res.err, io.EOF) {
 				waitCh := make(chan error, 1)
 				go func() { waitCh <- ex.Wait() }()
 				select {
@@ -883,6 +926,8 @@ func (c *SSHClient) Attach(ctx context.Context, t Target, threadID string, after
 				case <-ctx.Done():
 					_ = ex.Close()
 					<-waitCh
+					release()
+					return nil, ctx.Err()
 				case <-time.After(2 * time.Second):
 					_ = ex.Close()
 					<-waitCh
@@ -897,7 +942,10 @@ func (c *SSHClient) Attach(ctx context.Context, t Target, threadID string, after
 			stderrText := strings.TrimSpace(stderrHead.String())
 			stderrMu.Unlock()
 			release()
-			if isNotFoundEvidence(waitErr, stderrText) {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if errors.Is(res.err, io.EOF) && isMissingBinaryExit(waitErr) {
 				return nil, ErrNotFound
 			}
 			if stderrText != "" {
@@ -942,7 +990,8 @@ type writeAck struct {
 
 type pendingReq struct {
 	ch           chan writeAck
-	allowZeroSeq bool // true for correlated stop acks; false for write acks (must have seq > 0)
+	isStop       bool
+	expectedProc string // for process-qualified Stop, reply Proc must match
 }
 
 type sshConn struct {
@@ -1024,26 +1073,48 @@ func (c *sshConn) readLoop(r *bufio.Reader) {
 			return
 		}
 		if (f.Kind == "ack" || f.Kind == "err") && f.ID != "" {
+			var (
+				pw      *pendingReq
+				ok      bool
+				outcome writeAck
+			)
 			c.pendMu.Lock()
-			pw, ok := c.pending[f.ID]
+			pw, ok = c.pending[f.ID]
 			if ok {
 				delete(c.pending, f.ID)
-			}
-			c.pendMu.Unlock()
-			if ok {
 				if f.Kind == "ack" {
-					if !pw.allowZeroSeq && f.Seq <= 0 {
-						pw.ch <- writeAck{
+					if pw.isStop {
+						if pw.expectedProc != "" && f.Proc != pw.expectedProc {
+							outcome = writeAck{
+								err: fmt.Errorf("%w: stop ack proc %q != requested %q", ErrStaleProcess, f.Proc, pw.expectedProc),
+							}
+						} else {
+							outcome = writeAck{seq: f.Seq}
+						}
+					} else if f.Seq <= 0 {
+						// Atomically quarantine under c.pendMu before releasing the lock
+						// so no same-ID retry can register before the caller observes the error.
+						if c.quarantined != nil {
+							c.quarantined[f.ID] = struct{}{}
+						}
+						outcome = writeAck{
 							err:     fmt.Errorf("runner: malformed ack for %q: non-positive seq %d", f.ID, f.Seq),
 							unknown: true,
 						}
 					} else {
-						pw.ch <- writeAck{seq: f.Seq}
+						outcome = writeAck{seq: f.Seq}
 					}
 				} else {
-					mapped, unknown := mapRunnerRequestError(f.Msg, !pw.allowZeroSeq)
-					pw.ch <- writeAck{err: mapped, unknown: unknown}
+					mapped, unknown := mapRunnerRequestError(f.Msg, !pw.isStop)
+					if unknown && !pw.isStop && c.quarantined != nil {
+						c.quarantined[f.ID] = struct{}{}
+					}
+					outcome = writeAck{err: mapped, unknown: unknown}
 				}
+			}
+			c.pendMu.Unlock()
+			if ok {
+				pw.ch <- outcome
 				continue
 			}
 			// Late ack or correlated err for a cancelled/timed-out request: drop
@@ -1155,8 +1226,16 @@ func (c *sshConn) Write(ctx context.Context, proc string, id string, line json.R
 		return 0, io.EOF
 	}
 	if id == "" {
-		c.autoSeq++
-		id = "w_" + strconv.FormatInt(c.autoSeq, 10)
+		for {
+			c.autoSeq++
+			cand := "w_" + strconv.FormatInt(c.autoSeq, 10)
+			if _, inP := c.pending[cand]; !inP {
+				if _, inQ := c.quarantined[cand]; !inQ {
+					id = cand
+					break
+				}
+			}
+		}
 	}
 	if _, q := c.quarantined[id]; q {
 		c.pendMu.Unlock()
@@ -1166,7 +1245,7 @@ func (c *sshConn) Write(ctx context.Context, proc string, id string, line json.R
 		c.pendMu.Unlock()
 		return 0, fmt.Errorf("%w: %s", ErrDuplicateWriteID, id)
 	}
-	pw := &pendingReq{ch: make(chan writeAck, 1), allowZeroSeq: false}
+	pw := &pendingReq{ch: make(chan writeAck, 1), isStop: false}
 	c.pending[id] = pw
 	c.pendMu.Unlock()
 
@@ -1245,9 +1324,20 @@ func (c *sshConn) Stop(ctx context.Context, proc string, force bool) error {
 		c.pendMu.Unlock()
 		return io.EOF
 	}
-	c.autoSeq++
-	id := "s_" + strconv.FormatInt(c.autoSeq, 10)
-	pw := &pendingReq{ch: make(chan writeAck, 1), allowZeroSeq: true}
+	// Allocate a stop wire ID in a dedicated namespace while also skipping any
+	// colliding caller-supplied pending or quarantined write ID.
+	var id string
+	for {
+		c.autoSeq++
+		cand := "s_" + strconv.FormatInt(c.autoSeq, 10)
+		if _, inP := c.pending[cand]; !inP {
+			if _, inQ := c.quarantined[cand]; !inQ {
+				id = cand
+				break
+			}
+		}
+	}
+	pw := &pendingReq{ch: make(chan writeAck, 1), isStop: true, expectedProc: proc}
 	c.pending[id] = pw
 	c.pendMu.Unlock()
 

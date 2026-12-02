@@ -681,25 +681,35 @@ func TestSSHClientRepeatedTimeoutsBoundedWorkAndTerminalSurvives(t *testing.T) {
 	}, 2*time.Second, 20*time.Millisecond)
 }
 
-// TestSSHConnFreshMachineAttachAndCorrelatedStop covers Henry's E2E bugs #1 & #2:
-//   - Attach on a fresh machine (no binary: exit 127 / "not found") returns ErrNotFound
-//   - Attach on a real transport drop returns a transport error, NOT ErrNotFound
-//   - Correlated Conn.Stop returns ErrStaleProcess on stale refusal and nil on ack,
-//     with zero uncorrelated err frames delivered to Next()
+// TestSSHConnFreshMachineAttachAndCorrelatedStop covers Henry's E2E bugs #1 & #2
+// and Sol Blocking #1 & #3 (24c7502):
+//   - Attach on a fresh machine (completed exit status 127) returns ErrNotFound
+//   - Attach on a dropped channel WITH incidental "not found" stderr stays a transport error
+//   - Attach on a non-127 exit WITH incidental "not found" stderr stays an error
+//   - Correlated Conn.Stop returns ErrStaleProcess on stale refusal or mismatched ack Proc,
+//     avoids wire-ID collision with a caller-supplied "s_1" Write, and emits zero err frames on Next()
 func TestSSHConnFreshMachineAttachAndCorrelatedStop(t *testing.T) {
-	var attachMode atomic.Int32 // 0=missing-binary-127, 1=transport-drop, 2=correlated-stop
+	var attachMode atomic.Int32 // 0=missing-binary-127, 1=dropped-with-stderr, 2=exit1-with-stderr, 3=correlated-stop-and-collision
+	releaseWriteS1 := make(chan struct{})
+	sawWriteS1 := make(chan struct{})
+	var sawS1Once sync.Once
 
 	srv := newFaultSSHServer(t, func(user, cmd string, ch ssh.Channel, req *ssh.Request) {
 		_ = req.Reply(true, nil)
 		switch attachMode.Load() {
 		case 0:
-			// Simulate POSIX shell when papaya-runner binary is not installed.
+			// Completed POSIX exit-status 127 ("command not found").
 			_, _ = io.WriteString(ch.Stderr(), "/bin/sh: 1: /home/u/.local/bin/papaya-runner: not found\n")
 			sendExitStatus(ch, 127)
 		case 1:
-			// Simulate abrupt transport/channel close before hello with no exit-127 / not-found stderr.
+			// Dropped channel (no exit-status) WITH incidental "not found" stderr.
+			_, _ = io.WriteString(ch.Stderr(), "ssh diagnostic: helper not found\n")
 			_ = ch.Close()
 		case 2:
+			// Non-missing exit code (1) WITH incidental "not found" stderr.
+			_, _ = io.WriteString(ch.Stderr(), "config file not found\n")
+			sendExitStatus(ch, 1)
+		case 3:
 			_, _ = io.WriteString(ch, `{"k":"hello","thread":"t_stop","state":"running","proc":"r2.1","logId":"l1","procSeq":1}`+"\n")
 			sc := bufio.NewScanner(ch)
 			for sc.Scan() {
@@ -707,7 +717,20 @@ func TestSSHConnFreshMachineAttachAndCorrelatedStop(t *testing.T) {
 				if err := json.Unmarshal(sc.Bytes(), &hf); err != nil {
 					continue
 				}
-				if hf.Kind == "stop" {
+				switch hf.Kind {
+				case "write":
+					if hf.ID == "s_1" {
+						sawS1Once.Do(func() { close(sawWriteS1) })
+						go func(id string) {
+							<-releaseWriteS1
+							_, _ = fmt.Fprintf(ch, `{"k":"ack","id":%q,"seq":7}`+"\n", id)
+						}(hf.ID)
+					}
+				case "stop":
+					if hf.Proc == "mismatch.1" {
+						_, _ = fmt.Fprintf(ch, `{"k":"ack","id":%q,"proc":"r2.1"}`+"\n", hf.ID)
+						continue
+					}
 					if hf.Proc != "" && hf.Proc != "r2.1" {
 						_, _ = fmt.Fprintf(ch, `{"k":"err","id":%q,"proc":"r2.1","msg":%q}`+"\n", hf.ID, runner.ErrStaleProcess.Error())
 						continue
@@ -739,31 +762,180 @@ func TestSSHConnFreshMachineAttachAndCorrelatedStop(t *testing.T) {
 	defer cancel()
 	target := runner.Target{Host: "devbox-1", User: "tester"}
 
-	// 1. Missing remote binary -> ErrNotFound.
+	// 1. Missing remote binary (exit 127) -> ErrNotFound.
 	attachMode.Store(0)
 	_, err = client.Attach(ctx, target, "t_fresh", 0, 1)
 	require.ErrorIs(t, err, runner.ErrNotFound)
 
-	// 2. Real transport drop before hello -> NOT ErrNotFound.
+	// 2. Dropped channel with incidental "not found" stderr -> NOT ErrNotFound.
 	attachMode.Store(1)
 	_, err = client.Attach(ctx, target, "t_drop", 0, 1)
 	require.Error(t, err)
-	require.False(t, errors.Is(err, runner.ErrNotFound), "transport drop must not be misclassified as ErrNotFound")
+	require.False(t, errors.Is(err, runner.ErrNotFound), "dropped channel with incidental stderr must not be misclassified as ErrNotFound")
 
-	// 3. Correlated Conn.Stop: stale returns ErrStaleProcess; matching returns nil; zero err frames on Next().
+	// 3. Non-127 exit with incidental "not found" stderr -> NOT ErrNotFound.
 	attachMode.Store(2)
+	_, err = client.Attach(ctx, target, "t_exit1", 0, 1)
+	require.Error(t, err)
+	require.False(t, errors.Is(err, runner.ErrNotFound), "non-127 exit with incidental stderr must not be misclassified as ErrNotFound")
+
+	// 4. Correlated Conn.Stop + wire-ID collision with caller-supplied "s_1" Write + mismatched ack Proc.
+	attachMode.Store(3)
 	conn, err := client.Attach(ctx, target, "t_stop", 0, 1)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
 
+	writeDone := make(chan struct {
+		seq int64
+		err error
+	}, 1)
+	go func() {
+		seq, werr := conn.Write(ctx, "r2.1", "s_1", json.RawMessage(`{"n":1}`), nil)
+		writeDone <- struct {
+			seq int64
+			err error
+		}{seq: seq, err: werr}
+	}()
+	select {
+	case <-sawWriteS1:
+	case <-time.After(2 * time.Second):
+		t.Fatal("server did not observe Write(s_1)")
+	}
+
 	err = conn.Stop(ctx, "r1.1", false)
 	require.ErrorIs(t, err, runner.ErrStaleProcess)
+
+	err = conn.Stop(ctx, "mismatch.1", false)
+	require.ErrorIs(t, err, runner.ErrStaleProcess, "stop ack naming a different proc than requested must fail with ErrStaleProcess")
+
+	close(releaseWriteS1)
+	wres := <-writeDone
+	require.NoError(t, wres.err)
+	require.Equal(t, int64(7), wres.seq)
 
 	require.NoError(t, conn.Stop(ctx, "r2.1", true))
 	f, err := conn.Next(ctx)
 	require.NoError(t, err)
 	require.Equal(t, "state", f.Kind, "Next() must see state:stopped with zero uncorrelated err frames before it")
 	require.Equal(t, runner.StateStopped, f.State)
+}
+
+type testAcquirer struct {
+	pool    *sshx.Pool
+	calls   atomic.Int32
+	failErr atomic.Value // stores error
+}
+
+func (a *testAcquirer) Acquire(ctx context.Context, t runner.Target) (*ssh.Client, func(), error) {
+	a.calls.Add(1)
+	if v := a.failErr.Load(); v != nil {
+		if err, ok := v.(error); ok && err != nil {
+			return nil, nil, err
+		}
+	}
+	return a.pool.Acquire(ctx, t.Host, t.User)
+}
+
+func (a *testAcquirer) AddOnDeath(fn sshx.DeathFunc) func() {
+	return a.pool.AddOnDeath(fn)
+}
+
+// TestSSHClientVerifiedTransportAcquirerAllOpsAndRejection covers Sol Blocking #2 (24c7502):
+//   - all runner operations (EnsureBinary, Start, Attach, List, Stop, RemoveState,
+//     EffectiveIdentity, ResolveEffectiveIdentity) acquire transports exclusively
+//     through TransportAcquirer (with Pool == nil)
+//   - when TransportAcquirer fails identity verification, zero remote execs occur
+//     (neither account lookup nor runner commands reach the remote SSH server)
+func TestSSHClientVerifiedTransportAcquirerAllOpsAndRejection(t *testing.T) {
+	var remoteExecs atomic.Int32
+	srv := newFaultSSHServer(t, func(user, cmd string, ch ssh.Channel, req *ssh.Request) {
+		remoteExecs.Add(1)
+		_ = req.Reply(true, nil)
+		switch {
+		case strings.TrimSpace(cmd) == "id -u":
+			_, _ = io.WriteString(ch, "1000\n")
+			sendExitStatus(ch, 0)
+		case strings.Contains(cmd, " version"):
+			_, _ = io.WriteString(ch, `{"version":"0.1.0","os":"linux","arch":"amd64"}`+"\n")
+			sendExitStatus(ch, 0)
+		case strings.Contains(cmd, " start "):
+			_, _ = io.Copy(io.Discard, ch)
+			_, _ = io.WriteString(ch, `{"ok":true,"thread":"t_acq","proc":"r1.1","runnerPid":10,"agentPid":20}`+"\n")
+			sendExitStatus(ch, 0)
+		case strings.Contains(cmd, " attach "):
+			_, _ = io.WriteString(ch, `{"k":"hello","thread":"t_acq","state":"running","proc":"r1.1","logId":"l1","procSeq":1}`+"\n")
+			_, _ = io.Copy(io.Discard, ch)
+			sendExitStatus(ch, 0)
+		case strings.Contains(cmd, " list"):
+			_, _ = io.WriteString(ch, `[{"thread":"t_acq","state":"running","agentPid":20}]`+"\n")
+			sendExitStatus(ch, 0)
+		case strings.Contains(cmd, " stop "):
+			_, _ = io.WriteString(ch, `{"k":"state","state":"stopped"}`+"\n")
+			sendExitStatus(ch, 0)
+		default:
+			_, _ = io.Copy(io.Discard, ch)
+			sendExitStatus(ch, 0)
+		}
+	})
+
+	d := harness.NewCountingDialer(map[string]string{"devbox-1": srv.addr})
+	pool := sshx.NewPool(d, sshx.Config{
+		UseTailscaleSSH: true,
+		KnownHostsPath:  srv.knownHostsFile(t, "devbox-1"),
+	})
+	t.Cleanup(pool.CloseAll)
+
+	acq := &testAcquirer{pool: pool}
+	client, err := runner.NewSSHClient(runner.SSHClientConfig{
+		Acquirer:        acq,
+		ExpectedVersion: "0.1.0",
+		RemoteBinPath:   "/usr/local/bin/papaya-runner",
+	})
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	target := runner.Target{Host: "devbox-1", User: "tester"}
+	spec := runner.Spec{Thread: "t_acq", Agent: "claude", Argv: []string{"true"}, Cwd: "/tmp"}
+
+	ver, err := client.EnsureBinary(ctx, target)
+	require.NoError(t, err)
+	require.Equal(t, "0.1.0", ver)
+	require.NoError(t, client.Start(ctx, target, spec))
+	conn, err := client.Attach(ctx, target, "t_acq", 0, 1)
+	require.NoError(t, err)
+	require.NoError(t, conn.Close())
+	infos, err := client.List(ctx, target)
+	require.NoError(t, err)
+	require.Len(t, infos, 1)
+	require.NoError(t, client.Stop(ctx, target, "t_acq", true))
+	require.NoError(t, client.RemoveState(ctx, target, "t_acq"))
+	id1, err := client.EffectiveIdentity(ctx, target)
+	require.NoError(t, err)
+	require.Equal(t, "1000", id1.UID)
+	id2, err := client.ResolveEffectiveIdentity(ctx, target)
+	require.NoError(t, err)
+	require.Equal(t, "1000", id2.UID)
+	require.GreaterOrEqual(t, acq.calls.Load(), int32(8))
+
+	errVerify := errors.New("identity verification failed")
+	acq.failErr.Store(errVerify)
+	execsBefore := remoteExecs.Load()
+
+	_, err = client.EnsureBinary(ctx, target)
+	require.ErrorIs(t, err, errVerify)
+	require.ErrorIs(t, client.Start(ctx, target, spec), errVerify)
+	_, err = client.Attach(ctx, target, "t_acq", 0, 2)
+	require.ErrorIs(t, err, errVerify)
+	_, err = client.List(ctx, target)
+	require.ErrorIs(t, err, errVerify)
+	require.ErrorIs(t, client.Stop(ctx, target, "t_acq", true), errVerify)
+	require.ErrorIs(t, client.RemoveState(ctx, target, "t_acq"), errVerify)
+	_, err = client.EffectiveIdentity(ctx, target)
+	require.ErrorIs(t, err, errVerify)
+	_, err = client.ResolveEffectiveIdentity(ctx, target)
+	require.ErrorIs(t, err, errVerify)
+	require.Equal(t, execsBefore, remoteExecs.Load(), "verification failure must reach neither account lookup nor remote exec")
 }
 
 // TestSSHClientEffectiveIdentityResolutionAndNormalization covers Blocking #4.
@@ -1104,10 +1276,13 @@ func TestSSHConnAckRoutingDuplicateSameIDQuarantineAndMalformed(t *testing.T) {
 	require.ErrorIs(t, retryErr, runner.ErrWriteOutcomeUnknown, "reusing a timed-out write ID on the same attachment must be quarantined as unknown")
 	time.Sleep(50 * time.Millisecond)
 
-	// 3. Malformed acknowledgement (seq == 0) must be classified as ErrWriteOutcomeUnknown.
+	// 3. Malformed acknowledgement (seq == 0) must be classified as ErrWriteOutcomeUnknown
+	// AND atomically quarantined under pendMu so even a racing same-ID retry cannot register.
 	_, badErr := conn.Write(ctx, "r1.1", "w-bad", json.RawMessage(`{"n":4}`), nil)
 	require.ErrorIs(t, badErr, runner.ErrWriteOutcomeUnknown)
 	require.Contains(t, badErr.Error(), "malformed ack")
+	_, badRetryErr := conn.Write(ctx, "r1.1", "w-bad", json.RawMessage(`{"n":4,"retry":true}`), nil)
+	require.ErrorIs(t, badRetryErr, runner.ErrWriteOutcomeUnknown, "malformed-ack write ID must be atomically quarantined")
 
 	// 4. Runner explicit logged-only and post-stdin persistence failures classify as ErrWriteOutcomeUnknown.
 	_, logOnlyErr := conn.Write(ctx, "r1.1", "w-logged-only", json.RawMessage(`{"n":5}`), nil)
