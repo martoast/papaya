@@ -1042,11 +1042,15 @@ async function initRole() {
     } catch {
       // No setup on this server: there is nothing to give out.
     }
-    try {
-      const res = await fetch('/api/chat/devices', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
-      if (res.ok) el('devices-item').classList.remove('hidden')
-    } catch {
-      // Chat is off, or the hub is unreachable: no devices to manage.
+    // Only a hub with chat on has devices; asking one without it would only
+    // log a 404. The capabilities say which.
+    if (caps.chat === true) {
+      try {
+        const res = await fetch('/api/chat/devices', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
+        if (res.ok) el('devices-item').classList.remove('hidden')
+      } catch {
+        // The hub is unreachable: the item stays hidden until the next load.
+      }
     }
   }
 }

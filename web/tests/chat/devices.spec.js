@@ -15,6 +15,11 @@ const CONFIRM = { ...HERE, approveHere: false, approval: 'confirm' }
 async function fakeHub(page, { worker = false, devices = [], enrolAnswer = null, relabelAnswer = null, onEnrol = async () => {} } = {}) {
   const hub = { devices: [...devices], calls: [] }
   const json = (route, status, body) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
+  // The hub says chat is on (capabilities.chat), which is when the page asks for devices.
+  await page.route('**/api/capabilities', async (route) => {
+    const res = await route.fetch()
+    json(route, 200, { ...(await res.json()), chat: true })
+  })
   await page.route('**/api/chat/devices**', async (route) => {
     const req = route.request()
     const url = new URL(req.url())
