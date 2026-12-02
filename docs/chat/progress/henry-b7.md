@@ -932,3 +932,11 @@ ok  github.com/martoast/papaya/test/fakeagent
 - A machine with no record at start is still identified inline on first
   need rather than in the start-up pass. It is untrusted until then, exactly
   like a machine with a record.
+
+## Follow-up: the session cap has its own code
+
+Found when the interface checked its stand-in routes against the merged
+handlers: at the session cap the mint answered 429 with the generic
+`forbidden` code, so the page could only offer "Try again", which cannot help
+until a session ends. It now answers 429 with `too_many_sessions`
+(chat_codes.go). Test: the existing cap test asserts the new code.
