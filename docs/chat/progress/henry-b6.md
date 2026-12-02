@@ -41,7 +41,7 @@ tools, the model catalog, force stop, the history paging endpoint.
 | Real recordings end in the adapter's golden state | TestPlainTurnFromRecording, TestApprovalAllowedAndDenied, TestSteerDelivered, TestInterrupt |
 | No goroutine leaks; nothing written after Close | TestCloseLeaksNoGoroutines (a race where a write could follow Close, about 1 in 100 runs, was found and fixed in this slice; 600 race runs clean) |
 
-40 tests in `threads`, 39 in `memstore`.
+45 tests in `threads`, 39 in `memstore`.
 
 ## Evidence on this candidate
 
