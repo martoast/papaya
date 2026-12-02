@@ -12,10 +12,13 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+
+	"github.com/martoast/papaya/internal/version"
 )
 
+var runnerVersion = version.Version
+
 const (
-	runnerVersion     = "0.1.0"
 	maxStderrLogBytes = 2 << 20 // 2 MB cap on agent stderr.log
 	stderrTailBytes   = 2048    // last 2,048 bytes reported in EventExit.Stderr
 )
