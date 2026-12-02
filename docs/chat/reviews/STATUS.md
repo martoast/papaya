@@ -12,8 +12,8 @@ QA tracking starts at `7063cc1`. States track package review progress, including
 | B2 | not started |
 | B3 | not started |
 | B4 | not started |
-| B5 | changes requested |
-| B6 | not started |
+| B5 | in review |
+| B6 | in progress |
 | B7 | not started |
 | U1 | not started |
 | U2 | not started |
@@ -45,3 +45,5 @@ QA tracking starts at `7063cc1`. States track package review progress, including
 | G4 | not started |
 | R1 | not started |
 | R2 | not started |
+
+B5 adapter findings are closed at `e8275f6`. The merge candidate is in review pending an adapter-only SHA and integration evidence. The in-memory store is separate B6 review work.
