@@ -94,11 +94,34 @@ export function rowText(entry) {
       return `${files.length} file${files.length === 1 ? '' : 's'} changed +${add} −${del}`
     }
     case 'interrupt':
-      if (!p.done) return 'Stopping…'
-      return p.forced ? 'Force stopped' : 'Stopped'
+      return interruptText(entry)
     default:
       return ''
   }
+}
+
+/**
+ * The words of a stop's item, from its status (the hub's interrupt item):
+ * - a Stop is written completed when it is asked: the agent was told to stop;
+ *   the run's own end says when it did;
+ * - a Force stop is running until its process ends (completed: done), or
+ *   failed when that process had already ended (a notice beside it says so).
+ * The process may also not confirm in time: the item stays running and a
+ * notice says so. An item without a status (an older log) goes by `done`.
+ * @param {{status?: string, payload?: any}} entry
+ * @param {{who?: boolean, owner?: string}} [opts] who: say who stopped it ("You stopped" when
+ *   `by` is the thread's owner, else "Stopped by …")
+ * @returns {string}
+ */
+export function interruptText(entry, { who = false, owner = '' } = {}) {
+  const p = entry?.payload ?? {}
+  const status = entry?.status ?? (p.done ? 'completed' : 'running')
+  if (status === 'failed') return p.forced ? 'Force stop not needed: the process had already ended' : 'Stop did not take effect'
+  if (status === 'running' || status === 'pending') return p.forced ? 'Force stopping…' : 'Stopping…'
+  if (p.forced) return 'Force stopped'
+  if (!who) return 'Stopped'
+  const by = str(p.by)
+  return by && by !== 'owner' && by !== 'you' && by !== owner ? `Stopped by ${by}` : 'You stopped'
 }
 
 /**

@@ -441,6 +441,19 @@ Checked against the real handlers (`chat_caller.go`, `chat_codes.go`, `chat.go`,
 - The session cap: decided with Henry as its own code, `too_many_sessions` (still 429). The page says "End a session on another device first", in Settings and on the card, and offers no Try again. Any other 429 keeps "Try again". Tests: `devices.test.js`, `requests.test.js`, `devices.spec.js` (Settings at the cap: the words, no Try again, button disabled).
 - With chat off, the routes answer 503 from `chatOn`, without `{code}`. The page shows the hub's words with Try again.
 
+## chat-ui-3: Stop and Force stop against the forced-stop contract (B8, origin/chat cb59f96)
+
+The contract: the Ack of a forced `run.interrupt` means only "accepted for that process". The outcome arrives as thread events: the stop's item completes when the process exits, or fails with a notice saying that process already ended. With no exit within 15 s, a warning notice arrives and the item stays running. A later Force stop is refused (conflict) with the same words.
+
+| Found | Change | Proof |
+|---|---|---|
+| The stop's row went by `payload.done` only. The hub writes a Stop's item completed without `done`, and a forced item that fails keeps `done` unset, so both would have shown "Stopping…" for good. | `interruptText` (`rowText.js`) reads the item's status. Running: "Stopping…" or "Force stopping…". Completed: "You stopped", "Stopped by …" or "Force stopped". Failed and forced: "Force stop not needed: the process had already ended". An item without a status (an older log) still goes by `done`. | `rowText.test.js` |
+| `by` is a login, so the owner's own stop read "Stopped by <login>". | Compared with the thread's owner: "You stopped". | `rowText.test.js` |
+| After "already ended" the hub puts the thread back to running, but the composer stayed in its stopping stage. | Leaving `stopping` for another active status ends the stage, with the 500 ms guard; Stop is offered again. | `force-stop.spec.js`, run 2 |
+| A Force stop refused after the 15 s notice left a disabled "Stopping…" without its timer. | The stage stays, with its timer, and offers nothing more until the process ends. The hub's words are shown. | `force-stop.spec.js`, run 3 |
+
+New fixture `12-force-stop.json` (generated in the hub's shapes and item ids) holds three runs: accepted, then the exit; accepted, then "that process already ended"; accepted, then the unconfirmed notice at 15 s and the exit at 25 s. `force-stop.spec.js` walks all three with Playwright's clock, and `replay.test.js` checks the final state.
+
 ## Next
 
 Sol's review of U1 to U4 (df28b53), then U5 to U7.

@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { typeLabel, rowText, showsFullText, threadTitle, statusLabel } from './rowText.js'
+import { typeLabel, rowText, showsFullText, threadTitle, statusLabel, interruptText } from './rowText.js'
 
 const e = (type, payload, extra = {}) => ({ type, payload, ...extra })
 
@@ -48,6 +48,17 @@ test('rowText gives one line for work and status rows', () => {
   assert.equal(rowText(e('interrupt', { done: false })), 'Stopping…')
   assert.equal(rowText(e('interrupt', { done: true })), 'Stopped')
   assert.equal(rowText(e('interrupt', { done: true, forced: true })), 'Force stopped')
+  // The hub's items: a Stop is completed when asked; a Force stop runs until its process ends.
+  assert.equal(rowText(e('interrupt', { by: 'owner@example.com' }, { status: 'completed' })), 'Stopped')
+  assert.equal(rowText(e('interrupt', { by: 'owner@example.com', forced: true }, { status: 'running' })), 'Force stopping…')
+  assert.equal(rowText(e('interrupt', { by: 'owner@example.com', forced: true, done: true }, { status: 'completed' })), 'Force stopped')
+  assert.equal(
+    rowText(e('interrupt', { by: 'owner@example.com', forced: true }, { status: 'failed' })),
+    'Force stop not needed: the process had already ended',
+  )
+  assert.equal(interruptText(e('interrupt', { by: 'owner@example.com' }, { status: 'completed' }), { who: true }), 'Stopped by owner@example.com')
+  assert.equal(interruptText(e('interrupt', { by: 'you' }, { status: 'completed' }), { who: true }), 'You stopped')
+  assert.equal(interruptText(e('interrupt', { by: 'owner@example.com' }, { status: 'completed' }), { who: true, owner: 'owner@example.com' }), 'You stopped')
 })
 
 test('rowText survives missing or malformed payloads', () => {

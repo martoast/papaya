@@ -9,6 +9,7 @@ import { formatElapsed } from '../helpers/tick.js'
 import { Elapsed, Spinner, Toggle, WithBody } from './bits.jsx'
 import { TimelineCtx } from './context.js'
 import { RequestCard } from '../requests/RequestCard.jsx'
+import { interruptText } from '../rowText.js'
 
 const str = (v) => (typeof v === 'string' ? v : '')
 const num = (v) => (Number.isFinite(v) ? v : 0)
@@ -367,8 +368,9 @@ function Checkpoint({ entry }) {
 }
 
 function Interrupt({ entry }) {
-  const p = entry.payload ?? {}
-  return <p class="chat-notice">{!p.done ? 'Stopping…' : p.forced ? 'Force stopped' : p.by && p.by !== 'owner' && p.by !== 'you' ? `Stopped by ${str(p.by)}` : 'You stopped'}</p>
+  const ctx = useContext(TimelineCtx)
+  const owner = ctx?.store?.selectThread?.(ctx.threadId)?.owner ?? ''
+  return <p class="chat-notice">{interruptText(entry, { who: true, owner })}</p>
 }
 
 function AgentMessageItem({ entry }) {
