@@ -1,4 +1,4 @@
-import { needsHttps, HTTPS_WORDS } from '../devices/api.js'
+import { needsHttps, HTTPS_WORDS, refusalWords } from '../devices/api.js'
 
 // "Confirm it is you" (hello approval: "confirm"): this device is enrolled
 // and eligible but has no valid person session. The page mints one with
@@ -44,13 +44,19 @@ export function createSessionConfirm({ connection, socket, fetchImpl = (...a) =>
       }
       if (!res.ok) {
         let reason = ''
+        let code = ''
         try {
-          reason = (await res.json())?.error ?? ''
+          const body = await res.json()
+          reason = body?.error ?? ''
+          code = typeof body?.code === 'string' ? body.code : ''
         } catch {
           reason = ''
         }
-        // A server error or "too many requests" may pass; anything else is the hub's answer.
-        const temporary = res.status >= 500 || res.status === 429 || res.status === 408
+        // The page's words for a known refusal code; the hub's words otherwise.
+        if (code) reason = refusalWords(code, reason)
+        // A server error or "too many requests" may pass; anything else is the
+        // hub's answer. The session cap does not pass by waiting.
+        const temporary = code !== 'too_many_sessions' && (res.status >= 500 || res.status === 429 || res.status === 408)
         set(
           temporary
             ? { phase: 'failed', reason: `${reason || `Papaya could not do it now (${res.status}).`} Try again.` }

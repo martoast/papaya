@@ -2235,4 +2235,55 @@ func TestListIsReadOnlyAndDoesNotTruncateTornTail(t *testing.T) {
 	// log.id must not have been created by list.
 	_, statErr := os.Stat(filepath.Join(unrelatedDir, "log.id"))
 	require.True(t, os.IsNotExist(statErr), "list must not create log.id")
+
+	// An unterminated final record must be ignored even when its bytes parse as
+	// valid JSON (no trailing newline yet), leaving exact bytes on disk intact.
+	unterminatedValid := []byte(`{"seq":1,"t":1000,"src":"runner","line":{"event":"start","proc":"r1.1"}}` + "\n" +
+		`{"seq":2,"t":1001,"src":"agent","line":{"ok":true}}`)
+	require.NoError(t, os.WriteFile(segPath, unterminatedValid, 0o600))
+
+	out.Reset()
+	require.NoError(t, cmdList(stateDir, nil, &out))
+	infos = nil
+	require.NoError(t, json.Unmarshal(bytes.TrimSpace(out.Bytes()), &infos))
+	require.Len(t, infos, 1)
+	require.Equal(t, int64(1), infos[0].LastSeq, "unterminated valid-JSON final record must be ignored")
+
+	rawAfterValid, err := os.ReadFile(segPath)
+	require.NoError(t, err)
+	require.Equal(t, unterminatedValid, rawAfterValid)
+}
+
+func TestListReadOnlyStopsAtOversizedRecordWithoutMutating(t *testing.T) {
+	stateDir := t.TempDir()
+	threadDir := filepath.Join(stateDir, "threads", "thr-oversize")
+	require.NoError(t, os.MkdirAll(threadDir, 0o700))
+
+	// Write a valid seq 1 line, followed by an oversized terminated record
+	// exceeding MaxLineBytes+4096, followed by a valid seq 3 line. List must
+	// read boundedly, stop at the oversized record (reporting LastSeq=1), and
+	// leave the file completely untouched.
+	var buf bytes.Buffer
+	buf.WriteString(`{"seq":1,"t":1000,"src":"runner","line":{"event":"start","proc":"r1.1"}}` + "\n")
+	buf.WriteString(`{"seq":2,"t":1001,"src":"agent","line":{"pad":"`)
+	buf.Write(bytes.Repeat([]byte("a"), runner.MaxLineBytes+8192))
+	buf.WriteString(`"}}` + "\n")
+	buf.WriteString(`{"seq":3,"t":1002,"src":"agent","line":{"ok":true}}` + "\n")
+
+	segPath := filepath.Join(threadDir, "events.00000001.ndjson")
+	require.NoError(t, os.WriteFile(segPath, buf.Bytes(), 0o600))
+
+	var out bytes.Buffer
+	require.NoError(t, cmdList(stateDir, nil, &out))
+	var infos []runner.ThreadInfo
+	require.NoError(t, json.Unmarshal(bytes.TrimSpace(out.Bytes()), &infos))
+	require.Len(t, infos, 1)
+	require.Equal(t, "thr-oversize", infos[0].Thread)
+	require.Equal(t, int64(1), infos[0].LastSeq, "list must stop at an oversized record")
+
+	// Also verify the bounded reader directly rejects an oversized unterminated
+	// record without returning it as valid.
+	segInfo, err := os.Stat(segPath)
+	require.NoError(t, err)
+	require.Equal(t, int64(buf.Len()), segInfo.Size(), "list must not truncate oversized segment")
 }

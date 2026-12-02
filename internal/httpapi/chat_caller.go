@@ -376,7 +376,7 @@ func (s *Server) browserOrigin(r *http.Request) bool {
 // after it says approval "here"); every refusal is {"error", "code"}
 // (chat_codes.go): 403 not_enrolled (the device is not enrolled), 403 worker
 // (it runs work), 409 paused (approvals are off install-wide: confirming would
-// not help), 429 forbidden (this login holds the most live sessions it may;
+// not help), 429 too_many_sessions (this login holds the most live sessions it may;
 // end one on a device no longer used), 403 forbidden (not on the team, or no
 // page Origin); 503 when the policy could not be read, or chat is off.
 func (s *Server) mintSession(w http.ResponseWriter, r *http.Request) {
@@ -407,7 +407,7 @@ func (s *Server) mintSession(w http.ResponseWriter, r *http.Request) {
 	}
 	token, expires, err := s.chat.mintSession(f.login, f.node, s.chat.now())
 	if errors.Is(err, errTooManySessions) {
-		writeRefusal(w, http.StatusTooManyRequests, refusalForbidden, errTooManySessionsMsg)
+		writeRefusal(w, http.StatusTooManyRequests, refusalTooManySessions, errTooManySessionsMsg)
 		return
 	}
 	if err != nil {

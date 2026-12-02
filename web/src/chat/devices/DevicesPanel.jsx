@@ -102,7 +102,14 @@ function EnrolForm({ api, self, onEnrolled, secure }) {
 function ConfirmStep({ api, secure }) {
   const [state, setState] = useState({ phase: 'idle', words: '' })
   const timer = useRef(null)
-  useEffect(() => () => clearTimeout(timer.current), [])
+  const waiting = useRef(null) // the chat's cancel for listeners still waiting for a hello
+  const stopWaiting = () => {
+    clearTimeout(timer.current)
+    waiting.current?.()
+    waiting.current = null
+  }
+  // Closing the panel stops waiting too.
+  useEffect(() => stopWaiting, [])
   const confirm = async () => {
     // A page that cannot keep the session never asks for one.
     if (!secure) return
@@ -116,11 +123,10 @@ function ConfirmStep({ api, secure }) {
     // The session request alone proves nothing: the chat reconnects, and its
     // NEW connection's hello says whether approving is on (12 T1).
     setState({ phase: 'busy', words: '' })
+    stopWaiting() // a retry never leaves the previous attempt listening
     let answered = false
     let counted = false
-    window.dispatchEvent(
-      new CustomEvent('papaya:chat-session', {
-        detail: {
+    const detail = {
           onCount: (n) => {
             counted = true
             if (n > 0) return
@@ -130,12 +136,12 @@ function ConfirmStep({ api, secure }) {
           onHello: (approval) => {
             if (answered) return
             answered = true
-            clearTimeout(timer.current)
+            stopWaiting()
             setState(AFTER_CONFIRM[approval] ?? AFTER_CONFIRM.other_device)
           },
-        },
-      }),
-    )
+    }
+    window.dispatchEvent(new CustomEvent('papaya:chat-session', { detail }))
+    waiting.current = detail.cancel ?? null
     // The chat answers during the dispatch when it is loaded; no answer means
     // no chat is open on this page.
     if (!counted && !answered) {
@@ -146,6 +152,7 @@ function ConfirmStep({ api, secure }) {
       timer.current = setTimeout(() => {
         if (answered) return
         answered = true
+        stopWaiting() // a timeout leaves no listener behind
         setState({ phase: 'retry', words: 'No chat connection confirmed it in time. Try again.' })
       }, CONFIRM_WAIT_MS)
     }

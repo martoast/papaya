@@ -9,7 +9,7 @@ export const CONFIRM = { ...HERE, approveHere: false, approval: 'confirm' }
 
 // The hub's device routes, in memory. `onEnrol` runs after a successful PUT
 // of this node (the hub then sends every open socket of the node a new hello).
-export async function fakeHub(page, { worker = false, devices = [], enrolAnswer = null, relabelAnswer = null, onEnrol = async () => {} } = {}) {
+export async function fakeHub(page, { worker = false, devices = [], enrolAnswer = null, relabelAnswer = null, sessionAnswer = null, onEnrol = async () => {} } = {}) {
   const hub = { devices: [...devices], calls: [] }
   const json = (route, status, body) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
   // The hub says chat is on (capabilities.chat), which is when the page asks for devices.
@@ -50,6 +50,7 @@ export async function fakeHub(page, { worker = false, devices = [], enrolAnswer 
   // As the hub answers (chat_caller.go mintSession): 200 {expiresAt}.
   await page.route('**/api/chat/session', async (route) => {
     hub.calls.push([route.request().method(), '/api/chat/session', null])
+    if (sessionAnswer) return json(route, sessionAnswer.status, sessionAnswer.body)
     await json(route, 200, { expiresAt: Date.now() + 12 * 3600 * 1000 })
   })
   return hub
