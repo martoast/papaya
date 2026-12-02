@@ -1297,6 +1297,89 @@ func TestSSHConnAckRoutingDuplicateSameIDQuarantineAndMalformed(t *testing.T) {
 	require.Equal(t, int64(12), seq)
 }
 
+// TestSSHConnTimedOutStopQuarantinesWireIDFromLaterWrite covers Sol Blocking #1 (22d157f):
+// a timed-out Stop withholds its correlated stale-stop reply past the deadline;
+// attempting a Write with that exact wire ID before releasing the reply MUST be
+// rejected as quarantined (ErrWriteOutcomeUnknown) so the late stale-stop refusal
+// can never settle the Write.
+func TestSSHConnTimedOutStopQuarantinesWireIDFromLaterWrite(t *testing.T) {
+	stopIDCh := make(chan string, 1)
+	releaseLateStopReply := make(chan struct{})
+
+	srv := newFaultSSHServer(t, func(user, cmd string, ch ssh.Channel, req *ssh.Request) {
+		_ = req.Reply(true, nil)
+		_, _ = io.WriteString(ch, `{"k":"hello","thread":"t_stop_q","state":"running","proc":"r2.1","logId":"l1","procSeq":1}`+"\n")
+		sc := bufio.NewScanner(ch)
+		for sc.Scan() {
+			var hf runner.HubFrame
+			if err := json.Unmarshal(sc.Bytes(), &hf); err != nil {
+				continue
+			}
+			switch hf.Kind {
+			case "stop":
+				stopIDCh <- hf.ID
+				go func(id string) {
+					<-releaseLateStopReply
+					_, _ = fmt.Fprintf(ch, `{"k":"err","id":%q,"proc":"r2.1","msg":%q}`+"\n", id, runner.ErrStaleProcess.Error())
+				}(hf.ID)
+			case "write":
+				if hf.ID == "w-clean" {
+					_, _ = io.WriteString(ch, `{"k":"ack","id":"w-clean","seq":21}`+"\n")
+				}
+			}
+		}
+		sendExitStatus(ch, 0)
+	})
+
+	d := harness.NewCountingDialer(map[string]string{"devbox-1": srv.addr})
+	pool := sshx.NewPool(d, sshx.Config{
+		UseTailscaleSSH: true,
+		KnownHostsPath:  srv.knownHostsFile(t, "devbox-1"),
+	})
+	t.Cleanup(pool.CloseAll)
+
+	client, err := runner.NewSSHClient(runner.SSHClientConfig{
+		Pool:          pool,
+		RemoteBinPath: "/usr/local/bin/papaya-runner",
+		WriteTimeout:  5 * time.Second,
+	})
+	require.NoError(t, err)
+
+	ctx := context.Background()
+	target := runner.Target{Host: "devbox-1", User: "tester"}
+	conn, err := client.Attach(ctx, target, "t_stop_q", 0, 1)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+
+	// 1. Stop times out while server withholds the correlated stale-stop refusal.
+	shortCtx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
+	err = conn.Stop(shortCtx, "r1.1", false)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+
+	var stopWireID string
+	select {
+	case stopWireID = <-stopIDCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("server did not receive Stop frame")
+	}
+	require.NotEmpty(t, stopWireID)
+
+	// 2. Attempting a Write with that exact timed-out stop wire ID BEFORE releasing
+	// the late stop reply must be refused as quarantined (not ErrStaleProcess, not registered).
+	_, reuseErr := conn.Write(ctx, "r2.1", stopWireID, json.RawMessage(`{"n":1}`), nil)
+	require.ErrorIs(t, reuseErr, runner.ErrWriteOutcomeUnknown)
+	require.False(t, errors.Is(reuseErr, runner.ErrStaleProcess), "late stop reply must never settle a write")
+
+	// 3. Releasing the late stale-stop reply drops it quietly; subsequent distinct writes succeed.
+	close(releaseLateStopReply)
+	time.Sleep(50 * time.Millisecond)
+
+	seq, err := conn.Write(ctx, "r2.1", "w-clean", json.RawMessage(`{"n":2}`), nil)
+	require.NoError(t, err)
+	require.Equal(t, int64(21), seq)
+}
+
 // Sanity check that real `id -u` through harness.SSHServer matches os.Geteuid().
 func TestSSHClientEffectiveIdentityRealExec(t *testing.T) {
 	srv := harness.NewSSHServer(t, harness.AuthNone)

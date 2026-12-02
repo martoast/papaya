@@ -1341,13 +1341,16 @@ func (c *sshConn) Stop(ctx context.Context, proc string, force bool) error {
 	c.pending[id] = pw
 	c.pendMu.Unlock()
 
-	if _, err := c.sendHubFrame(stopCtx, HubFrame{
+	handedOff, err := c.sendHubFrame(stopCtx, HubFrame{
 		Kind:  "stop",
 		ID:    id,
 		Proc:  proc,
 		Force: force,
-	}); err != nil {
-		c.removePending(id, pw, false)
+	})
+	if err != nil {
+		// Reserve the stop wire ID through detachment whenever bytes began
+		// transport handoff so a late stop reply can never settle a later Write.
+		c.removePending(id, pw, handedOff)
 		return err
 	}
 
@@ -1355,7 +1358,9 @@ func (c *sshConn) Stop(ctx context.Context, proc string, force bool) error {
 	case ack := <-pw.ch:
 		return ack.err
 	case <-stopCtx.Done():
-		c.removePending(id, pw, false)
+		// Quarantine the timed-out stop wire ID for the life of this attachment
+		// so a later Write reusing that ID can never receive the late stop reply.
+		c.removePending(id, pw, true)
 		return stopCtx.Err()
 	}
 }
