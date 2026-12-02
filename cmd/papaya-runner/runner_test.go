@@ -4,9 +4,12 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -134,14 +137,15 @@ func TestEventLogRedaction(t *testing.T) {
 
 	orig := json.RawMessage(`{"type":"control_request","request":{"headers":{"Authorization":"Bearer secret-token-123"}}}`)
 	var sent []byte
-	hubLine, outLine, _, deduped, stdinErr, err := l.AppendHubWriteCausal(
-		"w1", "run1.1", orig, []string{"/request/headers/Authorization"},
+	hubLine, outLine, _, _, deduped, authErr, stdinErr, err := l.AppendHubWriteCausal(
+		"w1", "run1.1", orig, []string{"/request/headers/Authorization"}, nil,
 		func(unredacted []byte) error {
 			sent = append([]byte(nil), unredacted...)
 			return nil
 		},
 	)
 	require.NoError(t, err)
+	require.NoError(t, authErr)
 	require.NoError(t, stdinErr)
 	require.False(t, deduped)
 
@@ -160,11 +164,12 @@ func TestEventLogWriteIDDedupeAcrossRestart(t *testing.T) {
 	l1, err := OpenEventLog(dir, 0)
 	require.NoError(t, err)
 
-	hubLine, _, _, deduped, stdinErr, err := l1.AppendHubWriteCausal(
-		"outbox-42", "run1.1", json.RawMessage(`{"msg":"hi"}`), nil,
+	hubLine, _, _, _, deduped, authErr, stdinErr, err := l1.AppendHubWriteCausal(
+		"outbox-42", "run1.1", json.RawMessage(`{"msg":"hi"}`), nil, nil,
 		func([]byte) error { return nil },
 	)
 	require.NoError(t, err)
+	require.NoError(t, authErr)
 	require.NoError(t, stdinErr)
 	require.False(t, deduped)
 	require.Equal(t, int64(1), hubLine.Seq)
@@ -181,11 +186,12 @@ func TestEventLogWriteIDDedupeAcrossRestart(t *testing.T) {
 	require.Equal(t, "run1.1", rec.Proc)
 
 	called := false
-	hub2, _, rec2, deduped, stdinErr, err := l2.AppendHubWriteCausal(
-		"outbox-42", "run1.1", json.RawMessage(`{"msg":"hi"}`), nil,
+	hub2, _, rec2, _, deduped, authErr, stdinErr, err := l2.AppendHubWriteCausal(
+		"outbox-42", "run1.1", json.RawMessage(`{"msg":"hi"}`), nil, nil,
 		func([]byte) error { called = true; return nil },
 	)
 	require.NoError(t, err)
+	require.NoError(t, authErr)
 	require.NoError(t, stdinErr)
 	require.True(t, deduped)
 	require.False(t, called, "deduped write must not hit stdin")
@@ -319,7 +325,7 @@ func TestDaemonAttachProcMultiGenDedupeAndRedaction(t *testing.T) {
 	require.Less(t, writtenSeq, agentSeq)
 
 	// Re-send w1: deduped without hitting agent stdin again.
-	require.NoError(t, writeFrame(c1, runner.HubFrame{Kind: "write", Proc: m1.Proc, ID: "w1", Line: secretLine}))
+	require.NoError(t, writeFrame(c1, runner.HubFrame{Kind: "write", Proc: m1.Proc, ID: "w1", Line: secretLine, Redact: []string{"/token"}}))
 	ackDup := readFrame(t, r1)
 	require.Equal(t, "ack", ackDup.Kind)
 	require.True(t, ackDup.Deduped)
@@ -758,5 +764,959 @@ func TestDaemonMCPTokenOnRunnerSock(t *testing.T) {
 	require.Contains(t, string(rawResp), `"tools":[]`)
 
 	require.NoError(t, writeFrame(c, runner.HubFrame{Kind: "stop", Force: true}))
+	require.NoError(t, <-done)
+}
+
+// TestLiveStreamOrderWithImmediateReplyAndPublishPause verifies BLOCKING 1:
+// even when hub write publication is paused after append and the immediate
+// agent reply reaches publishLine first, live subscribers still receive frames
+// in strict ascending Seq order, and reconnecting from the last applied seq
+// replays cleanly with zero gaps or duplicates.
+func TestLiveStreamOrderWithImmediateReplyAndPublishPause(t *testing.T) {
+	parent, dir := makePrivateThreadDir(t)
+	ready := make(chan Meta, 1)
+	done := make(chan error, 1)
+
+	agentReachedPub := make(chan struct{})
+	var agentOnce sync.Once
+
+	go func() {
+		done <- runDaemon(daemonConfig{
+			threadDir:       dir,
+			ancestorStopDir: parent,
+			spec: runner.Spec{
+				Thread: "t_live_order",
+				Agent:  "fake",
+				Argv:   []string{"/bin/sh", "-c", `while IFS= read -r line; do printf '{"echo":%s}\n' "$line"; done`},
+				Cwd:    dir,
+			},
+			intWait:     200 * time.Millisecond,
+			termWait:    200 * time.Millisecond,
+			readyNotify: func(m Meta) { ready <- m },
+			beforePublish: func(l runner.Line) {
+				if l.Src == runner.SrcAgent {
+					agentOnce.Do(func() { close(agentReachedPub) })
+				}
+				if l.Src == runner.SrcHub {
+					// Pause hub line publication until the immediate agent reply
+					// has already entered publishLine (trying to jump ahead).
+					select {
+					case <-agentReachedPub:
+					case <-time.After(3 * time.Second):
+					}
+				}
+			},
+		})
+	}()
+	m := <-ready
+
+	c := dialRunnerSock(t, dir)
+	r := bufio.NewReader(c)
+	require.NoError(t, writeFrame(c, sockHello{Kind: "attach", Gen: 1, After: 0}))
+
+	var syncedSeq int64
+	for {
+		f := readFrame(t, r)
+		if f.Kind == "synced" {
+			syncedSeq = f.Seq
+			break
+		}
+	}
+
+	require.NoError(t, writeFrame(c, runner.HubFrame{
+		Kind: "write",
+		ID:   "w_order_1",
+		Proc: m.Proc,
+		Line: json.RawMessage(`{"turn":"open"}`),
+	}))
+
+	// Collect the next 3 live line frames (hub, written, agent).
+	var got []runner.RunnerFrame
+	for len(got) < 3 {
+		f := readFrame(t, r)
+		if f.Kind == "line" {
+			got = append(got, f)
+		}
+	}
+	require.Equal(t, syncedSeq+1, got[0].Seq)
+	require.Equal(t, runner.SrcHub, got[0].Src)
+	require.Equal(t, syncedSeq+2, got[1].Seq)
+	require.Equal(t, runner.SrcRunner, got[1].Src)
+	require.Contains(t, string(got[1].Line), `"written"`)
+	require.Equal(t, syncedSeq+3, got[2].Seq)
+	require.Equal(t, runner.SrcAgent, got[2].Src)
+
+	// Reconnect from last applied seq = got[0].Seq (hub line) and verify exact
+	// replay of written + agent with zero gaps.
+	c2 := dialRunnerSock(t, dir)
+	r2 := bufio.NewReader(c2)
+	require.NoError(t, writeFrame(c2, sockHello{Kind: "attach", Gen: 1, After: got[0].Seq}))
+	var replayed []runner.RunnerFrame
+	for {
+		f := readFrame(t, r2)
+		if f.Kind == "line" {
+			replayed = append(replayed, f)
+		}
+		if f.Kind == "synced" {
+			break
+		}
+	}
+	require.Len(t, replayed, 2)
+	require.Equal(t, got[1].Seq, replayed[0].Seq)
+	require.Equal(t, got[2].Seq, replayed[1].Seq)
+	c2.Close()
+
+	require.NoError(t, writeFrame(c, runner.HubFrame{Kind: "stop", Force: true}))
+	require.NoError(t, <-done)
+}
+
+// TestWriteFailClosedAndDedupeSemantics verifies BLOCKING 2:
+//  1. Failure persisting EventWritten retires the process and never ACKs.
+//  2. Retrying a logged-only write ID never ACKs.
+//  3. Retrying a written ID with a different payload returns mismatch error.
+//  4. Failure persisting agent stdout retires the process (never silently ignored).
+func TestWriteFailClosedAndDedupeSemantics(t *testing.T) {
+	t.Run("written_marker_disk_failure_retires_and_never_acks", func(t *testing.T) {
+		parent, dir := makePrivateThreadDir(t)
+		ready := make(chan Meta, 1)
+		done := make(chan error, 1)
+
+		go func() {
+			done <- runDaemon(daemonConfig{
+				threadDir:       dir,
+				ancestorStopDir: parent,
+				spec: runner.Spec{
+					Thread: "t_fail_written",
+					Agent:  "fake",
+					Argv:   []string{"/bin/sh", "-c", `cat >/dev/null`},
+					Cwd:    dir,
+				},
+				intWait:     200 * time.Millisecond,
+				termWait:    200 * time.Millisecond,
+				readyNotify: func(m Meta) { ready <- m },
+				injectWriteErr: func(step string) error {
+					if step == "written" {
+						return errors.New("injected disk full on written marker")
+					}
+					return nil
+				},
+			})
+		}()
+		m := <-ready
+
+		c := dialRunnerSock(t, dir)
+		r := bufio.NewReader(c)
+		require.NoError(t, writeFrame(c, sockHello{Kind: "attach", Gen: 1, After: 0}))
+		for readFrame(t, r).Kind != "synced" {
+		}
+
+		require.NoError(t, writeFrame(c, runner.HubFrame{
+			Kind: "write",
+			ID:   "w_disk_err",
+			Proc: m.Proc,
+			Line: json.RawMessage(`{"x":1}`),
+		}))
+
+		var gotErr string
+		for {
+			f := readFrame(t, r)
+			if f.Kind == "ack" && f.ID == "w_disk_err" {
+				t.Fatalf("must NEVER ack when written marker failed: %+v", f)
+			}
+			if f.Kind == "err" && f.ID == "w_disk_err" {
+				gotErr = f.Msg
+				break
+			}
+		}
+		require.Contains(t, gotErr, "injected disk full")
+		// Process must be retired automatically.
+		require.NoError(t, <-done)
+
+		// Reopen EventLog: w_disk_err must be recorded as "logged" only.
+		evLog, err := OpenEventLog(dir, 0)
+		require.NoError(t, err)
+		defer evLog.Close()
+		rec, ok := evLog.WriteRecord("w_disk_err")
+		require.True(t, ok)
+		require.Equal(t, "logged", rec.State)
+	})
+
+	t.Run("intent_disk_failure_retires_and_never_acks", func(t *testing.T) {
+		parent, dir := makePrivateThreadDir(t)
+		ready := make(chan Meta, 1)
+		done := make(chan error, 1)
+
+		go func() {
+			done <- runDaemon(daemonConfig{
+				threadDir:       dir,
+				ancestorStopDir: parent,
+				spec: runner.Spec{
+					Thread: "t_fail_intent",
+					Agent:  "fake",
+					Argv:   []string{"/bin/sh", "-c", `cat >/dev/null`},
+					Cwd:    dir,
+				},
+				intWait:     200 * time.Millisecond,
+				termWait:    200 * time.Millisecond,
+				readyNotify: func(m Meta) { ready <- m },
+				injectWriteErr: func(step string) error {
+					if step == "intent" {
+						return errors.New("injected disk full on intent")
+					}
+					return nil
+				},
+			})
+		}()
+		m := <-ready
+
+		c := dialRunnerSock(t, dir)
+		r := bufio.NewReader(c)
+		require.NoError(t, writeFrame(c, sockHello{Kind: "attach", Gen: 1, After: 0}))
+		for readFrame(t, r).Kind != "synced" {
+		}
+
+		require.NoError(t, writeFrame(c, runner.HubFrame{
+			Kind: "write",
+			ID:   "w_intent_err",
+			Proc: m.Proc,
+			Line: json.RawMessage(`{"x":1}`),
+		}))
+
+		for {
+			f := readFrame(t, r)
+			if f.Kind == "ack" && f.ID == "w_intent_err" {
+				t.Fatalf("must NEVER ack on intent failure")
+			}
+			if f.Kind == "err" && f.ID == "w_intent_err" {
+				require.Contains(t, f.Msg, "injected disk full on intent")
+				break
+			}
+		}
+		require.NoError(t, <-done)
+	})
+
+	t.Run("logged_only_retry_rejected_and_payload_mismatch_rejected", func(t *testing.T) {
+		parent, dir := makePrivateThreadDir(t)
+		ready := make(chan Meta, 1)
+		done := make(chan error, 1)
+
+		go func() {
+			done <- runDaemon(daemonConfig{
+				threadDir:       dir,
+				ancestorStopDir: parent,
+				spec: runner.Spec{
+					Thread: "t_dedupe_strict",
+					Agent:  "fake",
+					Argv:   []string{"/bin/sh", "-c", `cat >/dev/null`},
+					Cwd:    dir,
+				},
+				intWait:     200 * time.Millisecond,
+				termWait:    200 * time.Millisecond,
+				readyNotify: func(m Meta) { ready <- m },
+			})
+		}()
+		m := <-ready
+
+		c := dialRunnerSock(t, dir)
+		r := bufio.NewReader(c)
+		require.NoError(t, writeFrame(c, sockHello{Kind: "attach", Gen: 1, After: 0}))
+		for readFrame(t, r).Kind != "synced" {
+		}
+
+		// Write w_ok cleanly.
+		require.NoError(t, writeFrame(c, runner.HubFrame{
+			Kind: "write",
+			ID:   "w_ok",
+			Proc: m.Proc,
+			Line: json.RawMessage(`{"msg":"hello"}`),
+		}))
+		for {
+			f := readFrame(t, r)
+			if f.Kind == "ack" && f.ID == "w_ok" {
+				require.False(t, f.Deduped)
+				break
+			}
+		}
+
+		// Retry w_ok with identical payload -> Deduped ACK.
+		require.NoError(t, writeFrame(c, runner.HubFrame{
+			Kind: "write",
+			ID:   "w_ok",
+			Proc: m.Proc,
+			Line: json.RawMessage(`{ "msg" : "hello" }`),
+		}))
+		for {
+			f := readFrame(t, r)
+			if f.Kind == "ack" && f.ID == "w_ok" {
+				require.True(t, f.Deduped)
+				break
+			}
+		}
+
+		// Retry w_ok with DIFFERENT payload -> error, NOT ack.
+		require.NoError(t, writeFrame(c, runner.HubFrame{
+			Kind: "write",
+			ID:   "w_ok",
+			Proc: m.Proc,
+			Line: json.RawMessage(`{"msg":"tampered"}`),
+		}))
+		for {
+			f := readFrame(t, r)
+			if f.Kind == "ack" && f.ID == "w_ok" {
+				t.Fatalf("must not ack mismatched payload")
+			}
+			if f.Kind == "err" && f.ID == "w_ok" {
+				require.Contains(t, f.Msg, "payload mismatch")
+				break
+			}
+		}
+
+		require.NoError(t, writeFrame(c, runner.HubFrame{Kind: "stop", Force: true}))
+		require.NoError(t, <-done)
+
+		// Directly verify logged-only record in EventLog cannot be ACKed by
+		// injecting a logged-only SrcHub record for the same proc via handleWrite.
+		evLog, err := OpenEventLog(dir, 0)
+		require.NoError(t, err)
+		defer evLog.Close()
+		_, err = evLog.appendLocked("intent", runner.Line{
+			Src:  runner.SrcHub,
+			ID:   "w_logged_only",
+			Proc: "p.1",
+			Line: json.RawMessage(`{"a":1}`),
+		}, true)
+		require.NoError(t, err)
+		evLog.writes["w_logged_only"] = writeRecord{
+			Seq:         evLog.LastSeq(),
+			Proc:        "p.1",
+			State:       "logged",
+			PayloadHash: canonicalPayloadHash(json.RawMessage(`{"a":1}`)),
+		}
+		d := &daemon{
+			log:       evLog,
+			state:     runner.StateRunning,
+			proc:      "p.1",
+			writerGen: 1,
+		}
+		sub := newSubscriber(nil, 1, 16, 4096)
+		d.writerSub = sub
+		var frames []runner.RunnerFrame
+		d.handleWrite(sub, func(f runner.RunnerFrame) error {
+			frames = append(frames, f)
+			return nil
+		}, runner.HubFrame{
+			Kind: "write",
+			ID:   "w_logged_only",
+			Proc: "p.1",
+			Line: json.RawMessage(`{"a":1}`),
+		})
+		require.Len(t, frames, 1)
+		require.Equal(t, "err", frames[0].Kind)
+		require.Contains(t, frames[0].Msg, "logged only")
+	})
+
+	t.Run("stdout_append_failure_retires_process", func(t *testing.T) {
+		parent, dir := makePrivateThreadDir(t)
+		ready := make(chan Meta, 1)
+		done := make(chan error, 1)
+
+		go func() {
+			done <- runDaemon(daemonConfig{
+				threadDir:       dir,
+				ancestorStopDir: parent,
+				spec: runner.Spec{
+					Thread: "t_fail_stdout",
+					Agent:  "fake",
+					Argv:   []string{"/bin/sh", "-c", `printf '{"hello":1}\n'; sleep 30`},
+					Cwd:    dir,
+				},
+				intWait:     200 * time.Millisecond,
+				termWait:    200 * time.Millisecond,
+				readyNotify: func(m Meta) { ready <- m },
+				injectWriteErr: func(step string) error {
+					if step == "stdout" {
+						return errors.New("injected disk full on stdout")
+					}
+					return nil
+				},
+			})
+		}()
+		<-ready
+		// Daemon must retire the sleeping agent rather than ignoring the stdout append error.
+		select {
+		case err := <-done:
+			require.NoError(t, err)
+		case <-time.After(3 * time.Second):
+			t.Fatal("daemon did not retire agent after stdout append failure")
+		}
+	})
+}
+
+// TestWriterOwnershipEqualGenAndBlockedWriteAcrossTakeover verifies BLOCKING 3:
+//  1. Two simultaneous attaches with the SAME generation cannot both write.
+//  2. An older writer that passed the initial check and blocked waiting for
+//     EventLog.mu is rejected at dispatch after a higher-gen takeover.
+func TestWriterOwnershipEqualGenAndBlockedWriteAcrossTakeover(t *testing.T) {
+	parent, dir := makePrivateThreadDir(t)
+	ready := make(chan Meta, 1)
+	done := make(chan error, 1)
+
+	go func() {
+		done <- runDaemon(daemonConfig{
+			threadDir:       dir,
+			ancestorStopDir: parent,
+			spec: runner.Spec{
+				Thread: "t_writer_bind",
+				Agent:  "fake",
+				Argv:   []string{"/bin/sh", "-c", `while IFS= read -r line; do printf '{"got":%s}\n' "$line"; done`},
+				Cwd:    dir,
+			},
+			intWait:     200 * time.Millisecond,
+			termWait:    200 * time.Millisecond,
+			readyNotify: func(m Meta) { ready <- m },
+		})
+	}()
+	m := <-ready
+
+	// Attach A with Gen=1 (wins writer).
+	cA := dialRunnerSock(t, dir)
+	rA := bufio.NewReader(cA)
+	require.NoError(t, writeFrame(cA, sockHello{Kind: "attach", Gen: 1, After: 0}))
+	for readFrame(t, rA).Kind != "synced" {
+	}
+
+	// Attach B with SAME Gen=1 (must be read-only!).
+	cB := dialRunnerSock(t, dir)
+	rB := bufio.NewReader(cB)
+	require.NoError(t, writeFrame(cB, sockHello{Kind: "attach", Gen: 1, After: 0}))
+	for readFrame(t, rB).Kind != "synced" {
+	}
+
+	// B attempts to write -> ErrReadOnly.
+	require.NoError(t, writeFrame(cB, runner.HubFrame{
+		Kind: "write",
+		ID:   "w_equal_gen_b",
+		Proc: m.Proc,
+		Line: json.RawMessage(`{"from":"B"}`),
+	}))
+	for {
+		f := readFrame(t, rB)
+		if f.Kind == "ack" && f.ID == "w_equal_gen_b" {
+			t.Fatal("second equal-gen subscriber must not be allowed to write")
+		}
+		if f.Kind == "err" && f.ID == "w_equal_gen_b" {
+			require.Contains(t, f.Msg, runner.ErrReadOnly.Error())
+			break
+		}
+	}
+
+	// A can still write.
+	require.NoError(t, writeFrame(cA, runner.HubFrame{
+		Kind: "write",
+		ID:   "w_equal_gen_a",
+		Proc: m.Proc,
+		Line: json.RawMessage(`{"from":"A"}`),
+	}))
+	for {
+		f := readFrame(t, rA)
+		if f.Kind == "ack" && f.ID == "w_equal_gen_a" {
+			break
+		}
+	}
+
+	require.NoError(t, writeFrame(cA, runner.HubFrame{Kind: "stop", Force: true}))
+	require.NoError(t, <-done)
+
+	// Direct deterministic test of blocked old write across takeover:
+	// Hold evLog.mu, start old writer's handleWrite (passes initial d.mu check
+	// and blocks on evLog.mu), perform gen-2 takeover under d.mu, release evLog.mu.
+	// Old write must be rejected with ErrReadOnly without writing to stdin or log.
+	_, dir2 := makePrivateThreadDir(t)
+	evLog, err := OpenEventLog(dir2, 0)
+	require.NoError(t, err)
+	defer evLog.Close()
+
+	stdinR, stdinW, err := newAgentStdinPipe()
+	require.NoError(t, err)
+	defer stdinR.Close()
+	defer stdinW.Close()
+
+	subOld := newSubscriber(nil, 1, 16, 4096)
+	subNew := newSubscriber(nil, 2, 16, 4096)
+	d := &daemon{
+		cfg:          daemonConfig{stdinWriteTimeout: time.Second},
+		log:          evLog,
+		stdin:        stdinW,
+		state:        runner.StateRunning,
+		proc:         "p.1",
+		writerGen:    1,
+		writerSub:    subOld,
+		pendingLines: make(map[int64]runner.Line),
+		pubSubs:      make(map[*subscriber]struct{}),
+	}
+
+	// Lock evLog.mu to simulate another write holding the causal append lock.
+	evLog.mu.Lock()
+	var oldFrames []runner.RunnerFrame
+	oldDone := make(chan struct{})
+	go func() {
+		defer close(oldDone)
+		d.handleWrite(subOld, func(f runner.RunnerFrame) error {
+			oldFrames = append(oldFrames, f)
+			return nil
+		}, runner.HubFrame{
+			Kind: "write",
+			ID:   "w_blocked_old",
+			Proc: "p.1",
+			Line: json.RawMessage(`{"stale":true}`),
+		})
+	}()
+
+	// Wait until old write has entered writesInFlight (passed initial d.mu check,
+	// now blocked on evLog.mu).
+	require.Eventually(t, func() bool {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		return d.writesInFlight == 1
+	}, 2*time.Second, 5*time.Millisecond)
+
+	// Gen-2 takeover happens while old write is waiting on evLog.mu.
+	d.mu.Lock()
+	d.writerGen = 2
+	d.writerSub = subNew
+	d.mu.Unlock()
+
+	evLog.mu.Unlock()
+	<-oldDone
+
+	require.Len(t, oldFrames, 1)
+	require.Equal(t, "err", oldFrames[0].Kind)
+	require.Contains(t, oldFrames[0].Msg, runner.ErrReadOnly.Error())
+	// Nothing should have been appended to the log.
+	require.Equal(t, int64(0), evLog.LastSeq())
+}
+
+// TestConfirmedStopFailuresAndSingleInstanceLaunch verifies BLOCKING 4:
+//  1. Two simultaneous starts for the same thread spawn only one agent and
+//     leave the winning runner.sock intact.
+//  2. cmdStop refuses to report stopped on timeout, disconnected socket, and
+//     failed signal.
+func TestConfirmedStopFailuresAndSingleInstanceLaunch(t *testing.T) {
+	t.Run("simultaneous_starts_single_instance", func(t *testing.T) {
+		parent, dir := makePrivateThreadDir(t)
+		ready := make(chan Meta, 2)
+		errs := make(chan error, 2)
+
+		startOne := func() {
+			errs <- runDaemon(daemonConfig{
+				threadDir:       dir,
+				ancestorStopDir: parent,
+				spec: runner.Spec{
+					Thread: "t_single",
+					Agent:  "fake",
+					Argv:   []string{"/bin/sh", "-c", `sleep 30`},
+					Cwd:    dir,
+				},
+				intWait:     200 * time.Millisecond,
+				termWait:    200 * time.Millisecond,
+				readyNotify: func(m Meta) { ready <- m },
+			})
+		}
+
+		go startOne()
+		go startOne()
+
+		// One must fail quickly with "already running", the other becomes ready.
+		loserErr := <-errs
+		require.Error(t, loserErr)
+		require.Contains(t, loserErr.Error(), "already running")
+
+		m := <-ready
+		require.NotEmpty(t, m.Proc)
+
+		// Winning control socket must still work.
+		c := dialRunnerSock(t, dir)
+		r := bufio.NewReader(c)
+		require.NoError(t, writeFrame(c, sockHello{Kind: "attach", Gen: 1, After: 0}))
+		f := readFrame(t, r)
+		require.Equal(t, "hello", f.Kind)
+		require.Equal(t, m.Proc, f.Proc)
+
+		require.NoError(t, writeFrame(c, runner.HubFrame{Kind: "stop", Force: true}))
+		require.NoError(t, <-errs)
+	})
+
+	t.Run("stop_timeout_disconnected_socket_and_failed_signal", func(t *testing.T) {
+		stateDir, err := os.MkdirTemp("/tmp", "pr-stop-")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = os.RemoveAll(stateDir) })
+		require.NoError(t, os.Chmod(stateDir, 0o700))
+		threadsDir := filepath.Join(stateDir, "threads")
+		require.NoError(t, os.MkdirAll(threadsDir, 0o700))
+		dir := filepath.Join(threadsDir, "t_stop_cases")
+		require.NoError(t, os.MkdirAll(dir, 0o700))
+
+		// Start a real child process in its own process group that traps SIGTERM.
+		cmd := exec.Command("/bin/sh", "-c", `trap '' TERM INT; sleep 30`)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		require.NoError(t, cmd.Start())
+		t.Cleanup(func() {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			_ = cmd.Wait()
+		})
+
+		m := Meta{
+			Thread:     "t_stop_cases",
+			Proc:       "p.1",
+			AgentPID:   cmd.Process.Pid,
+			AgentStart: procStartTime(cmd.Process.Pid),
+			BootID:     currentBootID(),
+		}
+		require.NoError(t, writeMeta(dir, m))
+
+		// Case 1: Disconnected socket + trapped SIGTERM -> timeout -> errStopUnconfirmed.
+		sockPath := filepath.Join(dir, "runner.sock")
+		ln, err := net.Listen("unix", sockPath)
+		require.NoError(t, err)
+		go func() {
+			for {
+				conn, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				// Immediately close without sending StateStopped confirmation.
+				conn.Close()
+			}
+		}()
+
+		var out bytes.Buffer
+		err = cmdStop(stateDir, []string{"--thread", "t_stop_cases", "--timeout", "250ms"}, &out)
+		require.Error(t, err)
+		require.ErrorIs(t, err, errStopUnconfirmed)
+		require.Empty(t, out.String(), "must not emit StateStopped on unconfirmed stop")
+		ln.Close()
+		_ = os.Remove(sockPath)
+
+		// Case 2: Signal failure -> errStopUnconfirmed.
+		origKill := killPGIDFn
+		killPGIDFn = func(pid int, sig syscall.Signal) error {
+			return syscall.EPERM
+		}
+		out.Reset()
+		err = cmdStop(stateDir, []string{"--thread", "t_stop_cases", "--timeout", "250ms"}, &out)
+		killPGIDFn = origKill
+		require.Error(t, err)
+		require.ErrorIs(t, err, errStopUnconfirmed)
+		require.Contains(t, err.Error(), "signal")
+		require.Empty(t, out.String())
+
+		// Case 3: Force stop (SIGKILL) confirms exit and emits StateStopped.
+		out.Reset()
+		err = cmdStop(stateDir, []string{"--thread", "t_stop_cases", "--force", "--timeout", "3s"}, &out)
+		require.NoError(t, err)
+		require.Contains(t, out.String(), `"stopped"`)
+	})
+}
+
+// TestStalledSubscriberDoesNotBlockAppendOrHealthyReader verifies BLOCKING 5:
+// a subscriber that stops reading is bounded by frames/bytes and disconnected
+// without blocking log appends, hub writes, or healthy subscribers.
+func TestStalledSubscriberDoesNotBlockAppendOrHealthyReader(t *testing.T) {
+	parent, dir := makePrivateThreadDir(t)
+	ready := make(chan Meta, 1)
+	done := make(chan error, 1)
+
+	go func() {
+		done <- runDaemon(daemonConfig{
+			threadDir:       dir,
+			ancestorStopDir: parent,
+			spec: runner.Spec{
+				Thread: "t_stalled_sub",
+				Agent:  "fake",
+				Argv:   []string{"/bin/sh", "-c", `while IFS= read -r line; do printf '{"reply":%s}\n' "$line"; done`},
+				Cwd:    dir,
+			},
+			maxSubFrames:    4,
+			maxSubBytes:     2048,
+			subWriteTimeout: 200 * time.Millisecond,
+			intWait:         200 * time.Millisecond,
+			termWait:        200 * time.Millisecond,
+			readyNotify:     func(m Meta) { ready <- m },
+		})
+	}()
+	m := <-ready
+
+	// Stalled subscriber: attaches, sends hello, and NEVER reads anything.
+	stalled := dialRunnerSock(t, dir)
+	require.NoError(t, writeFrame(stalled, sockHello{Kind: "attach", Gen: 0, After: 0}))
+
+	// Healthy writer subscriber.
+	healthy := dialRunnerSock(t, dir)
+	healthyR := bufio.NewReader(healthy)
+	require.NoError(t, writeFrame(healthy, sockHello{Kind: "attach", Gen: 1, After: 0}))
+	for readFrame(t, healthyR).Kind != "synced" {
+	}
+
+	// Send 15 writes with 256-byte payloads; healthy reader must receive every
+	// ACK and agent reply without stalling.
+	pad := strings.Repeat("a", 256)
+	for i := 0; i < 15; i++ {
+		id := fmt.Sprintf("w_stall_%d", i)
+		require.NoError(t, writeFrame(healthy, runner.HubFrame{
+			Kind: "write",
+			ID:   id,
+			Proc: m.Proc,
+			Line: json.RawMessage(fmt.Sprintf(`{"i":%d,"pad":"%s"}`, i, pad)),
+		}))
+		gotAck := false
+		gotReply := false
+		for !gotAck || !gotReply {
+			f := readFrame(t, healthyR)
+			if f.Kind == "ack" && f.ID == id {
+				gotAck = true
+			}
+			if f.Kind == "line" && f.Src == runner.SrcAgent && strings.Contains(string(f.Line), fmt.Sprintf(`"i":%d`, i)) {
+				gotReply = true
+			}
+		}
+	}
+
+	stalled.Close()
+	require.NoError(t, writeFrame(healthy, runner.HubFrame{Kind: "stop", Force: true}))
+	require.NoError(t, <-done)
+}
+
+// TestIdleEligibilityDuringInFlightWriteAndPendingRead verifies SHOULD 1:
+// idle_ok(true) arriving while a write is in flight OR while an agent line has
+// been read and is waiting to append must NOT arm idle close.
+func TestIdleEligibilityDuringInFlightWriteAndPendingRead(t *testing.T) {
+	t.Run("idle_ok_rejected_during_pending_stdout_append", func(t *testing.T) {
+		parent, dir := makePrivateThreadDir(t)
+		clk := newFakeClock()
+		ready := make(chan Meta, 1)
+		done := make(chan error, 1)
+
+		stdoutPaused := make(chan struct{})
+		releaseStdout := make(chan struct{})
+		var pauseOnce sync.Once
+
+		go func() {
+			done <- runDaemon(daemonConfig{
+				threadDir:       dir,
+				ancestorStopDir: parent,
+				spec: runner.Spec{
+					Thread: "t_idle_read_race",
+					Agent:  "fake",
+					Argv:   []string{"/bin/sh", "-c", `printf '{"early":true}\n'; sleep 30`},
+					Cwd:    dir,
+				},
+				idleCloseDur: 10 * time.Second,
+				intWait:      200 * time.Millisecond,
+				termWait:     200 * time.Millisecond,
+				clk:          clk,
+				readyNotify:  func(m Meta) { ready <- m },
+				beforeStdout: func() {
+					pauseOnce.Do(func() {
+						close(stdoutPaused)
+						<-releaseStdout
+					})
+				},
+			})
+		}()
+		m := <-ready
+
+		// Wait until readAgentStdout has read the line and is paused BEFORE appending.
+		<-stdoutPaused
+
+		c := dialRunnerSock(t, dir)
+		r := bufio.NewReader(c)
+		require.NoError(t, writeFrame(c, sockHello{Kind: "attach", Gen: 1, After: 0}))
+		var syncedSeq int64
+		for {
+			f := readFrame(t, r)
+			if f.Kind == "synced" {
+				syncedSeq = f.Seq
+				break
+			}
+		}
+
+		// Send idle_ok(true) matching current lastSeq while the read is pending append!
+		vTrue := true
+		require.NoError(t, writeFrame(c, runner.HubFrame{
+			Kind: "idle_ok",
+			V:    &vTrue,
+			Proc: m.Proc,
+			Seq:  syncedSeq,
+		}))
+		// Ping round-trip ensures idle_ok was processed.
+		require.NoError(t, writeFrame(c, runner.HubFrame{Kind: "ping"}))
+		for readFrame(t, r).Kind != "pong" {
+		}
+
+		// Advance fake clock past idleCloseDur: must NOT close!
+		clk.Advance(20 * time.Second)
+		select {
+		case err := <-done:
+			t.Fatalf("daemon closed while stdout line was pending append: %v", err)
+		case <-time.After(100 * time.Millisecond):
+		}
+
+		close(releaseStdout)
+		require.NoError(t, writeFrame(c, runner.HubFrame{Kind: "stop", Force: true}))
+		require.NoError(t, <-done)
+	})
+
+	t.Run("idle_ok_rejected_during_inflight_write", func(t *testing.T) {
+		clk := newFakeClock()
+		_, dir := makePrivateThreadDir(t)
+		evLog, err := OpenEventLog(dir, 0)
+		require.NoError(t, err)
+		defer evLog.Close()
+
+		d := &daemon{
+			cfg:          daemonConfig{idleCloseDur: 5 * time.Second},
+			clk:          clk,
+			log:          evLog,
+			state:        runner.StateRunning,
+			proc:         "p.1",
+			writesInFlight: 1,
+		}
+		d.setIdleOK(true, "p.1", evLog.LastSeq())
+		require.False(t, d.eligible, "idle_ok(true) must be ignored while writesInFlight > 0")
+		clk.Advance(10 * time.Second)
+		require.False(t, d.closing)
+	})
+}
+
+// TestMCPCLIHandshakeStaleAndSupersededReplies verifies SHOULD 2:
+// exercises the actual cmdMCP CLI subcommand over runner.sock and verifies
+// valid round-trip, ignored stale/non-writer reply, and clean failure when
+// a higher-gen writer supersedes the active writer mid-call.
+func TestMCPCLIHandshakeStaleAndSupersededReplies(t *testing.T) {
+	stateDir := t.TempDir()
+	require.NoError(t, os.Chmod(stateDir, 0o700))
+	threadsDir := filepath.Join(stateDir, "threads")
+	require.NoError(t, os.MkdirAll(threadsDir, 0o700))
+	dir := filepath.Join(threadsDir, "t_mcp_cli")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+
+	ready := make(chan Meta, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- runDaemon(daemonConfig{
+			threadDir:       dir,
+			ancestorStopDir: stateDir,
+			spec: runner.Spec{
+				Thread: "t_mcp_cli",
+				Agent:  "fake",
+				Argv:   []string{"/bin/sh", "-c", `printf '{"mcpToken":"%s"}\n' "$PAPAYA_MCP_TOKEN"; sleep 30`},
+				Cwd:    dir,
+			},
+			intWait:     200 * time.Millisecond,
+			termWait:    200 * time.Millisecond,
+			readyNotify: func(m Meta) { ready <- m },
+		})
+	}()
+	m := <-ready
+
+	// Writer A (Gen 1) and read-only observer R (same Gen 1).
+	cA := dialRunnerSock(t, dir)
+	rA := bufio.NewReader(cA)
+	require.NoError(t, writeFrame(cA, sockHello{Kind: "attach", Gen: 1, After: 0}))
+
+	var token string
+	for token == "" {
+		f := readFrame(t, rA)
+		if f.Kind == "line" && f.Src == runner.SrcAgent {
+			var msg struct {
+				MCPToken string `json:"mcpToken"`
+			}
+			if json.Unmarshal(f.Line, &msg) == nil && msg.MCPToken != "" {
+				token = msg.MCPToken
+			}
+		}
+	}
+
+	cRO := dialRunnerSock(t, dir)
+	rRO := bufio.NewReader(cRO)
+	require.NoError(t, writeFrame(cRO, sockHello{Kind: "attach", Gen: 1, After: 0}))
+	for readFrame(t, rRO).Kind != "synced" {
+	}
+
+	// Launch actual cmdMCP over stdio pipes with env token + proc.
+	t.Setenv("PAPAYA_MCP_TOKEN", token)
+	t.Setenv("PAPAYA_MCP_PROC", m.Proc)
+	mcpInR, mcpInW := io.Pipe()
+	mcpOutR, mcpOutW := io.Pipe()
+	mcpDone := make(chan error, 1)
+	go func() {
+		mcpDone <- cmdMCP(stateDir, []string{"--thread", "t_mcp_cli"}, mcpInR, mcpOutW)
+		mcpOutW.Close()
+	}()
+	mcpReader := bufio.NewReader(mcpOutR)
+
+	// 1) Send tool call 1; read-only observer tries to forge a reply (ignored),
+	// then Writer A sends the real reply.
+	_, err := mcpInW.Write([]byte(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}` + "\n"))
+	require.NoError(t, err)
+
+	var call1ID string
+	for call1ID == "" {
+		f := readFrame(t, rA)
+		if f.Kind == "mcp_call" {
+			call1ID = f.ID
+		}
+	}
+	// Forged reply from read-only subscriber must be ignored.
+	require.NoError(t, writeFrame(cRO, runner.HubFrame{
+		Kind:    "mcp_result",
+		ID:      call1ID,
+		Payload: json.RawMessage(`{"jsonrpc":"2.0","id":1,"result":{"forged":true}}`),
+	}))
+	require.NoError(t, writeFrame(cRO, runner.HubFrame{Kind: "ping"}))
+	for readFrame(t, rRO).Kind != "pong" {
+	}
+	// Real reply from Writer A succeeds.
+	require.NoError(t, writeFrame(cA, runner.HubFrame{
+		Kind:    "mcp_result",
+		ID:      call1ID,
+		Payload: json.RawMessage(`{"jsonrpc":"2.0","id":1,"result":{"authentic":true}}`),
+	}))
+	resp1, _, err := readLineLimited(mcpReader, 4096)
+	require.NoError(t, err)
+	require.Contains(t, string(resp1), `"authentic":true`)
+
+	// 2) Send tool call 2; Writer B (Gen 2) takes over mid-call -> call 2 fails
+	// with "superseded", and a late reply from Writer A is ignored.
+	_, err = mcpInW.Write([]byte(`{"jsonrpc":"2.0","id":2,"method":"tools/call"}` + "\n"))
+	require.NoError(t, err)
+	var call2ID string
+	for call2ID == "" {
+		f := readFrame(t, rA)
+		if f.Kind == "mcp_call" {
+			call2ID = f.ID
+		}
+	}
+
+	cB := dialRunnerSock(t, dir)
+	rB := bufio.NewReader(cB)
+	require.NoError(t, writeFrame(cB, sockHello{Kind: "attach", Gen: 2, After: 0}))
+	for readFrame(t, rB).Kind != "synced" {
+	}
+
+	// Late reply from superseded Writer A must not deliver a result.
+	require.NoError(t, writeFrame(cA, runner.HubFrame{
+		Kind:    "mcp_result",
+		ID:      call2ID,
+		Payload: json.RawMessage(`{"jsonrpc":"2.0","id":2,"result":{"late":true}}`),
+	}))
+
+	resp2, _, err := readLineLimited(mcpReader, 4096)
+	require.NoError(t, err)
+	require.Contains(t, string(resp2), "superseded")
+
+	mcpInW.Close()
+	require.NoError(t, <-mcpDone)
+	require.NoError(t, writeFrame(cB, runner.HubFrame{Kind: "stop", Force: true}))
 	require.NoError(t, <-done)
 }

@@ -23,11 +23,14 @@ import (
 )
 
 const (
-	heartbeatInterval = 20 * time.Second
-	defaultIntWait    = 10 * time.Second
-	defaultTermWait   = 5 * time.Second
-	maxMCPInFlight    = 8
-	defaultMCPTimeout = 60 * time.Second
+	heartbeatInterval      = 20 * time.Second
+	defaultIntWait         = 10 * time.Second
+	defaultTermWait        = 5 * time.Second
+	maxMCPInFlight         = 8
+	defaultMCPTimeout      = 60 * time.Second
+	defaultMaxSubFrames    = 256
+	defaultMaxSubBytes     = 4 << 20 // 4 MB queued per subscriber before stalling disconnect
+	defaultSubWriteTimeout = 30 * time.Second
 )
 
 // clock abstracts time for fake-clock unit tests of the R6 idle-close races.
@@ -48,6 +51,11 @@ func (realClock) AfterFunc(d time.Duration, f func()) timerHandle {
 }
 
 // sockHello is the first JSON frame sent by a local client connecting to runner.sock.
+// Local security boundary:
+//   - OS-account boundary (runner.sock 0600 inside 0700 thread dir owned by euid):
+//     attach, stop, list, start, fetch.
+//   - Process-token boundary (OS-account + per-process random token & proc ID):
+//     mcp (requires PAPAYA_MCP_TOKEN and PAPAYA_MCP_PROC matching the live agent).
 type sockHello struct {
 	Kind  string `json:"k"` // "attach" | "mcp" | "stop"
 	Gen   int64  `json:"gen,omitempty"`
@@ -58,27 +66,117 @@ type sockHello struct {
 	Proc  string `json:"proc,omitempty"`
 }
 
+type queuedFrame struct {
+	frame runner.RunnerFrame
+	size  int
+}
+
 type subscriber struct {
-	gen  int64
-	send chan runner.RunnerFrame
-	done chan struct{}
-	once sync.Once
+	gen       int64
+	conn      net.Conn
+	maxFrames int
+	maxBytes  int
+
+	mu          sync.Mutex
+	queue       []queuedFrame
+	queuedBytes int
+	closed      bool
+	stalled     bool
+
+	notify chan struct{}
+	done   chan struct{}
+	once   sync.Once
 }
 
-func (s *subscriber) close() {
-	s.once.Do(func() { close(s.done) })
-}
-
-func (s *subscriber) emit(f runner.RunnerFrame) bool {
-	select {
-	case <-s.done:
-		return false
-	case s.send <- f:
-		return true
+func newSubscriber(conn net.Conn, gen int64, maxFrames, maxBytes int) *subscriber {
+	if maxFrames <= 0 {
+		maxFrames = defaultMaxSubFrames
+	}
+	if maxBytes <= 0 {
+		maxBytes = defaultMaxSubBytes
+	}
+	return &subscriber{
+		gen:       gen,
+		conn:      conn,
+		maxFrames: maxFrames,
+		maxBytes:  maxBytes,
+		notify:    make(chan struct{}, 1),
+		done:      make(chan struct{}),
 	}
 }
 
+func (s *subscriber) close() {
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
+	s.once.Do(func() {
+		close(s.done)
+	})
+}
+
+func (s *subscriber) abortConn() {
+	s.close()
+	if s.conn != nil {
+		_ = s.conn.Close()
+	}
+}
+
+func estimateFrameBytes(f runner.RunnerFrame) int {
+	return 128 + len(f.Line) + len(f.Payload) + len(f.Msg)
+}
+
+// emit enqueues f into s's bounded queue without blocking or doing network I/O.
+// If the subscriber exceeds maxFrames or maxBytes, it is marked stalled and
+// disconnected immediately so it cannot backpressure log appends or other readers.
+func (s *subscriber) emit(f runner.RunnerFrame) bool {
+	size := estimateFrameBytes(f)
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return false
+	}
+	if len(s.queue) >= s.maxFrames || (s.maxBytes > 0 && s.queuedBytes+size > s.maxBytes) {
+		s.stalled = true
+		s.closed = true
+		s.queue = nil
+		s.queuedBytes = 0
+		s.mu.Unlock()
+		s.abortConn()
+		return false
+	}
+	s.queue = append(s.queue, queuedFrame{frame: f, size: size})
+	s.queuedBytes += size
+	s.mu.Unlock()
+
+	select {
+	case s.notify <- struct{}{}:
+	default:
+	}
+	return true
+}
+
+func (s *subscriber) dequeue() (runner.RunnerFrame, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.queue) == 0 {
+		return runner.RunnerFrame{}, false
+	}
+	qf := s.queue[0]
+	s.queue[0] = queuedFrame{}
+	s.queue = s.queue[1:]
+	if len(s.queue) == 0 {
+		s.queue = nil
+	}
+	s.queuedBytes -= qf.size
+	if s.queuedBytes < 0 {
+		s.queuedBytes = 0
+	}
+	return qf.frame, true
+}
+
 type mcpWaiter struct {
+	owner *subscriber
+	gen   int64
 	ch    chan json.RawMessage
 	timer timerHandle
 }
@@ -95,8 +193,16 @@ type daemonConfig struct {
 	idleCloseDur      time.Duration
 	stdinWriteTimeout time.Duration
 	mcpTimeout        time.Duration
+	maxSubFrames      int
+	maxSubBytes       int
+	subWriteTimeout   time.Duration
 	clk               clock
 	readyNotify       func(Meta)
+
+	// Test-only hooks (nil in production).
+	beforePublish  func(runner.Line)
+	injectWriteErr func(step string) error
+	beforeStdout   func()
 }
 
 type daemon struct {
@@ -117,9 +223,19 @@ type daemon struct {
 	mcpMu      sync.Mutex
 	mcpPending map[string]*mcpWaiter
 
+	// Ordered live publication state: guarantees every subscriber sees lines in
+	// strict contiguous Seq order without holding EventLog.mu over network I/O.
+	pubMu        sync.Mutex
+	publishedSeq int64
+	pendingLines map[int64]runner.Line
+	pubSubs      map[*subscriber]struct{}
+
+	// Lock ordering: EventLog.mu -> d.mu (never acquire EventLog.mu under d.mu).
 	mu             sync.Mutex
 	state          runner.State
+	logID          string
 	proc           string
+	procSeq        int64
 	agentPID       int
 	writerGen      int64
 	writerSub      *subscriber
@@ -129,6 +245,7 @@ type daemon struct {
 	idleTimer      timerHandle
 	closing        bool
 	writesInFlight int
+	readsPending   int
 	stopReason     string
 	stopOnce       sync.Once
 	exited         chan struct{}
@@ -173,6 +290,9 @@ func runDaemon(cfg daemonConfig) error {
 	if cfg.mcpTimeout <= 0 {
 		cfg.mcpTimeout = defaultMCPTimeout
 	}
+	if cfg.subWriteTimeout <= 0 {
+		cfg.subWriteTimeout = defaultSubWriteTimeout
+	}
 	if cfg.idleCloseDur <= 0 {
 		sec := cfg.spec.IdleCloseSec
 		if sec <= 0 {
@@ -181,11 +301,44 @@ func runDaemon(cfg daemonConfig) error {
 		cfg.idleCloseDur = time.Duration(sec) * time.Second
 	}
 
+	// Serialize one-runner-per-thread launch via an exclusive non-blocking flock
+	// BEFORE unlinking runner.sock or spawning an agent process.
+	lockPath := filepath.Join(cfg.threadDir, "runner.lock")
+	lockFile, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return fmt.Errorf("open runner.lock: %w", err)
+	}
+	if err := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		lockFile.Close()
+		return fmt.Errorf("thread %s is already running", cfg.spec.Thread)
+	}
+	defer func() {
+		_ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN)
+		_ = lockFile.Close()
+	}()
+
 	evLog, err := OpenEventLog(cfg.threadDir, cfg.maxSegmentBytes)
 	if err != nil {
 		return err
 	}
+	evLog.injectWriteErr = cfg.injectWriteErr
 	defer evLog.Close()
+	initialSeq := evLog.LastSeq()
+
+	// Preserve LogID from meta.json when continuing an existing non-empty log;
+	// mint a fresh random LogID whenever a new log is created.
+	var logID string
+	if initialSeq > 0 {
+		if prevMeta, err := readMeta(cfg.threadDir); err == nil && prevMeta.LogID != "" {
+			logID = prevMeta.LogID
+		}
+	}
+	if logID == "" {
+		logID, err = randomHex(16)
+		if err != nil {
+			return fmt.Errorf("generate log id: %w", err)
+		}
+	}
 
 	// R1 (Part 4): process identity "<runner start id>.<n>" never repeats after restart.
 	startID, err := randomHex(8)
@@ -257,6 +410,7 @@ func runDaemon(cfg daemonConfig) error {
 	agentPID := cmd.Process.Pid
 	meta := Meta{
 		Thread:      cfg.spec.Thread,
+		LogID:       logID,
 		Proc:        procID,
 		RunnerPID:   os.Getpid(),
 		RunnerStart: procStartTime(os.Getpid()),
@@ -275,27 +429,34 @@ func runDaemon(cfg daemonConfig) error {
 	}
 
 	d := &daemon{
-		cfg:        cfg,
-		clk:        cfg.clk,
-		log:        evLog,
-		ln:         ln,
-		stderr:     stderrWriter,
-		cmd:        cmd,
-		stdin:      stdinWrite,
-		mcpToken:   mcpToken,
-		mcpSem:     make(chan struct{}, maxMCPInFlight),
-		mcpPending: make(map[string]*mcpWaiter),
-		state:      runner.StateRunning,
-		proc:       procID,
-		agentPID:   agentPID,
-		subs:       make(map[*subscriber]struct{}),
-		exited:     make(chan struct{}),
+		cfg:          cfg,
+		clk:          cfg.clk,
+		log:          evLog,
+		ln:           ln,
+		stderr:       stderrWriter,
+		cmd:          cmd,
+		stdin:        stdinWrite,
+		mcpToken:     mcpToken,
+		mcpSem:       make(chan struct{}, maxMCPInFlight),
+		mcpPending:   make(map[string]*mcpWaiter),
+		publishedSeq: initialSeq,
+		pendingLines: make(map[int64]runner.Line),
+		pubSubs:      make(map[*subscriber]struct{}),
+		state:        runner.StateRunning,
+		logID:        logID,
+		proc:         procID,
+		agentPID:     agentPID,
+		subs:         make(map[*subscriber]struct{}),
+		exited:       make(chan struct{}),
 	}
 
-	_, _ = d.log.AppendEvent(runner.Event{
+	if startLine, err := d.log.AppendEvent(runner.Event{
 		Event: runner.EventStart,
 		Proc:  procID,
-	}, true)
+	}, true); err == nil {
+		d.procSeq = startLine.Seq
+		d.publishLine(startLine)
+	}
 
 	if cfg.readyNotify != nil {
 		cfg.readyNotify(meta)
@@ -347,14 +508,7 @@ func runDaemon(cfg daemonConfig) error {
 		Code:   code,
 		Stderr: stderrWriter.Tail(),
 	}, true); err == nil {
-		d.broadcastTo(subs, runner.RunnerFrame{
-			Kind: "line",
-			Seq:  line.Seq,
-			Time: line.Time,
-			Src:  line.Src,
-			Proc: line.Proc,
-			Line: line.Line,
-		})
+		d.publishLine(line)
 	}
 	d.broadcastTo(subs, runner.RunnerFrame{
 		Kind:   "state",
@@ -391,8 +545,32 @@ func (d *daemon) readAgentStdout(stdout io.Reader) {
 			return
 		}
 
-		// R6: any line from the agent clears eligible BEFORE being processed.
-		d.clearEligible()
+		var trimmed []byte
+		if !oversize {
+			trimmed = bytes.TrimSpace(raw)
+			if len(trimmed) == 0 {
+				continue
+			}
+		}
+
+		// R6: any line read from the agent clears eligible BEFORE being processed
+		// AND marks a pending read so idle_ok(true) cannot arm while waiting on
+		// the append lock.
+		d.mu.Lock()
+		d.eligible = false
+		if d.idleTimer != nil {
+			d.idleTimer.Stop()
+			d.idleTimer = nil
+		}
+		if d.state == runner.StateIdle {
+			d.state = runner.StateRunning
+		}
+		d.readsPending++
+		d.mu.Unlock()
+
+		if d.cfg.beforeStdout != nil {
+			d.cfg.beforeStdout()
+		}
 
 		var line runner.Line
 		var appendErr error
@@ -405,26 +583,23 @@ func (d *daemon) readAgentStdout(stdout io.Reader) {
 			})
 			line, appendErr = d.log.Append(runner.SrcRunner, d.proc, dropped, false)
 		} else {
-			trimmed := bytes.TrimSpace(raw)
-			if len(trimmed) == 0 {
-				continue
-			}
 			// Acquires EventLog.mu (causal append lock): cannot land before an
 			// in-flight hub write's EventWritten record (12 Part 5 R1).
 			line, appendErr = d.log.Append(runner.SrcAgent, d.proc, trimmed, false)
 		}
+
+		d.mu.Lock()
+		d.readsPending--
+		d.mu.Unlock()
+
 		if appendErr != nil {
-			continue
+			// Fail closed on log append failure: retire the agent process rather
+			// than silently dropping output.
+			d.requestStop(true, "log_error")
+			return
 		}
 
-		d.broadcast(runner.RunnerFrame{
-			Kind: "line",
-			Seq:  line.Seq,
-			Time: line.Time,
-			Src:  line.Src,
-			Proc: line.Proc,
-			Line: line.Line,
-		})
+		d.publishLine(line)
 	}
 }
 
@@ -541,13 +716,18 @@ func (d *daemon) forwardMCPCall(payload json.RawMessage) json.RawMessage {
 
 	d.mu.Lock()
 	writer := d.writerSub
+	writerGen := d.writerGen
 	proc := d.proc
 	d.mu.Unlock()
 	if writer == nil {
 		return mcpErrorJSON(rpcID, "hub is not attached")
 	}
 
-	w := &mcpWaiter{ch: make(chan json.RawMessage, 1)}
+	w := &mcpWaiter{
+		owner: writer,
+		gen:   writerGen,
+		ch:    make(chan json.RawMessage, 1),
+	}
 	d.mcpMu.Lock()
 	w.timer = d.clk.AfterFunc(d.cfg.mcpTimeout, func() {
 		d.resolveMCP(callID, mcpErrorJSON(rpcID, "tool call timed out"))
@@ -580,6 +760,50 @@ func (d *daemon) resolveMCP(callID string, payload json.RawMessage) {
 	if ok {
 		select {
 		case w.ch <- payload:
+		default:
+		}
+	}
+}
+
+// resolveMCPFrom resolves callID only if sub is the exact writer subscriber and
+// generation that owns the in-flight call.
+func (d *daemon) resolveMCPFrom(sub *subscriber, callID string, payload json.RawMessage) {
+	d.mcpMu.Lock()
+	w, ok := d.mcpPending[callID]
+	if !ok || w.owner != sub || w.gen != sub.gen {
+		d.mcpMu.Unlock()
+		return
+	}
+	delete(d.mcpPending, callID)
+	if w.timer != nil {
+		w.timer.Stop()
+	}
+	d.mcpMu.Unlock()
+	select {
+	case w.ch <- payload:
+	default:
+	}
+}
+
+func (d *daemon) failMCPForOwner(owner *subscriber, reason string) {
+	if owner == nil {
+		return
+	}
+	var doomed []*mcpWaiter
+	d.mcpMu.Lock()
+	for id, w := range d.mcpPending {
+		if w.owner == owner {
+			delete(d.mcpPending, id)
+			doomed = append(doomed, w)
+		}
+	}
+	d.mcpMu.Unlock()
+	for _, w := range doomed {
+		if w.timer != nil {
+			w.timer.Stop()
+		}
+		select {
+		case w.ch <- mcpErrorJSON(nil, reason):
 		default:
 		}
 	}
@@ -626,25 +850,46 @@ func mcpErrorJSON(id json.RawMessage, msg string) json.RawMessage {
 }
 
 func (d *daemon) handleAttach(conn net.Conn, r *bufio.Reader, hello sockHello) {
-	sub := &subscriber{
-		gen:  hello.Gen,
-		send: make(chan runner.RunnerFrame, 256),
-		done: make(chan struct{}),
-	}
+	sub := newSubscriber(conn, hello.Gen, d.cfg.maxSubFrames, d.cfg.maxSubBytes)
 
+	var supersededWriter *subscriber
 	d.mu.Lock()
-	if hello.Gen >= d.writerGen {
+	// Bind writer authority to one specific subscriber and generation:
+	// - Strictly higher generation takes over and revokes the previous writer.
+	// - Equal generation acquires writer only if no writer is currently attached;
+	//   two simultaneous equal-generation attaches cannot both write.
+	if hello.Gen > d.writerGen || (hello.Gen == d.writerGen && d.writerSub == nil) {
+		supersededWriter = d.writerSub
 		d.writerGen = hello.Gen
 		d.writerSub = sub
 	}
 	state := d.state
+	logID := d.logID
 	proc := d.proc
+	procSeq := d.procSeq
+	if state == runner.StateStopped {
+		procSeq = 0
+	}
 	agentPID := d.agentPID
-	watermark := d.log.LastSeq()
 	d.subs[sub] = struct{}{}
 	d.mu.Unlock()
 
+	if supersededWriter != nil {
+		d.failMCPForOwner(supersededWriter, "hub writer superseded")
+	}
+
+	// Atomically capture the published watermark and register for future ordered
+	// live lines under pubMu (never holds EventLog.mu).
+	d.pubMu.Lock()
+	watermark := d.publishedSeq
+	d.pubSubs[sub] = struct{}{}
+	d.pubMu.Unlock()
+
 	defer func() {
+		d.pubMu.Lock()
+		delete(d.pubSubs, sub)
+		d.pubMu.Unlock()
+
 		d.mu.Lock()
 		delete(d.subs, sub)
 		wasWriter := d.writerSub == sub
@@ -654,7 +899,7 @@ func (d *daemon) handleAttach(conn net.Conn, r *bufio.Reader, hello sockHello) {
 		d.mu.Unlock()
 		sub.close()
 		if wasWriter {
-			d.failAllPendingMCP("hub writer detached")
+			d.failMCPForOwner(sub, "hub writer detached")
 		}
 	}()
 
@@ -662,6 +907,9 @@ func (d *daemon) handleAttach(conn net.Conn, r *bufio.Reader, hello sockHello) {
 	sendNow := func(f runner.RunnerFrame) error {
 		writeMu.Lock()
 		defer writeMu.Unlock()
+		if d.cfg.subWriteTimeout > 0 {
+			_ = conn.SetWriteDeadline(time.Now().Add(d.cfg.subWriteTimeout))
+		}
 		return writeFrame(conn, f)
 	}
 
@@ -673,14 +921,14 @@ func (d *daemon) handleAttach(conn net.Conn, r *bufio.Reader, hello sockHello) {
 		LastSeq:  watermark,
 		AgentPID: agentPID,
 		Proc:     proc,
+		LogID:    logID,
+		ProcSeq:  procSeq,
 	}); err != nil {
 		return
 	}
 
-	if err := d.log.Replay(hello.After, func(l runner.Line) error {
-		if l.Seq > watermark {
-			return nil
-		}
+	// Replay bounded watermark from stable log files without holding any lock.
+	if err := d.log.ReplayUpTo(hello.After, watermark, func(l runner.Line) error {
 		return sendNow(runner.RunnerFrame{
 			Kind: "line",
 			Seq:  l.Seq,
@@ -704,28 +952,32 @@ func (d *daemon) handleAttach(conn net.Conn, r *bufio.Reader, hello sockHello) {
 		defer close(pumpDone)
 		ticker := time.NewTicker(heartbeatInterval)
 		defer ticker.Stop()
-		for {
-			select {
-			case <-sub.done:
-				for {
-					select {
-					case f := <-sub.send:
-						if f.Kind == "line" && f.Seq <= watermark {
-							continue
-						}
-						_ = sendNow(f)
-					default:
-						return
-					}
+		drain := func(ignoreErr bool) bool {
+			for {
+				f, ok := sub.dequeue()
+				if !ok {
+					return true
 				}
-			case f := <-sub.send:
 				if f.Kind == "line" && f.Seq <= watermark {
 					continue
 				}
 				if err := sendNow(f); err != nil {
-					sub.close()
-					return
+					if !ignoreErr {
+						sub.close()
+					}
+					return false
 				}
+			}
+		}
+		for {
+			if !drain(false) {
+				return
+			}
+			select {
+			case <-sub.done:
+				drain(true)
+				return
+			case <-sub.notify:
 			case <-ticker.C:
 				if err := sendNow(runner.RunnerFrame{Kind: "pong"}); err != nil {
 					sub.close()
@@ -757,19 +1009,19 @@ func (d *daemon) handleAttach(conn net.Conn, r *bufio.Reader, hello sockHello) {
 		case "write":
 			d.handleWrite(sub, sendNow, hf)
 		case "idle_ok":
-			if !d.isWriter(sub.gen) {
+			if !d.isWriterSub(sub) {
 				continue
 			}
 			if hf.V != nil {
 				d.setIdleOK(*hf.V, hf.Proc, hf.Seq)
 			}
 		case "mcp_result":
-			if !d.isWriter(sub.gen) {
+			if !d.isWriterSub(sub) {
 				continue
 			}
-			d.resolveMCP(hf.ID, hf.Payload)
+			d.resolveMCPFrom(sub, hf.ID, hf.Payload)
 		case "stop":
-			if !d.isWriter(sub.gen) {
+			if !d.isWriterSub(sub) {
 				_ = sendNow(runner.RunnerFrame{Kind: "err", Msg: runner.ErrReadOnly.Error()})
 				continue
 			}
@@ -787,17 +1039,35 @@ func (d *daemon) handleAttach(conn net.Conn, r *bufio.Reader, hello sockHello) {
 	<-pumpDone
 }
 
-func (d *daemon) isWriter(gen int64) bool {
+func (d *daemon) isWriterSub(sub *subscriber) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return gen >= d.writerGen
+	return d.writerSub == sub && sub.gen == d.writerGen
+}
+
+func (d *daemon) checkWriteAuthority(sub *subscriber, proc string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.writerSub != sub || sub.gen != d.writerGen {
+		return runner.ErrReadOnly
+	}
+	if d.closing {
+		return runner.ErrClosing
+	}
+	if d.state == runner.StateStopped {
+		return runner.ErrStopped
+	}
+	if proc != d.proc {
+		return runner.ErrStaleProcess
+	}
+	return nil
 }
 
 func (d *daemon) handleWrite(sub *subscriber, sendNow func(runner.RunnerFrame) error, hf runner.HubFrame) {
-	// R1 + R6: check writer gen, closing, stopped, proc, and clear idle eligibility
-	// under d.mu BEFORE touching the log or stdin.
+	// R1 + R6: check writer ownership, closing, stopped, proc, and clear idle
+	// eligibility under d.mu BEFORE touching the log or stdin.
 	d.mu.Lock()
-	if sub.gen < d.writerGen {
+	if d.writerSub != sub || sub.gen != d.writerGen {
 		d.mu.Unlock()
 		_ = sendNow(runner.RunnerFrame{Kind: "err", ID: hf.ID, Msg: runner.ErrReadOnly.Error()})
 		return
@@ -835,54 +1105,69 @@ func (d *daemon) handleWrite(sub *subscriber, sendNow func(runner.RunnerFrame) e
 		d.mu.Unlock()
 	}()
 
-	// Part 5 & 6 R1: single causal append lock held across hub line fsync,
-	// bounded non-blocking stdin write, and written/write_failed fsync.
-	hubLine, outcomeLine, existing, deduped, stdinErr, logErr := d.log.AppendHubWriteCausal(
+	// Part 5 & 6 R1: single causal append lock held across authority verification,
+	// hub line fsync, bounded non-blocking stdin write, and written/write_failed fsync.
+	hubLine, outcomeLine, existing, incomingHash, deduped, authErr, stdinErr, logErr := d.log.AppendHubWriteCausal(
 		hf.ID, proc, hf.Line, hf.Redact,
+		func() error {
+			return d.checkWriteAuthority(sub, proc)
+		},
 		func(unredacted []byte) error {
 			payload := append(bytes.TrimRight(unredacted, "\r\n"), '\n')
 			return d.stdin.WriteAll(payload, d.cfg.stdinWriteTimeout)
 		},
 	)
-	if logErr != nil {
-		_ = sendNow(runner.RunnerFrame{Kind: "err", ID: hf.ID, Msg: logErr.Error()})
+
+	// Publish any durably appended lines in strict sequence order before handling errors.
+	if hubLine.Seq > 0 && !deduped {
+		d.publishLine(hubLine)
+	}
+	if outcomeLine.Seq > 0 {
+		d.publishLine(outcomeLine)
+	}
+
+	if authErr != nil {
+		if logErr != nil {
+			d.requestStop(true, "log_error")
+		}
+		_ = sendNow(runner.RunnerFrame{Kind: "err", ID: hf.ID, Msg: authErr.Error()})
 		return
 	}
+
 	if deduped {
 		if existing.Proc != "" && existing.Proc != proc {
 			_ = sendNow(runner.RunnerFrame{Kind: "err", ID: hf.ID, Msg: runner.ErrStaleProcess.Error()})
 			return
 		}
-		if existing.State == "write_failed" {
-			_ = sendNow(runner.RunnerFrame{Kind: "err", ID: hf.ID, Msg: "write previously failed"})
+		if existing.PayloadHash != "" && existing.PayloadHash != incomingHash {
+			_ = sendNow(runner.RunnerFrame{Kind: "err", ID: hf.ID, Msg: "write id conflict: payload mismatch"})
 			return
 		}
-		_ = sendNow(runner.RunnerFrame{Kind: "ack", ID: hf.ID, Seq: existing.Seq, Deduped: true})
+		switch existing.State {
+		case "written":
+			_ = sendNow(runner.RunnerFrame{Kind: "ack", ID: hf.ID, Seq: existing.Seq, Deduped: true})
+		case "write_failed":
+			_ = sendNow(runner.RunnerFrame{Kind: "err", ID: hf.ID, Msg: "write previously failed"})
+		default:
+			// "logged" (uncertain delivery): NEVER acknowledge.
+			_ = sendNow(runner.RunnerFrame{Kind: "err", ID: hf.ID, Msg: "write delivery uncertain (logged only)"})
+		}
 		return
 	}
 
-	d.broadcast(runner.RunnerFrame{
-		Kind: "line",
-		Seq:  hubLine.Seq,
-		Time: hubLine.Time,
-		Src:  hubLine.Src,
-		ID:   hubLine.ID,
-		Proc: hubLine.Proc,
-		Line: hubLine.Line,
-	})
-	d.broadcast(runner.RunnerFrame{
-		Kind: "line",
-		Seq:  outcomeLine.Seq,
-		Time: outcomeLine.Time,
-		Src:  outcomeLine.Src,
-		Proc: outcomeLine.Proc,
-		Line: outcomeLine.Line,
-	})
-
 	if stdinErr != nil {
-		// Part 4 & 6 R1: a failed/partial/timed-out write retires the process.
+		// Part 4 & 6 R1: a failed/partial/timed-out write retires the process,
+		// even if persisting EventWriteFailed also failed.
 		d.requestStop(true, "write_failed")
 		_ = sendNow(runner.RunnerFrame{Kind: "err", ID: hf.ID, Msg: stdinErr.Error()})
+		return
+	}
+
+	if logErr != nil {
+		// Fail closed on log persistence failure (whether intent or written marker):
+		// retire the process and never send ACK.
+		d.requestStop(true, "log_error")
+		_ = sendNow(runner.RunnerFrame{Kind: "err", ID: hf.ID, Msg: logErr.Error()})
 		return
 	}
 
@@ -890,7 +1175,8 @@ func (d *daemon) handleWrite(sub *subscriber, sendNow func(runner.RunnerFrame) e
 }
 
 // setIdleOK implements Part 4 R6: honour v=true ONLY if proc is the running
-// process AND seq equals the runner's current lastSeq.
+// process, seq equals the runner's current lastSeq, and no write or stdout
+// append is in flight.
 func (d *daemon) setIdleOK(ok bool, proc string, seq int64) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -908,8 +1194,8 @@ func (d *daemon) setIdleOK(ok bool, proc string, seq int64) {
 		}
 		return
 	}
-	if proc != d.proc || seq != d.log.LastSeq() {
-		// Stale idle_ok hint: ignore.
+	if d.writesInFlight > 0 || d.readsPending > 0 || proc != d.proc || seq != d.log.LastSeq() {
+		// Stale or in-flight idle_ok hint: ignore.
 		return
 	}
 	if d.idleTimer != nil {
@@ -937,7 +1223,7 @@ func (d *daemon) clearEligible() {
 
 func (d *daemon) onIdleTimeout() {
 	d.mu.Lock()
-	if !d.eligible || d.closing || d.state == runner.StateStopped || d.writesInFlight > 0 {
+	if !d.eligible || d.closing || d.state == runner.StateStopped || d.writesInFlight > 0 || d.readsPending > 0 {
 		d.mu.Unlock()
 		return
 	}
@@ -947,6 +1233,45 @@ func (d *daemon) onIdleTimeout() {
 	d.mu.Unlock()
 
 	d.requestStop(false, "idle")
+}
+
+// publishLine delivers durably appended lines to all live subscribers in strict
+// contiguous Seq order without ever performing network I/O under a lock.
+func (d *daemon) publishLine(l runner.Line) {
+	if l.Seq <= 0 {
+		return
+	}
+	if d.cfg.beforePublish != nil {
+		d.cfg.beforePublish(l)
+	}
+
+	d.pubMu.Lock()
+	defer d.pubMu.Unlock()
+
+	if l.Seq <= d.publishedSeq {
+		return
+	}
+	d.pendingLines[l.Seq] = l
+	for {
+		next, ok := d.pendingLines[d.publishedSeq+1]
+		if !ok {
+			break
+		}
+		delete(d.pendingLines, d.publishedSeq+1)
+		d.publishedSeq = next.Seq
+		frame := runner.RunnerFrame{
+			Kind: "line",
+			Seq:  next.Seq,
+			Time: next.Time,
+			Src:  next.Src,
+			ID:   next.ID,
+			Proc: next.Proc,
+			Line: next.Line,
+		}
+		for s := range d.pubSubs {
+			s.emit(frame)
+		}
+	}
 }
 
 // requestStop NEVER waits for the append lock (12 Part 6 R1): it signals the

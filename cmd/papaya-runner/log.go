@@ -3,6 +3,8 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/martoast/papaya/internal/runner"
@@ -26,9 +29,10 @@ const (
 
 // writeRecord tracks a hub write's durable state across restarts (12 R1).
 type writeRecord struct {
-	Seq   int64
-	Proc  string
-	State string // "logged" | "written" | "write_failed"
+	Seq         int64
+	Proc        string
+	State       string // "logged" | "written" | "write_failed"
+	PayloadHash string // sha256 hex of compact redacted payload
 }
 
 type segmentFile struct {
@@ -45,12 +49,17 @@ type EventLog struct {
 	dir             string
 	maxSegmentBytes int64
 
-	mu       sync.Mutex
-	segments []segmentFile
-	curFile  *os.File
-	curSize  int64
-	lastSeq  int64
-	writes   map[string]writeRecord
+	// injectWriteErr is a test-only failure-injection hook called before writing
+	// a log record ("intent", "written", "write_failed", "stdout", "event").
+	injectWriteErr func(step string) error
+
+	mu            sync.Mutex
+	segments      []segmentFile
+	curFile       *os.File
+	curSize       int64
+	lastSeq       int64
+	lastSeqAtomic atomic.Int64
+	writes        map[string]writeRecord
 }
 
 // OpenEventLog opens or initializes the segmented log in dir, scanning existing
@@ -80,6 +89,7 @@ func OpenEventLog(dir string, maxSegmentBytes int64) (*EventLog, error) {
 			return nil, fmt.Errorf("scan %s: %w", seg.name, err)
 		}
 	}
+	l.lastSeqAtomic.Store(l.lastSeq)
 
 	if len(segs) > 0 {
 		lastPath := filepath.Join(dir, segs[len(segs)-1].name)
@@ -111,11 +121,9 @@ func (l *EventLog) Close() error {
 	return nil
 }
 
-// LastSeq returns the highest sequence number stored in the log.
+// LastSeq returns the highest sequence number stored in the log (lock-free).
 func (l *EventLog) LastSeq() int64 {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.lastSeq
+	return l.lastSeqAtomic.Load()
 }
 
 // WriteRecord returns the durable state of writeID if present in the log.
@@ -126,11 +134,28 @@ func (l *EventLog) WriteRecord(writeID string) (writeRecord, bool) {
 	return rec, ok
 }
 
+// canonicalPayloadHash normalizes JSON formatting and returns its SHA-256 hex
+// digest so retries with the same write ID can be verified for payload match
+// both in-memory and after log recovery.
+func canonicalPayloadHash(raw json.RawMessage) string {
+	var buf bytes.Buffer
+	if json.Compact(&buf, raw) == nil {
+		sum := sha256.Sum256(buf.Bytes())
+		return hex.EncodeToString(sum[:])
+	}
+	sum := sha256.Sum256(bytes.TrimSpace(raw))
+	return hex.EncodeToString(sum[:])
+}
+
 // Append writes a non-hub-write line (agent stdout or runner lifecycle event).
 func (l *EventLog) Append(src runner.LineSource, proc string, raw json.RawMessage, fsync bool) (runner.Line, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.appendLocked(runner.Line{
+	step := "stdout"
+	if src == runner.SrcRunner {
+		step = "event"
+	}
+	return l.appendLocked(step, runner.Line{
 		Src:  src,
 		Proc: proc,
 		Line: raw,
@@ -148,27 +173,30 @@ func (l *EventLog) AppendEvent(ev runner.Event, fsync bool) (runner.Line, error)
 
 // AppendHubWriteCausal executes the full R1 causal write sequence under the
 // single append lock:
-//  1. Dedupe by writeID (including across runner restarts).
-//  2. Append redacted SrcHub line with {ID, Proc} and fsync.
-//  3. Call writeStdin(unredacted) (which is bounded by a 30 s deadline and
-//     immediately unblocked if Stop closes stdin).
-//  4. Append EventWritten (or EventWriteFailed) and fsync.
+//  1. Verify writer authority (linearized under l.mu).
+//  2. Dedupe by writeID (including across runner restarts), returning the
+//     stored record and incoming payload hash so the caller can enforce exact
+//     proc, payload, and durable "written" state before ACKing.
+//  3. Append redacted SrcHub line with {ID, Proc} and fsync.
+//  4. Re-verify writer authority right before stdin dispatch, then call
+//     writeStdin(unredacted) (bounded by 30 s deadline, unblocked by Stop).
+//  5. Append EventWritten (or EventWriteFailed) and fsync.
 //
-// Because l.mu is held across steps 2–4, agent stdout lines caused by this write
+// Because l.mu is held across steps 1–5, agent stdout lines caused by this write
 // cannot be appended before EventWritten.
 func (l *EventLog) AppendHubWriteCausal(
 	writeID, proc string,
 	raw json.RawMessage,
 	redact []string,
+	checkAuthority func() error,
 	writeStdin func(unredacted []byte) error,
-) (hubLine runner.Line, outcomeLine runner.Line, existing writeRecord, deduped bool, stdinErr error, err error) {
+) (hubLine runner.Line, outcomeLine runner.Line, existing writeRecord, incomingHash string, deduped bool, authErr error, stdinErr error, err error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	if writeID != "" {
-		if rec, ok := l.writes[writeID]; ok {
-			return runner.Line{Seq: rec.Seq, Src: runner.SrcHub, ID: writeID, Proc: rec.Proc},
-				runner.Line{}, rec, true, nil, nil
+	if checkAuthority != nil {
+		if authErr = checkAuthority(); authErr != nil {
+			return runner.Line{}, runner.Line{}, writeRecord{}, "", false, authErr, nil, nil
 		}
 	}
 
@@ -176,18 +204,58 @@ func (l *EventLog) AppendHubWriteCausal(
 	if len(redact) > 0 {
 		stored = redactJSONPointers(raw, redact)
 	}
+	incomingHash = canonicalPayloadHash(stored)
 
-	hubLine, err = l.appendLocked(runner.Line{
+	if writeID != "" {
+		if rec, ok := l.writes[writeID]; ok {
+			return runner.Line{Seq: rec.Seq, Src: runner.SrcHub, ID: writeID, Proc: rec.Proc},
+				runner.Line{}, rec, incomingHash, true, nil, nil, nil
+		}
+	}
+
+	hubLine, err = l.appendLocked("intent", runner.Line{
 		Src:  runner.SrcHub,
 		ID:   writeID,
 		Proc: proc,
 		Line: stored,
 	}, true)
 	if err != nil {
-		return runner.Line{}, runner.Line{}, writeRecord{}, false, nil, err
+		return runner.Line{}, runner.Line{}, writeRecord{}, incomingHash, false, nil, nil, err
 	}
 	if writeID != "" {
-		l.writes[writeID] = writeRecord{Seq: hubLine.Seq, Proc: proc, State: "logged"}
+		l.writes[writeID] = writeRecord{
+			Seq:         hubLine.Seq,
+			Proc:        proc,
+			State:       "logged",
+			PayloadHash: incomingHash,
+		}
+	}
+
+	// Re-check authority right before final stdin dispatch. If ownership was
+	// lost between intent log and dispatch, mark write_failed and abort.
+	if checkAuthority != nil {
+		if authErr = checkAuthority(); authErr != nil {
+			evRaw, _ := json.Marshal(runner.Event{
+				Event: runner.EventWriteFailed,
+				ID:    writeID,
+				Proc:  proc,
+				Error: authErr.Error(),
+			})
+			outcomeLine, err = l.appendLocked("write_failed", runner.Line{
+				Src:  runner.SrcRunner,
+				Proc: proc,
+				Line: evRaw,
+			}, true)
+			if writeID != "" && err == nil {
+				l.writes[writeID] = writeRecord{
+					Seq:         hubLine.Seq,
+					Proc:        proc,
+					State:       "write_failed",
+					PayloadHash: incomingHash,
+				}
+			}
+			return hubLine, outcomeLine, l.writes[writeID], incomingHash, false, authErr, nil, err
+		}
 	}
 
 	stdinErr = writeStdin(raw)
@@ -198,15 +266,20 @@ func (l *EventLog) AppendHubWriteCausal(
 			Proc:  proc,
 			Error: stdinErr.Error(),
 		})
-		outcomeLine, err = l.appendLocked(runner.Line{
+		outcomeLine, err = l.appendLocked("write_failed", runner.Line{
 			Src:  runner.SrcRunner,
 			Proc: proc,
 			Line: evRaw,
 		}, true)
-		if writeID != "" {
-			l.writes[writeID] = writeRecord{Seq: hubLine.Seq, Proc: proc, State: "write_failed"}
+		if writeID != "" && err == nil {
+			l.writes[writeID] = writeRecord{
+				Seq:         hubLine.Seq,
+				Proc:        proc,
+				State:       "write_failed",
+				PayloadHash: incomingHash,
+			}
 		}
-		return hubLine, outcomeLine, l.writes[writeID], false, stdinErr, err
+		return hubLine, outcomeLine, l.writes[writeID], incomingHash, false, nil, stdinErr, err
 	}
 
 	evRaw, _ := json.Marshal(runner.Event{
@@ -214,21 +287,31 @@ func (l *EventLog) AppendHubWriteCausal(
 		ID:    writeID,
 		Proc:  proc,
 	})
-	outcomeLine, err = l.appendLocked(runner.Line{
+	outcomeLine, err = l.appendLocked("written", runner.Line{
 		Src:  runner.SrcRunner,
 		Proc: proc,
 		Line: evRaw,
 	}, true)
 	if err != nil {
-		return hubLine, runner.Line{}, l.writes[writeID], false, nil, err
+		return hubLine, runner.Line{}, l.writes[writeID], incomingHash, false, nil, nil, err
 	}
 	if writeID != "" {
-		l.writes[writeID] = writeRecord{Seq: hubLine.Seq, Proc: proc, State: "written"}
+		l.writes[writeID] = writeRecord{
+			Seq:         hubLine.Seq,
+			Proc:        proc,
+			State:       "written",
+			PayloadHash: incomingHash,
+		}
 	}
-	return hubLine, outcomeLine, l.writes[writeID], false, nil, nil
+	return hubLine, outcomeLine, l.writes[writeID], incomingHash, false, nil, nil, nil
 }
 
-func (l *EventLog) appendLocked(rec runner.Line, fsync bool) (runner.Line, error) {
+func (l *EventLog) appendLocked(step string, rec runner.Line, fsync bool) (runner.Line, error) {
+	if l.injectWriteErr != nil {
+		if err := l.injectWriteErr(step); err != nil {
+			return runner.Line{}, err
+		}
+	}
 	if !json.Valid(rec.Line) {
 		wrapped, _ := json.Marshal(map[string]string{"raw": string(rec.Line)})
 		rec.Line = wrapped
@@ -262,6 +345,7 @@ func (l *EventLog) appendLocked(rec runner.Line, fsync bool) (runner.Line, error
 	}
 	l.curSize += int64(n)
 	l.lastSeq = seq
+	l.lastSeqAtomic.Store(seq)
 	return rec, nil
 }
 
@@ -284,8 +368,20 @@ func (l *EventLog) rotateLocked(firstSeq int64) error {
 }
 
 // Replay invokes fn for every stored line with seq > afterSeq, skipping segments
-// that cannot contain matching lines.
+// that cannot contain matching lines. Never holds the append lock while reading
+// files or calling fn.
 func (l *EventLog) Replay(afterSeq int64, fn func(runner.Line) error) error {
+	return l.ReplayUpTo(afterSeq, 0, fn)
+}
+
+// ReplayUpTo invokes fn for every stored line with afterSeq < seq <= maxSeq
+// (or all seq > afterSeq when maxSeq <= 0). Snapshots segment metadata under
+// l.mu and performs all file I/O and callback invocations with no lock held.
+func (l *EventLog) ReplayUpTo(afterSeq, maxSeq int64, fn func(runner.Line) error) error {
+	if maxSeq > 0 && afterSeq >= maxSeq {
+		return nil
+	}
+
 	l.mu.Lock()
 	segs := append([]segmentFile(nil), l.segments...)
 	l.mu.Unlock()
@@ -304,8 +400,15 @@ func (l *EventLog) Replay(afterSeq int64, fn func(runner.Line) error) error {
 	}
 
 	for _, seg := range segs[startIdx:] {
-		if err := replaySegment(filepath.Join(l.dir, seg.name), afterSeq, fn); err != nil {
+		if maxSeq > 0 && seg.firstSeq > maxSeq {
+			break
+		}
+		done, err := replaySegmentUpTo(filepath.Join(l.dir, seg.name), afterSeq, maxSeq, fn)
+		if err != nil {
 			return err
+		}
+		if done {
+			break
 		}
 	}
 	return nil
@@ -342,9 +445,10 @@ func (l *EventLog) scanSegment(path string) error {
 			if rec.ID != "" {
 				if _, exists := l.writes[rec.ID]; !exists {
 					l.writes[rec.ID] = writeRecord{
-						Seq:   rec.Seq,
-						Proc:  rec.Proc,
-						State: "logged",
+						Seq:         rec.Seq,
+						Proc:        rec.Proc,
+						State:       "logged",
+						PayloadHash: canonicalPayloadHash(rec.Line),
 					}
 				}
 			}
@@ -371,13 +475,13 @@ func (l *EventLog) scanSegment(path string) error {
 	}
 }
 
-func replaySegment(path string, afterSeq int64, fn func(runner.Line) error) error {
+func replaySegmentUpTo(path string, afterSeq, maxSeq int64, fn func(runner.Line) error) (bool, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil
+			return false, nil
 		}
-		return err
+		return false, err
 	}
 	defer f.Close()
 
@@ -385,10 +489,10 @@ func replaySegment(path string, afterSeq int64, fn func(runner.Line) error) erro
 	for {
 		raw, oversize, err := readLineLimited(r, runner.MaxLineBytes+4096)
 		if errors.Is(err, io.EOF) {
-			return nil
+			return false, nil
 		}
 		if err != nil {
-			return err
+			return false, err
 		}
 		if oversize || len(bytes.TrimSpace(raw)) == 0 {
 			continue
@@ -400,8 +504,11 @@ func replaySegment(path string, afterSeq int64, fn func(runner.Line) error) erro
 		if rec.Seq <= afterSeq {
 			continue
 		}
+		if maxSeq > 0 && rec.Seq > maxSeq {
+			return true, nil
+		}
 		if err := fn(rec); err != nil {
-			return err
+			return false, err
 		}
 	}
 }

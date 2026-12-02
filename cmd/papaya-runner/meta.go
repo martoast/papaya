@@ -24,7 +24,8 @@ const (
 // across hub restarts and prevent killing an unrelated process after PID reuse.
 type Meta struct {
 	Thread      string `json:"thread"`
-	Proc        string `json:"proc"` // "<runner start id>.<n>" (12 R1)
+	LogID       string `json:"logId,omitempty"` // random id made when the thread's log was created
+	Proc        string `json:"proc"`            // "<runner start id>.<n>" (12 R1)
 	RunnerPID   int    `json:"runnerPid"`
 	RunnerStart string `json:"runnerStart,omitempty"`
 	AgentPID    int    `json:"agentPid"`
@@ -168,6 +169,10 @@ func procStartTime(pid int) string {
 	}
 	fields := strings.Fields(string(raw[idx+2:]))
 	if len(fields) <= 19 {
+		return ""
+	}
+	// Treat zombie ('Z') and dead ('X') processes as exited.
+	if fields[0] == "Z" || fields[0] == "X" {
 		return ""
 	}
 	return fields[19]

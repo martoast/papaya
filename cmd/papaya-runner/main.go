@@ -21,7 +21,22 @@ import (
 	"github.com/martoast/papaya/internal/runner"
 )
 
-var validThreadIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
+// Local security boundaries for papaya-runner subcommands:
+//   - OS-account boundary (private 0700 state/thread dirs owned by euid,
+//     non-group/world-writable ancestors up to $HOME, 0600 runner.sock):
+//     start, attach, list, stop, fetch.
+//   - Process-token boundary (OS-account + per-process random token and proc ID
+//     injected into the agent's launch environment):
+//     mcp (requires PAPAYA_MCP_TOKEN and PAPAYA_MCP_PROC matching the live agent).
+
+var (
+	validThreadIDRe    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
+	errStopUnconfirmed = errors.New("stop unconfirmed")
+	// killPGIDFn is overridden in unit tests to inject signal failures.
+	killPGIDFn = func(pid int, sig syscall.Signal) error {
+		return syscall.Kill(-pid, sig)
+	}
+)
 
 func main() {
 	if err := runCLI(os.Args[1:], os.Stdin, os.Stdout, os.Stderr); err != nil {
@@ -146,11 +161,9 @@ func cmdStart(stateDir string, args []string, stdin io.Reader, stdout io.Writer)
 		return fmt.Errorf("thread dir preflight: %w", err)
 	}
 
-	sockPath := filepath.Join(dir, "runner.sock")
-	if conn, err := net.DialTimeout("unix", sockPath, 200*time.Millisecond); err == nil {
-		conn.Close()
-		return fmt.Errorf("thread %s is already running", spec.Thread)
-	}
+	// Single-runner-per-thread serialization is enforced atomically by
+	// runner.lock (flock LOCK_EX|LOCK_NB) inside runDaemon before unlinking
+	// runner.sock or spawning an agent.
 
 	exe, err := os.Executable()
 	if err != nil {
@@ -328,9 +341,10 @@ func attachStopped(dir, threadID string, after int64, stdout io.Writer) error {
 	}
 	defer evLog.Close()
 
-	var proc string
+	var proc, logID string
 	if m, err := readMeta(dir); err == nil {
 		proc = m.Proc
+		logID = m.LogID
 	}
 
 	lastSeq := evLog.LastSeq()
@@ -341,6 +355,8 @@ func attachStopped(dir, threadID string, after int64, stdout io.Writer) error {
 		State:   runner.StateStopped,
 		LastSeq: lastSeq,
 		Proc:    proc,
+		LogID:   logID,
+		ProcSeq: 0,
 	}); err != nil {
 		return err
 	}
@@ -411,12 +427,27 @@ func cmdList(stateDir string, args []string, stdout io.Writer) error {
 	return writeFrame(stdout, out)
 }
 
+func isRunnerLockHeld(dir string) bool {
+	lockPath := filepath.Join(dir, "runner.lock")
+	f, err := os.OpenFile(lockPath, os.O_RDWR, 0o600)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return true
+	}
+	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	return false
+}
+
 func cmdStop(stateDir string, args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("stop", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.StringVar(&stateDir, "state-dir", stateDir, "state directory")
 	threadID := fs.String("thread", "", "thread id")
 	force := fs.Bool("force", false, "kill process group immediately")
+	timeout := fs.Duration("timeout", 20*time.Second, "max wait for verified process exit")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -424,29 +455,105 @@ func cmdStop(stateDir string, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if _, err := os.Stat(dir); err != nil {
+		return runner.ErrNotFound
+	}
+	if *timeout <= 0 {
+		*timeout = 20 * time.Second
+	}
+	deadline := time.Now().Add(*timeout)
 
+	// Path A: ask the running daemon over runner.sock and require an explicit
+	// StateStopped confirmation frame before reporting stopped.
 	sockPath := filepath.Join(dir, "runner.sock")
-	if conn, err := net.DialTimeout("unix", sockPath, 500*time.Millisecond); err == nil {
-		defer conn.Close()
-		if err := writeFrame(conn, sockHello{Kind: "stop", Force: *force}); err != nil {
-			return err
+	dialTimeout := 500 * time.Millisecond
+	if rem := time.Until(deadline); rem < dialTimeout {
+		dialTimeout = rem
+	}
+	var sockErr error
+	if dialTimeout > 0 {
+		if conn, err := net.DialTimeout("unix", sockPath, dialTimeout); err == nil {
+			_ = conn.SetDeadline(deadline)
+			if werr := writeFrame(conn, sockHello{Kind: "stop", Force: *force}); werr != nil {
+				sockErr = fmt.Errorf("write stop request: %w", werr)
+			} else {
+				r := bufio.NewReader(conn)
+				raw, oversize, rerr := readLineLimited(r, 64<<10)
+				if rerr != nil {
+					sockErr = fmt.Errorf("read stop confirmation: %w", rerr)
+				} else if oversize || len(raw) == 0 {
+					sockErr = errors.New("empty or oversize stop confirmation")
+				} else {
+					var frame runner.RunnerFrame
+					if uerr := json.Unmarshal(raw, &frame); uerr != nil {
+						sockErr = fmt.Errorf("invalid stop confirmation: %w", uerr)
+					} else if frame.Kind == "state" && frame.State == runner.StateStopped {
+						conn.Close()
+						return writeFrame(stdout, frame)
+					} else {
+						sockErr = fmt.Errorf("unexpected stop response: kind=%q state=%q", frame.Kind, frame.State)
+					}
+				}
+			}
+			conn.Close()
 		}
-		r := bufio.NewReader(conn)
-		raw, _, _ := readLineLimited(r, 64<<10)
-		if len(raw) > 0 {
-			_, _ = stdout.Write(append(raw, '\n'))
-		}
-		return nil
 	}
 
-	if m, err := readMeta(dir); err == nil && processMatches(m.AgentPID, m.AgentStart, m.BootID) {
+	// Path B: socket was absent, disconnected, or failed to confirm. Require
+	// positive verification from meta.json + process identity + runner.lock.
+	m, err := readMeta(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			if isRunnerLockHeld(dir) {
+				return fmt.Errorf("%w: runner lock held without meta.json", errStopUnconfirmed)
+			}
+			if sockErr != nil {
+				return fmt.Errorf("%w: %v", errStopUnconfirmed, sockErr)
+			}
+			return writeFrame(stdout, runner.RunnerFrame{Kind: "state", State: runner.StateStopped})
+		}
+		return fmt.Errorf("%w: read meta: %v", errStopUnconfirmed, err)
+	}
+	if m.AgentPID <= 0 {
+		return fmt.Errorf("%w: invalid agent pid in meta", errStopUnconfirmed)
+	}
+	// If we cannot verify process identity (missing start time) and the PID
+	// still exists, refuse to signal or claim stopped.
+	if m.AgentStart == "" {
+		if kerr := syscall.Kill(m.AgentPID, 0); kerr == nil || errors.Is(kerr, syscall.EPERM) {
+			return fmt.Errorf("%w: cannot verify agent process identity", errStopUnconfirmed)
+		}
+	}
+
+	if processMatches(m.AgentPID, m.AgentStart, m.BootID) {
 		sig := syscall.SIGTERM
 		if *force {
 			sig = syscall.SIGKILL
 		}
-		_ = syscall.Kill(-m.AgentPID, sig)
+		if kerr := killPGIDFn(m.AgentPID, sig); kerr != nil && !errors.Is(kerr, syscall.ESRCH) {
+			return fmt.Errorf("%w: signal agent process group: %v", errStopUnconfirmed, kerr)
+		}
 	}
-	return writeFrame(stdout, runner.RunnerFrame{Kind: "state", State: runner.StateStopped})
+
+	for {
+		agentAlive := processMatches(m.AgentPID, m.AgentStart, m.BootID)
+		runnerAlive := m.RunnerPID > 0 && processMatches(m.RunnerPID, m.RunnerStart, m.BootID)
+		lockHeld := isRunnerLockHeld(dir)
+		if !agentAlive && !runnerAlive && !lockHeld {
+			return writeFrame(stdout, runner.RunnerFrame{
+				Kind:  "state",
+				State: runner.StateStopped,
+				Proc:  m.Proc,
+			})
+		}
+		if time.Now().After(deadline) {
+			if sockErr != nil {
+				return fmt.Errorf("%w: timed out waiting for verified exit (%v)", errStopUnconfirmed, sockErr)
+			}
+			return fmt.Errorf("%w: timed out waiting for verified exit", errStopUnconfirmed)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
 }
 
 func cmdFetch(args []string, stdout io.Writer) error {
