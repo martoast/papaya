@@ -116,3 +116,5 @@ Runner stop and List fix merged in `5969512` at accepted SHA `a30b8a1`. Runner a
 Runner client [`fa2620e`](chat-infra-runner-client-fa2620e.md) is accepted. Timed-out Stop IDs cannot be reused by a Write on the same attachment. Verified production acquisition and the separate end-to-end candidate remain pilot gates.
 
 UI follow-up [`7c799eb`](chat-ui-2-7c799eb.md) needs changes to Settings confirmation and HTTPS handling, and to keyboard containment in the Devices modal. The earlier responder and transient confirmation retry follow-ups pass review.
+
+The 200% browser zoom gate is closed by the Chromium evidence at [`7a6a7c0`](chat-ui-2-7a6a7c0.md). That SHA still needs the Settings confirmation and HTTPS fixes and Devices modal focus containment. The separate real B7 browser flow remains open.
