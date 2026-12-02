@@ -17,6 +17,8 @@ QA tracking starts at `7063cc1`. States track package review progress, including
 | B5 | accepted |
 | B6 | accepted |
 | B7 | accepted |
+| B8 | changes requested |
+| Pilot wiring and end-to-end | changes requested |
 | U1 | accepted |
 | U2 | accepted |
 | U3 | accepted |
@@ -128,3 +130,5 @@ B7 merged in `ed9b8bf` at accepted SHA `a848e06`. Build, vet, internal and comma
 The [fake-agent follow-up](chat-infra-b3fix-807ca72.md) is accepted. Changes requested for the [List follow-up](chat-infra-b2fix3-1d1bc31.md), [pilot packaging](chat-infra-pack-2743edc.md), and [Git integration](chat-infra-gitx-24d463b.md).
 
 Packaging [`c921c52`](chat-infra-pack-c921c52.md) remains under changes requested. Operator request timing and audit instructions are present. The runner build can still mask an earlier failure and the quarantine instructions still contradict the operator recovery path.
+
+[B8 `3126e22`](chat-core-b8-3126e22.md) and [wiring `a727517`](chat-wire-a727517.md) need changes. B8 needs durable stop idempotency across restart. Wiring needs the runner dequeue authorization gate for an existing attachment. The retirement test's durable-notice assertion is accepted. [Packaging `c921c52`](chat-infra-pack-c921c52.md) remains under changes requested.
