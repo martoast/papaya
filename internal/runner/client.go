@@ -676,6 +676,67 @@ func (c *SSHClient) ResolveEffectiveIdentity(ctx context.Context, t Target) (Acc
 	return id, nil
 }
 
+// ResolveEffectiveIdentityOn resolves `id -u` fresh on sshClient, a connection
+// the caller already holds and has checked as t's machine (the hub's
+// connection verified against the machine's recorded identity), so the
+// identity is resolved on exactly that connection and no other is acquired.
+// Nothing is cached. The UID is normalised to base 10; Machine is t.Host as
+// given, trimmed but not lowercased: it is a verified identity key, and two
+// keys that differ only in case are two machines.
+func (c *SSHClient) ResolveEffectiveIdentityOn(ctx context.Context, sshClient *ssh.Client, t Target) (AccountIdentity, error) {
+	if sshClient == nil {
+		return AccountIdentity{}, errors.New("runner: no connection to resolve the account on")
+	}
+	id, err := c.resolveIdentityOnClient(ctx, sshClient, t)
+	if err != nil {
+		return AccountIdentity{}, err
+	}
+	id.Machine = strings.TrimSpace(t.Host)
+	return id, nil
+}
+
+// BinaryAvailableOn reports whether EnsureBinary could make papaya-runner
+// ready on sshClient's machine, a connection the caller already holds and has
+// checked: the runner there already answers ExpectedVersion, or
+// BinaryProvider has a binary for the machine's platform (`uname -s`,
+// `uname -m`). It changes nothing on the machine. The error says why not: an
+// unsupported platform, or the provider's own error (a missing directory or
+// file).
+func (c *SSHClient) BinaryAvailableOn(ctx context.Context, sshClient *ssh.Client) error {
+	if sshClient == nil {
+		return errors.New("runner: no connection to check the machine on")
+	}
+	if vr, err := c.probeVersionOnClient(ctx, sshClient); err == nil && vr.Version != "" &&
+		(c.cfg.ExpectedVersion == "" || vr.Version == c.cfg.ExpectedVersion) {
+		return nil
+	} else if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if c.cfg.BinaryProvider == nil {
+		return errors.New("runner: papaya-runner is missing or outdated there and this hub has no runner binaries")
+	}
+	out, stderr, err := c.execCaptureOnClient(ctx, sshClient, "uname -s && uname -m", nil)
+	if err != nil {
+		return fmt.Errorf("runner: detect remote platform: %w (%s)", err, strings.TrimSpace(string(stderr)))
+	}
+	parts := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(parts) < 2 {
+		return fmt.Errorf("runner: unexpected uname output %q", strings.TrimSpace(string(out)))
+	}
+	goos, goarch, err := normalizePlatform(parts[0], parts[1])
+	if err != nil {
+		return err
+	}
+	bin, err := c.cfg.BinaryProvider(goos, goarch)
+	if err != nil {
+		return fmt.Errorf("runner: no papaya-runner for %s/%s: %w", goos, goarch, err)
+	}
+	if len(bin) == 0 {
+		return fmt.Errorf("runner: empty papaya-runner for %s/%s", goos, goarch)
+	}
+	return nil
+}
+
 // InvalidateEffectiveIdentity drops any cached effective identity for t.
 func (c *SSHClient) InvalidateEffectiveIdentity(t Target) {
 	key := idCacheKey{machine: canonicalMachine(t.Host), user: t.User}
