@@ -26,7 +26,7 @@ QA tracking starts at `7063cc1`. States track package review progress, including
 | U5 | accepted |
 | U6 | accepted |
 | U7 | accepted |
-| UI follow-up and device settings | changes requested |
+| UI follow-up and device settings | accepted |
 | S1 | not started |
 | S2 | not started |
 | S3 | not started |
@@ -132,3 +132,5 @@ The [fake-agent follow-up](chat-infra-b3fix-807ca72.md) is accepted. Changes req
 Packaging [`c921c52`](chat-infra-pack-c921c52.md) remains under changes requested. Operator request timing and audit instructions are present. The runner build can still mask an earlier failure and the quarantine instructions still contradict the operator recovery path.
 
 [B8 `3126e22`](chat-core-b8-3126e22.md) and [wiring `a727517`](chat-wire-a727517.md) need changes. B8 needs durable stop idempotency across restart. Wiring needs the runner dequeue authorization gate for an existing attachment. The retirement test's durable-notice assertion is accepted. [Packaging `c921c52`](chat-infra-pack-c921c52.md) remains under changes requested.
+
+UI follow-up [`95b28fa`](chat-ui-2-95b28fa.md) is accepted. Settings waits for the new hello, blocks sensitive requests outside a secure context, and contains modal focus. The real browser flow against the wired hub remains a pilot gate.
