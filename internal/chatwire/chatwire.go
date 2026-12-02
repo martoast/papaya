@@ -78,6 +78,10 @@ type Options struct {
 	NewID   func(prefix string) string
 	// NewVerifyTicker: httpapi.ChatOptions'. Nil: the system clock.
 	NewVerifyTicker func(d time.Duration) httpapi.Ticker
+	// BeforeDispatch runs on the thread manager's sender just before it asks
+	// the dispatch gate about a runner write (Chat.DispatchGate), with the
+	// thread's machine: a test holds a write there. Nil: nothing.
+	BeforeDispatch func(machine string)
 }
 
 // Chat is the chat of one hub, wired.
@@ -210,9 +214,15 @@ func Open(o Options) (*Chat, error) {
 		Now:      func() int64 { return o.Now().UnixMilli() },
 		NewID:    o.NewID,
 		Backoff:  o.Backoff,
-		// The hub's visibility rule and commit fence.
+		// The hub's visibility rule, commit fence and dispatch fence.
 		Visible:    func(caller agent.Caller, t agent.Thread) bool { return c.Visible(caller, t) },
 		CommitGate: func(ctx context.Context) (func(), bool) { return c.CommitGate(ctx) },
+		DispatchGate: func(ctx context.Context, machine string) (func(), bool) {
+			if o.BeforeDispatch != nil {
+				o.BeforeDispatch(machine)
+			}
+			return c.DispatchGate(ctx, machine)
+		},
 	})
 
 	c = httpapi.NewChat(chatOptions(o, filepath.Join(root, "chat"), st, m, rc))

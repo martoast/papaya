@@ -505,6 +505,48 @@ func (c *Chat) CommitGate(ctx context.Context) (release func(), ok bool) {
 	return c.gate.RUnlock, true
 }
 
+// DispatchGate is the dispatch fence of the thread manager this Chat runs
+// (threads.Config.DispatchGate; 12 T7, the last cancellable point;
+// reviews/chat-wire-a727517.md finding 1). The manager's sender calls it for
+// every runner write of a thread, immediately before the write's
+// reservation, with the thread's machine (its verified identity key), and
+// keeps what it returns until Conn.Write returned. A connection already
+// attached never passes DialTarget again, so this is what stops queued work
+// leaving through it once its machine is no longer trusted.
+//
+// It takes the gate's read side and refuses (the read side released, ok
+// false) when the fail-closed latch holds or a machine loaded at start is
+// not yet verified (approvals paused install-wide, approvalsHeld), when the
+// chat is closing, or when this machine does not resolve to a record that
+// is verified in this run, not quarantined (Changed) and not latched
+// (targetRecord, the check DialTarget makes). A quarantine takes the write
+// side, so it is entirely before an admission, which then refuses, or
+// entirely after the admitted write returned: it waits for at most one
+// runner write handoff per sender, bounded by the runner client's write
+// deadline. Lock order: the gate first, then the identity records' locks
+// (targetRecord) and the manager's handoff lock; the manager's sender holds
+// no lock while it waits here, and no transition calls the manager under the
+// write side.
+func (c *Chat) DispatchGate(ctx context.Context, machine string) (release func(), ok bool) {
+	if c == nil {
+		return nil, false
+	}
+	s := c.srv.Load()
+	if s == nil {
+		return nil, false
+	}
+	c.gate.RLock()
+	if c.approvalsHeld() || c.ctx.Err() != nil {
+		c.gate.RUnlock()
+		return nil, false
+	}
+	if _, err := s.targetRecord(machine); err != nil {
+		c.gate.RUnlock()
+		return nil, false
+	}
+	return c.gate.RUnlock, true
+}
+
 // readSideKey marks a context whose goroutine holds the gate's read side.
 type readSideKey struct{}
 

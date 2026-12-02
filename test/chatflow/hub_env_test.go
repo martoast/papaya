@@ -18,6 +18,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"testing/fstest"
@@ -162,6 +163,14 @@ func (n *tailnet) setEndpointNode(node string) {
 	n.endpointNode = node
 }
 
+// setHostNode sets the node the verifier's identification names for the
+// machine.
+func (n *tailnet) setHostNode(node string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.hostNode = node
+}
+
 func (n *tailnet) checks() int {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -192,6 +201,9 @@ type hubEnv struct {
 	chat *chatwire.Chat
 	http *httptest.Server
 	term *hub.Hub
+	// beforeDispatch, when set, runs on the manager's sender just before it
+	// asks the dispatch gate about a runner write (chatwire.Options).
+	beforeDispatch atomic.Pointer[func(machine string)]
 
 	mu      sync.Mutex
 	threads []string
@@ -296,6 +308,11 @@ func (h *hubEnv) start() {
 		RemoteStateDir: h.runnerDir,
 		Backoff:        func(int) time.Duration { return 50 * time.Millisecond },
 		NewID:          h.ids.next,
+		BeforeDispatch: func(m string) {
+			if f := h.beforeDispatch.Load(); f != nil {
+				(*f)(m)
+			}
+		},
 	})
 	require.NoError(h.t, err)
 	require.NoError(h.t, h.chat.Start(h.ctx, api))

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -363,6 +364,81 @@ func TestHubQuarantineSendsNothing(t *testing.T) {
 	}
 	code, body, _ := h.call(phone, "POST", "/api/threads", map[string]string{"machine": machine, "cwd": h.project, "agent": agent.KindClaude}, cookie)
 	require.Equalf(t, http.StatusConflict, code, "a thread on a quarantined machine: %s", body)
+}
+
+// Case 6b. Quarantine of a machine whose connection stays attached
+// (reviews/chat-wire-a727517.md finding 1; 12 T7, the dequeue is the last
+// cancellable point). An approval is answered and its line queued on the
+// live attachment; the sender is held just before it asks the dispatch
+// gate; the machine is quarantined by a verification that finds another
+// node (the transport is not dropped); then the sender goes on. The line is
+// durably undeliverable with the reason, the runner's own log has no answer
+// in it, and the request is not answered-and-delivered.
+func TestHubQuarantineCancelsAQueuedAnswerOnALiveAttachment(t *testing.T) {
+	h := newHubEnv(t)
+	h.adapter.setExtra("--fixture", recording("02-approve.ndjson"))
+	cookie := h.bootstrap()
+	s := h.dial(phone, cookie)
+	s.waitApproval(agent.ApprovalHere)
+	th := h.createThread(cookie, map[string]string{"permMode": agent.ModeSupervised})
+	s.subscribe(th.ID)
+	a := s.sendOK(th.ID, "Use the Bash tool to run exactly: touch d.txt   Then say done in one word.")
+	req := s.waitPendingRequest(th.ID, a.RunID)
+	dials := h.dialer.Dials.Load()
+
+	reached, release := make(chan struct{}), make(chan struct{})
+	var reachedOnce, releaseOnce sync.Once
+	letGo := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(letGo)
+	hold := func(string) {
+		reachedOnce.Do(func() {
+			close(reached)
+			<-release
+		})
+	}
+	h.beforeDispatch.Store(&hold)
+
+	ack := s.do(map[string]any{"type": agent.CmdRequestRespond, "requestId": req.ID, "decision": agent.DecideAllow})
+	require.Truef(t, ack.OK, "allow: %s", ack.raw)
+	select {
+	case <-reached:
+	case <-time.After(waitTimeout):
+		t.Fatal("the answer never reached the dispatch gate")
+	}
+
+	h.net.setHostNode("nImpostor")
+	code, body, _ := h.call(phone, "POST", "/api/chat/machines/verify", nil, cookie)
+	require.Equalf(t, http.StatusOK, code, "verify: %s", body)
+	quarantined := false
+	for _, r := range h.settings.MachineIDs() {
+		quarantined = quarantined || (r.Host == machine && r.Changed)
+	}
+	require.True(t, quarantined, "the verification did not quarantine the machine: %+v", h.settings.MachineIDs())
+	require.Equal(t, dials, h.dialer.Dials.Load(), "the test dropped or replaced the attachment")
+	letGo()
+
+	var row store.OutboxEntry
+	h.eventually("the answer recorded undeliverable", func() (bool, string) {
+		rows, err := h.chat.Store.ListOutbox(h.ctx, th.ID)
+		if err != nil {
+			return false, err.Error()
+		}
+		for _, r := range rows {
+			if r.Kind == "respond" && r.RequestID == req.ID {
+				row = r
+				return r.State == store.OutboxUndeliverable, r.State
+			}
+		}
+		return false, "no row for the answer"
+	})
+	require.Equal(t, "the machine is not trusted right now", row.Reason)
+	for _, l := range h.runnerLog(th.ID) {
+		require.Falsef(t, l.Src == runner.SrcHub && (l.ID == row.ID || bytes.Contains(l.Line, []byte(`"control_response"`))),
+			"the answer reached the runner: %s", l.Line)
+	}
+	stored, err := h.chat.Store.GetRequest(h.ctx, req.ID)
+	require.NoError(t, err)
+	require.Equal(t, agent.ReqUndeliverable, stored.Status, "the request must not read as delivered")
 }
 
 // Case 7. A forced stop over the socket of an agent that ignores signals:
