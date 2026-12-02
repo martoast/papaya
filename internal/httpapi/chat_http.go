@@ -314,7 +314,9 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 	}
 	// The machine hosts an agent from now on: a worker from now on.
 	c.addThreadHost(target)
-	t, err := c.opts.Threads.CreateThread(ctx, caller, threads.ThreadSpec{
+	// The read side is held here: the manager's commit gate must not take it
+	// again (Chat.CommitGate).
+	t, err := c.opts.Threads.CreateThread(withReadSideHeld(ctx), caller, threads.ThreadSpec{
 		Name: req.Name, Machine: target, SSHUser: acct, Cwd: req.Cwd, Agent: req.Agent, Model: req.Model, PermMode: req.PermMode,
 	})
 	if err != nil {

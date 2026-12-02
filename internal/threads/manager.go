@@ -72,6 +72,21 @@ type Config struct {
 	// admin's), so no caller of the manager depends on remembering to apply
 	// it first. A thread it hides answers exactly as a missing one.
 	Visible func(agent.Caller, agent.Thread) bool
+	// CommitGate, when set, is the hub's commit fence against its policy
+	// transitions. The manager calls it immediately before the store commit
+	// of every batch that carries a caller's authority (the batches that
+	// carry ExpectPolicy: a mutating command's, and a creation's
+	// announcement) and holds what it returns until CommitBatch has
+	// returned, then calls release. ok false refuses the batch: nothing is
+	// written, the command gets no receipt (forbidden, msgPaused) and a
+	// creation fails as forbidden. ctx is the creation's context, or the
+	// actor's for a command. Nil commits as before (the manager alone).
+	//
+	// It may block until a policy transition ends, so the manager calls it
+	// holding none of its own locks (the actor's goroutine holds none at its
+	// commit; Manager.mu is never held there): a transition never waits on
+	// the manager, so nothing it needs is held while the gate is awaited.
+	CommitGate func(ctx context.Context) (release func(), ok bool)
 }
 
 // Timer is a one-shot timer, as time.Timer is.
@@ -250,7 +265,7 @@ func (m *Manager) CreateThread(ctx context.Context, caller agent.Caller, spec Th
 	payload, err := marshal(t)
 	if err == nil {
 		var evs []agent.Event
-		evs, err = m.cfg.Store.CommitBatch(ctx, t.ID, store.Batch{
+		evs, err = m.gatedCommit(ctx, t.ID, store.Batch{
 			Events: []agent.Event{{ThreadID: t.ID, Kind: agent.EventThread, Payload: payload, At: now}},
 			Audit:  []store.AuditEntry{auditOf(caller, t, now, "thread.create", t.ID)},
 			// The creator was authorised under this policy version; a
@@ -273,6 +288,9 @@ func (m *Manager) CreateThread(ctx context.Context, caller agent.Caller, spec Th
 	}
 	if errors.Is(err, store.ErrExpired) {
 		return agent.Thread{}, fmt.Errorf("%w: %s", ErrForbidden, msgExpired)
+	}
+	if errors.Is(err, errCommitRefused) {
+		return agent.Thread{}, fmt.Errorf("%w: %s", ErrForbidden, msgPaused)
 	}
 	if m.policyMoved(dctx, caller) {
 		return agent.Thread{}, fmt.Errorf("%w: %s", ErrForbidden, msgPolicyMoved)

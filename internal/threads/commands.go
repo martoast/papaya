@@ -76,6 +76,10 @@ func (a *actor) execute(c cmdMsg) agent.Ack {
 		// the commit can refuse it. MayApprove holds while now is before the
 		// expiry, so the last allowed commit is one millisecond before it.
 		b.notAfter = notAfterOf(c.caller, b.now)
+		// And its commit passes the hub's commit fence (Config.CommitGate),
+		// so a policy transition that could not raise the version (a
+		// quarantine whose bump failed) still stops it.
+		b.gated = true
 	}
 	ack := a.decide(c, b)
 	ack.Type, ack.ClientID = agent.FrameAck, cmd.ClientID
@@ -95,6 +99,12 @@ func (a *actor) execute(c cmdMsg) agent.Ack {
 			// Refused without a receipt, so the retry, after the person
 			// confirms again, is decided afresh.
 			return nack(cmd, CodeForbidden, msgExpired)
+		}
+		if errors.Is(err, errCommitRefused) {
+			// The hub's fence refused it (approvals are paused): nothing was
+			// stored, no receipt, so a retry once they resume is decided
+			// afresh, and the request stays pending.
+			return nack(cmd, CodeForbidden, msgPaused)
 		}
 		if errors.Is(err, store.ErrConflict) {
 			return a.afterConflict(c, hash, b.now)
@@ -192,6 +202,30 @@ func (a *actor) afterConflict(c cmdMsg, hash string, now int64) agent.Ack {
 // msgExpired is the refusal of a change decided under a person session that
 // ended before it could be saved.
 const msgExpired = "your confirmation expired; confirm it is you and try again"
+
+// msgPaused is the refusal of a change the hub's commit fence refused:
+// approvals are paused install-wide (a quarantine that could not be
+// recorded), and nothing that carries a caller's authority commits.
+const msgPaused = "approvals are paused; try again"
+
+// errCommitRefused: Config.CommitGate refused a batch; nothing was written.
+var errCommitRefused = errors.New("threads: the commit was refused by the policy gate")
+
+// gatedCommit commits sb for threadID through Config.CommitGate when one is
+// set: the gate is taken immediately before CommitBatch and held until it
+// returns, so a policy transition is wholly before the commit (and refuses
+// it, by the gate or by ExpectPolicy) or wholly after it. The gate and the
+// store are given ctx.
+func (m *Manager) gatedCommit(ctx context.Context, threadID string, sb store.Batch) ([]agent.Event, error) {
+	if g := m.cfg.CommitGate; g != nil {
+		release, ok := g(ctx)
+		if !ok {
+			return nil, errCommitRefused
+		}
+		defer release()
+	}
+	return m.cfg.Store.CommitBatch(ctx, threadID, sb)
+}
 
 // msgPolicyMoved is the refusal of a change whose caller's authority was
 // revoked or changed while it was being decided.

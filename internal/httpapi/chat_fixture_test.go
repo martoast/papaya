@@ -338,6 +338,8 @@ func newChatFix(t *testing.T, o fixOpts) *chatFix {
 		Backoff: func(int) time.Duration { return time.Millisecond },
 		// The hub's visibility rule, as OpenChat gives it.
 		Visible: func(c agent.Caller, t agent.Thread) bool { return f.chat.Visible(c, t) },
+		// And its commit fence.
+		CommitGate: func(ctx context.Context) (func(), bool) { return f.chat.CommitGate(ctx) },
 	})
 	var svc httpapi.ThreadService = httpapi.NewThreadService(f.mgr)
 	if o.threads != nil {
