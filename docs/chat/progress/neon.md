@@ -32,7 +32,20 @@ Addressed every finding in `origin/chat-qa:docs/chat/reviews/chat-infra-7871ce3.
    - Exit status: `0`
 
 ## In progress
-- **B2 (`cmd/papaya-runner`):** updating WIP runner to Part 4–6 of `12-review-resolutions.md` (string `Proc`, single append lock across stdin write + `written`, 30 s non-blocking write deadline, `stop` never waiting on append lock, `O_PATH|O_NOFOLLOW` pinned-root `fetch` on Linux / refused on macOS, `papaya-runner mcp` via `runner.sock` + per-process token, ancestor dir ownership preflight).
+- **B4 (`internal/store` SQLite) — store-only candidate on `chat-infra-b4` (code commit `0556b9e`, based on `origin/chat` `df71914`, supersedes `c0bd079`):**
+  - Addressed all 4 BLOCKING and 4 SHOULD findings from `origin/chat-qa:docs/chat/reviews/chat-infra-c0bd079.md` plus `873988b`/`df71914` contract updates:
+    - **BLOCKING 1 (`sqlite.go`, `sqlite_test.go`):** persisted `agent.Request.Proc` and returned it from `GetRequest`, `ListPendingRequests`, and `Snapshot` across close/reopen; enforced `Batch.ExpectProc` (empty-proc requests can never be answered) and `Batch.ExpectPolicy` inside `CommitBatch`. Covered by `TestRequestProcExpectProcPolicyAndReopen` and `TestExpectPendingRace`.
+    - **BLOCKING 2 (`sqlite.go`, `sqlite_test.go`):** enforced request immutability (`Kind`, `NativeID`, `Proc`, `ThreadID`, `RunID`, `ItemID`, `Payload`, `CreatedAt` differing → `ErrConflict` with rollback) and kept `Answer`/`AnsweredBy` once set across later projection updates. Covered by `TestRequestImmutabilityAndKeptAttribution`.
+    - **BLOCKING 3 (`sqlite.go`, `sqlite_internal_test.go`, `sqlite_test.go`):** set and verified `PRAGMA synchronous=FULL` (`2`) on the active writer connection (`TestWriterSynchronousFullAndUserVersion`) plus close/reopen durability test for committed decisions (`TestRequestProcExpectProcPolicyAndReopen`), proving commits survive both hub process crashes and host power loss before outbox dispatch.
+    - **BLOCKING 4 (`sqlite.go`, `sqlite_test.go`):** implemented atomic `Batch.Receipt` inside `CommitBatch` plus `GetReceipt` (keeping `PutReceipt` for refused commands). Covered by `TestAtomicReceiptInCommitBatchAndReopen` (same-ID retry, different-payload conflict, close/reopen).
+    - **Outbox forward-only state machine & `ThreadPatch` (`873988b`, `df71914`):** removed `MarkOutbox*`, added `ListOutbox` and transactional `Batch.OutboxStates` enforcing forward-only transitions (`pending -> sent|undeliverable|unknown`, `unknown -> sent`, `undeliverable -> sent` late proven ACK; `sent` final; unknown ID → `ErrNotFound`). Added `threads.attach_gen` (monotonically raised) and `threads.runner_log_id` plus `Phase`, `Offline`, `PendingKind`, `LastLine` in `ThreadPatch`. Covered by `TestOutboxForwardOnlyTransitionsAndThreadPatch`.
+    - **SHOULD 1 & 2 (`sqlite.go`, `sqlite_test.go`):** baseline v1 schema initialized in one transaction via `PRAGMA user_version = 1` with incompatible future version rejection; explicit 0700 private-directory precondition on existing/new dirs and 0600 hardening on DB + WAL/SHM sidecar files. Covered by `TestPrivateStoragePreconditionAndSchemaVersion`.
+    - **SHOULD 3 (`sqlite.go`):** documented that `ClaimMachineAccount` keys on `(canonicalMachineID, effectiveOSIdentity)`.
+  - Verification evidence (tested on `0556b9e`, behind `/tmp/papaya-chat-build.lock`):
+    1. **`go vet` + Store `-race` suite (12 suites) + Architecture checks (7 tests):**
+       - Command: `docker run --rm --cpus 1.5 -e GOFLAGS=-buildvcs=false -e GOCACHE=/cache/build -e GOMODCACHE=/cache/mod -v papaya-chat-gocache:/cache -v "$PWD":/src -w /src golang:1.26 sh -c 'go vet ./internal/store/... && go test -race -timeout 120s -v ./internal/store/... && go test -timeout 60s -v ./test/arch/...'`
+       - Result: `go vet` clean; `PASS` (`ok  github.com/martoast/papaya/internal/store  8.552s`, all 12 suites); `PASS` (`ok  github.com/martoast/papaya/test/arch  0.244s`, all 7 arch tests)
+       - Exit status: `0`
 
 ## Blocked
 - None.
