@@ -65,3 +65,5 @@ UI `59914f0` (U1–U3) needs changes to production fixture gating, subscription 
 B6 revision `50bf3d0` remains under changes requested. Direct full-access Send and quiet cursor persistence pass review. Remaining issues are timed-out mode handoff, unexpected mode persistence, Fatal fencing before storage commit, and replay before restarting a stopped runner.
 
 B4 `e0dc1fc` is accepted. B2 `555f13c` remains under changes requested because mixed or changing process inspection can still authorize a group signal or confirm Stop.
+
+B6 `368de05` remains under changes requested. One blocker remains: Fatal and mode timeout consult storage before installing the sender fence.
