@@ -21,7 +21,7 @@
       "lastSeen": 1764637200000
      },
      {
-      "name": "mac-mini",
+      "name": "laptop",
       "online": true,
       "agents": {
        "claude": "2.1.334"
@@ -32,7 +32,7 @@
      {
       "id": "t_demo1",
       "owner": "owner@example.com",
-      "name": "Henry",
+      "name": "Robin",
       "title": "Fix the deploy script",
       "machine": "hub",
       "sshUser": "dev",
@@ -82,7 +82,7 @@
       "owner": "owner@example.com",
       "name": "Echo",
       "title": "Timeline scrubbing",
-      "machine": "mac-mini",
+      "machine": "laptop",
       "sshUser": "dev",
       "cwd": "/Users/dev/echo",
       "branch": "main",
@@ -154,7 +154,7 @@
     "thread": {
      "id": "t_demo1",
      "owner": "owner@example.com",
-     "name": "Henry",
+     "name": "Robin",
      "title": "Fix the deploy script",
      "machine": "hub",
      "sshUser": "dev",
