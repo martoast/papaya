@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -152,11 +153,15 @@ done
 		Cwd:    projectDir,
 	}
 
+	// Register cleanup BEFORE calling Start so no runner/agent leaks on any failure.
+	t.Cleanup(func() {
+		stopCtx, stopCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stopCancel()
+		_ = client.Stop(stopCtx, target, spec.Thread, true)
+	})
+
 	// Start launches runner + fakeagent.
 	require.NoError(t, client.Start(ctx, target, spec))
-	t.Cleanup(func() {
-		_ = client.Stop(context.Background(), target, spec.Thread, true)
-	})
 
 	// Contract 873988b: Start on an already-running thread changes nothing and returns nil.
 	require.NoError(t, client.Start(ctx, target, spec))
@@ -240,4 +245,54 @@ done
 	require.NoError(t, client.RemoveState(ctx, target, "t_e2e_1"))
 	_, err = client.Attach(ctx, target, "t_e2e_1", 0, 2)
 	require.ErrorIs(t, err, runner.ErrNotFound)
+}
+
+func TestSSHClientStartBoundedDeadlineAndEffectiveIdentityCache(t *testing.T) {
+	srv := harness.NewSSHServer(t, harness.AuthNone)
+	srv.EnableRealExec()
+	d := harness.NewCountingDialer(map[string]string{"devbox-1": srv.Addr})
+	pool := sshx.NewPool(d, sshx.Config{
+		UseTailscaleSSH: true,
+		KnownHostsPath:  srv.KnownHostsFile(t, "devbox-1"),
+	})
+	t.Cleanup(pool.CloseAll)
+
+	workDir, err := os.MkdirTemp("/tmp", "pr-misc-")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(workDir) })
+	require.NoError(t, os.Chmod(workDir, 0o700))
+
+	// A stalled runner binary that never sends its ready record.
+	stalledBin := filepath.Join(workDir, "stalled-runner")
+	require.NoError(t, os.WriteFile(stalledBin, []byte("#!/bin/sh\nsleep 30\n"), 0o700))
+
+	client, err := runner.NewSSHClient(runner.SSHClientConfig{
+		Pool:          pool,
+		RemoteBinPath: stalledBin,
+		StartTimeout:  250 * time.Millisecond,
+	})
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	target := runner.Target{Host: "devbox-1", User: "tester"}
+
+	// Start must fail promptly at StartTimeout instead of stalling the hub.
+	start := time.Now()
+	err = client.Start(ctx, target, runner.Spec{Thread: "t_stall", Agent: "claude", Argv: []string{"true"}, Cwd: workDir})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Less(t, time.Since(start), 3*time.Second)
+
+	// EffectiveIdentity resolves `id -u` once and caches it per (Host, User).
+	dialsBefore := d.Dials.Load()
+	uid1, err := client.EffectiveIdentity(ctx, target)
+	require.NoError(t, err)
+	require.Equal(t, strconv.Itoa(os.Geteuid()), uid1)
+	dialsAfterFirst := d.Dials.Load()
+	require.Greater(t, dialsAfterFirst, dialsBefore)
+
+	uid2, err := client.EffectiveIdentity(ctx, target)
+	require.NoError(t, err)
+	require.Equal(t, uid1, uid2)
+	require.Equal(t, dialsAfterFirst, d.Dials.Load(), "second EffectiveIdentity call must hit cache without SSH")
 }

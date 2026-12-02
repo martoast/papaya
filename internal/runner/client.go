@@ -21,6 +21,7 @@ const (
 	defaultRemoteBinPath = "$HOME/.local/bin/papaya-runner"
 	defaultRemoteState   = "$HOME/.local/state/papaya"
 	defaultWriteTimeout  = 35 * time.Second
+	defaultStartTimeout  = 30 * time.Second
 )
 
 var safeThreadIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
@@ -39,12 +40,17 @@ type SSHClientConfig struct {
 	// when EnsureBinary needs to upload or upgrade the remote binary.
 	BinaryProvider func(goos, goarch string) ([]byte, error)
 	WriteTimeout   time.Duration
+	// StartTimeout bounds how long Start waits for papaya-runner to report
+	// ready (defaults to 30 s) so a stalled startup cannot block the hub.
+	StartTimeout time.Duration
 }
 
 // SSHClient implements Client by running papaya-runner subcommands over
 // sshx.OpenExec on pooled SSH connections.
 type SSHClient struct {
-	cfg SSHClientConfig
+	cfg     SSHClientConfig
+	idMu    sync.Mutex
+	idCache map[Target]string
 }
 
 var _ Client = (*SSHClient)(nil)
@@ -60,7 +66,13 @@ func NewSSHClient(cfg SSHClientConfig) (*SSHClient, error) {
 	if cfg.WriteTimeout <= 0 {
 		cfg.WriteTimeout = defaultWriteTimeout
 	}
-	return &SSHClient{cfg: cfg}, nil
+	if cfg.StartTimeout <= 0 {
+		cfg.StartTimeout = defaultStartTimeout
+	}
+	return &SSHClient{
+		cfg:     cfg,
+		idCache: make(map[Target]string),
+	}, nil
 }
 
 func shellQuote(s string) string {
@@ -243,9 +255,38 @@ func (c *SSHClient) EnsureBinary(ctx context.Context, t Target) (string, error) 
 	return vr.Version, nil
 }
 
-// Start launches the runner and agent for spec.Thread. If a runner for the
-// thread is already running with an agent process, Start changes nothing and
-// returns nil (contract 873988b).
+// EffectiveIdentity resolves the effective OS identity (numeric UID from
+// `id -u`) for t and caches it per (Host, User) so machine-account claims key
+// on the real OS account rather than an SSH alias (12 T3).
+func (c *SSHClient) EffectiveIdentity(ctx context.Context, t Target) (string, error) {
+	c.idMu.Lock()
+	if uid, ok := c.idCache[t]; ok {
+		c.idMu.Unlock()
+		return uid, nil
+	}
+	c.idMu.Unlock()
+
+	stdout, stderr, err := c.execCapture(ctx, t, "id -u", nil)
+	if err != nil {
+		return "", fmt.Errorf("runner: resolve effective uid: %w (%s)", err, strings.TrimSpace(string(stderr)))
+	}
+	uid := strings.TrimSpace(string(stdout))
+	if uid == "" {
+		return "", errors.New("runner: empty output from id -u")
+	}
+	if _, err := strconv.ParseUint(uid, 10, 64); err != nil {
+		return "", fmt.Errorf("runner: invalid uid %q from id -u", uid)
+	}
+
+	c.idMu.Lock()
+	c.idCache[t] = uid
+	c.idMu.Unlock()
+	return uid, nil
+}
+
+// Start launches the runner and agent for spec.Thread under a bounded startup
+// deadline. If a runner for the thread is already running with an agent
+// process, Start changes nothing and returns nil (contract 873988b).
 func (c *SSHClient) Start(ctx context.Context, t Target, spec Spec) error {
 	if err := validateThreadID(spec.Thread); err != nil {
 		return err
@@ -254,8 +295,11 @@ func (c *SSHClient) Start(ctx context.Context, t Target, spec Spec) error {
 	if err != nil {
 		return fmt.Errorf("runner: marshal spec: %w", err)
 	}
+	startCtx, cancel := context.WithTimeout(ctx, c.cfg.StartTimeout)
+	defer cancel()
+
 	cmd := fmt.Sprintf("%s start --thread %s --spec -", c.runnerCmdPrefix(), shellQuote(spec.Thread))
-	stdout, stderr, err := c.execCapture(ctx, t, cmd, rawSpec)
+	stdout, stderr, err := c.execCapture(startCtx, t, cmd, rawSpec)
 	if err != nil {
 		combined := string(stderr) + " " + string(stdout)
 		if strings.Contains(combined, "already running") {
