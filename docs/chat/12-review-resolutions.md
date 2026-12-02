@@ -601,3 +601,205 @@ A hub-wide read-write lock is the single synchronization boundary.
 - Linearization point: the acquisition of the write side. Work handed off
   before it happened under the old policy and is not recalled; nothing is
   handed off under the old policy after it.
+
+## Part 5: fourth round
+
+Accepted after Part 4 (`reviews/resolutions-round-three.md`): R6, and T4 at
+the account boundary. Four remain; these complete them.
+
+### R1 (order). The log is in causal order
+
+- The runner holds one append lock across **writing a line to the agent's
+  stdin and appending its `written` record**. The reader of the agent's
+  output can read at any time but cannot append to the log while that lock is
+  held. An agent cannot answer a line it has not fully received, so every
+  agent line produced because of a hub line is appended after that line's
+  `written` record. The log is therefore in causal order, and a consumer that
+  applies it in sequence needs no reconciliation.
+- The adapter still refuses to be confused by a log that breaks this (a
+  runner bug, a damaged file): an agent line that ends a turn or settles a
+  request while the hub line it presupposes has no `written` record makes
+  the adapter mark that hub line delivered first, in that order, and record a
+  `log order` notice on the thread. Nothing is lost and nothing is reopened.
+- The runner's tests include an agent that answers as fast as possible; the
+  adapter's tests include the three out-of-order cases the reviewer names
+  (an early result, an early question completion, an early steer receipt).
+
+### R4 (classify before opening)
+
+The target is classified without opening it for I/O: the runner opens its
+parent directory beneath the pinned root, takes `fstatat` with no-follow on
+the last component, and proceeds only if it is a regular file. It then opens
+that name with no-follow and compares the opened descriptor's device and
+inode with what `fstatat` returned; a mismatch (the name was swapped between
+the two calls) is refused. Bytes are read from that descriptor. A FIFO,
+device, socket or directory is never opened. Where the platform cannot do
+this, the fetch is refused.
+
+### T3 (private storage, and what reassignment does)
+
+- **Private means unreadable too.** The runner's state directory, the
+  thread's attachments directory and the agent's config directory must be
+  owned by the effective user with no permission bits for group or others
+  (mode 700 for directories, 600 for files it creates), and every ancestor
+  up to the home directory must not be writable by group or others. The
+  runner checks before each agent start and refuses, naming the path.
+- **Reassigning an account ends the old owner's use of it**, in this order:
+  the hub stops every agent of the old owner on that account and waits for
+  the runners to confirm; closes the old owner's terminal tabs there;
+  invalidates the old claim. The new claim is accepted only after the admin
+  has chosen, on the same screen, what happens to what is left on disk:
+  delete the old owner's Papaya state and attachments there, or keep them
+  (with a statement that the new owner will be able to read them). Agent
+  transcripts under the account's own config directory belong to the account
+  and are named in that statement.
+- A **shared** label (two owners already on one identity) refuses chat and
+  says so; it does not claim to end the access those owners already have
+  through their terminals, and the screen says that too.
+
+### T7 (the last cancellable point)
+
+The gate of Part 4 covers placing work on a queue. Work can still sit in a
+queue when a revocation arrives. So:
+
+- Every queued frame and every queued runner write carries the policy version
+  it was authorised under and the principal it is for.
+- **The last cancellable point is the dequeue**: the socket's writer and the
+  runner's writer each take the read side of the gate when they take an item
+  from their queue, compare its policy version with the current one, and if
+  it is older re-run the authorisation for that item. An item that no longer
+  passes is dropped (a frame) or marked cancelled in the outbox (a runner
+  write). Only then is it handed to the network.
+- An item already handed to the network before the write side was taken
+  happened before the revocation.
+- Test: a writer stalled on a full socket with a prefilled queue, a
+  revocation, then the writer released: nothing queued for the revoked
+  principal is sent.
+
+## Interface checklist (document 14)
+
+The reviewer's findings on the checklist
+(`reviews/interface-checklist-review.md`) are accepted. They amend document
+14 as follows.
+
+- **Send and attachments (13, 14, 16).** Send is disabled until every
+  attachment is uploaded or removed (R5 wins over "uploads finish
+  afterwards"). On a valid Send, the composer clearing and the optimistic row
+  appear in the same paint. On a confirmed rejection, the submitted text and
+  attachments return to the composer without overwriting what was typed
+  since. On a disconnect with delivery unknown, the pending message stays
+  visible and is reconciled by its command receipt before a resend is
+  offered. The 500 ms budget is measured from the first text **at the
+  runner** to paint; the test names its workload, sampling and how clocks are
+  correlated.
+- **Type-to-focus (17 to 20).** A key is forwarded to the composer only in
+  the active chat when nothing else has a claim on it: no focused control,
+  terminal, dialog or editor; no modifier shortcut; no text composition in
+  progress; no selection being extended. Space and Enter on a focused control
+  act on that control. Controls beside the composer keep the caret when
+  clicked, stay reachable by keyboard, and show focus. If the control that
+  opened a dialog is gone when it closes, focus goes to the composer.
+- **Scroll (23).** Placing a new turn 24 px from the top applies only in
+  follow mode, and is clamped when the content is too short to scroll that
+  far. Follow mode means within 48 px of the end of the timeline's own scroll
+  container. When the person has scrolled away, the line they are reading
+  stays put through incoming content, loading of earlier turns, and resize.
+- **Animation scope (1 to 3, 5).** Rules 1 to 3 govern the application's own
+  interface. Background scenes are the stated exception and have their own
+  rule: paused when the document is hidden, and still under reduced motion.
+  "Navigation" in rule 5 is a committed change of thread or view; the two
+  animation frames after it are tested.
+- **Observable triggers (8 to 10, 15, 22, 25).** The 400 ms delay applies to
+  transient operation states; permission requests and failures appear at
+  once. The 500 ms guard after a stop starts when the stop result is
+  accepted, and duplicate commands are also rejected by receipt. The 400 ms
+  tooltip window starts when the previous tooltip closed, and applies to
+  keyboard focus as well. A row that needs the person is never muted, and its
+  state is shown with a label as well as a colour.
+- **Added to the definition of done for interface packages:** a keyboard-only
+  pass and a screen-reader pass through send, approve, deny and stop;
+  readable contrast in receded rows; a usable layout at 200% zoom; a
+  non-gesture alternative to every swipe and hover; streaming that does not
+  re-announce unchanged text; touch targets of 44 × 44 CSS px that do not
+  overlap at a narrow width.
+
+## Part 6: fifth round
+
+Accepted after Part 5 (`reviews/resolutions-round-four.md`): T7, the
+interface checklist, and the Phase 0b transport evidence. Three design items
+and one integration rule remain.
+
+### R1 (bounded writes). A stalled write cannot stall the runner
+
+- A write to the agent's stdin has a deadline (default 30 s; the descriptor
+  is non-blocking and the runner waits for writability with a timeout). When
+  the deadline passes the write is treated as failed: `write_failed` is
+  recorded and that process is stopped.
+- **Stop never waits for the append lock.** Stopping a process is: signal the
+  process group, then close the runner's end of its stdin. Closing it makes a
+  blocked write return at once, which releases the append lock. The stop path
+  takes no lock that a write can hold.
+- So the append lock is held only for a bounded time, and reading the agent's
+  output (which continues during a write, into memory) can never be starved
+  for longer than that.
+- The adapter's fallback for a log out of order treats a hub line as
+  delivered only on proof tied to that exact line: a delivery receipt or a
+  result naming the message, or the tool result of the tool a pending request
+  was about. A result does not prove answers logged during the turn arrived;
+  those stay undelivered and their outcome unknown. A line that cannot be
+  placed is left out and noted.
+
+### R4 (a metadata handle, then the same object)
+
+- On Linux the runner opens the target with `O_PATH | O_NOFOLLOW` beneath the
+  pinned root. This yields a handle to the object without opening it for I/O:
+  no device is touched, no FIFO can block. It takes `fstat` on that handle
+  and continues only for a regular file. It then obtains a readable
+  descriptor **for that same object** by opening `/proc/self/fd/<handle>`,
+  which does not look the name up again, and confirms device and inode match.
+  Bytes are read from that descriptor.
+- Where this is not available (macOS has no equivalent), fetch and live tails
+  are refused on that platform, and the interface says previews are not
+  available for that machine. The agent's own output still arrives through
+  the stream.
+- Test: a target swapped for a device node between classification and open
+  is never opened for I/O (the test device records opens).
+
+### T3 (reassignment is a durable, resumable transition)
+
+Reassigning a machine account is a row with a state, advanced in order and
+resumed after a hub restart:
+
+1. `closing`: written first. From this moment **new execution on that
+   account is refused for everyone**, the old owner and the intended new one,
+   chat and terminals alike.
+2. The hub stops every agent of the old owner there and ends their terminal
+   sessions (the tab is closed **and** its tmux session is killed, so nothing
+   runnable is left). Each stop must be confirmed by the machine.
+3. If a stop cannot be confirmed (the machine is unreachable), the transition
+   stays in `closing`. Reassignment does not proceed; the screen shows what
+   is still unconfirmed and offers to retry.
+4. `drained`: the admin's choice about data left on disk is applied.
+5. `assigned`: the new claim is created and execution is allowed for the new
+   owner only.
+
+### Papaya's own tool requests are answered by the hub, narrowly
+
+A permission request for a tool is answered automatically only when all of
+these hold; otherwise it is an ordinary approval card for a person:
+
+- the tool belongs to the server registration the hub itself installed for
+  that agent process (the registration is remembered by process identity; a
+  server that merely has a similar name, or was added by the agent or by a
+  project file, does not qualify);
+- the process identity on the request is the running one;
+- the tool is on the allow list for Papaya's tools;
+- the hub's policy, checked at that moment, allows this thread to make this
+  call against this target.
+
+The automatic answer covers only "may this tool be called". Anything that is
+a human decision (starting a team, changing access, approvals of other
+agents' requests) still goes to an enrolled person (T1), and policy is
+checked again when the call itself arrives. Tests: a look-alike
+registration, a stale process, a denied target, and a revocation between the
+permission request and the call.
