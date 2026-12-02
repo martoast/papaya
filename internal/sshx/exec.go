@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"sync"
+	"sync/atomic"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -17,9 +18,16 @@ type Exec struct {
 	stdout io.Reader
 	stderr io.Reader
 
-	mu          sync.Mutex
-	stdinClosed bool
-	closed      bool
+	// writeMu serializes concurrent Write calls without blocking Close or
+	// CloseStdin: if the remote stops reading and fills the SSH channel window,
+	// Close tears down only this channel (never the shared pooled client) and
+	// unblocks the stalled write.
+	writeMu sync.Mutex
+
+	stdinClosed    atomic.Bool
+	closed         atomic.Bool
+	stdinCloseOnce sync.Once
+	closeOnce      sync.Once
 }
 
 // OpenExec starts command on client without requesting a PTY, keeping stdout
@@ -80,9 +88,12 @@ func (e *Exec) Stderr() io.Reader { return e.stderr }
 
 // Write sends bytes to the remote command's stdin.
 func (e *Exec) Write(b []byte) (int, error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.closed || e.stdinClosed {
+	if e.closed.Load() || e.stdinClosed.Load() {
+		return 0, errors.New("exec stdin closed")
+	}
+	e.writeMu.Lock()
+	defer e.writeMu.Unlock()
+	if e.closed.Load() || e.stdinClosed.Load() {
 		return 0, errors.New("exec stdin closed")
 	}
 	return e.stdin.Write(b)
@@ -90,34 +101,34 @@ func (e *Exec) Write(b []byte) (int, error) {
 
 // CloseStdin sends EOF on the remote command's stdin while keeping stdout and
 // stderr open until the command finishes. Safe to call more than once.
+// Serializes with Write via writeMu because x/crypto/ssh's CloseWrite and Write
+// are not safe to call concurrently on the same channel.
 func (e *Exec) CloseStdin() error {
-	e.mu.Lock()
-	if e.closed || e.stdinClosed {
-		e.mu.Unlock()
-		return nil
-	}
-	e.stdinClosed = true
-	e.mu.Unlock()
-	return e.stdin.Close()
+	var err error
+	e.stdinCloseOnce.Do(func() {
+		e.stdinClosed.Store(true)
+		e.writeMu.Lock()
+		defer e.writeMu.Unlock()
+		if !e.closed.Load() {
+			err = e.stdin.Close()
+		}
+	})
+	return err
 }
 
 // Wait blocks until the remote command exits and returns its exit error, if any.
 func (e *Exec) Wait() error { return e.sess.Wait() }
 
-// Close tears down the channel. Safe to call more than once.
+// Close tears down only this session channel (leaving the pooled ssh.Client
+// intact for other tabs/channels) and unblocks any stalled Write without
+// acquiring writeMu or calling CloseWrite (which would race a blocked Write).
+// Safe to call more than once.
 func (e *Exec) Close() error {
-	e.mu.Lock()
-	if e.closed {
-		e.mu.Unlock()
-		return nil
-	}
-	e.closed = true
-	alreadyClosedStdin := e.stdinClosed
-	e.stdinClosed = true
-	e.mu.Unlock()
-
-	if !alreadyClosedStdin {
-		e.stdin.Close()
-	}
-	return e.sess.Close()
+	var err error
+	e.closeOnce.Do(func() {
+		e.closed.Store(true)
+		e.stdinClosed.Store(true)
+		err = e.sess.Close()
+	})
+	return err
 }

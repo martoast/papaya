@@ -271,6 +271,7 @@ func TestPoolAddOnDeathMultipleListeners(t *testing.T) {
 	gotA := make(chan *ssh.Client, 2)
 	gotB := make(chan *ssh.Client, 2)
 	gotRemoved := make(chan *ssh.Client, 2)
+	sentinel := make(chan struct{})
 
 	p.OnDeath = func(_, _ string, c *ssh.Client, _ error) { gotLegacy <- c }
 	p.AddOnDeath(func(_, _ string, c *ssh.Client, _ error) { gotA <- c })
@@ -278,6 +279,8 @@ func TestPoolAddOnDeathMultipleListeners(t *testing.T) {
 	unsub := p.AddOnDeath(func(_, _ string, c *ssh.Client, _ error) { gotRemoved <- c })
 	unsub()
 	unsub() // idempotent
+	// Final sentinel listener acts as a serial completion barrier before checking gotRemoved.
+	p.AddOnDeath(func(_, _ string, _ *ssh.Client, _ error) { close(sentinel) })
 
 	ctx := testCtx(t)
 	client, _, err := p.Acquire(ctx, "devbox-1", "tester")
@@ -285,12 +288,18 @@ func TestPoolAddOnDeathMultipleListeners(t *testing.T) {
 
 	srv.DropAllConns()
 
+	select {
+	case <-sentinel:
+	case <-time.After(10 * time.Second):
+		t.Fatal("sentinel death listener never fired")
+	}
+
 	for name, ch := range map[string]chan *ssh.Client{"OnDeath": gotLegacy, "A": gotA, "B": gotB} {
 		select {
 		case c := <-ch:
 			require.Same(t, client, c, "listener %s must receive the dead client", name)
-		case <-time.After(10 * time.Second):
-			t.Fatalf("listener %s never fired", name)
+		default:
+			t.Fatalf("listener %s did not fire before sentinel", name)
 		}
 	}
 	select {

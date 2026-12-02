@@ -87,7 +87,10 @@ type Pool struct {
 }
 
 // AddOnDeath registers a listener invoked whenever a pooled connection dies.
-// The returned function unregisters it and is safe to call more than once.
+// Callbacks execute serially after OnDeath and must return promptly.
+// The returned function unregisters the listener and is safe to call more than
+// once; a callback already in an in-flight notification snapshot may still run
+// once after removal.
 func (p *Pool) AddOnDeath(fn DeathFunc) func() {
 	if fn == nil {
 		return func() {}

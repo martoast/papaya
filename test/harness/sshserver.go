@@ -70,12 +70,14 @@ type SSHServer struct {
 	// to typed into an interactive shell. Cleanup work like ending a remote tmux
 	// session arrives this way, and asserting on it is how a test tells "the
 	// server was asked to do this" from "the server was never asked".
-	execs      []string
-	execHang   chan struct{}
-	realExec   bool
-	shellHang  chan struct{}
-	shellHeld  chan struct{}
-	workspaces []string
+	execs          []string
+	execHang       chan struct{}
+	realExec       bool
+	realExecActive atomic.Int32
+	realExecExited chan struct{}
+	shellHang      chan struct{}
+	shellHeld      chan struct{}
+	workspaces     []string
 }
 
 // EnableRealExec makes non-PTY exec requests run a real local command via
@@ -84,7 +86,27 @@ type SSHServer struct {
 func (s *SSHServer) EnableRealExec() {
 	s.mu.Lock()
 	s.realExec = true
+	if s.realExecExited == nil {
+		s.realExecExited = make(chan struct{}, 64)
+	}
 	s.mu.Unlock()
+}
+
+// RealExecActive reports the number of currently running real-exec child processes.
+func (s *SSHServer) RealExecActive() int32 {
+	return s.realExecActive.Load()
+}
+
+// RealExecExited returns a channel that receives once each time a real-exec
+// child process finishes and its process group has exited.
+func (s *SSHServer) RealExecExited() <-chan struct{} {
+	s.mu.Lock()
+	if s.realExecExited == nil {
+		s.realExecExited = make(chan struct{}, 64)
+	}
+	ch := s.realExecExited
+	s.mu.Unlock()
+	return ch
 }
 
 // SetWorkspaces sets the tmux sessions the fake host reports, so a test can
@@ -655,6 +677,23 @@ func (s *SSHServer) runRealExec(ctx context.Context, ch ssh.Channel, command str
 		stdinPipe.Close()
 		return 1
 	}
+
+	pgid := cmd.Process.Pid
+	s.realExecActive.Add(1)
+	defer func() {
+		// Ensure no child in the command's process group survives past teardown.
+		_ = syscall.Kill(-pgid, syscall.SIGKILL)
+		s.realExecActive.Add(-1)
+		s.mu.Lock()
+		exited := s.realExecExited
+		s.mu.Unlock()
+		if exited != nil {
+			select {
+			case exited <- struct{}{}:
+			default:
+			}
+		}
+	}()
 
 	// Copy channel stdin in our own goroutine instead of setting cmd.Stdin = ch.
 	// os/exec's internal stdin copier blocks cmd.Wait() until the reader returns
