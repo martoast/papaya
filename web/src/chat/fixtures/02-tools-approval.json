@@ -384,6 +384,7 @@
     "type": "_expect",
     "command": {
      "type": "request.respond",
+     "clientId": "c2",
      "requestId": "q_1",
      "decision": "allow"
     }
