@@ -15,7 +15,7 @@ QA tracking starts at `7063cc1`. States track package review progress, including
 | B4 | accepted |
 | B5 | accepted |
 | B6 | accepted |
-| B7 | not started |
+| B7 | changes requested |
 | U1 | changes requested |
 | U2 | changes requested |
 | U3 | changes requested |
@@ -90,3 +90,5 @@ B6 [`926e8d1`](chat-core-b6-926e8d1.md) is accepted for the thread manager and r
 B3 [`770429c`](chat-infra-b3-770429c.md) is accepted. Scripted approval, denial, and question replay now reject incorrect outcome fields before emitting a recorded result.
 
 B6 merged in `1bfcc8a` at accepted SHA `926e8d1`. The integration report records passing build and vet, plus threads, agent, store, hub, runner and architecture checks under the race detector. Plan mode stays out of the pilot, and real-runner wiring requires its own candidate. B3 `770429c` was already accepted in QA commit `f438145`.
+
+B7 [`5f9aa03`](chat-core-b7-5f9aa03.md) needs changes to revocation at commit and dequeue, first-device enrolment, worker resolution, and machine-account isolation.
