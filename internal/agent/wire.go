@@ -1,0 +1,290 @@
+package agent
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+)
+
+// The browser socket (/ws/chat). docs/chat/02-protocols.md section 2.3 as
+// amended by docs/chat/12-review-resolutions.md (R1, R2, R3).
+
+// Command types, browser to hub.
+const (
+	CmdShellSubscribe    = "shell.subscribe"
+	CmdThreadSubscribe   = "thread.subscribe"
+	CmdThreadUnsubscribe = "thread.unsubscribe"
+	CmdMessageSend       = "message.send"
+	CmdRunInterrupt      = "run.interrupt"
+	CmdRequestRespond    = "request.respond"
+	CmdThreadSet         = "thread.set"
+	CmdQueueEdit         = "queue.edit"
+	CmdOutputSubscribe   = "output.subscribe"
+	CmdOutputUnsubscribe = "output.unsubscribe"
+	CmdPing              = "ping"
+)
+
+// Send modes.
+const (
+	SendAuto  = "auto"  // start if idle, otherwise queue
+	SendQueue = "queue" // always behind the active run
+	SendSteer = "steer" // into the active run
+)
+
+// ClientCommand is any frame a browser sends. Every command that changes state
+// carries ClientID: the hub keeps a receipt per (person, ClientID) for 24
+// hours, returns the first result for a repeat with the same payload, and
+// rejects a repeat with a different payload as a conflict.
+type ClientCommand struct {
+	Type     string `json:"type"`
+	ClientID string `json:"clientId,omitempty"`
+
+	ThreadID string `json:"threadId,omitempty"`
+	AfterSeq *int64 `json:"afterSeq,omitempty"` // subscribe: resume cursor
+
+	// message.send
+	Text        string   `json:"text,omitempty"`
+	Attachments []string `json:"attachments,omitempty"` // attachment ids
+	Mode        string   `json:"mode,omitempty"`
+
+	// run.interrupt
+	Force bool `json:"force,omitempty"`
+
+	// request.respond
+	RequestID string            `json:"requestId,omitempty"`
+	Decision  string            `json:"decision,omitempty"`
+	Feedback  string            `json:"feedback,omitempty"`
+	Answers   map[string]string `json:"answers,omitempty"`
+
+	// thread.set (nil = unchanged)
+	Model    *string `json:"model,omitempty"`
+	Effort   *string `json:"effort,omitempty"`
+	PermMode *string `json:"permMode,omitempty"`
+	Title    *string `json:"title,omitempty"`
+	Name     *string `json:"name,omitempty"`
+	Pinned   *bool   `json:"pinned,omitempty"`
+
+	// queue.edit
+	RunID   string `json:"runId,omitempty"`
+	Op      string `json:"op,omitempty"` // cancel | edit | reorder | promote
+	NewPos  int    `json:"newPos,omitempty"`
+	NewText string `json:"newText,omitempty"`
+
+	// output.subscribe
+	ItemID string `json:"itemId,omitempty"`
+}
+
+// Mutates reports whether the command changes state and so needs a ClientID.
+func (c ClientCommand) Mutates() bool {
+	switch c.Type {
+	case CmdMessageSend, CmdRunInterrupt, CmdRequestRespond, CmdThreadSet, CmdQueueEdit:
+		return true
+	}
+	return false
+}
+
+// ErrInvalidCommand wraps every validation failure.
+var ErrInvalidCommand = errors.New("invalid command")
+
+func invalid(format string, a ...any) error {
+	return fmt.Errorf("%w: %s", ErrInvalidCommand, fmt.Sprintf(format, a...))
+}
+
+// Limits on a sent message (docs/chat/04-chat-ui.md, 12 R5).
+const (
+	MaxPromptChars       = 120_000
+	MaxAttachments       = 100
+	MaxInlineEncodedSize = 20 << 20 // base64 bytes of inline images and PDFs per message
+	MaxImageBytes        = 3_500_000
+	MaxFileBytes         = 50 << 20
+)
+
+// Validate checks the shape of a command. It does not check permissions or
+// that the ids exist: the thread manager does that against current policy.
+func (c ClientCommand) Validate() error {
+	if c.Mutates() && c.ClientID == "" {
+		return invalid("%s needs clientId", c.Type)
+	}
+	needThread := func() error {
+		if c.ThreadID == "" {
+			return invalid("%s needs threadId", c.Type)
+		}
+		return nil
+	}
+	switch c.Type {
+	case CmdShellSubscribe, CmdPing:
+		return nil
+	case CmdThreadSubscribe, CmdThreadUnsubscribe:
+		return needThread()
+	case CmdMessageSend:
+		if err := needThread(); err != nil {
+			return err
+		}
+		if c.Text == "" && len(c.Attachments) == 0 {
+			return invalid("message.send needs text or attachments")
+		}
+		if len(c.Text) > MaxPromptChars {
+			return invalid("text is over %d characters", MaxPromptChars)
+		}
+		if len(c.Attachments) > MaxAttachments {
+			return invalid("more than %d attachments", MaxAttachments)
+		}
+		switch c.Mode {
+		case "", SendAuto, SendQueue, SendSteer:
+		default:
+			return invalid("unknown mode %q", c.Mode)
+		}
+		return nil
+	case CmdRunInterrupt:
+		return needThread()
+	case CmdRequestRespond:
+		if c.RequestID == "" {
+			return invalid("request.respond needs requestId")
+		}
+		switch c.Decision {
+		case DecideAllow, DecideAllowSession, DecideDeny, DecideCancel:
+			if len(c.Answers) > 0 {
+				return invalid("a decision and answers cannot be sent together")
+			}
+		case "":
+			if len(c.Answers) == 0 {
+				return invalid("request.respond needs a decision or answers")
+			}
+		default:
+			return invalid("unknown decision %q", c.Decision)
+		}
+		return nil
+	case CmdThreadSet:
+		if err := needThread(); err != nil {
+			return err
+		}
+		if c.Model == nil && c.Effort == nil && c.PermMode == nil && c.Title == nil && c.Name == nil && c.Pinned == nil {
+			return invalid("thread.set changes nothing")
+		}
+		if c.PermMode != nil {
+			switch *c.PermMode {
+			case ModeSupervised, ModeAcceptEdits, ModeAuto, ModeFull, ModePlan:
+			default:
+				return invalid("unknown permMode %q", *c.PermMode)
+			}
+		}
+		return nil
+	case CmdQueueEdit:
+		if c.RunID == "" {
+			return invalid("queue.edit needs runId")
+		}
+		switch c.Op {
+		case "cancel", "edit", "reorder", "promote":
+			return nil
+		}
+		return invalid("unknown op %q", c.Op)
+	case CmdOutputSubscribe, CmdOutputUnsubscribe:
+		if c.ItemID == "" {
+			return invalid("%s needs itemId", c.Type)
+		}
+		return nil
+	}
+	return invalid("unknown type %q", c.Type)
+}
+
+// FitsRequest checks a response against the stored request it answers. The
+// server decides what a request is from its stored kind, never from the client
+// (12 T6).
+func (c ClientCommand) FitsRequest(kind string) error {
+	if kind == ReqQuestion {
+		if c.Decision != "" && c.Decision != DecideCancel {
+			return invalid("a question takes answers, not %q", c.Decision)
+		}
+		return nil
+	}
+	if len(c.Answers) > 0 {
+		return invalid("a %s request takes a decision, not answers", kind)
+	}
+	if kind == ReqPlan && c.Decision == DecideAllowSession {
+		return invalid("a plan cannot be allowed for the session")
+	}
+	return nil
+}
+
+// AuthorityBearing reports whether only a person may answer this kind of
+// request. Agents may answer genuine questions and nothing else (12 T6).
+func AuthorityBearing(kind string) bool { return kind != ReqQuestion }
+
+// Frame types, hub to browser.
+const (
+	FrameShellSnapshot  = "shell.snapshot"
+	FrameShellThread    = "shell.thread"
+	FrameShellRemoved   = "shell.removed"
+	FrameThreadSnapshot = "thread.snapshot"
+	FrameThreadEvent    = "thread.event"  // committed; carries seq; replayable
+	FrameThreadStream   = "thread.stream" // text still streaming; no seq; never stored
+	FrameThreadSynced   = "thread.synced"
+	FrameOutputDelta    = "output.delta"
+	FrameAck            = "ack"
+	FramePong           = "pong"
+)
+
+// StreamFrame is text that is still being produced. Rev rises by one per
+// frame for an item; a browser that missed some applies the next. The
+// committed item in a later thread.event replaces it.
+type StreamFrame struct {
+	Type     string `json:"type"` // FrameThreadStream
+	ThreadID string `json:"threadId"`
+	ItemID   string `json:"itemId"`
+	ItemType string `json:"itemType"` // assistant_message | reasoning
+	RunID    string `json:"runId,omitempty"`
+	Pos      int64  `json:"pos"`
+	Rev      int    `json:"rev"`
+	Text     string `json:"text"`
+}
+
+// EventFrame is one committed change.
+type EventFrame struct {
+	Type     string `json:"type"` // FrameThreadEvent
+	ThreadID string `json:"threadId"`
+	Seq      int64  `json:"seq"`
+	Event    struct {
+		Kind    string          `json:"kind"`
+		Payload json.RawMessage `json:"payload"`
+	} `json:"event"`
+}
+
+// SnapshotFrame is a thread at sequence Seq. HistoryCursor, when set, pages
+// older items over the total order (pos, id).
+type SnapshotFrame struct {
+	Type          string    `json:"type"` // FrameThreadSnapshot
+	ThreadID      string    `json:"threadId"`
+	Seq           int64     `json:"seq"`
+	Thread        Thread    `json:"thread"`
+	Runs          []Run     `json:"runs"`
+	Items         []Item    `json:"items"`
+	Requests      []Request `json:"requests"`
+	HistoryCursor string    `json:"historyCursor,omitempty"`
+}
+
+// Ack answers a command.
+type Ack struct {
+	Type     string `json:"type"` // FrameAck
+	ClientID string `json:"clientId"`
+	OK       bool   `json:"ok"`
+	Error    string `json:"error,omitempty"`
+	Code     string `json:"code,omitempty"` // invalid | forbidden | not_found | conflict | already_answered | busy
+	RunID    string `json:"runId,omitempty"`
+	ItemID   string `json:"itemId,omitempty"`
+	By       string `json:"by,omitempty"` // already_answered: who did
+}
+
+// Caller is who is making a request (12 T1).
+type Caller struct {
+	Login   string `json:"login"`
+	Admin   bool   `json:"admin"`
+	Node    string `json:"node"`    // tailnet machine the request came from
+	Worker  bool   `json:"worker"`  // that machine runs agents: it can never approve
+	Person  bool   `json:"person"`  // a passkey-backed person session is present
+	Policy  int64  `json:"policy"`  // policy version the caller was checked against
+	AgentOf string `json:"agentOf"` // set when the caller is an agent: its thread id
+}
+
+// MayApprove reports whether this caller may answer authority-bearing
+// requests at all. Thread-level rights are checked separately.
+func (c Caller) MayApprove() bool { return c.AgentOf == "" && !c.Worker }
