@@ -531,6 +531,12 @@ func (r *recorder) view() view {
 	r.mu.Lock()
 	frames := append([]any(nil), r.frames...)
 	r.mu.Unlock()
+	return viewOf(frames)
+}
+
+// viewOf folds a thread's frames (agent.SnapshotFrame, agent.EventFrame,
+// agent.StreamFrame; anything else is skipped) into what a browser shows.
+func viewOf(frames []any) view {
 	v := view{items: map[string]agent.Item{}, runs: map[string]agent.Run{}, reqs: map[string]agent.Request{}}
 	for _, f := range frames {
 		switch f := f.(type) {

@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/martoast/papaya/internal/chatwire"
 	"github.com/martoast/papaya/internal/config"
 	"github.com/martoast/papaya/internal/httpapi"
 	"github.com/martoast/papaya/internal/hub"
@@ -252,7 +253,13 @@ func run(addr string, verbose bool) error {
 	api.EnableThemes(themeStore)
 
 	// Chat, only when switched on: without PAPAYA_CHAT=1 none of it exists.
-	closeChat, err := enableChat(cfg, api, store, owner)
+	// Its connections to machines come from the same pool as the terminals',
+	// each checked against the machine's verified identity. Deferred after
+	// the hub and the pool, so it closes before them: on shutdown the server
+	// stops accepting first (srv.Shutdown below), then chat closes its
+	// sockets, its thread manager (agents keep running on their machines)
+	// and its store.
+	_, closeChat, err := enableChat(ctx, cfg, api, store, owner, pool)
 	if err != nil {
 		return err
 	}
@@ -399,22 +406,35 @@ running:
 	return nil
 }
 
-// enableChat opens the chat store and turns the chat routes and socket on
-// when cfg asks for chat, and does nothing at all (no route, no store, no
-// file) when it does not. Chat runs only as the single-person pilot
+// enableChat turns chat on when cfg asks for it, through the same wiring the
+// end-to-end tests use (internal/chatwire): the store under the state
+// directory, the runner client whose every connection is checked by
+// Chat.DialTarget (pool is where they come from), the thread manager, and the
+// chat routes and socket; then the threads that were working are resumed,
+// after start-up verification has begun. When cfg does not ask for chat it
+// does nothing at all: no route, no store, no file, no runner client (the
+// returned *chatwire.Chat is nil). Chat runs only as the single-person pilot
 // (config.ChatPilotSinglePerson, required by config validation); it records
 // owner, the login Papaya was signed in with, as the login enrolment codes
 // are bound to. The returned function closes what was opened.
-func enableChat(cfg *config.Config, api *httpapi.Server, settings *setup.Store, owner string) (func(), error) {
+func enableChat(ctx context.Context, cfg *config.Config, api *httpapi.Server, settings *setup.Store, owner string, pool chatwire.Dialer) (*chatwire.Chat, func(), error) {
 	if !cfg.Chat {
-		return func() {}, nil
+		return nil, func() {}, nil
 	}
-	chat, err := httpapi.OpenChat(cfg.StateDir)
+	chat, err := chatwire.Open(chatwire.Options{
+		StateDir:     cfg.StateDir,
+		Pilot:        cfg.ChatPilot,
+		RunnerBinDir: cfg.RunnerBinDir,
+		Targets:      pool,
+	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	api.EnableChat(chat)
-	log.Printf("chat enabled as the %s pilot: store in %s", cfg.ChatPilot, filepath.Dir(cfg.ChatDBPath()))
+	if err := chat.Start(ctx, api); err != nil {
+		chat.Close()
+		return nil, nil, err
+	}
+	log.Printf("chat enabled as the %s pilot: store in %s, runner binaries from %s", cfg.ChatPilot, filepath.Dir(cfg.ChatDBPath()), cfg.RunnerBinDir)
 	if settings != nil {
 		if owner != "" {
 			if err := settings.SetBootstrapOwner(owner); err != nil {
@@ -434,7 +454,7 @@ func enableChat(cfg *config.Config, api *httpapi.Server, settings *setup.Store, 
 			})
 		}
 	}
-	return func() {
+	return chat, func() {
 		if err := chat.Close(); err != nil {
 			log.Printf("chat: close: %v", err)
 		}

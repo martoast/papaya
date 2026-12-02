@@ -37,8 +37,13 @@ func chatServer(t *testing.T, cfg *config.Config) (*httptest.Server, func()) {
 	t.Helper()
 	api := httpapi.New(nil, tsnode.NewAuth(adminWho{}, map[string]bool{"admin@example.com": true}, nil), nil,
 		fstest.MapFS{"index.html": {Data: []byte("<!doctype html>")}}, httpapi.Options{Hostname: "papaya"})
-	closeChat, err := enableChat(cfg, api, nil, "")
+	chat, closeChat, err := enableChat(context.Background(), cfg, api, nil, "", nil)
 	require.NoError(t, err)
+	if !cfg.Chat {
+		require.Nil(t, chat, "with chat off there is no chat, no runner client and no manager")
+	} else {
+		require.NotNil(t, chat.Runner, "with chat on the runner client is built")
+	}
 	srv := httptest.NewServer(api.Handler())
 	return srv, func() { srv.Close(); closeChat() }
 }
