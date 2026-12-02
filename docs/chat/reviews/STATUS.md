@@ -137,3 +137,5 @@ Packaging [`c921c52`](chat-infra-pack-c921c52.md) remains under changes requeste
 UI follow-up [`95b28fa`](chat-ui-2-95b28fa.md) is accepted. Settings waits for the new hello, blocks sensitive requests outside a secure context, and contains modal focus. The real browser flow against the wired hub remains a pilot gate.
 
 [B9 `89d05f4`](chat-core-b9-89d05f4.md) and [UI follow-up `61da216`](chat-ui-2-61da216.md) are accepted. The session cap now has a distinct response code with matching Settings and chat behavior.
+
+Integration head `b53d2e2` contains the accepted UI follow-up `95b28fa` and fake-agent fix `807ca72`. Go build, fixture validation, fake-agent tests and architecture checks pass as reported. The B9 session-cap change `89d05f4` and corresponding UI delta `61da216` were already accepted in QA commit `be0708f`. The hello listener cleanup remains a follow-up.
