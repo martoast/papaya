@@ -1,6 +1,7 @@
 package threads
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -47,8 +48,8 @@ func (a *actor) handleCmd(c cmdMsg) {
 // and stores its receipt alone.
 func (a *actor) execute(c cmdMsg) agent.Ack {
 	cmd := c.cmd
-	if !visible(c.caller, a.thread) {
-		return nack(cmd, CodeNotFound, "no such thread")
+	if !a.m.visible(c.caller, a.thread) {
+		return notFound(cmd)
 	}
 	hash, err := payloadHash(cmd)
 	if err != nil {
@@ -62,6 +63,24 @@ func (a *actor) execute(c cmdMsg) agent.Ack {
 		return fromReceipt(cmd, stored, hash)
 	}
 	b := a.newBatch()
+	if cmd.Mutates() {
+		// The store refuses the batch if the policy moved since the caller
+		// was built (12 T7): a revocation that lands while this command
+		// waits or is decided cannot be crossed at the commit.
+		b.policy = c.caller.Policy
+		// A caller who may approve now may be deciding with that authority
+		// (an approval, a raised mode, a send that may run with full access).
+		// The session's end is then a commit-boundary deadline: a session
+		// that expires by the clock alone between this decision and the
+		// commit moves no policy version, so only the store's own clock at
+		// the commit can refuse it. MayApprove holds while now is before the
+		// expiry, so the last allowed commit is one millisecond before it.
+		b.notAfter = notAfterOf(c.caller, b.now)
+		// And its commit passes the hub's commit fence (Config.CommitGate),
+		// so a policy transition that could not raise the version (a
+		// quarantine whose bump failed) still stops it.
+		b.gated = true
+	}
 	ack := a.decide(c, b)
 	ack.Type, ack.ClientID = agent.FrameAck, cmd.ClientID
 	if ack.Code == CodeBusy {
@@ -76,6 +95,17 @@ func (a *actor) execute(c cmdMsg) agent.Ack {
 	}
 	b.receipt = &rc
 	if err := a.commit(b); err != nil {
+		if errors.Is(err, store.ErrExpired) {
+			// Refused without a receipt, so the retry, after the person
+			// confirms again, is decided afresh.
+			return nack(cmd, CodeForbidden, msgExpired)
+		}
+		if errors.Is(err, errCommitRefused) {
+			// The hub's fence refused it (approvals are paused): nothing was
+			// stored, no receipt, so a retry once they resume is decided
+			// afresh, and the request stays pending.
+			return nack(cmd, CodeForbidden, msgPaused)
+		}
 		if errors.Is(err, store.ErrConflict) {
 			return a.afterConflict(c, hash, b.now)
 		}
@@ -146,6 +176,12 @@ func (a *actor) afterConflict(c cmdMsg, hash string, now int64) agent.Ack {
 	if found {
 		return fromReceipt(cmd, stored, hash)
 	}
+	// A revocation committed after the caller was built: the command is
+	// refused without a receipt, so a retry with the same clientId is decided
+	// again for a caller built afresh.
+	if a.m.policyMoved(a.ctx, c.caller) {
+		return nack(cmd, CodeForbidden, msgPolicyMoved)
+	}
 	if cmd.Type == agent.CmdRequestRespond {
 		req, err := a.store().GetRequest(a.ctx, cmd.RequestID)
 		if err != nil {
@@ -161,6 +197,59 @@ func (a *actor) afterConflict(c cmdMsg, hash string, now int64) agent.Ack {
 		}
 	}
 	return nack(cmd, CodeConflict, "the change contradicts what is stored; retry")
+}
+
+// msgExpired is the refusal of a change decided under a person session that
+// ended before it could be saved.
+const msgExpired = "your confirmation expired; confirm it is you and try again"
+
+// msgPaused is the refusal of a change the hub's commit fence refused:
+// approvals are paused install-wide (a quarantine that could not be
+// recorded), and nothing that carries a caller's authority commits.
+const msgPaused = "approvals are paused; try again"
+
+// errCommitRefused: Config.CommitGate refused a batch; nothing was written.
+var errCommitRefused = errors.New("threads: the commit was refused by the policy gate")
+
+// gatedCommit commits sb for threadID through Config.CommitGate when one is
+// set: the gate is taken immediately before CommitBatch and held until it
+// returns, so a policy transition is wholly before the commit (and refuses
+// it, by the gate or by ExpectPolicy) or wholly after it. The gate and the
+// store are given ctx.
+func (m *Manager) gatedCommit(ctx context.Context, threadID string, sb store.Batch) ([]agent.Event, error) {
+	if g := m.cfg.CommitGate; g != nil {
+		release, ok := g(ctx)
+		if !ok {
+			return nil, errCommitRefused
+		}
+		defer release()
+	}
+	return m.cfg.Store.CommitBatch(ctx, threadID, sb)
+}
+
+// msgPolicyMoved is the refusal of a change whose caller's authority was
+// revoked or changed while it was being decided.
+const msgPolicyMoved = "your access changed while this was being decided; retry"
+
+// notAfterOf is the commit-boundary deadline of a change caller decides at
+// nowMs: one millisecond before its person session ends when it may approve
+// (MayApprove holds strictly before the expiry), else none.
+func notAfterOf(caller agent.Caller, nowMs int64) int64 {
+	if caller.MayApprove(nowMs) {
+		return caller.SessionExpiresAt - 1
+	}
+	return 0
+}
+
+// policyMoved reports whether the store's policy version is no longer the
+// one c was authorised under. A caller with no version (0) was not
+// authorised against one. A failed read answers yes: unknown is refused.
+func (m *Manager) policyMoved(ctx context.Context, c agent.Caller) bool {
+	if c.Policy == 0 {
+		return false
+	}
+	v, err := m.cfg.Store.PolicyVersion(ctx)
+	return err != nil || v != c.Policy
 }
 
 func alreadyAnswered(cmd agent.ClientCommand, req agent.Request) agent.Ack {
@@ -431,7 +520,7 @@ func respondRefusal(cmd agent.ClientCommand, req agent.Request, err error) agent
 // committed sequence (12 R2). The actor is the thread's only writer, so
 // nothing can commit between reading W and registering.
 func (a *actor) handleSub(r subReq) error {
-	if !r.resnap && !visible(r.caller, a.thread) {
+	if !r.resnap && !a.m.visible(r.caller, a.thread) {
 		return ErrNotFound
 	}
 	if a.broken != nil {

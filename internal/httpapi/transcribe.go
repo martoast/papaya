@@ -25,6 +25,11 @@ type Capabilities struct {
 	// Role is "admin" (full access) or "member" (a teammate limited to their
 	// own machines), so the app can leave out what a member cannot use.
 	Role string `json:"role"`
+	// Chat is true exactly when chat is enabled on this server and serving
+	// now (switched on, and not switched off by the single-person pilot's
+	// rule, chatOff), so the page offers chat (its Devices menu) only then
+	// and never probes chat routes on a hub without it.
+	Chat bool `json:"chat"`
 }
 
 func (s *Server) capabilities(w http.ResponseWriter, r *http.Request) {
@@ -44,6 +49,7 @@ func (s *Server) capabilities(w http.ResponseWriter, r *http.Request) {
 		DefaultUser:   s.opts.DefaultSSHUser,
 		VoiceSettable: !sc.member && s.transcriber != nil && s.opts.VoiceKeyPath != "" && !s.opts.VoiceKeyFromEnv,
 		Role:          role,
+		Chat:          s.chat != nil && s.chatOff() == "",
 	})
 }
 

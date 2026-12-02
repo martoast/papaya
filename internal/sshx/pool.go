@@ -34,7 +34,12 @@ const (
 	keepaliveTimeout = 45 * time.Second
 )
 
-type clientKey struct{ Host, User string }
+// clientKey names one pooled connection. Verified is the identity a verified
+// acquisition was checked against (AcquireVerified); "" for an ordinary one.
+// The two never share a connection: a connection is checked when it is
+// established, so one dialled without the check can never be handed to a
+// caller that needs it.
+type clientKey struct{ Host, User, Verified string }
 
 type pooledClient struct {
 	client   *ssh.Client
@@ -138,7 +143,29 @@ func NewPool(d Dialer, cfg Config) *Pool {
 // entry rather than dialing a second connection, and a concurrent Release cannot
 // take the count to zero underneath a connection that is about to be handed out.
 func (p *Pool) Acquire(ctx context.Context, host, user string) (*ssh.Client, func(), error) {
-	k := clientKey{host, user}
+	return p.acquire(ctx, clientKey{Host: host, User: user}, nil)
+}
+
+// errNoVerifier refuses a verified acquisition without its verifier.
+var errNoVerifier = errors.New("a verified connection needs an identity and a verifier")
+
+// AcquireVerified is Acquire for a connection that must be checked against
+// a verified identity: verify (see ConnVerifier) runs on the connection when
+// it is established, before it is returned to anyone, and a refusal closes
+// it and fails the acquisition with an *EndpointRefusedError. id names the
+// identity verify checks against: connections are pooled per (host, user,
+// id) and never shared with ordinary ones, so every connection this returns
+// passed verify for id. Callers that pass no verifier use Acquire, which is
+// unchanged.
+func (p *Pool) AcquireVerified(ctx context.Context, host, user, id string, verify ConnVerifier) (*ssh.Client, func(), error) {
+	if id == "" || verify == nil {
+		return nil, nil, errNoVerifier
+	}
+	return p.acquire(ctx, clientKey{Host: host, User: user, Verified: id}, verify)
+}
+
+func (p *Pool) acquire(ctx context.Context, k clientKey, verify ConnVerifier) (*ssh.Client, func(), error) {
+	host, user := k.Host, k.User
 
 	p.mu.Lock()
 	if pc, ok := p.clients[k]; ok {
@@ -151,7 +178,7 @@ func (p *Pool) Acquire(ctx context.Context, host, user string) (*ssh.Client, fun
 	p.clients[k] = pc
 	p.mu.Unlock()
 
-	c, err := Dial(ctx, p.dialer, host, user, p.cfg)
+	c, err := DialVerified(ctx, p.dialer, host, user, p.cfg, verify)
 
 	p.mu.Lock()
 	if err != nil {
@@ -349,7 +376,7 @@ func (p *Pool) Len() int {
 func (p *Pool) Refs(host, user string) int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if pc, ok := p.clients[clientKey{host, user}]; ok {
+	if pc, ok := p.clients[clientKey{Host: host, User: user}]; ok {
 		return pc.refs
 	}
 	return 0
