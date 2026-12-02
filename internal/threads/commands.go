@@ -355,13 +355,13 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 		b.steers = append(b.steers, steerRef{msgID: msgID, itemID: it.ID, runID: active, senderMode: sm})
 		ack.RunID, ack.ItemID = active, it.ID
 	case active != "":
-		runID, itemID, err := b.addRun(agent.RunQueued, len(b.queued())+1, cmd.Text, sender, sm, agent.IntentQueued)
+		runID, itemID, err := b.addRun(agent.RunQueued, len(b.queued())+1, cmd.Text, sender, sm, agent.IntentQueued, b.decider())
 		if err != nil {
 			return nack(cmd, CodeInvalid, err.Error())
 		}
 		ack.RunID, ack.ItemID = runID, itemID
 	default:
-		runID, itemID, err := b.addRun(agent.RunQueued, 0, cmd.Text, sender, sm, agent.IntentTurn)
+		runID, itemID, err := b.addRun(agent.RunQueued, 0, cmd.Text, sender, sm, agent.IntentTurn, b.decider())
 		if err != nil {
 			return nack(cmd, CodeInvalid, err.Error())
 		}

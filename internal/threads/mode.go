@@ -681,10 +681,13 @@ func (a *actor) modeNeeded(run agent.Run) (purpose, target string) {
 }
 
 // requestMode writes the change the agent needs before run's turn and waits
-// for it.
-func (a *actor) requestMode(purpose, target string) error {
+// for it. The change carries dec, the run's authorisation: it is made for
+// that run's sender (a raise back to the thread's mode is authority-bearing),
+// so the dispatch gate judges it by theirs.
+func (a *actor) requestMode(purpose, target string, dec agent.Decider) error {
 	b := a.newBatch()
 	b.keepStatus = true
+	b.rowAuth = &dec
 	id := modeRowID(a.m.cfg.NewID("o"), purpose, target)
 	if err := b.write(kindMode, "", func() error { return a.sess.SetPermissionMode(id, target) }); err != nil {
 		// The agent cannot even be asked: the work that needs the mode fails

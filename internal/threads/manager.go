@@ -157,6 +157,10 @@ const (
 	// ReasonApprovalWithdrawn: an answer whose authority (the session that
 	// gave it, or the policy it was given under) ended before it was sent.
 	ReasonApprovalWithdrawn = "the approval was withdrawn before it was sent"
+	// ReasonMessageWithdrawn: a message (a turn, a steer, or the
+	// permission change made for its run) whose sender's authority ended or
+	// changed before it was sent.
+	ReasonMessageWithdrawn = "the session that sent it ended or its access changed before it was sent"
 	// ReasonAccessChanged: any other row whose caller's authority ended or
 	// changed before it was sent.
 	ReasonAccessChanged = "the access it was sent with changed before it was sent"
@@ -165,8 +169,11 @@ const (
 // WithdrawnReason is the reason a gate gives for a row of kind whose
 // recorded authority no longer holds.
 func WithdrawnReason(kind string) string {
-	if kind == kindRespond {
+	switch kind {
+	case kindRespond:
 		return ReasonApprovalWithdrawn
+	case kindTurn, kindSteer, kindMode:
+		return ReasonMessageWithdrawn
 	}
 	return ReasonAccessChanged
 }

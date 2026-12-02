@@ -96,8 +96,14 @@ type batch struct {
 	policy  int64          // the policy version its caller was authorised under; 0: none
 	// login and node: the caller whose command this batch decides; empty
 	// for a batch the manager makes on its own. Stored with every outbox
-	// row the batch writes (store.OutboxEntry; 12 T7).
+	// row the batch writes (store.OutboxEntry; 12 T7) and with every run it
+	// creates (agent.Run Decider).
 	login, node string
+	// rowAuth, when set, is the authorisation the rows being written carry
+	// instead of the batch's caller's: the run's own (Run.Decider) for the
+	// lines written on its behalf when it starts, which its sender decided,
+	// not the manager (startRun, requestMode).
+	rowAuth *agent.Decider
 
 	// notAfter is the last moment the batch may commit (store.Batch.NotAfter):
 	// the end of the person session whose authority decided it; 0: none.
@@ -231,6 +237,33 @@ func (b *batch) write(kind, reqID string, f func() error) error {
 		b.outbox = b.outbox[:n]
 	}
 	return err
+}
+
+// decider is the authorisation of the caller whose command this batch
+// decides. It is authority-bearing exactly when the batch carries a session
+// deadline: its caller may approve, so the change may be an approval, a
+// raised mode or a message that runs with full access (notAfterOf). A batch
+// the manager makes on its own has no caller: no authority, no version.
+func (b *batch) decider() agent.Decider {
+	d := agent.Decider{Authority: store.AuthorityNone, Policy: b.policy, Login: b.login, Node: b.node, NotAfter: b.notAfter}
+	if b.notAfter != 0 {
+		d.Authority = store.AuthorityPerson
+	}
+	return d
+}
+
+// rowDecider is the authorisation a row written now carries: the run's it
+// is written for (rowAuth), else the batch's caller's.
+func (b *batch) rowDecider() agent.Decider {
+	if b.rowAuth != nil {
+		return *b.rowAuth
+	}
+	return b.decider()
+}
+
+// deciderOf is the authorisation stored with an outbox row.
+func deciderOf(r store.OutboxEntry) agent.Decider {
+	return agent.Decider{Authority: r.Authority, Policy: r.Policy, Login: r.Login, Node: r.Node, NotAfter: r.NotAfter}
 }
 
 // managerPos places an item the manager creates (a person's message, a
@@ -563,8 +596,8 @@ func (b *batch) requeueSteers(runID string) error {
 	for _, s := range mine {
 		_, logged := b.a.logged[s.msgID]
 		inflight := b.a.inflight != nil && b.a.inflight.ID == s.msgID
-		pending := slices.ContainsFunc(rows, func(r store.OutboxEntry) bool { return r.ID == s.msgID })
-		if !pending || logged || inflight {
+		i := slices.IndexFunc(rows, func(r store.OutboxEntry) bool { return r.ID == s.msgID })
+		if i < 0 || logged || inflight {
 			b.putItem(b.notice(noticeID(b.a.id, "steer", s.msgID), b.managerPos(), "info",
 				"Your message reached the agent after its turn ended; it may answer it next."))
 			continue
@@ -585,7 +618,9 @@ func (b *batch) requeueSteers(runID string) error {
 		b.putItem(it)
 		// QueuePos 0 sorts before every queued run; ordinals keep the steers
 		// in the order they were sent.
-		if _, _, err := b.addRun(agent.RunQueued, 0, um.Text, um.Sender, s.senderMode, agent.IntentQueued); err != nil {
+		// The run is the steer's sender's, decided when the steer was: it
+		// takes the authorisation stored with the steer's row.
+		if _, _, err := b.addRun(agent.RunQueued, 0, um.Text, um.Sender, s.senderMode, agent.IntentQueued, deciderOf(rows[i])); err != nil {
 			return err
 		}
 	}
@@ -593,8 +628,10 @@ func (b *batch) requeueSteers(runID string) error {
 }
 
 // addRun creates run N+1 and its user message, and returns both ids.
-// senderMode is the highest permission mode the sender may run (mode.go).
-func (b *batch) addRun(status agent.RunStatus, queuePos int, text string, sender agent.Sender, senderMode, intent string) (string, string, error) {
+// senderMode is the highest permission mode the sender may run (mode.go);
+// dec is the authorisation the run was asked for under, kept with it so the
+// lines written when it starts carry its sender's, not the manager's.
+func (b *batch) addRun(status agent.RunStatus, queuePos int, text string, sender agent.Sender, senderMode, intent string, dec agent.Decider) (string, string, error) {
 	if senderMode == "" {
 		senderMode = agent.ModeAuto
 	}
@@ -618,7 +655,7 @@ func (b *batch) addRun(status agent.RunStatus, queuePos int, text string, sender
 	})
 	b.putRun(agent.Run{
 		ID: runID, Ordinal: ordinal + 1, UserItemID: itemID, Status: status, QueuePos: queuePos,
-		Origin: agent.OriginHuman, SenderMode: senderMode, RequestedAt: b.now,
+		Origin: agent.OriginHuman, SenderMode: senderMode, RequestedAt: b.now, Decider: dec,
 	})
 	return runID, itemID, nil
 }
@@ -677,9 +714,14 @@ func (b *batch) startRun(run agent.Run) error {
 	if b.a.proc == "" {
 		b.t.Phase = agent.PhasePreparing
 	}
+	// The turn is the run's sender's, whoever starts it (a queued run is
+	// started by the manager when the run before it ends).
+	dec := run.Decider
+	b.rowAuth = &dec
 	err = b.write(kindTurn, "", func() error {
 		return b.a.sess.StartTurn(agent.TurnInput{RunID: run.ID, MessageID: msgOfItem(b.a.id, run.UserItemID), Text: um.Text})
 	})
+	b.rowAuth = nil
 	if err != nil {
 		run.Status, run.CompletedAt = agent.RunFailed, b.now
 		run.Failure = &agent.Failure{Class: agent.FailStartup, Message: err.Error()}

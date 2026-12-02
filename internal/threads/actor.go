@@ -463,20 +463,16 @@ func (w batchWriter) Write(id string, line json.RawMessage, redact []string) err
 		proc = ""
 	}
 	// The row keeps the authorisation it was decided under, for the dispatch
-	// gate at its dequeue (12 T7). It is authority-bearing exactly when the
-	// batch carries a session deadline: its caller may approve, so the
-	// change may be an approval, a raised mode or a message that runs with
-	// full access (notAfterOf). Every row of that batch is, whatever its
-	// kind: the stricter reading.
-	authority := store.AuthorityNone
-	if b.notAfter != 0 {
-		authority = store.AuthorityPerson
-	}
+	// gate at its dequeue (12 T7): the run's when it is written on a run's
+	// behalf, else the batch's caller's (batch.decider). Every row of an
+	// approver's batch is authority-bearing, whatever its kind: the stricter
+	// reading.
+	d := b.rowDecider()
 	b.outbox = append(b.outbox, store.OutboxEntry{
 		ID: id, ThreadID: w.a.id, Kind: b.kind, RequestID: b.reqID,
 		Line: bytes.Clone(line), Redact: slices.Clone(redact),
 		State: store.OutboxPending, Proc: proc, CreatedAt: b.now,
-		Authority: authority, Policy: b.policy, Login: b.login, Node: b.node, NotAfter: b.notAfter,
+		Authority: d.Authority, Policy: d.Policy, Login: d.Login, Node: d.Node, NotAfter: d.NotAfter,
 	})
 	return nil
 }
@@ -1654,7 +1650,7 @@ func (a *actor) pump() {
 		}
 		if next.Kind == kindTurn {
 			if purpose, target := a.modeNeeded(a.runs[a.thread.ActiveRunID]); purpose != "" {
-				if err := a.requestMode(purpose, target); err != nil {
+				if err := a.requestMode(purpose, target, a.runs[a.thread.ActiveRunID].Decider); err != nil {
 					a.fail(err)
 					return
 				}
@@ -1849,6 +1845,8 @@ func (a *actor) refuseDispatch(row store.OutboxEntry, reason string) error {
 	what := map[string]string{
 		kindTurn: "Your message", kindSteer: "Your message", kindRespond: "Your answer",
 		kindInterrupt: "Your stop request", kindSet: "A settings change", kindInit: "The agent's setup",
+		// A change made for the active run's turn, which goes with it.
+		kindMode: "Your message",
 	}[row.Kind]
 	if what == "" {
 		what = "A line for the agent"
@@ -1876,6 +1874,43 @@ func (a *actor) refuseDispatch(row store.OutboxEntry, reason string) error {
 				return err
 			}
 		}
+	case kindMode:
+		// A permission change made for the active run's turn, refused for
+		// the run's authorisation (or the machine). It was never written, so
+		// nothing waits for an answer, and the turn, which carries the same
+		// authorisation and waited for it, is withdrawn with it: the run
+		// ends cancelled and the queue goes on, each run judged on its own.
+		if w := b.mode.wait; w != nil && w.id == row.ID {
+			b.mode.wait = nil
+		}
+		if err := b.withdrawActiveTurn(reason); err != nil {
+			return err
+		}
 	}
 	return a.commit(b)
+}
+
+// withdrawActiveTurn ends the active run cancelled when its turn is still
+// pending in the outbox and was never handed to the runner: the turn's row
+// is recorded undeliverable for reason, without a notice of its own (the
+// caller gives one).
+func (b *batch) withdrawActiveTurn(reason string) error {
+	run, ok := b.runs[b.t.ActiveRunID]
+	if !ok {
+		return nil
+	}
+	rows, err := b.a.store().PendingOutbox(b.a.ctx, b.a.id)
+	if err != nil {
+		return fmt.Errorf("read outbox: %w", err)
+	}
+	i := slices.IndexFunc(rows, func(r store.OutboxEntry) bool {
+		return r.Kind == kindTurn && run.UserItemID == userItemID(b.a.id, r.ID)
+	})
+	if i < 0 || b.a.handedToRunner(rows[i].ID) {
+		return nil
+	}
+	if err := b.settleRows([]mark{{row: rows[i], state: store.OutboxUndeliverable, reason: reason, quiet: true}}, nil); err != nil {
+		return err
+	}
+	return b.endRun(agent.RunCancelled, nil, nil)
 }
