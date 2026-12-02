@@ -73,3 +73,5 @@ B4 merged in `53f965e`. Integration evidence reports passing build, vet, store, 
 B2 runner-only `a3821e4` is accepted. Linux runner checks and a Darwin arm64 cross-build passed as reported, with no Darwin runtime evidence. The B2/B6 live-runner gate remains open.
 
 UI head `df28b53` (U1–U4) remains under changes requested. Remaining blockers are unknown-send reconciliation, closed-thread mutation controls, and composer promises for unavailable approval and plan behavior.
+
+B2 merged in `f972bba` with runner files identical to accepted `a3821e4`. The integration report records passing build, Darwin arm64 cross-build, vet, and runner, store, agent, SSH, hub and architecture checks. B1, B5, B4 and B2 are merged. The real-runner wiring gate still requires causal frames and proof that a queued approval cannot dispatch after retirement. [B6 at `368de05`](chat-core-b6-368de05.md) and [U1–U4 at `df28b53`](chat-ui-df28b53.md) remain under changes requested.
