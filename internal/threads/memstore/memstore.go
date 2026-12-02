@@ -327,7 +327,8 @@ func moved(kind, id, have, want string) error {
 //
 // Each of these fails with store.ErrConflict. Last, a non-zero NotAfter
 // earlier than the store's clock (SetNow) fails the batch with
-// store.ErrExpired; equal is allowed.
+// store.ErrExpired; equal is allowed. The clock is read with the checks and
+// once more just before the batch is applied.
 //
 // Outbox: new rows are stored in state pending (an empty State means
 // pending; any other initial state fails with store.ErrConflict). An
@@ -475,6 +476,16 @@ func (s *Store) CommitBatch(_ context.Context, threadID string, b store.Batch) (
 			*added = row
 		} else {
 			changed[st.ID] = row
+		}
+	}
+
+	// The deadline again, after every check of the batch and immediately
+	// before it is applied, as the SQLite store does before its commit: the
+	// last point at which the batch can still be refused whole. The apply
+	// below is memory writes under s.mu, with no clock read between.
+	if b.NotAfter != 0 {
+		if now := s.clockLocked(); now > b.NotAfter {
+			return nil, fmt.Errorf("%w: now %d is after %d at the commit", store.ErrExpired, now, b.NotAfter)
 		}
 	}
 

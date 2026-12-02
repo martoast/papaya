@@ -1428,3 +1428,46 @@ func TestNotAfterIsCheckedAtTheCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The clock is read again just before the batch is applied: a deadline that
+// passes after the first check refuses the whole batch.
+func TestNotAfterIsCheckedAgainJustBeforeTheApply(t *testing.T) {
+	s := newStore(t, "t1")
+	var mu sync.Mutex
+	reads := 0
+	s.SetNow(func() int64 {
+		mu.Lock()
+		defer mu.Unlock()
+		reads++
+		if reads == 1 {
+			return 999
+		}
+		return 1_001
+	})
+	seqBefore := mustThread(t, s, "t1").LastSeq
+	_, err := s.CommitBatch(ctx, "t1", store.Batch{
+		NotAfter: 1_000,
+		Items:    []agent.Item{{ID: "i-late", Type: agent.ItemUserMessage, Pos: 1, Payload: json.RawMessage(`{}`)}},
+		Events:   []agent.Event{{ThreadID: "t1", Kind: agent.EventItem, Payload: json.RawMessage(`{}`)}},
+		Outbox:   []store.OutboxEntry{{ID: "ob-late", Kind: "respond"}},
+		Receipt:  &store.Receipt{Principal: "alice", ClientID: "late", PayloadHash: "h", ResultJSON: json.RawMessage(`{"ok":true}`)},
+	})
+	if !errors.Is(err, store.ErrExpired) {
+		t.Fatalf("err = %v, want ErrExpired", err)
+	}
+	if reads != 2 {
+		t.Fatalf("the clock was read %d times, want 2", reads)
+	}
+	if _, err := s.GetItem(ctx, "i-late"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("the item was written: %v", err)
+	}
+	if _, found, _ := s.GetReceipt(ctx, "alice", "late"); found {
+		t.Fatal("the receipt was stored")
+	}
+	if rows, _ := s.ListOutbox(ctx, "t1"); len(rows) != 0 {
+		t.Fatalf("the outbox row was stored: %v", rows)
+	}
+	if got := mustThread(t, s, "t1").LastSeq; got != seqBefore {
+		t.Fatalf("an event was appended: seq %d -> %d", seqBefore, got)
+	}
+}

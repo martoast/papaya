@@ -907,8 +907,8 @@ func (s *SQLite) CommitBatch(ctx context.Context, threadID string, b Batch) ([]a
 		}
 	}
 	// The commit-boundary deadline, inside the transaction and before any row
-	// is written: a batch that passes it is committed by this writer, which
-	// holds the write lock until the commit, with nothing else in between.
+	// is written, so an expired batch does no work; it is checked once more
+	// just before the commit (below).
 	if b.NotAfter != 0 {
 		if now := s.now(); now > b.NotAfter {
 			return nil, fmt.Errorf("%w: now %d is after %d", ErrExpired, now, b.NotAfter)
@@ -1272,6 +1272,17 @@ func (s *SQLite) CommitBatch(ctx context.Context, threadID string, b Batch) ([]a
 		}
 	}
 
+	// The commit-boundary deadline again, after every query and write of the
+	// batch: the work above takes time, and a session that ends during it
+	// must not commit. This is the last cancellable point before the database
+	// commit itself; past the deadline the deferred Rollback undoes every row
+	// written above. What remains after it is the commit call, which cannot
+	// be interleaved with a clock read.
+	if b.NotAfter != 0 {
+		if now := s.now(); now > b.NotAfter {
+			return nil, fmt.Errorf("%w: now %d is after %d at the commit", ErrExpired, now, b.NotAfter)
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
