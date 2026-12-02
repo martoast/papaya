@@ -9,7 +9,7 @@ QA tracking starts at `7063cc1`. States track package review progress, including
 | P0.3 | not started |
 | P0.4 | not started |
 | B1 | accepted |
-| B2 | changes requested |
+| B2 | accepted |
 | B3 | not started |
 | B4 | accepted |
 | B5 | accepted |
@@ -69,3 +69,5 @@ B4 `e0dc1fc` is accepted. B2 `555f13c` remains under changes requested because m
 B6 `368de05` remains under changes requested. One blocker remains: Fatal and mode timeout consult storage before installing the sender fence.
 
 B4 merged in `53f965e`. Integration evidence reports passing build, vet, store, agent, SSH, hub and architecture checks. The database trusted root must come from deployment settings. B2 is pending a revised SHA. B6 `368de05` remains [changes requested](chat-core-b6-368de05.md).
+
+B2 runner-only `a3821e4` is accepted. Linux runner checks and a Darwin arm64 cross-build passed as reported, with no Darwin runtime evidence. The B2/B6 live-runner gate remains open.
