@@ -10,6 +10,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -1074,4 +1075,57 @@ func TestPreflightRejectsSymlinkLeavesSentinelUntouchedAndEscapedURI(t *testing.
 	th, err := s2.GetThread(ctx, "t-uri")
 	require.NoError(t, err)
 	require.Equal(t, "t-uri", th.ID)
+}
+
+// Batch.NotAfter is checked by the SQLite store's own clock inside the
+// commit's transaction: equal commits, one millisecond later refuses the
+// whole batch with ErrExpired (not ErrConflict) and writes nothing, the
+// receipt and the outbox row included.
+func TestNotAfterIsCheckedInsideTheTransaction(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "db")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	require.NoError(t, os.Chmod(dir, 0o700))
+	var mu sync.Mutex
+	now := time.UnixMilli(5_000)
+	s, err := store.OpenSQLiteWithOptions(filepath.Join(dir, "papaya.db"), store.SQLiteOptions{
+		TrustedRoot: filepath.Dir(dir),
+		Now:         func() time.Time { mu.Lock(); defer mu.Unlock(); return now },
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { s.Close() })
+	require.NoError(t, s.CreateThread(ctx, agent.Thread{ID: "t1", Owner: "alice", Machine: "m1", Status: agent.ThreadIdle}))
+
+	batch := func(id string) store.Batch {
+		return store.Batch{
+			NotAfter: 5_000,
+			Items:    []agent.Item{{ID: "i-" + id, Pos: 1, Type: agent.ItemUserMessage, Payload: json.RawMessage(`{}`)}},
+			Events:   []agent.Event{{ThreadID: "t1", Kind: agent.EventItem, Payload: json.RawMessage(`{}`)}},
+			Outbox:   []store.OutboxEntry{{ID: "ob-" + id, Kind: "respond"}},
+			Receipt:  &store.Receipt{Principal: "alice", ClientID: id, PayloadHash: "h", ResultJSON: json.RawMessage(`{"ok":true}`)},
+		}
+	}
+	_, err = s.CommitBatch(ctx, "t1", batch("equal"))
+	require.NoError(t, err, "at the deadline")
+
+	mu.Lock()
+	now = now.Add(time.Millisecond)
+	mu.Unlock()
+	before, err := s.GetThread(ctx, "t1")
+	require.NoError(t, err)
+	_, err = s.CommitBatch(ctx, "t1", batch("late"))
+	require.ErrorIs(t, err, store.ErrExpired)
+	require.NotErrorIs(t, err, store.ErrConflict)
+	_, err = s.GetItem(ctx, "i-late")
+	require.ErrorIs(t, err, store.ErrNotFound, "the item was written")
+	_, found, err := s.GetReceipt(ctx, "alice", "late")
+	require.NoError(t, err)
+	require.False(t, found, "the receipt was stored")
+	rows, err := s.ListOutbox(ctx, "t1")
+	require.NoError(t, err)
+	for _, r := range rows {
+		require.NotEqual(t, "ob-late", r.ID, "the outbox row was stored")
+	}
+	after, err := s.GetThread(ctx, "t1")
+	require.NoError(t, err)
+	require.Equal(t, before.LastSeq, after.LastSeq, "an event was appended")
 }
