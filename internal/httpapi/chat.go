@@ -49,8 +49,12 @@ type Chat struct {
 	hostsReady bool
 	agentHosts map[string]bool
 
-	ctx     context.Context
-	cancel  context.CancelFunc
+	ctx    context.Context
+	cancel context.CancelFunc
+	// sockMu orders socket starts against Close: no socket is added to
+	// sockets once Close has begun waiting on it.
+	sockMu  sync.Mutex
+	closing bool
 	sockets sync.WaitGroup
 	closers []func() error
 }
@@ -150,6 +154,9 @@ func OpenChat(stateDir string) (*Chat, error) {
 // Close ends every chat socket, waits for them, and closes what OpenChat
 // opened.
 func (c *Chat) Close() error {
+	c.sockMu.Lock()
+	c.closing = true
+	c.sockMu.Unlock()
 	c.cancel()
 	c.sockets.Wait()
 	var errs []error
@@ -162,6 +169,17 @@ func (c *Chat) Close() error {
 // Wait blocks until every chat socket has ended and all of its goroutines
 // (subscriptions, sidebar, pumps) have returned.
 func (c *Chat) Wait() { c.sockets.Wait() }
+
+// socketStarted registers a socket; false once Close has begun.
+func (c *Chat) socketStarted() bool {
+	c.sockMu.Lock()
+	defer c.sockMu.Unlock()
+	if c.closing {
+		return false
+	}
+	c.sockets.Add(1)
+	return true
+}
 
 func (c *Chat) now() time.Time { return c.opts.Now() }
 

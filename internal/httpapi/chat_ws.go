@@ -87,11 +87,10 @@ func (s *Server) serveChatWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := s.chat
-	if c.ctx.Err() != nil {
+	if !c.socketStarted() {
 		writeError(w, http.StatusServiceUnavailable, "chat is shutting down")
 		return
 	}
-	c.sockets.Add(1)
 	defer c.sockets.Done()
 	sock, err := hub.UpgradeSocket(s.up, w, r, hub.SocketOptions{QueueFrames: c.opts.SocketQueueFrames, QueueBytes: c.opts.SocketQueueBytes})
 	if err != nil {

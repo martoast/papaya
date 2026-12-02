@@ -311,9 +311,9 @@ type wsc struct {
 }
 
 type dialOpts struct {
-	cookie  string
-	noOrig  bool
-	rcvBuf  int
+	cookie string
+	noOrig bool
+	rcvBuf int
 }
 
 func (f *chatFix) dial(id ident, o dialOpts) *wsc {
