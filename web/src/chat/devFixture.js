@@ -5,10 +5,14 @@
 // its recorded pace.
 //
 // The mock is exposed as window.papayaChatMock so a test can answer an
-// `_expect` point (mock.send(...)) and read mock.mismatches.
+// `_expect` point (mock.send(...)) and read mock.mismatches; the Markdown
+// render counter as window.papayaChatStats. `?chat-fixture=big-2000` opens a
+// synthetic thread of about 2,000 rows.
 
 import { createMockSocket } from './mockSocket.js'
 import { ChatTab } from './tab.js'
+import { markdownStats } from './markdown/Markdown.jsx'
+import { bigThread } from './devBigThread.js'
 
 const fixtures = import.meta.glob('./fixtures/*.json', { import: 'default' })
 
@@ -20,9 +24,12 @@ const fixtures = import.meta.glob('./fixtures/*.json', { import: 'default' })
  */
 export async function openFixtureTab(tabs, params) {
   const name = params.get('chat-fixture') ?? ''
-  const load = /^[a-z0-9-]+$/.test(name) ? fixtures[`./fixtures/${name}.json`] : undefined
+  // big-<rows>: the synthetic long thread for the scrolling test.
+  const big = name.match(/^big-(\d{1,5})$/)
+  const load = big ? async () => bigThread(Number(big[1])) : /^[a-z0-9-]+$/.test(name) ? fixtures[`./fixtures/${name}.json`] : undefined
   if (!load) throw new Error(`no chat fixture named "${name}"`)
   const fixture = await load()
+  window.papayaChatStats = markdownStats
 
   const socket = createMockSocket({ fixture, realtime: params.get('chat-realtime') !== '0' })
   window.papayaChatMock = socket

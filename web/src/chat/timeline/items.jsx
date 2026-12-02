@@ -112,7 +112,7 @@ function UserMessage({ entry }) {
 }
 
 function AssistantText({ entry }) {
-  return <Markdown text={str(entry.payload?.text)} streaming={entry.overlay === true || entry.streaming === true} />
+  return <Markdown text={str(entry.payload?.text)} id={entry.id} streaming={entry.overlay === true || entry.streaming === true} />
 }
 
 function Thinking({ entry }) {
