@@ -291,3 +291,16 @@ test('frames the store does not handle change nothing', () => {
   }
   assert.equal(store.selectThreadState(T), before)
 })
+
+test('a history page adds earlier items once, and a stale page is dropped', () => {
+  const store = createStore()
+  store.apply({ type: 'thread.snapshot', threadId: 't', seq: 5, thread: { id: 't' }, runs: [], items: [{ id: 'b', pos: 10 }], requests: [], historyCursor: 'c1' })
+  assert.equal(store.applyHistory('t', { items: [{ id: 'a', pos: 1 }], nextCursor: 'c2' }, 'old'), false)
+  assert.equal(store.applyHistory('t', { items: [{ id: 'a', pos: 1 }, { id: 'b', pos: 10, changed: true }], nextCursor: 'c2' }, 'c1'), true)
+  const state = store.selectThreadState('t')
+  assert.deepEqual(state.items.map((i) => i.id), ['a', 'b'])
+  assert.equal(state.items[1].changed, undefined)
+  assert.equal(state.historyCursor, 'c2')
+  store.applyHistory('t', { items: [], nextCursor: null }, 'c2')
+  assert.equal(store.selectThreadState('t').historyCursor, null)
+})

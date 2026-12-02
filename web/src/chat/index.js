@@ -10,6 +10,19 @@ import { ChatThread } from './ChatThread.jsx'
 import { createStore } from './store.js'
 import './chat.css'
 
+async function getJSON(url) {
+  const res = await fetch(url, { credentials: 'same-origin', headers: { Accept: 'application/json' } })
+  if (!res.ok) throw new Error(`${res.status}`)
+  return res.json()
+}
+
+/** A body left out of the snapshot (04 4.2 History). */
+export const fetchItem = (id) => getJSON(`/api/items/${encodeURIComponent(id)}`)
+
+/** A page of earlier items (12 R2 completed). */
+export const fetchHistory = (threadId, cursor) =>
+  getJSON(`/api/threads/${encodeURIComponent(threadId)}/history?cursor=${encodeURIComponent(cursor)}&limit=100`)
+
 const attached = new WeakMap() // socket -> { store, holders: Map<threadId, count> }
 
 function attach(socket) {
@@ -35,18 +48,18 @@ export function storeFor(socket) {
 /**
  * Mounts one chat thread into a container and subscribes to it.
  * @param {HTMLElement} container
- * @param {{socket: import('./socket.js').ChatSocket, threadId: string}} options
+ * @param {{socket: import('./socket.js').ChatSocket, threadId: string, loadItem?: Function|null, loadHistory?: Function|null}} options
  * @returns {() => void} unmount: removes the view and, if it was the last one
  *   showing that thread, unsubscribes and drops the thread's state.
  */
-export function mountChat(container, { socket, threadId }) {
+export function mountChat(container, { socket, threadId, loadItem = fetchItem, loadHistory = fetchHistory }) {
   const { store, holders } = attach(socket)
   const count = holders.get(threadId) ?? 0
   holders.set(threadId, count + 1)
   // The cursor is read each time a socket opens, so a reopen resumes.
   if (count === 0) socket.subscribeThread(threadId, () => store.selectThreadState(threadId)?.seq)
 
-  render(h(ChatThread, { store, threadId }), container)
+  render(h(ChatThread, { store, threadId, loadItem, loadHistory }), container)
 
   let mounted = true
   return () => {

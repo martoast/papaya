@@ -1,0 +1,151 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { buildRows, createRowBuilder, groupLabel, foldLabel } from './rows.js'
+
+let pos = 0
+const item = (id, type, extra = {}) => ({ id, type, runId: 'r_1', pos: ++pos, status: 'completed', payload: {}, ...extra })
+const run = (status, extra = {}) => ({ id: 'r_1', status, startedAt: 1000, completedAt: 193000, ...extra })
+const kinds = (rows) => rows.map((r) => `${'  '.repeat(r.depth)}${r.kind}:${r.id ?? r.label}`)
+
+test('group labels count each kind of work', () => {
+  const e = (type) => ({ type })
+  assert.equal(groupLabel([e('command'), e('command'), e('command'), e('file_change'), e('file_change')]), 'Ran 3 commands, edited 2 files')
+  assert.equal(groupLabel([e('file_read'), e('search')]), 'Read 1 file, searched once')
+  assert.equal(groupLabel([e('search'), e('search'), e('web'), e('tool')]), 'Searched 2 times, fetched 1 page, used 1 tool')
+})
+
+test('fold labels say how the turn ended', () => {
+  assert.equal(foldLabel({ status: 'completed' }, true, 192000), 'Worked for 3 m 12 s')
+  assert.equal(foldLabel({ status: 'interrupted' }, true, 40000), 'You stopped after 40 s')
+  assert.equal(foldLabel({ status: 'failed' }, true, 9000), 'Failed after 9 s')
+  assert.equal(foldLabel({ status: 'completed' }, false, null), 'Worked')
+})
+
+test('a finished turn folds its work; the answer, errors, todos and notices stay', () => {
+  const entries = [
+    item('u', 'user_message'),
+    item('think', 'reasoning'),
+    item('a1', 'assistant_message', { payload: { text: 'Let me look.' } }),
+    item('c1', 'command'),
+    item('c2', 'command'),
+    item('todo', 'todo_list'),
+    item('err', 'error'),
+    item('n', 'notice'),
+    item('ans', 'assistant_message', { payload: { text: 'Done.', final: true } }),
+  ]
+  assert.deepEqual(kinds(buildRows(entries, [run('completed')])), [
+    'item:u',
+    'fold:Worked for 3 m 12 s',
+    'item:todo',
+    'item:err',
+    'item:n',
+    'item:ans',
+  ])
+  const open = buildRows(entries, [run('completed')], new Set(['f:r_1:0']))
+  assert.deepEqual(kinds(open), [
+    'item:u',
+    'fold:Worked for 3 m 12 s',
+    '  item:think',
+    '  item:a1',
+    '  group:Ran 2 commands',
+    'item:todo',
+    'item:err',
+    'item:n',
+    'item:ans',
+  ])
+  assert.equal(open[1].count, 4)
+})
+
+test('without a final flag the last assistant message is the answer', () => {
+  const entries = [item('u', 'user_message'), item('a1', 'assistant_message'), item('c', 'command'), item('a2', 'assistant_message')]
+  assert.deepEqual(kinds(buildRows(entries, [run('completed')])), ['item:u', 'fold:Worked for 3 m 12 s', 'item:a2'])
+})
+
+test('a stopped turn says so; a pending approval is never folded', () => {
+  const entries = [item('u', 'user_message'), item('c', 'command'), item('ap', 'approval', { status: 'waiting' })]
+  assert.deepEqual(kinds(buildRows(entries, [run('interrupted')])), ['item:u', 'fold:You stopped after 3 m 12 s', 'item:ap'])
+})
+
+test('a running turn shows its rows, groups finished work, and keeps live work apart', () => {
+  const entries = [
+    item('u', 'user_message'),
+    item('c1', 'command'),
+    item('r1', 'file_read'),
+    item('c2', 'command', { status: 'running' }),
+  ]
+  assert.deepEqual(kinds(buildRows(entries, [run('running', { completedAt: 0 })])), [
+    'item:u',
+    'group:Ran 1 command, read 1 file',
+    'item:c2',
+  ])
+})
+
+test('an open group lists its members under it', () => {
+  const entries = [item('u', 'user_message'), item('c1', 'command'), item('c2', 'command'), item('x', 'assistant_message', { overlay: true })]
+  const rows = buildRows(entries, [run('running', { completedAt: 0 })], new Set(['g:c1']))
+  assert.deepEqual(kinds(rows), ['item:u', 'group:Ran 2 commands', '  item:c1', '  item:c2', 'item:x'])
+})
+
+test('"Working for" follows an active run only while nothing in it is live', () => {
+  const r = run('running', { completedAt: 0 })
+  const quiet = buildRows([item('u', 'user_message'), item('c1', 'command')], [r])
+  assert.deepEqual(kinds(quiet), ['item:u', 'item:c1', 'working:undefined'])
+  assert.equal(quiet[2].since, 1000)
+  const streaming = buildRows([item('u', 'user_message'), item('t', 'assistant_message', { overlay: true })], [r])
+  assert.equal(streaming.some((x) => x.kind === 'working'), false)
+  const waiting = buildRows([item('u', 'user_message')], [run('waiting', { completedAt: 0 })])
+  assert.equal(waiting.some((x) => x.kind === 'working'), false)
+})
+
+test('a steer splits a turn into parts that fold on their own', () => {
+  const entries = [
+    item('u', 'user_message'),
+    item('c1', 'command'),
+    item('a1', 'assistant_message'),
+    item('s', 'user_message', { payload: { intent: 'steer' } }),
+    item('c2', 'command'),
+    item('a2', 'assistant_message', { payload: { final: true } }),
+  ]
+  assert.deepEqual(kinds(buildRows(entries, [run('completed')])), [
+    'item:u',
+    'fold:Worked',
+    'item:a1',
+    'item:s',
+    'fold:Worked for 3 m 12 s',
+    'item:a2',
+  ])
+  // While the run is still going, the earlier part already folds.
+  const live = buildRows(entries.slice(0, 5), [run('running', { completedAt: 0 })])
+  assert.deepEqual(kinds(live), ['item:u', 'fold:Worked', 'item:a1', 'item:s', 'item:c2', 'working:undefined'])
+})
+
+test('items without a run are rows of their own', () => {
+  const entries = [{ id: 'n', type: 'notice', pos: 1, status: 'completed', payload: {} }]
+  assert.deepEqual(kinds(buildRows(entries, [])), ['item:n'])
+})
+
+test('the builder keeps unchanged rows and the unchanged list', () => {
+  const build = createRowBuilder()
+  const entries = [item('u', 'user_message'), item('c1', 'command'), item('c2', 'command'), item('a', 'assistant_message', { payload: { final: true } })]
+  const runs = [run('completed')]
+  const a = build(entries, runs, new Set())
+  const b = build([...entries], [...runs], new Set())
+  assert.equal(a, b)
+  const c = build(entries, runs, new Set(['f:r_1:0']))
+  assert.notEqual(c, a)
+  assert.equal(c[0], a[0], 'the user row keeps its identity')
+  assert.notEqual(c[1], a[1], 'the fold row changed (open)')
+  assert.equal(c[c.length - 1], a[a.length - 1], 'the answer row keeps its identity')
+})
+
+test("a subagent's work nests under it and shows when it is open", () => {
+  const entries = [
+    item('u', 'user_message'),
+    item('sa', 'subagent', { status: 'running' }),
+    item('k1', 'command', { parentId: 'sa' }),
+    item('k2', 'file_read', { parentId: 'sa' }),
+  ]
+  const r = [run('running', { completedAt: 0 })]
+  assert.deepEqual(kinds(buildRows(entries, r)), ['item:u', 'item:sa'])
+  assert.deepEqual(kinds(buildRows(entries, r, new Set(['s:sa']))), ['item:u', 'item:sa', '  group:Ran 1 command, read 1 file'])
+})

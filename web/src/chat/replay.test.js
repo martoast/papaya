@@ -58,6 +58,20 @@ const THREAD_FIXTURES = {
     runs: { r_1: 'completed', r_2: 'completed' },
     requests: {},
   },
+  '06-long-stream.json': {
+    status: 'idle',
+    seq: 7,
+    types: { assistant_message: 1, user_message: 1 },
+    runs: { r_1: 'completed' },
+    requests: {},
+  },
+  '07-more-items.json': {
+    status: 'idle',
+    seq: 15,
+    types: { assistant_message: 1, file_read: 1, notice: 1, search: 1, subagent: 1, user_message: 1, web: 2 },
+    runs: { r_1: 'completed' },
+    requests: {},
+  },
 }
 
 const flush = () => new Promise((resolve) => setImmediate(resolve))
@@ -148,7 +162,7 @@ test('01-plain-answer: the final assistant text is the committed one', async () 
 
 // Streaming text travels as thread.stream frames (no seq) and shows as an
 // overlay entry until the committed item replaces it (12 R2).
-for (const name of ['01-plain-answer.json', '02-tools-approval.json', '05-attachments-xss-agent-message.json']) {
+for (const name of ['01-plain-answer.json', '02-tools-approval.json', '05-attachments-xss-agent-message.json', '06-long-stream.json', '07-more-items.json']) {
   test(`${name}: thread.stream frames show as overlays, then the committed item replaces them`, async () => {
     const seen = []
     const { store, threadId } = await replay(name, (frame, s) => {
