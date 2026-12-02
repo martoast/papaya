@@ -493,3 +493,111 @@ document 13 where they differ:
   this is in the first chat pilot, and none of it is built until approval
   identity (T1), runner identity (T4), durable delivery (R1) and revocation
   (T7) are implemented and accepted.
+
+## Part 4: third round
+
+The reviewer accepted R2, T1, T6 and the orchestration decisions after Part 3
+(`reviews/resolutions-round-two.md`) and left six open. These complete them.
+
+### R1 (final). Three records, and a process identity that never repeats
+
+- **Process identity** is a string, `<runner start id>.<n>`: a random id the
+  runner creates each time the runner itself starts, plus a counter for agent
+  starts within it. It cannot repeat after a runner restart.
+- A runner log line carries its own kind. `runner.Line` gains `ID` (the write
+  id, on hub lines) and `Proc` (the process instance the line belongs to),
+  and the runner's own lines are typed events:
+
+  | Record | Meaning |
+  |---|---|
+  | hub line with `ID`, `Proc` | **logged**: the hub's intent, durably recorded. Nothing has reached the agent yet. |
+  | runner event `written {id, proc}` | the whole line was written to that process's stdin. Flushed to disk **before** the ack is sent. |
+  | runner event `write_failed {id, proc, error}` | the write to stdin failed or was partial. |
+  | runner event `start {proc}`, `exit {proc, reason, code}` | process lifecycle. |
+
+- **Replay rule.** A hub line alone changes nothing an agent would have seen.
+  Its effect (a request resolved, a turn opened, an interrupt in force) is
+  applied at its `written` event. A hub line with no `written` and no
+  `write_failed` whose process has exited is **unknown**.
+- **A partial write retires the stream.** If a write to stdin fails or is
+  short, the agent's input is in an undefined state: the runner records
+  `write_failed`, stops that process, and records `exit`. Nothing more is
+  written to it. The thread resumes in a new process, and every hub line of
+  the old one without a `written` record is unknown or undeliverable.
+
+### R4 (final). Roots pinned by identity, and no blocking opens
+
+- When a thread is created the hub records each allowed root's device and
+  inode, read on the machine. A fetch opens the root, compares device and
+  inode with the pinned values, and refuses if they differ: replacing an
+  approved directory with a link to another does not move the root.
+- The target is opened relative to that root descriptor, confined beneath it
+  (`openat2` with `RESOLVE_BENEATH` on Linux; a component-by-component
+  no-follow walk elsewhere), with non-blocking mode so a FIFO or device
+  cannot hang the open. It is then checked to be a regular file, and the
+  bytes are served from that same descriptor.
+- Tests: target swapped for a link, root swapped for a link, a FIFO and a
+  device node as targets.
+
+### R6 (final). An idle hint names what it saw
+
+`idle_ok` carries `{v, proc, seq}`: the process the hub means and the last
+log sequence the hub had applied when it decided. The runner accepts
+`v: true` only when `proc` is the running process and `seq` equals its own
+last sequence. Anything else is stale and ignored. A hint decided before
+later activity can therefore never re-enable closing.
+
+### T3 (final). Conflicts that already exist, and what is checked
+
+- If, when this ships, two owners already have terminal tabs on one effective
+  OS identity, that machine account is marked **shared**. Terminals keep
+  working. Chat is refused there for everyone until the admin assigns the
+  account to one owner, and the screen says why.
+- Before starting an agent the runner checks that its state directory, the
+  thread's attachments directory and the agent's config directory are owned
+  by the effective user and not writable by group or others, and that the
+  project folder is owned by the effective user. It refuses otherwise and
+  names the path.
+- Changing a machine's SSH user, or reassigning its account, drops the claim;
+  the identity is resolved again on the machine before a new one is taken.
+
+### T4 (final). What tool isolation is, and is not
+
+The inherited-descriptor idea in Part 3 is withdrawn: the agent starts its
+tool server as its own child and does not pass extra descriptors to it, and
+no mechanism confines a channel to one process among several running as the
+same user (they can read each other's memory).
+
+- **The security boundary for agent tools is the owner's account on the
+  machine, not the thread.** The hub authorises every tool call against what
+  that owner may do. Per-thread access levels (read, message, control) are a
+  guard against mistakes and are audited; they are not a defence against
+  another process of the same user, and the documents say so.
+- A member that must be held to less than its owner's access (the read-only
+  reviewer of [13](13-orchestration.md)) runs under a separate OS account or
+  on another machine. The hub refuses a proposal that relies on per-thread
+  limits for that.
+- Mechanics: `papaya-runner mcp --thread <id>` connects to the thread's
+  runner socket (directory mode 700, socket mode 600) and presents a random
+  per-process token that the runner generated at agent start and handed to
+  the tool server through its launch environment. This keeps threads from
+  crossing by accident and binds calls to one agent process; the token dies
+  with the process.
+- The hub binds each call to the verified machine, attach connection, runner
+  start id, process identity and writer generation; calls from a superseded
+  generation or an ended process are refused.
+- Phase 0b: a real CLI round trip through a stdio tool server.
+
+### T7 (final). One gate
+
+A hub-wide read-write lock is the single synchronization boundary.
+
+- Every authorise-then-hand-off (a frame placed on a socket's queue, a line
+  handed to a runner writer, a run started) holds the **read** side across
+  both the check and the hand-off.
+- A policy change takes the **write** side for: the database commit
+  (including the durable cancellation rows), the in-memory publication of the
+  new policy, and the marking of affected subscriptions and queued work.
+- Linearization point: the acquisition of the write side. Work handed off
+  before it happened under the old policy and is not recalled; nothing is
+  handed off under the old policy after it.
