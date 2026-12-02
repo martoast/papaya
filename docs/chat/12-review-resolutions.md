@@ -722,3 +722,84 @@ The reviewer's findings on the checklist
   non-gesture alternative to every swipe and hover; streaming that does not
   re-announce unchanged text; touch targets of 44 × 44 CSS px that do not
   overlap at a narrow width.
+
+## Part 6: fifth round
+
+Accepted after Part 5 (`reviews/resolutions-round-four.md`): T7, the
+interface checklist, and the Phase 0b transport evidence. Three design items
+and one integration rule remain.
+
+### R1 (bounded writes). A stalled write cannot stall the runner
+
+- A write to the agent's stdin has a deadline (default 30 s; the descriptor
+  is non-blocking and the runner waits for writability with a timeout). When
+  the deadline passes the write is treated as failed: `write_failed` is
+  recorded and that process is stopped.
+- **Stop never waits for the append lock.** Stopping a process is: signal the
+  process group, then close the runner's end of its stdin. Closing it makes a
+  blocked write return at once, which releases the append lock. The stop path
+  takes no lock that a write can hold.
+- So the append lock is held only for a bounded time, and reading the agent's
+  output (which continues during a write, into memory) can never be starved
+  for longer than that.
+- The adapter's fallback for a log out of order treats a hub line as
+  delivered only on proof tied to that exact line: a delivery receipt or a
+  result naming the message, or the tool result of the tool a pending request
+  was about. A result does not prove answers logged during the turn arrived;
+  those stay undelivered and their outcome unknown. A line that cannot be
+  placed is left out and noted.
+
+### R4 (a metadata handle, then the same object)
+
+- On Linux the runner opens the target with `O_PATH | O_NOFOLLOW` beneath the
+  pinned root. This yields a handle to the object without opening it for I/O:
+  no device is touched, no FIFO can block. It takes `fstat` on that handle
+  and continues only for a regular file. It then obtains a readable
+  descriptor **for that same object** by opening `/proc/self/fd/<handle>`,
+  which does not look the name up again, and confirms device and inode match.
+  Bytes are read from that descriptor.
+- Where this is not available (macOS has no equivalent), fetch and live tails
+  are refused on that platform, and the interface says previews are not
+  available for that machine. The agent's own output still arrives through
+  the stream.
+- Test: a target swapped for a device node between classification and open
+  is never opened for I/O (the test device records opens).
+
+### T3 (reassignment is a durable, resumable transition)
+
+Reassigning a machine account is a row with a state, advanced in order and
+resumed after a hub restart:
+
+1. `closing`: written first. From this moment **new execution on that
+   account is refused for everyone**, the old owner and the intended new one,
+   chat and terminals alike.
+2. The hub stops every agent of the old owner there and ends their terminal
+   sessions (the tab is closed **and** its tmux session is killed, so nothing
+   runnable is left). Each stop must be confirmed by the machine.
+3. If a stop cannot be confirmed (the machine is unreachable), the transition
+   stays in `closing`. Reassignment does not proceed; the screen shows what
+   is still unconfirmed and offers to retry.
+4. `drained`: the admin's choice about data left on disk is applied.
+5. `assigned`: the new claim is created and execution is allowed for the new
+   owner only.
+
+### Papaya's own tool requests are answered by the hub, narrowly
+
+A permission request for a tool is answered automatically only when all of
+these hold; otherwise it is an ordinary approval card for a person:
+
+- the tool belongs to the server registration the hub itself installed for
+  that agent process (the registration is remembered by process identity; a
+  server that merely has a similar name, or was added by the agent or by a
+  project file, does not qualify);
+- the process identity on the request is the running one;
+- the tool is on the allow list for Papaya's tools;
+- the hub's policy, checked at that moment, allows this thread to make this
+  call against this target.
+
+The automatic answer covers only "may this tool be called". Anything that is
+a human decision (starting a team, changing access, approvals of other
+agents' requests) still goes to an enrolled person (T1), and policy is
+checked again when the call itself arrives. Tests: a look-alike
+registration, a stale process, a denied target, and a revocation between the
+permission request and the call.
