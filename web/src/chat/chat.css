@@ -971,6 +971,12 @@
   min-height: 1.75rem;
   padding: 0 0.5rem;
 }
+@media (pointer: coarse) {
+  .chat-back {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
 
 .chat-side {
   min-height: 0;
