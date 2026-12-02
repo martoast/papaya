@@ -235,6 +235,7 @@ const (
 	FrameThreadClosed   = "thread.closed" // a subscription the hub refused or ended
 	FrameAck            = "ack"
 	FramePong           = "pong"
+	FrameHello          = "hello" // first frame on a connection; sent again when it changes
 )
 
 // StreamFrame is text that is still being produced. Rev rises by one per
@@ -341,7 +342,7 @@ type Ack struct {
 	ClientID string `json:"clientId"`
 	OK       bool   `json:"ok"`
 	Error    string `json:"error,omitempty"`
-	Code     string `json:"code,omitempty"` // invalid | forbidden | not_found | conflict | already_answered | busy
+	Code     string `json:"code,omitempty"` // invalid | forbidden | not_found | conflict | already_answered | busy | unknown (command.status only)
 	RunID    string `json:"runId,omitempty"`
 	ItemID   string `json:"itemId,omitempty"`
 	By       string `json:"by,omitempty"` // already_answered: who did
@@ -393,4 +394,34 @@ func DecodeCommand(raw []byte) (ClientCommand, error) {
 		return ClientCommand{}, err
 	}
 	return c, nil
+}
+
+// HelloFrame is the first frame the hub sends on every chat connection,
+// before anything else, and again whenever its content changes on an open
+// socket. The browser offers only what it says, and treats every capability
+// as absent until one has arrived.
+type HelloFrame struct {
+	Type         string       `json:"type"` // FrameHello
+	Capabilities Capabilities `json:"capabilities"`
+}
+
+// Capabilities says what the hub supports for this caller on this connection.
+// Every field reflects the hub's real state: a command the hub would refuse
+// is false here, so the interface and the hub cannot disagree silently.
+type Capabilities struct {
+	// CommandStatus: command.status answers with a command's stored ack.
+	CommandStatus bool `json:"commandStatus"`
+	// PlanMode: a thread may be created in, or switched to, plan mode.
+	PlanMode bool `json:"planMode"`
+	// Steer: message.send may use mode "steer".
+	Steer bool `json:"steer"`
+	// QueueEdit: queue.edit is carried out.
+	QueueEdit bool `json:"queueEdit"`
+	// Attachments: message.send may carry attachments.
+	Attachments bool `json:"attachments"`
+	// ApproveHere: this caller, on this connection, may answer approvals now
+	// (Caller.MayApprove). The hub sends a new hello when it changes.
+	ApproveHere bool `json:"approveHere"`
+	// Models are the model aliases the picker may offer.
+	Models []string `json:"models"`
 }
