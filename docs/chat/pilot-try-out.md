@@ -93,9 +93,46 @@ requires an enrolled person device with an active session.
   non-worker device with a live session to lift the quarantine and resume
   approvals.
 - **After a hub restart:** Approvals start paused until every configured
-  machine has been re-verified. If a configured machine cannot be reached,
-  approvals stay paused until it is reachable and re-verified (or removed from
-  the machine list).
+  machine with a recorded identity has been re-verified. If a configured machine
+  cannot be reached, approvals stay paused until it answers a later check, or
+  until an operator on the hub host removes or accepts it (while approvals are
+  paused, no person session can be confirmed, so HTTP actions that need an
+  approving session—including saving the machine list or accepting an identity
+  over HTTP—are refused).
+- **Operator recovery (`papaya chat-machine`):** Run inside the hub container:
+
+  ```sh
+  docker compose -f deploy/docker-compose.chat-pilot.yml exec papaya-chat papaya chat-machine remove <name>
+  docker compose -f deploy/docker-compose.chat-pilot.yml exec papaya-chat papaya chat-machine accept <name>
+  ```
+
+  `remove` takes an unreachable setup machine out of settings and team lists
+  (clearing its pending/quarantine state); `accept` records whatever identity
+  answers for a quarantined machine now. Each command queues a request file in
+  `/var/lib/papaya/chat/operator/`. The hub applies queued requests at start-up
+  or at the start of a verification pass (the periodic check, a machine save, or
+  an admin's `POST /api/chat/machines/verify`), so on a running hub it can take
+  up to one verification interval (**10 minutes**) unless you restart Papaya or
+  trigger `/api/chat/machines/verify`. An `accept` for a machine that still does
+  not answer stays queued and is retried on each pass until it succeeds or is
+  superseded.
+- **Confirming the audited outcome:** Once applied, the queued file in
+  `/var/lib/papaya/chat/operator/` is removed, open chat pages receive an
+  updated hello moving from `paused` to `confirm` (once all remaining machines
+  are verified), and the hub appends an audit row to the `audit` table in
+  `/var/lib/papaya/chat/papaya.db` with `actor = 'operator'`, `role = 'operator'`,
+  `action` = `machine.identity.accept` or `machine.remove` (or
+  `machine.operator.invalid`), `target` = `<name>`, and `outcome` = `ok` or
+  `not_found`. Query the SQLite file (from a host or helper container with
+  `sqlite3` mounted on `papaya-chat-state`) to verify:
+
+  ```sql
+  SELECT id, datetime(at/1000, 'unixepoch'), action, target, outcome, policy
+  FROM audit
+  WHERE actor = 'operator'
+  ORDER BY id DESC
+  LIMIT 10;
+  ```
 
 ## 5. Turning chat off
 

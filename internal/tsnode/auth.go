@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"net/http"
+	"sort"
 	"strings"
 
 	"tailscale.com/client/tailscale/apitype"
@@ -69,6 +70,24 @@ func (a *Auth) IsAdmin(login string) bool {
 	return false
 }
 
+// Principals lists every admin identity: the logins and the tags papaya was
+// configured for, sorted.
+func (a *Auth) Principals() []string {
+	out := make([]string, 0, len(a.allowedUsers)+len(a.allowedTags))
+	for u, ok := range a.allowedUsers {
+		if ok {
+			out = append(out, u)
+		}
+	}
+	for t, ok := range a.allowedTags {
+		if ok {
+			out = append(out, t)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
 // NewAuth builds the middleware. Both maps being empty is rejected in config
 // validation, not here — by this point the access list is known non-empty.
 func NewAuth(lc WhoIser, users, tags map[string]bool) *Auth {
@@ -96,7 +115,11 @@ func (a *Auth) Middleware(next http.Handler) http.Handler {
 		ctx := context.WithValue(r.Context(), ctxUserKey, login)
 		ctx = context.WithValue(ctx, ctxRoleKey, role)
 		if who.Node != nil {
-			c := Caller{Name: strings.TrimSuffix(who.Node.Name, "."), Tagged: len(who.Node.Tags) > 0}
+			c := Caller{
+				Name:   strings.TrimSuffix(who.Node.Name, "."),
+				Tagged: len(who.Node.Tags) > 0,
+				NodeID: string(who.Node.StableID),
+			}
 			if who.Node.Hostinfo.Valid() {
 				c.Hostname = who.Node.Hostinfo.Hostname()
 			}
@@ -184,6 +207,18 @@ type Caller struct {
 	Name     string
 	Hostname string
 	Tagged   bool
+	// NodeID is the node's stable id as the tailnet reports it (WhoIs). It
+	// survives renames and address changes, so chat enrols a device by it
+	// (docs/chat/12-review-resolutions.md T1). Empty when unknown.
+	NodeID string
+}
+
+// NodeIDFrom returns the stable id of the tailnet node a request came from,
+// attached by Middleware from WhoIs; "" when there is none. It is a fact the
+// tailnet reports about the connection, never anything the client sent.
+func NodeIDFrom(ctx context.Context) string {
+	n, _ := ctx.Value(ctxNodeKey).(Caller)
+	return n.NodeID
 }
 
 // CallerFrom returns the machine a request came from, attached by Middleware.

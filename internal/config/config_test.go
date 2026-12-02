@@ -473,3 +473,27 @@ func TestRunnerBinDirDefaultAndOverride(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "/opt/custom/runners", cfg.RunnerBinDir)
 }
+
+func TestChatIsOffUnlessAskedFor(t *testing.T) {
+	cfg, err := loadFrom(env(base()))
+	require.NoError(t, err)
+	require.False(t, cfg.Chat, "chat must be off by default")
+
+	e := base()
+	e["PAPAYA_CHAT"] = "1"
+	_, err = loadFrom(env(e))
+	require.Error(t, err, "chat must be selected as the single-person pilot")
+	e["PAPAYA_CHAT_PILOT"] = "team"
+	_, err = loadFrom(env(e))
+	require.Error(t, err, "an unknown mode is refused")
+	e["PAPAYA_CHAT_PILOT"] = "single-person"
+	cfg, err = loadFrom(env(e))
+	require.NoError(t, err)
+	require.True(t, cfg.Chat)
+	require.Equal(t, ChatPilotSinglePerson, cfg.ChatPilot)
+	require.Equal(t, filepath.Join(cfg.StateDir, "chat", "papaya.db"), cfg.ChatDBPath())
+
+	e["PAPAYA_CHAT"] = "maybe"
+	_, err = loadFrom(env(e))
+	require.Error(t, err, "a value that is not a boolean is refused, not read as off")
+}

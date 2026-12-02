@@ -107,7 +107,20 @@ type Config struct {
 	// (papaya-runner-<os>-<arch>) that the hub uploads via EnsureBinary.
 	// Defaults to runnerbin.DefaultDir ("/usr/local/share/papaya/runners").
 	RunnerBinDir string
+
+	// Chat turns on the chat interface for coding agents (PAPAYA_CHAT=1):
+	// its store under the state directory, its routes and its socket. Off,
+	// nothing of it exists: no route, no store, no file.
+	Chat bool
+	// ChatPilot is the deployment's explicit choice of how chat may run
+	// (PAPAYA_CHAT_PILOT). This version knows one mode, ChatPilotSinglePerson:
+	// exactly one authorised person, enforced while chat runs. PAPAYA_CHAT=1
+	// without it is a configuration error.
+	ChatPilot string
 }
+
+// ChatPilotSinglePerson is the single-person pilot of chat.
+const ChatPilotSinglePerson = "single-person"
 
 // Load reads configuration from the process environment.
 func Load() (*Config, error) {
@@ -201,6 +214,16 @@ func loadFrom(get func(string) string) (*Config, error) {
 	}
 	if c.Tmux, err = envBool(get, "PAPAYA_TMUX", false); err != nil {
 		bind(err)
+	}
+	if c.Chat, err = envBool(get, "PAPAYA_CHAT", false); err != nil {
+		bind(err)
+	}
+	c.ChatPilot = strings.TrimSpace(get("PAPAYA_CHAT_PILOT"))
+	switch {
+	case c.ChatPilot != "" && c.ChatPilot != ChatPilotSinglePerson:
+		bind(fmt.Errorf("PAPAYA_CHAT_PILOT=%q: the only mode is %q", c.ChatPilot, ChatPilotSinglePerson))
+	case c.Chat && c.ChatPilot == "":
+		bind(fmt.Errorf("PAPAYA_CHAT=1 needs PAPAYA_CHAT_PILOT=%s: chat runs only as the single-person pilot in this version", ChatPilotSinglePerson))
 	}
 
 	// OpenAI caps audio uploads at 25 MB, so a larger local limit would only
@@ -433,6 +456,10 @@ func firstNonEmpty(vals ...string) string {
 func (c *Config) OwnerOnly() bool {
 	return len(c.AllowedUsers) == 0 && len(c.AllowedTags) == 0
 }
+
+// ChatDBPath is where the chat store lives: always under the state
+// directory, never a path from a request.
+func (c *Config) ChatDBPath() string { return filepath.Join(c.StateDir, "chat", "papaya.db") }
 
 // SettingsPath is where choices made in the setup screen are kept.
 func (c *Config) SettingsPath() string { return filepath.Join(c.StateDir, "settings.json") }
