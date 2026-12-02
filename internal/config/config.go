@@ -103,6 +103,11 @@ type Config struct {
 
 	DetachedTTL time.Duration
 
+	// RunnerBinDir is the directory containing pre-built papaya-runner binaries
+	// (papaya-runner-<os>-<arch>) that the hub uploads via EnsureBinary.
+	// Defaults to runnerbin.DefaultDir ("/usr/local/share/papaya/runners").
+	RunnerBinDir string
+
 	// Chat turns on the chat interface for coding agents (PAPAYA_CHAT=1):
 	// its store under the state directory, its routes and its socket. Off,
 	// nothing of it exists: no route, no store, no file.
@@ -112,10 +117,6 @@ type Config struct {
 	// exactly one authorised person, enforced while chat runs. PAPAYA_CHAT=1
 	// without it is a configuration error.
 	ChatPilot string
-	// RunnerBinDir is the directory containing pre-built papaya-runner binaries
-	// (papaya-runner-<os>-<arch>) that the hub uploads via EnsureBinary.
-	// Defaults to runnerbin.DefaultDir ("/usr/local/share/papaya/runners").
-	RunnerBinDir string
 }
 
 // ChatPilotSinglePerson is the single-person pilot of chat.
