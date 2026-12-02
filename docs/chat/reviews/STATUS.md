@@ -151,3 +151,5 @@ Packaging assertion follow-up [`d748188`](chat-infra-pack2-d748188.md) is accept
 UI [`55a12cd`](chat-ui-2-55a12cd.md) is accepted and supersedes `61da216`. It retains the session-cap behavior and cleans up hello waiters during reconnect. B9 `89d05f4` remains accepted.
 
 [B8 `78682a7`](chat-core-b8-78682a7.md) is accepted. [Wiring `e151221`](chat-wire-e151221.md) closes the live-attachment quarantine case but remains under changes requested for queued work from revoked principals or sessions on otherwise trusted machines.
+
+Runner test synchronization [`d0b6758`](chat-infra-flake-d0b6758.md) is accepted. Both affected packages report 30 passing race runs each.
