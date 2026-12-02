@@ -267,8 +267,14 @@ const (
 )
 
 // reasonRetired is the reason of a row addressed to a process the adapter
-// declared untrustworthy (agent.FatalOutcome).
-func reasonRetired(fatal string) string { return "the agent process was retired: " + fatal }
+// declared untrustworthy (agent.FatalOutcome), or that runs above its mode.
+// A process retired by a person's forced stop has its own reason.
+func reasonRetired(why string) string {
+	if why == reasonStopped {
+		return reasonStopped
+	}
+	return "the agent process was retired: " + why
+}
 
 func (mk mark) change() store.OutboxState {
 	return store.OutboxState{ID: mk.row.ID, State: mk.state, SentSeq: mk.seq, Reason: mk.reason}
@@ -307,7 +313,7 @@ type actor struct {
 	stopRes chan stopResult
 	connRes chan connResult
 	retryC  <-chan time.Time
-	retry   *time.Timer
+	retry   Timer
 	bg      sync.WaitGroup // connector goroutines
 
 	// committed state, exactly as stored
@@ -323,7 +329,13 @@ type actor struct {
 	link       *link
 	linkSeq    int64
 	connecting bool
-	attempt    int
+	attempt    int    // failed attempts since the runner was last reached (retry.go)
+	kicked     bool   // a command has cut the current wait short (kick)
+	outage     outage // the notice of the current failures to reach the runner
+	// wantRunner: the command just carried out needs the runner (kick).
+	wantRunner bool
+	// runnerErrs are the unmatched runner error messages already reported.
+	runnerErrs map[string]bool
 	warm       bool  // the session has applied the runner log up to its end at least once
 	applied    int64 // last runner sequence fed to the session
 	proc       string
@@ -334,6 +346,7 @@ type actor struct {
 	retired       string
 	retiredReason string // why it was retired
 	stopLink      int64  // the link a stop of the retired process was sent on
+	stopOut       bool   // that stop has not answered yet
 	foreignLog    bool   // the runner's log is not the one RunnerSeq refers to
 	startAsked    bool
 	launchMode    string // the permission mode of the start asked for
@@ -368,6 +381,12 @@ type actor struct {
 	quietLines int
 	quietTimer Timer
 	quietC     <-chan time.Time
+
+	// forced is the person's forced stop of a process, from its decision to
+	// the end of that process (forcestop.go); stopTimer is its deadline.
+	forced     *forcedStop
+	stopTimer  Timer
+	stopTimerC <-chan time.Time
 }
 
 func newActor(m *Manager, t agent.Thread, ad agent.Adapter) *actor {
@@ -377,7 +396,7 @@ func newActor(m *Manager, t agent.Thread, ad agent.Adapter) *actor {
 		cmds: make(chan cmdMsg), subReqs: make(chan subReq), frames: make(chan frameMsg),
 		sendRes: make(chan sendResult, 1), stopRes: make(chan stopResult, 1), connRes: make(chan connResult, 1),
 		thread: t, subs: map[*Subscription]struct{}{}, streamRev: map[string]int{},
-		logged: map[string]logRec{},
+		logged: map[string]logRec{}, runnerErrs: map[string]bool{},
 	}
 	a.sess = ad.NewSession(t, batchWriter{a})
 	return a
@@ -439,12 +458,10 @@ func (a *actor) run() {
 		case r := <-a.connRes:
 			a.handleConnResult(r)
 		case <-a.retryC:
-			a.retryC = nil
-			if a.hold == holdRetry {
-				a.hold = holdNone
-			}
-			a.connect()
-			a.pump()
+			a.kicked = false
+			a.retryNow()
+		case <-a.stopTimerC:
+			a.stopDeadline()
 		case <-a.modeTimerC:
 			a.modeDeadline()
 		case <-a.quietC:
@@ -460,12 +477,11 @@ func (a *actor) shutdown() {
 	// Progress of quiet lines is stored before the actor ends: a new one
 	// attaches after it.
 	a.flushQuiet()
-	if a.retry != nil {
-		a.retry.Stop()
-	}
+	a.stopRetry()
 	if a.modeTimer != nil {
 		a.modeTimer.Stop()
 	}
+	a.stopStopTimer()
 	a.dropLink()
 	a.bg.Wait()
 	for _, c := range a.parked {
@@ -494,12 +510,16 @@ func (a *actor) load() error {
 	if len(newest) > 0 {
 		a.maxPos = newest[0].Pos
 	}
-	return a.loadSteers()
+	if err := a.loadSteers(); err != nil {
+		return err
+	}
+	return a.resumeForced()
 }
 
 // loadSteers finds the steers of the active run that were never confirmed,
-// so a turn that ends before taking them still requeues them after a restart.
-// It pages back from the newest item to the run's own message.
+// so a turn that ends before taking them still requeues them after a restart,
+// and a forced stop of the run still in flight (forcestop.go). It pages back
+// from the newest item to the run's own message.
 func (a *actor) loadSteers() error {
 	run, ok := a.runs[a.thread.ActiveRunID]
 	if !ok {
@@ -518,6 +538,9 @@ func (a *actor) loadSteers() error {
 				slices.Reverse(found)
 				a.steers = found
 				return nil
+			}
+			if it.RunID == run.ID && a.forced == nil {
+				a.forced = forcedFromItem(a.id, it)
 			}
 			if it.RunID != run.ID || it.Type != agent.ItemUserMessage {
 				continue
@@ -775,18 +798,23 @@ func (a *actor) handleConnResult(r connResult) {
 			a.setWarm()
 			return
 		}
-		if r.job.attach {
-			a.setOffline(true)
+		// An attach after a start that failed finding no runner still: the
+		// start's failure is the reason.
+		cause := r.err
+		if r.job.startErr != nil && errors.Is(r.err, runner.ErrNotFound) {
+			cause = r.job.startErr
 		}
-		a.scheduleRetry()
+		a.connFailed(cause, r.job.attach)
 		return
 	}
-	a.attempt = 0
 	if r.job.start && !r.started {
 		// The agent was already running: no start of ours is on its way.
 		a.startAsked, a.launchMode = false, ""
 	}
 	if r.conn == nil {
+		// A start with no attach (the connection is up) succeeded. A
+		// connection counts as reached only once it has caught up (synced).
+		a.reachedRunner()
 		a.pump()
 		return
 	}
@@ -810,8 +838,7 @@ func (a *actor) handleConnResult(r connResult) {
 	if r.job.startErr != nil && !agentRunning(r.hello) {
 		// The start failed and nothing runs: try again later.
 		r.conn.Close()
-		a.setOffline(true)
-		a.scheduleRetry()
+		a.connFailed(r.job.startErr, true)
 		return
 	}
 	if r.job.check {
@@ -842,15 +869,6 @@ func (a *actor) logReplaced(logID string) {
 	if err := a.commit(b); err != nil {
 		a.fail(err)
 	}
-}
-
-func (a *actor) scheduleRetry() {
-	a.attempt++
-	if a.retry != nil {
-		a.retry.Stop()
-	}
-	a.retry = time.NewTimer(a.m.cfg.Backoff(a.attempt))
-	a.retryC = a.retry.C
 }
 
 func (a *actor) installLink(conn runner.Conn) {
@@ -913,6 +931,7 @@ func (a *actor) dropLink() {
 	}
 	a.link = nil
 	a.inflight = nil
+	a.stopOut = false
 	l.cancel()
 	close(l.jobs)
 	l.conn.Close()
@@ -920,7 +939,9 @@ func (a *actor) dropLink() {
 }
 
 // detach handles a broken connection: the thread keeps its state, shows
-// offline, and the actor reattaches with backoff.
+// offline, and the actor reattaches with backoff. A notice says why only if
+// reattaching fails too (connFailed): a connection replaced at the first try
+// is not worth one.
 func (a *actor) detach() {
 	// The link goes first: flushQuiet calls the store, and nothing more may
 	// be handed to a connection that is being given up meanwhile.
@@ -936,7 +957,7 @@ func (a *actor) handleFrame(f frameMsg) {
 		return
 	}
 	if f.err != nil {
-		a.detach()
+		a.detach() // the transport failed: the connection is gone
 		return
 	}
 	switch f.frame.Kind {
@@ -944,11 +965,12 @@ func (a *actor) handleFrame(f frameMsg) {
 		a.applyLine(f.frame)
 		a.pump()
 	case "synced":
+		a.reachedRunner()
 		a.setWarm()
 	case "err":
-		// The runner reported a protocol error on this connection; a fresh
-		// attach is the only safe continuation.
-		a.detach()
+		// An error no request claimed: it drops the connection only when it
+		// says the connection is unusable (retry.go).
+		a.runnerErr(f.frame.Msg)
 	}
 	// hello, state, ack, tail, mcp_call and pong carry nothing this slice
 	// acts on: process lifecycle is read from the log's own records, which
@@ -998,7 +1020,7 @@ func (a *actor) stopRetired() {
 		return
 	}
 	l, proc := a.link, a.retired
-	a.stopLink = l.id
+	a.stopLink, a.stopOut = l.id, true
 	l.wg.Add(1)
 	go func() {
 		defer l.wg.Done()
@@ -1015,7 +1037,15 @@ func (a *actor) stopRetired() {
 // there is nothing left to stop, and its exit record settles the rest. Any
 // other failure may leave it running, so, while it is still the running
 // process, a fresh connection asks again.
+//
+// The answer also settles a forced stop of that process (forcestop.go): an
+// accepted stop or a stale refusal is its outcome. A stale refusal changes
+// nothing about the process running now: no fence on it, no detach.
 func (a *actor) handleStopResult(r stopResult) {
+	if a.link != nil && r.link == a.link.id {
+		a.stopOut = false
+	}
+	a.forcedAnswer(r)
 	if r.err == nil || errors.Is(r.err, runner.ErrStaleProcess) {
 		return
 	}
@@ -1144,6 +1174,8 @@ func (a *actor) applyLine(f runner.RunnerFrame) {
 	// what the active run was allowed before the line.
 	authorised := a.authorised()
 	var ended *runner.Event
+	// stopped is the forced stop of the process this line ends, if any.
+	var stopped *forcedStop
 	started := ""
 	var startOpt agent.LaunchOptions
 	switch line.Src {
@@ -1190,6 +1222,7 @@ func (a *actor) applyLine(f runner.RunnerFrame) {
 				}
 				marks = append(marks, m...)
 				ended = &old
+				stopped = a.forcedOf(old.Proc)
 				b.endModeWait(replay)
 			}
 			// A process this actor asked for runs in the mode it was
@@ -1203,6 +1236,13 @@ func (a *actor) applyLine(f runner.RunnerFrame) {
 			a.proc, a.retired, a.retiredReason, a.retiredHeld = ev.Proc, "", "", ""
 			a.startAsked, a.launchMode, a.hold = false, "", holdNone
 			started = ev.Proc
+			if a.forcedOf(ev.Proc) != nil {
+				// A forced stop of this process, decided before a restart:
+				// it is fenced again before anything can be dispatched to it
+				// (forcestop.go). Nothing has been read or written for the
+				// line yet.
+				a.fenceNow(ev.Proc, reasonStopped)
+			}
 		case runner.EventExit:
 			if ev.Proc != a.proc {
 				break
@@ -1214,6 +1254,7 @@ func (a *actor) applyLine(f runner.RunnerFrame) {
 			}
 			marks = append(marks, m...)
 			ended = &ev
+			stopped = a.forcedOf(ev.Proc)
 			b.endModeWait(replay)
 			b.mode = modeState{}
 			a.proc, a.startAsked, a.hold = "", false, holdNone
@@ -1259,13 +1300,40 @@ func (a *actor) applyLine(f runner.RunnerFrame) {
 			a.fail(fmt.Errorf("commit outbox states of runner line %d: %w", line.Seq, err))
 			return
 		}
+		if stopped != nil {
+			// Its end was committed with the line before; so was the stop's.
+			a.forcedOver(stopped)
+		}
 		a.stopRetired()
 		return
 	}
 	activeBefore := b.t.ActiveRunID
+	// The end of a force-stopped process ends the run it stopped, whether
+	// the session reports the turn over or never saw it open: interrupted
+	// ("you stopped it"), or cancelled if its message never reached the
+	// agent (forcestop.go). The runs after it continue in the next process.
+	halt := stopped != nil && !stopped.stale && activeBefore != "" && activeBefore == stopped.runID
+	if halt {
+		ups = asInterrupted(ups)
+	}
 	if err := b.applyUpdates(ups, line); err != nil {
 		a.fail(err)
 		return
+	}
+	if halt && b.t.ActiveRunID == stopped.runID {
+		status, err := b.stoppedStatus(stopped.runID, marks)
+		if err != nil {
+			a.fail(err)
+			return
+		}
+		marks = append(marks, b.stoppedTurn(stopped.runID))
+		if err := b.endRun(status, nil, nil); err != nil {
+			a.fail(err)
+			return
+		}
+	}
+	if stopped != nil {
+		b.settleForced(stopped)
 	}
 	if ended != nil {
 		if err := b.processEnded(*ended, activeBefore, marks); err != nil {
@@ -1320,6 +1388,9 @@ func (a *actor) applyLine(f runner.RunnerFrame) {
 	if err := a.commit(b); err != nil {
 		a.fail(fmt.Errorf("commit runner line %d: %w", line.Seq, err))
 		return
+	}
+	if stopped != nil {
+		a.forcedOver(stopped)
 	}
 	a.stopRetired()
 }
@@ -1563,6 +1634,7 @@ func (a *actor) handleSendResult(r sendResult) {
 		// The row's process was fenced, or the row cancelled, before the
 		// sender reserved it; whoever did that settled the row.
 	case r.err == nil:
+		a.reachedRunner()
 		if _, _, ok := parseModeRow(r.row.ID); ok {
 			a.modeSent = r.row.ID
 		}

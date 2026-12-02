@@ -14,10 +14,11 @@ import (
 
 // needsSession reports whether deciding the command depends on the session
 // having replayed the runner log: an answer goes to a request the session
-// must know, and a model or mode change goes to the agent only if a process
-// is running. Such commands wait until the actor has caught up.
+// must know, a model or mode change goes to the agent only if a process is
+// running, and a forced stop names the process that runs. Such commands wait
+// until the actor has caught up.
 func needsSession(cmd agent.ClientCommand) bool {
-	return cmd.Type == agent.CmdRequestRespond ||
+	return cmd.Type == agent.CmdRequestRespond || isForceStop(cmd) ||
 		(cmd.Type == agent.CmdThreadSet && (cmd.Model != nil || cmd.PermMode != nil))
 }
 
@@ -33,9 +34,15 @@ func (a *actor) handleCmd(c cmdMsg) {
 			return
 		}
 		a.parked = append(a.parked, c)
+		// Catching up needs the runner: a wait for it is cut short.
+		a.kick()
 		return
 	}
 	c.reply <- a.execute(c)
+	if a.wantRunner {
+		a.wantRunner = false
+		a.kick()
+	}
 	a.pump()
 }
 
@@ -45,7 +52,8 @@ func (a *actor) handleCmd(c cmdMsg) {
 // finds the request already answered). A command that changes state commits
 // its receipt in the same batch as its effects, so the record that it was
 // handled exists exactly when its effects do; a refused command has no batch
-// and stores its receipt alone.
+// and stores its receipt alone. A forced stop too is answered at its
+// decision, its receipt in the decision batch (forcestop.go).
 func (a *actor) execute(c cmdMsg) agent.Ack {
 	cmd := c.cmd
 	if !a.m.visible(c.caller, a.thread) {
@@ -81,7 +89,16 @@ func (a *actor) execute(c cmdMsg) agent.Ack {
 		// quarantine whose bump failed) still stops it.
 		b.gated = true
 	}
-	ack := a.decide(c, b)
+	if isForceStop(cmd) && !a.foreignLog {
+		return a.forceStop(c, b, hash)
+	}
+	return a.conclude(c, b, hash, a.decide(c, b))
+}
+
+// conclude records the decision ack of command c, decided in b: a refusal
+// stores its receipt alone, anything else commits b with the receipt.
+func (a *actor) conclude(c cmdMsg, b *batch, hash string, ack agent.Ack) agent.Ack {
+	cmd := c.cmd
 	ack.Type, ack.ClientID = agent.FrameAck, cmd.ClientID
 	if ack.Code == CodeBusy {
 		return ack // nothing was decided: a retry must be carried out, not answered from a receipt
@@ -93,27 +110,50 @@ func (a *actor) execute(c cmdMsg) agent.Ack {
 	if !ack.OK {
 		return a.refuse(c, rc, ack)
 	}
+	ack, _ = a.commitWith(c, b, hash, rc, ack)
+	return ack
+}
+
+// commitDecided commits b, the decision of command c, with the receipt that
+// records ack as its answer. It reports whether b was committed; if not, the
+// answer to give instead (the forced stop's decision, forcestop.go).
+func (a *actor) commitDecided(c cmdMsg, b *batch, hash string, ack agent.Ack) (agent.Ack, bool) {
+	ack.Type, ack.ClientID = agent.FrameAck, c.cmd.ClientID
+	rc, err := receiptOf(c, hash, ack, b.now)
+	if err != nil {
+		return nack(c.cmd, CodeInvalid, err.Error()), false
+	}
+	return a.commitWith(c, b, hash, rc, ack)
+}
+
+// commitWith commits b with the receipt rc of answer ack, and maps a refused
+// commit to the answer every mutating command gets for it.
+func (a *actor) commitWith(c cmdMsg, b *batch, hash string, rc store.Receipt, ack agent.Ack) (agent.Ack, bool) {
+	cmd := c.cmd
 	b.receipt = &rc
 	if err := a.commit(b); err != nil {
 		if errors.Is(err, store.ErrExpired) {
 			// Refused without a receipt, so the retry, after the person
 			// confirms again, is decided afresh.
-			return nack(cmd, CodeForbidden, msgExpired)
+			return nack(cmd, CodeForbidden, msgExpired), false
 		}
 		if errors.Is(err, errCommitRefused) {
 			// The hub's fence refused it (approvals are paused): nothing was
 			// stored, no receipt, so a retry once they resume is decided
 			// afresh, and the request stays pending.
-			return nack(cmd, CodeForbidden, msgPaused)
+			return nack(cmd, CodeForbidden, msgPaused), false
 		}
 		if errors.Is(err, store.ErrConflict) {
-			return a.afterConflict(c, hash, b.now)
+			return a.afterConflict(c, hash, b.now), false
 		}
 		// Nothing was stored, the receipt included: a retry with the same
 		// clientId is carried out normally.
-		return nack(cmd, CodeBusy, "the change could not be saved: "+err.Error())
+		return nack(cmd, CodeBusy, "the change could not be saved: "+err.Error()), false
 	}
-	return ack
+	if len(b.outbox) > 0 {
+		a.wantRunner = true // a line for the agent: a wait for the runner is cut short
+	}
+	return ack, true
 }
 
 // payloadHash identifies what a command asks, so a reused clientId with a
@@ -338,11 +378,9 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 
 // decideInterrupt asks the agent to stop the active run. The run ends when
 // the agent reports the turn over; with no run active there is nothing to do.
+// A forced stop never comes here: execute hands it to forceStop.
 func (a *actor) decideInterrupt(c cmdMsg, b *batch) agent.Ack {
 	cmd := c.cmd
-	if cmd.Force {
-		return nack(cmd, CodeInvalid, "force stop is not available yet; use a normal stop")
-	}
 	active := b.t.ActiveRunID
 	if active == "" {
 		return agent.Ack{OK: true}

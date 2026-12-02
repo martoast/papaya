@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
+	"math/rand/v2"
 	"sync"
 	"time"
 
@@ -56,8 +58,24 @@ type Config struct {
 	// session id is not one of these: its adapter mints it (NewSessionID).
 	NewID func(prefix string) string
 	// Backoff is the wait before reconnect attempt n (1-based) after a runner
-	// connection failed. Nil doubles from 500 ms up to 30 s.
+	// connection, a provisioning or a write failed. Nil waits retryBase,
+	// doubling up to retryCap, each wait shortened at random by up to
+	// retryJitter of itself (Rand), so the threads of one machine do not
+	// retry in step. A function given here is used exactly as it answers,
+	// without jitter: tests pass a fixed schedule.
 	Backoff func(attempt int) time.Duration
+	// Rand returns a number in [0, 1) that draws the jitter of the default
+	// backoff. Nil uses math/rand/v2.
+	Rand func() float64
+	// StopConfirmTimeout is how long a forced stop waits for the runner log
+	// to show its process ended before the thread says it could not confirm
+	// the stop (forcestop.go). Zero means 15 s.
+	StopConfirmTimeout time.Duration
+	// Logf records what an operator should know and the thread's own
+	// timeline does not carry in full (forcestop.go: an error from the runner
+	// that matches nothing sent). Nil uses log.Printf. It is never given an
+	// outbox line.
+	Logf func(format string, args ...any)
 	// ModeConfirmTimeout is how long the manager waits for the agent to
 	// confirm a permission-mode change before treating it as not confirmed.
 	// Zero means 30 s.
@@ -144,17 +162,17 @@ func New(cfg Config) *Manager {
 	if cfg.NewID == nil {
 		cfg.NewID = func(prefix string) string { return prefix + "_" + uuid.NewString() }
 	}
-	if cfg.Backoff == nil {
-		cfg.Backoff = func(n int) time.Duration {
-			d := 500 * time.Millisecond
-			for i := 1; i < n && d < 30*time.Second; i++ {
-				d *= 2
-			}
-			return min(d, 30*time.Second)
-		}
+	if cfg.Rand == nil {
+		cfg.Rand = rand.Float64
 	}
 	if cfg.ModeConfirmTimeout <= 0 {
 		cfg.ModeConfirmTimeout = 30 * time.Second
+	}
+	if cfg.StopConfirmTimeout <= 0 {
+		cfg.StopConfirmTimeout = defaultStopConfirmTimeout
+	}
+	if cfg.Logf == nil {
+		cfg.Logf = log.Printf
 	}
 	if cfg.NewTimer == nil {
 		cfg.NewTimer = func(d time.Duration) Timer { return sysTimer{time.NewTimer(d)} }
