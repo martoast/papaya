@@ -5,60 +5,7 @@ import { test, expect } from '@playwright/test'
 // docs/chat/progress/henry-b7.md): GET /api/chat/devices, PUT and DELETE
 // /api/chat/devices/{nodeId}, POST /api/chat/session; every 4xx is {error, code}.
 
-const CODE = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJ0123-_x'
-const SELF = 'nSELF1CNTRL'
-const HERE = { commandStatus: true, planMode: false, steer: false, queueEdit: false, attachments: false, approveHere: true, approval: 'here', models: ['opus'] }
-const CONFIRM = { ...HERE, approveHere: false, approval: 'confirm' }
-
-// The hub's device routes, in memory. `onEnrol` runs after a successful PUT
-// of this node (the hub then sends every open socket of the node a new hello).
-async function fakeHub(page, { worker = false, devices = [], enrolAnswer = null, relabelAnswer = null, onEnrol = async () => {} } = {}) {
-  const hub = { devices: [...devices], calls: [] }
-  const json = (route, status, body) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
-  // The hub says chat is on (capabilities.chat), which is when the page asks for devices.
-  await page.route('**/api/capabilities', async (route) => {
-    const res = await route.fetch()
-    json(route, 200, { ...(await res.json()), chat: true })
-  })
-  await page.route('**/api/chat/devices**', async (route) => {
-    const req = route.request()
-    const url = new URL(req.url())
-    const node = decodeURIComponent(url.pathname.split('/').pop())
-    hub.calls.push([req.method(), url.pathname, req.postDataJSON?.() ?? null])
-    if (req.method() === 'GET') return json(route, 200, { devices: hub.devices, self: { nodeId: SELF, enrolled: hub.devices.some((d) => d.nodeId === SELF), worker } })
-    if (req.method() === 'PUT') {
-      const body = req.postDataJSON()
-      const existing = hub.devices.find((d) => d.nodeId === node)
-      if (existing) {
-        if (relabelAnswer) return json(route, relabelAnswer.status, relabelAnswer.body)
-        existing.label = body.label
-        return json(route, 200, existing)
-      }
-      if (enrolAnswer) return json(route, enrolAnswer.status, enrolAnswer.body)
-      if (body.proof !== CODE) return json(route, 403, { error: 'that enrolment code is not valid', code: 'bad_code' })
-      const d = { nodeId: node, label: body.label, role: 'person', enrolledBy: 'owner@example.com', enrolledAt: 1764655200000 }
-      hub.devices.push(d)
-      await onEnrol()
-      return json(route, 200, d)
-    }
-    if (req.method() === 'DELETE') {
-      hub.devices = hub.devices.filter((d) => d.nodeId !== node)
-      return route.fulfill({ status: 204 })
-    }
-    return route.continue()
-  })
-  await page.route('**/api/chat/session', async (route) => {
-    hub.calls.push([route.request().method(), '/api/chat/session', null])
-    await route.fulfill({ status: 204 })
-  })
-  return hub
-}
-
-async function openFromMenu(page) {
-  await page.locator('#more').click()
-  await page.locator('#devices-item').click()
-  await expect(page.locator('[data-modal="devices"]')).toBeVisible()
-}
+import { fakeHub, openFromMenu, CODE, SELF, HERE, CONFIRM } from './devices-hub.js'
 
 test('enrol this device from Settings: the code is checked first, then enrolled, then Confirm it is you', async ({ page }) => {
   const hub = await fakeHub(page)
@@ -73,7 +20,9 @@ test('enrol this device from Settings: the code is checked first, then enrolled,
   await panel.locator('#dev-code-input').fill(CODE.slice(0, 40))
   await panel.locator('#dev-code-input').blur()
   await expect(panel.locator('#dev-code-help')).toHaveText('A Papaya code is 43 characters; this one is 40.')
-  await expect(panel.getByRole('button', { name: 'Enrol this device' })).toBeDisabled()
+  await panel.getByRole('button', { name: 'Enrol this device' }).click()
+  await expect(panel.locator('#dev-code-input')).toBeFocused()
+  expect(hub.calls.filter((c) => c[0] === 'PUT')).toEqual([])
   // A right code, pasted with a line break; a label.
   await panel.locator('#dev-code-input').fill(`${CODE.slice(0, 20)}\n${CODE.slice(20)}`)
   await panel.locator('#dev-label-input').fill('Work laptop')
@@ -214,28 +163,6 @@ test('the panel is a modal boundary: Tab and Shift+Tab stay inside, the chat und
   await expect(panel).toHaveCount(0)
   expect(await page.evaluate(() => document.querySelector('[inert]') === null || !document.querySelector('.chat')?.closest('[inert]'))).toBe(true)
   await expect(opener).toBeFocused()
-})
-
-test.describe('a page that is not a secure context (plain HTTP on a tailnet name)', () => {
-  test.use({ baseURL: 'http://papaya.test:8099', launchOptions: { args: ['--host-resolver-rules=MAP papaya.test 127.0.0.1'] } })
-  test('neither the one-time code nor the confirmation request is sent; the HTTPS next step is said', async ({ page }) => {
-    const hub = await fakeHub(page, { devices: [{ nodeId: 'nPHONE2', label: 'Phone', role: 'person', enrolledBy: 'owner@example.com', enrolledAt: 1 }] })
-    await page.goto('/?chat-fixture=10-requests&chat-realtime=0&chat-caps=commandStatus,approval=confirm')
-    expect(await page.evaluate(() => window.isSecureContext)).toBe(false)
-    await expect.poll(() => page.evaluate(() => window.papayaChatMock?.waitingFor?.requestId ?? null)).toBe('a_1')
-    // The card's Confirm it is you: refused here, with the reason.
-    await page.locator('.chat-header .chat-confirm').click()
-    await expect(page.locator('.chat-header .chat-gate')).toContainText('Approvals need Papaya over HTTPS')
-    // Settings: the warning with the next step; the code cannot be submitted.
-    await openFromMenu(page)
-    const panel = page.locator('[data-modal="devices"]')
-    await expect(panel.locator('.dev-warn')).toContainText('Open Papaya at its https:// address')
-    await panel.locator('#dev-code-input').fill(CODE)
-    await expect(panel.getByRole('button', { name: 'Enrol this device' })).toBeDisabled()
-    await panel.locator('#dev-code-input').press('Enter')
-    await page.waitForTimeout(300)
-    expect(hub.calls.filter((c) => c[0] === 'PUT' || c[1] === '/api/chat/session')).toEqual([])
-  })
 })
 
 test.describe('touch', () => {

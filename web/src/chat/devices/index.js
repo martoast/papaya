@@ -59,18 +59,14 @@ export function openDevices(overlaysEl, { api = createDevicesApi() } = {}) {
         return
       }
       if (e.key === 'Tab') {
+        // The panel moves focus itself, so it can never leave: next or
+        // previous of its own controls, wrapping at both ends.
         const list = focusables()
+        e.preventDefault()
         if (!list.length) return
-        const first = list[0]
-        const last = list[list.length - 1]
-        const inside = root.contains(document.activeElement)
-        if (e.shiftKey && (document.activeElement === first || !inside)) {
-          e.preventDefault()
-          last.focus()
-        } else if (!e.shiftKey && (document.activeElement === last || !inside)) {
-          e.preventDefault()
-          first.focus()
-        }
+        const at = list.indexOf(document.activeElement)
+        const next = e.shiftKey ? (at <= 0 ? list.length - 1 : at - 1) : at < 0 || at === list.length - 1 ? 0 : at + 1
+        list[next].focus()
       }
     }
     document.addEventListener('keydown', onKey, true)

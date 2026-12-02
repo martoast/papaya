@@ -40,8 +40,13 @@ function EnrolForm({ api, self, onEnrolled, secure }) {
   const submit = async (e) => {
     e.preventDefault()
     setTouched(true)
-    // A page that cannot keep the session never sends the one-time code.
-    if (!secure || problem || busy) return
+    // A page that cannot keep the session never sends the one-time code;
+    // a code of the wrong shape never leaves the page either: the field says why.
+    if (!secure || busy) return
+    if (problem) {
+      e.currentTarget.querySelector('#dev-code-input')?.focus()
+      return
+    }
     setBusy(true)
     setError('')
     try {
@@ -86,7 +91,8 @@ function EnrolForm({ api, self, onEnrolled, secure }) {
           {error}
         </p>
       ) : null}
-      <button type="submit" class="lg-pill-btn lg-pill-primary dev-btn" disabled={!secure || busy || (touched && Boolean(problem))}>
+      {/* Never disabled for the code's shape: a disabled button that has focus drops it. */}
+      <button type="submit" class="lg-pill-btn lg-pill-primary dev-btn" disabled={!secure || busy}>
         {busy ? 'Enrolling…' : 'Enrol this device'}
       </button>
     </form>
@@ -111,10 +117,12 @@ function ConfirmStep({ api, secure }) {
     // NEW connection's hello says whether approving is on (12 T1).
     setState({ phase: 'busy', words: '' })
     let answered = false
+    let counted = false
     window.dispatchEvent(
       new CustomEvent('papaya:chat-session', {
         detail: {
           onCount: (n) => {
+            counted = true
             if (n > 0) return
             answered = true
             setState({ phase: 'requested', words: 'Confirmation requested. It is checked when a chat is open: its approval card then says whether approving is on.' })
@@ -128,6 +136,12 @@ function ConfirmStep({ api, secure }) {
         },
       }),
     )
+    // The chat answers during the dispatch when it is loaded; no answer means
+    // no chat is open on this page.
+    if (!counted && !answered) {
+      answered = true
+      setState({ phase: 'requested', words: 'Confirmation requested. It is checked when a chat is open: its approval card then says whether approving is on.' })
+    }
     if (!answered) {
       timer.current = setTimeout(() => {
         if (answered) return

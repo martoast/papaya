@@ -426,6 +426,21 @@ both on screen at this size, leaving the timeline about 110 px. Hiding the
 banner while its card is in view would give that space back; a design call
 for the owner.
 
+## Review of chat-ui-2 7c799eb (Sol): Devices panel fixes, against the real B7 routes (origin/chat ed9b8bf)
+
+| Finding | Fix | Proof |
+|---|---|---|
+| B1 Settings claimed approvals before a socket did | Confirm it is you no longer reports success on the session POST. The chat (`index.js`) answers the panel's `papaya:chat-session` event during dispatch: how many connections there are, then the NEW connection's hello. The panel shows "Confirming…" until that hello arrives. "here" says approving is on; "confirm" says the browser may have refused the cookie (Try again); "paused", "other_device" and "enrol" each say so. No chat open on the page means "Confirmation requested. It is checked when a chat is open". No hello within 10 s means Try again. | `devices.spec.js`: a successful POST followed by a hello saying paused shows the paused words, never "approving is on", and the cards stay disabled. From the card, a hello of "here" confirms. |
+| B1 plain HTTP | `needsHttps` is now `!window.isSecureContext`, exactly when a browser keeps a Secure cookie (localhost counts as secure). Off a secure context, the one-time code is never sent: the form is still shown but the button is disabled and the submit refuses. Confirm it is you is disabled in Settings and refused on the card (`session.js`) with "Approvals need Papaya over HTTPS … Open Papaya at its https:// address (turn on HTTPS certificates for the tailnet in Tailscale…)". | `devices-http.spec.js` (plain HTTP on a tailnet name mapped to the test server, `isSecureContext` false): neither a PUT nor a session request is sent, from the card or Settings; `requests.test.js` (nothing fetched). |
+| B2 modal boundary | While the panel is open, every element outside it (each ancestor's siblings up to body) is `inert`, restored on close. The panel moves focus itself on Tab and Shift+Tab, wrapping at both ends. The chat's request keys AND its shortcuts (Ctrl+. Stop, Ctrl+Shift+M) do nothing while any dialog is open. The test found Ctrl+. still sending `run.interrupt` underneath. Focus returns to the opener, or to the composer if the opener is gone. The enrol button no longer disables for a wrong-shaped code (a focused button that disables drops focus to the body); pressing it says what is wrong, sends nothing and focuses the field. | `devices.spec.js`: with an approval waiting underneath, 12 Tabs and 12 Shift+Tabs stay in the panel, the chat is inert, and Enter, 1 and Ctrl+. send zero chat commands; Esc closes and focus is back on the card's button. |
+
+Checked against the real handlers (`chat_caller.go`, `chat_codes.go`, `chat.go`, `transcribe.go`):
+- Routes, the `{label, proof}` body (unknown fields refused), the `{devices, self{nodeId, enrolled, worker}}` list, the seven codes, `chat` in `/api/capabilities`: all match.
+- `POST /api/chat/session` answers 200 `{expiresAt}`, not 204. The page handled both; the stand-in now answers like the hub.
+- "paused" comes back as 409: the page treats it as the hub's answer (no Try again), which is right.
+- The session cap comes back as 429 with code `forbidden`. The page treats any 429 as temporary and offers "Try again", which will not help until a session ends. Question for the hub: a code of its own (or a 409) would let the page say "end a session elsewhere first".
+- With chat off, the routes answer 503 from `chatOn`, without `{code}`. The page shows the hub's words with Try again.
+
 ## Next
 
 Sol's review of U1 to U4 (df28b53), then U5 to U7.

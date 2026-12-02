@@ -336,6 +336,8 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
     const onKey = (e) => {
       if (root.current?.closest('.chat-host')?.dataset.active === 'false') return
       if (closedRef.current) return
+      // An open dialog (Settings, Devices) takes the keys, shortcuts included.
+      if (document.querySelector('[data-modal], [role="dialog"][aria-modal="true"]')) return
       if (matches(e, 'stop') && ACTIVE.has(store.selectThread(threadId)?.status)) {
         e.preventDefault()
         requestStopRef.current(stopRef.current?.force === true)
