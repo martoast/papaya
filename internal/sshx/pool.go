@@ -49,6 +49,19 @@ type pooledClient struct {
 	err   error
 }
 
+// DeathFunc is invoked when a pooled connection dies underneath its users.
+//
+// The dead client is passed because (host, user) does not identify a
+// connection: a replacement may already have been dialed for the same pair,
+// and its sessions are healthy. Only sessions actually using this client
+// should be closed.
+type DeathFunc func(host, user string, client *ssh.Client, err error)
+
+type deathListener struct {
+	id uint64
+	fn DeathFunc
+}
+
 // Pool multiplexes tabs onto shared SSH connections.
 //
 // SSH multiplexes channels natively, so ten tabs across two hosts should cost
@@ -64,11 +77,43 @@ type Pool struct {
 	// the hub can mark every dependent session closed. A tab must never show a
 	// live cursor on a dead connection. Set before first use.
 	//
-	// The dead client is passed because (host, user) does not identify a
-	// connection: a replacement may already have been dialed for the same pair,
-	// and its sessions are healthy. Only sessions actually using this client
-	// should be closed.
+	// New callers should prefer AddOnDeath so multiple subsystems (terminals,
+	// chat threads) can observe the same pool without overwriting each other.
 	OnDeath func(host, user string, client *ssh.Client, err error)
+
+	deathMu        sync.Mutex
+	nextDeathID    uint64
+	deathListeners []deathListener
+}
+
+// AddOnDeath registers a listener invoked whenever a pooled connection dies.
+// Callbacks execute serially after OnDeath and must return promptly.
+// The returned function unregisters the listener and is safe to call more than
+// once; a callback already in an in-flight notification snapshot may still run
+// once after removal.
+func (p *Pool) AddOnDeath(fn DeathFunc) func() {
+	if fn == nil {
+		return func() {}
+	}
+	p.deathMu.Lock()
+	p.nextDeathID++
+	id := p.nextDeathID
+	p.deathListeners = append(p.deathListeners, deathListener{id: id, fn: fn})
+	p.deathMu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			p.deathMu.Lock()
+			defer p.deathMu.Unlock()
+			for i, l := range p.deathListeners {
+				if l.id == id {
+					p.deathListeners = append(p.deathListeners[:i], p.deathListeners[i+1:]...)
+					return
+				}
+			}
+		})
+	}
 }
 
 func NewPool(d Dialer, cfg Config) *Pool {
@@ -282,6 +327,13 @@ func (p *Pool) watch(k clientKey, pc *pooledClient) {
 
 	if p.OnDeath != nil {
 		p.OnDeath(k.Host, k.User, pc.client, err)
+	}
+
+	p.deathMu.Lock()
+	listeners := append([]deathListener(nil), p.deathListeners...)
+	p.deathMu.Unlock()
+	for _, l := range listeners {
+		l.fn(k.Host, k.User, pc.client, err)
 	}
 }
 
