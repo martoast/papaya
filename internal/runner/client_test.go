@@ -1079,7 +1079,7 @@ func TestSSHConnWriteCancellationStalledSendAndSessionIsolation(t *testing.T) {
 	t.Cleanup(func() { _ = conn.Close() })
 
 	bigPayload := json.RawMessage(`{"d":"` + strings.Repeat("A", 3<<20) + `"}`)
-	stallCtx, stallCancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	stallCtx, stallCancel := context.WithCancel(ctx)
 	defer stallCancel()
 
 	stallErrCh := make(chan error, 1)
@@ -1090,7 +1090,7 @@ func TestSSHConnWriteCancellationStalledSendAndSessionIsolation(t *testing.T) {
 
 	select {
 	case <-bigInFlight:
-	case <-time.After(2 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatal("big write did not start transmitting in time")
 	}
 
@@ -1100,9 +1100,12 @@ func TestSSHConnWriteCancellationStalledSendAndSessionIsolation(t *testing.T) {
 	require.ErrorIs(t, waiterErr, context.DeadlineExceeded)
 	require.False(t, errors.Is(waiterErr, runner.ErrWriteOutcomeUnknown), "pre-handoff cancellation must not be classified as unknown")
 
+	// Cancel the stalled write only after it is confirmed in flight and the
+	// queued waiter has already cancelled before handoff.
+	stallCancel()
 	stallErr := <-stallErrCh
 	require.ErrorIs(t, stallErr, runner.ErrWriteOutcomeUnknown)
-	require.ErrorIs(t, stallErr, context.DeadlineExceeded)
+	require.ErrorIs(t, stallErr, context.Canceled)
 
 	dialsBefore := d.Dials.Load()
 	infos, err := client.List(ctx, target)
@@ -1119,13 +1122,23 @@ func TestSSHConnWriteCancellationStalledSendAndSessionIsolation(t *testing.T) {
 
 // TestSSHConnCloseWakesSaturatedReaderAndSettlesWaiters covers Blocking #2 (56cfee2).
 func TestSSHConnCloseWakesSaturatedReaderAndSettlesWaiters(t *testing.T) {
+	framesSent := make(chan struct{})
+	writeReceived := make(chan struct{})
+	var writeOnce sync.Once
+
 	srv := newFaultSSHServer(t, func(user, cmd string, ch ssh.Channel, req *ssh.Request) {
 		_ = req.Reply(true, nil)
 		_, _ = io.WriteString(ch, `{"k":"hello","thread":"t_sat","state":"running","proc":"r1.1","logId":"l1","procSeq":1}`+"\n")
 		for i := 1; i <= 320; i++ {
 			_, _ = fmt.Fprintf(ch, `{"k":"line","seq":%d,"src":"agent","line":{"n":%d}}`+"\n", i, i)
 		}
-		_, _ = io.Copy(io.Discard, ch)
+		close(framesSent)
+		sc := bufio.NewScanner(ch)
+		for sc.Scan() {
+			if strings.Contains(sc.Text(), `"w-pending"`) {
+				writeOnce.Do(func() { close(writeReceived) })
+			}
+		}
 		sendExitStatus(ch, 0)
 	})
 
@@ -1148,14 +1161,22 @@ func TestSSHConnCloseWakesSaturatedReaderAndSettlesWaiters(t *testing.T) {
 	conn, err := client.Attach(ctx, target, "t_sat", 0, 1)
 	require.NoError(t, err)
 
-	time.Sleep(150 * time.Millisecond)
+	select {
+	case <-framesSent:
+	case <-time.After(5 * time.Second):
+		t.Fatal("server did not finish writing saturation frames")
+	}
 
 	writeErrCh := make(chan error, 1)
 	go func() {
 		_, werr := conn.Write(ctx, "r1.1", "w-pending", json.RawMessage(`{"type":"user"}`), nil)
 		writeErrCh <- werr
 	}()
-	time.Sleep(50 * time.Millisecond)
+	select {
+	case <-writeReceived:
+	case <-time.After(5 * time.Second):
+		t.Fatal("server did not receive pending write before Close()")
+	}
 
 	closeDone := make(chan error, 1)
 	go func() { closeDone <- conn.Close() }()
@@ -1163,7 +1184,7 @@ func TestSSHConnCloseWakesSaturatedReaderAndSettlesWaiters(t *testing.T) {
 	select {
 	case err := <-closeDone:
 		require.NoError(t, err)
-	case <-time.After(2 * time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("Close() deadlocked on saturated frame queue")
 	}
 
@@ -1171,7 +1192,7 @@ func TestSSHConnCloseWakesSaturatedReaderAndSettlesWaiters(t *testing.T) {
 	case werr := <-writeErrCh:
 		require.ErrorIs(t, werr, runner.ErrWriteOutcomeUnknown)
 		require.ErrorIs(t, werr, io.EOF)
-	case <-time.After(2 * time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("pending Write waiter did not settle promptly after Close()")
 	}
 }
@@ -1183,8 +1204,13 @@ func TestSSHConnCloseWakesSaturatedReaderAndSettlesWaiters(t *testing.T) {
 //   - malformed ack (seq <= 0) and runner logged-only / post-stdin persistence errors
 //     are classified as ErrWriteOutcomeUnknown
 func TestSSHConnAckRoutingDuplicateSameIDQuarantineAndMalformed(t *testing.T) {
+	dupReceived := make(chan struct{})
+	var dupOnce sync.Once
+	lateReceived := make(chan struct{})
+	var lateOnce sync.Once
 	releaseFirstAck := make(chan struct{})
 	releaseLateAck := make(chan struct{})
+	lateAckSent := make(chan struct{})
 
 	srv := newFaultSSHServer(t, func(user, cmd string, ch ssh.Channel, req *ssh.Request) {
 		_ = req.Reply(true, nil)
@@ -1200,15 +1226,20 @@ func TestSSHConnAckRoutingDuplicateSameIDQuarantineAndMalformed(t *testing.T) {
 			}
 			switch f.ID {
 			case "w-dup":
+				dupOnce.Do(func() { close(dupReceived) })
 				go func() {
 					<-releaseFirstAck
 					_, _ = io.WriteString(ch, `{"k":"ack","id":"w-dup","seq":10}`+"\n")
 				}()
 			case "w-late":
+				lateOnce.Do(func() { close(lateReceived) })
 				go func() {
 					<-releaseLateAck
 					_, _ = io.WriteString(ch, `{"k":"ack","id":"w-late","seq":11}`+"\n")
+					close(lateAckSent)
 				}()
+			case "w-sync":
+				_, _ = io.WriteString(ch, `{"k":"ack","id":"w-sync","seq":10}`+"\n")
 			case "w-bad":
 				_, _ = io.WriteString(ch, `{"k":"ack","id":"w-bad","seq":0}`+"\n")
 			case "w-logged-only":
@@ -1252,7 +1283,11 @@ func TestSSHConnAckRoutingDuplicateSameIDQuarantineAndMalformed(t *testing.T) {
 		seq, werr := conn.Write(ctx, "r1.1", "w-dup", json.RawMessage(`{"n":1}`), nil)
 		firstCh <- wres{seq: seq, err: werr}
 	}()
-	time.Sleep(50 * time.Millisecond)
+	select {
+	case <-dupReceived:
+	case <-time.After(5 * time.Second):
+		t.Fatal("server did not receive first w-dup")
+	}
 
 	_, dupErr := conn.Write(ctx, "r1.1", "w-dup", json.RawMessage(`{"n":2}`), nil)
 	require.ErrorIs(t, dupErr, runner.ErrDuplicateWriteID)
@@ -1262,19 +1297,36 @@ func TestSSHConnAckRoutingDuplicateSameIDQuarantineAndMalformed(t *testing.T) {
 	require.NoError(t, first.err)
 	require.Equal(t, int64(10), first.seq)
 
-	// 2. Deterministic SAME-ID retry after timeout: w-late times out, then even
-	// as the late ack arrives, retrying w-late on this attachment MUST fail with
-	// ErrWriteOutcomeUnknown (quarantined) and never complete on the late ack.
-	lateCtx, lateCancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	// 2. Deterministic SAME-ID retry after cancellation: cancel w-late only after
+	// the server confirms receipt, then even as the late ack arrives, retrying
+	// w-late on this attachment MUST fail with ErrWriteOutcomeUnknown (quarantined).
+	lateCtx, lateCancel := context.WithCancel(ctx)
 	defer lateCancel()
-	_, lateErr := conn.Write(lateCtx, "r1.1", "w-late", json.RawMessage(`{"n":3}`), nil)
+	lateErrCh := make(chan error, 1)
+	go func() {
+		_, werr := conn.Write(lateCtx, "r1.1", "w-late", json.RawMessage(`{"n":3}`), nil)
+		lateErrCh <- werr
+	}()
+	select {
+	case <-lateReceived:
+	case <-time.After(5 * time.Second):
+		t.Fatal("server did not receive w-late")
+	}
+	// A synchronous write acquires and releases the send slot, proving w-late
+	// has completed handoff and is now waiting for its ack before we cancel.
+	syncSeq, syncErr := conn.Write(ctx, "r1.1", "w-sync", json.RawMessage(`{"sync":true}`), nil)
+	require.NoError(t, syncErr)
+	require.Equal(t, int64(10), syncSeq)
+
+	lateCancel()
+	lateErr := <-lateErrCh
 	require.ErrorIs(t, lateErr, runner.ErrWriteOutcomeUnknown)
-	require.ErrorIs(t, lateErr, context.DeadlineExceeded)
+	require.ErrorIs(t, lateErr, context.Canceled)
 
 	close(releaseLateAck)
+	<-lateAckSent
 	_, retryErr := conn.Write(ctx, "r1.1", "w-late", json.RawMessage(`{"n":3,"different":"intent"}`), nil)
 	require.ErrorIs(t, retryErr, runner.ErrWriteOutcomeUnknown, "reusing a timed-out write ID on the same attachment must be quarantined as unknown")
-	time.Sleep(50 * time.Millisecond)
 
 	// 3. Malformed acknowledgement (seq == 0) must be classified as ErrWriteOutcomeUnknown
 	// AND atomically quarantined under pendMu so even a racing same-ID retry cannot register.
@@ -1305,6 +1357,7 @@ func TestSSHConnAckRoutingDuplicateSameIDQuarantineAndMalformed(t *testing.T) {
 func TestSSHConnTimedOutStopQuarantinesWireIDFromLaterWrite(t *testing.T) {
 	stopIDCh := make(chan string, 1)
 	releaseLateStopReply := make(chan struct{})
+	lateStopSent := make(chan struct{})
 
 	srv := newFaultSSHServer(t, func(user, cmd string, ch ssh.Channel, req *ssh.Request) {
 		_ = req.Reply(true, nil)
@@ -1321,9 +1374,13 @@ func TestSSHConnTimedOutStopQuarantinesWireIDFromLaterWrite(t *testing.T) {
 				go func(id string) {
 					<-releaseLateStopReply
 					_, _ = fmt.Fprintf(ch, `{"k":"err","id":%q,"proc":"r2.1","msg":%q}`+"\n", id, runner.ErrStaleProcess.Error())
+					close(lateStopSent)
 				}(hf.ID)
 			case "write":
-				if hf.ID == "w-clean" {
+				switch hf.ID {
+				case "w-sync":
+					_, _ = io.WriteString(ch, `{"k":"ack","id":"w-sync","seq":20}`+"\n")
+				case "w-clean":
 					_, _ = io.WriteString(ch, `{"k":"ack","id":"w-clean","seq":21}`+"\n")
 				}
 			}
@@ -1351,21 +1408,33 @@ func TestSSHConnTimedOutStopQuarantinesWireIDFromLaterWrite(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
 
-	// 1. Stop times out while server withholds the correlated stale-stop refusal.
-	shortCtx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
-	defer cancel()
-	err = conn.Stop(shortCtx, "r1.1", false)
-	require.ErrorIs(t, err, context.DeadlineExceeded)
+	// 1. Cancel Stop only after the server confirms receipt of the Stop frame
+	// while withholding the correlated stale-stop refusal.
+	stopCtx, stopCancel := context.WithCancel(ctx)
+	defer stopCancel()
+	stopErrCh := make(chan error, 1)
+	go func() {
+		stopErrCh <- conn.Stop(stopCtx, "r1.1", false)
+	}()
 
 	var stopWireID string
 	select {
 	case stopWireID = <-stopIDCh:
-	case <-time.After(2 * time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("server did not receive Stop frame")
 	}
 	require.NotEmpty(t, stopWireID)
 
-	// 2. Attempting a Write with that exact timed-out stop wire ID BEFORE releasing
+	// Acquire and release the send slot via a quick write so Stop is guaranteed
+	// to be waiting for its reply (not still exiting sendLocked) when cancelled.
+	syncSeq, syncErr := conn.Write(ctx, "r2.1", "w-sync", json.RawMessage(`{"sync":true}`), nil)
+	require.NoError(t, syncErr)
+	require.Equal(t, int64(20), syncSeq)
+
+	stopCancel()
+	require.ErrorIs(t, <-stopErrCh, context.Canceled)
+
+	// 2. Attempting a Write with that exact cancelled stop wire ID BEFORE releasing
 	// the late stop reply must be refused as quarantined (not ErrStaleProcess, not registered).
 	_, reuseErr := conn.Write(ctx, "r2.1", stopWireID, json.RawMessage(`{"n":1}`), nil)
 	require.ErrorIs(t, reuseErr, runner.ErrWriteOutcomeUnknown)
@@ -1373,7 +1442,7 @@ func TestSSHConnTimedOutStopQuarantinesWireIDFromLaterWrite(t *testing.T) {
 
 	// 3. Releasing the late stale-stop reply drops it quietly; subsequent distinct writes succeed.
 	close(releaseLateStopReply)
-	time.Sleep(50 * time.Millisecond)
+	<-lateStopSent
 
 	seq, err := conn.Write(ctx, "r2.1", "w-clean", json.RawMessage(`{"n":2}`), nil)
 	require.NoError(t, err)

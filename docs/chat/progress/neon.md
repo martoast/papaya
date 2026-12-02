@@ -186,5 +186,16 @@ Addressed every finding in `origin/chat-qa:docs/chat/reviews/chat-infra-7871ce3.
       - Default build (`docker build --build-arg PAPAYA_VERSION=0.1.0-verify`): succeeded, `Size=16160417` bytes. `ls -la /usr/local/bin/papaya /usr/local/share/papaya/runners`: `/usr/local/bin/papaya` (`30118050` bytes), `/usr/local/share/papaya/runners` empty (0 bytes added).
       - Runner-enabled build (`docker build --build-arg INCLUDE_RUNNER=1 --build-arg PAPAYA_VERSION=0.1.0-verify`): succeeded, `Size=21642451` bytes (+5.48 MB compressed / +12.69 MB uncompressed). `ls -la /usr/local/bin/papaya /usr/local/share/papaya/runners`: `/usr/local/bin/papaya` (`30118050` bytes), `papaya-runner-darwin-arm64` (`4177906` bytes, `-rwxr-xr-x`), `papaya-runner-linux-amd64` (`4378786` bytes, `-rwxr-xr-x`), `papaya-runner-linux-arm64` (`4128930` bytes, `-rwxr-xr-x`).
 
+- **Flaky test synchronisation fixes (`chat-infra-flake`, from `origin/chat` `2a1ca34`):**
+  - **Reproduced under `-race -count=30`:**
+    1. `internal/runner`: `TestSSHConnWriteCancellationStalledSendAndSessionIsolation` failed (`client_test.go:1094: big write did not start transmitting in time`, 1/30) because the 500ms `stallCtx` timeout could expire under `-race` + CPU load while marshalling the 3 MiB `HubFrame` before handing the first byte to SSH.
+    2. `cmd/papaya-runner`: `TestConfirmedStopFailuresAndSingleInstanceLaunch/stop_timeout_disconnected_socket_and_failed_signal` failed (`runner_test.go:1398: An error is expected but got nil`, 1/30) because `/bin/sh -c "trap '' TERM INT; sleep 30"` had not yet installed its `SIGTERM` trap when `cmdStop` sent `SIGTERM`, so the child died immediately and stop succeeded instead of returning `errStopUnconfirmed`.
+  - **Fixes (zero sleeps, condition-synchronised):**
+    - `internal/runner/client_test.go`: switched `stallCtx` in `TestSSHConnWriteCancellationStalledSendAndSessionIsolation` to `context.WithCancel` cancelled only after `<-bigInFlight` and after the pre-handoff waiter finishes; also replaced remaining `time.Sleep`/100ms-timeout synchronisation in `TestSSHConnCloseWakesSaturatedReaderAndSettlesWaiters` (`framesSent` + `writeReceived` channels), `TestSSHConnAckRoutingDuplicateSameIDQuarantineAndMalformed`, and `TestSSHConnTimedOutStopQuarantinesWireIDFromLaterWrite` (server receipt + synchronous `w-sync` send-slot handoff before cancelling).
+    - `cmd/papaya-runner/runner_test.go`: changed the trapped child to `trap '' TERM INT; echo ready; exec sleep 30` and waited for `"ready\n"` on `StdoutPipe` before invoking `cmdStop`.
+  - **Verification evidence (full packages `-race -count=30` + `./test/arch/...`, `nice -n 10`, behind `/tmp/papaya-chat-build.lock`):**
+    - `internal/runner` (load 4.41): `gofmt -l internal/runner cmd/papaya-runner` empty; `go vet ./internal/runner/... ./cmd/papaya-runner/...` clean; `go test -race -count=30 -timeout 15m ./internal/runner/...` **PASS 30/30** (`134.755s`).
+    - `cmd/papaya-runner` + `test/arch` (load 3.18): `go test -race -count=30 -timeout 15m ./cmd/papaya-runner/...` **PASS 30/30** (`137.920s`); `go test -count=1 -timeout 60s ./test/arch/...` **PASS** (`0.310s`). Exit `0`.
+
 ## Blocked
 - None.

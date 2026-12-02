@@ -1358,15 +1358,22 @@ func TestConfirmedStopFailuresAndSingleInstanceLaunch(t *testing.T) {
 		dir := filepath.Join(threadsDir, "t_stop_cases")
 		require.NoError(t, os.MkdirAll(dir, 0o700))
 
-		// Start a real child process in its own process group that traps SIGTERM.
-		cmd := exec.Command("/bin/sh", "-c", `trap '' TERM INT; sleep 30`)
+		// Start a real child process in its own process group that installs its
+		// SIGTERM/SIGINT trap and signals readiness on stdout before sleeping,
+		// so cmdStop cannot race ahead of the shell installing `trap '' TERM`.
+		cmd := exec.Command("/bin/sh", "-c", `trap '' TERM INT; echo ready; exec sleep 30`)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		cmd.Env = append(os.Environ(), runTokenEnv+"=tok-stop-cases")
+		stdout, err := cmd.StdoutPipe()
+		require.NoError(t, err)
 		require.NoError(t, cmd.Start())
 		t.Cleanup(func() {
 			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 			_ = cmd.Wait()
 		})
+		readyLine, err := bufio.NewReader(stdout).ReadString('\n')
+		require.NoError(t, err)
+		require.Equal(t, "ready\n", readyLine)
 
 		m := Meta{
 			Thread:     "t_stop_cases",
