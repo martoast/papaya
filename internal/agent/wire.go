@@ -23,10 +23,10 @@ const (
 	CmdOutputSubscribe   = "output.subscribe"
 	CmdOutputUnsubscribe = "output.unsubscribe"
 	// CmdCommandStatus asks what became of an earlier command, by its client
-	// id. It changes nothing. The hub answers with the stored Ack of that
-	// command, or with ok false and code "unknown" when it holds no receipt
-	// for it (never sent, or the receipt expired): the browser must then keep
-	// the outcome uncertain rather than send again.
+	// id. It changes nothing. The hub answers with a CommandStatusFrame,
+	// never with an Ack: an Ack with that client id is always the outcome of
+	// the command itself, so a failed lookup can never be mistaken for a
+	// refusal of the command.
 	CmdCommandStatus = "command.status"
 	CmdPing          = "ping"
 )
@@ -235,6 +235,8 @@ const (
 	FrameThreadClosed   = "thread.closed" // a subscription the hub refused or ended
 	FrameAck            = "ack"
 	FramePong           = "pong"
+	FrameHello          = "hello"          // first frame on a connection; sent again when it changes
+	FrameCommandStatus  = "command.status" // the answer to a command.status request
 )
 
 // StreamFrame is text that is still being produced. Rev rises by one per
@@ -393,4 +395,83 @@ func DecodeCommand(raw []byte) (ClientCommand, error) {
 		return ClientCommand{}, err
 	}
 	return c, nil
+}
+
+// HelloFrame is the first frame the hub sends on every chat connection,
+// before anything else, and again whenever its content changes on an open
+// socket. The browser offers only what it says, and treats every capability
+// as absent until one has arrived.
+type HelloFrame struct {
+	Type         string       `json:"type"` // FrameHello
+	Capabilities Capabilities `json:"capabilities"`
+}
+
+// Capabilities says what the hub supports for this caller on this connection.
+// Every field reflects the hub's real state: a command the hub would refuse
+// is false here, so the interface and the hub cannot disagree silently.
+type Capabilities struct {
+	// CommandStatus: command.status answers with a command's stored ack.
+	CommandStatus bool `json:"commandStatus"`
+	// PlanMode: a thread may be created in, or switched to, plan mode.
+	PlanMode bool `json:"planMode"`
+	// Steer: message.send may use mode "steer".
+	Steer bool `json:"steer"`
+	// QueueEdit: queue.edit is carried out.
+	QueueEdit bool `json:"queueEdit"`
+	// Attachments: message.send may carry attachments.
+	Attachments bool `json:"attachments"`
+	// ApproveHere: this caller, on this connection, may answer approvals now
+	// (Caller.MayApprove). The hub sends a new hello when it changes.
+	ApproveHere bool `json:"approveHere"`
+	// Approval says why, so the page can offer the right next step. One of
+	// the Approval* values. ApproveHere is true exactly when it is
+	// ApprovalHere.
+	Approval string `json:"approval"`
+	// Models are the model aliases the picker may offer.
+	Models []string `json:"models"`
+}
+
+// Why a caller may or may not answer approvals on this connection.
+const (
+	// ApprovalHere: this connection may answer approvals now.
+	ApprovalHere = "here"
+	// ApprovalConfirm: this device is enrolled and eligible, but has no
+	// valid person session: the page offers "Confirm it is you", then
+	// reconnects.
+	ApprovalConfirm = "confirm"
+	// ApprovalEnrol: this device is not enrolled but could be (it runs no
+	// agents and the caller is an admin): the page offers "Enrol this
+	// device", which needs a one-time code from the operator command.
+	ApprovalEnrol = "enrol"
+	// ApprovalOtherDevice: this device can never approve here (it runs
+	// agents, or it is not enrolled and the caller cannot enrol it): the page
+	// points to an enrolled device, or to an admin.
+	ApprovalOtherDevice = "other_device"
+	// ApprovalPaused: approvals are off for the whole install until an
+	// admin resolves something (an unverified machine): no device can
+	// approve, and confirming would not help.
+	ApprovalPaused = "paused"
+)
+
+// Outcomes of a command.status lookup.
+const (
+	// StatusFound: Ack is the stored outcome of the command, exactly as
+	// first returned.
+	StatusFound = "found"
+	// StatusNone: the hub holds no receipt for that client id from this
+	// caller. The command may never have arrived, or its receipt expired:
+	// the outcome stays uncertain.
+	StatusNone = "none"
+	// StatusError: the lookup itself failed. Nothing is known; ask again.
+	StatusError = "error"
+)
+
+// CommandStatusFrame answers a command.status request. It is a separate
+// frame from Ack on purpose: see CmdCommandStatus.
+type CommandStatusFrame struct {
+	Type     string `json:"type"` // FrameCommandStatus
+	ClientID string `json:"clientId"`
+	State    string `json:"state"`           // StatusFound | StatusNone | StatusError
+	Ack      *Ack   `json:"ack,omitempty"`   // set exactly when State is StatusFound
+	Error    string `json:"error,omitempty"` // set when State is StatusError
 }

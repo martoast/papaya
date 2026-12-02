@@ -1,0 +1,414 @@
+// One view per item type (docs/chat/04-chat-ui.md 4.2). Each takes the
+// entry (an item, or a streaming overlay shaped like one) and renders text
+// nodes only. Approval, question and plan cards show their state here; their
+// buttons and keys come in U5.
+
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
+import { Markdown } from '../markdown/Markdown.jsx'
+import { formatElapsed } from '../helpers/tick.js'
+import { Elapsed, Spinner, Toggle, WithBody } from './bits.jsx'
+import { TimelineCtx } from './context.js'
+import { RequestCard } from '../requests/RequestCard.jsx'
+
+const str = (v) => (typeof v === 'string' ? v : '')
+const num = (v) => (Number.isFinite(v) ? v : 0)
+const firstLine = (text) => str(text).split('\n').find((l) => l.trim()) ?? ''
+const words = (text, n = 12) => {
+  const w = str(text).trim().split(/\s+/)
+  return w.length > n ? `${w.slice(0, n).join(' ')}…` : w.join(' ')
+}
+const size = (bytes) => {
+  const b = num(bytes)
+  if (b < 1024) return `${b} B`
+  if (b < 1024 * 1024) return `${Math.round(b / 1024)} KB`
+  return `${(b / 1024 / 1024).toFixed(1)} MB`
+}
+const duration = (e) => (e.startedAt && e.completedAt ? formatElapsed(e.completedAt - e.startedAt) : '')
+// The ticker passes now - since; before `since` that is the time remaining.
+const remaining = (ms) => formatElapsed(Math.max(0, -ms))
+const clockTime = (ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+
+// ---------------------------------------------------------------- messages
+
+const FOLD_AT_REM = 22 // folds only when it at least doubles what is shown (14.3)
+
+function Attachments({ list }) {
+  if (!Array.isArray(list) || !list.length) return null
+  return (
+    <ul class="chat-attachments">
+      {list.map((a, i) => (
+        <li key={a?.id ?? i} class="chat-chip" title={str(a?.name)}>
+          <span class="chat-chip-name">{str(a?.name) || 'file'}</span>
+          {a?.size ? <span class="chat-chip-size">{size(a.size)}</span> : null}
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+function UserBubble({ entry }) {
+  const p = entry.payload ?? {}
+  const body = useRef(null)
+  const [long, setLong] = useState(false)
+  const [open, setOpen] = useState(false)
+  useLayoutEffect(() => {
+    const el = body.current
+    if (!el) return
+    const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16
+    setLong(el.scrollHeight >= FOLD_AT_REM * rem)
+  }, [p.text])
+  return (
+    <div class="chat-user">
+      <div class="chat-bubble" data-folded={long && !open ? 'true' : undefined}>
+        <div class="chat-bubble-body" ref={body}>
+          <Markdown text={str(p.text)} breaks />
+        </div>
+        {long ? (
+          <button type="button" class="chat-link chat-fold-more" aria-expanded={open ? 'true' : 'false'} onClick={() => setOpen(!open)}>
+            {open ? 'Show less' : 'Show full message'}
+          </button>
+        ) : null}
+      </div>
+      <Attachments list={p.attachments} />
+      {p.intent === 'steer' || p.intent === 'queued' ? <span class="chat-meta">{p.intent === 'steer' ? 'Steer' : 'Queued'}</span> : null}
+    </div>
+  )
+}
+
+/** A message from another agent: one folded line that opens. */
+function AgentMail({ entry, sender }) {
+  const ctx = useContext(TimelineCtx)
+  const [open, setOpen] = useState(false)
+  const p = entry.payload ?? {}
+  const to = ctx.store.selectThread(ctx.threadId)?.name || 'this thread'
+  const openSender = () => {
+    if (sender.threadId) document.dispatchEvent(new CustomEvent('papaya:open-thread', { detail: { threadId: sender.threadId } }))
+  }
+  return (
+    <div class="chat-mail">
+      <Toggle open={open} onToggle={() => setOpen(!open)}>
+        <span class="chat-mail-who">
+          {str(sender.name) || 'An agent'} → {to}
+        </span>
+        {open ? null : <span class="chat-mail-first">: {words(p.text)}</span>}
+      </Toggle>
+      {open ? (
+        <div class="chat-mail-body">
+          <Markdown text={str(p.text)} breaks />
+          {sender.threadId ? (
+            <button type="button" class="chat-link" onClick={openSender}>
+              Open {str(sender.name) || 'the sender'}'s thread
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+function UserMessage({ entry }) {
+  const sender = entry.payload?.sender
+  if (sender?.kind === 'agent') return <AgentMail entry={entry} sender={sender} />
+  return <UserBubble entry={entry} />
+}
+
+function AssistantText({ entry }) {
+  return <Markdown text={str(entry.payload?.text)} id={entry.id} streaming={entry.overlay === true || entry.streaming === true} />
+}
+
+function Thinking({ entry }) {
+  const [open, setOpen] = useState(false)
+  const text = str(entry.payload?.text)
+  const live = entry.overlay === true || entry.status === 'running'
+  return (
+    <div class="chat-thinking">
+      <Toggle open={open} onToggle={() => setOpen(!open)}>
+        <span class="chat-muted">{text ? words(firstLine(text)) : live ? 'Thinking…' : 'Thought'}</span>
+      </Toggle>
+      {open ? <WithBody entry={entry}>{(item) => <div class="chat-thinking-body">{str(item.payload?.text)}</div>}</WithBody> : null}
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------- work
+
+const WORK = {
+  command: { icon: '$', verb: (e, live) => (live ? 'Running' : 'Ran'), target: (p) => firstLine(p.description) || firstLine(p.input), code: true },
+  file_change: {
+    icon: '±',
+    verb: (e) => ({ create: 'Created', delete: 'Deleted' })[e.payload?.kind] ?? 'Edited',
+    target: (p) => str(p.path),
+    extra: (p) => `+${num(p.additions)} −${num(p.deletions)}`,
+  },
+  file_read: { icon: '▤', verb: (e, live) => (live ? 'Reading' : 'Read'), target: (p) => (p.range ? `${str(p.path)} ${str(p.range)}` : str(p.path)) },
+  search: {
+    icon: '⌕',
+    verb: (e, live) => (live ? 'Searching' : 'Searched'),
+    target: (p) => str(p.pattern),
+    extra: (p) => (Number.isFinite(p.resultCount) ? `${p.resultCount} found` : ''),
+  },
+  web: {
+    icon: '◍',
+    verb: (e, live) => (e.payload?.url ? (live ? 'Fetching' : 'Fetched') : live ? 'Searching the web' : 'Searched the web'),
+    target: (p) => str(p.url) || str(p.query),
+  },
+  tool: { icon: '⚙', verb: (e, live) => (live ? 'Using' : 'Used'), target: (p) => (p.server ? `${str(p.server)}: ${str(p.name)}` : str(p.name)) },
+}
+
+function pretty(raw) {
+  if (raw === undefined || raw === null) return ''
+  if (typeof raw === 'string') return raw
+  try {
+    return JSON.stringify(raw, null, 2)
+  } catch {
+    return String(raw)
+  }
+}
+
+function DiffText({ text }) {
+  return (
+    <pre class="chat-pre chat-diff">
+      {str(text)
+        .split('\n')
+        .map((line, i) => (
+          <span key={i} class={line.startsWith('+') ? 'chat-diff-add' : line.startsWith('-') ? 'chat-diff-del' : line.startsWith('@@') ? 'chat-diff-hunk' : undefined}>
+            {line}
+            {'\n'}
+          </span>
+        ))}
+    </pre>
+  )
+}
+
+function WorkDetail({ item }) {
+  const p = item.payload ?? {}
+  switch (item.type) {
+    case 'command':
+      return (
+        <div class="chat-detail">
+          <pre class="chat-pre chat-code">{str(p.input)}</pre>
+          {p.output ? <pre class="chat-pre">{p.truncated ? `…\n${str(p.output)}` : str(p.output)}</pre> : <p class="chat-muted">{item.status === 'running' ? 'Output appears when it finishes.' : 'No output.'}</p>}
+          {Number.isInteger(p.exitCode) ? <p class="chat-meta">exit {p.exitCode}</p> : null}
+        </div>
+      )
+    case 'file_change':
+      return <div class="chat-detail">{p.diff ? <DiffText text={p.diff} /> : <p class="chat-muted">{str(p.path)}</p>}</div>
+    case 'tool':
+      return (
+        <div class="chat-detail">
+          {p.input !== undefined ? <pre class="chat-pre chat-code">{pretty(p.input)}</pre> : null}
+          {p.output ? <pre class="chat-pre">{str(p.output)}</pre> : null}
+        </div>
+      )
+    default:
+      return (
+        <div class="chat-detail">
+          <p class="chat-muted">{[str(p.path) || str(p.url) || str(p.query), str(p.range), str(p.pattern)].filter(Boolean).join(' · ')}</p>
+        </div>
+      )
+  }
+}
+
+function WorkRow({ entry }) {
+  const [open, setOpen] = useState(false)
+  const kind = WORK[entry.type]
+  const p = entry.payload ?? {}
+  const live = entry.status === 'running' || entry.status === 'pending'
+  const failed = entry.status === 'failed' || p.failed === true || (Number.isInteger(p.exitCode) && p.exitCode !== 0)
+  const extra = kind.extra?.(p) ?? ''
+  return (
+    <div class="chat-work" data-live={live ? 'true' : undefined}>
+      <Toggle open={open} onToggle={() => setOpen(!open)} class="chat-work-line">
+        <span class="chat-work-icon" aria-hidden="true">
+          {kind.icon}
+        </span>
+        <span class="chat-work-verb">{kind.verb(entry, live)}</span>
+        <span class={kind.code ? 'chat-work-target chat-inline-code' : 'chat-work-target'}>{kind.target(p)}</span>
+        {extra ? <span class="chat-meta">{extra}</span> : null}
+        <span class="chat-work-end">
+          {live && entry.startedAt ? (
+            <span class="chat-meta">
+              <Spinner /> <Elapsed since={entry.startedAt} />
+            </span>
+          ) : (
+            <span class="chat-meta">{duration(entry)}</span>
+          )}
+          {failed ? (
+            <span class="chat-mark chat-mark-failed" title="Failed">
+              ✕<span class="chat-sr">failed</span>
+            </span>
+          ) : entry.status === 'waiting' ? (
+            <span class="chat-mark chat-mark-waiting">needs approval</span>
+          ) : null}
+        </span>
+      </Toggle>
+      {open ? <WithBody entry={entry}>{(item) => <WorkDetail item={item} />}</WithBody> : null}
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------- cards
+
+const TODO_MARK = { completed: '✓', in_progress: '▸', pending: '○' }
+
+function TodoList({ entry }) {
+  const steps = Array.isArray(entry.payload?.steps) ? entry.payload.steps : []
+  return (
+    <div class="chat-card chat-todo">
+      <p class="chat-card-title">
+        Todo · {steps.filter((s) => s?.status === 'completed').length} of {steps.length} done
+      </p>
+      <ul>
+        {steps.map((s, i) => (
+          <li key={i} data-status={str(s?.status)}>
+            <span class="chat-todo-mark" aria-hidden="true">
+              {TODO_MARK[s?.status] ?? '○'}
+            </span>
+            <span class="chat-sr">{str(s?.status).replace('_', ' ')}: </span>
+            {str(s?.text)}
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+function Subagent({ entry, row }) {
+  const ctx = useContext(TimelineCtx)
+  const p = entry.payload ?? {}
+  const open = row?.open === true
+  const live = entry.status === 'running'
+  return (
+    <div class="chat-subagent">
+      <Toggle open={open} onToggle={() => ctx.toggle(`s:${entry.id}`)}>
+        <span class="chat-work-verb">{str(p.name) || 'Subagent'}</span>
+        <span class="chat-work-target">{words(firstLine(p.prompt), 10)}</span>
+        {live && entry.startedAt ? (
+          <span class="chat-meta">
+            <Spinner /> <Elapsed since={entry.startedAt} />
+          </span>
+        ) : (
+          <span class="chat-meta">{duration(entry)}</span>
+        )}
+      </Toggle>
+      {live && p.progress ? <p class="chat-meta">{str(p.progress)}</p> : null}
+      {open && p.result ? <div class="chat-subagent-result">{str(p.result)}</div> : null}
+    </div>
+  )
+}
+
+function Notice({ entry }) {
+  const p = entry.payload ?? {}
+  return <p class={`chat-notice chat-notice-${p.level === 'warn' ? 'warn' : 'info'}`}>{str(p.text)}</p>
+}
+
+function ErrorRow({ entry }) {
+  const p = entry.payload ?? {}
+  const r = p.retry
+  const retryAt = r && Number.isFinite(r.delayMs) && entry.updatedAt ? entry.updatedAt + r.delayMs : null
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (!retryAt || retryAt <= Date.now()) return
+    const t = setTimeout(() => setNow(Date.now()), retryAt - Date.now() + 50)
+    return () => clearTimeout(t)
+  }, [retryAt])
+  const counter = r && Number.isFinite(r.attempt) ? ` (${r.attempt}${r.max ? ` of ${r.max}` : ''})` : ''
+  return (
+    <div class="chat-error" role="alert">
+      <p>{str(p.message) || 'Something failed'}</p>
+      {retryAt && retryAt > now ? (
+        <p class="chat-meta">
+          retrying in <Elapsed since={retryAt} format={remaining} />
+          {counter}
+        </p>
+      ) : r ? (
+        <p class="chat-meta">retried{counter}</p>
+      ) : null}
+      {p.resetAt ? <p class="chat-meta">Limit resets at {clockTime(p.resetAt)}</p> : null}
+    </div>
+  )
+}
+
+function Compaction({ entry }) {
+  const p = entry.payload ?? {}
+  const k = (n) => `${Math.round(num(n) / 1000)}k`
+  return (
+    <div class="chat-divider" role="separator">
+      <span>{p.beforeTokens ? `Context compacted ${k(p.beforeTokens)} → ${k(p.afterTokens)} tokens` : 'Context compacted'}</span>
+    </div>
+  )
+}
+
+function Checkpoint({ entry }) {
+  const [open, setOpen] = useState(false)
+  const files = Array.isArray(entry.payload?.files) ? entry.payload.files : []
+  const add = files.reduce((n, f) => n + num(f?.additions), 0)
+  const del = files.reduce((n, f) => n + num(f?.deletions), 0)
+  return (
+    <div class="chat-checkpoint">
+      <Toggle open={open} onToggle={() => setOpen(!open)}>
+        <span>
+          {files.length} file{files.length === 1 ? '' : 's'} changed
+        </span>
+        <span class="chat-diff-add">+{add}</span>
+        <span class="chat-diff-del">−{del}</span>
+      </Toggle>
+      {open ? (
+        <ul class="chat-files">
+          {files.map((f, i) => (
+            <li key={i}>
+              <span class="chat-inline-code">{str(f?.path)}</span> <span class="chat-diff-add">+{num(f?.additions)}</span> <span class="chat-diff-del">−{num(f?.deletions)}</span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  )
+}
+
+function Interrupt({ entry }) {
+  const p = entry.payload ?? {}
+  return <p class="chat-notice">{!p.done ? 'Stopping…' : p.forced ? 'Force stopped' : p.by && p.by !== 'owner' && p.by !== 'you' ? `Stopped by ${str(p.by)}` : 'You stopped'}</p>
+}
+
+function AgentMessageItem({ entry }) {
+  // Not an item type the hub sends (a message from an agent is a user_message
+  // with an agent sender); kept so an older log still shows something.
+  const p = entry.payload ?? {}
+  return <p class="chat-notice">Message from {str(p.from) || 'an agent'}</p>
+}
+
+// Approval, plan and question cards answer through requests/ (U5).
+function RequestItem({ entry }) {
+  return <RequestCard entry={entry} ctx={useContext(TimelineCtx)} />
+}
+
+function Unknown({ entry }) {
+  return <p class="chat-notice chat-muted">{str(entry.type)}</p>
+}
+
+export const VIEWS = {
+  user_message: UserMessage,
+  assistant_message: AssistantText,
+  reasoning: Thinking,
+  command: WorkRow,
+  file_change: WorkRow,
+  file_read: WorkRow,
+  search: WorkRow,
+  web: WorkRow,
+  tool: WorkRow,
+  todo_list: TodoList,
+  plan: RequestItem,
+  approval: RequestItem,
+  question: RequestItem,
+  subagent: Subagent,
+  notice: Notice,
+  error: ErrorRow,
+  compaction: Compaction,
+  checkpoint: Checkpoint,
+  interrupt: Interrupt,
+  agent_message: AgentMessageItem,
+}
+
+/** The view for an item type; unknown types get a plain line. */
+export const viewFor = (type) => VIEWS[type] ?? Unknown

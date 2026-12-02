@@ -79,6 +79,12 @@ export function wireUploads({ overlayEl, progressEl, barEl, getActiveTab, getTab
   // progress bar, and their injected paths would interleave at the shell cursor.
   async function sendAll(entries, target = null) {
     const tab = target || getActiveTab()
+    // A chat thread takes attachments through its composer, which needs the
+    // hub's attachment store (docs/chat S3); never send them to a terminal.
+    if (tab?.kind === 'chat') {
+      onNotice?.('Attachments in chat are not available yet', 'error')
+      return
+    }
     if (!tab) {
       onNotice?.('open a session before uploading', 'error')
       return

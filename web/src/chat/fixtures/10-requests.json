@@ -1,0 +1,1638 @@
+{
+ "about": "Requests answered every way the cards allow: an approval denied by typing a reply, one withdrawn by the agent, one always allowed for the session, a two-part question (a key, then a typed answer), a plan approved, and an answer that could not reach the agent.",
+ "note": "Every _expect is exactly what the cards and the composer send. The forbidden (not an enrolled device) and already-answered outcomes are driven with refuseNext on the mock.",
+ "frames": [
+  {
+   "at": 0,
+   "frame": {
+    "type": "thread.snapshot",
+    "threadId": "t_demo1",
+    "seq": 0,
+    "thread": {
+     "id": "t_demo1",
+     "owner": "owner@example.com",
+     "name": "Robin",
+     "title": "Speed up the install",
+     "machine": "hub",
+     "sshUser": "dev",
+     "cwd": "/home/dev/projects/demo",
+     "branch": "main",
+     "agent": "claude",
+     "model": "claude-opus-5-5",
+     "permMode": "supervised",
+     "nativeOpened": true,
+     "status": "idle",
+     "lastSeq": 0,
+     "contextTokens": 41200,
+     "contextWindow": 200000,
+     "createdAt": 1764655200000,
+     "updatedAt": 1764655200000
+    },
+    "runs": [],
+    "items": [],
+    "requests": []
+   }
+  },
+  {
+   "at": 0,
+   "frame": {
+    "type": "thread.synced",
+    "threadId": "t_demo1",
+    "seq": 0
+   }
+  },
+  {
+   "at": 200,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 1,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "u1",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000000,
+      "type": "user_message",
+      "status": "completed",
+      "payload": {
+       "text": "Make the install faster.",
+       "intent": "turn",
+       "sender": {
+        "kind": "human",
+        "login": "owner@example.com"
+       }
+      },
+      "updatedAt": 1764655200200
+     }
+    }
+   }
+  },
+  {
+   "at": 250,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 2,
+    "event": {
+     "kind": "run",
+     "payload": {
+      "id": "r_1",
+      "threadId": "t_demo1",
+      "ordinal": 1,
+      "userItemId": "u1",
+      "status": "running",
+      "origin": "human",
+      "hop": 0,
+      "requestedAt": 1764655200000,
+      "startedAt": 1764655200250
+     }
+    }
+   }
+  },
+  {
+   "at": 260,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 3,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_demo1",
+      "owner": "owner@example.com",
+      "name": "Robin",
+      "title": "Speed up the install",
+      "machine": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "running",
+      "lastSeq": 3,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655200260,
+      "activeRunId": "r_1"
+     }
+    }
+   }
+  },
+  {
+   "at": 560,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 4,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:approval:a1",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000200,
+      "type": "approval",
+      "status": "waiting",
+      "payload": {
+       "requestId": "a_1",
+       "kind": "command",
+       "title": "Run a command",
+       "detail": "rm -rf node_modules && npm install",
+       "reason": "This command is not in the allow list.",
+       "toolName": "Bash",
+       "input": {
+        "command": "rm -rf node_modules && npm install"
+       },
+       "options": [
+        {
+         "id": "allow",
+         "label": "Allow"
+        },
+        {
+         "id": "deny",
+         "label": "Deny"
+        }
+       ]
+      },
+      "updatedAt": 1764655200560
+     }
+    }
+   }
+  },
+  {
+   "at": 570,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 5,
+    "event": {
+     "kind": "request",
+     "payload": {
+      "id": "a_1",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "itemId": "claude:approval:a1",
+      "kind": "command",
+      "status": "pending",
+      "payload": {
+       "requestId": "a_1",
+       "kind": "command",
+       "title": "Run a command",
+       "detail": "rm -rf node_modules && npm install",
+       "reason": "This command is not in the allow list.",
+       "toolName": "Bash",
+       "input": {
+        "command": "rm -rf node_modules && npm install"
+       },
+       "options": [
+        {
+         "id": "allow",
+         "label": "Allow"
+        },
+        {
+         "id": "deny",
+         "label": "Deny"
+        }
+       ]
+      },
+      "createdAt": 1764655201000
+     }
+    }
+   }
+  },
+  {
+   "at": 580,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 6,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_demo1",
+      "owner": "owner@example.com",
+      "name": "Robin",
+      "title": "Speed up the install",
+      "machine": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "waiting",
+      "lastSeq": 6,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655200580,
+      "pendingRequestId": "a_1",
+      "pendingKind": "approval",
+      "activeRunId": "r_1"
+     }
+    }
+   }
+  },
+  {
+   "at": 880,
+   "frame": {
+    "type": "_expect",
+    "command": {
+     "type": "request.respond",
+     "clientId": "c1",
+     "requestId": "a_1",
+     "decision": "deny",
+     "feedback": "Use npm ci instead."
+    }
+   }
+  },
+  {
+   "at": 980,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 7,
+    "event": {
+     "kind": "request",
+     "payload": {
+      "id": "a_1",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "itemId": "claude:approval:a1",
+      "kind": "command",
+      "status": "resolved",
+      "payload": {
+       "requestId": "a_1",
+       "kind": "command",
+       "title": "Run a command",
+       "detail": "rm -rf node_modules && npm install",
+       "reason": "This command is not in the allow list.",
+       "toolName": "Bash",
+       "input": {
+        "command": "rm -rf node_modules && npm install"
+       },
+       "options": [
+        {
+         "id": "allow",
+         "label": "Allow"
+        },
+        {
+         "id": "deny",
+         "label": "Deny"
+        }
+       ]
+      },
+      "createdAt": 1764655201000,
+      "answer": {
+       "decision": "deny",
+       "feedback": "Use npm ci instead."
+      },
+      "answeredBy": "owner@example.com",
+      "resolvedAt": 1764655200980
+     }
+    }
+   }
+  },
+  {
+   "at": 990,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 8,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:approval:a1",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000200,
+      "type": "approval",
+      "status": "completed",
+      "payload": {
+       "requestId": "a_1",
+       "kind": "command",
+       "title": "Run a command",
+       "detail": "rm -rf node_modules && npm install",
+       "reason": "This command is not in the allow list.",
+       "toolName": "Bash",
+       "input": {
+        "command": "rm -rf node_modules && npm install"
+       },
+       "options": [
+        {
+         "id": "allow",
+         "label": "Allow"
+        },
+        {
+         "id": "deny",
+         "label": "Deny"
+        }
+       ],
+       "decision": "deny",
+       "by": "owner@example.com",
+       "feedback": "Use npm ci instead."
+      },
+      "updatedAt": 1764655200990
+     }
+    }
+   }
+  },
+  {
+   "at": 1000,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 9,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_demo1",
+      "owner": "owner@example.com",
+      "name": "Robin",
+      "title": "Speed up the install",
+      "machine": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "running",
+      "lastSeq": 9,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655201000,
+      "pendingRequestId": "",
+      "pendingKind": "",
+      "activeRunId": "r_1"
+     }
+    }
+   }
+  },
+  {
+   "at": 1300,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 10,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:approval:a2",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000300,
+      "type": "approval",
+      "status": "waiting",
+      "payload": {
+       "requestId": "a_2",
+       "kind": "file-change",
+       "title": "Edit package.json",
+       "detail": "-    \"install\": \"npm install\"\n+    \"install\": \"npm ci\"",
+       "toolName": "Edit",
+       "options": [
+        {
+         "id": "allow",
+         "label": "Allow"
+        },
+        {
+         "id": "deny",
+         "label": "Deny"
+        }
+       ]
+      },
+      "updatedAt": 1764655201300
+     }
+    }
+   }
+  },
+  {
+   "at": 1310,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 11,
+    "event": {
+     "kind": "request",
+     "payload": {
+      "id": "a_2",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "itemId": "claude:approval:a2",
+      "kind": "file-change",
+      "status": "pending",
+      "payload": {
+       "requestId": "a_2",
+       "kind": "file-change",
+       "title": "Edit package.json",
+       "detail": "-    \"install\": \"npm install\"\n+    \"install\": \"npm ci\"",
+       "toolName": "Edit",
+       "options": [
+        {
+         "id": "allow",
+         "label": "Allow"
+        },
+        {
+         "id": "deny",
+         "label": "Deny"
+        }
+       ]
+      },
+      "createdAt": 1764655201000
+     }
+    }
+   }
+  },
+  {
+   "at": 1320,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 12,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_demo1",
+      "owner": "owner@example.com",
+      "name": "Robin",
+      "title": "Speed up the install",
+      "machine": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "waiting",
+      "lastSeq": 12,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655201320,
+      "pendingRequestId": "a_2",
+      "pendingKind": "approval",
+      "activeRunId": "r_1"
+     }
+    }
+   }
+  },
+  {
+   "at": 2120,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 13,
+    "event": {
+     "kind": "request",
+     "payload": {
+      "id": "a_2",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "itemId": "claude:approval:a2",
+      "kind": "file-change",
+      "status": "cancelled",
+      "payload": {
+       "requestId": "a_2",
+       "kind": "file-change",
+       "title": "Edit package.json",
+       "detail": "-    \"install\": \"npm install\"\n+    \"install\": \"npm ci\"",
+       "toolName": "Edit",
+       "options": [
+        {
+         "id": "allow",
+         "label": "Allow"
+        },
+        {
+         "id": "deny",
+         "label": "Deny"
+        }
+       ]
+      },
+      "createdAt": 1764655201000,
+      "resolvedAt": 1764655202120
+     }
+    }
+   }
+  },
+  {
+   "at": 2130,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 14,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:approval:a2",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000300,
+      "type": "approval",
+      "status": "cancelled",
+      "payload": {
+       "requestId": "a_2",
+       "kind": "file-change",
+       "title": "Edit package.json",
+       "detail": "-    \"install\": \"npm install\"\n+    \"install\": \"npm ci\"",
+       "toolName": "Edit",
+       "options": [
+        {
+         "id": "allow",
+         "label": "Allow"
+        },
+        {
+         "id": "deny",
+         "label": "Deny"
+        }
+       ]
+      },
+      "updatedAt": 1764655202130
+     }
+    }
+   }
+  },
+  {
+   "at": 2140,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 15,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_demo1",
+      "owner": "owner@example.com",
+      "name": "Robin",
+      "title": "Speed up the install",
+      "machine": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "running",
+      "lastSeq": 15,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655202140,
+      "pendingRequestId": "",
+      "pendingKind": "",
+      "activeRunId": "r_1"
+     }
+    }
+   }
+  },
+  {
+   "at": 2440,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 16,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:approval:a3",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000400,
+      "type": "approval",
+      "status": "waiting",
+      "payload": {
+       "requestId": "a_3",
+       "kind": "command",
+       "title": "Run a command",
+       "detail": "npm ci",
+       "toolName": "Bash",
+       "input": {
+        "command": "npm ci"
+       },
+       "options": [
+        {
+         "id": "allow",
+         "label": "Allow"
+        },
+        {
+         "id": "allow_session",
+         "label": "Always allow this session"
+        },
+        {
+         "id": "deny",
+         "label": "Deny"
+        }
+       ]
+      },
+      "updatedAt": 1764655202440
+     }
+    }
+   }
+  },
+  {
+   "at": 2450,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 17,
+    "event": {
+     "kind": "request",
+     "payload": {
+      "id": "a_3",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "itemId": "claude:approval:a3",
+      "kind": "command",
+      "status": "pending",
+      "payload": {
+       "requestId": "a_3",
+       "kind": "command",
+       "title": "Run a command",
+       "detail": "npm ci",
+       "toolName": "Bash",
+       "input": {
+        "command": "npm ci"
+       },
+       "options": [
+        {
+         "id": "allow",
+         "label": "Allow"
+        },
+        {
+         "id": "allow_session",
+         "label": "Always allow this session"
+        },
+        {
+         "id": "deny",
+         "label": "Deny"
+        }
+       ]
+      },
+      "createdAt": 1764655201000
+     }
+    }
+   }
+  },
+  {
+   "at": 2460,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 18,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_demo1",
+      "owner": "owner@example.com",
+      "name": "Robin",
+      "title": "Speed up the install",
+      "machine": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "waiting",
+      "lastSeq": 18,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655202460,
+      "pendingRequestId": "a_3",
+      "pendingKind": "approval",
+      "activeRunId": "r_1"
+     }
+    }
+   }
+  },
+  {
+   "at": 2760,
+   "frame": {
+    "type": "_expect",
+    "command": {
+     "type": "request.respond",
+     "clientId": "c2",
+     "requestId": "a_3",
+     "decision": "allow_session"
+    }
+   }
+  },
+  {
+   "at": 2860,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 19,
+    "event": {
+     "kind": "request",
+     "payload": {
+      "id": "a_3",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "itemId": "claude:approval:a3",
+      "kind": "command",
+      "status": "resolved",
+      "payload": {
+       "requestId": "a_3",
+       "kind": "command",
+       "title": "Run a command",
+       "detail": "npm ci",
+       "toolName": "Bash",
+       "input": {
+        "command": "npm ci"
+       },
+       "options": [
+        {
+         "id": "allow",
+         "label": "Allow"
+        },
+        {
+         "id": "allow_session",
+         "label": "Always allow this session"
+        },
+        {
+         "id": "deny",
+         "label": "Deny"
+        }
+       ]
+      },
+      "createdAt": 1764655201000,
+      "answer": {
+       "decision": "allow_session"
+      },
+      "answeredBy": "owner@example.com",
+      "resolvedAt": 1764655202860
+     }
+    }
+   }
+  },
+  {
+   "at": 2870,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 20,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:approval:a3",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000400,
+      "type": "approval",
+      "status": "completed",
+      "payload": {
+       "requestId": "a_3",
+       "kind": "command",
+       "title": "Run a command",
+       "detail": "npm ci",
+       "toolName": "Bash",
+       "input": {
+        "command": "npm ci"
+       },
+       "options": [
+        {
+         "id": "allow",
+         "label": "Allow"
+        },
+        {
+         "id": "allow_session",
+         "label": "Always allow this session"
+        },
+        {
+         "id": "deny",
+         "label": "Deny"
+        }
+       ],
+       "decision": "allow_session",
+       "by": "owner@example.com"
+      },
+      "updatedAt": 1764655202870
+     }
+    }
+   }
+  },
+  {
+   "at": 2880,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 21,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_demo1",
+      "owner": "owner@example.com",
+      "name": "Robin",
+      "title": "Speed up the install",
+      "machine": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "running",
+      "lastSeq": 21,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655202880,
+      "pendingRequestId": "",
+      "pendingKind": "",
+      "activeRunId": "r_1"
+     }
+    }
+   }
+  },
+  {
+   "at": 3180,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 22,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:question:q4",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000500,
+      "type": "question",
+      "status": "waiting",
+      "payload": {
+       "requestId": "q_4",
+       "questions": [
+        {
+         "header": "Manager",
+         "question": "Which package manager should the scripts use?",
+         "options": [
+          {
+           "label": "npm"
+          },
+          {
+           "label": "pnpm",
+           "description": "Fastest here"
+          },
+          {
+           "label": "yarn"
+          }
+         ]
+        },
+        {
+         "header": "Lint",
+         "question": "When should the lint run?",
+         "options": [
+          {
+           "label": "Before each commit"
+          },
+          {
+           "label": "In CI"
+          }
+         ]
+        }
+       ]
+      },
+      "updatedAt": 1764655203180
+     }
+    }
+   }
+  },
+  {
+   "at": 3190,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 23,
+    "event": {
+     "kind": "request",
+     "payload": {
+      "id": "q_4",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "itemId": "claude:question:q4",
+      "kind": "question",
+      "status": "pending",
+      "payload": {
+       "requestId": "q_4",
+       "questions": [
+        {
+         "header": "Manager",
+         "question": "Which package manager should the scripts use?",
+         "options": [
+          {
+           "label": "npm"
+          },
+          {
+           "label": "pnpm",
+           "description": "Fastest here"
+          },
+          {
+           "label": "yarn"
+          }
+         ]
+        },
+        {
+         "header": "Lint",
+         "question": "When should the lint run?",
+         "options": [
+          {
+           "label": "Before each commit"
+          },
+          {
+           "label": "In CI"
+          }
+         ]
+        }
+       ]
+      },
+      "createdAt": 1764655201000
+     }
+    }
+   }
+  },
+  {
+   "at": 3200,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 24,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_demo1",
+      "owner": "owner@example.com",
+      "name": "Robin",
+      "title": "Speed up the install",
+      "machine": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "waiting",
+      "lastSeq": 24,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655203200,
+      "pendingRequestId": "q_4",
+      "pendingKind": "question",
+      "activeRunId": "r_1"
+     }
+    }
+   }
+  },
+  {
+   "at": 3500,
+   "frame": {
+    "type": "_expect",
+    "command": {
+     "type": "request.respond",
+     "clientId": "c3",
+     "requestId": "q_4",
+     "answers": {
+      "Which package manager should the scripts use?": "pnpm",
+      "When should the lint run?": "Only on CI"
+     }
+    }
+   }
+  },
+  {
+   "at": 3600,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 25,
+    "event": {
+     "kind": "request",
+     "payload": {
+      "id": "q_4",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "itemId": "claude:question:q4",
+      "kind": "question",
+      "status": "resolved",
+      "payload": {
+       "requestId": "q_4",
+       "questions": [
+        {
+         "header": "Manager",
+         "question": "Which package manager should the scripts use?",
+         "options": [
+          {
+           "label": "npm"
+          },
+          {
+           "label": "pnpm",
+           "description": "Fastest here"
+          },
+          {
+           "label": "yarn"
+          }
+         ]
+        },
+        {
+         "header": "Lint",
+         "question": "When should the lint run?",
+         "options": [
+          {
+           "label": "Before each commit"
+          },
+          {
+           "label": "In CI"
+          }
+         ]
+        }
+       ]
+      },
+      "createdAt": 1764655201000,
+      "answer": {
+       "answers": {
+        "Which package manager should the scripts use?": "pnpm",
+        "When should the lint run?": "Only on CI"
+       }
+      },
+      "answeredBy": "owner@example.com",
+      "resolvedAt": 1764655203600
+     }
+    }
+   }
+  },
+  {
+   "at": 3610,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 26,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:question:q4",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000500,
+      "type": "question",
+      "status": "completed",
+      "payload": {
+       "requestId": "q_4",
+       "questions": [
+        {
+         "header": "Manager",
+         "question": "Which package manager should the scripts use?",
+         "options": [
+          {
+           "label": "npm"
+          },
+          {
+           "label": "pnpm",
+           "description": "Fastest here"
+          },
+          {
+           "label": "yarn"
+          }
+         ]
+        },
+        {
+         "header": "Lint",
+         "question": "When should the lint run?",
+         "options": [
+          {
+           "label": "Before each commit"
+          },
+          {
+           "label": "In CI"
+          }
+         ]
+        }
+       ],
+       "answers": {
+        "Which package manager should the scripts use?": "pnpm",
+        "When should the lint run?": "Only on CI"
+       },
+       "by": "owner@example.com"
+      },
+      "updatedAt": 1764655203610
+     }
+    }
+   }
+  },
+  {
+   "at": 3620,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 27,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_demo1",
+      "owner": "owner@example.com",
+      "name": "Robin",
+      "title": "Speed up the install",
+      "machine": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "running",
+      "lastSeq": 27,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655203620,
+      "pendingRequestId": "",
+      "pendingKind": "",
+      "activeRunId": "r_1"
+     }
+    }
+   }
+  },
+  {
+   "at": 3920,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 28,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:plan:p5",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000600,
+      "type": "plan",
+      "status": "waiting",
+      "payload": {
+       "markdown": "## Plan\n\n1. Switch the scripts to pnpm.\n2. Run the lint in CI only.\n3. Cache the store between runs.\n",
+       "requestId": "p_5"
+      },
+      "updatedAt": 1764655203920
+     }
+    }
+   }
+  },
+  {
+   "at": 3930,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 29,
+    "event": {
+     "kind": "request",
+     "payload": {
+      "id": "p_5",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "itemId": "claude:plan:p5",
+      "kind": "plan",
+      "status": "pending",
+      "payload": {
+       "markdown": "## Plan\n\n1. Switch the scripts to pnpm.\n2. Run the lint in CI only.\n3. Cache the store between runs.\n",
+       "requestId": "p_5"
+      },
+      "createdAt": 1764655201000
+     }
+    }
+   }
+  },
+  {
+   "at": 3940,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 30,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_demo1",
+      "owner": "owner@example.com",
+      "name": "Robin",
+      "title": "Speed up the install",
+      "machine": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "waiting",
+      "lastSeq": 30,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655203940,
+      "pendingRequestId": "p_5",
+      "pendingKind": "approval",
+      "activeRunId": "r_1"
+     }
+    }
+   }
+  },
+  {
+   "at": 4240,
+   "frame": {
+    "type": "_expect",
+    "command": {
+     "type": "request.respond",
+     "clientId": "c4",
+     "requestId": "p_5",
+     "decision": "allow"
+    }
+   }
+  },
+  {
+   "at": 4340,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 31,
+    "event": {
+     "kind": "request",
+     "payload": {
+      "id": "p_5",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "itemId": "claude:plan:p5",
+      "kind": "plan",
+      "status": "resolved",
+      "payload": {
+       "markdown": "## Plan\n\n1. Switch the scripts to pnpm.\n2. Run the lint in CI only.\n3. Cache the store between runs.\n",
+       "requestId": "p_5"
+      },
+      "createdAt": 1764655201000,
+      "answer": {
+       "decision": "allow"
+      },
+      "answeredBy": "owner@example.com",
+      "resolvedAt": 1764655204340
+     }
+    }
+   }
+  },
+  {
+   "at": 4350,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 32,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:plan:p5",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000600,
+      "type": "plan",
+      "status": "completed",
+      "payload": {
+       "markdown": "## Plan\n\n1. Switch the scripts to pnpm.\n2. Run the lint in CI only.\n3. Cache the store between runs.\n",
+       "requestId": "p_5",
+       "decision": "allow"
+      },
+      "updatedAt": 1764655204350
+     }
+    }
+   }
+  },
+  {
+   "at": 4360,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 33,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_demo1",
+      "owner": "owner@example.com",
+      "name": "Robin",
+      "title": "Speed up the install",
+      "machine": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "running",
+      "lastSeq": 33,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655204360,
+      "pendingRequestId": "",
+      "pendingKind": "",
+      "activeRunId": "r_1"
+     }
+    }
+   }
+  },
+  {
+   "at": 4660,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 34,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:approval:a6",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000700,
+      "type": "approval",
+      "status": "waiting",
+      "payload": {
+       "requestId": "a_6",
+       "kind": "command",
+       "title": "Run a command",
+       "detail": "pnpm install",
+       "toolName": "Bash",
+       "input": {
+        "command": "pnpm install"
+       },
+       "options": [
+        {
+         "id": "allow",
+         "label": "Allow"
+        },
+        {
+         "id": "deny",
+         "label": "Deny"
+        }
+       ]
+      },
+      "updatedAt": 1764655204660
+     }
+    }
+   }
+  },
+  {
+   "at": 4670,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 35,
+    "event": {
+     "kind": "request",
+     "payload": {
+      "id": "a_6",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "itemId": "claude:approval:a6",
+      "kind": "command",
+      "status": "pending",
+      "payload": {
+       "requestId": "a_6",
+       "kind": "command",
+       "title": "Run a command",
+       "detail": "pnpm install",
+       "toolName": "Bash",
+       "input": {
+        "command": "pnpm install"
+       },
+       "options": [
+        {
+         "id": "allow",
+         "label": "Allow"
+        },
+        {
+         "id": "deny",
+         "label": "Deny"
+        }
+       ]
+      },
+      "createdAt": 1764655201000
+     }
+    }
+   }
+  },
+  {
+   "at": 4680,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 36,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_demo1",
+      "owner": "owner@example.com",
+      "name": "Robin",
+      "title": "Speed up the install",
+      "machine": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "waiting",
+      "lastSeq": 36,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655204680,
+      "pendingRequestId": "a_6",
+      "pendingKind": "approval",
+      "activeRunId": "r_1"
+     }
+    }
+   }
+  },
+  {
+   "at": 4980,
+   "frame": {
+    "type": "_expect",
+    "command": {
+     "type": "request.respond",
+     "clientId": "c5",
+     "requestId": "a_6",
+     "decision": "allow"
+    }
+   }
+  },
+  {
+   "at": 5080,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 37,
+    "event": {
+     "kind": "request",
+     "payload": {
+      "id": "a_6",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "itemId": "claude:approval:a6",
+      "kind": "command",
+      "status": "undeliverable",
+      "payload": {
+       "requestId": "a_6",
+       "kind": "command",
+       "title": "Run a command",
+       "detail": "pnpm install",
+       "toolName": "Bash",
+       "input": {
+        "command": "pnpm install"
+       },
+       "options": [
+        {
+         "id": "allow",
+         "label": "Allow"
+        },
+        {
+         "id": "deny",
+         "label": "Deny"
+        }
+       ]
+      },
+      "createdAt": 1764655201000,
+      "answer": {
+       "decision": "allow"
+      },
+      "answeredBy": "owner@example.com",
+      "resolvedAt": 1764655205080
+     }
+    }
+   }
+  },
+  {
+   "at": 5090,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 38,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_demo1",
+      "owner": "owner@example.com",
+      "name": "Robin",
+      "title": "Speed up the install",
+      "machine": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "running",
+      "lastSeq": 38,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655205090,
+      "pendingRequestId": "",
+      "pendingKind": "",
+      "activeRunId": "r_1"
+     }
+    }
+   }
+  },
+  {
+   "at": 5390,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 39,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:msg_10:text:0",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000800,
+      "type": "assistant_message",
+      "status": "completed",
+      "payload": {
+       "text": "Switched to pnpm; the install now takes 40 s instead of 3 min.",
+       "final": true
+      },
+      "startedAt": 1764655205090,
+      "completedAt": 1764655205390,
+      "updatedAt": 1764655205390
+     }
+    }
+   }
+  },
+  {
+   "at": 5440,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 40,
+    "event": {
+     "kind": "run",
+     "payload": {
+      "id": "r_1",
+      "threadId": "t_demo1",
+      "ordinal": 1,
+      "userItemId": "u1",
+      "status": "completed",
+      "origin": "human",
+      "hop": 0,
+      "requestedAt": 1764655200000,
+      "startedAt": 1764655200250,
+      "completedAt": 1764655205440
+     }
+    }
+   }
+  },
+  {
+   "at": 5450,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 41,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_demo1",
+      "owner": "owner@example.com",
+      "name": "Robin",
+      "title": "Speed up the install",
+      "machine": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "idle",
+      "lastSeq": 41,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655205450,
+      "pendingRequestId": "",
+      "pendingKind": ""
+     }
+    }
+   }
+  }
+ ]
+}
