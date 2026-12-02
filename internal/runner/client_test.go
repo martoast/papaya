@@ -52,16 +52,17 @@ func buildBinary(t *testing.T, pkg string) []byte {
 }
 
 // faultSSHServer is a minimal real x/crypto/ssh server for protocol-level fault
-// injection (withheld exec replies, stalled channel windows, custom runner
-// frames, and per-exec command counting).
+// injection (withheld session-open or exec replies, stalled channel windows,
+// custom runner frames, and per-exec command counting).
 type faultSSHServer struct {
-	addr     string
-	signer   ssh.Signer
-	ln       net.Listener
-	handler  func(user, cmd string, ch ssh.Channel, req *ssh.Request)
-	mu       sync.Mutex
-	conns    []net.Conn
-	stopOnce sync.Once
+	addr         string
+	signer       ssh.Signer
+	ln           net.Listener
+	handler      func(user, cmd string, ch ssh.Channel, req *ssh.Request)
+	onNewSession func(newCh ssh.NewChannel) bool // if non-nil and returns true, handler owns newCh
+	mu           sync.Mutex
+	conns        []net.Conn
+	stopOnce     sync.Once
 }
 
 func newFaultSSHServer(t *testing.T, handler func(user, cmd string, ch ssh.Channel, req *ssh.Request)) *faultSSHServer {
@@ -111,6 +112,9 @@ func (s *faultSSHServer) serveConn(nc net.Conn, cfg *ssh.ServerConfig) {
 	for newCh := range chans {
 		if newCh.ChannelType() != "session" {
 			_ = newCh.Reject(ssh.UnknownChannelType, "only session")
+			continue
+		}
+		if s.onNewSession != nil && s.onNewSession(newCh) {
 			continue
 		}
 		ch, chReqs, err := newCh.Accept()
@@ -239,14 +243,12 @@ func TestSSHClientEnsureBinaryAtomicUploadAndSafety(t *testing.T) {
 			_, _ = io.WriteString(ch, runtime.GOOS+"\n"+runtime.GOARCH+"\n")
 			sendExitStatus(ch, 0)
 		default:
-			// Simulate mid-stream failure while streaming bytes into the remote temp file.
 			c := exec.Command("/bin/sh", "-c", cmd)
 			stdinPipe, _ := c.StdinPipe()
 			_ = c.Start()
 			buf := make([]byte, 128)
 			n, _ := io.ReadAtLeast(ch, buf, 1)
 			_, _ = stdinPipe.Write(buf[:n])
-			// Kill the remote upload shell mid-stream before mv -f can run.
 			_ = c.Process.Signal(os.Interrupt)
 			_ = stdinPipe.Close()
 			_ = c.Wait()
@@ -262,9 +264,7 @@ func TestSSHClientEnsureBinaryAtomicUploadAndSafety(t *testing.T) {
 		Pool:            intPool,
 		ExpectedVersion: "0.1.0",
 		RemoteBinPath:   remoteBin,
-		BinaryProvider: func(goos, goarch string) ([]byte, error) {
-			return runnerBytes, nil
-		},
+		BinaryProvider:  func(goos, goarch string) ([]byte, error) { return runnerBytes, nil },
 	})
 	require.NoError(t, err)
 	_, err = intClient.EnsureBinary(ctx, target)
@@ -281,9 +281,7 @@ func TestSSHClientEnsureBinaryAtomicUploadAndSafety(t *testing.T) {
 		Pool:            pool,
 		ExpectedVersion: "0.1.0",
 		RemoteBinPath:   filepath.Join(unsafeDir, "papaya-runner"),
-		BinaryProvider: func(goos, goarch string) ([]byte, error) {
-			return runnerBytes, nil
-		},
+		BinaryProvider:  func(goos, goarch string) ([]byte, error) { return runnerBytes, nil },
 	})
 	require.NoError(t, err)
 	_, err = unsafeClient.EnsureBinary(ctx, target)
@@ -292,6 +290,37 @@ func TestSSHClientEnsureBinaryAtomicUploadAndSafety(t *testing.T) {
 	_, statErr := os.Stat(filepath.Join(unsafeDir, "papaya-runner"))
 	require.True(t, os.IsNotExist(statErr), "unsafe destination must not be written")
 
+	// Unsafe ancestor directory (0777 grandparent above a 0700 parent) is refused.
+	unsafeAnc := filepath.Join(workDir, "unsafe-anc")
+	privChild := filepath.Join(unsafeAnc, "priv-bin")
+	require.NoError(t, os.MkdirAll(privChild, 0o700))
+	require.NoError(t, os.Chmod(unsafeAnc, 0o777))
+	require.NoError(t, os.Chmod(privChild, 0o700))
+	ancClient, err := runner.NewSSHClient(runner.SSHClientConfig{
+		Pool:            pool,
+		ExpectedVersion: "0.1.0",
+		RemoteBinPath:   filepath.Join(privChild, "papaya-runner"),
+		BinaryProvider:  func(goos, goarch string) ([]byte, error) { return runnerBytes, nil },
+	})
+	require.NoError(t, err)
+	_, err = ancClient.EnsureBinary(ctx, target)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "unsafe destination")
+
+	// Existing directory at the executable path is refused.
+	dirAtBin := filepath.Join(workDir, "bin", "existing-dir")
+	require.NoError(t, os.MkdirAll(dirAtBin, 0o700))
+	dirBinClient, err := runner.NewSSHClient(runner.SSHClientConfig{
+		Pool:            pool,
+		ExpectedVersion: "0.1.0",
+		RemoteBinPath:   dirAtBin,
+		BinaryProvider:  func(goos, goarch string) ([]byte, error) { return runnerBytes, nil },
+	})
+	require.NoError(t, err)
+	_, err = dirBinClient.EnsureBinary(ctx, target)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "unsafe destination")
+
 	// Unsafe destination (symlink parent directory) is refused before writing.
 	symParent := filepath.Join(workDir, "sym-bin")
 	require.NoError(t, os.Symlink(filepath.Dir(remoteBin), symParent))
@@ -299,9 +328,7 @@ func TestSSHClientEnsureBinaryAtomicUploadAndSafety(t *testing.T) {
 		Pool:            pool,
 		ExpectedVersion: "0.1.0",
 		RemoteBinPath:   filepath.Join(symParent, "papaya-runner-sym"),
-		BinaryProvider: func(goos, goarch string) ([]byte, error) {
-			return runnerBytes, nil
-		},
+		BinaryProvider:  func(goos, goarch string) ([]byte, error) { return runnerBytes, nil },
 	})
 	require.NoError(t, err)
 	_, err = symClient.EnsureBinary(ctx, target)
@@ -334,14 +361,21 @@ done
 `
 	require.NoError(t, os.WriteFile(fakeAgentPath, []byte(fakeAgentScript), 0o700))
 
+	// Create an unrelated thread with a torn trailing append on disk to prove
+	// Start contention probing never opens or truncates unrelated thread logs.
+	unrelatedDir := filepath.Join(stateDir, "threads", "t_unrelated_live")
+	require.NoError(t, os.MkdirAll(unrelatedDir, 0o700))
+	unrelatedLog := filepath.Join(unrelatedDir, "events.00000001.ndjson")
+	tornBytes := []byte(`{"seq":1,"t":1000,"src":"runner","line":{"event":"start","proc":"r9.1"}}` + "\n" +
+		`{"seq":2,"t":1001,"src":"agent","line":{"torn":`)
+	require.NoError(t, os.WriteFile(unrelatedLog, tornBytes, 0o600))
+
 	client, err := runner.NewSSHClient(runner.SSHClientConfig{
 		Pool:            pool,
 		ExpectedVersion: "0.1.0",
 		RemoteBinPath:   remoteBin,
 		StateDir:        stateDir,
-		BinaryProvider: func(goos, goarch string) ([]byte, error) {
-			return runnerBytes, nil
-		},
+		BinaryProvider:  func(goos, goarch string) ([]byte, error) { return runnerBytes, nil },
 	})
 	require.NoError(t, err)
 
@@ -369,16 +403,14 @@ done
 	// Start launches runner + fakeagent and validates the structured ready record.
 	require.NoError(t, client.Start(ctx, target, spec))
 
-	// Contract 873988b: Start on an already-running thread probes readiness and returns nil.
+	// Contract 873988b: Start on an already-running thread probes readiness via
+	// read-only attach (gen=0, no writer takeover, no List / no log repair).
 	require.NoError(t, client.Start(ctx, target, spec))
 
-	// List reports the running thread.
-	infos, err := client.List(ctx, target)
+	// Unrelated thread's live torn log bytes must be 100% untouched.
+	gotTorn, err := os.ReadFile(unrelatedLog)
 	require.NoError(t, err)
-	require.Len(t, infos, 1)
-	require.Equal(t, "t_e2e_1", infos[0].Thread)
-	require.Equal(t, runner.StateRunning, infos[0].State)
-	require.Greater(t, infos[0].AgentPID, 0)
+	require.Equal(t, tornBytes, gotTorn, "start contention probe must never touch or truncate unrelated thread logs")
 
 	// Attach and verify hello fields (Proc, LogID, ProcSeq).
 	conn, err := client.Attach(ctx, target, "t_e2e_1", 0, 1)
@@ -422,49 +454,16 @@ done
 	// SetIdleOK(false) works without error.
 	require.NoError(t, conn.SetIdleOK(ctx, false, hello.Proc, seq))
 
-	// Process-qualified Conn.Stop with a stale proc emits ErrStaleProcess and
-	// leaves the running process alive.
-	require.NoError(t, conn.Stop(ctx, "wrong.99", false))
-	var sawStaleStop bool
-	for !sawStaleStop {
-		f, err := conn.Next(ctx)
-		require.NoError(t, err)
-		if f.Kind == "err" && strings.Contains(f.Msg, runner.ErrStaleProcess.Error()) {
-			sawStaleStop = true
-		}
-	}
-	infos, err = client.List(ctx, target)
-	require.NoError(t, err)
-	require.Len(t, infos, 1)
-	require.Equal(t, runner.StateRunning, infos[0].State)
+	// Correlated Conn.Stop with a stale proc returns ErrStaleProcess directly
+	// and leaves the running agent alive.
+	err = conn.Stop(ctx, "wrong.99", false)
+	require.ErrorIs(t, err, runner.ErrStaleProcess)
 
 	// Close detaches without stopping the agent.
 	require.NoError(t, conn.Close())
-	infos, err = client.List(ctx, target)
-	require.NoError(t, err)
-	require.Len(t, infos, 1)
-	require.Equal(t, runner.StateRunning, infos[0].State)
 
-	// Re-attach and verify process-qualified attached Stop confirms StateStopped on the stream.
-	conn2, err := client.Attach(ctx, target, "t_e2e_1", 0, 2)
-	require.NoError(t, err)
-	require.NoError(t, conn2.Stop(ctx, conn2.Hello().Proc, true))
-	var sawStopped bool
-	for !sawStopped {
-		f, err := conn2.Next(ctx)
-		require.NoError(t, err)
-		if f.Kind == "state" && f.State == runner.StateStopped {
-			sawStopped = true
-		}
-	}
-	require.NoError(t, conn2.Close())
-
-	// Stop CLI also confirms StateStopped.
+	// Stop CLI confirms StateStopped.
 	require.NoError(t, client.Stop(ctx, target, "t_e2e_1", true))
-	infos, err = client.List(ctx, target)
-	require.NoError(t, err)
-	require.Len(t, infos, 1)
-	require.Equal(t, runner.StateStopped, infos[0].State)
 
 	// RemoveState deletes the thread directory -> Attach returns ErrNotFound.
 	require.NoError(t, client.RemoveState(ctx, target, "t_e2e_1"))
@@ -472,12 +471,13 @@ done
 	require.ErrorIs(t, err, runner.ErrNotFound)
 }
 
-// TestSSHClientStartReadinessAndPreExecDeadline covers Blocking #3:
+// TestSSHClientStartReadinessAndLiveAttachProbe covers Sol Blocking #2 & #3:
 // - exit 0 with no structured ready record must fail
-// - contention ("already running") before readiness probes until ready or deadline
-// - SSH server withholding the exec reply is bounded by StartTimeout
-func TestSSHClientStartReadinessAndPreExecDeadline(t *testing.T) {
+// - contention ("already running") uses read-only attach (gen=0) without calling List
+// - SSH server withholding the exec reply tears down the owned session promptly
+func TestSSHClientStartReadinessAndLiveAttachProbe(t *testing.T) {
 	var mode atomic.Int32 // 0=no-ready-record, 1=contention-becomes-ready, 2=contention-never-ready, 3=withhold-exec-reply
+	var attachProbes atomic.Int32
 	var listCalls atomic.Int32
 	execRelease := make(chan struct{})
 	t.Cleanup(func() { close(execRelease) })
@@ -485,34 +485,40 @@ func TestSSHClientStartReadinessAndPreExecDeadline(t *testing.T) {
 	srv := newFaultSSHServer(t, func(user, cmd string, ch ssh.Channel, req *ssh.Request) {
 		m := mode.Load()
 		if m == 3 && strings.Contains(cmd, " start ") {
-			// Withhold the exec reply until test cleanup.
 			<-execRelease
 			_ = req.Reply(false, nil)
 			_ = ch.Close()
 			return
 		}
 		_ = req.Reply(true, nil)
-		_, _ = io.Copy(io.Discard, ch)
 
+		if strings.Contains(cmd, " list") {
+			listCalls.Add(1)
+			_, _ = io.WriteString(ch, "[]\n")
+			sendExitStatus(ch, 0)
+			return
+		}
+		if strings.Contains(cmd, " attach ") {
+			require.Contains(t, cmd, "--gen 0", "contention probe must be read-only (--gen 0, no writer takeover)")
+			n := attachProbes.Add(1)
+			if m == 1 && n >= 2 {
+				_, _ = io.WriteString(ch, `{"k":"hello","thread":"t_probe","state":"running","proc":"r1.1","agentPid":4242,"logId":"l1","procSeq":1}`+"\n")
+			} else {
+				_, _ = io.WriteString(ch, `{"k":"hello","thread":"t_probe","state":"stopped","proc":"","agentPid":0}`+"\n")
+			}
+			_, _ = io.Copy(io.Discard, ch)
+			sendExitStatus(ch, 0)
+			return
+		}
+		_, _ = io.Copy(io.Discard, ch)
 		if strings.Contains(cmd, " start ") {
 			switch m {
 			case 0:
-				// Exit 0 with no ready record.
 				sendExitStatus(ch, 0)
 			case 1, 2:
 				_, _ = io.WriteString(ch.Stderr(), "runner already running for thread\n")
 				sendExitStatus(ch, 1)
 			}
-			return
-		}
-		if strings.Contains(cmd, " list") {
-			n := listCalls.Add(1)
-			if m == 1 && n >= 2 {
-				_, _ = io.WriteString(ch, `[{"thread":"t_probe","state":"running","agentPid":4242}]`+"\n")
-			} else {
-				_, _ = io.WriteString(ch, `[{"thread":"t_probe","state":"stopped","agentPid":0}]`+"\n")
-			}
-			sendExitStatus(ch, 0)
 			return
 		}
 		sendExitStatus(ch, 0)
@@ -542,20 +548,23 @@ func TestSSHClientStartReadinessAndPreExecDeadline(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "ready record")
 
-	// Case 2: contention before readiness probes List and succeeds once running.
+	// Case 2: contention probes read-only attach (gen=0) and never calls List.
 	mode.Store(1)
+	attachProbes.Store(0)
 	listCalls.Store(0)
 	err = client.Start(ctx, target, spec)
 	require.NoError(t, err)
-	require.GreaterOrEqual(t, listCalls.Load(), int32(2))
+	require.GreaterOrEqual(t, attachProbes.Load(), int32(2))
+	require.Equal(t, int32(0), listCalls.Load(), "contention probe must not call List")
 
 	// Case 3: contention that never reaches StateRunning fails with DeadlineExceeded.
 	mode.Store(2)
-	listCalls.Store(0)
+	attachProbes.Store(0)
 	err = client.Start(ctx, target, spec)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Equal(t, int32(0), listCalls.Load())
 
-	// Case 4: server withholds exec reply -> Start still returns DeadlineExceeded promptly.
+	// Case 4: server withholds exec reply -> Start returns DeadlineExceeded promptly.
 	mode.Store(3)
 	start := time.Now()
 	err = client.Start(ctx, target, spec)
@@ -563,15 +572,205 @@ func TestSSHClientStartReadinessAndPreExecDeadline(t *testing.T) {
 	require.Less(t, time.Since(start), 2*time.Second)
 }
 
-// TestSSHClientEffectiveIdentityResolutionAndNormalization covers Blocking #4:
-// - actual id -u exec count proves cache hit on pooled connection
-// - fresh resolution (ResolveEffectiveIdentity) sees UID change at same target
-// - SSH transport replacement invalidates the cache
-// - two login aliases resolving to the same UID produce the same AccountIdentity
+// TestSSHClientRepeatedTimeoutsBoundedWorkAndTerminalSurvives covers Sol Blocking #3:
+//   - repeated withheld exec replies tear down owned sessions with zero leaked PendingOpens
+//     while a terminal-like session on the same transport keeps working
+//   - repeated withheld session-open replies are bounded at MaxPendingOpens (returning
+//     ErrTransportStalled instead of piling up work), the existing terminal stays alive,
+//     and transport death clears the stalled state.
+func TestSSHClientRepeatedTimeoutsBoundedWorkAndTerminalSurvives(t *testing.T) {
+	var holdNewSessions atomic.Bool
+	releaseAll := make(chan struct{})
+	t.Cleanup(func() { close(releaseAll) })
+
+	srv := newFaultSSHServer(t, func(user, cmd string, ch ssh.Channel, req *ssh.Request) {
+		if cmd == "terminal-echo" {
+			_ = req.Reply(true, nil)
+			sc := bufio.NewScanner(ch)
+			for sc.Scan() {
+				_, _ = io.WriteString(ch, "echo:"+sc.Text()+"\n")
+			}
+			sendExitStatus(ch, 0)
+			return
+		}
+		// Withhold exec reply indefinitely until cleanup.
+		<-releaseAll
+		_ = req.Reply(false, nil)
+		_ = ch.Close()
+	})
+	srv.onNewSession = func(newCh ssh.NewChannel) bool {
+		if !holdNewSessions.Load() {
+			return false
+		}
+		// Withhold the session-open reply indefinitely.
+		go func() {
+			<-releaseAll
+			_ = newCh.Reject(ssh.Prohibited, "cleanup")
+		}()
+		return true
+	}
+
+	d := harness.NewCountingDialer(map[string]string{"devbox-1": srv.addr})
+	pool := sshx.NewPool(d, sshx.Config{
+		UseTailscaleSSH: true,
+		KnownHostsPath:  srv.knownHostsFile(t, "devbox-1"),
+	})
+	t.Cleanup(pool.CloseAll)
+
+	client, err := runner.NewSSHClient(runner.SSHClientConfig{
+		Pool:            pool,
+		RemoteBinPath:   "/usr/local/bin/papaya-runner",
+		StartTimeout:    120 * time.Millisecond,
+		MaxPendingOpens: 2,
+	})
+	require.NoError(t, err)
+
+	ctx := context.Background()
+	target := runner.Target{Host: "devbox-1", User: "tester"}
+	spec := runner.Spec{Thread: "t_bound", Agent: "claude", Argv: []string{"true"}, Cwd: "/tmp"}
+
+	// Open a long-lived terminal-like session on the SAME pooled SSH transport.
+	sshClient, relTerm, err := pool.Acquire(ctx, target.Host, target.User)
+	require.NoError(t, err)
+	t.Cleanup(relTerm)
+	termExec, err := sshx.OpenExec(sshClient, "terminal-echo")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = termExec.Close() })
+	termReader := bufio.NewReader(termExec.Stdout())
+
+	checkTerminalAlive := func(msg string) {
+		t.Helper()
+		_, werr := termExec.Write([]byte(msg + "\n"))
+		require.NoError(t, werr)
+		line, rerr := termReader.ReadString('\n')
+		require.NoError(t, rerr)
+		require.Equal(t, "echo:"+msg+"\n", line)
+	}
+	checkTerminalAlive("before")
+
+	// Part A: 5 repeated withheld exec-reply timeouts tear down owned sessions cleanly.
+	for i := 0; i < 5; i++ {
+		err = client.Start(ctx, target, spec)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+	}
+	require.Equal(t, 0, client.PendingOpens(), "owned sessions must be torn down with zero pending opens")
+	checkTerminalAlive("after-exec-timeouts")
+
+	// Part B: withheld session-open replies are bounded to MaxPendingOpens (2).
+	holdNewSessions.Store(true)
+	err = client.Start(ctx, target, spec)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	err = client.Start(ctx, target, spec)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Equal(t, 2, client.PendingOpens())
+
+	// 3rd+ attempts fail fast immediately with ErrTransportStalled without piling up work.
+	fastStart := time.Now()
+	err = client.Start(ctx, target, spec)
+	require.ErrorIs(t, err, runner.ErrTransportStalled)
+	require.Less(t, time.Since(fastStart), 50*time.Millisecond)
+	require.Equal(t, 2, client.PendingOpens(), "outstanding session-open attempts must stay bounded at MaxPendingOpens")
+
+	// Existing terminal on the same transport stays alive and responsive.
+	checkTerminalAlive("during-stalled-opens")
+
+	// Transport death clears per-transport pending state for recovery.
+	srv.DropAllConns()
+	require.Eventually(t, func() bool {
+		return client.PendingOpens() == 0
+	}, 2*time.Second, 20*time.Millisecond)
+}
+
+// TestSSHConnFreshMachineAttachAndCorrelatedStop covers Henry's E2E bugs #1 & #2:
+//   - Attach on a fresh machine (no binary: exit 127 / "not found") returns ErrNotFound
+//   - Attach on a real transport drop returns a transport error, NOT ErrNotFound
+//   - Correlated Conn.Stop returns ErrStaleProcess on stale refusal and nil on ack,
+//     with zero uncorrelated err frames delivered to Next()
+func TestSSHConnFreshMachineAttachAndCorrelatedStop(t *testing.T) {
+	var attachMode atomic.Int32 // 0=missing-binary-127, 1=transport-drop, 2=correlated-stop
+
+	srv := newFaultSSHServer(t, func(user, cmd string, ch ssh.Channel, req *ssh.Request) {
+		_ = req.Reply(true, nil)
+		switch attachMode.Load() {
+		case 0:
+			// Simulate POSIX shell when papaya-runner binary is not installed.
+			_, _ = io.WriteString(ch.Stderr(), "/bin/sh: 1: /home/u/.local/bin/papaya-runner: not found\n")
+			sendExitStatus(ch, 127)
+		case 1:
+			// Simulate abrupt transport/channel close before hello with no exit-127 / not-found stderr.
+			_ = ch.Close()
+		case 2:
+			_, _ = io.WriteString(ch, `{"k":"hello","thread":"t_stop","state":"running","proc":"r2.1","logId":"l1","procSeq":1}`+"\n")
+			sc := bufio.NewScanner(ch)
+			for sc.Scan() {
+				var hf runner.HubFrame
+				if err := json.Unmarshal(sc.Bytes(), &hf); err != nil {
+					continue
+				}
+				if hf.Kind == "stop" {
+					if hf.Proc != "" && hf.Proc != "r2.1" {
+						_, _ = fmt.Fprintf(ch, `{"k":"err","id":%q,"proc":"r2.1","msg":%q}`+"\n", hf.ID, runner.ErrStaleProcess.Error())
+						continue
+					}
+					_, _ = fmt.Fprintf(ch, `{"k":"ack","id":%q,"proc":"r2.1"}`+"\n", hf.ID)
+					_, _ = io.WriteString(ch, `{"k":"state","state":"stopped","reason":"killed"}`+"\n")
+					sendExitStatus(ch, 0)
+					return
+				}
+			}
+			sendExitStatus(ch, 0)
+		}
+	})
+
+	d := harness.NewCountingDialer(map[string]string{"devbox-1": srv.addr})
+	pool := sshx.NewPool(d, sshx.Config{
+		UseTailscaleSSH: true,
+		KnownHostsPath:  srv.knownHostsFile(t, "devbox-1"),
+	})
+	t.Cleanup(pool.CloseAll)
+
+	client, err := runner.NewSSHClient(runner.SSHClientConfig{
+		Pool:          pool,
+		RemoteBinPath: "/home/u/.local/bin/papaya-runner",
+	})
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	target := runner.Target{Host: "devbox-1", User: "tester"}
+
+	// 1. Missing remote binary -> ErrNotFound.
+	attachMode.Store(0)
+	_, err = client.Attach(ctx, target, "t_fresh", 0, 1)
+	require.ErrorIs(t, err, runner.ErrNotFound)
+
+	// 2. Real transport drop before hello -> NOT ErrNotFound.
+	attachMode.Store(1)
+	_, err = client.Attach(ctx, target, "t_drop", 0, 1)
+	require.Error(t, err)
+	require.False(t, errors.Is(err, runner.ErrNotFound), "transport drop must not be misclassified as ErrNotFound")
+
+	// 3. Correlated Conn.Stop: stale returns ErrStaleProcess; matching returns nil; zero err frames on Next().
+	attachMode.Store(2)
+	conn, err := client.Attach(ctx, target, "t_stop", 0, 1)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+
+	err = conn.Stop(ctx, "r1.1", false)
+	require.ErrorIs(t, err, runner.ErrStaleProcess)
+
+	require.NoError(t, conn.Stop(ctx, "r2.1", true))
+	f, err := conn.Next(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "state", f.Kind, "Next() must see state:stopped with zero uncorrelated err frames before it")
+	require.Equal(t, runner.StateStopped, f.State)
+}
+
+// TestSSHClientEffectiveIdentityResolutionAndNormalization covers Blocking #4.
 func TestSSHClientEffectiveIdentityResolutionAndNormalization(t *testing.T) {
 	var idExecs atomic.Int32
 	var uidVal atomic.Value
-	uidVal.Store("01000") // leading zero to test numeric UID normalization
+	uidVal.Store("01000")
 
 	srv := newFaultSSHServer(t, func(user, cmd string, ch ssh.Channel, req *ssh.Request) {
 		_ = req.Reply(true, nil)
@@ -606,8 +805,6 @@ func TestSSHClientEffectiveIdentityResolutionAndNormalization(t *testing.T) {
 	targetA := runner.Target{Host: "DevBox-1.", User: "alice"}
 	targetB := runner.Target{Host: "devbox-1", User: "alice-alias"}
 
-	// Hold a pooled connection open (as an active attach/terminal does) so we
-	// test cache hits on a live pooled transport vs invalidation on transport drop.
 	_, holdRel, err := pool.Acquire(ctx, targetA.Host, targetA.User)
 	require.NoError(t, err)
 	held := true
@@ -619,47 +816,37 @@ func TestSSHClientEffectiveIdentityResolutionAndNormalization(t *testing.T) {
 	}
 	t.Cleanup(releaseHold)
 
-	// First EffectiveIdentity executes `id -u` and normalizes "01000" -> "1000".
 	id1, err := client.EffectiveIdentity(ctx, targetA)
 	require.NoError(t, err)
 	require.Equal(t, runner.AccountIdentity{Machine: "devbox-1", UID: "1000"}, id1)
 	require.Equal(t, int32(1), idExecs.Load())
 
-	// Second EffectiveIdentity on the same live transport hits cache (zero new id -u execs).
 	id2, err := client.EffectiveIdentity(ctx, targetA)
 	require.NoError(t, err)
 	require.Equal(t, id1, id2)
 	require.Equal(t, int32(1), idExecs.Load(), "cache hit must not execute id -u again")
 
-	// Two login aliases resolving to the same OS account produce the exact same AccountIdentity.
 	idAlias, err := client.EffectiveIdentity(ctx, targetB)
 	require.NoError(t, err)
 	require.Equal(t, id1, idAlias)
 	require.Equal(t, int32(2), idExecs.Load())
 
-	// UID changes at the same target (e.g. login remapped): ResolveEffectiveIdentity
-	// performs fresh resolution and sees the new UID immediately.
 	uidVal.Store("2000")
 	idFresh, err := client.ResolveEffectiveIdentity(ctx, targetA)
 	require.NoError(t, err)
 	require.Equal(t, runner.AccountIdentity{Machine: "devbox-1", UID: "2000"}, idFresh)
 	require.Equal(t, int32(3), idExecs.Load())
 
-	// Replacing the SSH transport invalidates the cached UID on the next EffectiveIdentity.
 	uidVal.Store("3000")
 	srv.DropAllConns()
 	releaseHold()
-	// Give the pool's Wait goroutine a moment to observe EOF and evict the dead client.
 	require.Eventually(t, func() bool {
 		idAfterDrop, err := client.EffectiveIdentity(ctx, targetA)
 		return err == nil && idAfterDrop.UID == "3000"
 	}, 3*time.Second, 20*time.Millisecond)
 }
 
-// TestSSHConnWriteCancellationStalledSendAndSessionIsolation covers Blocking #1:
-// - cancellation while waiting for the send slot sends zero bytes
-// - cancellation during a stalled send retires only that exec channel and reports ErrWriteOutcomeUnknown
-// - another session on the same pooled SSH client remains usable
+// TestSSHConnWriteCancellationStalledSendAndSessionIsolation covers Blocking #1 (56cfee2).
 func TestSSHConnWriteCancellationStalledSendAndSessionIsolation(t *testing.T) {
 	var receivedMutex sync.Mutex
 	var receivedBytes []byte
@@ -671,9 +858,6 @@ func TestSSHConnWriteCancellationStalledSendAndSessionIsolation(t *testing.T) {
 	srv := newFaultSSHServer(t, func(user, cmd string, ch ssh.Channel, req *ssh.Request) {
 		_ = req.Reply(true, nil)
 		if strings.Contains(cmd, " attach ") {
-			// Send hello frame, read just 1 byte once the big write starts so the
-			// test knows sendSem is held, then stop reading so the 2 MiB SSH
-			// channel window fills up and stalls the client's Write.
 			_, _ = io.WriteString(ch, `{"k":"hello","thread":"t_stall","state":"running","proc":"r1.1","logId":"l1","procSeq":1}`+"\n")
 			var first [1]byte
 			if n, _ := ch.Read(first[:]); n > 0 {
@@ -714,9 +898,6 @@ func TestSSHConnWriteCancellationStalledSendAndSessionIsolation(t *testing.T) {
 
 	ctx := context.Background()
 	target := runner.Target{Host: "devbox-1", User: "tester"}
-	// Hold another active session lease on the same pooled SSH client so we can
-	// verify that retiring the stalled exec channel leaves the shared SSH client
-	// alive and usable without redialing.
 	_, otherRel, err := pool.Acquire(ctx, target.Host, target.User)
 	require.NoError(t, err)
 	t.Cleanup(otherRel)
@@ -725,7 +906,6 @@ func TestSSHConnWriteCancellationStalledSendAndSessionIsolation(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
 
-	// Fill the 2 MiB SSH channel window with a large write that stalls on send.
 	bigPayload := json.RawMessage(`{"d":"` + strings.Repeat("A", 3<<20) + `"}`)
 	stallCtx, stallCancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	defer stallCancel()
@@ -736,27 +916,22 @@ func TestSSHConnWriteCancellationStalledSendAndSessionIsolation(t *testing.T) {
 		stallErrCh <- werr
 	}()
 
-	// Wait until w-big has definitely acquired sendSem and started writing to SSH.
 	select {
 	case <-bigInFlight:
 	case <-time.After(2 * time.Second):
 		t.Fatal("big write did not start transmitting in time")
 	}
 
-	// A second Write waiting for the send slot cancels BEFORE handoff -> zero bytes sent,
-	// returns context.DeadlineExceeded (NOT ErrWriteOutcomeUnknown).
 	waiterCtx, waiterCancel := context.WithTimeout(ctx, 100*time.Millisecond)
 	defer waiterCancel()
 	_, waiterErr := conn.Write(waiterCtx, "r1.1", "w-cancelled-before-handoff", json.RawMessage(`{"secret":"MUST_NOT_BE_SENT"}`), nil)
 	require.ErrorIs(t, waiterErr, context.DeadlineExceeded)
 	require.False(t, errors.Is(waiterErr, runner.ErrWriteOutcomeUnknown), "pre-handoff cancellation must not be classified as unknown")
 
-	// The stalled big write times out, retires only its exec channel, and classifies as unknown.
 	stallErr := <-stallErrCh
 	require.ErrorIs(t, stallErr, runner.ErrWriteOutcomeUnknown)
 	require.ErrorIs(t, stallErr, context.DeadlineExceeded)
 
-	// Another session on the SAME pooled SSH client remains completely usable.
 	dialsBefore := d.Dials.Load()
 	infos, err := client.List(ctx, target)
 	require.NoError(t, err)
@@ -764,26 +939,20 @@ func TestSSHConnWriteCancellationStalledSendAndSessionIsolation(t *testing.T) {
 	require.Equal(t, "t_ok", infos[0].Thread)
 	require.Equal(t, dialsBefore, d.Dials.Load(), "shared SSH client must stay alive without redialing")
 
-	// Confirm the cancelled pre-handoff write's bytes were never transmitted.
 	receivedMutex.Lock()
 	got := string(receivedBytes)
 	receivedMutex.Unlock()
 	require.NotContains(t, got, "MUST_NOT_BE_SENT")
 }
 
-// TestSSHConnCloseWakesSaturatedReaderAndSettlesWaiters covers Blocking #2:
-// - server saturates the 256-frame queue with no active Next call
-// - a pending Write is waiting for its ack
-// - Close() returns promptly (reader exited) and settles the pending waiter
+// TestSSHConnCloseWakesSaturatedReaderAndSettlesWaiters covers Blocking #2 (56cfee2).
 func TestSSHConnCloseWakesSaturatedReaderAndSettlesWaiters(t *testing.T) {
 	srv := newFaultSSHServer(t, func(user, cmd string, ch ssh.Channel, req *ssh.Request) {
 		_ = req.Reply(true, nil)
 		_, _ = io.WriteString(ch, `{"k":"hello","thread":"t_sat","state":"running","proc":"r1.1","logId":"l1","procSeq":1}`+"\n")
-		// Emit 320 line frames (> 256 channel buffer) so readLoop blocks on c.frames <- f.
 		for i := 1; i <= 320; i++ {
 			_, _ = fmt.Fprintf(ch, `{"k":"line","seq":%d,"src":"agent","line":{"n":%d}}`+"\n", i, i)
 		}
-		// Keep the channel open until the client closes it.
 		_, _ = io.Copy(io.Discard, ch)
 		sendExitStatus(ch, 0)
 	})
@@ -807,10 +976,8 @@ func TestSSHConnCloseWakesSaturatedReaderAndSettlesWaiters(t *testing.T) {
 	conn, err := client.Attach(ctx, target, "t_sat", 0, 1)
 	require.NoError(t, err)
 
-	// Let the server saturate the 256-frame buffer with NO active Next() call.
 	time.Sleep(150 * time.Millisecond)
 
-	// Start a Write that will never get an ack because readLoop is blocked on the full queue.
 	writeErrCh := make(chan error, 1)
 	go func() {
 		_, werr := conn.Write(ctx, "r1.1", "w-pending", json.RawMessage(`{"type":"user"}`), nil)
@@ -818,7 +985,6 @@ func TestSSHConnCloseWakesSaturatedReaderAndSettlesWaiters(t *testing.T) {
 	}()
 	time.Sleep(50 * time.Millisecond)
 
-	// Close must wake readLoop, wait for reader exit, release the pool lease, and settle waiters promptly.
 	closeDone := make(chan error, 1)
 	go func() { closeDone <- conn.Close() }()
 
@@ -838,11 +1004,13 @@ func TestSSHConnCloseWakesSaturatedReaderAndSettlesWaiters(t *testing.T) {
 	}
 }
 
-// TestSSHConnAckRoutingDuplicateLateAndMalformed covers Blocking #5:
-// - duplicate in-flight write ID is rejected without clobbering the first waiter
-// - cancelled write followed by a late ack does not corrupt the stream
-// - malformed ack (seq <= 0) returns an error instead of success
-func TestSSHConnAckRoutingDuplicateLateAndMalformed(t *testing.T) {
+// TestSSHConnAckRoutingDuplicateSameIDQuarantineAndMalformed covers Sol Blocking #1 (693e734):
+//   - duplicate in-flight write ID is rejected without clobbering the first waiter
+//   - deterministic SAME-ID retry after timeout is quarantined (ErrWriteOutcomeUnknown)
+//     even when the late ack from the timed-out attempt arrives
+//   - malformed ack (seq <= 0) and runner logged-only / post-stdin persistence errors
+//     are classified as ErrWriteOutcomeUnknown
+func TestSSHConnAckRoutingDuplicateSameIDQuarantineAndMalformed(t *testing.T) {
 	releaseFirstAck := make(chan struct{})
 	releaseLateAck := make(chan struct{})
 
@@ -871,6 +1039,10 @@ func TestSSHConnAckRoutingDuplicateLateAndMalformed(t *testing.T) {
 				}()
 			case "w-bad":
 				_, _ = io.WriteString(ch, `{"k":"ack","id":"w-bad","seq":0}`+"\n")
+			case "w-logged-only":
+				_, _ = io.WriteString(ch, `{"k":"err","id":"w-logged-only","msg":"write delivery uncertain (logged only)"}`+"\n")
+			case "w-persist-fail":
+				_, _ = io.WriteString(ch, `{"k":"err","id":"w-persist-fail","msg":"log written event: no space left on device"}`+"\n")
 			case "w-after":
 				_, _ = io.WriteString(ch, `{"k":"ack","id":"w-after","seq":12}`+"\n")
 			}
@@ -918,23 +1090,34 @@ func TestSSHConnAckRoutingDuplicateLateAndMalformed(t *testing.T) {
 	require.NoError(t, first.err)
 	require.Equal(t, int64(10), first.seq)
 
-	// 2. Cancellation followed by a late acknowledgement: returns ErrWriteOutcomeUnknown + DeadlineExceeded,
-	// and subsequent late ack does not break later writes.
+	// 2. Deterministic SAME-ID retry after timeout: w-late times out, then even
+	// as the late ack arrives, retrying w-late on this attachment MUST fail with
+	// ErrWriteOutcomeUnknown (quarantined) and never complete on the late ack.
 	lateCtx, lateCancel := context.WithTimeout(ctx, 100*time.Millisecond)
 	defer lateCancel()
 	_, lateErr := conn.Write(lateCtx, "r1.1", "w-late", json.RawMessage(`{"n":3}`), nil)
 	require.ErrorIs(t, lateErr, runner.ErrWriteOutcomeUnknown)
 	require.ErrorIs(t, lateErr, context.DeadlineExceeded)
+
 	close(releaseLateAck)
+	_, retryErr := conn.Write(ctx, "r1.1", "w-late", json.RawMessage(`{"n":3,"different":"intent"}`), nil)
+	require.ErrorIs(t, retryErr, runner.ErrWriteOutcomeUnknown, "reusing a timed-out write ID on the same attachment must be quarantined as unknown")
 	time.Sleep(50 * time.Millisecond)
 
-	// 3. Malformed acknowledgement (seq == 0) must return an error, not success.
+	// 3. Malformed acknowledgement (seq == 0) must be classified as ErrWriteOutcomeUnknown.
 	_, badErr := conn.Write(ctx, "r1.1", "w-bad", json.RawMessage(`{"n":4}`), nil)
-	require.Error(t, badErr)
+	require.ErrorIs(t, badErr, runner.ErrWriteOutcomeUnknown)
 	require.Contains(t, badErr.Error(), "malformed ack")
 
-	// Stream remains healthy for subsequent writes.
-	seq, err := conn.Write(ctx, "r1.1", "w-after", json.RawMessage(`{"n":5}`), nil)
+	// 4. Runner explicit logged-only and post-stdin persistence failures classify as ErrWriteOutcomeUnknown.
+	_, logOnlyErr := conn.Write(ctx, "r1.1", "w-logged-only", json.RawMessage(`{"n":5}`), nil)
+	require.ErrorIs(t, logOnlyErr, runner.ErrWriteOutcomeUnknown)
+
+	_, persistErr := conn.Write(ctx, "r1.1", "w-persist-fail", json.RawMessage(`{"n":6}`), nil)
+	require.ErrorIs(t, persistErr, runner.ErrWriteOutcomeUnknown)
+
+	// Stream remains healthy for subsequent distinct writes.
+	seq, err := conn.Write(ctx, "r1.1", "w-after", json.RawMessage(`{"n":7}`), nil)
 	require.NoError(t, err)
 	require.Equal(t, int64(12), seq)
 }

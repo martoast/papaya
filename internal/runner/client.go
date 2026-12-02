@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -20,32 +21,41 @@ import (
 )
 
 const (
-	defaultRemoteBinPath = "$HOME/.local/bin/papaya-runner"
-	defaultRemoteState   = "$HOME/.local/state/papaya"
-	defaultWriteTimeout  = 35 * time.Second
-	defaultStartTimeout  = 30 * time.Second
-	startProbeInterval   = 50 * time.Millisecond
+	defaultRemoteBinPath   = "$HOME/.local/bin/papaya-runner"
+	defaultRemoteState     = "$HOME/.local/state/papaya"
+	defaultWriteTimeout    = 35 * time.Second
+	defaultStartTimeout    = 30 * time.Second
+	defaultMaxPendingOpens = 4
+	startProbeInterval     = 50 * time.Millisecond
 )
 
 var (
 	// ErrWriteOutcomeUnknown is returned by Conn.Write when a write frame began
-	// transport handoff and the context was cancelled, the deadline expired, or
-	// the stream closed before an acknowledgement arrived. Callers must treat
-	// the write outcome as unknown and reconcile from replay on the runner log
+	// transport handoff and the context was cancelled, the deadline expired,
+	// the stream closed, a malformed ack arrived, or the runner reported a
+	// logged-only / post-stdin persistence failure. Callers must treat the
+	// write outcome as unknown and reconcile from replay on the runner log
 	// (docs/chat/12-review-resolutions.md R1).
 	ErrWriteOutcomeUnknown = errors.New("runner: write outcome unknown; reconcile from replay")
 
 	// ErrDuplicateWriteID is returned by Conn.Write when a write with the same
 	// idempotency key is already in flight on this connection.
 	ErrDuplicateWriteID = errors.New("runner: write id already in flight")
+
+	// ErrTransportStalled is returned when a pooled SSH transport already has
+	// MaxPendingOpens stalled session-open attempts in flight, preventing
+	// unbounded goroutine and channel-open buildup.
+	ErrTransportStalled = errors.New("runner: ssh transport stalled (max pending session opens reached)")
 )
 
 var safeThreadIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
 
 // AccountIdentity is the canonical effective OS identity on a machine, bound to
-// the canonical machine identity and normalized base-10 numeric UID from
+// the normalized machine identifier and normalized base-10 numeric UID from
 // `id -u` so two SSH login aliases for the same OS account resolve to the same
-// claim (docs/chat/12-review-resolutions.md T3).
+// claim (docs/chat/12-review-resolutions.md T3). Note: higher layers (B7) must
+// supply one authenticated machine identity for name/address aliases when
+// binding account claims.
 type AccountIdentity struct {
 	Machine string
 	UID     string
@@ -61,7 +71,9 @@ type idCacheEntry struct {
 	id     AccountIdentity
 }
 
-// SSHClientConfig configures an SSHClient backed by sshx.Pool.
+// SSHClientConfig configures an SSHClient backed by a caller-supplied sshx.Pool.
+// SSHClient never dials SSH connections by host name itself; all connections
+// come from Pool.
 type SSHClientConfig struct {
 	Pool            *sshx.Pool
 	ExpectedVersion string
@@ -78,19 +90,25 @@ type SSHClientConfig struct {
 	// StartTimeout bounds how long Start waits for SSH session/exec setup and
 	// for papaya-runner to report ready (defaults to 30 s).
 	StartTimeout time.Duration
+	// MaxPendingOpens caps concurrent in-flight SSH NewSession calls per
+	// transport (defaults to 4) so stalled session-open replies cannot
+	// accumulate unbounded work.
+	MaxPendingOpens int
 }
 
 // SSHClient implements Client by running papaya-runner subcommands over
-// sshx.OpenExec on pooled SSH connections.
+// non-PTY SSH exec channels on pooled SSH connections.
 type SSHClient struct {
-	cfg     SSHClientConfig
-	idMu    sync.Mutex
-	idCache map[idCacheKey]idCacheEntry
+	cfg          SSHClientConfig
+	idMu         sync.Mutex
+	idCache      map[idCacheKey]idCacheEntry
+	openMu       sync.Mutex
+	pendingOpens map[*ssh.Client]int
 }
 
 var _ Client = (*SSHClient)(nil)
 
-// NewSSHClient creates a Client backed by sshx.Pool.
+// NewSSHClient creates a Client backed by the caller-supplied sshx.Pool.
 func NewSSHClient(cfg SSHClientConfig) (*SSHClient, error) {
 	if cfg.Pool == nil {
 		return nil, errors.New("runner: sshx.Pool is required")
@@ -104,9 +122,13 @@ func NewSSHClient(cfg SSHClientConfig) (*SSHClient, error) {
 	if cfg.StartTimeout <= 0 {
 		cfg.StartTimeout = defaultStartTimeout
 	}
+	if cfg.MaxPendingOpens <= 0 {
+		cfg.MaxPendingOpens = defaultMaxPendingOpens
+	}
 	c := &SSHClient{
-		cfg:     cfg,
-		idCache: make(map[idCacheKey]idCacheEntry),
+		cfg:          cfg,
+		idCache:      make(map[idCacheKey]idCacheEntry),
+		pendingOpens: make(map[*ssh.Client]int),
 	}
 	cfg.Pool.AddOnDeath(func(_, _ string, dead *ssh.Client, _ error) {
 		c.idMu.Lock()
@@ -116,6 +138,10 @@ func NewSSHClient(cfg SSHClientConfig) (*SSHClient, error) {
 			}
 		}
 		c.idMu.Unlock()
+
+		c.openMu.Lock()
+		delete(c.pendingOpens, dead)
+		c.openMu.Unlock()
 	})
 	return c, nil
 }
@@ -155,36 +181,190 @@ func validateThreadID(threadID string) error {
 	return nil
 }
 
-// openExecContext bounds SSH session creation and exec acceptance by ctx so a
-// server that withholds the session-open or exec reply cannot stall the caller.
-func openExecContext(ctx context.Context, client *ssh.Client, cmd string) (*sshx.Exec, error) {
+// execHandle wraps an owned *ssh.Session so timeout during sess.Start(cmd)
+// immediately tears down that session channel without affecting other sessions
+// (such as terminals) on the same pooled *ssh.Client.
+type execHandle struct {
+	sess           *ssh.Session
+	stdin          io.WriteCloser
+	stdout         io.Reader
+	stderr         io.Reader
+	writeMu        sync.Mutex
+	stdinClosed    atomic.Bool
+	closed         atomic.Bool
+	stdinCloseOnce sync.Once
+	closeOnce      sync.Once
+}
+
+func (e *execHandle) Stdout() io.Reader { return e.stdout }
+func (e *execHandle) Stderr() io.Reader { return e.stderr }
+
+func (e *execHandle) Write(b []byte) (int, error) {
+	if e.closed.Load() || e.stdinClosed.Load() {
+		return 0, errors.New("exec stdin closed")
+	}
+	e.writeMu.Lock()
+	defer e.writeMu.Unlock()
+	if e.closed.Load() || e.stdinClosed.Load() {
+		return 0, errors.New("exec stdin closed")
+	}
+	return e.stdin.Write(b)
+}
+
+func (e *execHandle) CloseStdin() error {
+	var err error
+	e.stdinCloseOnce.Do(func() {
+		e.stdinClosed.Store(true)
+		e.writeMu.Lock()
+		defer e.writeMu.Unlock()
+		if !e.closed.Load() {
+			err = e.stdin.Close()
+		}
+	})
+	return err
+}
+
+func (e *execHandle) Wait() error { return e.sess.Wait() }
+
+func (e *execHandle) Close() error {
+	var err error
+	e.closeOnce.Do(func() {
+		e.closed.Store(true)
+		e.stdinClosed.Store(true)
+		err = e.sess.Close()
+	})
+	return err
+}
+
+func (c *SSHClient) acquireOpenSlot(client *ssh.Client) bool {
+	c.openMu.Lock()
+	defer c.openMu.Unlock()
+	if c.pendingOpens[client] >= c.cfg.MaxPendingOpens {
+		return false
+	}
+	c.pendingOpens[client]++
+	return true
+}
+
+func (c *SSHClient) releaseOpenSlot(client *ssh.Client) {
+	c.openMu.Lock()
+	defer c.openMu.Unlock()
+	if n := c.pendingOpens[client]; n <= 1 {
+		delete(c.pendingOpens, client)
+	} else {
+		c.pendingOpens[client] = n - 1
+	}
+}
+
+// PendingOpensForTest reports the number of in-flight NewSession attempts on
+// the transport (exported for white-box/black-box tests verifying bounded work).
+func (c *SSHClient) PendingOpens() int {
+	c.openMu.Lock()
+	defer c.openMu.Unlock()
+	total := 0
+	for _, n := range c.pendingOpens {
+		total += n
+	}
+	return total
+}
+
+// openExecBounded opens a non-PTY SSH exec channel bounded by ctx:
+//   - Phase 1 (client.NewSession): capped at MaxPendingOpens per *ssh.Client so
+//     withheld session-open replies cannot pile up unbounded goroutines or
+//     channel-open requests; existing terminals on the same transport stay alive,
+//     and recovery happens when stalled replies drain or the pool's keepalive
+//     tears down the dead transport.
+//   - Phase 2 (sess.Start): once sess is owned, a ctx timeout immediately calls
+//     sess.Close() to tear down that exec channel and unblock sess.Start cleanly
+//     without disturbing other sessions on the same transport.
+func (c *SSHClient) openExecBounded(ctx context.Context, client *ssh.Client, cmd string) (*execHandle, error) {
+	if client == nil {
+		return nil, errors.New("runner: ssh client is nil")
+	}
+	if cmd == "" {
+		return nil, errors.New("runner: exec command is empty")
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	type res struct {
-		ex  *sshx.Exec
-		err error
+
+	if !c.acquireOpenSlot(client) {
+		return nil, ErrTransportStalled
 	}
-	ch := make(chan res, 1)
+
+	type sessRes struct {
+		sess *ssh.Session
+		err  error
+	}
+	sessCh := make(chan sessRes, 1)
 	go func() {
-		ex, err := sshx.OpenExec(client, cmd)
-		ch <- res{ex: ex, err: err}
+		sess, err := client.NewSession()
+		c.releaseOpenSlot(client)
+		sessCh <- sessRes{sess: sess, err: err}
 	}()
+
+	var sess *ssh.Session
 	select {
-	case r := <-ch:
-		return r.ex, r.err
+	case r := <-sessCh:
+		if r.err != nil {
+			return nil, r.err
+		}
+		sess = r.sess
 	case <-ctx.Done():
 		go func() {
-			if r := <-ch; r.err == nil && r.ex != nil {
-				_ = r.ex.Close()
+			if r := <-sessCh; r.err == nil && r.sess != nil {
+				_ = r.sess.Close()
 			}
 		}()
 		return nil, ctx.Err()
 	}
+
+	stdin, err := sess.StdinPipe()
+	if err != nil {
+		_ = sess.Close()
+		return nil, err
+	}
+	stdout, err := sess.StdoutPipe()
+	if err != nil {
+		_ = sess.Close()
+		return nil, err
+	}
+	stderr, err := sess.StderrPipe()
+	if err != nil {
+		_ = sess.Close()
+		return nil, err
+	}
+
+	// Own sess before sending the exec request: if ctx cancels while waiting
+	// for exec acceptance, sess.Close() tears down only this channel and
+	// unblocks sess.Start promptly.
+	startCh := make(chan error, 1)
+	go func() {
+		startCh <- sess.Start(cmd)
+	}()
+
+	select {
+	case err := <-startCh:
+		if err != nil {
+			_ = sess.Close()
+			return nil, err
+		}
+	case <-ctx.Done():
+		_ = sess.Close()
+		<-startCh
+		return nil, ctx.Err()
+	}
+
+	return &execHandle{
+		sess:   sess,
+		stdin:  stdin,
+		stdout: stdout,
+		stderr: stderr,
+	}, nil
 }
 
-func execCaptureOnClient(ctx context.Context, sshClient *ssh.Client, cmd string, stdin []byte) (stdout, stderr []byte, err error) {
-	ex, err := openExecContext(ctx, sshClient, cmd)
+func (c *SSHClient) execCaptureOnClient(ctx context.Context, sshClient *ssh.Client, cmd string, stdin []byte) (stdout, stderr []byte, err error) {
+	ex, err := c.openExecBounded(ctx, sshClient, cmd)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -239,7 +419,7 @@ func (c *SSHClient) execCapture(ctx context.Context, t Target, cmd string, stdin
 		return nil, nil, err
 	}
 	defer release()
-	return execCaptureOnClient(ctx, sshClient, cmd, stdin)
+	return c.execCaptureOnClient(ctx, sshClient, cmd, stdin)
 }
 
 type versionResp struct {
@@ -281,9 +461,10 @@ func normalizePlatform(unameS, unameM string) (goos, goarch string, err error) {
 }
 
 // EnsureBinary verifies that papaya-runner is installed on t at ExpectedVersion,
-// atomically uploading it into a private, user-owned directory using an
-// exclusively created temp file (mktemp under umask 077, chmod 0700, mv -f)
-// if missing or outdated.
+// atomically uploading it into a private, user-owned directory with a trusted
+// ancestor chain using an exclusively created temp file (mktemp under umask
+// 077, chmod 0700, mv -f) if missing or outdated. Existing non-regular-file
+// destinations (such as directories or symlinks) are refused.
 func (c *SSHClient) EnsureBinary(ctx context.Context, t Target) (string, error) {
 	if vr, err := c.probeVersion(ctx, t); err == nil && vr.Version != "" {
 		if c.cfg.ExpectedVersion == "" || vr.Version == c.cfg.ExpectedVersion {
@@ -316,9 +497,11 @@ func (c *SSHClient) EnsureBinary(ctx context.Context, t Target) (string, error) 
 		return "", fmt.Errorf("runner: empty binary for %s/%s", goos, goarch)
 	}
 
-	// Validate destination directory ownership/permissions (not a symlink, owned
-	// by effective user, not group/world-writable), refuse symlink targets, and
-	// create the temp file exclusively under umask 077 before streaming bytes.
+	// Validate the entire directory chain (no symlink ancestors, no group/world-
+	// writable ancestors unless root-owned sticky like /tmp, immediate parent
+	// owned by effective user with 0700), refuse existing non-regular-file
+	// destinations (directories, symlinks, FIFOs, devices), and create the temp
+	// file exclusively under umask 077 before streaming bytes.
 	binExpr := remotePathExpr(c.cfg.RemoteBinPath)
 	uploadCmd := fmt.Sprintf(
 		`set -eu
@@ -326,6 +509,27 @@ umask 077
 bin=%s
 dir=$(dirname "$bin")
 if [ -L "$dir" ]; then echo "unsafe destination: parent is symlink" >&2; exit 1; fi
+# Check existing ancestors before mkdir -p creates missing leaf components.
+cur="$dir"
+while [ "$cur" != "/" ] && [ "$cur" != "." ]; do
+  if [ -L "$cur" ]; then echo "unsafe destination: ancestor $cur is symlink" >&2; exit 1; fi
+  if [ -e "$cur" ]; then
+    if [ ! -d "$cur" ]; then echo "unsafe destination: ancestor $cur is not a directory" >&2; exit 1; fi
+    m=$(ls -ld "$cur" | awk '{print $1}')
+    owner=$(ls -ld "$cur" | awk '{print $3}')
+    case "$m" in
+      d????w????*|d???????w?*)
+        case "$m:$owner" in
+          d????????t:root|d????????t:0) ;;
+          *) echo "unsafe destination: ancestor $cur writable ($m)" >&2; exit 1 ;;
+        esac
+        ;;
+    esac
+  fi
+  next=$(dirname "$cur")
+  if [ "$next" = "$cur" ]; then break; fi
+  cur="$next"
+done
 mkdir -p -m 0700 "$dir"
 if [ ! -d "$dir" ] || [ -L "$dir" ]; then echo "unsafe destination: parent is not a directory" >&2; exit 1; fi
 if [ ! -O "$dir" ]; then echo "unsafe destination: parent not owned by user" >&2; exit 1; fi
@@ -335,6 +539,7 @@ case "$mode" in
   *) echo "unsafe destination: parent permissions $mode" >&2; exit 1 ;;
 esac
 if [ -L "$bin" ]; then echo "unsafe destination: binary path is symlink" >&2; exit 1; fi
+if [ -e "$bin" ] && [ ! -f "$bin" ]; then echo "unsafe destination: binary path is not a regular file" >&2; exit 1; fi
 tmp=$(mktemp "$dir/.papaya-runner.XXXXXX")
 trap 'rm -f "$tmp"' EXIT
 cat > "$tmp"
@@ -358,7 +563,7 @@ trap - EXIT`,
 }
 
 func (c *SSHClient) resolveIdentityOnClient(ctx context.Context, sshClient *ssh.Client, t Target) (AccountIdentity, error) {
-	stdout, stderr, err := execCaptureOnClient(ctx, sshClient, "id -u", nil)
+	stdout, stderr, err := c.execCaptureOnClient(ctx, sshClient, "id -u", nil)
 	if err != nil {
 		return AccountIdentity{}, fmt.Errorf("runner: resolve effective uid: %w (%s)", err, strings.TrimSpace(string(stderr)))
 	}
@@ -446,15 +651,24 @@ type startReadyResp struct {
 	AgentPID  int    `json:"agentPid,omitempty"`
 }
 
+// probeThreadReadyAttach performs a live read-only attach probe (gen=0, no
+// writer takeover, no event-log open/repair) to confirm that an existing runner
+// daemon is serving a running agent process.
+func (c *SSHClient) probeThreadReadyAttach(ctx context.Context, t Target, threadID string) (bool, error) {
+	conn, err := c.Attach(ctx, t, threadID, 0, 0)
+	if err != nil {
+		return false, err
+	}
+	hello := conn.Hello()
+	_ = conn.Close()
+	return hello.State == StateRunning && hello.Proc != "" && hello.AgentPID > 0, nil
+}
+
 func (c *SSHClient) waitExistingThreadReady(ctx context.Context, t Target, threadID string) error {
 	for {
-		infos, err := c.List(ctx, t)
-		if err == nil {
-			for _, info := range infos {
-				if info.Thread == threadID && info.State == StateRunning && info.AgentPID > 0 {
-					return nil
-				}
-			}
+		ready, err := c.probeThreadReadyAttach(ctx, t, threadID)
+		if err == nil && ready {
+			return nil
 		}
 		if ctx.Err() != nil {
 			return fmt.Errorf("runner: start %s: existing runner not ready before deadline: %w", threadID, ctx.Err())
@@ -472,8 +686,9 @@ func (c *SSHClient) waitExistingThreadReady(ctx context.Context, t Target, threa
 // Start launches the runner and agent for spec.Thread under a bounded startup
 // deadline covering SSH session setup, exec acceptance, and readiness.
 // On exit 0 it requires a valid structured ready record; on lock contention
-// ("already running") it performs a bounded positive probe of the existing
-// thread's running agent process rather than blindly returning nil.
+// ("already running") it performs a bounded live read-only attach probe (gen=0,
+// no writer takeover, no log repair) rather than calling List or blindly
+// returning nil.
 func (c *SSHClient) Start(ctx context.Context, t Target, spec Spec) error {
 	if err := validateThreadID(spec.Thread); err != nil {
 		return err
@@ -490,6 +705,9 @@ func (c *SSHClient) Start(ctx context.Context, t Target, spec Spec) error {
 	if err != nil {
 		if startCtx.Err() != nil {
 			return fmt.Errorf("runner: start %s: %w", spec.Thread, startCtx.Err())
+		}
+		if errors.Is(err, ErrTransportStalled) {
+			return fmt.Errorf("runner: start %s: %w", spec.Thread, err)
 		}
 		combined := string(stderr) + " " + string(stdout)
 		if strings.Contains(combined, "already running") {
@@ -571,7 +789,28 @@ func (c *SSHClient) RemoveState(ctx context.Context, t Target, threadID string) 
 	return nil
 }
 
-// Attach opens a streaming attach session to threadID over sshx.OpenExec.
+func extractSSHExitStatus(err error) (int, bool) {
+	var exitErr *ssh.ExitError
+	if errors.As(err, &exitErr) {
+		return exitErr.ExitStatus(), true
+	}
+	return 0, false
+}
+
+func isNotFoundEvidence(waitErr error, stderrStr string) bool {
+	if code, ok := extractSSHExitStatus(waitErr); ok && code == 127 {
+		return true
+	}
+	lower := strings.ToLower(stderrStr)
+	return strings.Contains(lower, "not found") ||
+		strings.Contains(lower, "no such file or directory") ||
+		strings.Contains(stderrStr, ErrNotFound.Error())
+}
+
+// Attach opens a streaming attach session to threadID over a non-PTY SSH exec
+// channel. When no runner binary or thread exists on t (evidenced by exit
+// status 127 or stderr indicating missing binary/thread), Attach returns
+// ErrNotFound; transport failures remain transport errors.
 func (c *SSHClient) Attach(ctx context.Context, t Target, threadID string, afterSeq int64, gen int64) (Conn, error) {
 	if err := validateThreadID(threadID); err != nil {
 		return nil, err
@@ -582,14 +821,27 @@ func (c *SSHClient) Attach(ctx context.Context, t Target, threadID string, after
 	}
 	cmd := fmt.Sprintf("%s attach --thread %s --after %d --gen %d",
 		c.runnerCmdPrefix(), shellQuote(threadID), afterSeq, gen)
-	ex, err := openExecContext(ctx, sshClient, cmd)
+	ex, err := c.openExecBounded(ctx, sshClient, cmd)
 	if err != nil {
 		release()
 		return nil, err
 	}
 
-	// Drain stderr in the background so a verbose runner cannot stall the channel.
-	go func() { _, _ = io.Copy(io.Discard, ex.Stderr()) }()
+	// Capture a bounded prefix of stderr for startup diagnostics (such as
+	// missing remote binary / exit 127), then drain the rest so a verbose
+	// runner can never stall the channel.
+	var stderrMu sync.Mutex
+	var stderrHead bytes.Buffer
+	stderrDone := make(chan struct{})
+	go func() {
+		defer close(stderrDone)
+		var limited bytes.Buffer
+		_, _ = io.Copy(&limited, io.LimitReader(ex.Stderr(), 8<<10))
+		stderrMu.Lock()
+		stderrHead.Write(limited.Bytes())
+		stderrMu.Unlock()
+		_, _ = io.Copy(io.Discard, ex.Stderr())
+	}()
 
 	// If gen == 0, papaya-runner attach reads one optional attach frame from stdin.
 	if gen == 0 {
@@ -619,8 +871,38 @@ func (c *SSHClient) Attach(ctx context.Context, t Target, threadID string, after
 		return nil, ctx.Err()
 	case res := <-firstCh:
 		if res.err != nil {
+			// Inspect exit status and stderr on EOF before closing so a missing
+			// remote binary (exit 127 / "not found") maps to ErrNotFound while a
+			// real transport drop remains a transport error.
+			var waitErr error
+			if errors.Is(res.err, io.EOF) || errors.Is(res.err, io.ErrUnexpectedEOF) {
+				waitCh := make(chan error, 1)
+				go func() { waitCh <- ex.Wait() }()
+				select {
+				case waitErr = <-waitCh:
+				case <-ctx.Done():
+					_ = ex.Close()
+					<-waitCh
+				case <-time.After(2 * time.Second):
+					_ = ex.Close()
+					<-waitCh
+				}
+			}
 			_ = ex.Close()
+			select {
+			case <-stderrDone:
+			case <-time.After(500 * time.Millisecond):
+			}
+			stderrMu.Lock()
+			stderrText := strings.TrimSpace(stderrHead.String())
+			stderrMu.Unlock()
 			release()
+			if isNotFoundEvidence(waitErr, stderrText) {
+				return nil, ErrNotFound
+			}
+			if stderrText != "" {
+				return nil, fmt.Errorf("runner: read hello: %w (%s)", res.err, stderrText)
+			}
 			return nil, fmt.Errorf("runner: read hello: %w", res.err)
 		}
 		if res.frame.Kind == "err" {
@@ -645,7 +927,8 @@ func (c *SSHClient) Attach(ctx context.Context, t Target, threadID string, after
 		frames:       make(chan RunnerFrame, 256),
 		closeCh:      make(chan struct{}),
 		done:         make(chan struct{}),
-		pending:      make(map[string]*pendingWrite),
+		pending:      make(map[string]*pendingReq),
+		quarantined:  make(map[string]struct{}),
 	}
 	go sc.readLoop(reader)
 	return sc, nil
@@ -657,12 +940,13 @@ type writeAck struct {
 	unknown bool
 }
 
-type pendingWrite struct {
-	ch chan writeAck
+type pendingReq struct {
+	ch           chan writeAck
+	allowZeroSeq bool // true for correlated stop acks; false for write acks (must have seq > 0)
 }
 
 type sshConn struct {
-	ex           *sshx.Exec
+	ex           *execHandle
 	release      func()
 	releaseOnce  sync.Once
 	hello        RunnerFrame
@@ -677,11 +961,12 @@ type sshConn struct {
 	done    chan struct{} // closed by readLoop on exit
 	readErr error
 
-	pendMu  sync.Mutex
-	pending map[string]*pendingWrite
-	closed  bool
-	closeOp sync.Once
-	autoSeq int64
+	pendMu      sync.Mutex
+	pending     map[string]*pendingReq
+	quarantined map[string]struct{} // IDs with unresolved handoff outcomes, quarantined for this attachment
+	closed      bool
+	closeOp     sync.Once
+	autoSeq     int64
 }
 
 func (c *sshConn) Hello() RunnerFrame { return c.hello }
@@ -708,10 +993,13 @@ func (c *sshConn) failPendingWaiters(err error) {
 	}
 }
 
-func (c *sshConn) removePending(id string, pw *pendingWrite) {
+func (c *sshConn) removePending(id string, pw *pendingReq, quarantine bool) {
 	c.pendMu.Lock()
 	if c.pending[id] == pw {
 		delete(c.pending, id)
+	}
+	if quarantine && c.quarantined != nil {
+		c.quarantined[id] = struct{}{}
 	}
 	c.pendMu.Unlock()
 }
@@ -744,20 +1032,23 @@ func (c *sshConn) readLoop(r *bufio.Reader) {
 			c.pendMu.Unlock()
 			if ok {
 				if f.Kind == "ack" {
-					if f.Seq <= 0 {
-						pw.ch <- writeAck{err: fmt.Errorf("runner: malformed ack for %q: non-positive seq %d", f.ID, f.Seq)}
+					if !pw.allowZeroSeq && f.Seq <= 0 {
+						pw.ch <- writeAck{
+							err:     fmt.Errorf("runner: malformed ack for %q: non-positive seq %d", f.ID, f.Seq),
+							unknown: true,
+						}
 					} else {
 						pw.ch <- writeAck{seq: f.Seq}
 					}
 				} else {
-					pw.ch <- writeAck{err: mapRunnerError(f.Msg)}
+					mapped, unknown := mapRunnerRequestError(f.Msg, !pw.allowZeroSeq)
+					pw.ch <- writeAck{err: mapped, unknown: unknown}
 				}
 				continue
 			}
-			// Late ack for a cancelled write: drop quietly without stalling frames.
-			if f.Kind == "ack" {
-				continue
-			}
+			// Late ack or correlated err for a cancelled/timed-out request: drop
+			// quietly so it never triggers an uncorrelated error or stalls frames.
+			continue
 		}
 		select {
 		case c.frames <- f:
@@ -867,11 +1158,15 @@ func (c *sshConn) Write(ctx context.Context, proc string, id string, line json.R
 		c.autoSeq++
 		id = "w_" + strconv.FormatInt(c.autoSeq, 10)
 	}
+	if _, q := c.quarantined[id]; q {
+		c.pendMu.Unlock()
+		return 0, fmt.Errorf("%w: id %q quarantined after unresolved handoff on this attachment", ErrWriteOutcomeUnknown, id)
+	}
 	if _, exists := c.pending[id]; exists {
 		c.pendMu.Unlock()
 		return 0, fmt.Errorf("%w: %s", ErrDuplicateWriteID, id)
 	}
-	pw := &pendingWrite{ch: make(chan writeAck, 1)}
+	pw := &pendingReq{ch: make(chan writeAck, 1), allowZeroSeq: false}
 	c.pending[id] = pw
 	c.pendMu.Unlock()
 
@@ -883,7 +1178,7 @@ func (c *sshConn) Write(ctx context.Context, proc string, id string, line json.R
 		Redact: redact,
 	})
 	if err != nil {
-		c.removePending(id, pw)
+		c.removePending(id, pw, handedOff)
 		if handedOff {
 			return 0, fmt.Errorf("%w: %w", ErrWriteOutcomeUnknown, err)
 		}
@@ -894,13 +1189,14 @@ func (c *sshConn) Write(ctx context.Context, proc string, id string, line json.R
 	case ack := <-pw.ch:
 		if ack.err != nil {
 			if ack.unknown {
+				c.removePending(id, pw, true)
 				return 0, fmt.Errorf("%w: %w", ErrWriteOutcomeUnknown, ack.err)
 			}
 			return 0, ack.err
 		}
 		return ack.seq, nil
 	case <-writeCtx.Done():
-		c.removePending(id, pw)
+		c.removePending(id, pw, true)
 		return 0, fmt.Errorf("%w: %w", ErrWriteOutcomeUnknown, writeCtx.Err())
 	}
 }
@@ -931,15 +1227,47 @@ func (c *sshConn) MCPResult(ctx context.Context, id string, payload json.RawMess
 	return err
 }
 
-// Stop submits an attached stop request for proc to the runner stream.
-// Confirmation does not arrive as the return value of Stop: callers must read
-// the runner stream via Next and verify the outcome (a "state" frame with
-// StateStopped, or an "err" frame with ErrStaleProcess when proc is stale and
-// the replacement process was left running). Callers should pass a
+// Stop sends a correlated stop request for proc to the runner and waits for
+// the runner's correlated result (ack on acceptance, or ErrStaleProcess /
+// ErrReadOnly on refusal). Final process exit confirmation arrives as a
+// "state" frame with StateStopped on Next. Callers should pass a
 // process-qualified proc except for an explicit user force stop.
 func (c *sshConn) Stop(ctx context.Context, proc string, force bool) error {
-	_, err := c.sendHubFrame(ctx, HubFrame{Kind: "stop", Proc: proc, Force: force})
-	return err
+	stopCtx, cancel := context.WithTimeout(ctx, c.writeTimeout)
+	defer cancel()
+
+	if err := stopCtx.Err(); err != nil {
+		return err
+	}
+
+	c.pendMu.Lock()
+	if c.closed {
+		c.pendMu.Unlock()
+		return io.EOF
+	}
+	c.autoSeq++
+	id := "s_" + strconv.FormatInt(c.autoSeq, 10)
+	pw := &pendingReq{ch: make(chan writeAck, 1), allowZeroSeq: true}
+	c.pending[id] = pw
+	c.pendMu.Unlock()
+
+	if _, err := c.sendHubFrame(stopCtx, HubFrame{
+		Kind:  "stop",
+		ID:    id,
+		Proc:  proc,
+		Force: force,
+	}); err != nil {
+		c.removePending(id, pw, false)
+		return err
+	}
+
+	select {
+	case ack := <-pw.ch:
+		return ack.err
+	case <-stopCtx.Done():
+		c.removePending(id, pw, false)
+		return stopCtx.Err()
+	}
 }
 
 func (c *sshConn) Close() error {
@@ -985,5 +1313,30 @@ func mapRunnerError(msg string) error {
 		return ErrNotFound
 	default:
 		return errors.New("runner: " + msg)
+	}
+}
+
+// mapRunnerRequestError classifies runner error frames for correlated requests.
+// For Write requests (isWrite=true), deterministic pre-dispatch rejections
+// return unknown=false, while explicit logged-only or post-stdin persistence
+// failures (or any other ambiguous error) return unknown=true so the caller
+// reconciles from the log and quarantines the write ID.
+func mapRunnerRequestError(msg string, isWrite bool) (error, bool) {
+	mapped := mapRunnerError(msg)
+	if !isWrite {
+		return mapped, false
+	}
+	switch {
+	case errors.Is(mapped, ErrStaleProcess),
+		errors.Is(mapped, ErrReadOnly),
+		errors.Is(mapped, ErrClosing),
+		errors.Is(mapped, ErrStopped),
+		errors.Is(mapped, ErrNotFound):
+		return mapped, false
+	case strings.Contains(msg, "write id conflict"),
+		strings.Contains(msg, "write previously failed"):
+		return mapped, false
+	default:
+		return mapped, true
 	}
 }
