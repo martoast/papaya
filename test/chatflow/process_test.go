@@ -233,8 +233,15 @@ func TestAgentCrashMidTurn(t *testing.T) {
 	require.Equal(t, ps[1], logged[0].Proc)
 }
 
-// 8. A graceful stop of an agent that ignores it does not end it; a forced
-// one does, and nothing is left running.
+// 8. A graceful stop of an agent that ignores it does not end it within the
+// grace period; the thread manager's forced stop (run.interrupt with force)
+// does: the run ends interrupted, nothing is left running, and the next
+// message starts a new process that completes.
+//
+// The graceful stop goes through the runner client (papaya-runner stop
+// without --force: SIGINT, then SIGTERM after the runner's interrupt wait),
+// because the manager's own graceful stop is an agent-level interrupt request,
+// not a signal. The forced stop goes through the manager, as a browser's does.
 func TestGracefulStopIgnoredThenForce(t *testing.T) {
 	e := newEnv(t)
 	e.adapter.setExtra("--fixture", recording("02-approve.ndjson"), "--hang-stop")
@@ -247,25 +254,24 @@ func TestGracefulStopIgnoredThenForce(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, processAlive(m.AgentPID))
 	require.True(t, processAlive(m.RunnerPID))
+	stopped := m.Proc
 
-	// The manager has no stop of its own: a forced interrupt is refused.
-	ack := e.do(robin, agent.ClientCommand{Type: agent.CmdRunInterrupt, ThreadID: th.ID, Force: true})
-	require.False(t, ack.OK)
-	managerStop := fmt.Sprintf("run.interrupt with force: %s %q", ack.Code, ack.Error)
-
-	// So the stop goes through the runner client. Graceful: the agent ignores
-	// SIGINT (and the runner's SIGTERM would come only after its 10 s
-	// interrupt wait), so it is still running when the caller gives up.
+	// Graceful: the agent ignores SIGINT (and SIGTERM, which the runner sends
+	// only after its interrupt wait), so it is still running when the caller
+	// gives up.
 	gctx, gcancel := context.WithTimeout(e.ctx, 2*time.Second)
 	err = e.client.Stop(gctx, e.target, th.ID, false)
 	gcancel()
 	require.Error(t, err, "a graceful stop of an agent that ignores it reported success")
 	require.True(t, processAlive(m.AgentPID), "the agent ended on a graceful stop it ignores")
 
-	// Forced: it ends, the runner confirms, nothing is left.
-	fctx, fcancel := context.WithTimeout(e.ctx, waitTimeout)
-	defer fcancel()
-	require.NoError(t, e.client.Stop(fctx, e.target, th.ID, true))
+	// Forced, through the manager: it names the running process.
+	ack := e.do(robin, agent.ClientCommand{Type: agent.CmdRunInterrupt, ThreadID: th.ID, Force: true})
+	require.Truef(t, ack.OK, "run.interrupt with force refused: %+v", ack)
+	require.Equal(t, runID, ack.RunID)
+
+	run := e.waitRunEnded(rec, runID)
+	require.Equal(t, agent.RunInterrupted, run.Status, "run failure: %+v", run.Failure)
 	e.eventually("the agent, its group and the runner to be gone", func() (bool, string) {
 		left := groupMembers(m.AgentPID)
 		switch {
@@ -278,15 +284,40 @@ func TestGracefulStopIgnoredThenForce(t *testing.T) {
 		}
 		return true, ""
 	})
-	infos, err := e.client.List(fctx, e.target)
-	require.NoError(t, err)
-	require.Len(t, infos, 1)
-	require.Equal(t, runner.StateStopped, infos[0].State)
+	lines := e.runnerLog(th.ID)
+	ex, ok := exitOf(lines, stopped)
+	require.True(t, ok, "no exit record for the stopped process")
+	// Ended by a signal. The reason says "exit", not "killed": the runner
+	// keeps the label of the first stop asked for (the graceful one above,
+	// cmd/papaya-runner/daemon.go markStoppingLocked).
+	require.Equal(t, -1, ex.Code)
+	v := e.waitView(rec, "the thread to settle", func(v view) bool {
+		return v.thread.ActiveRunID == "" && v.thread.Status != agent.ThreadStopping
+	})
+	it, ok := v.items[forcedItem(th.ID, stopped)]
+	require.True(t, ok, "the forced stop's item is missing")
+	require.Equal(t, agent.ItemCompleted, it.Status)
+	in := mustPayload[agent.Interrupt](t, it)
+	require.True(t, in.Forced && in.Done)
+	require.Equal(t, robin.Login, in.By)
 
-	run := e.waitRunEnded(rec, runID)
-	require.Equal(t, agent.RunFailed, run.Status)
-	v := e.waitView(rec, "the thread to settle", func(v view) bool { return v.thread.ActiveRunID == "" })
-	t.Skipf("everything up to here passed through the runner client; the manager part cannot be built: "+
-		"threads.Manager has no entry point to stop a thread's agent (%s), so 'the thread ends stopped' "+
-		"is not reachable through it (after the forced stop the thread is %q)", managerStop, v.thread.Status)
+	// The next message starts a new process, resuming the session, and
+	// completes.
+	e.adapter.setExtra("--synthetic")
+	run2, msg2 := e.sendOK(th.ID, "Say hello.")
+	require.Equal(t, agent.RunCompleted, e.waitRunEnded(rec, run2).Status)
+	lines = e.runnerLog(th.ID)
+	ps := procs(lines)
+	require.Len(t, ps, 2)
+	require.Equal(t, stopped, ps[0])
+	logged := hubLines(lines, msg2)
+	require.Len(t, logged, 1)
+	require.Equal(t, ps[1], logged[0].Proc)
+	specs := e.adapter.specs()
+	require.Contains(t, specs[len(specs)-1].Argv, "--resume", "the new process must resume the session")
+}
+
+// forcedItem is the item id of a forced stop of proc (threads.forcedItemID).
+func forcedItem(threadID, proc string) string {
+	return threadID + "/interrupt:force." + proc
 }
