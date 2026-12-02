@@ -86,9 +86,12 @@ func TestNoApprovalDispatchedAfterRetirement(t *testing.T) {
 	stored, err := e.st.GetRequest(e.ctx, req.ID)
 	require.NoError(t, err)
 	require.NotEqual(t, agent.ReqResolved, stored.Status, "a request of a retired process must not be resolved")
-	thread, err := e.st.GetThread(e.ctx, th.ID)
-	require.NoError(t, err)
-	require.Contains(t, thread.LastError, "approval protocol")
+	// The thread carries the notice. (Not thread.LastError: the held steer
+	// becomes a run in the next process, and a run that starts clears the
+	// thread's last error, so reading it here raced with that start.)
+	notice, err := e.st.GetItem(e.ctx, th.ID+"/notice:fatal:"+firstProc)
+	require.NoError(t, err, "no notice of the retirement")
+	require.Contains(t, string(notice.Payload), "approval protocol")
 
 	// Work continues in a new process.
 	e.waitView(rec, "no run active", func(v view) bool { return v.thread.ActiveRunID == "" && len(v.runs) > 0 })
