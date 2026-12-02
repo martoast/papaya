@@ -105,7 +105,15 @@ type Config struct {
 	// its store under the state directory, its routes and its socket. Off,
 	// nothing of it exists: no route, no store, no file.
 	Chat bool
+	// ChatPilot is the deployment's explicit choice of how chat may run
+	// (PAPAYA_CHAT_PILOT). This version knows one mode, ChatPilotSinglePerson:
+	// exactly one authorised person, enforced while chat runs. PAPAYA_CHAT=1
+	// without it is a configuration error.
+	ChatPilot string
 }
+
+// ChatPilotSinglePerson is the single-person pilot of chat.
+const ChatPilotSinglePerson = "single-person"
 
 // Load reads configuration from the process environment.
 func Load() (*Config, error) {
@@ -202,6 +210,13 @@ func loadFrom(get func(string) string) (*Config, error) {
 	}
 	if c.Chat, err = envBool(get, "PAPAYA_CHAT", false); err != nil {
 		bind(err)
+	}
+	c.ChatPilot = strings.TrimSpace(get("PAPAYA_CHAT_PILOT"))
+	switch {
+	case c.ChatPilot != "" && c.ChatPilot != ChatPilotSinglePerson:
+		bind(fmt.Errorf("PAPAYA_CHAT_PILOT=%q: the only mode is %q", c.ChatPilot, ChatPilotSinglePerson))
+	case c.Chat && c.ChatPilot == "":
+		bind(fmt.Errorf("PAPAYA_CHAT=1 needs PAPAYA_CHAT_PILOT=%s: chat runs only as the single-person pilot in this version", ChatPilotSinglePerson))
 	}
 
 	// OpenAI caps audio uploads at 25 MB, so a larger local limit would only
