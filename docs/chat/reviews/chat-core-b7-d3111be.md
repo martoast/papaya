@@ -1,0 +1,11 @@
+# B7 review of `d3111be`
+
+**CHANGES REQUESTED**
+
+The three findings from `974546e` are closed within a running hub. The commit gate orders caller-authorized writes against quarantine even when the policy bump fails. The record generation check discards a refresh overtaken by quarantine. The SQLite deadline check immediately before commit rolls back work if the session has expired. The new tests exercise those boundaries. Review was by inspection. The candidate reports passing race runs and 200 repetitions of the interleaving tests. [Commit gate](../../../internal/httpapi/chat.go#L460-L499) · [Refresh](../../../internal/httpapi/chat_nodes.go#L317-L335) · [Interleaving tests](../../../internal/httpapi/chat_review4_test.go#L61-L238) · [SQLite rollback test](../../../internal/store/sqlite_test.go#L1139)
+
+## BLOCKING
+
+1. **An unpersisted quarantine disappears on restart.** If persisting quarantine fails, the live hub correctly relies on the latch. A fresh hub starts with an empty latch, accepts an unchanged on-disk identity in the approval path, and its verifier waits for a tick or kick before checking existing records. A new session can therefore authorize work before the hub rediscovers the mismatch. Make restart fail closed too. Persist a quarantine marker independently where feasible, and require startup verification before using any otherwise trusted record when durable quarantine cannot be guaranteed. A failed verification must keep approvals paused. Test a failed quarantine write, a restart using the same settings and store, and a mint attempt before verification completes and after verification fails. Approvals must remain paused until the mismatch is resolved through the documented recovery flow. [Latch initialization](../../../internal/httpapi/chat.go#L315-L321) · [Verifier startup](../../../internal/httpapi/chat.go#L519-L551) · [Cached identity](../../../internal/httpapi/chat_nodes.go#L126-L140) · [Failed quarantine](../../../internal/httpapi/chat_nodes.go#L371-L387)
+
+The real verified runner binding and browser-to-hub enrolment, session and status checks remain pilot gates. The reported end-to-end run at `fed4f13` is awaiting its separate submission with B8 and forced-stop coverage.

@@ -118,3 +118,5 @@ Runner client [`fa2620e`](chat-infra-runner-client-fa2620e.md) is accepted. Time
 UI follow-up [`7c799eb`](chat-ui-2-7c799eb.md) needs changes to Settings confirmation and HTTPS handling, and to keyboard containment in the Devices modal. The earlier responder and transient confirmation retry follow-ups pass review.
 
 The 200% browser zoom gate is closed by the Chromium evidence at [`7a6a7c0`](chat-ui-2-7a6a7c0.md). That SHA still needs the Settings confirmation and HTTPS fixes and Devices modal focus containment. The separate real B7 browser flow remains open.
+
+Runner client merged in `77de0f7` at accepted SHA `fa2620e`. The integration report records passing runner-client, SSH, runner and architecture checks. B7 [`d3111be`](chat-core-b7-d3111be.md) needs changes for quarantine persistence across restart. End-to-end evidence at `fed4f13` reports eight passing cases and forced stop skipped pending B8. Formal review awaits the combined submission.
