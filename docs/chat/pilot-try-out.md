@@ -97,7 +97,39 @@ requires an enrolled person device with an active session.
   approvals stay paused until it is reachable and re-verified (or removed from
   the machine list).
 
-## 5. Turning chat off
+## 5. Starting a thread on a machine
+
+What the hub does, and what the machine needs, as wired in `internal/chatwire`
+(the same wiring the end-to-end tests in `test/chatflow` drive):
+
+- **The account.** Creating a thread resolves the account's effective uid by
+  running `id -u` over a connection checked against the machine's verified
+  identity, and claims that account (verified identity + uid) for you.
+- **papaya-runner.** On the same checked connection the hub checks that
+  `papaya-runner` is already there at this hub's version, or that it carries
+  a binary for the machine's platform (`uname -s`, `uname -m`) in
+  `PAPAYA_RUNNER_BIN_DIR`. If not (the directory is missing, or the platform
+  is not linux/amd64, linux/arm64 or darwin/arm64) the creation is refused
+  with the reason and nothing is written or claimed.
+- **Where it goes on the machine.** The first message installs it at
+  `$HOME/.local/bin/papaya-runner` and keeps per-thread state under
+  `$HOME/.local/state/papaya`. The install refuses an unsafe destination: the
+  directory `~/.local/bin` must be owned by the account and mode `700`
+  (`chmod 700 ~/.local/bin`, or let the hub create it), and no ancestor may
+  be group- or world-writable (except a root-owned sticky directory). The
+  agent itself is `claude` on the `PATH` of a non-interactive SSH command.
+- **Mode.** An agent starts in its autonomous mode (`auto`) unless you choose
+  another; plan mode is not offered in the pilot.
+- **Every connection is checked.** Every runner operation (install, start,
+  attach, stop) runs on a connection checked against the machine's recorded
+  identity; one that reaches a different machine quarantines it before
+  anything is sent.
+- **Hub restarts and updates leave agents running.** On shutdown the hub
+  stops accepting requests, closes chat sockets, and closes its thread
+  manager without stopping runners; the next start re-attaches once the
+  machine has been verified again.
+
+## 6. Turning chat off
 
 To disable chat while keeping terminals working:
 
