@@ -32,22 +32,30 @@ Addressed every finding in `origin/chat-qa:docs/chat/reviews/chat-infra-7871ce3.
    - Exit status: `0`
 
 ## In progress
-- **B2 (`cmd/papaya-runner`) — first passing slice ready for review:**
-  - Implemented `cmd/papaya-runner/` (`log.go`, `meta.go`, `stdin.go`, `fetch.go`, `fetch_linux.go`, `fetch_other.go`, `daemon.go`, `main.go`, `runner_test.go`) covering Parts 3–6 of `docs/chat/12-review-resolutions.md`:
-    - Segmented NDJSON log (`events.<firstSeq>.ndjson`), 32 MB line cap, RFC 6901 JSON Pointer redaction, persistent write-id dedupe across restarts.
-    - R1: string `Proc` (`<runnerStartID>.<n>`), typed `runner.Event` (`start`, `exit`, `written`, `write_failed`), single causal append lock across hub fsync → non-blocking 30 s stdin write → `written`/`write_failed` fsync, and lock-free `requestStop` closing stdin to unblock stalled writes.
-    - R6: runner-owned `eligible` cleared before any write or agent line, `idle_ok {v, proc, seq}` staleness checks, `ErrClosing` on write-vs-close race, fake-clock tests.
-    - R4: Linux `openat2(O_PATH|O_NOFOLLOW|O_CLOEXEC, RESOLVE_BENEATH)` beneath pinned `(dev, ino)` root → `fstat` regular file → reopen `/proc/self/fd/<handle>` + confirm `(dev, ino)`; refused on non-Linux.
-    - T4: `papaya-runner mcp --thread <id>` over `runner.sock` with per-process random token (`PAPAYA_MCP_TOKEN`/`PAPAYA_MCP_PROC`), max 8 in flight.
-    - T3: private storage (`0700` + euid + non-group/world-writable ancestors up to `$HOME`) and owned project dir preflight.
-  - Verification:
-    - Command: `docker run --rm --cpus 1.5 -e GOFLAGS=-buildvcs=false -e GOCACHE=/cache/build -e GOMODCACHE=/cache/mod -v papaya-chat-gocache:/cache -v "$PWD":/src -w /src golang:1.26 go test -race -timeout 60s -v ./cmd/papaya-runner/...`
-    - Result: `PASS` (all 12 tests passed; `ok  github.com/martoast/papaya/cmd/papaya-runner  2.714s`)
-    - Exit status: `0`
-  - Architecture checks (after merging `origin/chat` `TestArchNoNetListen` unix-socket exemption):
-    - Command: `docker run --rm --cpus 1.5 -e GOFLAGS=-buildvcs=false -e GOCACHE=/cache/build -e GOMODCACHE=/cache/mod -v papaya-chat-gocache:/cache -v "$PWD":/src -w /src golang:1.26 go test -timeout 60s -v ./test/arch/...`
-    - Result: `PASS` (all 7 arch tests passed, including `TestArchNoNetListen` and `TestArchRunnerUnixSocketExemptionIsExact`; `ok  github.com/martoast/papaya/test/arch  0.197s`)
-    - Exit status: `0`
+- **B2 (`cmd/papaya-runner`) — rework ready for review (code commit `29a057f`, supersedes `f3a2704`):**
+  - Addressed all 6 BLOCKING and 2 SHOULD findings from `origin/chat-qa:docs/chat/reviews/chat-infra-f3a2704.md` plus `873988b` (`hello.LogID`, `hello.ProcSeq`):
+    - **BLOCKING 1 (`daemon.go`):** sequence-ordered live publisher (`pubMu`, `publishedSeq`, `pendingLines`) guarantees contiguous `Seq` order to all subscribers without holding `EventLog.mu` over network I/O; covered by `TestLiveStreamOrderWithImmediateReplyAndPublishPause` (immediate echo, paused hub publish, reconnect replay from last applied seq).
+    - **BLOCKING 2 (`log.go`, `daemon.go`):** dedupe ACKs ONLY durable `"written"` state and verifies matching `Proc` and canonical SHA-256 `PayloadHash`; `"logged"`-only retries are rejected; disk failures on intent, `written`/`write_failed` markers, or agent stdout fail closed and retire the process. Covered by `TestWriteFailClosedAndDedupeSemantics` (4 subtests).
+    - **BLOCKING 3 (`daemon.go`, `log.go`):** writer authority bound to exact `(writerSub, writerGen)`, linearized under `EventLog.mu` before intent and before stdin dispatch; equal-generation simultaneous attaches cannot both write; `mcp_result` replies bound to the owning writer and pending calls fail cleanly on takeover. Covered by `TestWriterOwnershipEqualGenAndBlockedWriteAcrossTakeover` and `TestMCPCLIHandshakeStaleAndSupersededReplies`.
+    - **BLOCKING 4 (`main.go`, `daemon.go`, `meta.go`):** exclusive non-blocking `flock` on `<threadDir>/runner.lock` serializes one-runner-per-thread launch before socket unlink/listen; `cmdStop` requires positive `StateStopped` confirmation or verified process exit (treating Linux zombie/dead states as exited) and returns `errStopUnconfirmed` on timeout, disconnected socket, missing identity, or failed signal. Covered by `TestConfirmedStopFailuresAndSingleInstanceLaunch`.
+    - **BLOCKING 5 (`log.go`, `daemon.go`):** `ReplayUpTo` replays a bounded watermark from stable files without holding `EventLog.mu`; subscribers are bounded by both frames (`defaultMaxSubFrames=256`) and bytes (`defaultMaxSubBytes=4MB`) with non-blocking `emit` that disconnects stalled readers without blocking appends or healthy readers. Covered by `TestStalledSubscriberDoesNotBlockAppendOrHealthyReader`.
+    - **BLOCKING 6 (`test/arch`):** merged `origin/chat` (`2cbed82`..`df71914`) with exact `cmd/papaya-runner` unix-socket exemption; all 7 arch tests pass.
+    - **SHOULD 1 (`daemon.go`):** `readsPending` + `writesInFlight` guards reject `idle_ok(true)` while a write is in flight or an agent line is read and waiting to append. Covered by `TestIdleEligibilityDuringInFlightWriteAndPendingRead`.
+    - **SHOULD 2 (`main.go`, `daemon.go`, `runner_test.go`):** documented OS-account vs process-token boundaries; tested actual `cmdMCP` CLI handshake over `runner.sock` with stale and superseded writer replies.
+    - **`873988b` (`meta.go`, `daemon.go`, `main.go`):** `hello` frame carries persistent `LogID` and running `ProcSeq` (`0` when stopped).
+  - Verification evidence (tested on `29a057f`, behind `/tmp/papaya-chat-build.lock`):
+    1. **Runner `-race` suite (19 suites / 25 cases):**
+       - Command: `docker run --rm --cpus 1.5 -e GOFLAGS=-buildvcs=false -e GOCACHE=/cache/build -e GOMODCACHE=/cache/mod -v papaya-chat-gocache:/cache -v "$PWD":/src -w /src golang:1.26 go test -race -timeout 60s -v ./cmd/papaya-runner/...`
+       - Result: `PASS` (`ok  github.com/martoast/papaya/cmd/papaya-runner  3.883s`)
+       - Exit status: `0`
+    2. **Runner `go vet` + Architecture checks:**
+       - Command: `docker run --rm --cpus 1.5 -e GOFLAGS=-buildvcs=false -e GOCACHE=/cache/build -e GOMODCACHE=/cache/mod -v papaya-chat-gocache:/cache -v "$PWD":/src -w /src golang:1.26 sh -c 'go vet ./cmd/papaya-runner/... && go test -timeout 60s -v ./test/arch/...'`
+       - Result: `go vet` clean; `PASS` (all 7 arch tests passed; `ok  github.com/martoast/papaya/test/arch  0.246s`)
+       - Exit status: `0`
+    3. **Terminal regression checks (`internal/hub` + `test`):**
+       - Command: `docker run --rm --cpus 1.5 -e GOFLAGS=-buildvcs=false -e GOCACHE=/cache/build -e GOMODCACHE=/cache/mod -v papaya-chat-gocache:/cache -v "$PWD":/src -w /src golang:1.26 sh -c 'go test -race -timeout 60s -v ./internal/hub -run TestClientDeathSparesSessionsOnAReplacement && go test -race -timeout 60s -v ./test -run "^(TestEchoRoundTrip|TestSessionReachesConnectedState|TestPTYCreatedWithRealDimensions|TestResizePropagates|TestReattachReplaysRing|TestProcessSurvivesDisconnect|TestClientDeathClosesAllSessions)$"'`
+       - Result: `PASS` (`internal/hub` + all 7 terminal session/reconnect tests passed)
+       - Exit status: `0`
 
 - **B4 (`internal/store` SQLite) — done and passing under `-race`:**
   - Implemented `internal/store/sqlite.go` and `internal/store/sqlite_test.go` against the updated `582c680` `store.Store` contract (`Batch.ExpectPending`, `ListEventsAfter` returning `ReplayOutcome` with per-thread & global `pruned_through_seq`, single-view WAL `Snapshot`, `(pos, id)` cursor paging, `Outbox`, `Receipt`, `Audit`, `PolicyVersion`, `ClaimMachineAccount`, `MarkRead`, `Attachment`, `AgentMessage`).
