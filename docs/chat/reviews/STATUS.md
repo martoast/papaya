@@ -161,3 +161,5 @@ Git integration [`9ee7216`](chat-infra-gitx-9ee7216.md), outside the pilot, need
 Integration head `4fc8892` includes runner test synchronization fix `d0b6758`. Two consecutive full internal and command race runs, formatting and architecture checks pass as reported. The clean-race-run check is closed. The client-side queue saturation barrier remains a follow-up.
 
 Queue saturation follow-up [`77450dd`](chat-infra-flake2-77450dd.md) is accepted. The Close regression now waits for a client-side full-queue signal.
+
+Stop UI [`a5d0fdf`](chat-ui-3-a5d0fdf.md) needs changes. Forced-stop outcomes follow thread events, but the plain-stop row still claims the run stopped when only the request has been recorded.
