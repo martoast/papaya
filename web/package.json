@@ -9,7 +9,7 @@
     "preview": "vite preview",
     "test": "playwright test",
     "test:headed": "playwright test --headed",
-    "test:unit": "node --test src/chat"
+    "test:unit": "node --test \"src/chat/**/*.test.js\""
   },
   "dependencies": {
     "@xterm/addon-fit": "^0.10.0",
