@@ -240,3 +240,83 @@ arch ok), and `-race -count=200 -run ForcedStop`: `ok ... 18.985s`.
   although that process ended on its own.
 - The outage notice is not marked resolved when the connection comes back; the
   offline flag clears.
+
+## Second revision, answering reviews/chat-core-b8-3126e22.md
+
+### Blocking 1: a retried stop could stop a replacement after a restart
+
+The forced stop's receipt is now part of its decision batch (12 R1). The
+store keeps one receipt per (person, clientId) and never changes it
+(`Batch.Receipt`, `PutReceipt`), and its result is an `agent.Ack`, which has
+no "pending" state; the store contract is unchanged. So the receipt records
+what is known at the decision: the stop accepted for the process it names,
+`{ok: true, runId, itemId}`, where `itemId` is `forcedItemID(thread, proc)`
+and so names the process. The decision batch carries the client id, the
+payload hash (both in the receipt), the process (the item id and the
+receipt's `itemId`), the run, and the outcome pending (the interrupt item,
+status `running`).
+
+- The command is answered with that ack at its decision; it no longer waits
+  for `Conn.Stop`. A retry with the same clientId, at any time (after a
+  crash, after the old process's exit has been replayed, with a replacement
+  running), is answered from the receipt by `execute` before anything is
+  decided: never a new stop. Another payload under the same clientId is the
+  usual conflict.
+- The final outcome reaches the thread as events: the stop's item completes
+  when its process ends (the run interrupted); a stale refusal fails the item
+  and adds a notice (`staleNoticeID`, "that process already ended"); the
+  confirmation deadline keeps its notice and last error.
+- A second forced stop (another clientId) of the same process sends nothing
+  and is answered with the outcome as known now (accepted, or conflict with
+  `msgStopStale` / `msgStopUnconfirmed`), its receipt and audit entry in one
+  batch (`conclude`).
+- The waiter list, `answerIfSubmitted`, the deferred receipt and the
+  close-time "busy" answers are gone.
+
+### Should: refusals at the decision's commit
+
+The decision commits through `commitDecided`/`commitWith`, shared with every
+mutating command: `store.ErrExpired` is forbidden `msgExpired`, a commit-gate
+refusal forbidden `msgPaused`, neither leaves a receipt nor a stop item.
+
+### Tests
+
+- `TestRetriedForcedStopAfterACrashLeavesTheReplacementRunning`: the
+  reviewer's scenario. A store wrapper lets the decision batch commit and
+  holds every later write; the manager is closed right after the decision;
+  the old process exits while the hub is down; a fresh manager on the same
+  store replays the exit; a new message starts run1.2 with a request open;
+  the retry of `c-force` gets the recorded ack, no Stop names run1.2, no stop
+  item for run1.2 exists, the stored receipt equals the ack, the same
+  clientId with another command is a conflict, and run1.2's request is
+  answered and its run completes.
+- `TestRetriedForcedStopAfterACrashStopsOnlyTheOriginalProcess`: the same
+  crash with run1.1 still alive: the fresh hub asks the runner again naming
+  run1.1; a retry while it is in flight and another once run1.2 runs both get
+  the recorded ack; every Stop ever sent names run1.1.
+- `TestForcedStopRefusedAtTheCommitIsForbidden`: session expired by the
+  store's clock, and the commit gate refusing: forbidden with the usual
+  messages, no receipt, no stop item, no event, no Stop; the retry once
+  allowed is decided afresh.
+- Undo check: with `forcestop.go`, `commands.go`, `actor.go` at the previous
+  commit, `TestRetriedForcedStopAfterACrashLeavesTheReplacementRunning`
+  fails: "the retry was decided as a new forced stop of the replacement".
+  (The second scenario passes there: with run1.1 still running, the old code
+  joins the stop found in flight.)
+
+Existing tests changed because they encoded the deferred receipt (the
+defect): `TestForcedStopFencesBeforeStopping`, `TestDoubleForcedStop`
+(answered at the decision instead of after `Stop`), `TestForcedStopOfAnEndedProcess`
+(the command is accepted; the stale outcome is read from the item and its
+notice, and a later stop of that process is told `msgStopStale`),
+`TestForcedStopConfirmationDeadline` (a stop after the deadline is told
+`msgStopUnconfirmed`). The contract-gap bullet above about the receipt
+following the answer no longer holds.
+
+### Commands and results
+
+The required command with `./internal/threads/...`, three runs in a row:
+`gofmt:[]`, build and vet clean, `ok internal/threads 3.466s / 3.434s /
+3.639s`, `ok internal/threads/memstore`, `ok test/arch`. The new tests 200
+times under `-race` (`-count=200 -run 'AfterACrash|RefusedAtTheCommitIsForbidden'`):
+`ok internal/threads 12.046s`.
