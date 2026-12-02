@@ -88,7 +88,17 @@ export function createDrafts({ storage = safeStorage(), saveDelayMs = 300, timer
       notify(threadId, reason)
     },
 
-    /** Calls fn(text, reason) when text is put back from outside the composer. */
+    /** Takes the draft away (Keep planning or Deny use it as feedback); the composer clears. */
+    take(threadId) {
+      const text = read(threadId)
+      if (!text) return ''
+      memory.set(threadId, '')
+      schedule(threadId, true)
+      notify(threadId, '')
+      return text.trim()
+    },
+
+    /** Calls fn(text, reason) when text is changed from outside the composer. */
     subscribe(threadId, fn) {
       if (!listeners.has(threadId)) listeners.set(threadId, new Set())
       listeners.get(threadId).add(fn)

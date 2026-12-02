@@ -216,7 +216,7 @@ const isHumanTurn = (e) => e.type === 'user_message' && (!e.payload?.sender || e
 /**
  * @param {{store: object, threadId: string, loadItem?: Function, loadHistory?: Function}} props
  */
-export function Timeline({ store, threadId, loadItem = null, loadHistory = null, outbox = null }) {
+export function Timeline({ store, threadId, loadItem = null, loadHistory = null, outbox = null, requestsUi = null, drafts = null }) {
   const pending = usePending(outbox, threadId)
   const entries = useThreadValue(store, threadId, selectEntries)
   const runs = useThreadValue(store, threadId, selectRuns)
@@ -262,8 +262,11 @@ export function Timeline({ store, threadId, loadItem = null, loadHistory = null,
         return ready.current
       },
       loadItem,
+      requestsUi,
+      // Keep planning and Deny take what the person typed as feedback.
+      takeDraft: drafts ? () => drafts.take(threadId) : null,
     }),
-    [store, threadId, toggle, loadItem],
+    [store, threadId, toggle, loadItem, requestsUi, drafts],
   )
 
   const scrollEl = useRef(null)

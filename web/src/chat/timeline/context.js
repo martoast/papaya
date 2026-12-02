@@ -10,6 +10,8 @@ import { createContext } from 'preact'
  * @property {(key: string) => void} toggle          opens or closes a fold, group or subagent
  * @property {(id: string) => boolean} isFresh       true once for an item that arrived after the first paint
  * @property {((id: string) => Promise<object>)|null} loadItem  fetches a body left out of the snapshot
+ * @property {ReturnType<import('../requests/ui.js').createRequestsUi>|null} requestsUi
+ * @property {(() => string)|null} takeDraft  takes the composer's text (feedback for Deny or Keep planning)
  */
 
 /** @type {import('preact').Context<TimelineContext|null>} */

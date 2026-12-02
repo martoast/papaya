@@ -10,6 +10,7 @@ import { ChatThread } from './ChatThread.jsx'
 import { createStore } from './store.js'
 import { createOutbox } from './composer/outbox.js'
 import { createDrafts } from './composer/drafts.js'
+import { createRequestsUi } from './requests/ui.js'
 import './chat.css'
 
 async function getJSON(url) {
@@ -54,7 +55,7 @@ function attach(socket) {
     })
     const drafts = sharedDrafts()
     const outbox = createOutbox({ socket, store, onRefused: (threadId, text, reason) => drafts.restore(threadId, text, reason) })
-    entry = { store, holders: new Map(), outbox, drafts }
+    entry = { store, holders: new Map(), outbox, drafts, requestsUi: createRequestsUi({ socket }) }
     attached.set(socket, entry)
   }
   return entry
@@ -77,13 +78,13 @@ export function storeFor(socket) {
  *   showing that thread, unsubscribes and drops the thread's state.
  */
 export function mountChat(container, { socket, threadId, loadItem = fetchItem, loadHistory = fetchHistory }) {
-  const { store, holders, outbox, drafts } = attach(socket)
+  const { store, holders, outbox, drafts, requestsUi } = attach(socket)
   const count = holders.get(threadId) ?? 0
   holders.set(threadId, count + 1)
   // The cursor is read each time a socket opens, so a reopen resumes.
   if (count === 0) socket.subscribeThread(threadId, () => store.selectThreadState(threadId)?.seq)
 
-  render(h(ChatThread, { store, threadId, loadItem, loadHistory, socket, outbox, drafts }), container)
+  render(h(ChatThread, { store, threadId, loadItem, loadHistory, socket, outbox, drafts, requestsUi }), container)
 
   let mounted = true
   const unmount = () => {
@@ -103,7 +104,7 @@ export function mountChat(container, { socket, threadId, loadItem = fetchItem, l
   unmount.remount = () => {
     if (!mounted) return
     render(null, container)
-    render(h(ChatThread, { store, threadId, loadItem, loadHistory, socket, outbox, drafts }), container)
+    render(h(ChatThread, { store, threadId, loadItem, loadHistory, socket, outbox, drafts, requestsUi }), container)
   }
   return unmount
 }

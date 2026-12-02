@@ -22,6 +22,7 @@ import { Elapsed, useDelayed } from '../timeline/bits.jsx'
 import { installComposerFocus } from '../helpers/composerFocus.js'
 import { matches } from '../shortcuts.js'
 import { threadTitle } from '../rowText.js'
+import { RequestBanner } from '../requests/RequestCard.jsx'
 
 export const FORCE_AFTER_MS = 10_000
 export const STOP_GUARD_MS = 500
@@ -57,6 +58,9 @@ export function modelOptions(current) {
 const selectThread = (store, id) => store.selectThread(id)
 const selectRuns = (store, id) => store.selectThreadState(id)?.runs ?? EMPTY
 const selectClosed = (store, id) => store.selectThreadState(id)?.closed ?? null
+const selectPending = (store, id) => store.selectPendingRequest(id)
+const DIGIT = /^[1-9]$/
+const editable = (el) => el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))
 
 const coarse = () => globalThis.matchMedia?.('(pointer: coarse)').matches === true
 const clockTime = (ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
@@ -101,12 +105,13 @@ function Queue({ store, threadId, runs }) {
 /**
  * @param {{store: object, threadId: string, socket: object, outbox: object, drafts: object}} props
  */
-export function Composer({ store, threadId, socket, outbox, drafts }) {
+export function Composer({ store, threadId, socket, outbox, drafts, requestsUi = null }) {
   const thread = useThreadValue(store, threadId, selectThread)
   const runs = useThreadValue(store, threadId, selectRuns)
   const socketState = useSocketState(socket)
   const pending = useOutbox(outbox, threadId)
   const closed = useThreadValue(store, threadId, selectClosed)
+  const request = useThreadValue(store, threadId, selectPending)
 
   const [text, setText] = useState(() => drafts.get(threadId))
   const [error, setError] = useState('')
@@ -180,6 +185,19 @@ export function Composer({ store, threadId, socket, outbox, drafts }) {
     const value = text.replace(/\s+$/, '')
     if (!value.trim()) return
     setError('')
+    // A reply while a request waits answers it (04 4.7): an approval or a plan
+    // is declined with the text as feedback; a question takes it as the answer.
+    if (request && requestsUi) {
+      setText('')
+      drafts.clear(threadId)
+      const done =
+        request.kind === 'question' ? requestsUi.typeAnswer(request, value) : requestsUi.decide(request, 'deny', value)
+      // Refused: the words come back; the reason shows on the card and the banner.
+      done.then((ok) => {
+        if (!ok && request.kind !== 'question') drafts.restore(threadId, value)
+      })
+      return
+    }
     outbox.send(threadId, value)
     setText('')
     drafts.clear(threadId)
@@ -235,7 +253,7 @@ export function Composer({ store, threadId, socket, outbox, drafts }) {
   }
 
   const onKeyDown = (e) => {
-    if (e.isComposing || e.keyCode === 229) return
+    if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return
     if (matches(e, 'send') && !coarse()) {
       e.preventDefault()
       send()
@@ -245,6 +263,46 @@ export function Composer({ store, threadId, socket, outbox, drafts }) {
       if (recall()) e.preventDefault()
     }
   }
+
+  // Keys for the request waiting now (04 4.7): Enter allows or approves,
+  // Esc denies (a held Esc does not repeat), 1 to 9 pick a question's option.
+  // They act only when the composer is empty and focus is in it or on nothing
+  // that takes keys; a focused button keeps Enter and Space for itself.
+  const requestRef = useRef(request)
+  requestRef.current = request
+  useEffect(() => {
+    const onKey = (e) => {
+      const req = requestRef.current
+      if (!req || !requestsUi || e.defaultPrevented || e.isComposing) return
+      if (root.current?.closest('.chat-host')?.dataset.active === 'false') return
+      if (e.metaKey || e.ctrlKey || e.altKey) return
+      const target = e.target
+      const inComposer = target === area.current
+      if (!inComposer && (editable(target) || target?.closest?.('button, a, [role="button"], [role="dialog"], .term-host'))) return
+      if (inComposer && area.current.value !== '') return
+      const st = requestsUi.responder.state(req.id)
+      if (st?.phase === 'sending') return
+      if (req.kind === 'question') {
+        if (DIGIT.test(e.key)) {
+          e.preventDefault()
+          requestsUi.pick(req, Number(e.key) - 1)
+        } else if (matches(e, 'allow') && !e.repeat) {
+          e.preventDefault()
+          requestsUi.confirm(req)
+        }
+        return
+      }
+      if (matches(e, 'allow') && !e.repeat) {
+        e.preventDefault()
+        requestsUi.decide(req, 'allow')
+      } else if (matches(e, 'deny') && !e.repeat && req.kind !== 'plan') {
+        e.preventDefault()
+        requestsUi.decide(req, 'deny')
+      }
+    }
+    document.addEventListener('keydown', onKey, true)
+    return () => document.removeEventListener('keydown', onKey, true)
+  }, [requestsUi])
 
   // Shortcuts that work anywhere in this chat.
   useEffect(() => {
@@ -274,12 +332,14 @@ export function Composer({ store, threadId, socket, outbox, drafts }) {
   const name = threadTitle(thread)
 
   let placeholder = 'Ask anything'
-  if (thread?.pendingKind === 'approval') placeholder = 'Send a message to decline and redirect the agent'
-  else if (thread?.pendingKind === 'question') placeholder = 'Type your own answer, or leave this blank to use the selected option'
+  if (request?.kind === 'question') placeholder = 'Type your own answer, or leave this blank to use the selected option'
+  else if (request) placeholder = 'Send a message to decline and redirect the agent'
+  // What the main button does now.
+  const primary = request ? (request.kind === 'question' ? 'Answer' : request.kind === 'plan' ? 'Keep planning' : 'Decline') : active ? 'Queue' : 'Send'
 
   return (
     <div class="chat-composer-area" ref={root}>
-      {/* Banners in a fixed order: the machine, the connection, the limit, then errors. */}
+      {/* Banners in a fixed order: the machine, the connection, a waiting request, the limit, unknown sends, errors. */}
       <div class="chat-banners">
         {offline ? (
           <p class="chat-banner chat-banner-muted" role="status">
@@ -291,6 +351,8 @@ export function Composer({ store, threadId, socket, outbox, drafts }) {
             Not connected. Sending works again once it is.
           </p>
         ) : null}
+        {/* Then what needs the person: the waiting request. */}
+        <RequestBanner store={store} threadId={threadId} ui={requestsUi} takeDraft={() => drafts.take(threadId)} />
         {status === 'limited' ? (
           <p class="chat-banner chat-banner-warn" role="status">
             Usage limit reached{thread?.limitResetAt ? ` · resets at ${clockTime(thread.limitResetAt)}` : ''}
@@ -389,11 +451,11 @@ export function Composer({ store, threadId, socket, outbox, drafts }) {
                 type="submit"
                 class="chat-btn chat-btn-primary"
                 disabled={!text.trim()}
-                data-tip={active ? 'Queue: sent when the agent finishes' : 'Send'}
+                data-tip={request ? `${primary}, with what you typed` : active ? 'Queue: sent when the agent finishes' : 'Send'}
                 data-tip-key="send"
                 onPointerDown={keepFocus}
               >
-                {active ? 'Queue' : 'Send'}
+                {primary}
               </button>
             ) : null}
           </span>

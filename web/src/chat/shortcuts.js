@@ -15,13 +15,15 @@ export const BINDINGS = [
   { command: 'newline', key: 'Shift+Enter', when: 'in the composer' },
   { command: 'recall', key: 'ArrowUp', when: 'in an empty composer' },
   { command: 'stop', key: 'Mod+.', when: 'while the agent works' },
+  { command: 'allow', key: 'Enter', when: 'an approval or plan is waiting and the composer is empty' },
+  { command: 'deny', key: 'Escape', when: 'an approval is waiting and the composer is empty' },
   { command: 'model', key: 'Mod+Shift+M', when: 'in a chat' },
 ]
 
 export const isMac = (platform = globalThis.navigator?.platform ?? '') => /Mac|iPhone|iPad/.test(platform)
 
-const MAC = { Mod: '⌘', Shift: '⇧', Alt: '⌥', Enter: '↩', ArrowUp: '↑' }
-const OTHER = { Mod: 'Ctrl', Enter: 'Enter', ArrowUp: '↑' }
+const MAC = { Mod: '⌘', Shift: '⇧', Alt: '⌥', Enter: '↩', ArrowUp: '↑', Escape: 'Esc' }
+const OTHER = { Mod: 'Ctrl', Enter: 'Enter', ArrowUp: '↑', Escape: 'Esc' }
 
 /** "⌘." on a Mac, "Ctrl+." elsewhere. */
 export function keyLabel(key, mac = isMac()) {

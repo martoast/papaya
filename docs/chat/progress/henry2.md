@@ -227,6 +227,37 @@ Seen in the touch screenshots, not this package: the terminal keypad still
 shows under a chat tab on a phone (its keys do nothing there now). Hiding
 it belongs with the mobile pass (S8) or U4's routing.
 
+### U5: approval, plan and question cards
+
+| File (under `web/src/chat/`) | What it is |
+|---|---|
+| `requests/respond.js` | Sends `request.respond` and keeps each request's outcome. `forbidden` reads "Approve from your phone or another enrolled device." ("Answer…" for a question; 12 T1). `already_answered` names who did. `unknown` says the answer may not have arrived, and answering again with the same answer reuses the `clientId`, so the receipt applies it once. A press while one is being sent does nothing. |
+| `requests/question.js` | One question at a time: picks by index, multi-select toggles and joins with ", " (02 2.2), a typed answer replaces the picks, and the answers map is complete or null. |
+| `requests/ui.js` | One per socket, shared by the card, the banner and the composer. A single-choice pick moves on after 250 ms. State is dropped once the request leaves pending. |
+| `requests/RequestCard.jsx` | The card in the timeline and the banner above the composer, both answerable. Approval: Allow, "Always allow this session" (only when offered), Deny. Plan: "Approve and build", "Keep planning" (the composer's text as feedback), Copy. Question: numbered options, Back, Next or "Send answers". How each ended: cancelled ("the agent withdrew it"), expired, undeliverable ("Your answer did not reach the agent. It will ask again."), or the decision with its feedback. |
+| `composer/Composer.jsx` | The banner takes its place in the fixed order (machine, connection, the waiting request, limit, unknown sends, error) with `role="alert"`. With a request waiting, the text answers it: it declines an approval or plan with the text as feedback, or answers the current question. The button says Decline, Keep planning or Answer, and a refused decline gives the words back. Keys, only with an empty composer (or focus on nothing that takes keys), never on a focused button: Enter allows or approves (or confirms a question), Esc denies and a held Esc does not repeat, 1 to 9 pick. With text in the composer, digits are text. |
+| `shortcuts.js` | Allow (Enter) and Deny (Esc) are in the table, so tooltips read them from it. |
+| `drafts.js` | `take()` hands the composer's text over as feedback and clears it. |
+| `main.js`, `chat.css` | The terminal keypad is hidden while a chat tab is in front (Henry: a control that does nothing fails the checklist's spirit). |
+
+Fixture `10-requests.json` (Go check ok): an approval declined by typing; one
+withdrawn by the agent; one allowed for the session; a two-part question
+(key 2, then typed); a plan approved with Enter; an answer that never reached
+the agent.
+
+`requests.spec.js` covers:
+- the whole of 10 with zero mismatches;
+- forbidden (the device rule on both card and banner, still answerable);
+- already answered, by whom;
+- a lost answer the hub applied (the store resolves it, one command);
+- a lost answer it did not apply (the card says so; answering again reuses
+  the id; zero mismatches);
+- Esc without feedback, a held Esc sending nothing, digits as text;
+- 44 px request controls at 390 x 844 touch.
+
+`review.spec.js` covers the keypad: hidden under a chat tab, shown under a
+terminal.
+
 ## Next
 
-U5 (approval and question cards) after review.
+U6 (sidebar), then U7 (connection).

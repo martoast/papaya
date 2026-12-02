@@ -35,14 +35,14 @@ function Header({ store, threadId }) {
  * One chat thread: header and timeline, read from the store by id.
  * @param {{store: ReturnType<import('./store.js').createStore>, threadId: string}} props
  */
-export function ChatThread({ store, threadId, loadItem, loadHistory, socket, outbox, drafts }) {
+export function ChatThread({ store, threadId, loadItem, loadHistory, socket, outbox, drafts, requestsUi }) {
   const root = useRef(null)
   useEffect(() => installTooltips(root.current), [])
   return (
     <section class="chat" data-thread-id={threadId} ref={root}>
       <Header store={store} threadId={threadId} />
-      <Timeline key={threadId} store={store} threadId={threadId} loadItem={loadItem} loadHistory={loadHistory} outbox={outbox} />
-      {socket ? <Composer key={`c:${threadId}`} store={store} threadId={threadId} socket={socket} outbox={outbox} drafts={drafts} /> : null}
+      <Timeline key={threadId} store={store} threadId={threadId} loadItem={loadItem} loadHistory={loadHistory} outbox={outbox} requestsUi={requestsUi} drafts={drafts} />
+      {socket ? <Composer key={`c:${threadId}`} store={store} threadId={threadId} socket={socket} outbox={outbox} drafts={drafts} requestsUi={requestsUi} /> : null}
     </section>
   )
 }

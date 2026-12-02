@@ -25,6 +25,11 @@
   line-height: 1.6;
 }
 
+/* The terminal keypad is hidden while a chat tab is in front (main.js). */
+#keypad[data-chat='true'] {
+  display: none;
+}
+
 /* A chat tab: positioned like a terminal tab and hidden the same way when it
    is not the tab in front (style.css .term-host). */
 .chat-host {
@@ -931,6 +936,102 @@
   .chat-pick select {
     min-width: 44px;
     min-height: 44px;
+  }
+}
+
+/* Requests (U5): approval, plan and question cards and their banner. */
+.chat-req-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+  margin-top: 0.5rem;
+}
+.chat-req-error {
+  margin: 0.375rem 0 0;
+  color: var(--chat-status-failed);
+  font-size: 13px;
+}
+.chat-banner-request {
+  display: block;
+  border-color: var(--chat-status-approval);
+  max-height: 45vh;
+  overflow-y: auto;
+}
+.chat-banner-request[data-kind='question'] {
+  border-color: var(--chat-status-answer);
+}
+.chat-banner-request .chat-card-title {
+  margin: 0;
+}
+.chat-banner-detail {
+  margin: 0.25rem 0 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--chat-text-muted);
+}
+.chat-question-text {
+  margin: 0.125rem 0 0.375rem;
+}
+.chat-options-live {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0;
+  list-style: none;
+}
+.chat-option {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  width: 100%;
+  min-height: 2rem;
+  padding: 0.25rem 0.5rem;
+  border: 1px solid var(--chat-hairline);
+  border-radius: 0.5rem;
+  background: none;
+  color: var(--chat-text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 200ms;
+}
+.chat-option:hover:not(:disabled) {
+  background-color: rgb(255 255 255 / 0.05);
+}
+.chat-option[aria-pressed='true'] {
+  border-color: var(--chat-status-answer);
+  background-color: rgb(88 166 255 / 0.12);
+}
+.chat-option:active:not(:disabled) {
+  transform: scale(0.97);
+}
+.chat-option:disabled {
+  opacity: 0.64;
+}
+.chat-option:focus-visible {
+  outline: 2px solid var(--chat-status-answer);
+  outline-offset: 1px;
+}
+.chat-key {
+  flex-shrink: 0;
+  min-width: 1.25rem;
+  padding: 0 0.25rem;
+  border: 1px solid var(--chat-hairline);
+  border-radius: 0.25rem;
+  font: inherit;
+  font-size: 11px;
+  text-align: center;
+  color: var(--chat-text-muted);
+}
+.chat-card[data-request-status='undeliverable'] {
+  border-color: var(--chat-status-failed);
+}
+@media (pointer: coarse) {
+  .chat-option {
+    min-height: 44px;
+    align-items: center;
   }
 }
 

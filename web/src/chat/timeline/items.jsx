@@ -8,6 +8,7 @@ import { Markdown } from '../markdown/Markdown.jsx'
 import { formatElapsed } from '../helpers/tick.js'
 import { Elapsed, Spinner, Toggle, WithBody } from './bits.jsx'
 import { TimelineCtx } from './context.js'
+import { RequestCard } from '../requests/RequestCard.jsx'
 
 const str = (v) => (typeof v === 'string' ? v : '')
 const num = (v) => (Number.isFinite(v) ? v : 0)
@@ -272,73 +273,6 @@ function TodoList({ entry }) {
   )
 }
 
-const DECIDED = { allow: 'Allowed', allow_session: 'Allowed for this session', deny: 'Denied', cancel: 'Cancelled', approve: 'Approved' }
-
-function Plan({ entry }) {
-  const p = entry.payload ?? {}
-  const pending = entry.status === 'waiting' || entry.status === 'pending'
-  return (
-    <div class="chat-card chat-plan" data-pending={pending ? 'true' : undefined}>
-      <p class="chat-card-title">Plan</p>
-      <Markdown text={str(p.markdown)} />
-      <p class="chat-meta">{pending ? 'Waiting for your decision' : p.decision === 'allow' ? 'Approved' : p.decision === 'deny' ? 'Kept planning' : DECIDED[p.decision] ?? ''}</p>
-    </div>
-  )
-}
-
-function Approval({ entry }) {
-  const p = entry.payload ?? {}
-  const pending = entry.status === 'waiting' || entry.status === 'pending'
-  return (
-    <div class="chat-card chat-approval" data-pending={pending ? 'true' : undefined} role={pending ? 'alert' : undefined}>
-      <p class="chat-card-title">{str(p.title) || 'Approval'}</p>
-      {p.detail ? <pre class="chat-pre chat-code">{str(p.detail)}</pre> : null}
-      {p.reason ? <p class="chat-muted">{str(p.reason)}</p> : null}
-      <p class="chat-meta">
-        {pending ? 'Needs approval' : entry.status === 'cancelled' ? 'Cancelled' : DECIDED[p.decision] ?? 'Answered'}
-        {p.feedback ? ` · “${str(p.feedback)}”` : ''}
-      </p>
-    </div>
-  )
-}
-
-function Question({ entry }) {
-  const p = entry.payload ?? {}
-  const pending = entry.status === 'waiting' || entry.status === 'pending'
-  const qs = Array.isArray(p.questions) ? p.questions : []
-  const answers = p.answers && typeof p.answers === 'object' ? p.answers : null
-  if (!pending && answers) {
-    return (
-      <div class="chat-question-done">
-        {qs.map((q, i) => (
-          <p key={i} class="chat-muted">
-            {str(q?.header) || str(q?.question)}: <span class="chat-answer">{str(answers[q?.question])}</span>
-          </p>
-        ))}
-      </div>
-    )
-  }
-  return (
-    <div class="chat-card chat-question" data-pending={pending ? 'true' : undefined} role={pending ? 'alert' : undefined}>
-      {qs.map((q, i) => (
-        <div key={i} class="chat-question-one">
-          {q?.header ? <p class="chat-card-title">{str(q.header)}</p> : null}
-          <p>{str(q?.question)}</p>
-          <ol class="chat-options">
-            {(Array.isArray(q?.options) ? q.options : []).map((o, k) => (
-              <li key={k}>
-                <span>{str(o?.label)}</span>
-                {o?.description ? <span class="chat-muted"> · {str(o.description)}</span> : null}
-              </li>
-            ))}
-          </ol>
-        </div>
-      ))}
-      <p class="chat-meta">{pending ? 'Needs an answer' : entry.status === 'cancelled' ? 'Cancelled' : ''}</p>
-    </div>
-  )
-}
-
 function Subagent({ entry, row }) {
   const ctx = useContext(TimelineCtx)
   const p = entry.payload ?? {}
@@ -444,6 +378,11 @@ function AgentMessageItem({ entry }) {
   return <p class="chat-notice">Message from {str(p.from) || 'an agent'}</p>
 }
 
+// Approval, plan and question cards answer through requests/ (U5).
+function RequestItem({ entry }) {
+  return <RequestCard entry={entry} ctx={useContext(TimelineCtx)} />
+}
+
 function Unknown({ entry }) {
   return <p class="chat-notice chat-muted">{str(entry.type)}</p>
 }
@@ -459,9 +398,9 @@ export const VIEWS = {
   web: WorkRow,
   tool: WorkRow,
   todo_list: TodoList,
-  plan: Plan,
-  approval: Approval,
-  question: Question,
+  plan: RequestItem,
+  approval: RequestItem,
+  question: RequestItem,
   subagent: Subagent,
   notice: Notice,
   error: ErrorRow,

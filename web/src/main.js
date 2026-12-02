@@ -108,6 +108,9 @@ const workspaceFor = (id) => tabs.get(id)?.session?.workspace || ''
 
 function updateStatusLeft() {
   const tab = tabs.active
+  // The keypad sends terminal keys; under a chat tab it would do nothing, so it
+  // is not shown there (the mic stays: it says what it can do).
+  el('keypad').dataset.chat = tab?.kind === 'chat' ? 'true' : 'false'
   if (!tab) {
     statusLeft.textContent = `0/${MAX_TABS} sessions`
     return

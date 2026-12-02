@@ -230,3 +230,18 @@ test('a socket reopen discards a streaming overlay; a restarted stream at rev 1 
   await send(stream(1, 'after the reopen'))
   await expect(page.locator('.chat')).toContainText('after the reopen')
 })
+
+test.describe('phone: the terminal keypad', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+  test('is hidden under a chat tab and shown again under a terminal', async ({ page }) => {
+    const { resetSessions, newTab } = await import('../helpers.js')
+    await resetSessions(page)
+    await page.goto('/?chat-fixture=01-plain-answer&chat-realtime=0&chat-shell=1')
+    await expect(page.locator('[data-tab-id="chat-fixture-01-plain-answer"]')).toBeVisible()
+    await expect(page.locator('#keypad')).toBeHidden()
+    await newTab(page, { name: 'term' })
+    await expect(page.locator('#keypad')).toBeVisible()
+    await page.locator('[data-tab-id="chat-fixture-01-plain-answer"]').click()
+    await expect(page.locator('#keypad')).toBeHidden()
+  })
+})

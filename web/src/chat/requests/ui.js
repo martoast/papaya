@@ -1,0 +1,101 @@
+// What the request cards share, one per socket: the responder (answers and
+// their outcomes) and each question's progress. The card in the timeline, the
+// banner above the composer and the composer itself read the same state, so
+// answering in one place shows everywhere.
+
+import { createResponder } from './respond.js'
+import { initQuestion, pick, type, next, isLast, answers } from './question.js'
+
+/** How long a single-choice pick stays visible before the next question (04 4.7). */
+export const ADVANCE_AFTER_MS = 250
+
+/** @param {{socket: object, newClientId?: () => string, timers?: {setTimeout: Function, clearTimeout: Function}}} o */
+export function createRequestsUi({ socket, newClientId, timers = globalThis }) {
+  const responder = createResponder({ socket, ...(newClientId ? { newClientId } : {}) })
+  const questions = new Map() // requestId -> question state
+  const advance = new Map() // requestId -> timer
+  const listeners = new Set()
+  const notify = () => {
+    for (const fn of [...listeners]) fn()
+  }
+  responder.subscribe(notify)
+
+  const question = (request) => {
+    let s = questions.get(request.id)
+    if (!s) {
+      s = initQuestion(request.payload?.questions)
+      questions.set(request.id, s)
+    }
+    return s
+  }
+  const setQuestion = (id, s) => {
+    questions.set(id, s)
+    notify()
+  }
+  const submit = (request) => {
+    const a = answers(question(request))
+    if (a) return responder.respond(request.id, { answers: a }, 'question')
+    return Promise.resolve(false)
+  }
+  const forward = (request) => {
+    const s = question(request)
+    if (isLast(s)) return submit(request)
+    setQuestion(request.id, next(s))
+    return Promise.resolve(true)
+  }
+
+  return {
+    responder,
+    question,
+
+    /** Allow, allow for the session, or deny (with the person's words as feedback). */
+    decide(request, decision, feedback = '') {
+      const body = { decision, ...(feedback ? { feedback } : {}) }
+      return responder.respond(request.id, body, request.kind === 'question' ? 'question' : 'approval')
+    },
+
+    /** Keys 1 to 9 and the option buttons. A single-choice pick moves on after a short pause. */
+    pick(request, index) {
+      const s = pick(question(request), index)
+      setQuestion(request.id, s)
+      const q = s.questions[s.step]
+      if (q && !q.multiSelect && s.picks[q.question]?.length) {
+        timers.clearTimeout(advance.get(request.id))
+        advance.set(
+          request.id,
+          timers.setTimeout(() => {
+            advance.delete(request.id)
+            forward(request)
+          }, ADVANCE_AFTER_MS),
+        )
+      }
+    },
+
+    /** The composer's text as the current question's answer; then on, or sent. */
+    typeAnswer(request, text) {
+      setQuestion(request.id, type(question(request), text))
+      return forward(request)
+    },
+
+    /** Next for a multi-select question (or submit on the last). */
+    confirm: (request) => forward(request),
+
+    back(request) {
+      const s = question(request)
+      if (s.step > 0) setQuestion(request.id, { ...s, step: s.step - 1 })
+    },
+
+    /** The request left pending: its local state goes. */
+    settle(requestId) {
+      timers.clearTimeout(advance.get(requestId))
+      advance.delete(requestId)
+      questions.delete(requestId)
+      responder.settle(requestId)
+    },
+
+    subscribe(fn) {
+      listeners.add(fn)
+      return () => listeners.delete(fn)
+    },
+  }
+}

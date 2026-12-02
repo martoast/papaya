@@ -367,6 +367,19 @@ export function createStore() {
       return threads.get(threadId)?.thread ?? null
     },
 
+    /** One request by id, or null. */
+    selectRequest(threadId, requestId) {
+      return threads.get(threadId)?.requests.find((r) => r.id === requestId) ?? null
+    },
+
+    /** The request that needs the person now: the oldest still pending, or null. */
+    selectPendingRequest(threadId) {
+      const list = threads.get(threadId)?.requests ?? EMPTY
+      let found = null
+      for (const r of list) if (r.status === 'pending' && (!found || (r.createdAt ?? 0) < (found.createdAt ?? 0))) found = r
+      return found
+    },
+
     /** Committed items and streaming overlays in (pos, id) order; the same array until one changes. */
     selectTimeline(threadId) {
       return timeline(threadId)?.entries ?? EMPTY

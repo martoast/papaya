@@ -373,3 +373,15 @@ test('after a socket reopen, a stream that restarted at rev 1 shows (overlays we
   store.apply({ type: 'thread.stream', threadId: 't', itemId: 's1', itemType: 'assistant_message', pos: 2, rev: 1, text: 'new' })
   assert.equal(store.selectEntry('t', 's1').payload.text, 'new')
 })
+
+test('requests: by id, and the oldest pending one', () => {
+  const store = createStore()
+  store.apply({ type: 'thread.snapshot', threadId: 't', seq: 1, thread: { id: 't' }, runs: [], items: [], requests: [
+    { id: 'b', status: 'pending', createdAt: 20 },
+    { id: 'a', status: 'resolved', createdAt: 5 },
+    { id: 'c', status: 'pending', createdAt: 10 },
+  ] })
+  assert.equal(store.selectRequest('t', 'a').status, 'resolved')
+  assert.equal(store.selectPendingRequest('t').id, 'c')
+  assert.equal(store.selectRequest('t', 'zz'), null)
+})
