@@ -213,7 +213,7 @@ func TestEveryConnectionStartsWithHello(t *testing.T) {
 // new hello frame and no hello without a change.
 func TestApproveHereFollowsTheCallerOnAnOpenSocket(t *testing.T) {
 	f := newChatFix(t, fixOpts{})
-	f.tailnet.set("nLaptop", "laptop.tail0000.ts.net")
+	f.ident.set("laptop.tail0000.ts.net", "nLaptop")
 	laptop := ident{root, "nLaptop", "laptop"}
 	phone := f.bootstrap()
 	f.enrol(rootPhone, phone, laptop.node)

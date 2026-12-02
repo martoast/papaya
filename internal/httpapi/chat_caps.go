@@ -1,6 +1,9 @@
 package httpapi
 
 import (
+	"net/http"
+	"strings"
+
 	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/agent/claude"
 	"github.com/martoast/papaya/internal/threads"
@@ -26,7 +29,62 @@ const (
 	// accepted "should" findings); a send in steer mode is refused rather
 	// than turned into a queued message the person did not ask for.
 	pilotSteer = false
+	// pilotOnePerson: chat runs only as the single-person pilot (12 T3,
+	// and the reviewer's scope ruling for B7): exactly one authorised human
+	// principal across the admin and member lists. The account boundary of
+	// T3 for several people (shared terminal accounts, new terminal access
+	// to a claimed account, reassignment) is not built, so with more than
+	// one person chat is off: its routes answer errChatOff, open sockets
+	// end, and saving a team that adds a person is refused while chat is
+	// enabled. Terminals are not affected. The deployment selects the pilot
+	// explicitly (PAPAYA_CHAT_PILOT=single-person; cmd/papaya), and this
+	// switch is the one place the rule is enforced.
+	pilotOnePerson = true
 )
+
+// Refusals of the single-person pilot.
+const (
+	errPilotChatOff = "chat is off: it runs only as the single-person pilot, and this Papaya has more than one " +
+		"authorised person (admins and team members). Terminals are not affected."
+	errPilotSecondPerson = "chat runs as the single-person pilot, so no second person can be added while it is enabled"
+)
+
+// chatOff is why chat is off now, or "" when it is on. In the single-person
+// pilot it is read on every check, so a team that reaches the settings by any
+// path (a reload, an edit) switches chat off at once.
+func (s *Server) chatOff() string {
+	if s.chat == nil || !s.chat.onePerson {
+		return ""
+	}
+	people := 0
+	if s.auth != nil {
+		for _, p := range s.auth.Principals() {
+			if strings.HasPrefix(p, "tag:") {
+				// A tag is machines, not a person: who uses them is unknown.
+				return errPilotChatOff
+			}
+			people++
+		}
+	}
+	if st := s.store(); st != nil {
+		people += st.TeamSize()
+	}
+	if people != 1 {
+		return errPilotChatOff
+	}
+	return ""
+}
+
+// chatOn admits a chat route only while chat is on.
+func (s *Server) chatOn(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if msg := s.chatOff(); msg != "" {
+			writeError(w, http.StatusServiceUnavailable, msg)
+			return
+		}
+		h(w, r)
+	}
+}
 
 // pilotModels are the model aliases the picker may offer. The model catalog
 // (docs/chat/11) replaces this fixed list.

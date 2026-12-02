@@ -176,43 +176,29 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "a field is too long or holds a control character")
 		return
 	}
-	caller, sc, err := s.callerOf(r.Context(), f, sessionToken(r))
+	c := s.chat
+	ctx := r.Context()
+	caller, sc, err := s.callerOf(ctx, f, sessionToken(r))
 	if err != nil {
 		writeError(w, http.StatusForbidden, "forbidden")
 		return
 	}
-	// The machine and account rules of terminal tabs, unchanged (scope.go):
-	// a member only on their machines, as the account each is set up with.
-	host, acct, msg, ok := s.memberTarget(sc, req.Machine, req.SSHUser)
-	if !ok {
-		writeError(w, http.StatusForbidden, msg)
-		return
-	}
-	if acct == "" {
-		acct = s.sshUserFor(host)
-	}
-	if acct == "" {
-		writeError(w, http.StatusBadRequest, noAccountMessage(host))
-		return
-	}
-	if s.opts.HostAllowed != nil && !s.opts.HostAllowed(host) {
-		writeError(w, http.StatusForbidden, "that host is not permitted")
-		return
-	}
-	if s.opts.SSHUserAllowed != nil && !s.opts.SSHUserAllowed(acct) {
-		writeError(w, http.StatusForbidden, "that remote user is not permitted")
+	host, acct, code, msg := s.threadTarget(sc, req)
+	if code != 0 {
+		writeError(w, code, msg)
 		return
 	}
 	// Above auto is authority-bearing (12 T1). The manager checks this as
-	// well; it is refused here before anything is claimed.
-	if agent.ModeRank(req.PermMode) > agent.ModeRank(agent.ModeAuto) && !caller.MayApprove(s.chat.now().UnixMilli()) {
-		writeError(w, http.StatusForbidden, "full access needs an enrolled device with an active session")
+	// well; it is refused here before anything is resolved or claimed.
+	full := agent.ModeRank(req.PermMode) > agent.ModeRank(agent.ModeAuto)
+	if full && !caller.MayApprove(c.now().UnixMilli()) {
+		writeError(w, http.StatusForbidden, errFullNeedsApprover)
 		return
 	}
 	// A name the owner already uses on a live thread would make the creation
 	// fail after the claim below; it is refused before anything is written.
 	if req.Name != "" {
-		taken, err := s.nameTaken(r.Context(), caller.Login, req.Name)
+		taken, err := s.nameTaken(ctx, caller.Login, req.Name)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "could not read the threads")
 			return
@@ -222,13 +208,20 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// One owner per machine account (12 T3), keyed by the canonical machine
-	// and the EFFECTIVE OS identity there, so two names for one account are
-	// one claim. When the identity cannot be resolved nothing is created and
-	// nothing is claimed: falling back to the typed name would let a second
-	// name for an account escape its owner.
-	canon := s.canonMachine(host)
-	uid, err := s.chat.opts.Accounts.EffectiveUser(r.Context(), canon, acct)
+	// One stable target identity (12 T3): the claim, the account's
+	// resolution and the thread's execution target all use the canonical
+	// target of the machine's verified identity, never the spelling typed.
+	// A machine whose identity is not verified is quarantined.
+	canon, id, err := s.canonicalTarget(ctx, host)
+	if err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	// One owner per machine account, keyed by the EFFECTIVE OS identity
+	// there, so two names for one account are one claim. When the identity
+	// cannot be resolved nothing is created and nothing is claimed: falling
+	// back to the typed name would let a second name escape its owner.
+	uid, err := c.opts.Accounts.EffectiveUser(ctx, canon, acct)
 	if err == nil && strings.TrimSpace(uid) == "" {
 		err = errors.New("the machine reported no identity for that account")
 	}
@@ -237,26 +230,74 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
-	// The claim is the last step that can refuse, so every check that can
-	// fail has passed before it is written. The store has no way to release
-	// a claim; if CreateThread below still fails (a storage error, or a name
-	// taken by a concurrent request since the check above), the claim stays
-	// with this owner. That window is stated in the progress note.
-	// The holder is never told: it would name another person.
-	_, claimed, err := s.chat.opts.Store.ClaimMachineAccount(r.Context(), canon, uid, caller.Login)
+	// An account another person's terminal tabs already use is shared: chat
+	// is refused there (12 T3, final).
+	if msg := s.sharedAccount(ctx, caller.Login, canon, acct, uid); msg != "" {
+		writeError(w, http.StatusConflict, msg)
+		return
+	}
+
+	// The remote lookups above took time, during which the caller's
+	// authority may have been revoked. Everything is authorised again with a
+	// caller built now, under the gate's read side, which is held across
+	// the claim and the creation (12 T7): no policy change can land between
+	// this check and the thread existing.
+	c.gate.RLock()
+	defer c.gate.RUnlock()
+	now, sc, err := s.callerOf(ctx, f, sessionToken(r))
 	if err != nil {
+		writeError(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	if now.Policy != caller.Policy {
+		writeError(w, http.StatusForbidden, errAccessChanged)
+		return
+	}
+	if h2, a2, code, _ := s.threadTarget(sc, req); code != 0 || h2 != host || a2 != acct {
+		writeError(w, http.StatusForbidden, errAccessChanged)
+		return
+	}
+	if full && !now.MayApprove(c.now().UnixMilli()) {
+		writeError(w, http.StatusForbidden, errFullNeedsApprover)
+		return
+	}
+	caller = now
+
+	// The claim is the last step that can refuse. The journal records it
+	// until its thread exists, so a claim stranded by a failure (or a crash)
+	// is reported (chat_claims.go). The holder is never told: it would name
+	// another person.
+	// The identity must still be the verified one: a quarantine since the
+	// lookup above refuses the claim.
+	if cur, ok := s.recordedID(id.Host); !ok || cur.Changed || !cur.SameEndpoint(id) {
+		writeError(w, http.StatusConflict, errQuarantined{canon}.Error())
+		return
+	}
+	key := claimKey(id)
+	p := pendingClaim{Machine: canon, Key: key, Account: uid, Owner: caller.Login, At: c.now().UnixMilli()}
+	if err := c.claims.begin(p); err != nil {
+		log.Printf("chat: claim journal: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not claim the account")
 		return
 	}
-	if !claimed {
-		writeError(w, http.StatusConflict, "that account on that machine belongs to someone else; use another account")
+	_, claimed, err := c.opts.Store.ClaimMachineAccount(ctx, key, uid, caller.Login)
+	if err != nil || !claimed {
+		c.claims.end(p)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "could not claim the account")
+		} else {
+			writeError(w, http.StatusConflict, "that account on that machine belongs to someone else; use another account")
+		}
 		return
 	}
 	// The machine hosts an agent from now on: a worker from now on.
-	s.chat.addThreadHost(host)
-	t, err := s.chat.opts.Threads.CreateThread(r.Context(), caller, threads.ThreadSpec{
-		Name: req.Name, Machine: host, SSHUser: acct, Cwd: req.Cwd, Agent: req.Agent, Model: req.Model, PermMode: req.PermMode,
+	c.addThreadHost(canon)
+	t, err := c.opts.Threads.CreateThread(ctx, caller, threads.ThreadSpec{
+		Name: req.Name, Machine: canon, SSHUser: acct, Cwd: req.Cwd, Agent: req.Agent, Model: req.Model, PermMode: req.PermMode,
 	})
+	if err != nil {
+		c.claimFailed(ctx, p)
+	}
 	switch {
 	case errors.Is(err, threads.ErrForbidden):
 		writeError(w, http.StatusForbidden, "forbidden")
@@ -268,7 +309,37 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not create the thread")
 		return
 	}
+	c.claims.end(p)
 	writeJSON(w, http.StatusCreated, t)
+}
+
+// Refusals of a thread creation.
+const (
+	errFullNeedsApprover = "full access needs an enrolled device with an active session"
+	errAccessChanged     = "your access changed while the thread was being set up; retry"
+)
+
+// threadTarget applies the machine and account rules of terminal tabs,
+// unchanged (scope.go), to a creation: a member only on their machines, as
+// the account each is set up with. code is 0 when it passes.
+func (s *Server) threadTarget(sc scope, req createThreadRequest) (host, acct string, code int, msg string) {
+	host, acct, msg, ok := s.memberTarget(sc, req.Machine, req.SSHUser)
+	if !ok {
+		return "", "", http.StatusForbidden, msg
+	}
+	if acct == "" {
+		acct = s.sshUserFor(host)
+	}
+	if acct == "" {
+		return "", "", http.StatusBadRequest, noAccountMessage(host)
+	}
+	if s.opts.HostAllowed != nil && !s.opts.HostAllowed(host) {
+		return "", "", http.StatusForbidden, "that host is not permitted"
+	}
+	if s.opts.SSHUserAllowed != nil && !s.opts.SSHUserAllowed(acct) {
+		return "", "", http.StatusForbidden, "that remote user is not permitted"
+	}
+	return host, acct, 0, ""
 }
 
 // nameTaken reports whether owner already has a live thread called name, as

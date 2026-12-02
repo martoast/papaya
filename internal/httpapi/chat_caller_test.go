@@ -51,6 +51,7 @@ func TestOnlyAnEnrolledPersonDeviceWithALiveSessionMayApprove(t *testing.T) {
 
 	// The desk becomes a machine Papaya runs work on: a worker from now on,
 	// enrolled or not.
+	f.ident.set("desk", "nDesk") // the address Papaya dials for "desk" is the desk
 	require.NoError(t, f.settings.Update(func(s *setup.Settings) {
 		s.Machines = append(s.Machines, setup.Machine{Name: "desk", User: "dev"})
 	}))
@@ -109,24 +110,37 @@ func TestTheFirstDeviceAndWhoMayEnrolLater(t *testing.T) {
 		code, _, _ := f.call(by, "PUT", "/api/chat/devices/"+node, map[string]string{"label": "x"}, cookie)
 		return code
 	}
+	withCode := func(by ident, node, code string) int {
+		status, _, _ := f.call(by, "PUT", "/api/chat/devices/"+node, map[string]string{"label": "x", "proof": code}, "")
+		return status
+	}
 
-	// Nobody but an admin, from a node that runs no work, enrolling that
-	// very node, may enrol the first device.
-	require.Equal(t, http.StatusForbidden, enrol(alicePhone, "", alicePhone.node), "a teammate")
-	require.Equal(t, http.StatusForbidden, enrol(rootBox, "", rootBox.node), "an admin on a machine Papaya runs work on")
-	require.Equal(t, http.StatusForbidden, enrol(rootPhone, "", other.node), "an admin enrolling another node")
-	require.Equal(t, http.StatusForbidden, enrol(ident{root, "", "rootphone"}, "", "nRootPhone"), "an admin whose node id is unknown")
-	code, _, _ := f.callOrigin(rootPhone, "PUT", "/api/chat/devices/"+rootPhone.node, map[string]string{"label": "x"}, "", false)
-	require.Equal(t, http.StatusForbidden, code, "a request with no Origin is not the page")
+	// No device may be enrolled without an approving session or an
+	// enrolment code from the hub host: an admin's own phone with a matching
+	// node id and the page's Origin is not enough.
+	require.Equal(t, http.StatusForbidden, enrol(rootPhone, "", rootPhone.node), "direct self-enrolment")
+	enrolCode := f.enrolmentCode(root)
+	require.Equal(t, http.StatusForbidden, withCode(alicePhone, alicePhone.node, enrolCode), "a teammate")
+	require.Equal(t, http.StatusForbidden, withCode(rootBox, rootBox.node, enrolCode), "an admin on a machine Papaya runs work on")
+	require.Equal(t, http.StatusForbidden, withCode(rootPhone, other.node, enrolCode), "an admin enrolling another node")
+	require.Equal(t, http.StatusForbidden, withCode(ident{root, "", "rootphone"}, "nRootPhone", enrolCode), "an admin whose node id is unknown")
+	require.Equal(t, http.StatusForbidden, withCode(opsPhone, opsPhone.node, enrolCode), "the code is bound to its login")
+	require.Equal(t, http.StatusForbidden, withCode(rootPhone, rootPhone.node, strings.Repeat("A", 43)), "a code never issued")
+	status, _, _ := f.callOrigin(rootPhone, "PUT", "/api/chat/devices/"+rootPhone.node, map[string]string{"label": "x", "proof": enrolCode}, "", false)
+	require.Equal(t, http.StatusForbidden, status, "a request with no Origin is not the page")
 	require.Empty(t, f.settings.Devices())
-	require.Equal(t, before, f.policy())
+	before = f.policy()
 
-	require.Equal(t, http.StatusOK, enrol(rootPhone, "", rootPhone.node))
+	require.Equal(t, http.StatusOK, withCode(rootPhone, rootPhone.node, enrolCode))
 	require.Equal(t, before+1, f.policy(), "an enrolment is a policy change")
 
-	// One device exists: the bootstrap is over.
-	require.Equal(t, http.StatusForbidden, enrol(other, "", other.node), "a second bootstrap")
+	// The code was single use, and a session is the way from now on.
+	require.Equal(t, http.StatusForbidden, withCode(other, other.node, enrolCode), "replay")
 	require.Equal(t, http.StatusForbidden, enrol(rootPhone, "", other.node), "an enrolled device without a session")
+	expired := f.enrolmentCode(root)
+	f.clock.advance(setup.ProofTTL)
+	require.Equal(t, http.StatusForbidden, withCode(other, other.node, expired), "an expired code")
+	f.clock.advance(-setup.ProofTTL)
 
 	phone := f.mint(rootPhone)
 	require.Equal(t, http.StatusOK, enrol(rootPhone, phone, other.node))
@@ -135,7 +149,7 @@ func TestTheFirstDeviceAndWhoMayEnrolLater(t *testing.T) {
 	// A worker can never enrol anything, even once enrolled itself: it can
 	// get no session.
 	require.Equal(t, http.StatusOK, enrol(rootPhone, phone, rootBox.node))
-	code, _, _ = f.call(rootBox, "POST", "/api/chat/session", nil, "")
+	code, _, _ := f.call(rootBox, "POST", "/api/chat/session", nil, "")
 	require.Equal(t, http.StatusForbidden, code, "a worker gets no session")
 	require.Equal(t, http.StatusForbidden, enrol(rootBox, phone, "nAnything"), "a worker, even with someone's cookie")
 
@@ -169,7 +183,8 @@ func TestTheFirstDeviceAndWhoMayEnrolLater(t *testing.T) {
 
 func TestAPersonSessionCookie(t *testing.T) {
 	f := newChatFix(t, fixOpts{})
-	f.enrol(rootPhone, "", rootPhone.node)
+	st, out := f.enrolWithCode(rootPhone, f.enrolmentCode(root))
+	require.Equalf(t, http.StatusOK, st, "%s", out)
 
 	// Not without an Origin, not from a node that is not enrolled.
 	code, _, _ := f.callOrigin(rootPhone, "POST", "/api/chat/session", nil, "", false)

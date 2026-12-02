@@ -2,12 +2,9 @@ package httpapi
 
 import (
 	"context"
-	"net/netip"
 	"testing"
 
 	"github.com/stretchr/testify/require"
-	"tailscale.com/ipn/ipnstate"
-	"tailscale.com/types/key"
 
 	"github.com/martoast/papaya/internal/runner"
 )
@@ -29,27 +26,6 @@ func TestTheUnavailableRunnerClientRefusesEverything(t *testing.T) {
 	require.ErrorIs(t, c.Stop(ctx, tg, "t", true), errNoRunnerClient)
 	require.ErrorIs(t, c.RemoveState(ctx, tg, "t"), errNoRunnerClient)
 	require.EqualError(t, errNoRunnerClient, "the runner client is not built into this version")
-}
-
-// Machines are resolved to node ids precisely: a full name only to that
-// node, an address only to the node holding it, and a bare name to every
-// node answering to it (which errs towards worker).
-func TestMachinesResolveToNodeIDs(t *testing.T) {
-	ip := func(s string) netip.Addr { return netip.MustParseAddr(s) }
-	st := &ipnstate.Status{
-		Self: &ipnstate.PeerStatus{ID: "nHub", DNSName: "hub.tail0000.ts.net.", HostName: "hub"},
-		Peer: map[key.NodePublic]*ipnstate.PeerStatus{
-			key.NewNode().Public(): {ID: "nBoxA", DNSName: "box.tail0000.ts.net.", HostName: "box", TailscaleIPs: []netip.Addr{ip("100.64.0.1")}},
-			key.NewNode().Public(): {ID: "nBoxB", DNSName: "box.tail1111.ts.net.", HostName: "box", TailscaleIPs: []netip.Addr{ip("100.64.0.2")}},
-			key.NewNode().Public(): {ID: "nLaptop", DNSName: "laptop.tail0000.ts.net.", HostName: "Work-Laptop"},
-		},
-	}
-	require.Equal(t, map[string]bool{"nBoxA": true}, nodeIDsOf(st, []string{"BOX.tail0000.ts.net."}))
-	require.Equal(t, map[string]bool{"nBoxB": true}, nodeIDsOf(st, []string{"100.64.0.2"}))
-	require.Equal(t, map[string]bool{"nBoxA": true, "nBoxB": true}, nodeIDsOf(st, []string{"box"}))
-	require.Equal(t, map[string]bool{"nLaptop": true}, nodeIDsOf(st, []string{"work-laptop"}))
-	require.Equal(t, map[string]bool{"nHub": true}, nodeIDsOf(st, []string{"hub"}))
-	require.Empty(t, nodeIDsOf(st, []string{"box.example.com", "100.64.0.9", "", "elsewhere"}))
 }
 
 // The built-in account resolver resolves nothing, and says so.

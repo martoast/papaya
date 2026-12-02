@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -25,6 +26,7 @@ import (
 	"github.com/martoast/papaya/internal/hub"
 	"github.com/martoast/papaya/internal/setup"
 	"github.com/martoast/papaya/internal/sshx"
+	chatstore "github.com/martoast/papaya/internal/store"
 	"github.com/martoast/papaya/internal/themes"
 	"github.com/martoast/papaya/internal/tlsx"
 	"github.com/martoast/papaya/internal/transcribe"
@@ -33,6 +35,10 @@ import (
 )
 
 func main() {
+	// The operator's commands on the hub host come before the server's flags.
+	if len(os.Args) > 1 && os.Args[1] == "chat-enrol-code" {
+		os.Exit(enrolCodeCommand(os.Args[2:], os.Stdout, os.Stderr))
+	}
 	var (
 		addr    = flag.String("addr", ":80", "tailnet listen address")
 		verbose = flag.Bool("verbose", false, "log verbose tailscale backend output")
@@ -237,7 +243,7 @@ func run(addr string, verbose bool) error {
 	api.EnableThemes(themeStore)
 
 	// Chat, only when switched on: without PAPAYA_CHAT=1 none of it exists.
-	closeChat, err := enableChat(cfg, api)
+	closeChat, err := enableChat(cfg, api, store, owner)
 	if err != nil {
 		return err
 	}
@@ -386,8 +392,11 @@ running:
 
 // enableChat opens the chat store and turns the chat routes and socket on
 // when cfg asks for chat, and does nothing at all (no route, no store, no
-// file) when it does not. The returned function closes what was opened.
-func enableChat(cfg *config.Config, api *httpapi.Server) (func(), error) {
+// file) when it does not. Chat runs only as the single-person pilot
+// (config.ChatPilotSinglePerson, required by config validation); it records
+// owner, the login Papaya was signed in with, as the login enrolment codes
+// are bound to. The returned function closes what was opened.
+func enableChat(cfg *config.Config, api *httpapi.Server, settings *setup.Store, owner string) (func(), error) {
 	if !cfg.Chat {
 		return func() {}, nil
 	}
@@ -396,12 +405,96 @@ func enableChat(cfg *config.Config, api *httpapi.Server) (func(), error) {
 		return nil, err
 	}
 	api.EnableChat(chat)
-	log.Printf("chat enabled: store in %s", filepath.Dir(cfg.ChatDBPath()))
+	log.Printf("chat enabled as the %s pilot: store in %s", cfg.ChatPilot, filepath.Dir(cfg.ChatDBPath()))
+	if settings != nil {
+		if owner != "" {
+			if err := settings.SetBootstrapOwner(owner); err != nil {
+				log.Printf("chat: record the owner for enrolment codes: %v", err)
+			}
+		}
+		if !settings.BootstrapConsumed() {
+			// The code itself is never printed by the server: only the
+			// operator command shows it, on its own terminal.
+			tsnode.PrintBox([]string{
+				"To answer your agents' approvals from your phone, enrol it first.",
+				"On this host, run:",
+				"",
+				"    papaya chat-enrol-code",
+				"",
+				"and enter the code it prints on the phone, in Papaya.",
+			})
+		}
+	}
 	return func() {
 		if err := chat.Close(); err != nil {
 			log.Printf("chat: close: %v", err)
 		}
 	}, nil
+}
+
+// enrolCodeCommand is `papaya chat-enrol-code [-login L] [-ttl D]`, run by an
+// operator on the hub host: it issues one single-use enrolment code, bound
+// to a login (by default the one Papaya was signed in with), records that in
+// the audit trail, and prints the code on its own standard output. It is the
+// only way to enrol a first device, and the recovery when the last enrolled
+// device is lost. Nothing over HTTP can do it.
+func enrolCodeCommand(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("chat-enrol-code", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	login := fs.String("login", "", "the tailnet login the code is for (default: the login Papaya was signed in with)")
+	ttl := fs.Duration("ttl", setup.ProofTTL, "how long the code stays valid")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		fmt.Fprintf(stderr, "configuration invalid:\n%v\n", err)
+		return 1
+	}
+	code, who, err := issueEnrolCode(cfg.StateDir, *login, *ttl, time.Now())
+	if err != nil {
+		fmt.Fprintf(stderr, "papaya chat-enrol-code: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "Enrolment code for %s, valid once for %s:\n\n    %s\n\n"+
+		"Enter it in Papaya on the device to enrol, signed in as %s.\n", who, ttl.String(), code, who)
+	return 0
+}
+
+// issueEnrolCode issues an enrolment code for login (or the recorded owner)
+// under stateDir, and audits it. A code whose issue cannot be audited is
+// withdrawn.
+func issueEnrolCode(stateDir, login string, ttl time.Duration, now time.Time) (code, who string, err error) {
+	settingsPath := filepath.Join(stateDir, "settings.json")
+	who = strings.TrimSpace(login)
+	if who == "" {
+		if who, err = setup.ReadBootstrapOwner(settingsPath); err != nil {
+			return "", "", fmt.Errorf("read %s: %w", settingsPath, err)
+		}
+		if who == "" {
+			return "", "", errors.New("no login is recorded for this Papaya yet (start it with chat on once, or pass -login)")
+		}
+	}
+	proofPath := setup.ProofPathFor(settingsPath)
+	if code, err = setup.IssueProof(proofPath, who, ttl, now); err != nil {
+		return "", "", err
+	}
+	root, err := filepath.Abs(stateDir)
+	if err == nil {
+		var st *chatstore.SQLite
+		st, err = chatstore.OpenSQLiteWithOptions(filepath.Join(root, "chat", "papaya.db"), chatstore.SQLiteOptions{TrustedRoot: root})
+		if err == nil {
+			err = st.AppendAudit(context.Background(), chatstore.AuditEntry{
+				At: now.UnixMilli(), Actor: "operator", Role: "operator", Action: "device.enrol.code.issue", Target: who, Outcome: "ok",
+			})
+			st.Close()
+		}
+	}
+	if err != nil {
+		os.Remove(proofPath)
+		return "", "", fmt.Errorf("record the code in the audit trail (so none was issued): %w", err)
+	}
+	return code, who, nil
 }
 
 // sortedKeys returns map keys in a stable order for logging.

@@ -2,12 +2,14 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
 	"testing/fstest"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"tailscale.com/client/tailscale/apitype"
@@ -15,6 +17,8 @@ import (
 
 	"github.com/martoast/papaya/internal/config"
 	"github.com/martoast/papaya/internal/httpapi"
+	"github.com/martoast/papaya/internal/setup"
+	"github.com/martoast/papaya/internal/store"
 	"github.com/martoast/papaya/internal/tsnode"
 )
 
@@ -31,7 +35,7 @@ func chatServer(t *testing.T, cfg *config.Config) (*httptest.Server, func()) {
 	t.Helper()
 	api := httpapi.New(nil, tsnode.NewAuth(adminWho{}, map[string]bool{"admin@example.com": true}, nil), nil,
 		fstest.MapFS{"index.html": {Data: []byte("<!doctype html>")}}, httpapi.Options{Hostname: "papaya"})
-	closeChat, err := enableChat(cfg, api)
+	closeChat, err := enableChat(cfg, api, nil, "")
 	require.NoError(t, err)
 	srv := httptest.NewServer(api.Handler())
 	return srv, func() { srv.Close(); closeChat() }
@@ -67,7 +71,7 @@ func TestWithoutTheSwitchChatDoesNotExist(t *testing.T) {
 
 func TestWithTheSwitchTheStoreLivesInTheStateDir(t *testing.T) {
 	state := t.TempDir()
-	srv, done := chatServer(t, &config.Config{StateDir: state, Chat: true})
+	srv, done := chatServer(t, &config.Config{StateDir: state, Chat: true, ChatPilot: config.ChatPilotSinglePerson})
 	defer done()
 
 	resp, err := srv.Client().Get(srv.URL + "/api/threads")
@@ -80,4 +84,41 @@ func TestWithTheSwitchTheStoreLivesInTheStateDir(t *testing.T) {
 	require.Equal(t, os.FileMode(0o700), info.Mode().Perm(), "the chat directory is private")
 	_, err = os.Stat(filepath.Join(state, "chat", "papaya.db"))
 	require.NoError(t, err)
+}
+
+// The operator command issues a code bound to the recorded owner (or the
+// login given), audits it, and the code then works exactly once; the
+// server never prints one.
+func TestTheOperatorCommandIssuesAnAuditedSingleUseCode(t *testing.T) {
+	state := t.TempDir()
+	now := time.UnixMilli(1_800_000_000_000)
+	_, _, err := issueEnrolCode(state, "", time.Minute, now)
+	require.Error(t, err, "no owner recorded and none given")
+
+	settings, err := setup.Open(filepath.Join(state, "settings.json"))
+	require.NoError(t, err)
+	require.NoError(t, settings.SetBootstrapOwner("admin@example.com"))
+	code, who, err := issueEnrolCode(state, "", time.Minute, now)
+	require.NoError(t, err)
+	require.Equal(t, "admin@example.com", who)
+
+	st, err := store.OpenSQLiteWithOptions(filepath.Join(state, "chat", "papaya.db"), store.SQLiteOptions{TrustedRoot: state})
+	require.NoError(t, err)
+	audit, err := st.ListAudit(context.Background(), store.AuditFilter{})
+	require.NoError(t, err)
+	require.NoError(t, st.Close())
+	require.Len(t, audit, 1)
+	require.Equal(t, "device.enrol.code.issue", audit[0].Action)
+	require.Equal(t, "admin@example.com", audit[0].Target)
+	require.NotContains(t, fmt.Sprint(audit[0]), code, "the code is not in the audit trail")
+
+	path := settings.ProofPath()
+	require.ErrorIs(t, setup.ConsumeProof(path, code, "someone@example.com", now), setup.ErrBadProof)
+	require.NoError(t, setup.ConsumeProof(path, code, "admin@example.com", now))
+	require.ErrorIs(t, setup.ConsumeProof(path, code, "admin@example.com", now), setup.ErrNoProof)
+
+	// An explicit login, for a tagged node.
+	_, who, err = issueEnrolCode(state, "other@example.com", time.Minute, now)
+	require.NoError(t, err)
+	require.Equal(t, "other@example.com", who)
 }

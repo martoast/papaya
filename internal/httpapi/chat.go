@@ -14,9 +14,9 @@ import (
 	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/agent/claude"
 	"github.com/martoast/papaya/internal/runner"
+	"github.com/martoast/papaya/internal/setup"
 	"github.com/martoast/papaya/internal/store"
 	"github.com/martoast/papaya/internal/threads"
-	"github.com/martoast/papaya/internal/tsnode"
 )
 
 // Chat is the browser-facing side of Papaya chat: the person-device and
@@ -36,10 +36,34 @@ type Chat struct {
 	// and queued under the read side. A frame queued after a revocation was
 	// checked against it.
 	gate sync.RWMutex
-	// gen rises, in memory, with every policy change made through this hub.
-	// Forwarders compare it with the generation they last checked under, so
-	// they need not read the store for every frame.
+	// gen rises, in memory, with every policy change made through this hub,
+	// after the store's policy version has durably risen and before the
+	// change is applied. Forwarders and the socket writer compare it with the
+	// generation a frame was authorised under, so they need not read the
+	// store for every frame.
 	gen atomic.Int64
+
+	// onePerson is the pilot switch pilotOnePerson (chat_caps.go), copied so
+	// a test can lift it for one Chat without touching another.
+	onePerson bool
+	// Test seams, nil in production: beforeWrite runs in each socket's
+	// writer as it takes a frame; frameQueued after a protected frame was
+	// queued.
+	beforeWrite func()
+	frameQueued func(v any)
+
+	// vis is the visibility rule of the Server the Chat is enabled on, for
+	// the thread manager (Visible).
+	vis atomic.Pointer[func(agent.Caller, agent.Thread) bool]
+	// ids are machine identities and their verification (chat_nodes.go).
+	ids identityCache
+	// claims is the journal of account claims not yet followed by their
+	// thread (chat_claims.go).
+	claims claimJournal
+	// The verifier: started once, kicked when the machines change.
+	verifyOnce sync.Once
+	kick       chan struct{}
+	bg         sync.WaitGroup
 
 	sessMu   sync.Mutex
 	sessions []personSession
@@ -49,10 +73,6 @@ type Chat struct {
 	hostsMu    sync.Mutex
 	hostsReady bool
 	agentHosts map[string]bool
-
-	// tailnet is the last tailnet status read, to resolve machines to node
-	// ids (chat_nodes.go).
-	tailnet tailnetCache
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -98,13 +118,24 @@ type ChatOptions struct {
 	// hub's defaults (1000 frames, 8 MB).
 	SocketQueueFrames int
 	SocketQueueBytes  int64
-	// Tailnet reports the tailnet's nodes, to resolve the machines Papaya
-	// runs work on to stable node ids. Nil takes the status source of the
-	// Server the Chat is enabled on. None at all, or a failed read, makes
-	// every node a worker while any machine is configured (fail closed).
-	Tailnet Statuser
-	// TailnetTTL is how long one status read is reused. Zero means 10 s.
-	TailnetTTL time.Duration
+	// Identify verifies the machines Papaya runs work on: what the tailnet
+	// answers for the address dialled for each (chat_nodes.go). Nil takes
+	// the tailnet node of the Server the Chat is enabled on. With none at
+	// all no machine is ever verified, so no device may approve while any
+	// machine is configured (fail closed).
+	Identify HostIdentifier
+	// VerifyEvery is how often every machine identity is checked again.
+	// Zero means 10 minutes. NewVerifyTicker makes that ticker; nil uses
+	// the system clock.
+	VerifyEvery     time.Duration
+	NewVerifyTicker func(d time.Duration) Ticker
+	// StateDir is where the journal of account claims is kept
+	// (chat_claims.go). "" keeps it in memory: a claim stranded by a crash
+	// is then not reported after the restart.
+	StateDir string
+	// Terminals lists the open terminal tabs, for the shared-account check
+	// of 12 T3. Nil takes the hub of the Server the Chat is enabled on.
+	Terminals TerminalLister
 	// Accounts resolves the effective OS identity behind an account on a
 	// machine, the key of its owner claim (12 T3). Nil refuses every thread
 	// creation: no resolver is built into this version.
@@ -211,8 +242,11 @@ func NewChat(o ChatOptions) *Chat {
 	if o.SessionTTL <= 0 {
 		o.SessionTTL = defaultSessionTTL
 	}
-	if o.TailnetTTL <= 0 {
-		o.TailnetTTL = defaultTailnetTTL
+	if o.VerifyEvery <= 0 {
+		o.VerifyEvery = defaultVerifyEvery
+	}
+	if o.NewVerifyTicker == nil {
+		o.NewVerifyTicker = func(d time.Duration) Ticker { return sysTicker{time.NewTicker(d)} }
 	}
 	if o.Accounts == nil {
 		o.Accounts = unresolvedAccounts{}
@@ -221,9 +255,22 @@ func NewChat(o ChatOptions) *Chat {
 		o.Threads = NewThreadService(o.Manager)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	c := &Chat{opts: o, ctx: ctx, cancel: cancel}
-	c.tailnet.src = o.Tailnet
+	c := &Chat{opts: o, ctx: ctx, cancel: cancel, onePerson: pilotOnePerson, kick: make(chan struct{}, 1)}
+	c.ids.src = o.Identify
+	c.ids.mem = map[string]setup.MachineID{}
+	c.ids.retry = map[string]time.Time{}
+	c.claims.path = claimJournalPath(o.StateDir)
 	return c
+}
+
+// Visible reports whether caller may see t under the visibility rule of the
+// Server this Chat is enabled on (seesOwned): the rule the thread manager is
+// given (threads.Config.Visible), so it holds for every caller of the
+// manager, not only the routes here that check it first. Before the Chat is
+// enabled nothing is visible.
+func (c *Chat) Visible(caller agent.Caller, t agent.Thread) bool {
+	f := c.vis.Load()
+	return f != nil && (*f)(caller, t)
 }
 
 // OpenChat opens the chat store at <stateDir>/chat/papaya.db, with the state
@@ -241,10 +288,13 @@ func OpenChat(stateDir string) (*Chat, error) {
 	if err != nil {
 		return nil, fmt.Errorf("chat: open store: %w", err)
 	}
+	var c *Chat
 	m := threads.New(threads.Config{
 		Store:    st,
 		Adapters: map[string]agent.Adapter{agent.KindClaude: claude.Adapter{}},
 		Runners:  unavailableRunners{},
+		// c is set below, before any thread can be reached.
+		Visible: func(caller agent.Caller, t agent.Thread) bool { return c.Visible(caller, t) },
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -253,8 +303,11 @@ func OpenChat(stateDir string) (*Chat, error) {
 		st.Close()
 		return nil, fmt.Errorf("chat: resume threads: %w", err)
 	}
-	c := NewChat(ChatOptions{Store: st, Manager: m})
+	c = NewChat(ChatOptions{Store: st, Manager: m, StateDir: filepath.Join(root, "chat")})
 	c.closers = []func() error{func() error { m.Close(); return nil }, st.Close}
+	if _, err := c.CheckClaims(ctx); err != nil {
+		log.Printf("chat: check stranded account claims: %v", err)
+	}
 	return c, nil
 }
 
@@ -266,6 +319,7 @@ func (c *Chat) Close() error {
 	c.sockMu.Unlock()
 	c.cancel()
 	c.sockets.Wait()
+	c.bg.Wait()
 	var errs []error
 	for _, f := range c.closers {
 		errs = append(errs, f())
@@ -291,117 +345,65 @@ func (c *Chat) socketStarted() bool {
 func (c *Chat) now() time.Time { return c.opts.Now() }
 
 // EnableChat turns on the chat routes and socket for this server. A Chat
-// built without a tailnet status source takes this server's.
+// built without a machine identifier takes this server's tailnet node, and
+// without a terminal list this server's hub; the first Server a Chat is
+// enabled on gives it its visibility rule and runs its verifier.
 func (s *Server) EnableChat(c *Chat) {
-	c.tailnet.mu.Lock()
-	if c.tailnet.src == nil && s.status != nil {
-		c.tailnet.src = s.status
+	c.ids.mu.Lock()
+	if c.ids.src == nil {
+		if id, ok := s.status.(HostIdentifier); ok {
+			c.ids.src = id
+		}
 	}
-	c.tailnet.mu.Unlock()
+	c.ids.mu.Unlock()
+	vis := s.callerSees
+	c.vis.CompareAndSwap(nil, &vis)
 	s.chat = c
+	c.verifyOnce.Do(func() {
+		c.bg.Add(1)
+		go c.runVerifier(s)
+	})
+}
+
+// runVerifier checks every machine identity again on each tick and whenever
+// the machine list was saved, until the Chat closes.
+func (c *Chat) runVerifier(s *Server) {
+	defer c.bg.Done()
+	t := c.opts.NewVerifyTicker(c.opts.VerifyEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-c.ctx.Done():
+			return
+		case <-t.C():
+		case <-c.kick:
+		}
+		s.VerifyMachines(c.ctx)
+	}
+}
+
+// kickVerifier asks the verifier for a pass now, without waiting for it.
+func (c *Chat) kickVerifier() {
+	select {
+	case c.kick <- struct{}{}:
+	default:
+	}
 }
 
 // chatRoutes registers the chat API. Every route sits behind the tailnet
 // identity middleware and the cross-origin guard like the others.
 func (s *Server) chatRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/chat/devices", s.adminOnly(s.listDevices))
-	mux.HandleFunc("PUT /api/chat/devices/{nodeId}", s.adminOnly(s.browserOnly(s.enrolDevice)))
-	mux.HandleFunc("DELETE /api/chat/devices/{nodeId}", s.adminOnly(s.browserOnly(s.removeDevice)))
-	mux.HandleFunc("POST /api/chat/session", s.browserOnly(s.mintSession))
-	mux.HandleFunc("DELETE /api/chat/session", s.browserOnly(s.endSession))
-	mux.HandleFunc("POST /api/threads", s.browserOnly(s.createThread))
-	mux.HandleFunc("GET /api/threads", s.listThreads)
-	mux.HandleFunc("GET /api/threads/{id}/history", s.threadHistory)
-	mux.HandleFunc("GET /api/items/{id}", s.getItem)
-	mux.HandleFunc("GET /ws/chat", s.serveChatWS)
-}
-
-// policyChanges are the existing routes whose success changes who may do
-// what: saving the team, saving the machine list, a machine joining itself
-// (it becomes a machine Papaya runs work on, and its account may change).
-var policyChanges = map[string]bool{
-	"PUT /api/team":           true,
-	"PUT /api/setup/machines": true,
-	"POST /api/setup/join":    true,
-}
-
-// personOnlyChanges are the policy changes that, once a person device is
-// enrolled, need a caller who may approve (12 T1: team, roles and machines
-// are authority-bearing). The join is not among them: the machine itself
-// runs it, from a shell, with no browser, and it can only add the calling
-// machine, which makes it a worker, the safe direction. Device enrolment and
-// removal check the same rule in their own handlers.
-var personOnlyChanges = map[string]bool{
-	"PUT /api/team":           true,
-	"PUT /api/setup/machines": true,
-}
-
-// errNeedsPersonDevice is the refusal of an authority-bearing change made
-// from a worker or without a live person session.
-const errNeedsPersonDevice = "this change needs an enrolled device with an active session; make it from your enrolled device"
-
-// chatPolicyBarrier makes the existing team and machine routes a policy
-// change for chat (12 T7): the change happens under the gate's write side,
-// and its success bumps the store's policy version and the in-memory
-// generation before the gate is released, so open sockets re-check their
-// subscriptions against it.
-//
-// Once a person device is enrolled, an admin's change to the team or the
-// machines also needs a caller who may approve (12 T1): a program on a
-// machine shares its person's tailnet login and must not be able to give
-// itself machines. Until the first device is enrolled the admin role alone
-// decides, as it always did, so an install that never enrols is unchanged.
-func (s *Server) chatPolicyBarrier(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		key := r.Method + " " + r.URL.Path
-		if !policyChanges[key] {
-			next.ServeHTTP(w, r)
-			return
-		}
-		c := s.chat
-		c.gate.Lock()
-		defer c.gate.Unlock()
-		if personOnlyChanges[key] && !s.mayChangePolicy(r) {
-			log.Printf("chat: refused %s: no approving session on an enrolled person device", key)
-			writeError(w, http.StatusForbidden, errNeedsPersonDevice)
-			return
-		}
-		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
-		next.ServeHTTP(sw, r)
-		if sw.status >= 200 && sw.status < 300 {
-			c.bumpLocked(r.Context())
-		}
-	})
-}
-
-// mayChangePolicy reports whether r may go on to an authority-bearing
-// change. A member is passed on, to be refused by the admin check exactly as
-// before; with no device enrolled yet, the admin check alone decides.
-func (s *Server) mayChangePolicy(r *http.Request) bool {
-	if tsnode.RoleFrom(r.Context()) == tsnode.RoleMember {
-		return true
-	}
-	st := s.store()
-	if st == nil || len(st.Devices()) == 0 {
-		return true
-	}
-	f, ok := factsOf(r)
-	if !ok {
-		return false
-	}
-	caller, _, err := s.callerOf(r.Context(), f, sessionToken(r))
-	return err == nil && caller.MayApprove(s.chat.now().UnixMilli())
-}
-
-// bumpLocked raises the policy version in the store and the generation in
-// memory. The caller holds the gate's write side.
-func (c *Chat) bumpLocked(ctx context.Context) {
-	// The generation rises even if the store fails: open sockets re-check,
-	// which is the safe direction.
-	c.gen.Add(1)
-	if _, err := c.opts.Store.BumpPolicyVersion(ctx); err != nil {
-		log.Printf("chat: policy version not raised: %v", err)
-	}
+	mux.HandleFunc("GET /api/chat/devices", s.chatOn(s.adminOnly(s.listDevices)))
+	mux.HandleFunc("PUT /api/chat/devices/{nodeId}", s.chatOn(s.adminOnly(s.browserOnly(s.enrolDevice))))
+	mux.HandleFunc("DELETE /api/chat/devices/{nodeId}", s.chatOn(s.adminOnly(s.browserOnly(s.removeDevice))))
+	mux.HandleFunc("POST /api/chat/session", s.chatOn(s.browserOnly(s.mintSession)))
+	mux.HandleFunc("DELETE /api/chat/session", s.chatOn(s.browserOnly(s.endSession)))
+	mux.HandleFunc("POST /api/chat/machines/verify", s.chatOn(s.adminOnly(s.browserOnly(s.verifyMachinesRoute))))
+	mux.HandleFunc("POST /api/threads", s.chatOn(s.browserOnly(s.createThread)))
+	mux.HandleFunc("GET /api/threads", s.chatOn(s.listThreads))
+	mux.HandleFunc("GET /api/threads/{id}/history", s.chatOn(s.threadHistory))
+	mux.HandleFunc("GET /api/items/{id}", s.chatOn(s.getItem))
+	mux.HandleFunc("GET /ws/chat", s.chatOn(s.serveChatWS))
 }
 
 // unavailableRunners is the runner client of a hub built without one. Every

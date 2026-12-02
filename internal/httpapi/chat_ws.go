@@ -94,6 +94,16 @@ type chatSocket struct {
 	helloSent   bool
 	helloApply  int64 // number of the rebuild last applied
 	approveHere bool  // what the last hello said
+
+	// What the writer's dequeue checks found (chat_guard.go): under policy
+	// generation authGen, the threads (and "" for the principal) that
+	// passed a full check.
+	authMu  sync.Mutex
+	authGen int64
+	authOK  map[string]bool
+	// shellResync asks the sidebar poller for a fresh snapshot: the writer
+	// dropped a sidebar frame authorised under an older policy.
+	shellResync atomic.Bool
 }
 
 // cmdLane is the commands of one thread waiting on one socket, in arrival
@@ -155,7 +165,7 @@ func (s *Server) serveChatWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer c.sockets.Done()
-	sock, err := hub.UpgradeSocket(s.up, w, r, hub.SocketOptions{QueueFrames: c.opts.SocketQueueFrames, QueueBytes: c.opts.SocketQueueBytes})
+	sock, err := hub.UpgradeSocket(s.up, w, r, hub.SocketOptions{QueueFrames: c.opts.SocketQueueFrames, QueueBytes: c.opts.SocketQueueBytes, BeforeWrite: c.beforeWrite})
 	if err != nil {
 		return
 	}
@@ -307,7 +317,9 @@ func (k *chatSocket) handle(raw []byte) bool {
 	case agent.CmdOutputSubscribe, agent.CmdOutputUnsubscribe:
 		return k.send(agent.Ack{Type: agent.FrameAck, ClientID: cmd.ClientID, Code: threads.CodeInvalid, Error: "live output is not available yet"})
 	case agent.CmdCommandStatus:
-		return k.send(k.commandStatus(caller, cmd.ClientID))
+		// The receipt is this caller's own; it is still re-checked that the
+		// caller is on the team when it is written.
+		return k.sendProtected(k.commandStatus(caller, cmd.ClientID), "", nil, k.c.gen.Load())
 	}
 	if nack := unavailable(cmd); nack != nil {
 		return k.send(*nack)
@@ -361,7 +373,7 @@ func (k *chatSocket) runLane(threadID string, ln *cmdLane) {
 
 		select {
 		case k.slots <- struct{}{}:
-			k.runCommand(cmd)
+			k.runCommand(threadID, cmd)
 			<-k.slots
 		case <-k.ctx.Done():
 		}
@@ -372,11 +384,13 @@ func (k *chatSocket) runLane(threadID string, ln *cmdLane) {
 }
 
 // runCommand carries out one command with a caller built when it starts, so
-// a revocation while it waited applies to it.
-func (k *chatSocket) runCommand(cmd agent.ClientCommand) {
+// a revocation while it waited applies to it. An ack that carries thread
+// data is a protected frame of threadID.
+func (k *chatSocket) runCommand(threadID string, cmd agent.ClientCommand) {
 	if k.ctx.Err() != nil {
 		return
 	}
+	gen := k.c.gen.Load()
 	caller, sc, err := k.caller()
 	if errors.Is(err, errNoLongerMember) {
 		k.sock.Close()
@@ -386,7 +400,12 @@ func (k *chatSocket) runCommand(cmd agent.ClientCommand) {
 		k.send(agent.Ack{Type: agent.FrameAck, ClientID: cmd.ClientID, Code: threads.CodeBusy, Error: "could not check who is calling; retry"})
 		return
 	}
-	k.send(k.do(caller, sc, cmd))
+	ack := k.do(caller, sc, cmd)
+	if ack.RunID == "" && ack.ItemID == "" && ack.By == "" {
+		k.send(ack)
+		return
+	}
+	k.sendProtected(ack, threadID, nil, gen)
 }
 
 // codeUnknown answers command.status for a command the hub holds no receipt
@@ -693,7 +712,7 @@ func (k *chatSocket) forwardOne(cs *chatSub, f any) bool {
 	if cs.ended {
 		return false
 	}
-	return k.send(f)
+	return k.sendProtected(f, cs.threadID, cs, cs.gen)
 }
 
 // end finishes a subscription. With a code, the browser is told why with
@@ -780,6 +799,9 @@ func (k *chatSocket) recheck(policy int64) {
 // hook for "a thread changed", so the store's events are polled.
 func (k *chatSocket) startShell(sc scope) bool {
 	k.stopShell()
+	// Taken before the list is read: a policy change after this makes the
+	// writer re-check the snapshot.
+	gen := k.c.gen.Load()
 	ts, seq, err := k.s.sidebar(k.ctx, sc)
 	if err != nil {
 		log.Printf("chat: sidebar: %v", err)
@@ -793,7 +815,7 @@ func (k *chatSocket) startShell(sc scope) bool {
 	for _, t := range ts {
 		st.known[t.ID] = t.LastSeq
 	}
-	if !k.send(agent.ShellSnapshotFrame{Type: agent.FrameShellSnapshot, Seq: seq, Threads: ts, Machines: k.s.machinesFor(k.req)}) {
+	if !k.sendShell(agent.ShellSnapshotFrame{Type: agent.FrameShellSnapshot, Seq: seq, Threads: ts, Machines: k.s.machinesFor(k.req)}, gen) {
 		return false
 	}
 	sw := &shellWatch{stop: make(chan struct{}), done: make(chan struct{})}
@@ -859,9 +881,10 @@ func (k *chatSocket) pollOnce(st *shellState) bool {
 	if err != nil {
 		return true // try again on the next tick
 	}
-	if g := k.c.gen.Load(); g != st.gen || policy != st.policy {
-		st.gen, st.policy = g, policy
-		if !k.shellDiff(sc, st) {
+	gen := k.c.gen.Load()
+	if gen != st.gen || policy != st.policy {
+		st.gen, st.policy = gen, policy
+		if !k.shellDiff(sc, st, gen) {
 			return false
 		}
 	}
@@ -869,7 +892,7 @@ func (k *chatSocket) pollOnce(st *shellState) bool {
 	if err != nil {
 		return true
 	}
-	if outcome != store.ReplayOK {
+	if outcome != store.ReplayOK || k.shellResync.Swap(false) {
 		// Too much changed, or the cursor is older than what is kept: the
 		// whole sidebar again.
 		ts, seq, err := k.s.sidebar(k.ctx, sc)
@@ -880,7 +903,7 @@ func (k *chatSocket) pollOnce(st *shellState) bool {
 		for _, t := range ts {
 			st.known[t.ID] = t.LastSeq
 		}
-		return k.send(agent.ShellSnapshotFrame{Type: agent.FrameShellSnapshot, Seq: seq, Threads: ts, Machines: k.s.machinesFor(k.req)})
+		return k.sendShell(agent.ShellSnapshotFrame{Type: agent.FrameShellSnapshot, Seq: seq, Threads: ts, Machines: k.s.machinesFor(k.req)}, gen)
 	}
 	if len(evs) == 0 {
 		return true
@@ -899,7 +922,7 @@ func (k *chatSocket) pollOnce(st *shellState) bool {
 			return true // the next poll reads these events again
 		}
 		if found && t.ArchivedAt == 0 {
-			if !k.send(agent.ShellThreadFrame{Type: agent.FrameShellThread, Seq: last[id], Thread: t}) {
+			if !k.sendShell(agent.ShellThreadFrame{Type: agent.FrameShellThread, Seq: last[id], Thread: t}, gen) {
 				return false
 			}
 			st.known[id] = t.LastSeq
@@ -918,7 +941,7 @@ func (k *chatSocket) pollOnce(st *shellState) bool {
 
 // shellDiff brings the sidebar in line with a new policy: threads no longer
 // visible are removed, threads newly visible are sent.
-func (k *chatSocket) shellDiff(sc scope, st *shellState) bool {
+func (k *chatSocket) shellDiff(sc scope, st *shellState, gen int64) bool {
 	ts, _, err := k.s.sidebar(k.ctx, sc)
 	if err != nil {
 		// Unknown is not visible: everything shown goes until the next poll
@@ -942,7 +965,7 @@ func (k *chatSocket) shellDiff(sc scope, st *shellState) bool {
 			continue
 		}
 		st.known[t.ID] = t.LastSeq
-		if !k.send(agent.ShellThreadFrame{Type: agent.FrameShellThread, Seq: t.LastSeq, Thread: t}) {
+		if !k.sendShell(agent.ShellThreadFrame{Type: agent.FrameShellThread, Seq: t.LastSeq, Thread: t}, gen) {
 			return false
 		}
 	}

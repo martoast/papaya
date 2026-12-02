@@ -21,9 +21,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
 	"tailscale.com/client/tailscale/apitype"
-	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/tailcfg"
-	"tailscale.com/types/key"
 
 	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/agent/claude"
@@ -95,16 +93,17 @@ func (m manualTicker) C() <-chan time.Time { return m.c }
 func (m manualTicker) Stop()               {}
 
 type chatFix struct {
-	t        *testing.T
-	tailnet  *fakeTailnet
-	accounts *fakeAccounts
-	mem      *memstore.Store
-	db       *countingStore // mem, counting writes; what the chat and the manager use
-	runners  *fakeRunners
-	mgr      *threads.Manager
-	chat     *httpapi.Chat
-	settings *setup.Store
-	clock    *testClock
+	t         *testing.T
+	ident     *fakeIdentify
+	terminals *fakeTerminals
+	accounts  *fakeAccounts
+	mem       *memstore.Store
+	db        *countingStore // mem, counting writes; what the chat and the manager use
+	runners   *fakeRunners
+	mgr       *threads.Manager
+	chat      *httpapi.Chat
+	settings  *setup.Store
+	clock     *testClock
 	// tickers receives the tick channel of every sidebar poller started.
 	tickers chan chan time.Time
 	// capsTickers receives the tick channel of every socket's approval
@@ -113,6 +112,8 @@ type chatFix struct {
 
 	mu      sync.Mutex
 	servers map[ident]*httptest.Server
+	// admins are the configured admin logins.
+	admins map[string]bool
 }
 
 type fixOpts struct {
@@ -124,42 +125,73 @@ type fixOpts struct {
 	noResolver bool
 	// threads wraps the thread service the chat uses.
 	threads func(httpapi.ThreadService) httpapi.ThreadService
+	// onePerson runs the single-person pilot: one admin (root), no team.
+	// By default the fixture lifts the pilot's rule, since most tests
+	// exercise a team.
+	onePerson bool
 }
 
-// fakeTailnet is the tailnet status: the nodes Papaya can see, by node id
-// and full name. fail makes every read fail.
-type fakeTailnet struct {
-	mu    sync.Mutex
-	nodes map[string]string // node id -> full MagicDNS name
-	fail  bool
-	reads int
+// fakeIdentify is the tailnet's answer for each host Papaya dials: a node
+// id, "not a tailnet node" (notTailnet), or a failure. A host it does not
+// know fails, as an offline or unknown machine does.
+type fakeIdentify struct {
+	mu         sync.Mutex
+	nodes      map[string]string // host -> node id
+	notTailnet map[string]bool
+	fail       map[string]bool
+	calls      map[string]int
 }
 
-func (t *fakeTailnet) Status(context.Context) (*ipnstate.Status, error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.reads++
-	if t.fail {
-		return nil, errors.New("fake: tailnet status unavailable")
+func (f *fakeIdentify) IdentifyHost(_ context.Context, host string) (tsnode.HostIdentity, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls[host]++
+	switch {
+	case f.fail[host]:
+		return tsnode.HostIdentity{}, errors.New("fake: no answer")
+	case f.notTailnet[host]:
+		return tsnode.HostIdentity{Address: "192.168.1.9:22", HostKey: "SHA256:" + host}, nil
 	}
-	st := &ipnstate.Status{Peer: map[key.NodePublic]*ipnstate.PeerStatus{}}
-	for id, name := range t.nodes {
-		host, _, _ := strings.Cut(name, ".")
-		st.Peer[key.NewNode().Public()] = &ipnstate.PeerStatus{ID: tailcfg.StableNodeID(id), DNSName: name + ".", HostName: host}
+	if id, ok := f.nodes[host]; ok {
+		return tsnode.HostIdentity{Tailnet: true, NodeID: id}, nil
 	}
-	return st, nil
+	return tsnode.HostIdentity{}, errors.New("fake: unknown host")
 }
 
-func (t *fakeTailnet) set(id, name string) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.nodes[id] = name
+func (f *fakeIdentify) set(host, id string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.nodes[host] = id
 }
 
-func (t *fakeTailnet) setFail(v bool) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.fail = v
+func (f *fakeIdentify) setFail(host string, v bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.fail[host] = v
+}
+
+func (f *fakeIdentify) callsFor(host string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls[host]
+}
+
+// fakeTerminals is the list of open terminal tabs.
+type fakeTerminals struct {
+	mu   sync.Mutex
+	tabs []httpapi.TerminalAccount
+}
+
+func (f *fakeTerminals) TerminalAccounts() []httpapi.TerminalAccount {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]httpapi.TerminalAccount(nil), f.tabs...)
+}
+
+func (f *fakeTerminals) add(owner, host, user string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.tabs = append(f.tabs, httpapi.TerminalAccount{Owner: owner, Host: host, User: user})
 }
 
 // fakeAccounts resolves an account to its uid: by default the account's
@@ -167,9 +199,18 @@ func (t *fakeTailnet) setFail(v bool) {
 type fakeAccounts struct {
 	mu   sync.Mutex
 	same map[string]string // "machine/user" -> uid
+	// hold, when set, runs before each answer (outside the lock): a test
+	// blocks a lookup with it.
+	hold func()
 }
 
 func (a *fakeAccounts) EffectiveUser(_ context.Context, machine, user string) (string, error) {
+	a.mu.Lock()
+	h := a.hold
+	a.mu.Unlock()
+	if h != nil {
+		h()
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if uid, ok := a.same[machine+"/"+user]; ok {
@@ -190,28 +231,36 @@ func newChatFix(t *testing.T, o fixOpts) *chatFix {
 			{Name: "spare", FQDN: "spare.tail0000.ts.net", User: "dev"},
 		}
 	}))
-	require.NoError(t, settings.SetTeam([]setup.Member{
-		{Login: alice, Machines: []string{"box", "spare"}},
-		{Login: bob, Machines: []string{"bobbox"}},
-	}, func(l string) bool { return l == root || l == ops }))
+	admins := map[string]bool{root: true, ops: true}
+	if o.onePerson {
+		// The single-person pilot: one admin, no team.
+		admins = map[string]bool{root: true}
+	} else {
+		require.NoError(t, settings.SetTeam([]setup.Member{
+			{Login: alice, Machines: []string{"box", "spare"}},
+			{Login: bob, Machines: []string{"bobbox"}},
+		}, func(l string) bool { return l == root || l == ops }))
+	}
 
 	if o.script == nil {
 		o.script = echoAgent()
 	}
 	f := &chatFix{
 		t: t, mem: memstore.New(), runners: newFakeRunners(o.script), settings: settings,
-		// Every machine of the settings is a tailnet node; so is the desk,
-		// which a test makes a machine later. Phones and tablets are not
-		// listed: they need not be, since they run no work.
-		tailnet: &fakeTailnet{nodes: map[string]string{
-			"nBox": "box.tail0000.ts.net", "nBobBox": "bobbox.tail0000.ts.net",
-			"nSpare": "spare.tail0000.ts.net", "nDesk": "desk.tail0000.ts.net",
-		}},
+		// Every machine of the settings is a tailnet node, as dialled by its
+		// full name; so is the desk, which a test makes a machine later.
+		// Phones and tablets are not listed: they run no work.
+		ident: &fakeIdentify{nodes: map[string]string{
+			"box.tail0000.ts.net": "nBox", "bobbox.tail0000.ts.net": "nBobBox",
+			"spare.tail0000.ts.net": "nSpare", "desk.tail0000.ts.net": "nDesk",
+		}, notTailnet: map[string]bool{}, fail: map[string]bool{}, calls: map[string]int{}},
+		terminals:   &fakeTerminals{},
 		accounts:    &fakeAccounts{same: map[string]string{}},
 		clock:       &testClock{t: time.UnixMilli(1_800_000_000_000)},
 		tickers:     make(chan chan time.Time, 64),
 		capsTickers: make(chan chan time.Time, 64),
 		servers:     map[ident]*httptest.Server{},
+		admins:      admins,
 	}
 	f.db = &countingStore{Store: f.mem}
 	var ids atomic.Int64
@@ -220,6 +269,8 @@ func newChatFix(t *testing.T, o fixOpts) *chatFix {
 		Now:     func() int64 { return f.clock.Now().UnixMilli() },
 		NewID:   func(p string) string { return fmt.Sprintf("%s-%04d", p, ids.Add(1)) },
 		Backoff: func(int) time.Duration { return time.Millisecond },
+		// The hub's visibility rule, as OpenChat gives it.
+		Visible: func(c agent.Caller, t agent.Thread) bool { return f.chat.Visible(c, t) },
 	})
 	var svc httpapi.ThreadService = httpapi.NewThreadService(f.mgr)
 	if o.threads != nil {
@@ -230,7 +281,9 @@ func newChatFix(t *testing.T, o fixOpts) *chatFix {
 		accounts = nil
 	}
 	f.chat = httpapi.NewChat(httpapi.ChatOptions{
-		Store: f.db, Manager: f.mgr, Threads: svc, Now: f.clock.Now, Tailnet: f.tailnet, Accounts: accounts,
+		Store: f.db, Manager: f.mgr, Threads: svc, Now: f.clock.Now, Identify: f.ident, Accounts: accounts,
+		Terminals: f.terminals, StateDir: t.TempDir(),
+		NewVerifyTicker: func(time.Duration) httpapi.Ticker { return manualTicker{make(chan time.Time)} },
 		NewTicker: func(time.Duration) httpapi.Ticker {
 			c := make(chan time.Time)
 			select {
@@ -249,6 +302,9 @@ func newChatFix(t *testing.T, o fixOpts) *chatFix {
 		},
 		SocketQueueFrames: o.queueFrames, SocketQueueBytes: o.queueBytes,
 	})
+	if !o.onePerson {
+		httpapi.AllowManyPeople(f.chat)
+	}
 	t.Cleanup(func() {
 		f.closeServers()
 		f.chat.Close()
@@ -273,7 +329,7 @@ func (f *chatFix) server(id ident) *httptest.Server {
 	if s, ok := f.servers[id]; ok {
 		return s
 	}
-	auth := tsnode.NewAuth(id, map[string]bool{root: true, ops: true}, nil)
+	auth := tsnode.NewAuth(id, f.admins, nil)
 	auth.SetMembers(f.settings.MemberOf)
 	api := httpapi.New(nil, auth, nil, nil, httpapi.Options{Hostname: "papaya", DefaultSSHUser: "dev"})
 	api.EnableSetup(httpapi.SetupDeps{Store: f.settings, PublicKey: "ssh-ed25519 AAAAtest papaya"})
@@ -336,10 +392,29 @@ func (f *chatFix) enrol(by ident, cookie, node string) {
 	require.Equalf(f.t, http.StatusOK, code, "enrol %s: %s", node, body)
 }
 
-// bootstrap enrols rootPhone as the first device and returns a session on it.
+// enrolmentCode issues an enrolment code for login, as the operator command
+// on the hub host does.
+func (f *chatFix) enrolmentCode(login string) string {
+	f.t.Helper()
+	code, err := setup.IssueProof(f.settings.ProofPath(), login, setup.ProofTTL, f.clock.Now())
+	require.NoError(f.t, err)
+	return code
+}
+
+// enrolWithCode enrols id's own node with an enrolment code and returns the
+// status.
+func (f *chatFix) enrolWithCode(id ident, code string) (int, string) {
+	f.t.Helper()
+	status, body, _ := f.call(id, "PUT", "/api/chat/devices/"+id.node, map[string]string{"label": id.name, "proof": code}, "")
+	return status, string(body)
+}
+
+// bootstrap enrols rootPhone as the first device, with an enrolment code,
+// and returns a session on it.
 func (f *chatFix) bootstrap() string {
 	f.t.Helper()
-	f.enrol(rootPhone, "", rootPhone.node)
+	code, body := f.enrolWithCode(rootPhone, f.enrolmentCode(root))
+	require.Equalf(f.t, http.StatusOK, code, "bootstrap: %s", body)
 	return f.mint(rootPhone)
 }
 
@@ -558,6 +633,28 @@ func (w *wsc) pendingRequest(threadID string) agent.Request {
 type countingStore struct {
 	store.Store
 	writes atomic.Int64
+
+	// Hooks a test sets to hold or fail calls; nil passes through.
+	mu            sync.Mutex
+	beforeCommit  func(threadID string, b store.Batch)
+	beforeReceipt func(principal, clientID string)
+	bumpErr       error
+}
+
+func (c *countingStore) setHooks(commit func(string, store.Batch), receipt func(string, string), bumpErr error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.beforeCommit, c.beforeReceipt, c.bumpErr = commit, receipt, bumpErr
+}
+
+func (c *countingStore) GetReceipt(ctx context.Context, principal, clientID string) (store.Receipt, bool, error) {
+	c.mu.Lock()
+	h := c.beforeReceipt
+	c.mu.Unlock()
+	if h != nil {
+		h(principal, clientID)
+	}
+	return c.Store.GetReceipt(ctx, principal, clientID)
 }
 
 func (c *countingStore) count() { c.writes.Add(1) }
@@ -579,6 +676,12 @@ func (c *countingStore) MarkRead(ctx context.Context, threadID, user string, seq
 
 func (c *countingStore) CommitBatch(ctx context.Context, threadID string, b store.Batch) ([]agent.Event, error) {
 	c.count()
+	c.mu.Lock()
+	h := c.beforeCommit
+	c.mu.Unlock()
+	if h != nil {
+		h(threadID, b)
+	}
 	return c.Store.CommitBatch(ctx, threadID, b)
 }
 
@@ -609,6 +712,12 @@ func (c *countingStore) AppendAudit(ctx context.Context, e store.AuditEntry) err
 
 func (c *countingStore) BumpPolicyVersion(ctx context.Context) (int64, error) {
 	c.count()
+	c.mu.Lock()
+	err := c.bumpErr
+	c.mu.Unlock()
+	if err != nil {
+		return 0, err
+	}
 	return c.Store.BumpPolicyVersion(ctx)
 }
 

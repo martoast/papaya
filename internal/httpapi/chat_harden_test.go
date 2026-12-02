@@ -46,7 +46,7 @@ func (f *chatFix) fullThread(id ident, cookie, machine string) int {
 // device and may approve.
 func TestAWorkerIsRecognisedByNodeIDNotByName(t *testing.T) {
 	f := newChatFix(t, fixOpts{})
-	f.tailnet.set("nOtherBox", "box.tail1111.ts.net")
+	f.ident.set("box.tail1111.ts.net", "nOtherBox")
 	otherBox := ident{root, "nOtherBox", "box"}
 	phone := f.bootstrap()
 	f.enrol(rootPhone, phone, otherBox.node)
@@ -67,45 +67,48 @@ func TestAWorkerIsRecognisedByNodeIDNotByName(t *testing.T) {
 }
 
 // A device that is enrolled and approving becomes a worker the moment it is
-// made a machine Papaya runs work on, with no wait for a cache.
+// made a machine Papaya runs work on: the new machine is identified on the
+// next check, once, and its identity is kept.
 func TestAnEnrolledDeviceMadeAMachineIsAWorkerAtOnce(t *testing.T) {
 	f := newChatFix(t, fixOpts{})
-	f.tailnet.set("nLaptop", "laptop.tail0000.ts.net")
+	f.ident.set("laptop.tail0000.ts.net", "nLaptop")
 	laptop := ident{root, "nLaptop", "laptop"}
 	phone := f.bootstrap()
 	f.enrol(rootPhone, phone, laptop.node)
 	session := f.mint(laptop)
 	require.Equal(t, http.StatusCreated, f.fullThread(laptop, session, "box"), "an approving device")
-	reads := f.tailnetReads()
 
 	require.NoError(t, f.settings.Update(func(s *setup.Settings) {
 		s.Machines = append(s.Machines, setup.Machine{Name: "laptop", FQDN: "laptop.tail0000.ts.net", User: "dev"})
 	}))
 	require.Equal(t, http.StatusForbidden, f.fullThread(laptop, session, "spare"), "a worker, at once")
 	require.False(t, f.mayMint(laptop))
-	require.Equal(t, reads, f.tailnetReads(), "decided from the cached status: the machine list is what is read fresh")
+	require.Equal(t, 1, f.ident.callsFor("laptop.tail0000.ts.net"), "identified once, then the recorded identity is used")
 }
 
-// When the tailnet's status cannot be read, no enrolled device can be ruled
-// out as a worker: none may approve until the status answers again.
-func TestATailnetStatusFailureMakesEveryDeviceAWorker(t *testing.T) {
+// While a configured machine cannot be identified (the tailnet does not
+// answer for it, or it is offline), it might be any node: no device may
+// approve, sessions minted before included, and no thread starts on it.
+func TestAnUnresolvedTargetQuarantinesApprovals(t *testing.T) {
 	f := newChatFix(t, fixOpts{})
 	phone := f.bootstrap()
 	require.Equal(t, http.StatusCreated, f.fullThread(rootPhone, phone, "box"))
 
-	f.tailnet.setFail(true)
-	f.clock.advance(11 * time.Second) // past the cached read
-	require.Equal(t, http.StatusForbidden, f.fullThread(rootPhone, phone, "spare"), "fail closed")
+	f.ident.setFail("ghost.tail0000.ts.net", true)
+	require.NoError(t, f.settings.Update(func(s *setup.Settings) {
+		s.Machines = append(s.Machines, setup.Machine{Name: "ghost", FQDN: "ghost.tail0000.ts.net", User: "dev"})
+	}))
+	require.Equal(t, http.StatusForbidden, f.fullThread(rootPhone, phone, "spare"), "fail closed, with the session minted before")
 	require.False(t, f.mayMint(rootPhone))
+	code, body, _ := f.call(rootPhone, "POST", "/api/threads", map[string]string{"machine": "ghost", "cwd": "/w", "agent": "claude"}, phone)
+	require.Equal(t, http.StatusConflict, code, "no work on a quarantined machine")
+	require.Contains(t, string(body), "not verified")
 
-	f.tailnet.setFail(false)
-	require.Equal(t, http.StatusCreated, f.fullThread(rootPhone, phone, "spare"), "the source answers again")
-}
-
-func (f *chatFix) tailnetReads() int {
-	f.tailnet.mu.Lock()
-	defer f.tailnet.mu.Unlock()
-	return f.tailnet.reads
+	// The tailnet answers again; after the retry delay it is verified.
+	f.ident.setFail("ghost.tail0000.ts.net", false)
+	f.ident.set("ghost.tail0000.ts.net", "nGhost")
+	f.clock.advance(31 * time.Second)
+	require.Equal(t, http.StatusCreated, f.fullThread(rootPhone, phone, "spare"), "the machine is verified")
 }
 
 // ---- 2. team and machines are authority-bearing ----

@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"strings"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/setup"
+	"github.com/martoast/papaya/internal/store"
 	"github.com/martoast/papaya/internal/tsnode"
 )
 
@@ -52,12 +54,20 @@ func factsOf(r *http.Request) (connFacts, bool) {
 	return connFacts{login: login, member: tsnode.RoleFrom(r.Context()) == tsnode.RoleMember, node: tsnode.NodeIDFrom(r.Context())}, true
 }
 
-// errNoLongerMember: a teammate removed from the team while connected.
+// errNoLongerMember: the caller may no longer use chat at all (a teammate
+// removed from the team while connected, or chat switched off by the
+// single-person pilot); a socket that meets it ends.
 var errNoLongerMember = errors.New("no longer on the team")
+
+// errChatOff: the single-person pilot finds more than one person.
+var errChatOff = fmt.Errorf("%w: chat is off", errNoLongerMember)
 
 // scopeFor is the terminal scope of a connection, read fresh from the
 // settings: a member removed from the team since has none.
 func (s *Server) scopeFor(f connFacts) (scope, error) {
+	if s.chatOff() != "" {
+		return scope{}, errChatOff
+	}
 	sc := scope{user: f.login, member: f.member}
 	if !f.member {
 		return sc, nil
@@ -203,18 +213,23 @@ func (c *Chat) sessionExpiry(token []byte, login, node string, now time.Time) in
 // endSession forgets the session behind token, only if it was minted for
 // this login on this node: a cookie carried to another node cannot end (or
 // learn anything about) the session it belongs to.
-func (c *Chat) endSession(token []byte, login, node string) {
+// It reports whether it ended one.
+func (c *Chat) endSession(token []byte, login, node string) bool {
 	h := sha256.Sum256(token)
 	c.sessMu.Lock()
 	defer c.sessMu.Unlock()
 	keep := c.sessions[:0]
+	ended := false
 	for _, ps := range c.sessions {
 		mine := subtle.ConstantTimeCompare(ps.hash[:], h[:]) == 1 && ps.login == login && ps.node == node
-		if !mine {
+		if mine {
+			ended = true
+		} else {
 			keep = append(keep, ps)
 		}
 	}
 	c.sessions = keep
+	return ended
 }
 
 // endNodeSessions forgets every session of a node, when it is removed.
@@ -300,11 +315,25 @@ func (s *Server) mintSession(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]int64{"expiresAt": expires.UnixMilli()})
 }
 
-// endSession is DELETE /api/chat/session.
+// endSession is DELETE /api/chat/session. Ending a live session is a policy
+// change: a decision its caller made and that is still on its way to the
+// store must not commit after the person signed out.
 func (s *Server) endSession(w http.ResponseWriter, r *http.Request) {
 	if token := sessionToken(r); token != nil {
-		if f, ok := factsOf(r); ok && f.node != "" {
-			s.chat.endSession(token, f.login, f.node)
+		// Only a live session of this login on this node is a change; a stale
+		// or foreign cookie just has its cookie cleared.
+		if f, ok := factsOf(r); ok && f.node != "" && s.chat.sessionExpiry(token, f.login, f.node, s.chat.now()) != 0 {
+			c := s.chat
+			err := c.policyChange(r.Context(), func(version int64) error {
+				if c.endSession(token, f.login, f.node) {
+					c.audit(r.Context(), f, "session.end", f.node, version)
+				}
+				return nil
+			})
+			if err != nil {
+				writeError(w, http.StatusServiceUnavailable, errPolicyNotRaisedMsg)
+				return
+			}
 		}
 	}
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode})
@@ -342,9 +371,12 @@ func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 }
 
 // enrolDevice is PUT /api/chat/devices/{nodeId}. Enrolling is itself
-// authority-bearing: it needs a caller who may approve, except for the very
-// first device, which an admin enrols from that device itself, provided it
-// hosts no work.
+// authority-bearing: it needs a caller who may approve. The one other way in
+// is an enrolment code (setup/bootstrap.go): issued only by an operator on
+// the hub host, single use, short-lived and bound to one login, it lets an
+// admin enrol the very node they are calling from, provided it hosts no
+// work. That is how the first device is enrolled, and how a lost last device
+// is recovered.
 func (s *Server) enrolDevice(w http.ResponseWriter, r *http.Request) {
 	st := s.store()
 	f, ok := factsOf(r)
@@ -355,6 +387,7 @@ func (s *Server) enrolDevice(w http.ResponseWriter, r *http.Request) {
 	nodeID := r.PathValue("nodeId")
 	var req struct {
 		Label string `json:"label"`
+		Proof string `json:"proof"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10))
 	dec.DisallowUnknownFields()
@@ -375,22 +408,50 @@ func (s *Server) enrolDevice(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "forbidden")
 		return
 	}
-	d := setup.Device{NodeID: nodeID, Label: req.Label, EnrolledBy: f.login, EnrolledAt: c.now().UnixMilli()}
+	now := c.now()
+	d := setup.Device{NodeID: nodeID, Label: req.Label, EnrolledBy: f.login, EnrolledAt: now.UnixMilli()}
+	withProof := false
 	switch {
-	case caller.MayApprove(c.now().UnixMilli()):
-		err = st.EnrollDevice(d, false)
-	case f.node != "" && nodeID == f.node && !s.workerNode(r.Context(), f) && len(st.Devices()) == 0:
-		// The bootstrap. firstOnly re-checks "no device yet" under the
-		// settings lock, so two first enrolments cannot both win.
-		err = st.EnrollDevice(d, true)
+	case caller.MayApprove(now.UnixMilli()):
+	case req.Proof != "" && f.node != "" && nodeID == f.node && !s.workerNode(r.Context(), f):
+		// Checked before the policy change starts, so a wrong code changes
+		// nothing at all; consumed inside it.
+		if err := setup.CheckProof(st.ProofPath(), req.Proof, f.login, now); err != nil {
+			log.Printf("chat: refused enrolling a device: %s gave an enrolment code that is not valid", f.login)
+			writeError(w, http.StatusForbidden, errBadEnrolCode)
+			return
+		}
+		withProof = true
 	default:
 		log.Printf("chat: refused enrolling a device: %s has no approving session on an enrolled person device", f.login)
-		writeError(w, http.StatusForbidden, "enrolling a device needs an enrolled device with an active session")
+		writeError(w, http.StatusForbidden, errEnrolNeedsSession)
 		return
 	}
+	err = c.policyChangeLocked(r.Context(), func(version int64) error {
+		if withProof {
+			// Consumed before the device is saved: if saving fails the code
+			// is gone and the operator issues another, never the reverse.
+			if err := setup.ConsumeProof(st.ProofPath(), req.Proof, f.login, now); err != nil {
+				return err
+			}
+		}
+		if err := st.EnrollDevice(d, false); err != nil {
+			return err
+		}
+		action := "device.enrol"
+		if withProof {
+			action = "device.enrol.code"
+		}
+		c.audit(r.Context(), f, action, nodeID, version)
+		return nil
+	})
 	switch {
-	case errors.Is(err, setup.ErrNotFirstDevice):
-		writeError(w, http.StatusForbidden, "enrolling a device needs an enrolled device with an active session")
+	case errors.Is(err, errPolicyNotRaised):
+		writeError(w, http.StatusServiceUnavailable, errPolicyNotRaisedMsg)
+		return
+	case errors.Is(err, setup.ErrBadProof), errors.Is(err, setup.ErrNoProof):
+		log.Printf("chat: refused enrolling a device: %s gave an enrolment code that is not valid", f.login)
+		writeError(w, http.StatusForbidden, errBadEnrolCode)
 		return
 	case errors.Is(err, setup.ErrInvalidDevice):
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -399,14 +460,32 @@ func (s *Server) enrolDevice(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not save the device")
 		return
 	}
-	c.bumpLocked(r.Context())
 	log.Printf("chat: %s enrolled a device", f.login)
 	saved, _ := st.Device(nodeID)
 	writeJSON(w, http.StatusOK, saved)
 }
 
+// Refusals of an enrolment.
+const (
+	errEnrolNeedsSession = "enrolling a device needs an enrolled device with an active session, or an enrolment code from the Papaya host"
+	errBadEnrolCode      = "that enrolment code is not valid (wrong, already used, expired, or for another account); run `papaya chat-enrol-code` on the Papaya host for a new one"
+)
+
+// audit records a policy change in the store's audit trail. A failure is
+// logged: the change itself is already made.
+func (c *Chat) audit(ctx context.Context, f connFacts, action, target string, version int64) {
+	role := "admin"
+	if f.member {
+		role = "member"
+	}
+	e := store.AuditEntry{At: c.now().UnixMilli(), Actor: f.login, Role: role, Action: action, Target: target, Outcome: "ok", Policy: version, Node: f.node}
+	if err := c.opts.Store.AppendAudit(context.WithoutCancel(ctx), e); err != nil {
+		log.Printf("chat: audit %s: %v", action, err)
+	}
+}
+
 // removeDevice is DELETE /api/chat/devices/{nodeId}. Removing needs a caller
-// who may approve; there is no bootstrap for it.
+// who may approve; there is no other way to it.
 func (s *Server) removeDevice(w http.ResponseWriter, r *http.Request) {
 	st := s.store()
 	f, ok := factsOf(r)
@@ -424,17 +503,26 @@ func (s *Server) removeDevice(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "removing a device needs an enrolled device with an active session")
 		return
 	}
-	removed, err := st.RemoveDevice(nodeID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "could not save")
-		return
-	}
-	if !removed {
+	if _, ok := st.Device(nodeID); !ok {
 		writeError(w, http.StatusNotFound, "no such device")
 		return
 	}
-	c.endNodeSessions(nodeID)
-	c.bumpLocked(r.Context())
+	err = c.policyChangeLocked(r.Context(), func(version int64) error {
+		if _, err := st.RemoveDevice(nodeID); err != nil {
+			return err
+		}
+		c.endNodeSessions(nodeID)
+		c.audit(r.Context(), f, "device.remove", nodeID, version)
+		return nil
+	})
+	switch {
+	case errors.Is(err, errPolicyNotRaised):
+		writeError(w, http.StatusServiceUnavailable, errPolicyNotRaisedMsg)
+		return
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, "could not save")
+		return
+	}
 	log.Printf("chat: %s removed a device", f.login)
 	w.WriteHeader(http.StatusNoContent)
 }
