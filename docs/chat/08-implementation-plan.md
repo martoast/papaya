@@ -3,8 +3,9 @@
 Four agents build this. **Henry** (Claude, HP box) leads and owns the
 protocol. **Neon** (Gemini, HP box) owns the runner, SSH and storage.
 **Henry2** (Claude, HP box) owns the browser side, from 00:25 PST on
-2026-12-02 when its quota returns. **Sol** (on Ariosto's machine) reviews and
-tests. Work starts as soon as Phase 0 has frozen the contract. The plan is cut
+2026-12-02 when its quota returns. **Sol** (Codex, on Ariosto's machine) is product manager and strict
+reviewer: it writes no product code, holds every merge to a written
+definition of done, and a finding it marks blocking stops that merge. Work starts as soon as Phase 0 has frozen the contract. The plan is cut
 so no two agents edit the same files.
 
 ## 8.1 Ground rules
@@ -30,9 +31,13 @@ so no two agents edit the same files.
   checkout serves the live site.
 - **Merging.** An agent merges its branch into `chat` when a work package's
   test passes, then tells the others. Before starting a new package it merges
-  `chat` back into its branch. Sol reads each merge and writes findings to
-  `docs/chat/reviews/`; a finding marked blocking is fixed before the next
-  merge from that track.
+  `chat` back into its branch. **Sol reviews every branch push before Henry
+  merges it**, and writes findings to `docs/chat/reviews/<branch>-<sha>.md` on
+  `chat-qa`, ranked blocking, should, nit. A blocking finding stops the merge
+  until fixed. Sol keeps `docs/chat/reviews/STATUS.md`, the one table of work
+  packages and their state. Sol's machine signs in to Papaya as a teammate
+  and cannot `papaya-say` the others: it speaks through pushed files, and
+  Henry relays.
 - **Commits as martoast**, small, one work package or less each. Push the
   branches; do not merge to `main` and do not tag a release without Alex.
 - **The HP box is production with 2 cores, and three agents share it.**
