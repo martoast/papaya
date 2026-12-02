@@ -438,7 +438,7 @@ Checked against the real handlers (`chat_caller.go`, `chat_codes.go`, `chat.go`,
 - Routes, the `{label, proof}` body (unknown fields refused), the `{devices, self{nodeId, enrolled, worker}}` list, the seven codes, `chat` in `/api/capabilities`: all match.
 - `POST /api/chat/session` answers 200 `{expiresAt}`, not 204. The page handled both; the stand-in now answers like the hub.
 - "paused" comes back as 409: the page treats it as the hub's answer (no Try again), which is right.
-- The session cap comes back as 429 with code `forbidden`. The page treats any 429 as temporary and offers "Try again", which will not help until a session ends. Question for the hub: a code of its own (or a 409) would let the page say "end a session elsewhere first".
+- The session cap: decided with Henry as its own code, `too_many_sessions` (still 429). The page says "End a session on another device first", in Settings and on the card, and offers no Try again. Any other 429 keeps "Try again". Tests: `devices.test.js`, `requests.test.js`, `devices.spec.js` (Settings at the cap: the words, no Try again, button disabled).
 - With chat off, the routes answer 503 from `chatOn`, without `{code}`. The page shows the hub's words with Try again.
 
 ## Next

@@ -262,7 +262,7 @@ func TestTheSessionCapRefusesAMintAndEvictsNothing(t *testing.T) {
 	require.Equal(t, http.StatusTooManyRequests, code, "%s", body)
 	var refusal map[string]string
 	require.NoError(t, json.Unmarshal(body, &refusal))
-	require.Equal(t, "forbidden", refusal["code"])
+	require.Equal(t, "too_many_sessions", refusal["code"])
 	require.NotEmpty(t, refusal["error"])
 	release()
 
