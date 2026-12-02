@@ -92,6 +92,10 @@ requires an enrolled person device with an active session.
   changed; if the change is expected, accept the new identity from an enrolled
   non-worker device with a live session to lift the quarantine and resume
   approvals.
+- **After a hub restart:** Approvals start paused until every configured
+  machine has been re-verified. If a configured machine cannot be reached,
+  approvals stay paused until it is reachable and re-verified (or removed from
+  the machine list).
 
 ## 5. Turning chat off
 

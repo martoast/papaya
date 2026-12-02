@@ -15,13 +15,82 @@ import (
 	"github.com/martoast/papaya/internal/runnerbin"
 )
 
-// TestCrossBuildRunnersVersionMatchAndUnameLookup verifies that:
-//   - all three papaya-runner targets (linux/amd64, linux/arm64, darwin/arm64)
-//     build with CGO_ENABLED=0 and carry valid ELF / Mach-O headers;
-//   - the hub and native runner report the exact same build-stamped version;
-//   - LookupUname / DirProvider return the exact right binary per remote
-//     `uname -s` / `uname -m` output and fail clearly for unsupported platforms.
+// TestUnameMappingAndDirProvider is an always-on fast unit test covering
+// remote `uname -s` / `uname -m` normalization, DirProvider / LookupUname
+// lookup, unsupported platforms, and missing/empty files.
+func TestUnameMappingAndDirProvider(t *testing.T) {
+	binDir := t.TempDir()
+	want := map[string][]byte{
+		"linux/amd64":  []byte("fake-elf-linux-amd64"),
+		"linux/arm64":  []byte("fake-elf-linux-arm64"),
+		"darwin/arm64": []byte("fake-macho-darwin-arm64"),
+	}
+	for _, p := range runnerbin.SupportedPlatforms {
+		name, err := runnerbin.BinaryName(p.GOOS, p.GOARCH)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(binDir, name), want[p.GOOS+"/"+p.GOARCH], 0o700))
+	}
+
+	unameCases := []struct {
+		unameS string
+		unameM string
+		want   string
+	}{
+		{"Linux", "x86_64", "linux/amd64"},
+		{"Linux\n", "amd64\n", "linux/amd64"},
+		{"Linux", "aarch64", "linux/arm64"},
+		{"linux", "arm64", "linux/arm64"},
+		{"Darwin", "arm64", "darwin/arm64"},
+		{"Darwin", "aarch64", "darwin/arm64"},
+	}
+	for _, tc := range unameCases {
+		got, err := runnerbin.LookupUname(binDir, tc.unameS, tc.unameM)
+		require.NoError(t, err, "uname %q/%q", tc.unameS, tc.unameM)
+		require.Equal(t, want[tc.want], got, "uname %q/%q must return %s binary", tc.unameS, tc.unameM, tc.want)
+	}
+
+	unsupported := []struct {
+		unameS string
+		unameM string
+	}{
+		{"Darwin", "x86_64"},
+		{"Linux", "armv7l"},
+		{"FreeBSD", "amd64"},
+		{"MINGW64_NT", "x86_64"},
+	}
+	for _, tc := range unsupported {
+		_, err := runnerbin.LookupUname(binDir, tc.unameS, tc.unameM)
+		require.Error(t, err, "unsupported uname %q/%q must fail", tc.unameS, tc.unameM)
+		require.Contains(t, err.Error(), "unsupported")
+	}
+
+	// Missing file returns a clear error naming the expected binary.
+	_, err := runnerbin.DirProvider(t.TempDir())("linux", "amd64")
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "papaya-runner-linux-amd64")
+
+	// Empty file is rejected.
+	emptyDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(emptyDir, "papaya-runner-linux-amd64"), nil, 0o700))
+	_, err = runnerbin.DirProvider(emptyDir)("linux", "amd64")
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "empty binary")
+}
+
+// TestCrossBuildRunnersVersionMatchAndUnameLookup cross-compiles all three
+// papaya-runner targets (linux/amd64, linux/arm64, darwin/arm64) plus the hub
+// binary (cmd/papaya) with CGO_ENABLED=0 and an identical stamped version.
+//
+// Because building cmd/papaya (tailscale.com + gVisor) takes ~2-3 minutes on
+// small hosts, this test is gated behind PAPAYA_TEST_CROSSBUILD=1 and skipped
+// under -short. Run it explicitly with:
+//
+//	PAPAYA_TEST_CROSSBUILD=1 go test -count=1 -timeout 5m -v ./internal/runnerbin/...
 func TestCrossBuildRunnersVersionMatchAndUnameLookup(t *testing.T) {
+	if testing.Short() || os.Getenv("PAPAYA_TEST_CROSSBUILD") != "1" {
+		t.Skip("set PAPAYA_TEST_CROSSBUILD=1 (without -short) to run full cross-build version test")
+	}
+
 	const stampedVersion = "0.9.9-packtest"
 	ldflags := "-s -w -X github.com/martoast/papaya/internal/version.Version=" + stampedVersion
 
@@ -78,43 +147,9 @@ func TestCrossBuildRunnersVersionMatchAndUnameLookup(t *testing.T) {
 	require.Equal(t, runtime.GOOS, vr.OS)
 	require.Equal(t, runtime.GOARCH, vr.Arch)
 
-	// Verify LookupUname maps remote `uname -s` / `uname -m` strings to the exact right binary.
-	unameCases := []struct {
-		unameS string
-		unameM string
-		want   string
-	}{
-		{"Linux", "x86_64", "linux/amd64"},
-		{"Linux\n", "amd64\n", "linux/amd64"},
-		{"Linux", "aarch64", "linux/arm64"},
-		{"linux", "arm64", "linux/arm64"},
-		{"Darwin", "arm64", "darwin/arm64"},
-		{"Darwin", "aarch64", "darwin/arm64"},
+	for _, p := range runnerbin.SupportedPlatforms {
+		got, err := runnerbin.DirProvider(binDir)(p.GOOS, p.GOARCH)
+		require.NoError(t, err)
+		require.Equal(t, built[p.GOOS+"/"+p.GOARCH], got)
 	}
-	for _, tc := range unameCases {
-		got, err := runnerbin.LookupUname(binDir, tc.unameS, tc.unameM)
-		require.NoError(t, err, "uname %q/%q", tc.unameS, tc.unameM)
-		require.Equal(t, built[tc.want], got, "uname %q/%q must return %s binary", tc.unameS, tc.unameM, tc.want)
-	}
-
-	// Verify unsupported platforms return a clear error.
-	unsupported := []struct {
-		unameS string
-		unameM string
-	}{
-		{"Darwin", "x86_64"},
-		{"Linux", "armv7l"},
-		{"FreeBSD", "amd64"},
-		{"MINGW64_NT", "x86_64"},
-	}
-	for _, tc := range unsupported {
-		_, err := runnerbin.LookupUname(binDir, tc.unameS, tc.unameM)
-		require.Error(t, err, "unsupported uname %q/%q must fail", tc.unameS, tc.unameM)
-		require.Contains(t, err.Error(), "unsupported")
-	}
-
-	// Missing directory / missing file returns a clear error.
-	_, err = runnerbin.DirProvider(t.TempDir())("linux", "amd64")
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "papaya-runner-linux-amd64")
 }
