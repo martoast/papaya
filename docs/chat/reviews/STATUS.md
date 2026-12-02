@@ -51,3 +51,5 @@ B1 was merged in `37cb459` with passing SSH, hub and architecture checks reporte
 B5 merged in `f7f2ad0`. Build, vet, agent, SSH, hub and architecture checks passed according to integration evidence. The narrow runner Unix socket exemption is in `2cbed82`. B2 still needs its revised implementation candidate. B4 `c0bd079` needs changes and a store-only candidate.
 
 B2 revision `009711e` still needs changes to dispatch fencing, process-group stop confirmation and log recovery. Only runner files were reviewed. A B2-only candidate is pending.
+
+B4 store-only candidate `1c52008` needs changes to request-state transitions, sent-state evidence, and database path preflight.
