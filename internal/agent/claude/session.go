@@ -119,10 +119,11 @@ type wireLine struct {
 	IsBackgrounded bool   `json:"is_backgrounded"`
 
 	// result
-	IsError bool            `json:"is_error"`
-	Result  string          `json:"result"`
-	Usage   json.RawMessage `json:"usage"`
-	Errors  []string        `json:"errors"`
+	UserMessageUUID string          `json:"user_message_uuid"`
+	IsError         bool            `json:"is_error"`
+	Result          string          `json:"result"`
+	Usage           json.RawMessage `json:"usage"`
+	Errors          []string        `json:"errors"`
 
 	// rate_limit_event
 	RateLimitInfo json.RawMessage `json:"rate_limit_info"`
@@ -194,10 +195,11 @@ func (s *session) Apply(line runner.Line) ([]agent.Update, error) {
 	if line.Src == runner.SrcRunner {
 		return s.applyRunner(line)
 	}
-	// A record that belongs to another process than the running one changes
-	// nothing: output or intent of a process that has been replaced must never
-	// be attributed to its replacement.
-	if line.Proc != "" && line.Proc != s.proc {
+	// Agent and hub lines are about one process. A line that names no process,
+	// or names another than the running one, changes nothing: the output or
+	// intent of a process that has been replaced, or of an unknown one, must
+	// never be attributed to the running process.
+	if line.Proc == "" || line.Proc != s.proc {
 		return nil, nil
 	}
 	var m wireLine
@@ -207,11 +209,16 @@ func (s *session) Apply(line runner.Line) ([]agent.Update, error) {
 	if line.Src == runner.SrcHub {
 		return s.applyHub(line, m), nil
 	}
-	// The runner logs in causal order, so nothing below should find a hub line
-	// still undelivered that this agent line presupposes. If it does (a runner
-	// bug, a damaged log), deliver it first, so that no turn is ended before it
-	// was opened and no request is closed that the agent already saw answered.
-	pre := s.deliverPresupposed(line, m)
+	// The runner logs in causal order. Should a log ever not be (a runner bug,
+	// a damaged file), deliverPresupposed reconciles what the agent line proves
+	// and leaves out what cannot be placed.
+	var pre []agent.Update
+	if len(s.intents) > 0 || (m.Type == "result" && !s.turnOpen) {
+		var skip bool
+		if pre, skip = s.deliverPresupposed(line, m); skip {
+			return pre, nil
+		}
+	}
 	ups, err := s.applyAgent(line, m)
 	return append(pre, ups...), err
 }
@@ -249,99 +256,113 @@ func (s *session) applyRunner(line runner.Line) ([]agent.Update, error) {
 	if err := json.Unmarshal(line.Line, &ev); err != nil {
 		return nil, nil
 	}
+	// A runner record must say which process it is about, and its envelope
+	// must agree with it.
+	if ev.Proc == "" || (line.Proc != "" && line.Proc != ev.Proc) {
+		return nil, nil
+	}
 	switch ev.Event {
 	case runner.EventStart:
+		if ev.Proc == s.proc {
+			return nil, nil // a repeated record
+		}
+		// A new process while state of an earlier one is still held means its
+		// exit record was never seen. Settle it as an exit first: nothing of
+		// the old process may be carried into the new one.
+		var out []agent.Update
+		if s.proc != "" {
+			out = s.applyExit(line, runner.Event{Event: runner.EventExit, Proc: s.proc, Reason: "replaced"})
+		}
 		s.proc = ev.Proc
+		return out, nil
 	case runner.EventWritten:
 		in, ok := s.intents[ev.ID]
-		if !ok || !s.sameProc(ev.Proc) || in.proc != s.proc {
+		if !ok || ev.Proc != s.proc || in.proc != s.proc {
 			return nil, nil // unknown, already delivered, or for a process that is gone
 		}
 		delete(s.intents, ev.ID)
-		return s.applyWritten(line, in.m), nil
+		return s.applyWritten(line, ev.ID, in.m), nil
 	case runner.EventWriteFailed:
-		if in, ok := s.intents[ev.ID]; ok && s.sameProc(ev.Proc) && in.proc == s.proc {
+		if in, ok := s.intents[ev.ID]; ok && ev.Proc == s.proc && in.proc == s.proc {
 			delete(s.intents, ev.ID) // never reached the agent; the exit that follows settles the rest
 		}
 	case runner.EventExit:
-		if !s.sameProc(ev.Proc) {
-			return nil, nil // a late record of an earlier process: the running one is untouched
+		if ev.Proc != s.proc {
+			return nil, nil // about an earlier or unknown process: the running one is untouched
 		}
 		return s.applyExit(line, ev), nil
 	}
 	return nil, nil
 }
 
-// sameProc reports whether a runner record is about the running process. A
-// record that names no process is taken to be about the running one.
-func (s *session) sameProc(proc string) bool { return proc == "" || proc == s.proc }
-
-// deliverPresupposed applies hub lines that an agent line could only have
-// followed, in log order, when their "written" record has not been seen.
-func (s *session) deliverPresupposed(line runner.Line, m wireLine) []agent.Update {
-	if len(s.intents) == 0 {
-		return nil
-	}
+// deliverPresupposed handles a log that is not in causal order. The runner
+// guarantees that order, so this is a defence, and a strict one: a hub line is
+// treated as delivered only when the agent line carries proof that this exact
+// line was received.
+//
+//   - a delivery receipt or a result that names a message uuid proves that
+//     message was received;
+//   - a tool result for the tool a pending request was about proves that
+//     request's answer was received.
+//
+// Nothing else is inferred. A result does not prove that an answer logged
+// during the turn arrived (the turn may have ended by cancellation or
+// failure), and ordinary output proves nothing about a particular message.
+// An agent line that cannot be placed is ignored and noted.
+func (s *session) deliverPresupposed(line runner.Line, m wireLine) ([]agent.Update, bool) {
 	var ids []string
-	need := func(match func(id string, in intent) bool) {
+	proven := func(match func(id string, in intent) bool) {
 		for id, in := range s.intents {
 			if in.proc == s.proc && match(id, in) {
 				ids = append(ids, id)
 			}
 		}
 	}
-	isTurn := func(in intent) bool { return in.m.Type == "user" && in.m.Priority != "next" }
-	answers := func(in intent, native string) bool {
-		if in.m.Type != "control_response" {
-			return false
-		}
-		var env struct {
-			RequestID string `json:"request_id"`
-		}
-		return json.Unmarshal(in.m.Response, &env) == nil && env.RequestID == native
-	}
 	switch m.Type {
-	case "result":
-		// a turn ended: the message that opened it and every answer given
-		// during it were received
-		need(func(_ string, in intent) bool {
-			return (isTurn(in) && !s.turnOpen) || in.m.Type == "control_response"
-		})
 	case "command_lifecycle":
-		need(func(_ string, in intent) bool { return in.m.Type == "user" && in.m.UUID == m.CommandUUID })
-	case "assistant", "stream_event":
-		if !s.turnOpen {
-			need(func(_ string, in intent) bool { return isTurn(in) })
+		proven(func(_ string, in intent) bool { return in.m.Type == "user" && in.m.UUID == m.CommandUUID })
+	case "result":
+		if m.UserMessageUUID != "" {
+			proven(func(_ string, in intent) bool { return in.m.Type == "user" && in.m.UUID == m.UserMessageUUID })
 		}
 	case "user":
-		// a tool result: the request for that tool, if one was pending, was answered
 		var msg wireMessage
 		var blocks []wireBlock
 		if json.Unmarshal(m.Message, &msg) == nil && json.Unmarshal(msg.Content, &blocks) == nil {
 			for _, b := range blocks {
-				for native, req := range s.requests {
-					if asked, ok := s.reqInput[req.ID]; ok && asked.ToolUseID == b.ToolUseID && b.Type == "tool_result" {
-						n := native
-						need(func(_ string, in intent) bool { return answers(in, n) })
+				if b.Type != "tool_result" {
+					continue
+				}
+				for _, req := range s.requests {
+					if asked, ok := s.reqInput[req.ID]; ok && asked.ToolUseID == b.ToolUseID {
+						want := "resp:" + req.ID
+						proven(func(id string, _ intent) bool { return id == want })
 					}
 				}
 			}
 		}
-	}
-	if len(ids) == 0 {
-		return nil
 	}
 	sort.Slice(ids, func(i, j int) bool { return s.intents[ids[i]].seq < s.intents[ids[j]].seq })
 	var out []agent.Update
 	for _, id := range ids {
 		in := s.intents[id]
 		delete(s.intents, id)
-		out = append(out, s.applyWritten(line, in.m)...)
+		out = append(out, s.applyWritten(line, id, in.m)...)
+	}
+	// A result with no turn open, and no proof of which message it ends, cannot
+	// be placed: applying it would end a turn that was never opened.
+	quarantine := m.Type == "result" && !s.turnOpen
+	if len(ids) == 0 && !quarantine {
+		return nil, false
+	}
+	text := "The log reached Papaya out of order here; nothing was lost."
+	if quarantine {
+		text = "A line from the agent could not be placed in the conversation and was left out. The log on the machine has it."
 	}
 	note := s.item(s.id("order", fmt.Sprint(line.Seq)), pos(line.Seq, 90), agent.ItemNotice, agent.ItemCompleted,
-		agent.Notice{Level: "warn", Text: "The log reached Papaya out of order here; nothing was lost."}, line.Time)
+		agent.Notice{Level: "warn", Text: text}, line.Time)
 	note.CompletedAt = line.Time
-	return append(out, itemUpdate(note))
+	return append(out, itemUpdate(note)), quarantine
 }
 
 // applyExit closes everything that belonged to the process that ended, whether
@@ -387,7 +408,7 @@ func (s *session) applyHub(line runner.Line, m wireLine) []agent.Update {
 
 // applyWritten applies a hub line's effect, now that the runner has reported
 // it fully written to the agent's stdin.
-func (s *session) applyWritten(line runner.Line, m wireLine) []agent.Update {
+func (s *session) applyWritten(line runner.Line, writeID string, m wireLine) []agent.Update {
 	switch m.Type {
 	case "user":
 		if m.Priority == "next" && s.turnOpen {
@@ -411,8 +432,11 @@ func (s *session) applyWritten(line runner.Line, m wireLine) []agent.Update {
 		if json.Unmarshal(m.Response, &env) != nil {
 			return nil
 		}
-		req, ok := s.requests[env.RequestID]
-		if !ok {
+		// The answer is for the stored request its write id names, never for
+		// "whatever request now carries that native id": the agent reuses its
+		// ids, and an answer enqueued for one request must not resolve another.
+		req, ok := s.byID[strings.TrimPrefix(writeID, "resp:")]
+		if !ok || !strings.HasPrefix(writeID, "resp:") || req.NativeID != env.RequestID || s.requests[req.NativeID] != req {
 			return nil
 		}
 		return s.resolve(line, req, env.Response.Behavior, env.Response.Message, env.Response.Interrupt, len(env.Response.Permissions) > 0, env.Response.UpdatedInput)
@@ -818,12 +842,20 @@ func (s *session) applyControlRequest(line runner.Line, m wireLine) []agent.Upda
 		if prev.ToolName == r.ToolName && prev.ToolUseID == r.ToolUseID && string(prev.Input) == string(r.Input) {
 			return nil // the same request again: one card, one answer
 		}
-		// A different request under an id that is still open. What a stored
-		// request asks never changes, so the earlier one is closed as
-		// withdrawn and can no longer be answered; the new one gets its own
-		// identity. A decision made for the first can then never reach the
-		// second.
-		out = append(out, s.withdraw(line, m.RequestID)...)
+		// A different request under an id that is still open is a protocol
+		// violation: which answer belongs to which request can no longer be
+		// trusted for this process. Fail closed: every request it has open is
+		// retired as withdrawn (none can be answered any more, and an answer
+		// already on its way resolves nothing), and only then is the new
+		// request accepted, under its own identity.
+		natives := make([]string, 0, len(s.requests))
+		for native := range s.requests {
+			natives = append(natives, native)
+		}
+		sort.Strings(natives)
+		for _, native := range natives {
+			out = append(out, s.withdraw(line, native)...)
+		}
 	}
 	req := &agent.Request{
 		// the line's sequence makes the id unique even when a later process of

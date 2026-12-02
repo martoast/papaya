@@ -46,6 +46,12 @@ func resultLine(seq int64) runner.Line {
 	return agentLine(seq, map[string]any{"type": "result", "subtype": "success", "is_error": false, "result": "done"})
 }
 
+// resultFor is a result that names the message whose turn it ends, as the
+// real agent's results do.
+func resultFor(seq int64, uuid string) runner.Line {
+	return agentLine(seq, map[string]any{"type": "result", "subtype": "success", "is_error": false, "result": "done", "user_message_uuid": uuid})
+}
+
 // The runner logs in causal order. If a log ever does not, the adapter must
 // still converge: no turn ended before it was opened and then reopened, no
 // request closed as cancelled that the agent had seen answered, no steer lost.
@@ -54,9 +60,10 @@ func TestOutOfOrderLogConverges(t *testing.T) {
 		s, _, apply := newLive(t, "t_ord")
 		w := newWorld()
 		w.take(apply(hubLine(2, "u-1", userMsg("u-1"))))
-		w.take(apply(agentLine(3, map[string]any{"type": "assistant", "message": map[string]any{"id": "m1", "content": []any{map[string]any{"type": "text", "text": "hi"}}}})))
-		w.take(apply(resultLine(4)))
-		w.take(apply(written(5, "u-1"))) // late
+		w.take(apply(agentLine(3, map[string]any{"type": "command_lifecycle", "command_uuid": "u-1", "state": "started"})))
+		w.take(apply(agentLine(4, map[string]any{"type": "assistant", "message": map[string]any{"id": "m1", "content": []any{map[string]any{"type": "text", "text": "hi"}}}})))
+		w.take(apply(resultFor(5, "u-1")))
+		w.take(apply(written(6, "u-1"))) // late
 		if len(w.ends) != 1 || w.ends[0] != agent.RunCompleted {
 			t.Fatalf("turn ends = %v, want exactly one completed", w.ends)
 		}
@@ -64,9 +71,9 @@ func TestOutOfOrderLogConverges(t *testing.T) {
 			t.Error("the late written record reopened the turn")
 		}
 		// the next turn is a normal one
-		w.take(apply(hubLine(6, "u-2", userMsg("u-2"))))
-		w.take(apply(written(7, "u-2")))
-		w.take(apply(resultLine(8)))
+		w.take(apply(hubLine(7, "u-2", userMsg("u-2"))))
+		w.take(apply(written(8, "u-2")))
+		w.take(apply(resultLine(9)))
 		if len(w.ends) != 2 {
 			t.Errorf("turn ends = %v after a second turn", w.ends)
 		}
@@ -123,6 +130,128 @@ func TestOutOfOrderLogConverges(t *testing.T) {
 			t.Errorf("left steers %v, ends %v", s.steers, w.ends)
 		}
 	})
+}
+
+// What is NOT proof. A turn that ends while an answer is only logged does not
+// make that answer delivered; output that names no message opens no turn; a
+// result that cannot be placed is left out, not applied.
+func TestOutOfOrderLogInfersNothing(t *testing.T) {
+	t.Run("a logged-only answer and a terminal result", func(t *testing.T) {
+		s, c, apply := newLive(t, "t_neg")
+		w := newWorld()
+		w.take(apply(hubLine(2, "u-1", userMsg("u-1"))))
+		w.take(apply(written(3, "u-1")))
+		w.take(apply(agentLine(4, map[string]any{"type": "control_request", "request_id": "c1", "request": map[string]any{"subtype": "can_use_tool", "tool_name": "Bash", "tool_use_id": "toolu_1", "input": map[string]any{"command": "x"}}})))
+		var id string
+		for k := range w.reqs {
+			id = k
+		}
+		if err := s.Respond(id, testProc, agent.Response{Decision: agent.DecideAllow}); err != nil {
+			t.Fatal(err)
+		}
+		wr := c.take(t)
+		w.take(apply(hubLine(5, wr.ID, wr.Line))) // logged, never written
+		w.take(apply(resultFor(6, "u-1")))        // the turn ends some other way
+		if got := w.reqs[id].Status; got != agent.ReqCancelled {
+			t.Errorf("request ended %s; a turn ending is not proof the answer arrived, want cancelled", got)
+		}
+		if _, still := s.intents[wr.ID]; !still {
+			t.Error("the undelivered answer was consumed as if delivered")
+		}
+		// a late written record for it resolves nothing
+		w.take(apply(written(7, wr.ID)))
+		if got := w.reqs[id].Status; got != agent.ReqCancelled {
+			t.Errorf("a late written record changed the closed request to %s", got)
+		}
+	})
+	t.Run("output that names no message opens no turn", func(t *testing.T) {
+		s, _, apply := newLive(t, "t_neg2")
+		w := newWorld()
+		w.take(apply(hubLine(2, "u-1", userMsg("u-1")))) // logged only
+		w.take(apply(agentLine(3, map[string]any{"type": "assistant", "message": map[string]any{"id": "m1", "content": []any{map[string]any{"type": "text", "text": "hi"}}}})))
+		if s.turnOpen {
+			t.Error("uncorrelated output opened a turn")
+		}
+		if _, still := s.intents["u-1"]; !still {
+			t.Error("uncorrelated output consumed the message intent")
+		}
+	})
+	t.Run("a result that cannot be placed is left out", func(t *testing.T) {
+		s, _, apply := newLive(t, "t_neg3")
+		w := newWorld()
+		w.take(apply(hubLine(2, "u-1", userMsg("u-1")))) // logged only
+		ups := apply(resultLine(3))                      // names no message
+		w.take(ups)
+		if len(w.ends) != 0 || s.turnOpen {
+			t.Errorf("an unplaceable result was applied: ends=%v open=%v", w.ends, s.turnOpen)
+		}
+		noted := false
+		for _, u := range ups {
+			if u.Item != nil && u.Item.Type == agent.ItemNotice {
+				noted = true
+			}
+		}
+		if !noted {
+			t.Error("the left-out line was not noted")
+		}
+		// the turn then opens and ends normally
+		w.take(apply(written(4, "u-1")))
+		w.take(apply(resultFor(5, "u-1")))
+		if len(w.ends) != 1 || s.turnOpen {
+			t.Errorf("after delivery the turn must run once: ends=%v open=%v", w.ends, s.turnOpen)
+		}
+	})
+}
+
+// Records without an identity, or with a conflicting one, change nothing, and
+// a new process never inherits the state of one whose exit was not seen.
+func TestProcessIdentityFailsClosed(t *testing.T) {
+	s, _, apply := newLive(t, "t_ident")
+	apply(hubLine(2, "u-1", userMsg("u-1")))
+	apply(written(3, "u-1"))
+	ups := apply(agentLine(4, map[string]any{"type": "control_request", "request_id": "c1", "request": map[string]any{"subtype": "can_use_tool", "tool_name": "Bash", "tool_use_id": "toolu_1", "input": map[string]any{"command": "x"}}}))
+	var id string
+	for _, u := range ups {
+		if u.Request != nil {
+			id = u.Request.ID
+		}
+	}
+	anon := func(l runner.Line) runner.Line { l.Proc = ""; return l }
+	ev := func(seq int64, e runner.Event, envelope string) runner.Line {
+		l := runnerEvent(seq, e)
+		l.Proc = envelope
+		return l
+	}
+	ignored := map[string]runner.Line{
+		"an agent line with no process":           anon(resultFor(10, "u-1")),
+		"a hub line with no process":              anon(hubLine(11, "x", userMsg("x"))),
+		"an exit that names no process":           ev(12, runner.Event{Event: runner.EventExit, Reason: "exit"}, ""),
+		"an exit whose envelope disagrees":        ev(13, runner.Event{Event: runner.EventExit, Proc: testProc}, "run7.7"),
+		"a written record that names no process":  ev(14, runner.Event{Event: runner.EventWritten, ID: "u-1"}, ""),
+		"a start that names no process":           ev(15, runner.Event{Event: runner.EventStart}, ""),
+		"a start whose envelope disagrees":        ev(16, runner.Event{Event: runner.EventStart, Proc: "run8.1"}, testProc),
+		"a repeated start of the running process": ev(17, runner.Event{Event: runner.EventStart, Proc: testProc}, testProc),
+	}
+	for name, l := range ignored {
+		if ups := apply(l); len(ups) != 0 {
+			t.Errorf("%s produced %+v", name, ups)
+		}
+		if s.proc != testProc || !s.turnOpen || s.byID[id] == nil {
+			t.Fatalf("%s changed the running process's state", name)
+		}
+	}
+	// a new process starts while the old one's exit was never recorded
+	w := newWorld()
+	w.take(apply(runnerEvent(20, runner.Event{Event: runner.EventStart, Proc: "run2.1"})))
+	if s.proc != "run2.1" || s.turnOpen || len(s.requests)+len(s.byID)+len(s.reqInput)+len(s.intents)+len(s.pending) != 0 {
+		t.Fatal("the new process inherited state from the old one")
+	}
+	if len(w.ends) != 1 || w.ends[0] != agent.RunFailed || w.reqs[id].Status != agent.ReqCancelled {
+		t.Errorf("the old process's turn and request were not settled: ends=%v request=%s", w.ends, w.reqs[id].Status)
+	}
+	if err := s.Respond(id, testProc, agent.Response{Decision: agent.DecideAllow}); !errors.Is(err, ErrNoOpenRequest) {
+		t.Errorf("a request of the old process can still be answered: %v", err)
+	}
 }
 
 // Records of a process that has been replaced change nothing.
@@ -205,6 +334,9 @@ func TestDuplicateLiveRequestID(t *testing.T) {
 	if second == "" || w.reqs[first].Status != agent.ReqCancelled {
 		t.Fatalf("the conflicting repeat must close the first and open a second: %+v", w.reqs)
 	}
+	if len(s.byID) != 1 {
+		t.Fatalf("%d requests open after the violation, want only the new one", len(s.byID))
+	}
 	if err := s.Respond(first, testProc, agent.Response{Decision: agent.DecideAllow}); !errors.Is(err, ErrNoOpenRequest) {
 		t.Errorf("the decision for the first request was accepted: %v", err)
 	}
@@ -219,4 +351,64 @@ func TestDuplicateLiveRequestID(t *testing.T) {
 	if in["command"] != "rm -rf build" || dig(wr.Line, "response", "response", "toolUseID") != "toolu_2" || wr.ID != "resp:"+second {
 		t.Errorf("the answer to the second request carries the wrong action: %v", wr.Line)
 	}
+}
+
+// An answer already on its way when the agent reuses the request id must not
+// resolve the request that took its place, live or on replay.
+func TestEnqueuedAnswerCrossingARepeat(t *testing.T) {
+	req := func(cmd, tool string) map[string]any {
+		return map[string]any{"type": "control_request", "request_id": "c1", "request": map[string]any{"subtype": "can_use_tool", "tool_name": "Bash", "tool_use_id": tool, "input": map[string]any{"command": cmd}}}
+	}
+	var log []runner.Line
+	s, c, apply := newLive(t, "t_cross")
+	rec := func(l runner.Line) []agent.Update { log = append(log, l); return apply(l) }
+	w := newWorld()
+	w.take(rec(hubLine(2, "u-1", userMsg("u-1"))))
+	w.take(rec(written(3, "u-1")))
+	w.take(rec(agentLine(4, req("ls", "toolu_1"))))
+	var first string
+	for k := range w.reqs {
+		first = k
+	}
+	if err := s.Respond(first, testProc, agent.Response{Decision: agent.DecideAllow}); err != nil {
+		t.Fatal(err)
+	}
+	wr := c.take(t)
+	w.take(rec(hubLine(5, wr.ID, wr.Line)))                   // the answer is logged...
+	w.take(rec(agentLine(6, req("rm -rf build", "toolu_2")))) // ...the id is reused...
+	w.take(rec(written(7, wr.ID)))                            // ...and then the answer is written
+	var second string
+	for k, r := range w.reqs {
+		if k != first {
+			second = k
+			if r.Status != agent.ReqPending {
+				t.Errorf("the replacement request is %s after the old answer was written, want pending", r.Status)
+			}
+		}
+	}
+	if second == "" || w.reqs[first].Status != agent.ReqCancelled {
+		t.Fatalf("requests: %+v", w.reqs)
+	}
+	if s.byID[second] == nil || s.byID[second].Status != agent.ReqPending {
+		t.Error("the replacement is not pending in the session")
+	}
+	// the same log replayed gives the same outcome
+	s2 := newSession(agent.Thread{ID: "t_cross"}, nopWriter{})
+	w2 := newWorld()
+	w2.take(mustApply(t, s2, runnerEvent(1, runner.Event{Event: runner.EventStart, Proc: testProc})))
+	for _, l := range log {
+		w2.take(mustApply(t, s2, l))
+	}
+	if w2.reqs[first].Status != agent.ReqCancelled || w2.reqs[second].Status != agent.ReqPending {
+		t.Errorf("replay differs: first=%s second=%s", w2.reqs[first].Status, w2.reqs[second].Status)
+	}
+}
+
+func mustApply(t *testing.T, s *session, l runner.Line) []agent.Update {
+	t.Helper()
+	ups, err := s.Apply(l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ups
 }

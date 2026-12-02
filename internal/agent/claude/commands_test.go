@@ -79,7 +79,7 @@ func TestCommandsReproduceRecordings(t *testing.T) {
 		c := &capture{}
 		s := newSession(agent.Thread{ID: "t_cmd"}, c)
 		stored := map[string]string{} // agent request id -> stored request id
-		for _, l := range load(t, f) {
+		for _, l := range loadFor(t, f, "t_cmd") {
 			if l.Src == runner.SrcHub {
 				rec := asMap(t, l.Line)
 				switch rec["type"] {
@@ -201,7 +201,7 @@ func feedUntil(t *testing.T, file, thread string, stop func(runner.Line, map[str
 	c := &capture{}
 	s := newSession(agent.Thread{ID: thread}, c)
 	var seq int64
-	for _, l := range load(t, file) {
+	for _, l := range loadFor(t, file, thread) {
 		ups, err := s.Apply(l)
 		if err != nil {
 			t.Fatal(err)
@@ -692,7 +692,7 @@ func TestIDsAreScopedToThread(t *testing.T) {
 	ids := func(thread string) map[string]bool {
 		s := newSession(agent.Thread{ID: thread}, nopWriter{})
 		out := map[string]bool{}
-		for _, l := range load(t, "testdata/02-approve.ndjson") {
+		for _, l := range loadFor(t, "testdata/02-approve.ndjson", thread) {
 			ups, _ := s.Apply(l)
 			for _, u := range ups {
 				if u.Item != nil {

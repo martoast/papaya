@@ -82,6 +82,25 @@ text (thread manager); architecture checks on a merge candidate; two new
 recordings from Phase 0b (a stdio tool server, an inline image) are made but
 not yet added to testdata.
 
+## B5, fourth revision (answers reviews/chat-core-699414a.md)
+
+| Finding | Change | Test |
+|---|---|---|
+| 1. The fallback could mark an undelivered decision delivered | No inference from uncorrelated output. A hub line counts as delivered only on proof tied to it: a receipt or a result naming the message uuid, or the tool result of the tool a pending request was about. A result does not deliver answers logged during the turn; a result that cannot be placed is left out with a notice | TestOutOfOrderLogInfersNothing (logged-only answer plus terminal result: request cancelled, intent kept, late written record resolves nothing; uncorrelated output opens no turn; an unplaceable result is left out and the turn then runs once), TestOutOfOrderLogConverges kept as the positive cases |
+| 2. Process validation failed open | Agent and hub lines with no process are ignored; a runner record must name its process and agree with its envelope; a start while an earlier process still holds state settles that process as an exit first | TestProcessIdentityFailsClosed (8 ignored records; a start without a recorded exit settles the old turn and request, which can then not be answered) |
+| 3. A written answer could resolve the wrong stored request | Delivery is bound to the stored request the write id names, never looked up by the agent's id; a conflicting repeat of a live id retires every open request of that process before the new one is accepted | TestEnqueuedAnswerCrossingARepeat (live and replayed), TestDuplicateLiveRequestID |
+
+### Evidence
+
+`gofmt -l internal/agent; go vet ./internal/agent/... && go test -race -count=1 -v ./internal/agent/...`
+in the Go 1.26 container on the hub box: gofmt prints nothing, exit 0.
+Package agent: 7 tests pass. Package agent/claude: 20 tests pass.
+
+Needs integration evidence, not available from this package alone: causal
+ordering shown by the real runner (Neon's B2), live construction of the
+caller and session expiry on an open socket (B6/B7), architecture checks on
+a merge candidate.
+
 ### Not done in the first slice
 
 Recordings for images, compaction, API retry, subagents, an agent-side

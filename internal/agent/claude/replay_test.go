@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,8 +24,10 @@ type recorded struct {
 const testProc = "run1.1"
 
 // writeID is the outbox id a recorded host line would have carried: the
-// message uuid, the control request id, or a name for an answer.
-func writeID(t *testing.T, raw json.RawMessage) string {
+// message uuid, the control request id, or, for an answer, "resp:" plus the
+// stored id of the request it answers (stored maps the agent's request id to
+// it).
+func writeID(t *testing.T, raw json.RawMessage, stored map[string]string) string {
 	t.Helper()
 	var m struct {
 		Type      string `json:"type"`
@@ -43,7 +46,11 @@ func writeID(t *testing.T, raw json.RawMessage) string {
 	case "control_request":
 		return m.RequestID
 	case "control_response":
-		return "resp:" + m.Response.RequestID
+		id, ok := stored[m.Response.RequestID]
+		if !ok {
+			t.Fatalf("an answer to request %q that the agent never made", m.Response.RequestID)
+		}
+		return "resp:" + id
 	}
 	t.Fatalf("host line of unknown type %q", m.Type)
 	return ""
@@ -58,8 +65,13 @@ func runnerEvent(seq int64, ev runner.Event) runner.Line {
 // then every recorded line in order, each host line followed by the runner's
 // "written" record. Sequence and time are a fixed function of position, so
 // output is the same on every run.
-func load(t *testing.T, path string) []runner.Line {
+func load(t *testing.T, path string) []runner.Line { return loadFor(t, path, "t_test") }
+
+// loadFor is load for a session of the named thread: answers are addressed to
+// stored request ids, and those carry the thread.
+func loadFor(t *testing.T, path, thread string) []runner.Line {
 	t.Helper()
+	stored := map[string]string{} // agent request id -> stored request id
 	f, err := os.Open(path)
 	if err != nil {
 		t.Fatal(err)
@@ -83,13 +95,24 @@ func load(t *testing.T, path string) []runner.Line {
 		l := runner.Line{Seq: seq, Time: 1_700_000_000_000 + seq*10, Line: r.Line, Proc: testProc}
 		switch r.Dir {
 		case "in":
-			l.Src, l.ID = runner.SrcHub, writeID(t, r.Line)
+			l.Src, l.ID = runner.SrcHub, writeID(t, r.Line, stored)
 			out = append(out, l)
 			seq++
 			out = append(out, runnerEvent(seq, runner.Event{Event: runner.EventWritten, ID: l.ID, Proc: testProc}))
 		case "out":
 			l.Src = runner.SrcAgent
 			out = append(out, l)
+			var req struct {
+				Type      string `json:"type"`
+				RequestID string `json:"request_id"`
+				Request   struct {
+					Subtype string `json:"subtype"`
+				} `json:"request"`
+			}
+			if json.Unmarshal(r.Line, &req) == nil && req.Type == "control_request" && req.Request.Subtype == "can_use_tool" {
+				// the id scheme of session.applyControlRequest
+				stored[req.RequestID] = fmt.Sprintf("%s/req:%d:%s", thread, seq, req.RequestID)
+			}
 		default:
 			t.Fatalf("%s line %d: unknown direction %q", path, n, r.Dir)
 		}
