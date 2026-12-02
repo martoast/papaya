@@ -64,3 +64,35 @@ Phase 1 in `08-implementation-plan.md` overloads Backend (7 packages, 3 L's) vs.
 3. **Markdown XSS & strict CSP (`internal/httpapi/security.go:149–159`):** Assistant output can echo untrusted repo content; markdown rendering must disallow raw HTML, and syntax/diff libs must run under `script-src 'self'` with no `eval`.
 4. **SQLite concurrency & build cost:** `modernc.org/sqlite` needs `PRAGMA busy_timeout=5000`, `PRAGMA foreign_keys=ON`, and serialized writes (`MaxOpenConns(1)` for writes) to avoid `SQLITE_BUSY`, and its cold build is heavy on 2 cores.
 5. **Build lock path (`08-implementation-plan.md` L24):** Put the flock in `/tmp/papaya-chat-build.lock`, not `~/deploy/.papaya-chat-build.lock`.
+
+---
+
+## 7. Teams & Multiplayer (added at Alex's request)
+
+Papaya's existing Teams implementation ([scope.go](../../internal/httpapi/scope.go), [team.go](../../internal/httpapi/team.go), [store.go](../../internal/setup/store.go), [team_test.go](../../test/team_test.go)) is hub-and-spoke: `RoleAdmin` sees and controls their own tabs plus every `RoleMember`'s tabs; `RoleMember` sees only their own tabs on their assigned `Machines` (locked to that machine's `ssh_user`), and every request re-reads `settings.json` live so revoking a member or machine cuts them off immediately.
+
+### What breaks in the current Chat plan
+
+1. **Live revocation on `/ws/chat`:** Terminals use one WebSocket per tab; Chat uses one multiplexed `/ws/chat` socket for every thread (`02-protocols.md` §2.3). If an admin removes a member or revokes a machine via `PUT /api/team`, an open `/ws/chat` socket will keep streaming and accepting commands unless (a) every incoming WS command re-checks `scopeOf`/`sees` against `setup.Store`, and (b) `PUT /api/team` notifies `threads` to immediately drop revoked subscriptions and invalidate affected `/mcp` tokens.
+2. **Shared-machine transcript leak (`06-machines-sessions.md` §6.4):** Each machine has one `ssh_user`, and an admin can run sessions on a member's box (`admin-on-bob` in `team_test.go:92`). Scanning `~/.claude/projects/*/` on import would expose an admin's private transcripts to a member on that box, and `papaya-runner list` returns every thread dir under `~/.local/state/papaya/threads/`. Fix: filter `list` by `sees(sc, thread)`, and guard transcript import on shared machines (or isolate `CLAUDE_CONFIG_DIR` per Papaya owner).
+3. **`/mcp` identity mismatch on a member's machine:** When an admin runs a thread on `bobBox` (logged into Tailscale as `bob`), the agent's `POST /mcp` arrives with `WhoIs` = `bob` (`RoleMember`), not the admin. `/mcp` must derive its acting scope from the **thread's owner** (via the per-thread bearer token, re-checked live against `setup.Store`), using `WhoIs` only to verify the source machine.
+4. **Two humans on the same thread (Admin + Member today, shared threads tomorrow):**
+   - `threads` has only one `last_seq` / `pinned_at`: an admin inspecting a member's thread must not clear the member's unread badge. Needs `thread_reads(thread_id, user, last_read_seq)`.
+   - Concurrent approval clicks need atomic `ResolveRequest` (`WHERE id = ? AND status = 'pending'`) so only one `control_response` reaches Claude and the second user sees `"already answered by <user>"`.
+   - Live presence ("Alex is viewing") prevents two people from steering the same agent simultaneously.
+
+### Proposed plan for Multiplayer
+
+To let multiple people with different access levels collaborate across their networked machines without making everyone an admin:
+
+- **Keep machine access strict, add thread/agent sharing on top:**
+  - `Member.Machines` continues to gate who can *launch* new threads/shells on a machine.
+  - Add `thread_acl(thread_id, principal, role)` where `role` is `viewer` (read timeline/diffs), `participant` (send messages & answer questions), `approver` (also approve tool permissions), or `owner` (full control, share, delete).
+  - Default remains private to owner (+ admin oversight, matching today); sharing a thread is explicit.
+- **Cross-teammate agent messaging:**
+  - Return `owner` in `papaya_agents` and support `owner/name` addressing (e.g. `bob/dev`) so two teammates can both name an agent `"dev"` without colliding.
+  - Add a team/thread policy for whether teammates' agents may message each other (`none` | `allowed_threads` | `team`) while preserving the rule that agents never approve permissions and runs execute at the lower permission mode.
+- **Attribution everywhere:** `user_message.sender` names the human who spoke; `requests.answered_by` names who approved; `interrupt.by` names who stopped; sidebar shows owner/shared badges.
+- **Phasing:**
+  - **Bake into Phase 0/1 now (cheap, avoids rewrites):** `thread_reads` table, atomic `ResolveRequest`, `/ws/chat` per-frame scope check + `PUT /api/team` revocation hook, `/mcp` token-owner auth, shared-machine `list`/import guard, `owner` field in `papaya_agents`.
+  - **Dedicated doc (`09-teams-multiplayer.md`) + phase after Milestone 2/3:** `thread_acl` UI & enforcement, live presence indicators, and teammate-to-teammate agent messaging policies.

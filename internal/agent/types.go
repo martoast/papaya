@@ -1,0 +1,557 @@
+// Package agent holds the shared types of Papaya chat: threads, runs, timeline
+// items, requests and the events sent to browsers. It is the frozen contract
+// between the adapter, the thread manager, the store and the web client
+// (docs/chat/03-data-model.md, docs/chat/08-implementation-plan.md section 8.2).
+//
+// JSON field names here are the wire format of /ws/chat. Change them only by
+// agreement, on the chat branch.
+package agent
+
+import "encoding/json"
+
+// Agent kinds.
+const (
+	KindClaude = "claude"
+	KindCodex  = "codex"
+)
+
+// Permission modes, as Papaya names them. The adapter maps them to the
+// agent's own (docs/chat/02-protocols.md).
+const (
+	ModeSupervised  = "supervised"
+	ModeAcceptEdits = "accept-edits"
+	ModeAuto        = "auto"
+	ModeFull        = "full"
+	ModePlan        = "plan"
+)
+
+// ModeRank orders permission modes for the agent-to-agent ceiling: a run
+// started by an agent executes at the lower of sender and receiver.
+// Plan is not ranked: it is an interaction mode, not a permission level.
+func ModeRank(mode string) int {
+	switch mode {
+	case ModeSupervised:
+		return 1
+	case ModeAcceptEdits:
+		return 2
+	case ModeAuto:
+		return 3
+	case ModeFull:
+		return 4
+	}
+	return 0
+}
+
+// ThreadStatus is what the sidebar shows (03-data-model.md section 3.4).
+type ThreadStatus string
+
+const (
+	ThreadIdle     ThreadStatus = "idle"
+	ThreadStarting ThreadStatus = "starting"
+	ThreadRunning  ThreadStatus = "running"
+	ThreadWaiting  ThreadStatus = "waiting" // a request is pending
+	ThreadStopping ThreadStatus = "stopping"
+	ThreadFailed   ThreadStatus = "failed"
+	ThreadLimited  ThreadStatus = "limited"
+	ThreadStopped  ThreadStatus = "stopped" // runner gone (reboot, idle close with error)
+)
+
+// Startup phases, from real signals only.
+const (
+	PhasePreparing  = "preparing"  // uploading or checking the runner
+	PhaseLaunching  = "launching"  // process started
+	PhaseTools      = "tools"      // initialize answered, MCP servers registering
+	PhaseConnecting = "connecting" // first "requesting" status
+)
+
+// Thread is one conversation with one agent on one machine.
+type Thread struct {
+	ID      string `json:"id"`
+	Owner   string `json:"owner"`
+	Name    string `json:"name,omitempty"`  // set = a named agent, addressable by others
+	Title   string `json:"title,omitempty"` // generated
+	Machine string `json:"machine"`
+	SSHUser string `json:"sshUser"`
+
+	Cwd          string `json:"cwd"`
+	WorktreePath string `json:"worktreePath,omitempty"`
+	Branch       string `json:"branch,omitempty"`
+
+	Agent    string `json:"agent"`
+	Account  string `json:"account,omitempty"`
+	Model    string `json:"model,omitempty"`
+	Effort   string `json:"effort,omitempty"`
+	PermMode string `json:"permMode"`
+	Access   string `json:"access,omitempty"` // agent-to-agent level: read | message | control
+
+	NativeSessionID string `json:"nativeSessionId,omitempty"`
+	NativeOpened    bool   `json:"nativeOpened"`
+
+	Status           ThreadStatus `json:"status"`
+	Phase            string       `json:"phase,omitempty"`
+	ActiveRunID      string       `json:"activeRunId,omitempty"`
+	PendingRequestID string       `json:"pendingRequestId,omitempty"`
+	PendingKind      string       `json:"pendingKind,omitempty"` // approval | question
+	LastError        string       `json:"lastError,omitempty"`
+	LastErrorClass   string       `json:"lastErrorClass,omitempty"`
+	LimitResetAt     int64        `json:"limitResetAt,omitempty"`
+	Offline          bool         `json:"offline,omitempty"` // machine unreachable; Status keeps its last value
+
+	LastSeq   int64 `json:"lastSeq"`
+	RunnerSeq int64 `json:"-"`
+
+	ContextTokens int `json:"contextTokens,omitempty"`
+	ContextWindow int `json:"contextWindow,omitempty"`
+
+	ParentThreadID string `json:"parentThreadId,omitempty"`
+	LastLine       string `json:"lastLine,omitempty"` // newest visible text, for the sidebar
+	QueuedCount    int    `json:"queuedCount,omitempty"`
+
+	PinnedAt   int64 `json:"pinnedAt,omitempty"`
+	SettledAt  int64 `json:"settledAt,omitempty"`
+	ArchivedAt int64 `json:"archivedAt,omitempty"`
+	CreatedAt  int64 `json:"createdAt"`
+	UpdatedAt  int64 `json:"updatedAt"`
+}
+
+// RunStatus is the life of one user message.
+type RunStatus string
+
+const (
+	RunQueued      RunStatus = "queued"
+	RunStarting    RunStatus = "starting"
+	RunRunning     RunStatus = "running"
+	RunWaiting     RunStatus = "waiting"
+	RunCompleted   RunStatus = "completed"
+	RunInterrupted RunStatus = "interrupted"
+	RunFailed      RunStatus = "failed"
+)
+
+// Active reports whether the run occupies the agent.
+func (s RunStatus) Active() bool {
+	return s == RunStarting || s == RunRunning || s == RunWaiting
+}
+
+// Run origins.
+const (
+	OriginHuman    = "human"
+	OriginAgent    = "agent"    // a message from another agent
+	OriginWake     = "wake"     // a reply or needs-human notice coming back
+	OriginSchedule = "schedule" // reserved
+)
+
+// Failure classes.
+const (
+	FailUsageLimit = "usage_limit"
+	FailAgentExit  = "agent_exit"
+	FailStartup    = "startup"
+	FailNoSession  = "no_session" // "No conversation found with session ID"
+	FailAPI        = "api"
+	FailUnknown    = "unknown"
+)
+
+// Failure describes why a run did not complete.
+type Failure struct {
+	Class     string `json:"class"`
+	Message   string `json:"message"`
+	Retryable bool   `json:"retryable,omitempty"`
+	ResetAt   int64  `json:"resetAt,omitempty"`
+	Stderr    string `json:"stderr,omitempty"` // tail, startup failures only
+}
+
+// Run is one turn: a user (or agent) message and everything it caused.
+type Run struct {
+	ID         string    `json:"id"`
+	ThreadID   string    `json:"threadId"`
+	Ordinal    int       `json:"ordinal"`
+	UserItemID string    `json:"userItemId"`
+	Status     RunStatus `json:"status"`
+	QueuePos   int       `json:"queuePos,omitempty"` // 1-based while queued
+
+	Origin         string `json:"origin"`
+	SenderThreadID string `json:"senderThreadId,omitempty"`
+	SenderMode     string `json:"senderMode,omitempty"` // permission ceiling for this run
+	Hop            int    `json:"hop"`
+	AgentMessageID string `json:"agentMessageId,omitempty"`
+
+	OutputSchema json.RawMessage `json:"outputSchema,omitempty"`
+	Output       json.RawMessage `json:"output,omitempty"`
+
+	RequestedAt int64 `json:"requestedAt"`
+	StartedAt   int64 `json:"startedAt,omitempty"`
+	CompletedAt int64 `json:"completedAt,omitempty"`
+
+	Failure          *Failure        `json:"failure,omitempty"`
+	Usage            json.RawMessage `json:"usage,omitempty"`
+	CheckpointBefore string          `json:"checkpointBefore,omitempty"`
+	CheckpointAfter  string          `json:"checkpointAfter,omitempty"`
+}
+
+// ItemStatus is shared by every timeline item.
+type ItemStatus string
+
+const (
+	ItemPending     ItemStatus = "pending"
+	ItemRunning     ItemStatus = "running"
+	ItemWaiting     ItemStatus = "waiting"
+	ItemCompleted   ItemStatus = "completed"
+	ItemFailed      ItemStatus = "failed"
+	ItemCancelled   ItemStatus = "cancelled"
+	ItemInterrupted ItemStatus = "interrupted"
+)
+
+// Item types (03-data-model.md section 3.3). The payload type for each is
+// named next to it.
+const (
+	ItemUserMessage      = "user_message"      // UserMessage
+	ItemAssistantMessage = "assistant_message" // AssistantMessage
+	ItemReasoning        = "reasoning"         // Reasoning
+	ItemCommand          = "command"           // Command
+	ItemFileChange       = "file_change"       // FileChange
+	ItemFileRead         = "file_read"         // FileRead
+	ItemSearch           = "search"            // Search
+	ItemWeb              = "web"               // Web
+	ItemTool             = "tool"              // Tool
+	ItemTodoList         = "todo_list"         // TodoList
+	ItemPlan             = "plan"              // Plan
+	ItemSubagent         = "subagent"          // Subagent
+	ItemApproval         = "approval"          // Approval
+	ItemQuestion         = "question"          // Question
+	ItemNotice           = "notice"            // Notice
+	ItemError            = "error"             // ErrorItem
+	ItemCompaction       = "compaction"        // Compaction
+	ItemCheckpoint       = "checkpoint"        // Checkpoint
+	ItemInterrupt        = "interrupt"         // Interrupt
+)
+
+// Item is one entry of a thread's timeline. Payload holds the type-specific
+// fields as JSON; the typed structs below define its shape per type.
+//
+// IDs are derived from the agent's own ids ("claude:tool:<tool_use_id>"), so
+// applying the same runner lines twice writes the same rows.
+type Item struct {
+	ID       string     `json:"id"`
+	ThreadID string     `json:"threadId"`
+	RunID    string     `json:"runId,omitempty"`
+	Pos      int64      `json:"pos"`
+	Type     string     `json:"type"`
+	Status   ItemStatus `json:"status"`
+	ParentID string     `json:"parentId,omitempty"` // subagent nesting
+
+	Streaming bool            `json:"streaming,omitempty"`
+	Payload   json.RawMessage `json:"payload"`
+	// BodyOmitted is set on the wire when a large body (command output,
+	// reasoning text, tool result) was left out; fetch it with GET /api/items/{id}.
+	BodyOmitted bool `json:"bodyOmitted,omitempty"`
+
+	StartedAt   int64 `json:"startedAt,omitempty"`
+	CompletedAt int64 `json:"completedAt,omitempty"`
+	UpdatedAt   int64 `json:"updatedAt"`
+}
+
+// Sender says who wrote a user message.
+type Sender struct {
+	Kind     string `json:"kind"` // human | agent | system
+	Name     string `json:"name,omitempty"`
+	ThreadID string `json:"threadId,omitempty"`
+	Machine  string `json:"machine,omitempty"`
+	Login    string `json:"login,omitempty"` // tailnet login for a human
+}
+
+// User message intents.
+const (
+	IntentTurn   = "turn"
+	IntentQueued = "queued"
+	IntentSteer  = "steer"
+	IntentWake   = "wake"
+)
+
+// Steer states.
+const (
+	SteerPending   = "pending"
+	SteerDelivered = "delivered"
+	SteerRequeued  = "requeued" // the turn ended first; it became the next run
+)
+
+type UserMessage struct {
+	Text           string          `json:"text"`
+	Attachments    []AttachmentRef `json:"attachments,omitempty"`
+	Intent         string          `json:"intent"`
+	Steer          string          `json:"steer,omitempty"`
+	Sender         Sender          `json:"sender"`
+	AgentMessageID string          `json:"agentMessageId,omitempty"`
+	ExpectReply    bool            `json:"expectReply,omitempty"`
+}
+
+type AssistantMessage struct {
+	Text  string `json:"text"`
+	Final bool   `json:"final,omitempty"` // the turn's closing answer: never folded
+}
+
+type Reasoning struct {
+	Text string `json:"text"`
+}
+
+type Command struct {
+	Input       string `json:"input"`
+	Description string `json:"description,omitempty"`
+	Output      string `json:"output,omitempty"` // tail; full text stays in the runner log
+	OutputBytes int64  `json:"outputBytes,omitempty"`
+	Truncated   bool   `json:"truncated,omitempty"`
+	ExitCode    *int   `json:"exitCode,omitempty"`
+	Background  bool   `json:"background,omitempty"`
+	TailPath    string `json:"-"` // where live output can be followed, when known
+}
+
+type FileChange struct {
+	Path      string `json:"path"`
+	Kind      string `json:"kind"` // create | edit | delete | notebook
+	Additions int    `json:"additions"`
+	Deletions int    `json:"deletions"`
+	Diff      string `json:"diff,omitempty"`
+}
+
+type FileRead struct {
+	Path    string `json:"path"`
+	Range   string `json:"range,omitempty"`
+	IsImage bool   `json:"isImage,omitempty"`
+}
+
+type Search struct {
+	Tool        string `json:"tool"` // Grep | Glob
+	Pattern     string `json:"pattern"`
+	Path        string `json:"path,omitempty"`
+	ResultCount int    `json:"resultCount,omitempty"`
+}
+
+type Web struct {
+	Query       string `json:"query,omitempty"`
+	URL         string `json:"url,omitempty"`
+	ResultCount int    `json:"resultCount,omitempty"`
+}
+
+type Tool struct {
+	Name   string          `json:"name"`
+	Server string          `json:"server,omitempty"` // MCP server
+	Input  json.RawMessage `json:"input,omitempty"`
+	Output string          `json:"output,omitempty"`
+	Images []AttachmentRef `json:"images,omitempty"` // cut out of the result
+	Failed bool            `json:"failed,omitempty"`
+}
+
+type TodoStep struct {
+	Text   string `json:"text"`
+	Status string `json:"status"` // pending | in_progress | completed
+}
+
+type TodoList struct {
+	Steps []TodoStep `json:"steps"`
+}
+
+type Plan struct {
+	Markdown  string `json:"markdown"`
+	RequestID string `json:"requestId,omitempty"`
+	Decision  string `json:"decision,omitempty"`
+}
+
+type Subagent struct {
+	Name          string `json:"name,omitempty"`
+	Prompt        string `json:"prompt,omitempty"`
+	Progress      string `json:"progress,omitempty"`
+	Result        string `json:"result,omitempty"`
+	ChildThreadID string `json:"childThreadId,omitempty"`
+	TaskID        string `json:"taskId,omitempty"`
+}
+
+type ApprovalOption struct {
+	ID    string `json:"id"` // allow | allow_session | deny
+	Label string `json:"label"`
+}
+
+type Approval struct {
+	RequestID string           `json:"requestId"`
+	Kind      string           `json:"kind"` // command | file-change | file-read | tool | plan
+	Title     string           `json:"title"`
+	Detail    string           `json:"detail,omitempty"`
+	Reason    string           `json:"reason,omitempty"`
+	ToolName  string           `json:"toolName,omitempty"`
+	Input     json.RawMessage  `json:"input,omitempty"`
+	Options   []ApprovalOption `json:"options"`
+	Decision  string           `json:"decision,omitempty"`
+	By        string           `json:"by,omitempty"`
+	Feedback  string           `json:"feedback,omitempty"`
+}
+
+type QuestionOption struct {
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
+}
+
+type QuestionSpec struct {
+	Header      string           `json:"header,omitempty"`
+	Question    string           `json:"question"`
+	Options     []QuestionOption `json:"options"`
+	MultiSelect bool             `json:"multiSelect,omitempty"`
+}
+
+type Question struct {
+	RequestID string            `json:"requestId"`
+	Questions []QuestionSpec    `json:"questions"`
+	Answers   map[string]string `json:"answers,omitempty"`
+	By        string            `json:"by,omitempty"`
+}
+
+type Notice struct {
+	Level string `json:"level"` // info | warn
+	Text  string `json:"text"`
+}
+
+type Retry struct {
+	Attempt int   `json:"attempt"`
+	Max     int   `json:"max,omitempty"`
+	DelayMs int64 `json:"delayMs,omitempty"`
+}
+
+type ErrorItem struct {
+	Class   string `json:"class"`
+	Message string `json:"message"`
+	Retry   *Retry `json:"retry,omitempty"`
+	ResetAt int64  `json:"resetAt,omitempty"`
+}
+
+type Compaction struct {
+	BeforeTokens int    `json:"beforeTokens,omitempty"`
+	AfterTokens  int    `json:"afterTokens,omitempty"`
+	Trigger      string `json:"trigger,omitempty"`
+}
+
+type CheckpointFile struct {
+	Path      string `json:"path"`
+	Kind      string `json:"kind"`
+	Additions int    `json:"additions"`
+	Deletions int    `json:"deletions"`
+}
+
+type Checkpoint struct {
+	Ref    string           `json:"ref"`
+	Before string           `json:"before,omitempty"`
+	Files  []CheckpointFile `json:"files"`
+}
+
+type Interrupt struct {
+	By     string `json:"by"`
+	Forced bool   `json:"forced,omitempty"`
+	Done   bool   `json:"done,omitempty"`
+}
+
+// Request kinds and statuses.
+const (
+	ReqCommand    = "command"
+	ReqFileChange = "file-change"
+	ReqFileRead   = "file-read"
+	ReqTool       = "tool"
+	ReqPlan       = "plan"
+	ReqQuestion   = "question"
+	ReqMCPSignIn  = "mcp-signin"
+
+	ReqPending   = "pending"
+	ReqResolved  = "resolved"
+	ReqCancelled = "cancelled"
+	ReqExpired   = "expired"
+)
+
+// Request is something the agent is waiting on a person for.
+type Request struct {
+	ID         string          `json:"id"`
+	ThreadID   string          `json:"threadId"`
+	RunID      string          `json:"runId,omitempty"`
+	ItemID     string          `json:"itemId,omitempty"`
+	Kind       string          `json:"kind"`
+	Status     string          `json:"status"`
+	NativeID   string          `json:"-"` // the agent's request_id
+	Payload    json.RawMessage `json:"payload"`
+	Answer     json.RawMessage `json:"answer,omitempty"`
+	AnsweredBy string          `json:"answeredBy,omitempty"`
+	CreatedAt  int64           `json:"createdAt"`
+	ResolvedAt int64           `json:"resolvedAt,omitempty"`
+}
+
+// Decisions a person can give.
+const (
+	DecideAllow        = "allow"
+	DecideAllowSession = "allow_session"
+	DecideDeny         = "deny"
+	DecideCancel       = "cancel" // deny and stop the turn
+)
+
+// Response answers a Request.
+type Response struct {
+	Decision string            `json:"decision,omitempty"`
+	Feedback string            `json:"feedback,omitempty"`
+	Answers  map[string]string `json:"answers,omitempty"`
+	By       string            `json:"by,omitempty"`
+}
+
+// AttachmentRef is how an item points at a stored file.
+type AttachmentRef struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Mime string `json:"mime"`
+	Size int64  `json:"size"`
+	Kind string `json:"kind"` // image | file
+}
+
+// Attachment is a file uploaded to the hub.
+type Attachment struct {
+	AttachmentRef
+	ThreadID   string `json:"threadId,omitempty"`
+	Owner      string `json:"owner"`
+	Path       string `json:"-"` // on the hub
+	RemotePath string `json:"-"` // on the thread's machine, once sent
+	Sent       bool   `json:"sent"`
+	CreatedAt  int64  `json:"createdAt"`
+}
+
+// Agent message states (docs/chat/05-agent-to-agent.md).
+const (
+	MsgQueued     = "queued"
+	MsgDelivered  = "delivered"
+	MsgReplied    = "replied"
+	MsgNeedsHuman = "needs_human"
+	MsgFailed     = "failed"
+)
+
+// AgentMessage is mail from one thread to another.
+type AgentMessage struct {
+	ID           string          `json:"id"`
+	RequestKey   string          `json:"requestKey"`
+	FromThread   string          `json:"fromThread"`
+	ToThread     string          `json:"toThread"`
+	Text         string          `json:"text"`
+	ExpectReply  bool            `json:"expectReply"`
+	OutputSchema json.RawMessage `json:"outputSchema,omitempty"`
+	State        string          `json:"state"`
+	RunID        string          `json:"runId,omitempty"`
+	ReplyText    string          `json:"replyText,omitempty"`
+	ReplyJSON    json.RawMessage `json:"replyJson,omitempty"`
+	Hop          int             `json:"hop"`
+	CreatedAt    int64           `json:"createdAt"`
+	RepliedAt    int64           `json:"repliedAt,omitempty"`
+}
+
+// Event kinds sent in "thread.event" frames.
+const (
+	EventItem    = "item"    // payload: Item (whole)
+	EventRun     = "run"     // payload: Run
+	EventRequest = "request" // payload: Request
+	EventThread  = "thread"  // payload: Thread
+)
+
+// Event is one stored change of a thread. Seq is assigned by the store.
+type Event struct {
+	Seq      int64           `json:"seq"`
+	ThreadID string          `json:"threadId"`
+	Kind     string          `json:"kind"`
+	Payload  json.RawMessage `json:"payload"`
+	At       int64           `json:"at"`
+}
