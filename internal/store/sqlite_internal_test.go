@@ -1,6 +1,8 @@
 package store
 
 import (
+	"context"
+	"database/sql"
 	"os"
 	"path/filepath"
 	"testing"
@@ -28,4 +30,66 @@ func TestWriterSynchronousFullAndUserVersion(t *testing.T) {
 	var userVer int
 	require.NoError(t, s.writer.QueryRow("PRAGMA user_version").Scan(&userVer))
 	require.Equal(t, currentSchemaVersion, userVer)
+}
+
+// A database created at schema v1, before outbox rows kept the
+// authorisation they were decided under (12 T7), opens at the current
+// version: its pending row reads as authority unknown with no policy,
+// principal or deadline, and a row written after the upgrade keeps its own.
+func TestOutboxAuthorityMigrationFromV1(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "db")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	require.NoError(t, os.Chmod(dir, 0o700))
+	path := filepath.Join(dir, "papaya.db")
+
+	raw, err := sql.Open("sqlite", "file:"+path)
+	require.NoError(t, err)
+	_, err = raw.Exec(schemaV1)
+	require.NoError(t, err)
+	_, err = raw.Exec("PRAGMA user_version = 1")
+	require.NoError(t, err)
+	_, err = raw.Exec(`INSERT INTO threads (id, owner, machine) VALUES ('t1', 'alice', 'm1')`)
+	require.NoError(t, err)
+	_, err = raw.Exec(`INSERT INTO outbox (id, thread_id, kind, request_id, line_json, state, created_at)
+		VALUES ('o-old', 't1', 'respond', 'q1', '{}', 'pending', 7)`)
+	require.NoError(t, err)
+	require.NoError(t, raw.Close())
+	// The store refuses a database file others can read; this one was made
+	// by hand, so it gets the mode the store gives its own.
+	require.NoError(t, os.Chmod(path, 0o600))
+
+	s, err := OpenSQLiteWithOptions(path, SQLiteOptions{TrustedRoot: root})
+	require.NoError(t, err)
+	defer s.Close()
+	var userVer int
+	require.NoError(t, s.writer.QueryRow("PRAGMA user_version").Scan(&userVer))
+	require.Equal(t, currentSchemaVersion, userVer)
+
+	ctx := context.Background()
+	rows, err := s.PendingOutbox(ctx, "t1")
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	old := rows[0]
+	require.Equal(t, "o-old", old.ID)
+	require.Equal(t, "respond", old.Kind)
+	require.Equal(t, AuthorityUnknown, old.Authority, "a row from before the upgrade has no recorded authority")
+	require.Zero(t, old.Policy)
+	require.Empty(t, old.Login)
+	require.Empty(t, old.Node)
+	require.Zero(t, old.NotAfter)
+
+	_, err = s.CommitBatch(ctx, "t1", Batch{Outbox: []OutboxEntry{{
+		ID: "o-new", Kind: "respond", RequestID: "q2", Line: []byte(`{}`),
+		Authority: AuthorityPerson, Policy: 4, Login: "alice", Node: "n-phone", NotAfter: 99,
+	}}})
+	require.NoError(t, err)
+	rows, err = s.ListOutbox(ctx, "t1")
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	require.Equal(t, AuthorityPerson, rows[1].Authority)
+	require.Equal(t, int64(4), rows[1].Policy)
+	require.Equal(t, "alice", rows[1].Login)
+	require.Equal(t, "n-phone", rows[1].Node)
+	require.Equal(t, int64(99), rows[1].NotAfter)
 }

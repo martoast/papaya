@@ -1471,3 +1471,41 @@ func TestNotAfterIsCheckedAgainJustBeforeTheApply(t *testing.T) {
 		t.Fatalf("an event was appended: seq %d -> %d", seqBefore, got)
 	}
 }
+
+// The authorisation an outbox row was decided under (12 T7) is kept with it
+// through a state change, as SQLite keeps it; a row written without it reads
+// as authority unknown.
+func TestOutboxAuthorityRoundTrip(t *testing.T) {
+	s := newStore(t, "t1")
+	person := store.OutboxEntry{
+		ID: "o-person", Kind: "respond", RequestID: "q1", Line: []byte(`{}`),
+		Authority: store.AuthorityPerson, Policy: 7, Login: "alice", Node: "n-phone", NotAfter: 1234,
+	}
+	bare := store.OutboxEntry{ID: "o-bare", Kind: "init", Line: []byte(`{}`)}
+	if _, err := s.CommitBatch(ctx, "t1", store.Batch{Outbox: []store.OutboxEntry{person, bare}}); err != nil {
+		t.Fatal(err)
+	}
+	pending, err := s.PendingOutbox(ctx, "t1")
+	if err != nil || len(pending) != 2 {
+		t.Fatalf("pending: %+v, %v", pending, err)
+	}
+	p, b := pending[0], pending[1]
+	if p.Authority != store.AuthorityPerson || p.Policy != 7 || p.Login != "alice" || p.Node != "n-phone" || p.NotAfter != 1234 {
+		t.Fatalf("the person row: %+v", p)
+	}
+	if b.Authority != store.AuthorityUnknown || b.Policy != 0 || b.Login != "" || b.Node != "" || b.NotAfter != 0 {
+		t.Fatalf("a row written without its authorisation: %+v", b)
+	}
+	if _, err := s.CommitBatch(ctx, "t1", store.Batch{OutboxStates: []store.OutboxState{
+		{ID: "o-person", State: store.OutboxUndeliverable, Reason: "withdrawn"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	all, err := s.ListOutbox(ctx, "t1")
+	if err != nil || len(all) != 2 {
+		t.Fatalf("all: %+v, %v", all, err)
+	}
+	if p := all[0]; p.State != store.OutboxUndeliverable || p.Authority != store.AuthorityPerson || p.Policy != 7 || p.NotAfter != 1234 || p.Login != "alice" {
+		t.Fatalf("the person row after its state change: %+v", p)
+	}
+}

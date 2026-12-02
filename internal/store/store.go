@@ -158,7 +158,8 @@ type Batch struct {
 // carry the runner sequence of the logged line (SentSeq > 0): "sent" without
 // that evidence fails the batch. Any other transition, and any state change
 // for a row that does not exist, fails the batch, and with it everything else
-// in the batch.
+// in the batch. A row's authorisation (Authority, Policy, Login, Node,
+// NotAfter) is written with it and never changed.
 //
 // Durability. A batch that has returned without error survives a crash of the
 // hub and of the host: its outbox rows may already be on their way to a
@@ -196,7 +197,41 @@ type OutboxEntry struct {
 	Reason    string // why the row is undeliverable or its outcome unknown
 	Proc      string // agent process instance the line was addressed to
 	CreatedAt int64
+
+	// The authorisation the row was decided under (12 T7: every queued
+	// runner write carries the policy version it was authorised under and
+	// the principal it is for). The thread manager's sender passes it to the
+	// hub's dispatch gate when it takes the row from its queue, so a
+	// revocation that lands while the row waits can still cancel it, after
+	// a restart too.
+	//
+	// Authority says whether the row carries a person session's authority
+	// (AuthorityPerson: an approval, a raised mode, a message that may run
+	// with full access), carries none (AuthorityNone), or is not recorded
+	// (AuthorityUnknown: a row stored before these fields existed). Policy
+	// is the policy version the deciding caller was authorised under (0:
+	// no caller, a line the manager writes on its own). Login and Node are
+	// that caller's login and tailnet node. NotAfter is the end of the
+	// person session whose authority decided it (unix milliseconds, the
+	// last allowed moment, as Batch.NotAfter; 0: none). Stored as given.
+	Authority string
+	Policy    int64
+	Login     string
+	Node      string
+	NotAfter  int64
 }
+
+// Outbox authority (OutboxEntry.Authority).
+const (
+	// AuthorityUnknown: not recorded. A row stored before the store kept
+	// its authorisation reads so; the hub treats it as authority-bearing.
+	AuthorityUnknown = ""
+	// AuthorityNone: decided without a person session's authority (a
+	// caller who may not approve, or the manager itself).
+	AuthorityNone = "none"
+	// AuthorityPerson: decided with a person session's authority.
+	AuthorityPerson = "person"
+)
 
 // Receipt is the stored result of a browser command.
 type Receipt struct {

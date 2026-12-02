@@ -21,7 +21,7 @@ import (
 	"github.com/martoast/papaya/internal/agent"
 )
 
-const currentSchemaVersion = 1
+const currentSchemaVersion = 2
 
 // SQLite implements Store backed by a single WAL-mode SQLite file using the
 // pure-Go modernc.org/sqlite driver (docs/chat/03-data-model.md §3.2,
@@ -367,26 +367,8 @@ func (s *SQLite) Close() error {
 	return errR
 }
 
-func migrate(db *sql.DB) error {
-	tx, err := db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-
-	var version int
-	if err := tx.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
-		return fmt.Errorf("read user_version: %w", err)
-	}
-	if version > currentSchemaVersion {
-		return fmt.Errorf("unsupported schema version %d (max supported %d)", version, currentSchemaVersion)
-	}
-	if version == currentSchemaVersion {
-		return tx.Commit()
-	}
-
-	if version == 0 {
-		const baselineV1 = `
+// schemaV1 is the baseline schema (user_version 1).
+const schemaV1 = `
 CREATE TABLE IF NOT EXISTS meta (
 	k TEXT PRIMARY KEY,
 	v INTEGER NOT NULL
@@ -599,12 +581,53 @@ CREATE TABLE IF NOT EXISTS agent_messages (
 CREATE INDEX IF NOT EXISTS idx_agent_messages_to_state ON agent_messages(to_thread, state, created_at, id);
 CREATE INDEX IF NOT EXISTS idx_agent_messages_pair ON agent_messages(from_thread, to_thread, created_at);
 `
-		if _, err := tx.Exec(baselineV1); err != nil {
+
+// schemaV2 adds the authorisation an outbox row was decided under
+// (OutboxEntry.Authority and the rest; 12 T7). Every column has a default,
+// so a row stored at v1 reads as authority unknown.
+const schemaV2 = `
+ALTER TABLE outbox ADD COLUMN authority TEXT NOT NULL DEFAULT '';
+ALTER TABLE outbox ADD COLUMN policy INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE outbox ADD COLUMN login TEXT NOT NULL DEFAULT '';
+ALTER TABLE outbox ADD COLUMN node TEXT NOT NULL DEFAULT '';
+ALTER TABLE outbox ADD COLUMN not_after INTEGER NOT NULL DEFAULT 0;
+`
+
+func migrate(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var version int
+	if err := tx.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		return fmt.Errorf("read user_version: %w", err)
+	}
+	if version > currentSchemaVersion {
+		return fmt.Errorf("unsupported schema version %d (max supported %d)", version, currentSchemaVersion)
+	}
+	if version == currentSchemaVersion {
+		return tx.Commit()
+	}
+
+	if version == 0 {
+		if _, err := tx.Exec(schemaV1); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", currentSchemaVersion)); err != nil {
-			return fmt.Errorf("set user_version: %w", err)
+		version = 1
+	}
+	if version < 2 {
+		// v2: the authorisation an outbox row was decided under
+		// (OutboxEntry.Authority and the rest; 12 T7). Forward only. A row
+		// stored before reads as authority unknown, which the hub's
+		// dispatch gate refuses for anything it cannot prove harmless.
+		if _, err := tx.Exec(schemaV2); err != nil {
+			return fmt.Errorf("migrate to v2: %w", err)
 		}
+	}
+	if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", currentSchemaVersion)); err != nil {
+		return fmt.Errorf("set user_version: %w", err)
 	}
 	return tx.Commit()
 }
@@ -1149,10 +1172,12 @@ func (s *SQLite) CommitBatch(ctx context.Context, threadID string, b Batch) ([]a
 		_, err := tx.ExecContext(ctx, `
 			INSERT INTO outbox (
 				id, thread_id, kind, request_id, line_json, redact_json,
-				state, reason, sent_seq, proc, created_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				state, reason, sent_seq, proc, created_at,
+				authority, policy, login, node, not_after
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			ob.ID, ob.ThreadID, ob.Kind, ob.RequestID, ob.Line, redactJSON,
 			ob.State, ob.Reason, ob.SentSeq, ob.Proc, ob.CreatedAt,
+			ob.Authority, ob.Policy, ob.Login, ob.Node, ob.NotAfter,
 		)
 		if isConstraintErr(err) {
 			return nil, ErrConflict
@@ -1844,7 +1869,8 @@ func (s *SQLite) PruneEventsBefore(ctx context.Context, cutoffMs int64) (int64, 
 
 func (s *SQLite) PendingOutbox(ctx context.Context, threadID string) ([]OutboxEntry, error) {
 	return s.queryOutbox(ctx, `
-		SELECT id, thread_id, kind, request_id, line_json, redact_json, state, reason, sent_seq, proc, created_at
+		SELECT id, thread_id, kind, request_id, line_json, redact_json, state, reason, sent_seq, proc, created_at,
+			authority, policy, login, node, not_after
 		FROM outbox WHERE thread_id = ? AND state = ? ORDER BY seq ASC`,
 		threadID, OutboxPending,
 	)
@@ -1852,7 +1878,8 @@ func (s *SQLite) PendingOutbox(ctx context.Context, threadID string) ([]OutboxEn
 
 func (s *SQLite) ListOutbox(ctx context.Context, threadID string) ([]OutboxEntry, error) {
 	return s.queryOutbox(ctx, `
-		SELECT id, thread_id, kind, request_id, line_json, redact_json, state, reason, sent_seq, proc, created_at
+		SELECT id, thread_id, kind, request_id, line_json, redact_json, state, reason, sent_seq, proc, created_at,
+			authority, policy, login, node, not_after
 		FROM outbox WHERE thread_id = ? ORDER BY seq ASC`,
 		threadID,
 	)
@@ -1869,7 +1896,8 @@ func (s *SQLite) queryOutbox(ctx context.Context, query string, args ...any) ([]
 	for rows.Next() {
 		var e OutboxEntry
 		var line, redactJSON []byte
-		if err := rows.Scan(&e.ID, &e.ThreadID, &e.Kind, &e.RequestID, &line, &redactJSON, &e.State, &e.Reason, &e.SentSeq, &e.Proc, &e.CreatedAt); err != nil {
+		if err := rows.Scan(&e.ID, &e.ThreadID, &e.Kind, &e.RequestID, &line, &redactJSON, &e.State, &e.Reason, &e.SentSeq, &e.Proc, &e.CreatedAt,
+			&e.Authority, &e.Policy, &e.Login, &e.Node, &e.NotAfter); err != nil {
 			return nil, err
 		}
 		e.Line = copyBytes(line)

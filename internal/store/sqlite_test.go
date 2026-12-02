@@ -1254,3 +1254,60 @@ func TestNotAfterIsCheckedAgainJustBeforeTheCommit(t *testing.T) {
 		})
 	}
 }
+
+// The authorisation an outbox row was decided under (12 T7) is stored with
+// it and read back by PendingOutbox and ListOutbox, after a reopen and after
+// a state change; a row written without it reads as authority unknown.
+func TestOutboxAuthorityRoundTrip(t *testing.T) {
+	s, dbPath := openTestDB(t, "t1")
+	person := store.OutboxEntry{
+		ID: "o-person", Kind: "respond", RequestID: "q1", Line: []byte(`{}`),
+		Authority: store.AuthorityPerson, Policy: 7, Login: "alice", Node: "n-phone", NotAfter: 1234,
+	}
+	none := store.OutboxEntry{ID: "o-none", Kind: "turn", Line: []byte(`{}`), Authority: store.AuthorityNone, Policy: 7, Login: "bob", Node: "n-desk"}
+	bare := store.OutboxEntry{ID: "o-bare", Kind: "init", Line: []byte(`{}`)}
+	_, err := s.CommitBatch(ctx, "t1", store.Batch{Outbox: []store.OutboxEntry{person, none, bare}})
+	require.NoError(t, err)
+	require.NoError(t, s.Close())
+
+	s2, err := openTrusted(dbPath)
+	require.NoError(t, err)
+	t.Cleanup(func() { s2.Close() })
+	check := func(rows []store.OutboxEntry) {
+		t.Helper()
+		byID := map[string]store.OutboxEntry{}
+		for _, r := range rows {
+			byID[r.ID] = r
+		}
+		p := byID["o-person"]
+		require.Equal(t, store.AuthorityPerson, p.Authority)
+		require.Equal(t, int64(7), p.Policy)
+		require.Equal(t, "alice", p.Login)
+		require.Equal(t, "n-phone", p.Node)
+		require.Equal(t, int64(1234), p.NotAfter)
+		n := byID["o-none"]
+		require.Equal(t, store.AuthorityNone, n.Authority)
+		require.Equal(t, int64(7), n.Policy)
+		require.Equal(t, "bob", n.Login)
+		require.Zero(t, n.NotAfter)
+		b := byID["o-bare"]
+		require.Equal(t, store.AuthorityUnknown, b.Authority, "a row written without its authorisation reads as unknown")
+		require.Zero(t, b.Policy)
+		require.Empty(t, b.Login)
+		require.Empty(t, b.Node)
+		require.Zero(t, b.NotAfter)
+	}
+	pending, err := s2.PendingOutbox(ctx, "t1")
+	require.NoError(t, err)
+	require.Len(t, pending, 3)
+	check(pending)
+
+	_, err = s2.CommitBatch(ctx, "t1", store.Batch{OutboxStates: []store.OutboxState{
+		{ID: "o-person", State: store.OutboxUndeliverable, Reason: "withdrawn"},
+	}})
+	require.NoError(t, err)
+	all, err := s2.ListOutbox(ctx, "t1")
+	require.NoError(t, err)
+	require.Len(t, all, 3)
+	check(all)
+}
