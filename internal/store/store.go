@@ -80,7 +80,7 @@ type OutboxEntry struct {
 	Redact    []string
 	State     string
 	SentSeq   int64
-	Proc      int64 // agent process instance the line was addressed to
+	Proc      string // agent process instance the line was addressed to
 	CreatedAt int64
 }
 
