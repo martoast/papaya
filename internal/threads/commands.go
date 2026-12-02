@@ -14,10 +14,11 @@ import (
 
 // needsSession reports whether deciding the command depends on the session
 // having replayed the runner log: an answer goes to a request the session
-// must know, and a model or mode change goes to the agent only if a process
-// is running. Such commands wait until the actor has caught up.
+// must know, a model or mode change goes to the agent only if a process is
+// running, and a forced stop names the process that runs. Such commands wait
+// until the actor has caught up.
 func needsSession(cmd agent.ClientCommand) bool {
-	return cmd.Type == agent.CmdRequestRespond ||
+	return cmd.Type == agent.CmdRequestRespond || isForceStop(cmd) ||
 		(cmd.Type == agent.CmdThreadSet && (cmd.Model != nil || cmd.PermMode != nil))
 }
 
@@ -33,9 +34,17 @@ func (a *actor) handleCmd(c cmdMsg) {
 			return
 		}
 		a.parked = append(a.parked, c)
+		// Catching up needs the runner: a wait for it is cut short.
+		a.kick()
 		return
 	}
-	c.reply <- a.execute(c)
+	if ack, now := a.execute(c); now {
+		c.reply <- ack
+	}
+	if a.wantRunner {
+		a.wantRunner = false
+		a.kick()
+	}
 	a.pump()
 }
 
@@ -45,22 +54,23 @@ func (a *actor) handleCmd(c cmdMsg) {
 // finds the request already answered). A command that changes state commits
 // its receipt in the same batch as its effects, so the record that it was
 // handled exists exactly when its effects do; a refused command has no batch
-// and stores its receipt alone.
-func (a *actor) execute(c cmdMsg) agent.Ack {
+// and stores its receipt alone. A forced stop is answered once the runner has
+// (forcestop.go): execute then reports false, and the answer is sent later.
+func (a *actor) execute(c cmdMsg) (ack agent.Ack, now bool) {
 	cmd := c.cmd
 	if !a.m.visible(c.caller, a.thread) {
-		return notFound(cmd)
+		return notFound(cmd), true
 	}
 	hash, err := payloadHash(cmd)
 	if err != nil {
-		return nack(cmd, CodeInvalid, err.Error())
+		return nack(cmd, CodeInvalid, err.Error()), true
 	}
 	stored, found, err := a.store().GetReceipt(a.ctx, c.caller.Login, cmd.ClientID)
 	if err != nil {
-		return nack(cmd, CodeBusy, "could not read the command's receipt: "+err.Error())
+		return nack(cmd, CodeBusy, "could not read the command's receipt: "+err.Error()), true
 	}
 	if found {
-		return fromReceipt(cmd, stored, hash)
+		return fromReceipt(cmd, stored, hash), true
 	}
 	b := a.newBatch()
 	if cmd.Mutates() {
@@ -69,7 +79,16 @@ func (a *actor) execute(c cmdMsg) agent.Ack {
 		// waits or is decided cannot be crossed at the commit.
 		b.policy = c.caller.Policy
 	}
-	ack := a.decide(c, b)
+	if isForceStop(cmd) && !a.foreignLog {
+		return a.forceStop(c, b, hash)
+	}
+	return a.conclude(c, b, hash, a.decide(c, b)), true
+}
+
+// conclude records the decision ack of command c, decided in b: a refusal
+// stores its receipt alone, anything else commits b with the receipt.
+func (a *actor) conclude(c cmdMsg, b *batch, hash string, ack agent.Ack) agent.Ack {
+	cmd := c.cmd
 	ack.Type, ack.ClientID = agent.FrameAck, cmd.ClientID
 	if ack.Code == CodeBusy {
 		return ack // nothing was decided: a retry must be carried out, not answered from a receipt
@@ -89,6 +108,9 @@ func (a *actor) execute(c cmdMsg) agent.Ack {
 		// Nothing was stored, the receipt included: a retry with the same
 		// clientId is carried out normally.
 		return nack(cmd, CodeBusy, "the change could not be saved: "+err.Error())
+	}
+	if len(b.outbox) > 0 {
+		a.wantRunner = true // a line for the agent: a wait for the runner is cut short
 	}
 	return ack
 }
@@ -277,11 +299,9 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 
 // decideInterrupt asks the agent to stop the active run. The run ends when
 // the agent reports the turn over; with no run active there is nothing to do.
+// A forced stop never comes here: execute hands it to forceStop.
 func (a *actor) decideInterrupt(c cmdMsg, b *batch) agent.Ack {
 	cmd := c.cmd
-	if cmd.Force {
-		return nack(cmd, CodeInvalid, "force stop is not available yet; use a normal stop")
-	}
 	active := b.t.ActiveRunID
 	if active == "" {
 		return agent.Ack{OK: true}

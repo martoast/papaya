@@ -18,7 +18,8 @@
 //
 // A process that breaks the approval protocol (the adapter's Update.Fatal) is
 // retired: what was not yet handed to it is cancelled, it is stopped, and work
-// continues in a new process.
+// continues in a new process. A person's forced stop (forcestop.go) retires
+// the process the same way and ends its run cancelled.
 //
 // A run executes at an effective permission mode, capped by what its sender
 // may run; only a person on an enrolled device may run full access, and the
@@ -27,7 +28,7 @@
 // Not here yet (later slices): HTTP and WebSocket handlers, attachments, the
 // policy gate and revocation barrier of 12 T7, idle hints to the runner (12
 // R6), agent-to-agent messaging, git checkpoints, MCP tools, the model
-// catalog, force stop, queue editing, the history paging endpoint, a way out
+// catalog, queue editing, the history paging endpoint, a way out
 // of a thread whose runner log was replaced, and coalescing of streaming text
 // on a timer (the Claude adapter's Flush is called after every line instead).
 package threads

@@ -472,9 +472,6 @@ func TestInterrupt(t *testing.T) {
 	th := h.create(p)
 	a1 := h.send(th.ID, "sleep 40")
 	h.waitPlayerAt(p, recordingIndex(t, "04-interrupt", "control_request/interrupt"))
-	if ack := h.do(alice, agent.ClientCommand{Type: agent.CmdRunInterrupt, ThreadID: th.ID, Force: true}); ack.Code != CodeInvalid {
-		t.Fatalf("force stop: %+v", ack)
-	}
 	ack := h.mustDo(alice, agent.ClientCommand{Type: agent.CmdRunInterrupt, ThreadID: th.ID})
 	if ack.RunID != a1.RunID {
 		t.Fatalf("interrupt ack: %+v", ack)
