@@ -439,8 +439,13 @@ const (
 	// valid person session: the page offers "Confirm it is you", then
 	// reconnects.
 	ApprovalConfirm = "confirm"
-	// ApprovalOtherDevice: this device can never approve (it runs agents, or
-	// is not enrolled): the page points to an enrolled device.
+	// ApprovalEnrol: this device is not enrolled but could be (it runs no
+	// agents and the caller is an admin): the page offers "Enrol this
+	// device", which needs a one-time code from the operator command.
+	ApprovalEnrol = "enrol"
+	// ApprovalOtherDevice: this device can never approve here (it runs
+	// agents, or it is not enrolled and the caller cannot enrol it): the page
+	// points to an enrolled device, or to an admin.
 	ApprovalOtherDevice = "other_device"
 	// ApprovalPaused: approvals are off for the whole install until an
 	// admin resolves something (an unverified machine): no device can
