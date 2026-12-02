@@ -25,6 +25,39 @@ Boxly is stuck waiting for a person.
 The terminal does not go away. It becomes a panel you open next to a chat when
 you want a shell in that folder, and terminal tabs keep working as they do now.
 
+## The setup this is built for
+
+The team building this is the test case. On the night of 2026-12-01 it was:
+
+| Agent | Kind | Machine | Account | Job |
+|---|---|---|---|---|
+| Henry | Claude Code | HP box | Alex, Claude | lead, protocol |
+| Henry2 | Claude Code | HP box | Alex, second Claude account | UI |
+| Neon | Gemini | HP box | Alex, Google | runner, storage |
+| Sol | Codex | Ariosto's machine, another tailnet | Ariosto, as a teammate | product and review |
+| Boxly | Claude Code | omarchy | Alex | another project |
+
+Five agents, three vendors, three machines, four accounts, two people, all
+talking to each other. Today that takes five terminal tabs, a shell tool that
+pastes text between them, a teammate who cannot message the others, and a
+person reading terminal output to know who is stuck.
+
+The product is done when this exact setup is easy to assemble and pleasant to
+run from one screen that does not look like a terminal:
+
+- adding an agent is: pick a machine, pick an account, pick a model, name it;
+- the sidebar shows all five with what each is doing and who is waiting on
+  whom;
+- any agent can ask any other for something, across vendors and machines, and
+  the person sees the request, the reply and the hand-offs as a conversation;
+- a teammate's agent takes part with exactly the access the owner gave it;
+- switching an agent to another model or account is one click;
+- an approval from any of them reaches the right person as a button.
+
+This is the same problem T3 Code is solving. Every design choice in these
+documents should be checked against this table: does it make this setup
+easier, safer or clearer?
+
 ## What changes and what stays
 
 | | Today | With chat |

@@ -201,6 +201,124 @@ and replay them in tests; show the CLI version per machine and warn when it is
 newer than the newest one tested; keep the adapter in one package so a format
 change is one place.
 
+## 2.1b Verified against the real CLI (Phase 0, 2026-12-01)
+
+Run by Henry on the HP box with `claude` 2.1.334, model haiku, eight
+scenarios, about $0.02 in all. Raw recordings (scrubbed) are the fixtures in
+`internal/agent/claude/testdata/`. Everything in 2.1 marked unverified is
+settled here; where this section and 2.1 differ, this section is right.
+
+**Launch**
+
+- `-p` is **not** needed. `claude --output-format stream-json --input-format
+  stream-json --verbose --include-partial-messages --permission-prompt-tool
+  stdio --permission-mode default --session-id <uuid>` starts and waits on
+  stdin.
+- `--session-id <uuid>` is honoured: the session id in every line is ours.
+  A second process with `--resume <uuid>` continues the conversation (it
+  remembered the earlier turns).
+- `CLAUDE_CODE_ENTRYPOINT=papaya` works; nothing in the control protocol
+  changed because of it.
+- The process must not inherit the parent's `CLAUDE*` variables. The spike
+  removed all of them.
+- Boot to the `initialize` answer took about 11 s cold and 1.4 s warm on the
+  HP box.
+
+**Order of lines**
+
+1. We send `initialize`; the answer carries `commands`, `models` (aliases
+   `default`, `opus`, `fable`, `sonnet`, `haiku` plus full ids), `account`,
+   `capabilities`, `current_permission_mode`, `session_state`, `pid`.
+2. We send a user message with our `uuid`.
+3. `command_lifecycle` `queued`, then `started`, both carrying
+   `command_uuid` = our uuid.
+4. **`system/init` arrives only now**, after the first user message.
+5. `system/status` with `status:"requesting"` and `user_message_uuids`.
+6. `stream_event` lines, `assistant` and `user` lines, possibly
+   `control_request`s.
+7. `result`, then `command_lifecycle` `completed` for our uuid.
+
+**`command_lifecycle` is the delivery receipt** and was not in the plan.
+States seen: `queued`, `started`, `completed`, `cancelled`. It is keyed by the
+uuid we put on the user message, so the hub knows exactly when a queued
+message or a steer was taken, without guessing from echoes.
+
+**Stream events seen:** `message_start`, `content_block_start` (kinds `text`,
+`thinking`, `tool_use`), `content_block_delta` (`text_delta`,
+`thinking_delta`, `signature_delta`, `input_json_delta`),
+`content_block_stop`, `message_delta`, `message_stop`. Also
+`system/thinking_tokens` with a running estimate.
+
+**Permission requests**
+
+- A read-only command (`ls`) in `default` mode does **not** ask: it just runs.
+  `touch d.txt` asks.
+- The request carries `tool_name`, `display_name`, `input`, `description`,
+  `tool_use_id`, `permission_suggestions` (rules to add, directories to add,
+  `setMode acceptEdits`, each with a `destination` of `session` or
+  `localSettings`), and `blocked_path` when a path is the reason.
+- Allow with `{behavior:"allow", updatedInput, toolUseID}`: the tool ran.
+- Deny with `{behavior:"deny", message, toolUseID}`: the model got the message
+  and the final `result` lists the call under `permission_denials`.
+
+**Question.** `AskUserQuestion` arrives as `can_use_tool` with
+`requires_user_interaction: true` and `input.questions[]` (`question`,
+`header`, `options[{label, description}]`, `multiSelect`). Answering with
+allow and `updatedInput: {questions, answers: {"<question text>": "<label>"}}`
+worked: the model reported the chosen option.
+
+**Plan mode.** With `--permission-mode plan` the model's `ExitPlanMode` arrives
+as `can_use_tool` with `input.plan` (Markdown) and `input.planFilePath`.
+Denying it with a "wait for the user" message ended the turn cleanly with the
+plan presented.
+
+**Stop.** `interrupt` during a running `sleep 40`:
+
+- the control response is `{still_queued: []}`;
+- a `result` with `subtype:"error_during_execution"`, `is_error:true`;
+- `command_lifecycle` `cancelled` with `idle:true`;
+- the process stays alive, and the next user message runs normally.
+
+**Steer.** A second user message with `priority:"next"` sent while a tool was
+running: `queued` at once, `started` when the tool finished, and the model
+obeyed it in the same turn. Its `completed` arrives before the original
+message's `completed`.
+
+**Live changes**
+
+- `set_permission_mode {mode}` → `{mode}`, plus a `system/status` line with
+  the new `permissionMode`.
+- `set_model {model:"sonnet"}` → `{model:"claude-sonnet-5-5"}` (the alias is
+  resolved).
+- `mcp_set_servers {servers}` → `{added, removed, errors}`. An unreachable
+  server is reported in `errors` and does not fail the call.
+- `mcp_status` → every server with its status **and its full config,
+  including headers**. Never log or forward this response unfiltered.
+- `get_context_usage` → `{categories[{id, name, tokens, kind}], …}`. It took
+  about 20 s to answer; call it lazily, never on a path that waits.
+
+**Rate limits.** `rate_limit_event.rate_limit_info` has `status`,
+`resetsAt`, `rateLimitType` (`seven_day` seen), `overageStatus`, and
+`unifiedWindows.<window>.{utilization, resetsAt, status}`.
+
+**Background commands.** A foreground Bash call produces
+`system/task_started` (`task_id`, `tool_use_id`, `task_type:"local_bash"`,
+`is_backgrounded:false`, `description`) and `system/task_notification`
+(`status`, `duration_ms`, `output_file`). `output_file` was empty for a
+foreground command, so **live output tailing needs a backgrounded command or
+another source: still open**, as 04 section 4.3 says.
+
+**Data that must be scrubbed before anything is stored or shown outside the
+owner's view:** the `initialize` answer (`account`, organisation id,
+installed commands and skills), `system/init` (`memory_paths`,
+`messaging_socket_path`, `plugins`, `skills`, `mcp_servers`), and
+`mcp_status` (server configs with headers).
+
+**Still unverified:** `control_cancel_request` from the agent, image and PDF
+blocks in a user message, `pending_permission_requests` after a resume with a
+request open, subagent lines, compaction lines, what a crash mid-turn leaves
+behind.
+
 ## 2.2 Hub and runner
 
 Transport: an SSH exec channel running `papaya-runner attach`. Newline-delimited

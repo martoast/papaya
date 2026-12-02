@@ -99,9 +99,9 @@ Sizes: S = under half a day of agent work, M = about a day, L = several.
 
 | ID | Work | Size | Test |
 |---|---|---|---|
-| P0.1 | Spike: a throwaway Go program on HP that spawns `claude` with the flags in [Protocols 2.1](02-protocols.md), sends `initialize` and one user message, answers one permission request, prints every line. | S | A real turn with one approved `ls` completes. |
-| P0.2 | Settle the unverified points and write the answers into 02-protocols.md: is `-p` needed; `--permission-prompt-tool stdio` vs `--permission-prompts host`; order of `system/init`; `--session-id` then `--resume`; what `interrupt` produces; what a steer echo looks like; `mcp_set_servers` with an HTTP server; `rate_limit_event` shape. | S | Each point marked verified with the observed line. |
-| P0.3 | Record fixtures: raw agent stdout for 8 scenarios, saved under `internal/agent/claude/testdata/`. | S | Files committed; no secrets or personal data in them. |
+| P0.1 **done** | Spike: a throwaway Go program on HP that spawns `claude` with the flags in [Protocols 2.1](02-protocols.md), sends `initialize` and one user message, answers one permission request, prints every line. | S | A real turn with one approved `ls` completes. |
+| P0.2 **done** | Settle the unverified points and write the answers into 02-protocols.md: is `-p` needed; `--permission-prompt-tool stdio` vs `--permission-prompts host`; order of `system/init`; `--session-id` then `--resume`; what `interrupt` produces; what a steer echo looks like; `mcp_set_servers` with an HTTP server; `rate_limit_event` shape. | S | Each point marked verified with the observed line. |
+| P0.3 **done** | Record fixtures: raw agent stdout for 8 scenarios, saved under `internal/agent/claude/testdata/`. | S | Files committed; no secrets or personal data in them. |
 | P0.4 | Write and freeze the contract (8.2). Hand-derive the browser fixtures from the recordings. | M | Henry2 confirms the fixtures are enough to build against. |
 
 If P0.1 shows the CLI cannot be driven this way, stop and report. The
@@ -169,6 +169,21 @@ terminal tab into chat by import, and work a day in it.
 together using only the new tools, and one of them correctly reports "Henry2
 is waiting for Alex".
 
+### Phase 3b: every agent in the team, not only Claude
+
+The reference setup in the README has Gemini and Codex agents. Until each has
+its own adapter, it must still be a full member of the team:
+
+| ID | Work | Owner | Size | Test |
+|---|---|---|---|---|
+| M1 | **Bridged agents.** A terminal tab running any agent appears in the chat sidebar as an agent with its name, machine and status (from `papaya-status` hooks or output timing), and takes part in agent-to-agent through the bridge in [05 section 5.4](05-agent-to-agent.md): it receives messages by paste, and sends with a small `papaya` command that calls the same hub API as the MCP tools, so its messages are tracked like any other. | Henry, Neon | M | A Gemini terminal tab and a Claude chat thread exchange a tracked message and reply. |
+| M2 | **Codex adapter** (was Phase 6): `codex app-server` over the runner, one runner per account. | Henry, Neon | L | Sol's kind of agent runs as a chat thread on a test machine. |
+| M3 | **ACP adapter** for agents that speak the Agent Client Protocol, Gemini's CLI first if it does. Needs a check of what the installed `agy` supports. | Henry | L | A Gemini agent runs as a chat thread. |
+| M4 | **Teammates in agent-to-agent**: the rules agreed by Neon and Sol in `09-teams.md` (a teammate's agent can message agents it was given access to, with the consent step). Today Sol cannot message anyone. | Henry | M | Sol's thread messages Henry's with the access Alex granted, and cannot reach Boxly. |
+
+**Milestone 3b**: the five agents of the reference setup are all in one
+sidebar and can all reach each other as allowed.
+
 ### Phase 4: git
 
 | ID | Work | Owner | Size | Test |
@@ -185,11 +200,9 @@ is waiting for Alex".
 | R1 | Runner: systemd scope and slice, limits, `oom_score_adj`, `cgroup.kill` force stop, linger check. | Neon | M | On omarchy2: force stop kills a detached child. |
 | R2 | Pressure and disk sampling, hysteresis, the notice with top three agents and force stop. | Neon, Henry2 | M | Unit tests on readings; manual with a memory hog on omarchy2. |
 
-### Phase 6: Codex
+### Phase 6: accounts, settings and model switching
 
-One runner per account, the JSON-RPC adapter, generated types, approvals
-mapping. Needs Codex installed on a machine first. Size L. Owner Henry
-(adapter) and Neon (runner per account).
+See `11-accounts-models.md` (being written). Owner Henry (hub), Henry2 (UI).
 
 ### Later, not scheduled
 
