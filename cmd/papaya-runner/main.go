@@ -187,9 +187,15 @@ func cmdStart(stateDir string, args []string, stdin io.Reader, stdout io.Writer)
 	pw.Close()
 	_ = child.Process.Release()
 
-	readyRaw, err := io.ReadAll(io.LimitReader(pr, 64<<10))
+	readyRaw, oversize, err := readLineLimited(bufio.NewReaderSize(pr, 4096), 64<<10)
 	if err != nil {
+		if errors.Is(err, io.EOF) && len(readyRaw) == 0 {
+			return errors.New("runner daemon exited before becoming ready")
+		}
 		return fmt.Errorf("wait for runner ready: %w", err)
+	}
+	if oversize {
+		return errors.New("runner ready response exceeded 64 KiB limit")
 	}
 	if len(readyRaw) == 0 {
 		return errors.New("runner daemon exited before becoming ready")
@@ -221,6 +227,9 @@ func cmdServe(stateDir string, args []string, stdin io.Reader) error {
 		return err
 	}
 
+	// Re-enable CLOEXEC on fd 3 (cleared by parent's ExtraFiles) so the spawned
+	// agent child never inherits the ready pipe write end.
+	syscall.CloseOnExec(3)
 	readyFile := os.NewFile(3, "ready")
 	reportReady := func(ok bool, meta Meta, errMsg string) {
 		if readyFile == nil {
