@@ -365,3 +365,97 @@ real tailnet) and were not run.
   now refuses a handshake with no Origin. 2.3 should say so.
 - `internal/agent/wire.go` has no frame type for `pong` (only the constant);
   the hub sends `{"type":"pong"}`.
+
+## Second revision, answering reviews/chat-core-b7-5f9aa03.md
+
+Merged `origin/chat` first (no conflicts). Scope as narrowed by
+`reviews/b7-scope-ruling.md`. Every change below was checked by undoing it
+alone: the named tests then fail, and pass again with it restored (the undo
+list and its results are under "Commands and results" below).
+
+| Finding | Change | Tests |
+|---|---|---|
+| 1. Commit under revoked authority | `internal/threads`: every batch of a mutating command, and the announcement of a new thread, carries `ExpectPolicy = caller.Policy`; the store's refusal answers `forbidden` "your access changed ... retry" with **no receipt**, so the retry is decided for a caller built afresh. Expiry: the manager checks `MayApprove` with its own clock when it builds the decision (unchanged, now tested while a command waits). `internal/httpapi/chat_policy.go`: every change of who may do what (team, machines, join, device enrol and removal, ending a live session, a machine quarantined, a changed identity accepted) takes the gate's write side, **bumps the policy version first**, refuses with 503 and applies nothing if that fails, then applies. Thread creation re-authorises after its remote lookups (visibility and role through the member rules, `MayApprove` for full access, policy version unchanged) under the gate's read side held across the claim and the creation. | threads: TestADecisionCannotCommitUnderARevokedPolicy, TestASendCannotCommitUnderARevokedPolicy, TestCreateThreadRefusedUnderARevokedPolicy. httpapi: TestADecisionHeldBeforeItsCommitDiesWithTheAuthority (member removed, device removed, session revoked: no answer, no receipt, no outbox row), TestADecisionWaitingWhileItsSessionExpiresIsRefused, TestACreationHeldInItsLookupDiesWithTheAuthority (the three, plus session expired: no thread, no claim), TestAFailedPolicyBumpRefusesTheChange |
+| 2. Revoked socket drains frames | `hub.Socket.SendGuarded`: an optional guard the single writer asks at dequeue, immediately before the bytes; terminal frames carry none. `chat_guard.go`: snapshots, events, stream, synced, sidebar rows, acks carrying run/item/answerer and command status are queued with the policy generation they were authorised under; same generation costs one atomic load; a newer one re-checks principal and visibility (cached per generation); a failed frame is dropped and its subscription ends `forbidden` (the sidebar resends a snapshot). | hub: TestAGuardIsAskedAtDequeueAndDropsTheFrame. httpapi: TestQueuedFramesOfARemovedMemberAreNeverWritten, TestQueuedFramesOfAThreadNoLongerVisibleAreNeverWritten (writer stalled on the snapshot, an event queued behind it; bytes inspected) |
+| 3. First enrolment | `setup/bootstrap.go`: single-use enrolment code (256 random bits, SHA-256 stored in its own file beside the settings, bound to one login, 15 min, constant-time compare, removed on use). `Bootstrap.Consumed` (settings v3) is set by the first enrolment and kept when the last device is removed; from then on team and machine writes need an approving session, devices or not. Codes are issued only by `papaya chat-enrol-code` on the hub host. | setup: TestAnEnrolmentCodeWorksOnceForItsLoginBeforeItExpires, TestRemovingTheLastDeviceKeepsTheBootstrapConsumed, TestAVersionTwoFileWithDevicesHasUsedItsBootstrap. httpapi: TestTheFirstDeviceAndWhoMayEnrolLater (direct self-enrolment, other login, replay, expired), TestRemovingTheLastDeviceDoesNotReopenTheBootstrap (then recovery works once). cmd: TestTheOperatorCommandIssuesAnAuditedSingleUseCode |
+| 4. Unresolved workers | `chat_nodes.go`, `tsnode/identify.go`: each configured target (setup machines, PAPAYA_HOSTS, terminal tab hosts, thread machines) has a persisted verified identity from the endpoint actually dialled: the tailnet's WhoIs of the reached address (node id), or, outside the tailnet, the address and SSH host key. A dial or status answer alone never classifies a target. Rule below. | TestAnUnresolvedTargetQuarantinesApprovals, TestAnEnrolledWorkerReachedThroughAnAliasIsAWorker, TestAVerifiedTargetWhoseEndpointChangesIsQuarantinedAgain, TestAnEnrolledDeviceMadeAMachineIsAWorkerAtOnce; tsnode: TestAHostIsIdentifiedByTheAddressItWasDialledAt; setup: TestMachineIDsSayExactlyOneThing |
+| 5. Account claim | One canonical target from the verified identity (the setup machine with that node id, else the host first recorded for it) is the account resolution's machine and the thread's `Machine`; the claim is keyed on the identity itself (`node:<id>`, or `ssh:<hostkey>@<address>`) and the resolved uid. Claim last, with a journal (`chat/claims-pending.json`): a failed creation is reported at once (log, audit `machine.claim.stranded`), a crash is found by `Chat.CheckClaims` at start. Accounts used by another person's terminal tabs are refused. Single-person pilot, below. | TestNameAndAddressAliasesAreOneTarget, TestTerminalTabsOfOtherOwnersMakeAnAccountShared, TestAFailedCreationAfterItsClaimIsReportedAndRecovers, TestThePilotRefusesASecondPerson, TestThePilotTurnsChatOffWithASecondPerson; config: TestChatIsOffUnlessAskedFor |
+| SHOULD a | With chat on, `PUT /api/team` and `PUT /api/setup/machines` need the page's Origin. Exception: `POST /api/setup/join` is run from a shell on the joining machine (no browser, so no Origin) and can only add or describe that machine, which makes it a worker. | TestTeamAndMachineChangesNeedThePageEvenWithASession |
+| SHOULD b | `threads.Config.Visible` narrows the manager; the hub passes its rule (`Chat.Visible`). A hidden thread, and a hidden thread's request, answer exactly as missing ones. | threads: TestAHiddenThreadAnswersAsAMissingOne |
+
+`internal/threads/rules_test.go` asserted `ExpectPolicy == 0` for a decision,
+which is the defect; it now asserts the caller's version.
+
+**The finding-4 rule (strict).** While any configured target has no verified
+identity, or was verified and now answers differently (other node, address
+or host key: `Changed`), no device may approve anywhere, sessions already
+minted included, and no thread can be created on that target. Otherwise a
+device is a worker exactly when its node id is the verified node id of a
+configured target; every alias of that node is the same node. New targets
+are identified inline the first time they are needed (retried at most every
+30 s while failing), all targets again every 10 minutes, after every save of
+the machine list, and on demand (`POST /api/chat/machines/verify`). A
+re-verification that finds a different answer quarantines the target as a
+policy change; only an admin's `{"accept": [hosts]}` takes the new identity,
+from an enrolled device with a live session whose node is neither a
+configured machine's (old identities counted) nor one of the new identities:
+the one decision that must pass through the quarantine.
+
+**Recovery procedure (lost last device, or the first enrolment).** On the
+hub host, as the user Papaya runs as: `papaya chat-enrol-code [-login L]
+[-ttl 15m]` (in a container: `docker exec <container> papaya
+chat-enrol-code`). It reads the state directory from the same environment
+as the server, binds the code to the login Papaya was signed in with
+(recorded at start; `-login` for a tagged node), appends
+`device.enrol.code.issue` to the audit trail (if that fails the code is
+withdrawn), and prints the code on its own terminal. On the phone, signed in
+to the tailnet as that login, `PUT /api/chat/devices/<own node id>` with
+`{"label": ..., "proof": "<code>"}` enrols it once. The server never prints
+a code; at start it prints only the instruction to run the command.
+
+**The pilot gate.** `PAPAYA_CHAT=1` requires `PAPAYA_CHAT_PILOT=single-person`
+(config validation). `pilotOnePerson` in `chat_caps.go` is the one place it
+is enforced: chat is on only while exactly one authorised human principal
+exists across the admin list and the team (a tag admin counts as unknown
+people). A team save that adds anyone is refused (409) while chat is
+enabled; if the settings reach two people any other way (a reload, an edit,
+a start), every chat route answers 503 "chat is off", open sockets end on
+their next frame, queued frames are dropped, and terminals are untouched.
+Full T3 for several people (shared terminal accounts, new terminal access to
+a claimed account, reassignment) is out of this candidate. The built-in
+account resolver still refuses, so no thread is created on a real hub yet.
+
+**Contract requests** (not edited here):
+
+- `store.Store`: create a thread and claim its account in one transaction
+  (`Batch.Claim *MachineClaim{Machine, Identity, Owner}` applied by a
+  `CreateThread(ctx, t, Batch)`), or at least
+  `ReleaseMachineAccount(ctx, machine, identity, owner)` and a `created`
+  result from `ClaimMachineAccount`. Until then the journal reports; in the
+  single-person pilot a stranded claim belongs to the only person and their
+  retry uses it (tested).
+- `agent.Capabilities`: `CreateThread bool` and a reason, so the hello frame
+  says when creation is off (the route refuses with a message meanwhile).
+- `internal/runner`: the runner writer's equivalent of the dequeue check
+  (12 T7) before an outbox row is handed to the runner, and a check that the
+  endpoint dialled for real work still matches the verified identity.
+
+**Limits that remain.** A changed identity is detected by re-verification
+(every 10 minutes, on a machine save, on demand), not at each SSH dial of a
+terminal tab (`internal/sshx` was out of scope). Frames already handed to the
+connection before a revocation took the gate are not recalled (12 T7). The
+dequeue check holds the gate's read side for the check, not across the
+network write, so a stalled client cannot stall a revocation. A machine
+re-verified as a new node does not record the identities it had before
+`Changed`; acceptance replaces it. Sessions are still in memory.
+
+### Commands and results (second revision)
+
+Undo checks, each fix removed alone (`.undo/run.sh`, not committed), same
+container form with narrow `go test -run`: ExpectPolicy (threads and hub
+tests), bump first, creation re-authorisation, session end as a policy
+change, dequeue guard (httpapi and hub), single-use code, bootstrap
+consumed, quarantine, changed endpoint, alias, canonical target, shared
+account, second person refused, chat off, stranded claim report, Origin,
+manager visibility: every one failed its tests (exit 1), and passed again
+restored.
