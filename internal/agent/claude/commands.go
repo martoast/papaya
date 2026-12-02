@@ -165,7 +165,9 @@ func (s *session) Respond(requestID, proc string, r agent.Response) error {
 	if !ok || req.Status != agent.ReqPending || req.Proc != proc || proc != s.proc {
 		return ErrNoOpenRequest
 	}
-	asked, ok := s.reqInput[req.NativeID]
+	// What was asked is stored with the request itself and never changes, so
+	// the answer is always built from the action the person was shown.
+	asked, ok := s.reqInput[req.ID]
 	if !ok || s.requests[req.NativeID] != req {
 		return ErrNoOpenRequest
 	}

@@ -23,7 +23,7 @@ type session struct {
 
 	// hub lines logged but not yet reported written, by write id: the hub's
 	// intent. Effects are applied at the runner's "written" event (12 R1).
-	intents map[string]wireLine
+	intents map[string]intent
 
 	// the turn in progress
 	turnUUID     string            // uuid of the user message that opened it
@@ -49,6 +49,13 @@ type session struct {
 	reqInput map[string]canUseTool     // agent request id -> what it asked, for the answer
 }
 
+// intent is a hub line that is logged but not yet known to be delivered.
+type intent struct {
+	m    wireLine
+	proc string // the process it was addressed to
+	seq  int64  // its place in the log, for delivery in order
+}
+
 type block struct {
 	itemID string
 	typ    string
@@ -65,7 +72,7 @@ func newSession(t agent.Thread, w agent.Writer) *session {
 		tools: map[string]*agent.Item{}, requests: map[string]*agent.Request{},
 		reqItem: map[string]*agent.Item{}, pending: map[string]string{}, bg: map[string]bool{},
 		reqInput: map[string]canUseTool{}, byID: map[string]*agent.Request{},
-		intents: map[string]wireLine{}, interruptFor: map[string]string{},
+		intents: map[string]intent{}, interruptFor: map[string]string{},
 	}
 }
 
@@ -187,6 +194,12 @@ func (s *session) Apply(line runner.Line) ([]agent.Update, error) {
 	if line.Src == runner.SrcRunner {
 		return s.applyRunner(line)
 	}
+	// A record that belongs to another process than the running one changes
+	// nothing: output or intent of a process that has been replaced must never
+	// be attributed to its replacement.
+	if line.Proc != "" && line.Proc != s.proc {
+		return nil, nil
+	}
 	var m wireLine
 	if err := json.Unmarshal(line.Line, &m); err != nil {
 		return nil, nil // not ours to interpret; the log keeps it
@@ -194,6 +207,16 @@ func (s *session) Apply(line runner.Line) ([]agent.Update, error) {
 	if line.Src == runner.SrcHub {
 		return s.applyHub(line, m), nil
 	}
+	// The runner logs in causal order, so nothing below should find a hub line
+	// still undelivered that this agent line presupposes. If it does (a runner
+	// bug, a damaged log), deliver it first, so that no turn is ended before it
+	// was opened and no request is closed that the agent already saw answered.
+	pre := s.deliverPresupposed(line, m)
+	ups, err := s.applyAgent(line, m)
+	return append(pre, ups...), err
+}
+
+func (s *session) applyAgent(line runner.Line, m wireLine) ([]agent.Update, error) {
 	switch m.Type {
 	case "system":
 		return s.applySystem(line, m), nil
@@ -230,18 +253,95 @@ func (s *session) applyRunner(line runner.Line) ([]agent.Update, error) {
 	case runner.EventStart:
 		s.proc = ev.Proc
 	case runner.EventWritten:
-		m, ok := s.intents[ev.ID]
-		if !ok {
-			return nil, nil
+		in, ok := s.intents[ev.ID]
+		if !ok || !s.sameProc(ev.Proc) || in.proc != s.proc {
+			return nil, nil // unknown, already delivered, or for a process that is gone
 		}
 		delete(s.intents, ev.ID)
-		return s.applyWritten(line, m), nil
+		return s.applyWritten(line, in.m), nil
 	case runner.EventWriteFailed:
-		delete(s.intents, ev.ID) // never reached the agent; the exit that follows settles the rest
+		if in, ok := s.intents[ev.ID]; ok && s.sameProc(ev.Proc) && in.proc == s.proc {
+			delete(s.intents, ev.ID) // never reached the agent; the exit that follows settles the rest
+		}
 	case runner.EventExit:
+		if !s.sameProc(ev.Proc) {
+			return nil, nil // a late record of an earlier process: the running one is untouched
+		}
 		return s.applyExit(line, ev), nil
 	}
 	return nil, nil
+}
+
+// sameProc reports whether a runner record is about the running process. A
+// record that names no process is taken to be about the running one.
+func (s *session) sameProc(proc string) bool { return proc == "" || proc == s.proc }
+
+// deliverPresupposed applies hub lines that an agent line could only have
+// followed, in log order, when their "written" record has not been seen.
+func (s *session) deliverPresupposed(line runner.Line, m wireLine) []agent.Update {
+	if len(s.intents) == 0 {
+		return nil
+	}
+	var ids []string
+	need := func(match func(id string, in intent) bool) {
+		for id, in := range s.intents {
+			if in.proc == s.proc && match(id, in) {
+				ids = append(ids, id)
+			}
+		}
+	}
+	isTurn := func(in intent) bool { return in.m.Type == "user" && in.m.Priority != "next" }
+	answers := func(in intent, native string) bool {
+		if in.m.Type != "control_response" {
+			return false
+		}
+		var env struct {
+			RequestID string `json:"request_id"`
+		}
+		return json.Unmarshal(in.m.Response, &env) == nil && env.RequestID == native
+	}
+	switch m.Type {
+	case "result":
+		// a turn ended: the message that opened it and every answer given
+		// during it were received
+		need(func(_ string, in intent) bool {
+			return (isTurn(in) && !s.turnOpen) || in.m.Type == "control_response"
+		})
+	case "command_lifecycle":
+		need(func(_ string, in intent) bool { return in.m.Type == "user" && in.m.UUID == m.CommandUUID })
+	case "assistant", "stream_event":
+		if !s.turnOpen {
+			need(func(_ string, in intent) bool { return isTurn(in) })
+		}
+	case "user":
+		// a tool result: the request for that tool, if one was pending, was answered
+		var msg wireMessage
+		var blocks []wireBlock
+		if json.Unmarshal(m.Message, &msg) == nil && json.Unmarshal(msg.Content, &blocks) == nil {
+			for _, b := range blocks {
+				for native, req := range s.requests {
+					if asked, ok := s.reqInput[req.ID]; ok && asked.ToolUseID == b.ToolUseID && b.Type == "tool_result" {
+						n := native
+						need(func(_ string, in intent) bool { return answers(in, n) })
+					}
+				}
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	sort.Slice(ids, func(i, j int) bool { return s.intents[ids[i]].seq < s.intents[ids[j]].seq })
+	var out []agent.Update
+	for _, id := range ids {
+		in := s.intents[id]
+		delete(s.intents, id)
+		out = append(out, s.applyWritten(line, in.m)...)
+	}
+	note := s.item(s.id("order", fmt.Sprint(line.Seq)), pos(line.Seq, 90), agent.ItemNotice, agent.ItemCompleted,
+		agent.Notice{Level: "warn", Text: "The log reached Papaya out of order here; nothing was lost."}, line.Time)
+	note.CompletedAt = line.Time
+	return append(out, itemUpdate(note))
 }
 
 // applyExit closes everything that belonged to the process that ended, whether
@@ -254,7 +354,7 @@ func (s *session) applyExit(line runner.Line, ev runner.Event) []agent.Update {
 		out = append(out, agent.Update{TurnEnd: &agent.TurnEnd{Status: agent.RunFailed, Failure: f}})
 	}
 	s.endTurn()
-	s.intents = map[string]wireLine{}
+	s.intents = map[string]intent{}
 	s.pending = map[string]string{}
 	s.interruptFor = map[string]string{}
 	s.bg = map[string]bool{}
@@ -270,7 +370,7 @@ func (s *session) applyExit(line runner.Line, ev runner.Event) []agent.Update {
 // issued in.
 func (s *session) applyHub(line runner.Line, m wireLine) []agent.Update {
 	if line.ID != "" {
-		s.intents[line.ID] = m
+		s.intents[line.ID] = intent{m: m, proc: s.proc, seq: line.Seq}
 	}
 	if m.Type == "control_request" {
 		var r struct {
@@ -712,6 +812,19 @@ func (s *session) applyControlRequest(line runner.Line, m wireLine) []agent.Upda
 	if json.Unmarshal(m.Request, &r) != nil || r.Subtype != "can_use_tool" {
 		return nil
 	}
+	var out []agent.Update
+	if old, live := s.requests[m.RequestID]; live {
+		prev := s.reqInput[old.ID]
+		if prev.ToolName == r.ToolName && prev.ToolUseID == r.ToolUseID && string(prev.Input) == string(r.Input) {
+			return nil // the same request again: one card, one answer
+		}
+		// A different request under an id that is still open. What a stored
+		// request asks never changes, so the earlier one is closed as
+		// withdrawn and can no longer be answered; the new one gets its own
+		// identity. A decision made for the first can then never reach the
+		// second.
+		out = append(out, s.withdraw(line, m.RequestID)...)
+	}
 	req := &agent.Request{
 		// the line's sequence makes the id unique even when a later process of
 		// this thread reuses the same native request id
@@ -752,10 +865,10 @@ func (s *session) applyControlRequest(line runner.Line, m wireLine) []agent.Upda
 	}
 	req.ItemID = it.ID
 	s.requests[m.RequestID], s.reqItem[m.RequestID] = req, it
-	s.reqInput[m.RequestID] = r
+	s.reqInput[req.ID] = r
 	s.byID[req.ID] = req
 	rc := *req
-	out := []agent.Update{{Request: &rc}, itemUpdate(it)}
+	out = append(out, agent.Update{Request: &rc}, itemUpdate(it))
 	if tool, ok := s.tools[r.ToolUseID]; ok {
 		tool.Status, tool.UpdatedAt = agent.ItemWaiting, line.Time
 		out = append(out, itemUpdate(tool))
@@ -872,27 +985,32 @@ func (s *session) resolve(line runner.Line, req *agent.Request, behavior, messag
 	}
 	delete(s.requests, req.NativeID)
 	delete(s.reqItem, req.NativeID)
-	delete(s.reqInput, req.NativeID)
+	delete(s.reqInput, req.ID)
 	delete(s.byID, req.ID)
 	return append(out, agent.Update{Run: &agent.RunUpdate{Status: agent.RunRunning}})
 }
 
 // applyCancel closes a request the agent withdrew.
 func (s *session) applyCancel(line runner.Line, m wireLine) []agent.Update {
-	req, ok := s.requests[m.RequestID]
+	return s.withdraw(line, m.RequestID)
+}
+
+// withdraw closes the pending request with this native id, if there is one.
+func (s *session) withdraw(line runner.Line, native string) []agent.Update {
+	req, ok := s.requests[native]
 	if !ok {
 		return nil
 	}
 	req.Status = agent.ReqCancelled
 	out := []agent.Update{{RequestCancelled: req.ID}}
-	delete(s.byID, req.ID)
-	if it := s.reqItem[m.RequestID]; it != nil {
+	if it := s.reqItem[native]; it != nil {
 		it.Status, it.CompletedAt, it.UpdatedAt = agent.ItemCancelled, line.Time, line.Time
 		out = append(out, itemUpdate(it))
 	}
-	delete(s.requests, m.RequestID)
-	delete(s.reqItem, m.RequestID)
-	delete(s.reqInput, m.RequestID)
+	delete(s.requests, native)
+	delete(s.reqItem, native)
+	delete(s.reqInput, req.ID)
+	delete(s.byID, req.ID)
 	return out
 }
 
@@ -980,7 +1098,7 @@ func (s *session) settleOpen(line runner.Line, status agent.ItemStatus) []agent.
 		}
 		delete(s.requests, id)
 		delete(s.reqItem, id)
-		delete(s.reqInput, id)
+		delete(s.reqInput, req.ID)
 	}
 	sortUpdates(out)
 	return out

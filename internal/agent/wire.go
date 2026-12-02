@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -274,17 +275,50 @@ type Ack struct {
 	By       string `json:"by,omitempty"` // already_answered: who did
 }
 
-// Caller is who is making a request (12 T1).
+// Node roles (docs/chat/12-review-resolutions.md T1).
+const (
+	NodePerson = "person" // an enrolled device that runs no agents
+	NodeWorker = "worker" // a machine that runs agents, or any machine not enrolled
+)
+
+// Caller is who is making a request. It is built by the hub from the tailnet
+// identity of the connection and its own records, never from anything the
+// client sends.
 type Caller struct {
-	Login   string `json:"login"`
-	Admin   bool   `json:"admin"`
-	Node    string `json:"node"`    // tailnet machine the request came from
-	Worker  bool   `json:"worker"`  // that machine runs agents: it can never approve
-	Person  bool   `json:"person"`  // a passkey-backed person session is present
-	Policy  int64  `json:"policy"`  // policy version the caller was checked against
-	AgentOf string `json:"agentOf"` // set when the caller is an agent: its thread id
+	Login    string `json:"login"`
+	Admin    bool   `json:"admin"`
+	Node     string `json:"node"`     // stable tailnet node id the request came from
+	NodeRole string `json:"nodeRole"` // NodePerson only for an enrolled device; anything else is a worker
+	// SessionExpiresAt is when this caller's person session ends, in unix
+	// milliseconds; 0 when there is none.
+	SessionExpiresAt int64  `json:"sessionExpiresAt"`
+	Policy           int64  `json:"policy"`  // policy version the caller was checked against
+	AgentOf          string `json:"agentOf"` // set when the caller is an agent: its thread id
 }
 
-// MayApprove reports whether this caller may answer authority-bearing
-// requests at all. Thread-level rights are checked separately.
-func (c Caller) MayApprove() bool { return c.AgentOf == "" && !c.Worker }
+// MayApprove reports whether this caller may answer authority-bearing requests
+// at all: a person, on an enrolled device, with a person session that has not
+// expired. A login alone is never enough: an agent on a machine shares its
+// owner's login. Thread-level rights are checked separately.
+func (c Caller) MayApprove(nowMs int64) bool {
+	return c.AgentOf == "" && c.Login != "" && c.Node != "" && c.NodeRole == NodePerson && c.SessionExpiresAt > nowMs
+}
+
+// DecodeCommand is the one way a browser frame becomes a command. It is
+// strict: an unknown field, trailing data or a command that fails Validate is
+// an error, so a client and the hub can never silently disagree about a shape.
+func DecodeCommand(raw []byte) (ClientCommand, error) {
+	var c ClientCommand
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&c); err != nil {
+		return ClientCommand{}, invalid("%v", err)
+	}
+	if dec.More() {
+		return ClientCommand{}, invalid("trailing data after the command")
+	}
+	if err := c.Validate(); err != nil {
+		return ClientCommand{}, err
+	}
+	return c, nil
+}

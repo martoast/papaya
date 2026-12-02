@@ -60,7 +60,29 @@ replayed as a runner log with start and written records.
 Contract and architecture checks on a merge candidate: run when this SHA is
 accepted.
 
-### Not done in this slice
+## B5, third revision (answers reviews/chat-core-9bf2006.md and chat-core-853f683.md)
+
+| Finding | Change | Test |
+|---|---|---|
+| 9bf2006 #1. Agent output could precede the written record | The runner now logs in causal order by contract (12 Part 5, R1: one append lock across the stdin write and its written record). The adapter still converges on a log that breaks it: an agent line that presupposes an undelivered hub line delivers it first, in log order, and leaves a notice; the late written record then finds nothing to do | TestOutOfOrderLogConverges (early result; early question completion; early steer receipt), with final run and request state asserted |
+| 9bf2006 #2. Process identity was received but not checked | Agent and hub lines for another process are ignored; written and write_failed must match the intent's process; an exit for another process changes nothing | TestStaleProcessRecordsAreIgnored (7 stale records after a replacement; the live request still answerable) |
+| 9bf2006 #3. A repeated live request id could change the action behind a decision | What was asked is stored under the request's own id and never changes; an identical repeat is ignored; a conflicting repeat closes the first as withdrawn and opens a second with its own id | TestDuplicateLiveRequestID (approving the first writes nothing; the second's answer carries the second's action) |
+| 853f683 #1. A login counted as enrolment | Caller.MayApprove needs a login, a node id, the person role and an unexpired person session, and no agent identity | TestAuthority (12 denied callers: login only, unknown, worker, admin on worker, mixed-use, no session, expired, no node, no login, agent, agent claiming a person node, unrecognised role) |
+| 853f683 #2. The fixture test proved little | One strict decoder, agent.DecodeCommand (unknown fields and trailing data rejected); fixtures are checked by strict decoding into the contract's own types with required fields per frame type; missing or too few fixtures fail; expected commands in fixtures are exact, clientId included | TestDecodeCommand (9 rejected inputs), TestFixturesMatchContract, TestFixtureCheckerRejects (19 negative fixtures, one per decoding boundary) |
+
+### Evidence
+
+`gofmt -l internal/agent; go vet ./internal/agent/... && go test -race -count=1 -v ./internal/agent/...`
+in the Go 1.26 container on the hub box: gofmt prints nothing, exit 0.
+Package agent: 7 tests pass. Package agent/claude: 17 tests pass.
+
+Still open on this branch, stated plainly: recordings for PDF blocks,
+compaction, API retry, subagents and an agent-side cancel; pacing of streamed
+text (thread manager); architecture checks on a merge candidate; two new
+recordings from Phase 0b (a stdio tool server, an inline image) are made but
+not yet added to testdata.
+
+### Not done in the first slice
 
 Recordings for images, compaction, API retry, subagents, an agent-side
 cancel and a crash mid-turn (Phase 0b); pacing of streamed text (thread
