@@ -134,6 +134,22 @@ export function createConnection({ socket, reachability, clock = systemClock }) 
       }, PING_TIMEOUT_MS)
     },
 
+    /**
+     * Close and reopen now. A person session minted after the socket opened
+     * (after "confirm it is you") does not reach that socket: call this when
+     * it succeeds, and the new connection's hello carries approveHere.
+     */
+    refresh() {
+      if (disposed) return
+      cancel()
+      if (socket.state !== 'closed') {
+        closing = true
+        socket.close()
+      }
+      attempt = 0
+      attemptNow()
+    },
+
     /** Drop the backoff and try now (after a probe). */
     reconnectNow() {
       if (disposed || socket.state === 'open') return

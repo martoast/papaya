@@ -110,6 +110,11 @@ export class ChatTab {
     this.unmount.connection?.wake()
   }
 
+  /** After "confirm it is you": a new connection, so its hello says approveHere. */
+  refreshSession() {
+    this.unmount.connection?.refresh()
+  }
+
   /** Reconnect now, skipping the backoff (after a probe). */
   reconnectNow() {
     this.unmount.connection?.reconnectNow()

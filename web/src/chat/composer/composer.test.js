@@ -120,7 +120,7 @@ test('a late ack settles an unknown attempt', async () => {
 })
 
 test('command.status: applied, confirmed not applied, or no receipt (uncertain for good)', async () => {
-  const { socket, outbox, refused } = setup({ caps: ['command.status'] })
+  const { socket, outbox, refused } = setup({ caps: ['commandStatus'] })
   outbox.send('t', 'one')
   outbox.send('t', 'two')
   outbox.send('t', 'three')
@@ -138,7 +138,7 @@ test('command.status: applied, confirmed not applied, or no receipt (uncertain f
 })
 
 test('command.status with no answer: still unknown, asked again on the next open', async () => {
-  const { socket, outbox } = setup({ caps: ['command.status'] })
+  const { socket, outbox } = setup({ caps: ['commandStatus'] })
   outbox.send('t', 'one')
   socket.sent[0].reject(unknownErr())
   await tick()
@@ -155,7 +155,7 @@ test('unsettled attempts survive a reload with their client ids, and are asked a
   first.outbox.send('t', 'kept across reload')
   first.socket.sent[0].reject(unknownErr())
   await tick()
-  const second = setup({ storage, caps: ['command.status'] })
+  const second = setup({ storage, caps: ['commandStatus'] })
   assert.deepEqual(second.outbox.list('t').map((e) => [e.clientId, e.text]), [['c1', 'kept across reload']])
   assert.deepEqual(second.socket.statuses.map((s) => s.clientId), ['c1'])
   second.socket.statuses[0].resolve({ type: 'ack', clientId: 'c1', ok: true, itemId: 'u1' })
@@ -218,4 +218,35 @@ test('drafts work without storage, and with storage that throws', () => {
   const d = createDrafts({ storage: throwing, timers: instant })
   d.set('t', 'y')
   assert.equal(d.get('t'), 'y')
+})
+
+test('Send again and Edit exist only after command.status answered "no receipt"', async () => {
+  const { socket, outbox, refused } = setup({ caps: ['commandStatus'] })
+  outbox.send('t', 'one')
+  outbox.send('t', 'two')
+  socket.sent[0].reject(unknownErr())
+  socket.sent[1].reject(unknownErr())
+  await tick()
+  // Still checking: neither action does anything.
+  assert.equal(outbox.sendAgain('t', 'c1'), null)
+  socket.statuses[0].resolve({ type: 'ack', clientId: 'c1', ok: false, code: 'unknown' })
+  socket.statuses[1].resolve({ type: 'ack', clientId: 'c2', ok: false, code: 'unknown' })
+  await tick()
+  assert.deepEqual(statusOf(outbox), ['uncertain', 'uncertain'])
+  const again = outbox.sendAgain('t', 'c1')
+  assert.equal(again.clientId, 'c3', 'a new message with a new id')
+  assert.equal(socket.sent.at(-1).command.text, 'one')
+  outbox.edit('t', 'c2')
+  assert.deepEqual(refused.at(-1), ['t', 'two', ''])
+  assert.deepEqual(outbox.list('t').map((e) => e.clientId), ['c3'])
+})
+
+test('without commandStatus, Send again and Edit do nothing', async () => {
+  const { socket, outbox } = setup()
+  outbox.send('t', 'one')
+  socket.sent[0].reject(unknownErr())
+  await tick()
+  assert.equal(outbox.sendAgain('t', 'c1'), null)
+  outbox.edit('t', 'c1')
+  assert.deepEqual(statusOf(outbox), ['unknown'])
 })

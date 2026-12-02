@@ -71,7 +71,7 @@ export function createOutbox({ socket, store, onRefused, storage = safeStorage()
     try {
       const keep = all()
         .filter((e) => UNSETTLED.has(e.status))
-        .map(({ clientId, threadId, text, at, status }) => ({ clientId, threadId, text, at, uncertain: status === 'uncertain' }))
+        .map(({ clientId, threadId, text, at, status, answered }) => ({ clientId, threadId, text, at, uncertain: status === 'uncertain', answered: answered === true }))
       if (keep.length) storage?.setItem(STORE_KEY, JSON.stringify(keep))
       else storage?.removeItem(STORE_KEY)
     } catch {
@@ -133,8 +133,9 @@ export function createOutbox({ socket, store, onRefused, storage = safeStorage()
       return
     }
     if (ack.code === 'unknown') {
-      // The hub holds no receipt: never arrived, or the receipt expired.
-      update(threadId, clientId, { status: 'uncertain' })
+      // The hub holds no receipt: never arrived, or the receipt expired. It
+      // answered, so the person may now decide (send again, or edit).
+      update(threadId, clientId, { status: 'uncertain', answered: true })
       return
     }
     // A stored refusal: it was not applied. The words go back.
@@ -145,7 +146,7 @@ export function createOutbox({ socket, store, onRefused, storage = safeStorage()
 
   // Ask the hub, when it can answer and the socket is open.
   const reconcile = (entry) => {
-    if (!socket.can?.('command.status') || socket.state !== 'open') return
+    if (!socket.can?.('commandStatus') || socket.state !== 'open') return
     const cur = find(entry.clientId)
     if (!cur || (cur.status !== 'unknown' && cur.status !== 'checking')) return
     update(entry.threadId, entry.clientId, { status: 'checking' })
@@ -164,7 +165,11 @@ export function createOutbox({ socket, store, onRefused, storage = safeStorage()
     const e = find(frame.clientId)
     if (e && (e.status === 'unknown' || e.status === 'checking' || e.status === 'uncertain')) settleWith(e, frame)
   })
-  // Every open: ask about attempts still unknown.
+  // Ask about attempts still unknown whenever the hub can answer: on every
+  // hello that grants commandStatus (the first frame of each connection).
+  socket.watchCapabilities?.(() => {
+    for (const e of all()) if (e.status === 'unknown') reconcile(e)
+  })
   socket.watchState((state) => {
     if (state !== 'open') return
     for (const e of all()) if (e.status === 'unknown') reconcile(e)
@@ -193,7 +198,7 @@ export function createOutbox({ socket, store, onRefused, storage = safeStorage()
     const saved = JSON.parse(storage?.getItem(STORE_KEY) ?? '[]')
     for (const e of Array.isArray(saved) ? saved : []) {
       if (!e || typeof e.clientId !== 'string' || typeof e.threadId !== 'string') continue
-      const entry = { clientId: e.clientId, threadId: e.threadId, text: String(e.text ?? ''), at: e.at ?? 0, status: e.uncertain ? 'uncertain' : 'unknown', itemId: null }
+      const entry = { clientId: e.clientId, threadId: e.threadId, text: String(e.text ?? ''), at: e.at ?? 0, status: e.uncertain ? 'uncertain' : 'unknown', answered: e.answered === true, itemId: null }
       byThread.set(e.threadId, [...list(e.threadId), entry])
     }
   } catch {
@@ -221,6 +226,27 @@ export function createOutbox({ socket, store, onRefused, storage = safeStorage()
       if (!entry) return
       onRefused(threadId, entry.text, '')
       update(threadId, clientId, { copied: true })
+    },
+
+    /**
+     * Only after the hub answered command.status with "no receipt": the person
+     * sends the text again as a new message (it may have arrived already;
+     * the row said so), or takes it back to edit.
+     */
+    sendAgain(threadId, clientId) {
+      const entry = list(threadId).find((e) => e.clientId === clientId && e.status === 'uncertain' && e.answered)
+      if (!entry || !socket.can?.('commandStatus')) return null
+      socket.forgetCommand?.(clientId)
+      remove(threadId, clientId)
+      return this.send(threadId, entry.text)
+    },
+
+    edit(threadId, clientId) {
+      const entry = list(threadId).find((e) => e.clientId === clientId && e.status === 'uncertain' && e.answered)
+      if (!entry || !socket.can?.('commandStatus')) return
+      socket.forgetCommand?.(clientId)
+      remove(threadId, clientId)
+      onRefused(threadId, entry.text, '')
     },
 
     /** The thread was closed (forbidden, not found): its attempts go, for good. */

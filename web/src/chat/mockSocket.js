@@ -41,7 +41,8 @@ export function commandMatches(expected, actual) {
 }
 
 // The fake hub and the WebSocket class that connects to it.
-function createFixtureHub({ fixture, realtime, clock }) {
+function createFixtureHub({ fixture, realtime, clock, hello = null }) {
+  let helloFrame = hello
   const frames = Array.isArray(fixture?.frames) ? fixture.frames : []
   const mismatches = []
   const received = []
@@ -200,6 +201,8 @@ function createFixtureHub({ fixture, realtime, clock }) {
         this.readyState = 1
         conn = this
         this.onopen?.({})
+        // The hub's first frame on every connection (wire.go HelloFrame).
+        if (helloFrame) deliver({ type: 'hello', capabilities: helloFrame })
         schedule()
       }, 0)
     }
@@ -227,6 +230,11 @@ function createFixtureHub({ fixture, realtime, clock }) {
     refuseNext: (ack) => overrides.push({ kind: 'refuse', ack }),
     hubSend: (frame) => deliver(frame),
     hubDrop: () => conn?.close(),
+    // A new hello on the open connection (the hub sends one when it changes).
+    setHello: (caps, { now = true } = {}) => {
+      helloFrame = caps
+      if (caps && now) deliver({ type: 'hello', capabilities: caps })
+    },
     // The lost acks arrive after all (late), from the receipts.
     releaseLostAcks: () => {
       for (const id of lost.splice(0)) if (receipts.has(id)) deliver(receipts.get(id).ack)
@@ -275,8 +283,8 @@ function createFixtureHub({ fixture, realtime, clock }) {
  *   refuseNext: (ack: object) => void, loseNextAck: (o?: {applied?: boolean}) => void,
  * }}
  */
-export function createMockSocket({ fixture, onFrame, onState, realtime = false, clock = systemClock, ackTimeoutMs, newClientId, capabilities = [] }) {
-  const hub = createFixtureHub({ fixture, realtime, clock })
+export function createMockSocket({ fixture, onFrame, onState, realtime = false, clock = systemClock, ackTimeoutMs, newClientId, hello = null }) {
+  const hub = createFixtureHub({ fixture, realtime, clock, hello })
   const socket = createSocket({
     url: 'mock://fixture',
     onFrame,
@@ -284,7 +292,6 @@ export function createMockSocket({ fixture, onFrame, onState, realtime = false, 
     clock,
     ackTimeoutMs,
     newClientId,
-    capabilities,
     WebSocketImpl: hub.FixtureWebSocket,
   })
   return Object.defineProperties(socket, {
@@ -296,6 +303,7 @@ export function createMockSocket({ fixture, onFrame, onState, realtime = false, 
     refuseNext: { value: hub.refuseNext },
     hubSend: { value: hub.hubSend },
     hubDrop: { value: hub.hubDrop },
+    setHello: { value: hub.setHello },
     releaseLostAcks: { value: hub.releaseLostAcks },
     expireReceipts: { value: hub.expireReceipts },
     mutePings: { value: hub.mutePings },

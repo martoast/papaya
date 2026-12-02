@@ -243,3 +243,24 @@ test('test controls: a refused command, a lost ack, and the receipt answering a 
   assert.equal(ack.ok, true)
   assert.deepEqual(mock.mismatches, [])
 })
+
+test('hello: capabilities are false until it arrives, cleared on close, read again on the next connection', () => {
+  const clock = createManualClock()
+  const hello = { commandStatus: true, planMode: false, steer: false, queueEdit: false, attachments: false, approveHere: true, models: ['opus', 7] }
+  const mock = createMockSocket({ fixture: { frames: [] }, clock, hello })
+  const seen = []
+  mock.watchCapabilities(() => seen.push(mock.can('approveHere')))
+  assert.equal(mock.can('commandStatus'), false, 'nothing before the hello')
+  clock.runAll()
+  assert.equal(mock.can('commandStatus'), true)
+  assert.equal(mock.can('planMode'), false)
+  assert.deepEqual(mock.models(), ['opus'], 'only string aliases')
+  mock.close()
+  assert.equal(mock.can('approveHere'), false, 'a closed connection grants nothing')
+  mock.setHello({ ...hello, approveHere: false }, { now: false })
+  mock.reopen()
+  clock.runAll()
+  assert.equal(mock.can('commandStatus'), true)
+  assert.equal(mock.can('approveHere'), false, 'the new connection has its own hello')
+  assert.deepEqual(seen, [true, false, false])
+})

@@ -80,10 +80,13 @@ export function endedText(request, item) {
 
 const keepFocus = (e) => e.preventDefault()
 
-function ApprovalButtons({ ui, request, takeDraft }) {
+/** Shown on an approval or plan where this device may not approve (12 T1). */
+export const APPROVE_ELSEWHERE = 'Approve from your phone or another enrolled device'
+
+function ApprovalButtons({ ui, request, takeDraft, approveHere }) {
   const options = Array.isArray(request.payload?.options) ? request.payload.options : []
   const has = (id) => options.length === 0 || options.some((o) => o.id === id)
-  const busy = ui.responder.state(request.id)?.phase === 'sending'
+  const busy = ui.responder.state(request.id)?.phase === 'sending' || !approveHere
   const label = (id, fallback) => options.find((o) => o.id === id)?.label || fallback
   if (request.kind === 'plan') {
     const copy = () => navigator.clipboard?.writeText(str(request.payload?.markdown)).catch(() => {})
@@ -98,6 +101,7 @@ function ApprovalButtons({ ui, request, takeDraft }) {
         <button type="button" class="chat-btn" onPointerDown={keepFocus} onClick={copy}>
           Copy
         </button>
+        {approveHere ? null : <p class="chat-meta chat-req-elsewhere">{APPROVE_ELSEWHERE}</p>}
       </div>
     )
   }
@@ -118,6 +122,7 @@ function ApprovalButtons({ ui, request, takeDraft }) {
           {label('deny', 'Deny')}
         </button>
       ) : null}
+      {approveHere ? null : <p class="chat-meta chat-req-elsewhere">{APPROVE_ELSEWHERE}</p>}
     </div>
   )
 }
@@ -174,9 +179,9 @@ export function QuestionControls({ ui, request }) {
 }
 
 /** The answering controls of a pending request (no surrounding card). */
-export function RequestControls({ ui, request, takeDraft }) {
+export function RequestControls({ ui, request, takeDraft, approveHere = false }) {
   if (request.kind === 'question') return <QuestionControls ui={ui} request={request} />
-  return <ApprovalButtons ui={ui} request={request} takeDraft={takeDraft} />
+  return <ApprovalButtons ui={ui} request={request} takeDraft={takeDraft} approveHere={approveHere} />
 }
 
 /** The card in the timeline for an approval, plan or question item. */
@@ -208,7 +213,7 @@ export function RequestCard({ entry, ctx }) {
       )}
       {pending && request && ui ? (
         <>
-          <RequestControls ui={ui} request={request} takeDraft={ctx.takeDraft} />
+          <RequestControls ui={ui} request={request} takeDraft={ctx.takeDraft} approveHere={ctx.approveHere} />
           <AnswerState ui={ui} request={request} />
         </>
       ) : (
@@ -236,7 +241,7 @@ function QuestionSummary({ entry, request }) {
 }
 
 /** The banner above the composer for the request that needs the person now. */
-export function RequestBanner({ store, threadId, ui, takeDraft }) {
+export function RequestBanner({ store, threadId, ui, takeDraft, approveHere = false }) {
   const select = useCallback((s, t) => s.selectPendingRequest(t), [])
   const request = useThreadValue(store, threadId, select)
   useRequestsUi(ui)
@@ -249,7 +254,7 @@ export function RequestBanner({ store, threadId, ui, takeDraft }) {
       <div class="chat-banner-request-body">
         <p class="chat-card-title">{title}</p>
         {request.kind !== 'question' && request.kind !== 'plan' && p.detail ? <p class="chat-banner-detail chat-inline-code">{str(p.detail).split('\n')[0]}</p> : null}
-        <RequestControls ui={ui} request={request} takeDraft={takeDraft} />
+        <RequestControls ui={ui} request={request} takeDraft={takeDraft} approveHere={approveHere} />
         <AnswerState ui={ui} request={request} />
       </div>
     </div>

@@ -328,6 +328,48 @@ dispose. `connection.spec.js` covers:
 | Should: #23 count | The jump control reads "Scroll to end · 1 queued" when messages are queued. | `review-df28b53.spec.js` |
 | Should: screen readers | `helpers/announce.js` (14.11): two polite regions used in turn, spoken once focus has been still for 250 ms, a newer message of the same kind replacing a waiting one, cleared after 7 s. It announces Sending, Queued, Sent and "The message may not have been sent"; Working, Stopping, Stopped, Finished, Failed and "Usage limit reached"; Reconnecting, "Papaya is not reachable" and "Connected again". What needs the person stays `role="alert"` where it is drawn. | `announce.test.js`; `review-df28b53.spec.js` records every text written to the regions: Sending or Sent, Queued, Stopping, Reconnecting, Connected again |
 
+## The hub's hello (origin/chat 17f6fc9)
+
+- `socket.js`: on every connection every capability is false until the
+  `hello` frame arrives. A later hello replaces them; a close clears them.
+  `can(name)` takes the contract's names (`commandStatus`, `planMode`,
+  `steer`, `queueEdit`, `attachments`, `approveHere`). `models()` returns
+  string aliases only. `watchCapabilities(fn)`.
+- Plan mode is offered only with `planMode`. The model picker lists the
+  hello's models, with Default and the thread's current model. Steer, queue
+  editing and attachments have no controls yet, so there is nothing to show.
+- Without `approveHere`, approval and plan buttons are disabled and say
+  "Approve from your phone or another enrolled device", on the card and the
+  banner. Enter and Esc do nothing for them. Typing is an ordinary message:
+  no decline placeholder, and the button says Send or Queue. Questions stay
+  answerable (not authority-bearing).
+- Uncertain sends:
+  - Send again (a new message with a new id, its tooltip warning that it may
+    have arrived) and Edit (text back, attempt dropped) appear only with
+    `commandStatus`, and only after `command.status` answered "no receipt".
+  - A stored ack settles the attempt without asking the person.
+  - Without `commandStatus`, only "Keep as draft copy".
+  - A refusal by the hub itself is an ordinary refused ack, kept as is; no
+    status is asked.
+- "Confirm it is you": `connection.refresh()` (and `ChatTab.refreshSession()`)
+  closes and reopens at once, so the new connection's hello carries
+  `approveHere`. Nothing in the page calls it yet: the enrolment step it
+  belongs to does not exist in the web app.
+- The mock sends a hello on every connection: the pilot's by default
+  (`commandStatus` and `approveHere` true, `models` opus, sonnet, haiku).
+  `&chat-caps=none` sends none, and `&chat-caps=a,b` grants only those.
+  `setHello(caps, {now})` changes it on this connection or the next.
+- Tests:
+  - `mockSocket.test.js`: false before the hello, cleared on close, the next
+    connection's own hello, non-string models dropped.
+  - `composer.test.js`: Send again and Edit only after "no receipt", nothing
+    without the capability.
+  - `hello.spec.js`: no hello, everything off; the pilot hello; approval
+    without `approveHere`; a new hello enabling approval; refresh reading the
+    next connection's hello.
+  - `review-df28b53.spec.js` updated: no receipt, then Edit, and Send again
+    with a new id.
+
 ## Next
 
 Sol's review of U1 to U4 (df28b53), then U5 to U7.

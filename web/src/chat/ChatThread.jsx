@@ -16,6 +16,23 @@ import { createAnnouncer } from './helpers/announce.js'
 
 const selectThread = (store, threadId) => store.selectThread(threadId)
 
+/** This connection's capabilities from the hub's hello (all false until it arrives). */
+export function useCapabilities(socket) {
+  const read = () => ({
+    commandStatus: socket?.can?.('commandStatus') === true,
+    planMode: socket?.can?.('planMode') === true,
+    approveHere: socket?.can?.('approveHere') === true,
+    models: socket?.models?.() ?? [],
+  })
+  const [caps, setCaps] = useState(read)
+  useEffect(() => {
+    if (!socket?.watchCapabilities) return
+    setCaps(read())
+    return socket.watchCapabilities(() => setCaps(read()))
+  }, [socket])
+  return caps
+}
+
 /** The connection's phase: open, connecting, reconnecting or unreachable. */
 export function useConnectionPhase(connection) {
   const [phase, setPhase] = useState(connection?.phase ?? 'open')
@@ -55,6 +72,7 @@ function Header({ store, threadId, onBack, stale }) {
  */
 export function ChatThread({ store, threadId, loadItem, loadHistory, socket, outbox, drafts, requestsUi, connection = null, onBack = null }) {
   const phase = useConnectionPhase(connection)
+  const caps = useCapabilities(socket)
   const stale = phase !== 'open'
   const root = useRef(null)
   useEffect(() => installTooltips(root.current), [])
@@ -109,8 +127,8 @@ export function ChatThread({ store, threadId, loadItem, loadHistory, socket, out
       <div class="chat-sr" aria-live="polite" ref={regionA} />
       <div class="chat-sr" aria-live="polite" ref={regionB} />
       <Header store={store} threadId={threadId} onBack={onBack} stale={stale} />
-      <Timeline key={threadId} store={store} threadId={threadId} loadItem={loadItem} loadHistory={loadHistory} outbox={outbox} requestsUi={requestsUi} drafts={drafts} phase={phase} />
-      {socket ? <Composer key={`c:${threadId}`} store={store} threadId={threadId} socket={socket} outbox={outbox} drafts={drafts} requestsUi={requestsUi} announce={announce} /> : null}
+      <Timeline key={threadId} store={store} threadId={threadId} loadItem={loadItem} loadHistory={loadHistory} outbox={outbox} requestsUi={requestsUi} drafts={drafts} phase={phase} caps={caps} />
+      {socket ? <Composer key={`c:${threadId}`} store={store} threadId={threadId} socket={socket} outbox={outbox} drafts={drafts} requestsUi={requestsUi} announce={announce} caps={caps} /> : null}
     </section>
   )
 }

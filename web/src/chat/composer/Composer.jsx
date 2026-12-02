@@ -39,27 +39,21 @@ export const PERM_MODES = [
 ]
 
 /**
- * The permission modes the hub can serve now. Plan mode is out of the pilot
- * (the thread manager cannot leave it yet): offered only when the socket
- * reports "plan-mode", or when the thread is already in it.
+ * The permission modes the hub can serve now. Plan mode is out of the pilot:
+ * offered only when the hello grants planMode, or the thread is already in it.
  */
 export function permModes(can, current) {
-  return PERM_MODES.filter(([v]) => v !== 'plan' || can('plan-mode') || current === 'plan')
+  return PERM_MODES.filter(([v]) => v !== 'plan' || can('planMode') || current === 'plan')
 }
 
-// The contract gives the thread's current model only; until the hub reports
-// the models a login can use (11.4), the picker offers the agent's own
-// aliases. "Default" clears the choice (11.4: never sent as a model id).
-const MODEL_ALIASES = [
-  ['', 'Default'],
-  ['opus', 'Opus'],
-  ['sonnet', 'Sonnet'],
-  ['haiku', 'Haiku'],
-]
+// The picker lists the model aliases the hub's hello offers. "Default"
+// clears the choice (11.4: never sent as a model id); the thread's own model
+// is kept in the list so the picker can show it.
+const label = (m) => m.charAt(0).toUpperCase() + m.slice(1)
 
-/** The model picker's options: the aliases, plus the thread's own model if it is not one of them. */
-export function modelOptions(current) {
-  const list = [...MODEL_ALIASES]
+/** The model picker's options: Default, the hello's models, and the thread's own model. */
+export function modelOptions(current, models = []) {
+  const list = [['', 'Default'], ...models.map((m) => [m, label(m)])]
   if (current && !list.some(([v]) => v === current)) list.splice(1, 0, [current, current])
   return list
 }
@@ -114,7 +108,7 @@ function Queue({ store, threadId, runs }) {
 /**
  * @param {{store: object, threadId: string, socket: object, outbox: object, drafts: object}} props
  */
-export function Composer({ store, threadId, socket, outbox, drafts, requestsUi = null, announce = () => {} }) {
+export function Composer({ store, threadId, socket, outbox, drafts, requestsUi = null, announce = () => {}, caps = null }) {
   const thread = useThreadValue(store, threadId, selectThread)
   const runs = useThreadValue(store, threadId, selectRuns)
   const socketState = useSocketState(socket)
@@ -134,6 +128,11 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
   const closedRef = useRef(closed)
   closedRef.current = closed
   const request = useThreadValue(store, threadId, selectPending)
+  // A question can be answered from any device; an approval or plan only where
+  // the hub says this caller may approve (12 T1). Elsewhere typing is a message.
+  const answerable = request && (request.kind === 'question' || caps?.approveHere === true) ? request : null
+  const capsRef = useRef(caps)
+  capsRef.current = caps
 
   const [text, setText] = useState(() => drafts.get(threadId))
   const [error, setError] = useState('')
@@ -209,7 +208,8 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
     setError('')
     // A reply while a request waits answers it (04 4.7): an approval or a plan
     // is declined with the text as feedback; a question takes it as the answer.
-    if (request && requestsUi) {
+    if (answerable && requestsUi) {
+      const request = answerable
       setText('')
       drafts.clear(threadId)
       const done =
@@ -306,6 +306,7 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
       if (inComposer && area.current.value !== '') return
       const st = requestsUi.responder.state(req.id)
       if (st?.phase === 'sending') return
+      if (req.kind !== 'question' && capsRef.current?.approveHere !== true) return
       if (req.kind === 'question') {
         if (DIGIT.test(e.key)) {
           e.preventDefault()
@@ -360,9 +361,9 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
 
   let placeholder = 'Ask anything'
   if (request?.kind === 'question') placeholder = 'Type your own answer, or leave this blank to use the selected option'
-  else if (request) placeholder = 'Send a message to decline and redirect the agent'
+  else if (answerable) placeholder = 'Send a message to decline and redirect the agent'
   // What the main button does now.
-  const primary = request ? (request.kind === 'question' ? 'Answer' : request.kind === 'plan' ? 'Keep planning' : 'Decline') : active ? 'Queue' : 'Send'
+  const primary = answerable ? (answerable.kind === 'question' ? 'Answer' : answerable.kind === 'plan' ? 'Keep planning' : 'Decline') : active ? 'Queue' : 'Send'
 
   return (
     <div class="chat-composer-area" ref={root}>
@@ -379,7 +380,7 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
           </p>
         ) : null}
         {/* Then what needs the person: the waiting request. */}
-        <RequestBanner store={store} threadId={threadId} ui={requestsUi} takeDraft={() => drafts.take(threadId)} />
+        <RequestBanner store={store} threadId={threadId} ui={requestsUi} takeDraft={() => drafts.take(threadId)} approveHere={caps?.approveHere === true} />
         {status === 'limited' ? (
           <p class="chat-banner chat-banner-warn" role="status">
             Usage limit reached{thread?.limitResetAt ? ` · resets at ${clockTime(thread.limitResetAt)}` : ''}
@@ -430,7 +431,7 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
               data-tip-key="model"
               onChange={(e) => change('model', e.currentTarget.value)}
             >
-              {modelOptions(thread?.model).map(([v, label]) => (
+              {modelOptions(thread?.model, caps?.models ?? []).map(([v, label]) => (
                 <option key={v} value={v}>
                   {label}
                 </option>
@@ -478,7 +479,7 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
                 type="submit"
                 class="chat-btn chat-btn-primary"
                 disabled={!text.trim() || closed !== null}
-                data-tip={request ? `${primary}, with what you typed` : active ? 'Queue: sent when the agent finishes' : 'Send'}
+                data-tip={answerable ? `${primary}, with what you typed` : active ? 'Queue: sent when the agent finishes' : 'Send'}
                 data-tip-key="send"
                 onPointerDown={keepFocus}
               >

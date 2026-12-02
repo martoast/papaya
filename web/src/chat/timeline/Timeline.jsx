@@ -193,7 +193,7 @@ const PENDING_WORDS = {
   uncertain: 'Papaya has no record of it any more. It may have been sent: check the thread before sending it again.',
 }
 
-function PendingRow({ entry, outbox, closed }) {
+function PendingRow({ entry, outbox, closed, canDecide }) {
   const sending = useDelayed(entry.status === 'sending' ? 'Sending…' : null)
   const open = PENDING_WORDS[entry.status]
   return (
@@ -205,9 +205,18 @@ function PendingRow({ entry, outbox, closed }) {
         {open ? (
           <span class="chat-pending-unknown" role="status">
             <span class="chat-meta">{open}</span>
-            {entry.copied ? (
+            {closed ? null : entry.status === 'uncertain' && entry.answered && canDecide ? (
+              <>
+                <button type="button" class="chat-link" data-tip="Sends it as a new message. It may already have arrived." onClick={() => outbox.sendAgain(entry.threadId, entry.clientId)}>
+                  Send again
+                </button>
+                <button type="button" class="chat-link" onClick={() => outbox.edit(entry.threadId, entry.clientId)}>
+                  Edit
+                </button>
+              </>
+            ) : entry.copied ? (
               <span class="chat-meta">Copy kept in the composer.</span>
-            ) : closed ? null : (
+            ) : entry.status === 'checking' ? null : (
               <button
                 type="button"
                 class="chat-link"
@@ -242,7 +251,9 @@ function connectionWords(phase, loaded, synced) {
   return null
 }
 
-export function Timeline({ store, threadId, loadItem = null, loadHistory = null, outbox = null, requestsUi = null, drafts = null, phase = 'open' }) {
+export function Timeline({ store, threadId, loadItem = null, loadHistory = null, outbox = null, requestsUi = null, drafts = null, phase = 'open', caps = null }) {
+  // Send again and Edit on an uncertain attempt need the hub to answer command.status.
+  const canDecide = caps?.commandStatus === true
   const pending = usePending(outbox, threadId)
   const entries = useThreadValue(store, threadId, selectEntries)
   const runs = useThreadValue(store, threadId, selectRuns)
@@ -292,10 +303,11 @@ export function Timeline({ store, threadId, loadItem = null, loadHistory = null,
       },
       loadItem,
       requestsUi,
+      approveHere: caps?.approveHere === true,
       // Keep planning and Deny take what the person typed as feedback.
       takeDraft: drafts ? () => drafts.take(threadId) : null,
     }),
-    [store, threadId, toggle, loadItem, requestsUi, drafts],
+    [store, threadId, toggle, loadItem, requestsUi, drafts, caps?.approveHere],
   )
 
   const scrollEl = useRef(null)
@@ -361,7 +373,7 @@ export function Timeline({ store, threadId, loadItem = null, loadHistory = null,
               {/* A sent entry stays until its committed item replaces it, so it never blinks. */}
               {closed
                 ? null
-                : pending.map((p) => <PendingRow key={`p:${p.clientId}`} entry={p} outbox={outbox} closed={closed !== null} />)}
+                : pending.map((p) => <PendingRow key={`p:${p.clientId}`} entry={p} outbox={outbox} closed={closed !== null} canDecide={canDecide} />)}
             </ol>
           </div>
           <div class="chat-spacer" ref={spacerEl} aria-hidden="true" />

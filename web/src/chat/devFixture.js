@@ -18,6 +18,17 @@ import { bigThread } from './devBigThread.js'
 
 const MAX_BIG_ROWS = 5000
 
+const CAPS = ['commandStatus', 'planMode', 'steer', 'queueEdit', 'attachments', 'approveHere']
+const PILOT = { commandStatus: true, planMode: false, steer: false, queueEdit: false, attachments: false, approveHere: true }
+const MODELS = ['opus', 'sonnet', 'haiku']
+
+function helloFor(spec) {
+  if (spec === 'none') return null
+  if (!spec) return { ...PILOT, models: MODELS }
+  const on = new Set(spec.split(','))
+  return { ...Object.fromEntries(CAPS.map((c) => [c, on.has(c)])), models: MODELS }
+}
+
 const fixtures = import.meta.glob('./fixtures/*.json', { import: 'default' })
 
 /**
@@ -40,12 +51,16 @@ export async function openFixtureTab(tabs, params, { start } = {}) {
   const fixture = await load()
   window.papayaChatStats = markdownStats
 
-  // &chat-caps=command.status,plan-mode: what the fake hub says it serves.
-  const capabilities = (params.get('chat-caps') ?? '').split(',').filter((c) => /^[a-z.-]{1,40}$/.test(c))
-  const socket = createMockSocket({ fixture, realtime: params.get('chat-realtime') !== '0', capabilities })
+  // The fake hub's hello: the pilot's by default (on an enrolled device);
+  // &chat-caps=none sends none (everything off); &chat-caps=a,b grants only those.
+  const socket = createMockSocket({ fixture, realtime: params.get('chat-realtime') !== '0', hello: helloFor(params.get('chat-caps')) })
   window.papayaChatMock = socket
   // Test hooks: re-create the view, and slow the body loader down.
-  const dev = { itemDelayMs: 0, remount: () => tabs.get(`chat-fixture-${name}`)?.remount() }
+  const dev = {
+    itemDelayMs: 0,
+    remount: () => tabs.get(`chat-fixture-${name}`)?.remount(),
+    refreshSession: () => tabs.get(`chat-fixture-${name}`)?.refreshSession(),
+  }
   window.papayaChatDev = dev
   const delayed = (fn) => async (...args) => {
     if (dev.itemDelayMs) await new Promise((r) => setTimeout(r, dev.itemDelayMs))

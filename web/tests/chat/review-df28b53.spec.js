@@ -18,9 +18,12 @@ async function sendUnknown(page, opts) {
   await expect(pending(page)).toHaveCount(1)
 }
 
-test.describe('unknown sends: without command.status (the hub today)', () => {
+// Without commandStatus: a hello that grants only approveHere.
+const NO_STATUS = '&chat-caps=approveHere'
+
+test.describe('unknown sends: without commandStatus', () => {
   test('the attempt stays uncertain; no resend, no edit; a copy can be kept and the attempt stays', async ({ page }) => {
-    await open(page, '08-composer')
+    await open(page, '08-composer', NO_STATUS)
     await sendUnknown(page, { applied: false })
     await expect(pending(page)).toContainText('May not have been sent.', { timeout: 15_000 })
     await expect(pending(page).getByRole('button', { name: /Send again|Edit|Retry/ })).toHaveCount(0)
@@ -32,7 +35,7 @@ test.describe('unknown sends: without command.status (the hub today)', () => {
   })
 
   test('a late ack settles it', async ({ page }) => {
-    await open(page, '08-composer')
+    await open(page, '08-composer', NO_STATUS)
     await sendUnknown(page, { applied: true })
     await expect(pending(page)).toContainText('May not have been sent.', { timeout: 15_000 })
     await mock(page, () => window.papayaChatMock.releaseLostAcks())
@@ -42,7 +45,7 @@ test.describe('unknown sends: without command.status (the hub today)', () => {
   })
 
   test('the unresolved attempt and its client id survive a reload', async ({ page }) => {
-    await open(page, '08-composer')
+    await open(page, '08-composer', NO_STATUS)
     await sendUnknown(page, { applied: false })
     await expect(pending(page)).toContainText('May not have been sent.', { timeout: 15_000 })
     const id = (await sends(page))[0].clientId
@@ -53,9 +56,10 @@ test.describe('unknown sends: without command.status (the hub today)', () => {
   })
 })
 
-test.describe('unknown sends: with command.status', () => {
+// The pilot's hello (the default in the test build): commandStatus true.
+test.describe('unknown sends: with commandStatus', () => {
   test('applied: the hub\'s stored ack settles it, nothing is resent', async ({ page }) => {
-    await open(page, '08-composer', '&chat-caps=command.status')
+    await open(page, '08-composer', '')
     await sendUnknown(page, { applied: true })
     await expect(pending(page)).toHaveCount(0, { timeout: 15_000 })
     const statuses = await mock(page, () => window.papayaChatMock.received.filter((c) => c.type === 'command.status'))
@@ -64,7 +68,7 @@ test.describe('unknown sends: with command.status', () => {
   })
 
   test('confirmed not delivered (a stored refusal): the text comes back with the reason', async ({ page }) => {
-    await open(page, '08-composer', '&chat-caps=command.status')
+    await open(page, '08-composer', '')
     await sendUnknown(page, { refused: { code: 'busy', error: 'The machine was busy.' } })
     await expect(pending(page)).toHaveCount(0, { timeout: 15_000 })
     await expect(input(page)).toHaveValue('Run the linter and tell me what it finds.')
@@ -72,16 +76,32 @@ test.describe('unknown sends: with command.status', () => {
     expect((await sends(page)).length).toBe(1)
   })
 
-  test('no receipt (never arrived, or expired): uncertain for good, said so', async ({ page }) => {
-    await open(page, '08-composer', '&chat-caps=command.status')
+  test('no receipt (never arrived, or expired): uncertain, said so; only then Send again and Edit', async ({ page }) => {
+    await open(page, '08-composer', '')
     await sendUnknown(page, { applied: false })
     await expect(pending(page)).toContainText('Papaya has no record of it any more.', { timeout: 15_000 })
-    await expect(pending(page).getByRole('button', { name: /Send again|Edit|Retry/ })).toHaveCount(0)
+    expect(await mock(page, () => window.papayaChatMock.received.filter((c) => c.type === 'command.status').length)).toBe(1)
+    // Edit takes the text back and drops the attempt.
+    await pending(page).getByRole('button', { name: 'Edit' }).click()
+    await expect(pending(page)).toHaveCount(0)
+    await expect(input(page)).toHaveValue('Run the linter and tell me what it finds.')
     expect((await sends(page)).length).toBe(1)
   })
 
+  test('no receipt, then Send again: a new message with a new id', async ({ page }) => {
+    await open(page, '08-composer', '')
+    await sendUnknown(page, { applied: false })
+    await expect(pending(page).getByRole('button', { name: 'Send again' })).toBeVisible({ timeout: 15_000 })
+    await pending(page).getByRole('button', { name: 'Send again' }).click()
+    await expect(page.locator('.chat-row[data-type="user_message"]')).toHaveCount(1)
+    const ids = (await sends(page)).map((c) => c.clientId)
+    expect(ids.length).toBe(2)
+    expect(ids[0]).not.toBe(ids[1])
+    expect(await mock(page, () => window.papayaChatMock.mismatches)).toEqual([])
+  })
+
   test('an expired receipt after a reload: uncertain', async ({ page }) => {
-    await open(page, '08-composer', '&chat-caps=command.status')
+    await open(page, '08-composer', '')
     await sendUnknown(page, { applied: true })
     await page.reload()
     // A fresh mock holds no receipts: as after the 24 h expiry.
@@ -90,7 +110,7 @@ test.describe('unknown sends: with command.status', () => {
 })
 
 test('a closed thread: no pending material, no live control, zero commands from any path', async ({ page }) => {
-  await open(page, '08-composer')
+  await open(page, '08-composer', NO_STATUS)
   await sendUnknown(page, { applied: false })
   await expect(pending(page)).toContainText('May not have been sent.', { timeout: 15_000 })
   await input(page).fill('a draft')
@@ -123,7 +143,7 @@ test('a closed thread: no pending material, no live control, zero commands from 
 test('plan mode is offered only when the hub serves it', async ({ page }) => {
   await open(page, '01-plain-answer')
   expect(await page.locator('.chat-pick-mode option').allTextContents()).toEqual(['Supervised', 'Accept edits', 'Auto', 'Full access'])
-  await open(page, '01-plain-answer', '&chat-caps=plan-mode')
+  await open(page, '01-plain-answer', '&chat-caps=planMode')
   expect(await page.locator('.chat-pick-mode option').allTextContents()).toEqual(['Supervised', 'Accept edits', 'Auto', 'Full access', 'Plan'])
 })
 

@@ -131,3 +131,16 @@ test('a close the page asked for (dispose) schedules nothing', async () => {
   await flush()
   assert.deepEqual(socket.log, [])
 })
+
+test('refresh: close and reopen at once (a new hello), without backoff', async () => {
+  const clock = createManualClock()
+  const socket = fakeSocket()
+  const reach = fakeReach(true)
+  const c = createConnection({ socket, reachability: reach, clock })
+  c.refresh()
+  await flush()
+  assert.deepEqual(socket.log, ['close', 'reopen'])
+  clock.advance(20_000)
+  await flush()
+  assert.deepEqual(socket.log, ['close', 'reopen'], 'no second reopen from the close')
+})

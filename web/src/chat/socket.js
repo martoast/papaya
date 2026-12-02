@@ -88,12 +88,18 @@ export function createSocket({
   clock = systemClock,
   ackTimeoutMs = ACK_TIMEOUT_MS,
   newClientId = () => crypto.randomUUID(),
-  capabilities = [],
 }) {
-  // What the hub serves beyond the pilot's core (for example "command.status",
-  // "plan-mode"). Nothing reports them yet, so a production socket starts
-  // with none and every gated control stays off.
-  const caps = new Set(capabilities)
+  // What the hub serves this caller on this connection, from its hello frame
+  // (wire.go HelloFrame): commandStatus, planMode, steer, queueEdit,
+  // attachments, approveHere, models. Every connection starts with all of
+  // them false until its hello arrives; a later hello replaces them.
+  const NO_CAPS = Object.freeze({ models: Object.freeze([]) })
+  let caps = NO_CAPS
+  const capListeners = new Set()
+  const setCaps = (next) => {
+    caps = next
+    for (const fn of [...capListeners]) fn(caps)
+  }
   const statusWaiters = new Map() // clientId -> { resolve, reject, timer }
   let ws = null
   let state = 'closed'
@@ -156,6 +162,10 @@ export function createSocket({
       return
     }
     if (!frame || typeof frame.type !== 'string') return
+    if (frame.type === 'hello') {
+      const c = frame.capabilities && typeof frame.capabilities === 'object' ? frame.capabilities : {}
+      setCaps(Object.freeze({ ...c, models: Object.freeze(Array.isArray(c.models) ? c.models.filter((m) => typeof m === 'string') : []) }))
+    }
     if (frame.type === 'ack') {
       settle(frame)
       const waiter = statusWaiters.get(frame.clientId)
@@ -180,6 +190,8 @@ export function createSocket({
       waiter.reject(new CommandError('offline', 'The connection closed before Papaya answered.', { clientId }))
     }
     statusWaiters.clear()
+    // What this connection was allowed ends with it.
+    if (caps !== NO_CAPS) setCaps(NO_CAPS)
     setState('closed')
   }
 
@@ -256,9 +268,20 @@ export function createSocket({
       return [...pending].map(([clientId, { command, status }]) => ({ clientId, command, status }))
     },
 
-    /** Whether the hub serves a capability (see `capabilities`). */
+    /** Whether this connection's hello grants a capability (false until it arrives). */
     can(name) {
-      return caps.has(name)
+      return caps[name] === true
+    },
+
+    /** The model aliases the hub offers on this connection. */
+    models() {
+      return caps.models
+    },
+
+    /** Calls fn(capabilities) whenever a hello changes them, or a close clears them. */
+    watchCapabilities(fn) {
+      capListeners.add(fn)
+      return () => capListeners.delete(fn)
     },
 
     /**
@@ -268,7 +291,7 @@ export function createSocket({
      * when not connected ("offline"), or with no answer in time ("unknown").
      */
     status(clientId) {
-      if (!caps.has('command.status')) return Promise.reject(new CommandError('unsupported', 'Papaya cannot say yet.', { clientId }))
+      if (caps.commandStatus !== true) return Promise.reject(new CommandError('unsupported', 'Papaya cannot say yet.', { clientId }))
       if (state !== 'open') return Promise.reject(new CommandError('offline', 'Not connected.', { clientId }))
       if (statusWaiters.has(clientId)) return statusWaiters.get(clientId).promise
       let resolve, reject
