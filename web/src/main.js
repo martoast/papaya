@@ -706,7 +706,8 @@ async function resync() {
     // Sessions the server still has only need their socket back — and need it
     // now, not at the end of a backoff interval that may be most of a minute.
     for (const tab of tabs.all()) {
-      if (live.has(tab.id)) tab.reconnectNow()
+      // A chat tab is not a server session: its socket reconnects regardless.
+      if (live.has(tab.id) || tab.kind === 'chat') tab.reconnectNow()
     }
 
     // Sessions it has forgotten cannot be reconnected at all; the id is gone.

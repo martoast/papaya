@@ -57,6 +57,7 @@ function createFixtureHub({ fixture, realtime, clock }) {
   const deliver = (frame) => {
     const socket = conn
     if (!socket) return
+    if (frame?.threadId && Number.isFinite(frame.seq)) lastSeq.set(frame.threadId, frame.seq)
     const data = JSON.stringify(frame)
     clock.setTimeout(() => {
       if (conn === socket) socket.onmessage?.({ data })
@@ -124,6 +125,9 @@ function createFixtureHub({ fixture, realtime, clock }) {
     return {}
   }
 
+  let mutePings = 0
+  const lastSeq = new Map() // threadId -> last committed seq delivered
+
   const answer = (command, ack) => {
     receipts.set(command.clientId, { command, ack })
     deliver(ack)
@@ -165,7 +169,15 @@ function createFixtureHub({ fixture, realtime, clock }) {
       })
       return
     }
-    if (command?.type === 'ping') deliver({ type: 'pong' })
+    if (command?.type === 'ping') {
+      if (mutePings > 0) mutePings--
+      else deliver({ type: 'pong' })
+    }
+    // A subscribe after playback began is a resume (a reopened socket): the
+    // fixture holds nothing new, so the hub's answer is "synced at your cursor".
+    if (command?.type === 'thread.subscribe' && started) {
+      deliver({ type: 'thread.synced', threadId: command.threadId, seq: command.afterSeq ?? lastSeq.get(command.threadId) ?? 0 })
+    }
     if (SUBSCRIBES.has(command?.type)) start()
   }
 
@@ -204,6 +216,10 @@ function createFixtureHub({ fixture, realtime, clock }) {
     receive,
     refuseNext: (ack) => overrides.push({ kind: 'refuse', ack }),
     hubSend: (frame) => deliver(frame),
+    hubDrop: () => conn?.close(),
+    mutePings: (n = 1) => {
+      mutePings = n
+    },
     loseNextAck: ({ applied = true } = {}) => overrides.push({ kind: 'lose', applied }),
     mismatches,
     received,
@@ -262,6 +278,8 @@ export function createMockSocket({ fixture, onFrame, onState, realtime = false, 
     hubReceive: { value: hub.receive },
     refuseNext: { value: hub.refuseNext },
     hubSend: { value: hub.hubSend },
+    hubDrop: { value: hub.hubDrop },
+    mutePings: { value: hub.mutePings },
     loseNextAck: { value: hub.loseNextAck },
     waitingFor: { get: () => hub.waitingFor },
     finished: { get: () => hub.finished },

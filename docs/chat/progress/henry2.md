@@ -258,6 +258,63 @@ the agent.
 `review.spec.js` covers the keypad: hidden under a chat tab, shown under a
 terminal.
 
+### U6: sidebar
+
+| File (under `web/src/chat/`) | What it is |
+|---|---|
+| `sidebar/model.js` | Rows from the shell. Agents (named threads) come first, in pinned order then by name. Tasks follow, grouped by machine in the machines' order, newest activity first, with settled ones behind "Show settled (n)". One status per row, highest first: needs approval, needs an answer, failed, usage limit (with its reset time), working, new result, idle. Working rows and idle rows already read recede; a row that needs the person never does, and says so in words. Threads on an offline machine are marked. |
+| `sidebar/unread.js` | Unread = an idle thread whose `lastSeq` is beyond what this browser saw (localStorage, memory if blocked). The first shell ever is adopted as read. A thread is seen only while it is shown and the window is visible and focused. Found in the browser and fixed: marking the shown thread before the first shell was adopted made every other row unread. |
+| `sidebar/Sidebar.jsx` | Rows are buttons. Pressing one subscribes its thread before the click lands (04 4.12). Labels are visible for rows that need the person or carry news; otherwise they are for screen readers. The working dot is stepped and visible-only. |
+| `sidebar/NewThread.jsx` | Stub: machines from the shell with installed agents, or offline and when last seen. Esc or Close goes back and focus returns to New (checklist 19 and 20). |
+| `ChatShell.jsx` | Sidebar beside one thread. Under 640 px of window width it is one column: the sidebar is home and a thread pushes over it, with "‹ Chats" back. Switching threads re-creates the thread view (a committed navigation). A press's hold is handed to the opened thread, so it is subscribed once. |
+| `index.js` | Threads are held by count. The last 8 left behind keep their state for an instant way back, resuming from their cursor; older ones are dropped. The shell is subscribed once per socket. |
+
+Fixture `11-sidebar.json` (Go check ok): agents and tasks in every status, an
+offline machine, a settled task, two threads with content, then Echo
+finishing unseen and the queue task resuming.
+
+`sidebar.spec.js` covers:
+- the order, the labels in words, show and hide settled;
+- 70% for working and read rows, 1 for those that need the person, and the
+  shown thread is never receded;
+- unread appears, clears on opening, and stays cleared after a reload;
+- a press subscribes before the click, the click's frame and the two after
+  animate nothing, and the thread is subscribed once;
+- the new-thread screen, Esc, and focus back on New;
+- phone: back and forth, rows 44 px, no sideways scroll.
+
+Seen while testing, not chat code: for about 1.2 s after a page load, the
+theme's reveal (a view transition, `glass.css`) takes every click, terminals
+included. The test waits until the row is under the pointer.
+
+Not in the contract yet: when a thread's run started (the sidebar says
+"Working" without a time), and settle or pin commands (no row actions yet,
+so no Undo).
+
+### U7: connection
+
+| File | What it is |
+|---|---|
+| `chat/connection.js` | The chat socket's half of one reconnect policy shared with the terminals. The same backoff (500 ms doubling to 10 s, reset by an open or a wake), and the same `reachability.check()` (`/healthz`, with its deadline) before every reopen. While unreachable nothing reopens, and reachability's own poll brings it back at once. `wake()` reconnects a closed socket at once and pings an open one, replacing it if no pong comes within 3 s. |
+| `chat/tab.js`, `main.js` | The page's wake path (visible, online, focus, pageshow) already calls every tab's `wake()`; a chat tab now answers it. Resync's `reconnectNow()` reaches chat tabs too. |
+| `ChatThread.jsx`, `Timeline.jsx`, `chat.css` | Stale marking: while not open the section has `data-stale`, the header says "· not live" and its dot stops. A zero-height transient line, after 400 ms, says "Reconnecting…", "Papaya is not reachable. Showing what arrived before." or "Catching up…" (open again, not yet synced). The transcript stays on screen. |
+| `mockSocket.js` | `hubDrop()` (the hub closes the socket), `mutePings(n)`, and a resubscribe after playback began is answered `thread.synced` at the cursor, as the hub does for an empty replay. |
+
+Resume by sequence was already in socket.js (each subscribe carries the
+committed cursor) and store.js (overlays dropped, `synced` reset on any
+non-open state).
+
+`connection.test.js` covers the backoff numbers, probe before every reopen,
+nothing while unreachable then at once, ping and replace, and nothing after
+dispose. `connection.spec.js` covers:
+- a drop: marked not live, the `/healthz` probe, resubscribe with
+  `afterSeq` 11, the mark cleared, the transcript kept;
+- `/healthz` failing: the unreachable words and no resubscribe, then back
+  when it answers;
+- a dead socket found by the page's own wake;
+- an overlay discarded and a rev 1 restart shown;
+- terminal and chat through the same wake path.
+
 ## Next
 
-U6 (sidebar), then U7 (connection).
+Sol's review of U1 to U4 (df28b53), then U5 to U7.

@@ -6,11 +6,14 @@
 // thread is subscribed while at least one view shows it.
 
 import { h, render } from 'preact'
-import { ChatThread } from './ChatThread.jsx'
+import { ChatShell } from './ChatShell.jsx'
+import { createUnread } from './sidebar/unread.js'
 import { createStore } from './store.js'
 import { createOutbox } from './composer/outbox.js'
 import { createDrafts } from './composer/drafts.js'
 import { createRequestsUi } from './requests/ui.js'
+import { createConnection } from './connection.js'
+import { reachability } from '../connectivity.js'
 import './chat.css'
 
 async function getJSON(url) {
@@ -55,7 +58,15 @@ function attach(socket) {
     })
     const drafts = sharedDrafts()
     const outbox = createOutbox({ socket, store, onRefused: (threadId, text, reason) => drafts.restore(threadId, text, reason) })
-    entry = { store, holders: new Map(), outbox, drafts, requestsUi: createRequestsUi({ socket }) }
+    entry = {
+      store,
+      holders: new Map(),
+      outbox,
+      drafts,
+      requestsUi: createRequestsUi({ socket }),
+      // One reconnect owner per socket, on the page's shared policy (connection.js).
+      connection: createConnection({ socket, reachability }),
+    }
     attached.set(socket, entry)
   }
   return entry
@@ -70,41 +81,96 @@ export function storeFor(socket) {
   return attach(socket).store
 }
 
-/**
- * Mounts one chat thread into a container and subscribes to it.
- * @param {HTMLElement} container
- * @param {{socket: import('./socket.js').ChatSocket, threadId: string, loadItem?: Function|null, loadHistory?: Function|null}} options
- * @returns {() => void} unmount: removes the view and, if it was the last one
- *   showing that thread, unsubscribes and drops the thread's state.
- */
-export function mountChat(container, { socket, threadId, loadItem = fetchItem, loadHistory = fetchHistory }) {
-  const { store, holders, outbox, drafts, requestsUi } = attach(socket)
-  const count = holders.get(threadId) ?? 0
-  holders.set(threadId, count + 1)
-  // The cursor is read each time a socket opens, so a reopen resumes.
-  if (count === 0) socket.subscribeThread(threadId, () => store.selectThreadState(threadId)?.seq)
+/** How many threads left behind keep their state for a quick way back. */
+export const KEEP_RECENT = 8
 
-  render(h(ChatThread, { store, threadId, loadItem, loadHistory, socket, outbox, drafts, requestsUi }), container)
-
-  let mounted = true
-  const unmount = () => {
-    if (!mounted) return
-    mounted = false
-    render(null, container)
-    const left = holders.get(threadId) - 1
+// Subscriptions by holder count. A thread nobody shows is unsubscribed but
+// its state is kept for the last KEEP_RECENT of them (coming back shows it at
+// once and resumes from its cursor); older ones are dropped.
+function holdings(entry, socket) {
+  if (entry.hold) return entry
+  const { store, holders } = entry
+  const recent = [] // released thread ids, oldest first
+  entry.hold = (threadId) => {
+    const count = holders.get(threadId) ?? 0
+    holders.set(threadId, count + 1)
+    const at = recent.indexOf(threadId)
+    if (at >= 0) recent.splice(at, 1)
+    // The cursor is read each time a socket opens, so a reopen resumes.
+    if (count === 0) socket.subscribeThread(threadId, () => store.selectThreadState(threadId)?.seq)
+  }
+  entry.release = (threadId) => {
+    const left = (holders.get(threadId) ?? 0) - 1
     if (left > 0) {
       holders.set(threadId, left)
       return
     }
     holders.delete(threadId)
     socket.unsubscribeThread(threadId)
-    store.forget(threadId)
+    recent.push(threadId)
+    while (recent.length > KEEP_RECENT) store.forget(recent.shift())
   }
-  /** Re-creates the view only (subscription and store kept), as a navigation would. */
+  return entry
+}
+
+/**
+ * Mounts a chat window into a container: the sidebar and one thread at a
+ * time, starting with `threadId`.
+ * @param {HTMLElement} container
+ * @param {{socket: import('./socket.js').ChatSocket, threadId: string, loadItem?: Function|null, loadHistory?: Function|null}} options
+ * @returns {(() => void) & {remount: () => void}} unmount: removes the view and lets go of its thread
+ */
+export function mountChat(container, { socket, threadId, loadItem = fetchItem, loadHistory = fetchHistory }) {
+  const entry = holdings(attach(socket), socket)
+  const { store, outbox, drafts, requestsUi, connection } = entry
+  if (!entry.shell) {
+    entry.shell = true
+    socket.subscribeShell(() => store.selectShell().seq ?? undefined)
+  }
+  entry.unread ??= createUnread()
+
+  let current = null
+  const hold = (id) => entry.hold(id)
+  const release = (id) => entry.release(id)
+  const props = {
+    store,
+    socket,
+    outbox,
+    drafts,
+    requestsUi,
+    unread: entry.unread,
+    connection,
+    loadItem,
+    loadHistory,
+    initialThreadId: threadId,
+    // The shell tells which thread is shown; holding follows it.
+    onShow: (id) => {
+      if (id === current) return
+      if (id) hold(id)
+      if (current) release(current)
+      current = id
+    },
+    hold,
+    release,
+  }
+  render(h(ChatShell, props), container)
+
+  let mounted = true
+  const unmount = () => {
+    if (!mounted) return
+    mounted = false
+    render(null, container)
+    if (current) release(current)
+    current = null
+  }
+  /** Re-creates the view (subscriptions and store kept), as a navigation would. */
   unmount.remount = () => {
     if (!mounted) return
+    // The re-created shell shows the same thread: onShow sees it is current
+    // and holding does not change.
     render(null, container)
-    render(h(ChatThread, { store, threadId, loadItem, loadHistory, socket, outbox, drafts, requestsUi }), container)
+    render(h(ChatShell, { ...props, initialThreadId: current ?? threadId }), container)
   }
+  unmount.connection = connection
   return unmount
 }

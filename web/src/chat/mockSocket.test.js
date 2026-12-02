@@ -170,7 +170,9 @@ test('closing pauses playback and reopening resumes it without losing a frame', 
   assert.deepEqual(types(), ['thread.snapshot'])
   mock.reopen()
   clock.runAll()
-  assert.deepEqual(types(), ['thread.snapshot', 'thread.synced'])
+  // The page resubscribes on reopen and is answered "synced at your cursor"
+  // (a resume), then playback goes on with the fixture's own frames.
+  assert.deepEqual(types(), ['thread.snapshot', 'thread.synced', 'thread.synced'])
 })
 
 test('every fixture plays to the end when the expected commands are sent', async () => {

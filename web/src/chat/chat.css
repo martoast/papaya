@@ -93,6 +93,14 @@
 .chat-status[data-status='limited'] .chat-status-dot {
   background-color: var(--chat-status-failed);
 }
+.chat-stale-mark {
+  color: var(--chat-status-approval);
+}
+/* Not live: the status dot stops pulsing, so nothing claims to be current. */
+.chat[data-stale='true'] .chat-status-dot {
+  animation: none;
+  background-color: var(--chat-status-muted);
+}
 .chat-status[data-offline='true'] .chat-status-dot {
   background-color: var(--chat-status-muted);
   animation: none;
@@ -939,6 +947,219 @@
   }
 }
 
+/* The chat window (U6): sidebar beside one thread; one column when narrow. */
+.chat-shell {
+  display: grid;
+  grid-template-columns: 16rem minmax(0, 1fr);
+  height: 100%;
+  min-height: 0;
+}
+.chat-shell[data-narrow='true'] {
+  grid-template-columns: minmax(0, 1fr);
+}
+.chat-main {
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+}
+.chat-main-empty {
+  display: grid;
+  place-items: center;
+}
+.chat-back {
+  flex-shrink: 0;
+  min-height: 1.75rem;
+  padding: 0 0.5rem;
+}
+
+.chat-side {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0.5rem 0.5rem 1rem;
+  border-right: 1px solid var(--chat-hairline);
+  color: var(--chat-text);
+  font-size: 13px;
+}
+.chat-shell[data-narrow='true'] .chat-side {
+  border-right: 0;
+}
+.chat-side-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.25rem 0.25rem 0.5rem;
+}
+.chat-side-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.chat-side-note {
+  margin: 0.5rem 0.25rem;
+  font-size: 11px;
+  color: var(--chat-text-muted);
+}
+.chat-side-section {
+  margin: 0.75rem 0.25rem 0.25rem;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--chat-text-muted);
+}
+.chat-side-machine-head {
+  margin: 0.5rem 0.25rem 0.125rem;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--chat-text-muted);
+}
+.chat-side-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.chat-side-row {
+  display: grid;
+  grid-template-columns: 0.75rem minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 0.5rem;
+  width: 100%;
+  min-height: 2.5rem;
+  padding: 0.375rem 0.375rem;
+  border: 0;
+  border-radius: 0.5rem;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 200ms;
+}
+.chat-side-row:hover {
+  background-color: rgb(255 255 255 / 0.05);
+}
+.chat-side-row[aria-current='true'] {
+  background-color: rgb(255 255 255 / 0.09);
+}
+.chat-side-row:focus-visible {
+  outline: 2px solid var(--chat-status-answer);
+  outline-offset: -2px;
+}
+.chat-side-row:active {
+  transform: scale(0.97);
+}
+/* Calm by default: working, or idle and read, recede to 70% (14.5). */
+.chat-side-row[data-recede='true'] {
+  opacity: 0.7;
+}
+.chat-side-row[data-offline='true'] .chat-side-name {
+  color: var(--chat-text-muted);
+}
+.chat-side-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.chat-side-name,
+.chat-side-last {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-side-machine {
+  color: var(--chat-text-muted);
+  font-size: 11px;
+}
+.chat-side-last {
+  font-size: 12px;
+  color: var(--chat-text-muted);
+}
+.chat-side-label {
+  font-size: 11px;
+  white-space: nowrap;
+  padding-top: 0.0625rem;
+}
+.chat-side-icon {
+  width: 0.5rem;
+  height: 0.5rem;
+  margin-top: 0.375rem;
+  border-radius: 9999px;
+  background-color: transparent;
+}
+.chat-side-icon[data-status='approval'] {
+  background-color: var(--chat-status-approval);
+}
+.chat-side-row[data-status='approval'] .chat-side-label {
+  color: var(--chat-status-approval);
+}
+.chat-side-icon[data-status='answer'] {
+  background-color: var(--chat-status-answer);
+}
+.chat-side-row[data-status='answer'] .chat-side-label {
+  color: var(--chat-status-answer);
+}
+.chat-side-icon[data-status='failed'] {
+  background-color: var(--chat-status-failed);
+}
+.chat-side-row[data-status='failed'] .chat-side-label {
+  color: var(--chat-status-failed);
+}
+.chat-side-icon[data-status='limited'] {
+  border: 1.5px solid var(--chat-status-failed);
+}
+.chat-side-icon[data-status='working'] {
+  background-color: var(--chat-status-working);
+  animation: chat-pulse 2s steps(6) infinite;
+  animation-play-state: var(--visible-animation-state, paused);
+}
+.chat-side-icon[data-status='unread'] {
+  background-color: var(--chat-text);
+}
+.chat-side-settled {
+  margin: 0.5rem 0.25rem 0;
+}
+@media (pointer: coarse) {
+  .chat-side-row {
+    min-height: 44px;
+  }
+}
+
+.chat-new {
+  max-width: 40rem;
+  margin: 0 auto;
+  padding: 1rem;
+}
+.chat-new-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.chat-new-title {
+  margin: 0;
+  font-size: 1.125rem;
+}
+.chat-new-title:focus {
+  outline: none;
+}
+.chat-new-machines {
+  margin: 0.75rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+.chat-new-machine {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--chat-hairline);
+  border-radius: 0.5rem;
+  margin-bottom: 0.375rem;
+}
+.chat-new-machine[data-online='false'] {
+  color: var(--chat-text-muted);
+}
+
 /* Requests (U5): approval, plan and question cards and their banner. */
 .chat-req-actions {
   display: flex;
@@ -1107,6 +1328,10 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .chat-side-icon,
+  .chat-side-row {
+    animation: none;
+  }
   /* style.css shortens every transition to 0.01 ms under reduced motion,
      which still makes one for any property change of any element (the
      timeline's spacer height, for example). In the chat, nothing transitions. */

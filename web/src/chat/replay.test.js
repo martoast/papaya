@@ -86,6 +86,13 @@ const THREAD_FIXTURES = {
     runs: { r_1: 'completed' },
     requests: { a_1: 'resolved', a_2: 'cancelled', a_3: 'resolved', q_4: 'resolved', p_5: 'resolved', a_6: 'undeliverable' },
   },
+  '11-sidebar.json': {
+    status: 'idle',
+    seq: 6,
+    types: { assistant_message: 1, user_message: 1 },
+    runs: { 't_robin:r1': 'completed' },
+    requests: {},
+  },
   '07-more-items.json': {
     status: 'idle',
     seq: 15,

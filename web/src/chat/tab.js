@@ -105,8 +105,15 @@ export class ChatTab {
   }
   // Terminal key sequences from the touch keypad mean nothing to a chat.
   send() {}
-  wake() {}
-  reconnectNow() {}
+  /** The page came back: the chat socket checks itself (connection.js). */
+  wake() {
+    this.unmount.connection?.wake()
+  }
+
+  /** Reconnect now, skipping the backoff (after a probe). */
+  reconnectNow() {
+    this.unmount.connection?.reconnectNow()
+  }
   claim() {}
   sendPresence() {}
   markUserNamed() {}
