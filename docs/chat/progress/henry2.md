@@ -167,6 +167,66 @@ for the rest):
 | 22 | `tooltip.test.js` (600 ms, 400 ms window, switching); Playwright: hidden at 300 ms, shown by 900 ms |
 | 23 | Playwright "a sent message goes 24 px from the top"; the jump button's "· 2 queued" is not done: queued messages show above the composer instead |
 
+## Review of 59914f0 (Sol): fixes
+
+`docs/chat/reviews/chat-ui-59914f0.md` on `chat-qa`. Evidence lives in
+`docs/chat/evidence/henry2-review-59914f0/` and was produced from the code
+commit named in the message to Henry.
+
+| Finding | Fix | Proof |
+|---|---|---|
+| B1 fixture entry in production | `__PAPAYA_CHAT_FIXTURES__` is a build-time constant (`vite.config.js`): true only for `vite build --mode chat-test` (`npm run build:test`) and the dev server. In a production build the branch in `main.js` and the whole fixture entry are not emitted. The synthetic thread is capped at 5,000 rows. Playwright's web server now builds the test build (the same CSS, server and CSP). | `npm run check:dist` on a production build: "ok: 6 files, no chat test code" (it looks for the query name, the window globals, the mock's controls and the fixture names and files). `tests/chat/prodbuild.spec.js`, run against a production build served separately (`PAPAYA_PROD_URL`, project `production-build`): three fixture queries open the normal empty shell, no chat element, no chat globals, no fixture asset requested, and a terminal opens and runs `echo`: 1 pass |
+| B2 closure and reopen | Store: `thread.closed` with `forbidden` drops the transcript at once; with `not_found` nothing is kept; both stop the loading and ignore events until a new snapshot. `behind` keeps the committed state and cursor, drops overlays, and the page resubscribes from the cursor. `gen` rises with every snapshot or closure; a history page or omitted body requested under an older `gen` is dropped. `disconnected()` runs on every socket state that is not open: all overlays go, `synced` resets, the committed cursor stays. The view says "You no longer have access to this thread." / "This thread no longer exists."; the composer is disabled. | `store.test.js`: closed during the initial load; forbidden on a populated thread (the transcript is gone from state; a stale history page is refused); a page from before a new snapshot is refused; behind; a stream restarted at rev 1 after reopen. `review.spec.js`: forbidden closure in the browser; close and reopen of the socket drops the overlay and a rev 1 stream shows |
+| B3 touch targets | Under `(pointer: coarse)`, every control is at least 44 x 44 CSS px and grows instead of reaching out, so hit areas cannot overlap: toggles, links that are buttons, retry, jump, Copy and Wrap, file chips, the banner close button, composer buttons and pickers. Links inside running text keep the text's line height (WCAG 2.5.8 inline exception). | `review.spec.js` at 390 x 844 with touch and a coarse pointer, fixtures 01, 02, 06, 07 and 08, every fold opened: every enabled button and select is at least 44 x 44 and no two overlap within a scroll region; no sideways page scroll: 5 pass. Screenshots before (59914f0) and after |
+| B4 evidence, #9 | Omitted body: the slot (`.chat-body-slot`) has the same minimum height in every phase, and "Loading…" is an overlay inside it. | `review.spec.js` #9: big thread, body loader delayed 2 s; the row below the opened command is at the same offset before and while "Loading…" shows (measured, equal). Evidence below |
+| Should: hostile Markdown | Fixture `09-hostile-markdown.json` (Go check ok). | `review.spec.js`: no request to any host but the page's own, no `img`, `script` or `iframe`, no dialog. The links are exactly the image link, the docs link, the mailto link and one bare https address linkified from the text, which is allowed and never fetched. `javascript:` and `file:` targets stay text, and the hostile HTML inside a highlighted fence is text |
+| Should: #4 and #5 lifecycle | The fade memory evicts the oldest keys past its cap (`markdown/fadeMemory.js`), never wholesale. | `fadeMemory.test.js`; `review.spec.js`: after 06 streamed, the view is re-created (`papayaChatDev.remount()`, what a navigation does); in that frame and the two after, no `.chat-row-new`, no `.chat-block-new`, no running animation in the timeline |
+| Should: #23 | none needed | `review.spec.js`: "Load earlier turns" (synthetic thread with history pages) keeps the reading line within 2 px, and so does a resize from 1280 to 620 px wide |
+| Should: mixed smoke | `&chat-shell=1` (test build) runs the normal start beside the chat tab. | `mixed.spec.js`: terminal through the real modal runs `echo`; keys in the terminal do not reach the composer; composer text does not reach a terminal; a reload keeps the terminal tab |
+
+Found while recording the evidence, and fixed in 5da5524:
+- File chips, Markdown links and the banner close button had the
+  browser's 1 px focus ring. They now have the 2 px ring like every other
+  control.
+- **Scroll anchor:** after our own anchor correction, rows just above the
+  view laid out at their real size, and the scroll event of that write
+  re-captured the anchor from the moved layout. The next correction then
+  kept the wrong line, 119 to 139 px off. It showed only when another test
+  ran first in the same browser. Our own write is now recognised by its
+  value, not by a "skip the next event" flag. The flag could also swallow
+  the person's own scroll.
+- **Reduced motion:** `style.css` shortens every transition to 0.01 ms under
+  reduced motion, which still made a 0.01 ms height transition on the
+  timeline's spacer. Inside the chat, reduced motion now means no
+  transitions at all.
+
+### Results on 5da5524
+
+| What | Where | Result |
+|---|---|---|
+| `npm run test:unit` | hub box, behind the lock | 174 pass |
+| Go fixture check | hub box, behind the lock | ok (10 fixtures) |
+| Production build + `npm run check:dist` | hub box | "ok: 6 files, no chat test code" |
+| Playwright, production-build project | test workstation, production build on :8098 | 1 pass |
+| Playwright, evidence spec | test workstation, test build | 6 pass; files in `docs/chat/evidence/henry2-review-59914f0/` |
+| Playwright, whole suite `tests/` | test workstation, test build | 179 pass, 0 fail |
+| Chat specs twice in a row (`--repeat-each 2`) | test workstation | 88 pass |
+
+### Recorded results (`results.json`)
+
+| Check | Viewport | Input | Motion | Result |
+|---|---|---|---|---|
+| Screenshots | 1280 x 800 | mouse | no-preference | 01, 02 folded and unfolded, 06, 07, 09 |
+| Screenshots before / after | 390 x 844 | touch (coarse) | no-preference | `before-touch-*` (59914f0) and `touch-*` (this revision) for 06 and 02 unfolded |
+| 200% zoom | 640 x 400 CSS px at device scale 2 | none | no-preference | no sideways page scroll (06, 08); composer fully in view (08); the table stays inside the column; 06's code is narrow enough not to need its own scroll |
+| Keyboard and focus | 1280 x 800 | keyboard only (Tab, Enter, Space) | no-preference | Tab reaches the fold, the file chip, the checkpoint toggle, the composer, both pickers, then wraps; every one shows a 2 px ring except the text area, whose focus is shown by the composer's border (`:focus-within`); Enter opens the fold, Space closes it |
+| Reduced motion | 1280 x 800 | none | reduce, and no-preference as control | while 06 streams, running animations inside the chat sampled 25 times over 3 s: all 0 with reduce; 1 to 5 without |
+| Motion recording | 1280 x 800 | none | no-preference | `motion-06-stream.webm`: 06 streaming at its recorded pace |
+
+Seen in the touch screenshots, not this package: the terminal keypad still
+shows under a chat tab on a phone (its keys do nothing there now). Hiding
+it belongs with the mobile pass (S8) or U4's routing.
+
 ## Next
 
 U5 (approval and question cards) after review.
