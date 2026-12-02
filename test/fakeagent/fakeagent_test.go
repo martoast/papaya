@@ -123,11 +123,21 @@ func TestApprovalOraclePositiveAndNegativeCases(t *testing.T) {
 
 	t.Run("valid_allow_succeeds", func(t *testing.T) {
 		code, err, out := runApproveCase(t, func(reqID string) string {
-			return `{"type":"control_response","response":{"subtype":"success","request_id":"` + reqID + `","response":{"behavior":"allow"}}}`
+			return `{"type":"control_response","response":{"subtype":"success","request_id":"` + reqID + `","response":{"behavior":"allow","updatedInput":{"command":"touch d.txt"}}}}`
 		})
 		require.NoError(t, err)
 		require.Equal(t, 0, code)
 		require.Contains(t, out, `"type":"result"`)
+	})
+
+	t.Run("allow_missing_updatedInput_rejected_no_result", func(t *testing.T) {
+		code, err, out := runApproveCase(t, func(reqID string) string {
+			return `{"type":"control_response","response":{"subtype":"success","request_id":"` + reqID + `","response":{"behavior":"allow"}}}`
+		})
+		require.Error(t, err)
+		require.NotEqual(t, 0, code)
+		require.Contains(t, err.Error(), "updatedInput")
+		require.NotContains(t, out, `"type":"result"`)
 	})
 
 	t.Run("wrong_request_id_rejected_no_result", func(t *testing.T) {
