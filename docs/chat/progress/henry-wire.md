@@ -167,3 +167,86 @@ Consistent with `docs/chat/pilot-try-out.md` (updated: section 5).
 7. Create a thread on the machine and send a message. After any hub restart,
    approvals stay paused until the machine is verified again; confirm again
    (sessions are in memory).
+
+## Second revision, answering reviews/chat-wire-a727517.md
+
+### Blocking 1: queued work could leave through an existing attachment
+
+The T7 dequeue rule now holds at the final runner send boundary. The thread
+manager's sender asks a dispatch gate for every outbox row it takes from its
+queue (messages, steers, answers, control lines such as permission changes
+and interrupts, the initialize line), and holds what the gate returns until
+`Conn.Write` has returned its handoff result. A forced stop's `Conn.Stop` is
+not a row and does not pass the gate: stopping a process is always allowed.
+
+- `threads.Config.DispatchGate func(ctx, machine) (release, ok)`; nil keeps
+  the old behaviour. The sender calls it immediately before the row's
+  reservation (actor.go, `dispatch`), so the reservation protocol's
+  invariants are unchanged: a refused row is never reserved and never
+  written, the actor records it `undeliverable` with the reason "the machine
+  is not trusted right now" (never `unknown`, and final), adds a notice; a
+  refused answer leaves its request `undeliverable` (answered, never
+  delivered) and clears the thread's pending request; a refused turn ends its
+  run cancelled. A row a fence or cancel settled meanwhile is left alone.
+- The linearisation point is the gate's admission; it is documented in the
+  protocol comment at the top of actor.go.
+- The hub supplies it (`httpapi.Chat.DispatchGate`, wired in `chatwire.Open`):
+  it takes the read side of the policy gate and refuses while the
+  fail-closed latch holds or a start-up machine is unverified (approvals
+  paused install-wide), when chat is closing, or when the thread's machine
+  does not resolve to a record verified in this run, not quarantined and not
+  latched (`targetRecord`, the same check `DialTarget` makes). A quarantine
+  takes the write side: it is entirely before an admission (which refuses)
+  or entirely after the admitted write returned. Bound: a transition waits
+  for at most one runner write handoff per sender, which carries the runner
+  client's write deadline. Lock order: policy gate, then the identity
+  records' locks and the manager's handoff lock; the sender holds no lock
+  while waiting for the gate, and no transition calls the manager under the
+  write side.
+- When the machine is trusted again, new commands are dispatched; refused
+  rows stay undeliverable.
+- Consequence to know: while any start-up machine is unverified, every
+  thread's dispatch is refused (the commit gate already refuses every
+  command commit then).
+
+### Tests
+
+- `internal/threads/dispatch_test.go`
+  - `TestDispatchGateRefusesAQueuedAnswerAfterATransition`: an answer paused
+    just before dispatch, the gate flips to refusing under its write side,
+    release: zero `Conn.Write` for the row, nothing logged, row undeliverable
+    with the reason, request undeliverable with the answerer kept, a notice,
+    the pending request cleared; the gate flips back: a new steer is
+    delivered and the refused row stays as it was.
+  - `TestDispatchGateHoldsATransitionUntilTheWriteReturned`: an admitted
+    answer held inside `Conn.Write`; the write side cannot be taken
+    (`TryLock` false); a transition started then gets the write side only
+    after the line is in the runner's log; the next row is refused.
+- `test/chatflow/hub_test.go`
+  `TestHubQuarantineCancelsAQueuedAnswerOnALiveAttachment`, through the real
+  hub wiring (chatwire, SQLite, the SSH runner client, papaya-runner on the
+  test machine): an approval answered on a live attachment, the sender held
+  just before the gate (`chatwire.Options.BeforeDispatch`), the machine
+  quarantined by `POST /api/chat/machines/verify` with the identity source
+  naming another node (no connection dropped; the SSH dial count unchanged),
+  release: the respond row is durably undeliverable with the reason, the
+  runner's own log on the machine (read from its state directory) has no hub
+  line with that row id and no `control_response`, and the request is
+  `undeliverable`, not answered-and-delivered. `TestHubQuarantineSendsNothing`
+  (the new-dial path) is kept unchanged.
+- Undo check: with the hub's gate replaced by one that always admits,
+  `TestHubQuarantineCancelsAQueuedAnswerOnALiveAttachment` fails.
+
+### Commands and results
+
+The required command with `./internal/... ./cmd/... ./test/chatflow/...`:
+two clean full runs (`gofmt:[]`, build and vet clean, every package ok,
+`internal/threads` ~3.9-4.2 s, `test/chatflow` ~28 s, `test/arch` ok).
+Two other full runs each had one failure in runner packages this change does
+not touch (`internal/runner`
+`TestSSHConnWriteCancellationStalledSendAndSessionIsolation`; `cmd/papaya-runner`
+`TestTakeoverLinearizedWithReservedStdinDispatch`, then
+`TestStopWaitsForProcessGroupDescendantsDaemonAndFallback`), all
+timing-sensitive under the host's load; both packages passed when run again
+alone. `test/chatflow` 10 times under `-race` (`-count=10`):
+`ok test/chatflow 264.013s`.
