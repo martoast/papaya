@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -248,7 +249,7 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 	// name escape its owner.
 	uid, code, err := s.resolveAccount(ctx, target, acct)
 	if err != nil {
-		log.Printf("chat: refused a thread on %s: the account's identity is unknown: %v", canon, err)
+		log.Printf("chat: refused a thread on %s: %v", canon, err)
 		writeError(w, code, err.Error())
 		return
 	}
@@ -344,8 +345,9 @@ const (
 )
 
 // resolveAccount resolves the effective identity of acct on target over a
-// checked connection (DialTarget). code is the HTTP status of a refusal: 409
-// for a quarantined target, 503 otherwise.
+// checked connection (DialTarget) and, on the same connection, asks
+// ChatOptions.Prepare whether chat work can run there. code is the HTTP
+// status of a refusal: 409 for a quarantined target, 503 otherwise.
 func (s *Server) resolveAccount(ctx context.Context, target, acct string) (uid string, code int, err error) {
 	conn, err := s.dialTarget(ctx, target, acct)
 	if err != nil {
@@ -362,6 +364,11 @@ func (s *Server) resolveAccount(ctx context.Context, target, acct string) (uid s
 	}
 	if err != nil {
 		return "", http.StatusServiceUnavailable, err
+	}
+	if p := s.chat.opts.Prepare; p != nil {
+		if err := p.PrepareTarget(ctx, conn); err != nil {
+			return "", http.StatusServiceUnavailable, fmt.Errorf("chat cannot run on %s: %w", conn.Host, err)
+		}
 	}
 	return uid, 0, nil
 }

@@ -3,6 +3,7 @@ package httpapi_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -744,4 +745,39 @@ func TestASessionCookieFromAnotherNodeIsRefused(t *testing.T) {
 	// And it was not extended by any of it: it ends when it was minted to.
 	f.clock.advance(2 * time.Minute)
 	require.Equal(t, http.StatusForbidden, f.fullThread(rootPhone, phone, "spare"))
+}
+
+// refusingPreparer says chat work cannot run on any machine, and records the
+// connection it was asked about.
+type refusingPreparer struct {
+	mu    sync.Mutex
+	asked []string // target/user of each connection
+}
+
+func (p *refusingPreparer) PrepareTarget(_ context.Context, conn *httpapi.TargetConn) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.asked = append(p.asked, conn.Target+"/"+conn.User)
+	return errors.New("no papaya-runner for linux/riscv64")
+}
+
+// A machine chat work cannot run on (no runner binary for its platform) is a
+// clear refusal of the creation, asked on the checked connection after the
+// account is resolved, and nothing is written or claimed.
+func TestAMachineChatCannotRunOnRefusesTheCreation(t *testing.T) {
+	prep := &refusingPreparer{}
+	f := newChatFix(t, fixOpts{prepare: prep})
+	before := f.db.writes.Load()
+	code, body, _ := f.call(rootPhone, "POST", "/api/threads", map[string]string{"machine": "box", "cwd": "/w", "agent": "claude"}, "")
+	require.Equal(t, http.StatusServiceUnavailable, code)
+	require.Contains(t, string(body), "chat cannot run on box.tail0000.ts.net: no papaya-runner for linux/riscv64")
+	require.Equal(t, []string{"node:nBox/dev"}, prep.asked, "asked once, on the checked connection to the verified target")
+	require.Equal(t, before, f.db.writes.Load(), "nothing written")
+
+	ts, err := f.mem.ListThreads(t.Context(), storeAll)
+	require.NoError(t, err)
+	require.Empty(t, ts, "no thread")
+	_, claimed, err := f.mem.ClaimMachineAccount(t.Context(), "node:nBox", "uid-dev", "probe@example.com")
+	require.NoError(t, err)
+	require.True(t, claimed, "no claim was left behind")
 }

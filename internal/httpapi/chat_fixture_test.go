@@ -137,6 +137,8 @@ type fixOpts struct {
 	// noResolver leaves the chat with its built-in account resolver, which
 	// resolves nothing.
 	noResolver bool
+	// prepare is the chat's TargetPreparer (nil: none).
+	prepare httpapi.TargetPreparer
 	// threads wraps the thread service the chat uses.
 	threads func(httpapi.ThreadService) httpapi.ThreadService
 	// writeTimeout bounds a protected frame's write (0: the default).
@@ -350,7 +352,7 @@ func newChatFix(t *testing.T, o fixOpts) *chatFix {
 		o.script = echoAgent()
 	}
 	// The hub's state directory; the chat keeps its own under it, as
-	// OpenChat lays it out.
+	// internal/chatwire lays it out.
 	hubDir := t.TempDir()
 	f := &chatFix{
 		t: t, mem: memstore.New(), runners: newFakeRunners(o.script), settings: settings, settingsPath: settingsPath, opts: o,
@@ -394,7 +396,7 @@ func (f *chatFix) start() {
 		Now:     func() int64 { return f.clock.Now().UnixMilli() },
 		NewID:   func(p string) string { return fmt.Sprintf("%s-%04d", p, f.ids.Add(1)) },
 		Backoff: func(int) time.Duration { return time.Millisecond },
-		// The hub's visibility rule, as OpenChat gives it.
+		// The hub's visibility rule, as internal/chatwire gives it.
 		Visible: func(c agent.Caller, t agent.Thread) bool { return f.chat.Visible(c, t) },
 		// And its commit fence.
 		CommitGate: func(ctx context.Context) (func(), bool) { return f.chat.CommitGate(ctx) },
@@ -409,7 +411,7 @@ func (f *chatFix) start() {
 	}
 	f.chat = httpapi.NewChat(httpapi.ChatOptions{
 		Store: f.db, Manager: f.mgr, Threads: svc, Now: f.clock.Now, Identify: f.ident, Accounts: accounts,
-		Targets: f.targets, Terminals: f.terminals, StateDir: f.stateDir, SocketWriteTimeout: o.writeTimeout,
+		Targets: f.targets, Terminals: f.terminals, StateDir: f.stateDir, SocketWriteTimeout: o.writeTimeout, Prepare: o.prepare,
 		NewVerifyTicker: func(time.Duration) httpapi.Ticker { return manualTicker{f.verifyTicks} },
 		NewTicker: func(time.Duration) httpapi.Ticker {
 			c := make(chan time.Time)

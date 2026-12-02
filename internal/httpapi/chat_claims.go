@@ -212,7 +212,8 @@ type StrandedClaim struct {
 // audited) and returned. An entry leaves the journal only once it has been
 // reconciled (its thread found, or the claim reported); if reading the
 // threads fails, that entry and every one after it stay, so a later run (the
-// next start, or a retry) finds them again. OpenChat runs it.
+// next start, or a retry) finds them again. internal/chatwire runs it at
+// start.
 func (c *Chat) CheckClaims(ctx context.Context) ([]StrandedClaim, error) {
 	pending, err := c.claims.list()
 	if err != nil {

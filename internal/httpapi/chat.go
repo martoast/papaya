@@ -2,18 +2,13 @@ package httpapi
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"log"
 	"net/http"
-	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/martoast/papaya/internal/agent"
-	"github.com/martoast/papaya/internal/agent/claude"
-	"github.com/martoast/papaya/internal/runner"
 	"github.com/martoast/papaya/internal/setup"
 	"github.com/martoast/papaya/internal/store"
 	"github.com/martoast/papaya/internal/threads"
@@ -148,8 +143,6 @@ type Chat struct {
 	// open are the open chat sockets, so a device enrolled or removed can
 	// tell its own sockets at once (nudgeNode). Guarded by sockMu.
 	open map[*chatSocket]struct{}
-
-	closers []func() error
 }
 
 // Ticker is a source of ticks, as time.Ticker is.
@@ -211,9 +204,16 @@ type ChatOptions struct {
 	Terminals TerminalLister
 	// Accounts resolves the effective OS identity behind an account on a
 	// machine, the key of its owner claim (12 T3), over a connection
-	// DialTarget checked. Nil refuses every thread creation: no resolver is
-	// built into this version.
+	// DialTarget checked. Nil refuses every thread creation: the real one
+	// (internal/chatwire) runs id -u through the runner client on that
+	// connection and is given only in the single-person pilot.
 	Accounts AccountResolver
+	// Prepare, when set, checks over the same checked connection that chat
+	// work can run on the machine (for the pilot wiring: that papaya-runner
+	// is there, or that this hub has a binary for the machine's platform),
+	// after the account is resolved and before anything is claimed or
+	// written. A refusal answers the creation with 503 and its reason.
+	Prepare TargetPreparer
 	// Targets opens the SSH connections of chat work, each checked against
 	// its target's verified identity on the connection itself (DialTarget).
 	// *sshx.Pool is one. Nil: no machine can be reached for chat work, so no
@@ -235,6 +235,14 @@ type AccountResolver interface {
 	// EffectiveUser returns a stable identity (the uid) of conn.User on
 	// conn's machine, or an error when it cannot be known.
 	EffectiveUser(ctx context.Context, conn *TargetConn) (uid string, err error)
+}
+
+// TargetPreparer checks, over a connection DialTarget checked, that chat work
+// can run on the connection's machine.
+type TargetPreparer interface {
+	// PrepareTarget returns nil when work can run there, or why not, in
+	// words a person can act on.
+	PrepareTarget(ctx context.Context, conn *TargetConn) error
 }
 
 // unresolvedAccounts is the AccountResolver of a hub built without a runner
@@ -363,48 +371,9 @@ func (c *Chat) Visible(caller agent.Caller, t agent.Thread) bool {
 	return f != nil && (*f)(caller, t)
 }
 
-// OpenChat opens the chat store at <stateDir>/chat/papaya.db, with the state
-// directory as its trusted root (never a path from a request), and starts a
-// thread manager on it with the Claude adapter. Its tailnet status source is
-// the one of the Server it is enabled on. No runner client and no account
-// resolver are built into this version, so creating a thread is refused and
-// a thread that needs its agent fails visibly.
-func OpenChat(stateDir string) (*Chat, error) {
-	root, err := filepath.Abs(stateDir)
-	if err != nil {
-		return nil, fmt.Errorf("chat: state directory: %w", err)
-	}
-	st, err := store.OpenSQLiteWithOptions(filepath.Join(root, "chat", "papaya.db"), store.SQLiteOptions{TrustedRoot: root})
-	if err != nil {
-		return nil, fmt.Errorf("chat: open store: %w", err)
-	}
-	var c *Chat
-	m := threads.New(threads.Config{
-		Store:    st,
-		Adapters: map[string]agent.Adapter{agent.KindClaude: claude.Adapter{}},
-		Runners:  unavailableRunners{},
-		// c is set below, before any thread can be reached.
-		Visible: func(caller agent.Caller, t agent.Thread) bool { return c.Visible(caller, t) },
-		// Until then (Resume commits no command batch) it refuses.
-		CommitGate: func(ctx context.Context) (func(), bool) { return c.CommitGate(ctx) },
-	})
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	if err := m.Resume(ctx); err != nil {
-		m.Close()
-		st.Close()
-		return nil, fmt.Errorf("chat: resume threads: %w", err)
-	}
-	c = NewChat(ChatOptions{Store: st, Manager: m, StateDir: chatStateDir(root)})
-	c.closers = []func() error{func() error { m.Close(); return nil }, st.Close}
-	if _, err := c.CheckClaims(ctx); err != nil {
-		log.Printf("chat: check stranded account claims: %v", err)
-	}
-	return c, nil
-}
-
-// Close ends every chat socket, waits for them, and closes what OpenChat
-// opened.
+// Close ends every chat socket and the verifier, and waits for them. The
+// store and the thread manager belong to whoever built the Chat
+// (internal/chatwire closes them after this).
 func (c *Chat) Close() error {
 	c.sockMu.Lock()
 	c.closing = true
@@ -412,11 +381,7 @@ func (c *Chat) Close() error {
 	c.cancel()
 	c.sockets.Wait()
 	c.bg.Wait()
-	var errs []error
-	for _, f := range c.closers {
-		errs = append(errs, f())
-	}
-	return errors.Join(errs...)
+	return nil
 }
 
 // track adds or removes an open socket.
@@ -622,32 +587,4 @@ func (s *Server) chatRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/threads/{id}/history", s.chatOn(s.threadHistory))
 	mux.HandleFunc("GET /api/items/{id}", s.chatOn(s.getItem))
 	mux.HandleFunc("GET /ws/chat", s.chatOn(s.serveChatWS))
-}
-
-// unavailableRunners is the runner client of a hub built without one. Every
-// call fails with errNoRunnerClient, so a thread that needs its agent fails
-// at once, visibly, instead of waiting for a machine that will never answer.
-type unavailableRunners struct{}
-
-var errNoRunnerClient = errors.New("the runner client is not built into this version")
-
-var _ runner.Client = unavailableRunners{}
-
-func (unavailableRunners) EnsureBinary(context.Context, runner.Target) (string, error) {
-	return "", errNoRunnerClient
-}
-func (unavailableRunners) Start(context.Context, runner.Target, runner.Spec) error {
-	return errNoRunnerClient
-}
-func (unavailableRunners) Attach(context.Context, runner.Target, string, int64, int64) (runner.Conn, error) {
-	return nil, errNoRunnerClient
-}
-func (unavailableRunners) List(context.Context, runner.Target) ([]runner.ThreadInfo, error) {
-	return nil, errNoRunnerClient
-}
-func (unavailableRunners) Stop(context.Context, runner.Target, string, bool) error {
-	return errNoRunnerClient
-}
-func (unavailableRunners) RemoveState(context.Context, runner.Target, string) error {
-	return errNoRunnerClient
 }
