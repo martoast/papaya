@@ -484,6 +484,63 @@ func (l *EventLog) ReplayUpTo(afterSeq, maxSeq int64, fn func(runner.Line) error
 	return nil
 }
 
+// ReadLastSeqReadOnly inspects the latest event log segment in dir strictly
+// read-only (never creating files, writing log.id, or truncating torn tails)
+// so callers like `papaya-runner list` running outside runner.lock can never
+// modify or repair a live segment during a concurrent daemon append.
+func ReadLastSeqReadOnly(dir string) int64 {
+	segs, err := listSegments(dir)
+	if err != nil || len(segs) == 0 {
+		return 0
+	}
+	var lastSeq int64
+	for i := len(segs) - 1; i >= 0; i-- {
+		path := filepath.Join(dir, segs[i].name)
+		f, err := os.Open(path)
+		if err != nil {
+			continue
+		}
+		r := bufio.NewReaderSize(f, 64*1024)
+		for {
+			raw, oversize, rerr := readLineLimited(r, runner.MaxLineBytes+4096)
+			if oversize {
+				break
+			}
+			// Ignore a partial trailing line without a newline (possible live append).
+			if errors.Is(rerr, io.EOF) {
+				if len(raw) == 0 {
+					break
+				}
+				// Only count an EOF line if it is complete valid JSON; never truncate.
+				var rec runner.Line
+				if json.Unmarshal(bytes.TrimSpace(raw), &rec) == nil && rec.Seq > lastSeq {
+					lastSeq = rec.Seq
+				}
+				break
+			}
+			if rerr != nil {
+				break
+			}
+			trimmed := bytes.TrimSpace(raw)
+			if len(trimmed) == 0 {
+				continue
+			}
+			var rec runner.Line
+			if json.Unmarshal(trimmed, &rec) != nil || rec.Seq <= 0 {
+				break
+			}
+			if rec.Seq > lastSeq {
+				lastSeq = rec.Seq
+			}
+		}
+		_ = f.Close()
+		if lastSeq > 0 {
+			return lastSeq
+		}
+	}
+	return lastSeq
+}
+
 // scanSegment reads and validates one segment file on open/restart:
 //   - Sequences must be strictly contiguous (expected = l.lastSeq + 1);
 //     repeated or missing sequences fail OpenEventLog.
