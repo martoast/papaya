@@ -53,3 +53,5 @@ B5 merged in `f7f2ad0`. Build, vet, agent, SSH, hub and architecture checks pass
 B2 revision `009711e` still needs changes to dispatch fencing, process-group stop confirmation and log recovery. Only runner files were reviewed. A B2-only candidate is pending.
 
 B4 store-only candidate `1c52008` needs changes to request-state transitions, sent-state evidence, and database path preflight.
+
+B2 runner-only `983ea19` is isolated correctly. The runner code is identical to `009711e` and remains under changes requested.
