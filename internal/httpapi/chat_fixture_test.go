@@ -1,0 +1,447 @@
+package httpapi_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/stretchr/testify/require"
+	"tailscale.com/client/tailscale/apitype"
+	"tailscale.com/tailcfg"
+
+	"github.com/martoast/papaya/internal/agent"
+	"github.com/martoast/papaya/internal/agent/claude"
+	"github.com/martoast/papaya/internal/httpapi"
+	"github.com/martoast/papaya/internal/setup"
+	"github.com/martoast/papaya/internal/store"
+	"github.com/martoast/papaya/internal/threads"
+	"github.com/martoast/papaya/internal/threads/memstore"
+	"github.com/martoast/papaya/internal/tsnode"
+)
+
+// Logins used by the chat tests. Two admins, two teammates.
+const (
+	root  = "root@example.com"
+	ops   = "ops@example.com"
+	alice = "alice@example.com"
+	bob   = "bob@example.com"
+)
+
+// ident is one tailnet caller: a login on a node. The node id and name are
+// what WhoIs reports; a test can leave either out.
+type ident struct {
+	login, node, name string
+}
+
+func (i ident) WhoIs(context.Context, string) (*apitype.WhoIsResponse, error) {
+	n := &tailcfg.Node{StableID: tailcfg.StableNodeID(i.node)}
+	if i.name != "" {
+		n.Name = i.name + ".tail0000.ts.net."
+	}
+	return &apitype.WhoIsResponse{Node: n, UserProfile: &tailcfg.UserProfile{LoginName: i.login}}, nil
+}
+
+// Callers. The phones and tablets run no work; box, bobbox and desk are (or
+// become) machines Papaya runs work on.
+var (
+	rootPhone  = ident{root, "nRootPhone", "rootphone"}
+	alicePhone = ident{alice, "nAlicePhone", "alicephone"}
+	bobPhone   = ident{bob, "nBobPhone", "bobphone"}
+	rootDesk   = ident{root, "nDesk", "desk"}
+	rootBox    = ident{root, "nBox", "box"}
+)
+
+// storeAll lists every thread in the store.
+var storeAll = store.ThreadFilter{IncludeArchived: true, IncludeSettled: true}
+
+// testClock is the one clock of a fixture: the chat and the manager read it.
+type testClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *testClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *testClock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.t = c.t.Add(d)
+}
+
+// manualTicker ticks only when the test sends on it.
+type manualTicker struct{ c chan time.Time }
+
+func (m manualTicker) C() <-chan time.Time { return m.c }
+func (m manualTicker) Stop()               {}
+
+type chatFix struct {
+	t        *testing.T
+	mem      *memstore.Store
+	runners  *fakeRunners
+	mgr      *threads.Manager
+	chat     *httpapi.Chat
+	settings *setup.Store
+	clock    *testClock
+	// tickers receives the tick channel of every sidebar poller started.
+	tickers chan chan time.Time
+
+	mu      sync.Mutex
+	servers map[ident]*httptest.Server
+}
+
+type fixOpts struct {
+	script      func(json.RawMessage) []json.RawMessage
+	queueFrames int
+	queueBytes  int64
+}
+
+func newChatFix(t *testing.T, o fixOpts) *chatFix {
+	t.Helper()
+	settings, err := setup.Open(filepath.Join(t.TempDir(), "settings.json"))
+	require.NoError(t, err)
+	require.NoError(t, settings.Update(func(s *setup.Settings) {
+		s.Complete = true
+		s.Machines = []setup.Machine{
+			{Name: "box", FQDN: "box.tail0000.ts.net", User: "dev"},
+			{Name: "bobbox", FQDN: "bobbox.tail0000.ts.net", User: "bob"},
+			{Name: "spare", FQDN: "spare.tail0000.ts.net", User: "dev"},
+		}
+	}))
+	require.NoError(t, settings.SetTeam([]setup.Member{
+		{Login: alice, Machines: []string{"box", "spare"}},
+		{Login: bob, Machines: []string{"bobbox"}},
+	}, func(l string) bool { return l == root || l == ops }))
+
+	if o.script == nil {
+		o.script = echoAgent()
+	}
+	f := &chatFix{
+		t: t, mem: memstore.New(), runners: newFakeRunners(o.script), settings: settings,
+		clock:   &testClock{t: time.UnixMilli(1_800_000_000_000)},
+		tickers: make(chan chan time.Time, 64),
+		servers: map[ident]*httptest.Server{},
+	}
+	var ids atomic.Int64
+	f.mgr = threads.New(threads.Config{
+		Store: f.mem, Adapters: map[string]agent.Adapter{agent.KindClaude: claude.Adapter{}}, Runners: f.runners,
+		Now:     func() int64 { return f.clock.Now().UnixMilli() },
+		NewID:   func(p string) string { return fmt.Sprintf("%s-%04d", p, ids.Add(1)) },
+		Backoff: func(int) time.Duration { return time.Millisecond },
+	})
+	f.chat = httpapi.NewChat(httpapi.ChatOptions{
+		Store: f.mem, Manager: f.mgr, Now: f.clock.Now,
+		NewTicker: func(time.Duration) httpapi.Ticker {
+			c := make(chan time.Time)
+			select {
+			case f.tickers <- c:
+			default: // a test that starts many pollers ticks none of them
+			}
+			return manualTicker{c}
+		},
+		SocketQueueFrames: o.queueFrames, SocketQueueBytes: o.queueBytes,
+	})
+	t.Cleanup(func() {
+		f.closeServers()
+		f.chat.Close()
+		f.mgr.Close()
+	})
+	return f
+}
+
+func (f *chatFix) closeServers() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, s := range f.servers {
+		s.Close()
+	}
+}
+
+// server is the HTTP server that sees every request as coming from id. All
+// of a fixture's servers share one Chat, one store and one settings file.
+func (f *chatFix) server(id ident) *httptest.Server {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if s, ok := f.servers[id]; ok {
+		return s
+	}
+	auth := tsnode.NewAuth(id, map[string]bool{root: true, ops: true}, nil)
+	auth.SetMembers(f.settings.MemberOf)
+	api := httpapi.New(nil, auth, nil, nil, httpapi.Options{Hostname: "papaya", DefaultSSHUser: "dev"})
+	api.EnableSetup(httpapi.SetupDeps{Store: f.settings, PublicKey: "ssh-ed25519 AAAAtest papaya"})
+	api.EnableChat(f.chat)
+	s := httptest.NewServer(api.Handler())
+	f.servers[id] = s
+	return s
+}
+
+// call makes one request as id. A request that changes something carries
+// the page's Origin, as a browser would; cookie is a session token or "".
+func (f *chatFix) call(id ident, method, path string, body any, cookie string) (int, []byte, *http.Response) {
+	f.t.Helper()
+	return f.callOrigin(id, method, path, body, cookie, true)
+}
+
+func (f *chatFix) callOrigin(id ident, method, path string, body any, cookie string, origin bool) (int, []byte, *http.Response) {
+	f.t.Helper()
+	srv := f.server(id)
+	var rdr io.Reader
+	if body != nil {
+		raw, err := json.Marshal(body)
+		require.NoError(f.t, err)
+		rdr = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequest(method, srv.URL+path, rdr)
+	require.NoError(f.t, err)
+	if origin {
+		req.Header.Set("Origin", srv.URL)
+	}
+	if cookie != "" {
+		req.AddCookie(&http.Cookie{Name: "papaya_chat_session", Value: cookie})
+	}
+	resp, err := srv.Client().Do(req)
+	require.NoError(f.t, err)
+	defer resp.Body.Close()
+	out, err := io.ReadAll(resp.Body)
+	require.NoError(f.t, err)
+	return resp.StatusCode, out, resp
+}
+
+// mint makes a person session for id and returns its token.
+func (f *chatFix) mint(id ident) string {
+	f.t.Helper()
+	code, body, resp := f.call(id, "POST", "/api/chat/session", nil, "")
+	require.Equalf(f.t, http.StatusOK, code, "mint for %v: %s", id, body)
+	for _, c := range resp.Cookies() {
+		if c.Name == "papaya_chat_session" {
+			return c.Value
+		}
+	}
+	f.t.Fatal("no session cookie")
+	return ""
+}
+
+// enrol enrols node as a device, authorised by by with session cookie.
+func (f *chatFix) enrol(by ident, cookie, node string) {
+	f.t.Helper()
+	code, body, _ := f.call(by, "PUT", "/api/chat/devices/"+node, map[string]string{"label": node}, cookie)
+	require.Equalf(f.t, http.StatusOK, code, "enrol %s: %s", node, body)
+}
+
+// bootstrap enrols rootPhone as the first device and returns a session on it.
+func (f *chatFix) bootstrap() string {
+	f.t.Helper()
+	f.enrol(rootPhone, "", rootPhone.node)
+	return f.mint(rootPhone)
+}
+
+// createThread makes a thread through the API as id.
+func (f *chatFix) createThread(id ident, cookie string, spec map[string]string) agent.Thread {
+	f.t.Helper()
+	if spec["agent"] == "" {
+		spec["agent"] = agent.KindClaude
+	}
+	if spec["cwd"] == "" {
+		spec["cwd"] = "/work/project"
+	}
+	code, body, _ := f.call(id, "POST", "/api/threads", spec, cookie)
+	require.Equalf(f.t, http.StatusCreated, code, "create thread: %s", body)
+	var th agent.Thread
+	require.NoError(f.t, json.Unmarshal(body, &th))
+	return th
+}
+
+// outboxKinds lists the kinds of a thread's outbox rows.
+func (f *chatFix) outboxKinds(threadID string) []string {
+	f.t.Helper()
+	rows, err := f.mem.ListOutbox(context.Background(), threadID)
+	require.NoError(f.t, err)
+	var out []string
+	for _, r := range rows {
+		out = append(out, r.Kind)
+	}
+	return out
+}
+
+func countOf(xs []string, x string) int {
+	n := 0
+	for _, v := range xs {
+		if v == x {
+			n++
+		}
+	}
+	return n
+}
+
+func (f *chatFix) policy() int64 {
+	f.t.Helper()
+	v, err := f.mem.PolicyVersion(context.Background())
+	require.NoError(f.t, err)
+	return v
+}
+
+// putThread stores a thread directly, for tests that need many.
+func (f *chatFix) putThread(t agent.Thread) {
+	f.t.Helper()
+	require.NoError(f.t, f.mem.CreateThread(context.Background(), t))
+}
+
+// ---- a socket client ----
+
+type wsc struct {
+	t    *testing.T
+	conn *websocket.Conn
+	n    int
+}
+
+type dialOpts struct {
+	cookie  string
+	noOrig  bool
+	rcvBuf  int
+}
+
+func (f *chatFix) dial(id ident, o dialOpts) *wsc {
+	f.t.Helper()
+	c, resp, err := f.dialRaw(id, o)
+	require.NoErrorf(f.t, err, "dial: %v", resp)
+	return c
+}
+
+func (f *chatFix) dialRaw(id ident, o dialOpts) (*wsc, *http.Response, error) {
+	srv := f.server(id)
+	h := http.Header{}
+	if !o.noOrig {
+		h.Set("Origin", srv.URL)
+	}
+	if o.cookie != "" {
+		h.Set("Cookie", "papaya_chat_session="+o.cookie)
+	}
+	d := *websocket.DefaultDialer
+	if o.rcvBuf > 0 {
+		d.NetDial = func(network, addr string) (net.Conn, error) {
+			nd := net.Dialer{Control: func(_, _ string, rc syscall.RawConn) error {
+				var serr error
+				err := rc.Control(func(fd uintptr) {
+					serr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF, o.rcvBuf)
+				})
+				if err != nil {
+					return err
+				}
+				return serr
+			}}
+			return nd.Dial(network, addr)
+		}
+	}
+	conn, resp, err := d.Dial("ws"+strings.TrimPrefix(srv.URL, "http")+"/ws/chat", h)
+	if err != nil {
+		return nil, resp, err
+	}
+	f.t.Cleanup(func() { conn.Close() })
+	return &wsc{t: f.t, conn: conn}, resp, nil
+}
+
+func (w *wsc) send(v any) {
+	w.t.Helper()
+	raw, ok := v.(string)
+	if !ok {
+		b, err := json.Marshal(v)
+		require.NoError(w.t, err)
+		raw = string(b)
+	}
+	require.NoError(w.t, w.conn.WriteMessage(websocket.TextMessage, []byte(raw)))
+}
+
+// frame is one decoded frame, kept raw too.
+type frame struct {
+	Type     string          `json:"type"`
+	ClientID string          `json:"clientId"`
+	OK       bool            `json:"ok"`
+	Code     string          `json:"code"`
+	Error    string          `json:"error"`
+	ThreadID string          `json:"threadId"`
+	Seq      int64           `json:"seq"`
+	Event    json.RawMessage `json:"event"`
+	Thread   json.RawMessage `json:"thread"`
+	Threads  []agent.Thread  `json:"threads"`
+	raw      []byte
+}
+
+// next reads the next frame, failing after ten seconds.
+func (w *wsc) next() frame {
+	w.t.Helper()
+	w.conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	_, data, err := w.conn.ReadMessage()
+	require.NoError(w.t, err)
+	var fr frame
+	require.NoErrorf(w.t, json.Unmarshal(data, &fr), "%s", data)
+	fr.raw = data
+	return fr
+}
+
+// until reads frames until one matches, and returns it.
+func (w *wsc) until(match func(frame) bool) frame {
+	w.t.Helper()
+	for {
+		fr := w.next()
+		if match(fr) {
+			return fr
+		}
+	}
+}
+
+func (w *wsc) ack(clientID string) frame {
+	w.t.Helper()
+	return w.until(func(fr frame) bool { return fr.Type == agent.FrameAck && fr.ClientID == clientID })
+}
+
+// do sends a command with a fresh clientId and returns its ack.
+func (w *wsc) do(cmd map[string]any) frame {
+	w.t.Helper()
+	w.n++
+	id := fmt.Sprintf("c%d-%d", time.Now().UnixNano(), w.n)
+	cmd["clientId"] = id
+	w.send(cmd)
+	return w.ack(id)
+}
+
+// pendingRequest sends a message on th and waits for the approval the agent
+// asks for, on a subscription of w.
+func (w *wsc) pendingRequest(threadID string) agent.Request {
+	w.t.Helper()
+	w.send(map[string]any{"type": agent.CmdThreadSubscribe, "threadId": threadID})
+	ack := w.do(map[string]any{"type": agent.CmdMessageSend, "threadId": threadID, "text": "go"})
+	require.Truef(w.t, ack.OK, "send: %s", ack.raw)
+	for {
+		fr := w.until(func(fr frame) bool { return fr.Type == agent.FrameThreadEvent && fr.ThreadID == threadID })
+		var ev struct {
+			Kind    string          `json:"kind"`
+			Payload json.RawMessage `json:"payload"`
+		}
+		require.NoError(w.t, json.Unmarshal(fr.Event, &ev))
+		if ev.Kind != agent.EventRequest {
+			continue
+		}
+		var req agent.Request
+		require.NoError(w.t, json.Unmarshal(ev.Payload, &req))
+		if req.Status == agent.ReqPending {
+			w.send(map[string]any{"type": agent.CmdThreadUnsubscribe, "threadId": threadID})
+			return req
+		}
+	}
+}
