@@ -1,6 +1,14 @@
 // Package runner is the frozen contract between the hub and papaya-runner
 // (docs/chat/02-protocols.md section 2.2). Drafted by Neon, 2026-12-01.
 // It imports nothing from Papaya.
+//
+// Idle rule (12 R6): the runner closes an agent only when the last idle_ok hint
+// it received was true and IdleCloseSec has passed since. With the last hint
+// false, or none ever received, it never closes on its own.
+//
+// Write ids come from the hub's outbox (12 R1). The runner ignores an id it has
+// already applied, including after its own restart, by reading ids back from
+// its log.
 package runner
 
 import (
@@ -15,9 +23,6 @@ const (
 
 	// DefaultIdleCloseSec is the hub-hinted idle timeout when idle_ok is true.
 	DefaultIdleCloseSec = 600
-
-	// DefaultDetachedIdleSec is the runner's safety timeout when no hub is attached.
-	DefaultDetachedIdleSec = 3600
 )
 
 var (
@@ -58,15 +63,14 @@ type ScopeSpec struct {
 
 // Spec is passed as JSON on stdin to `papaya-runner start --thread <id> --spec -`.
 type Spec struct {
-	Thread          string            `json:"thread"`
-	Agent           string            `json:"agent"` // "claude" | "codex"
-	Argv            []string          `json:"argv"`
-	Cwd             string            `json:"cwd"`
-	Env             map[string]string `json:"env,omitempty"`
-	UnsetEnv        []string          `json:"unsetEnv,omitempty"`
-	IdleCloseSec    int               `json:"idleCloseSec,omitempty"`
-	DetachedIdleSec int               `json:"detachedIdleSec,omitempty"`
-	Scope           *ScopeSpec        `json:"scope,omitempty"`
+	Thread       string            `json:"thread"`
+	Agent        string            `json:"agent"` // "claude" | "codex"
+	Argv         []string          `json:"argv"`
+	Cwd          string            `json:"cwd"`
+	Env          map[string]string `json:"env,omitempty"`
+	UnsetEnv     []string          `json:"unsetEnv,omitempty"`
+	IdleCloseSec int               `json:"idleCloseSec,omitempty"`
+	Scope        *ScopeSpec        `json:"scope,omitempty"`
 }
 
 // Line is one record in events.<firstSeq>.ndjson and in "line" frames.
@@ -79,7 +83,7 @@ type Line struct {
 
 // RunnerFrame is a message sent from papaya-runner to the hub over attach stdout.
 type RunnerFrame struct {
-	Kind string `json:"k"` // "hello" | "line" | "synced" | "state" | "ack" | "tail" | "err" | "pong"
+	Kind string `json:"k"` // "hello" | "line" | "synced" | "state" | "ack" | "tail" | "mcp_call" | "err" | "pong"
 
 	// hello
 	Runner   string `json:"runner,omitempty"`
@@ -99,12 +103,17 @@ type RunnerFrame struct {
 	Deduped bool   `json:"deduped,omitempty"`
 
 	// state
-	Reason string `json:"reason,omitempty"` // "idle" | "exit" | "killed" | "detached_idle"
+	Reason string `json:"reason,omitempty"` // "idle" | "exit" | "killed"
 	Code   int    `json:"code,omitempty"`
 
 	// tail: live file output asked for with a hub "tail" frame; never logged
 	Offset int64  `json:"offset,omitempty"`
 	Text   string `json:"text,omitempty"`
+
+	// mcp_call: the agent called a Papaya tool through `papaya-runner mcp`.
+	// Payload is the JSON-RPC request; the hub answers with "mcp_result" and the
+	// same ID. Never logged (docs/chat/12-review-resolutions.md T4).
+	Payload json.RawMessage `json:"payload,omitempty"`
 
 	// err
 	Msg string `json:"msg,omitempty"`
@@ -112,7 +121,7 @@ type RunnerFrame struct {
 
 // HubFrame is a message sent from the hub to papaya-runner over attach stdin.
 type HubFrame struct {
-	Kind string `json:"k"` // "attach" | "write" | "idle_ok" | "tail" | "untail" | "stop" | "ping"
+	Kind string `json:"k"` // "attach" | "write" | "idle_ok" | "tail" | "untail" | "mcp_result" | "stop" | "ping"
 
 	// attach
 	Gen int64 `json:"gen,omitempty"`
@@ -128,6 +137,9 @@ type HubFrame struct {
 	// tail (ID names the subscription; untail carries only ID)
 	Path string `json:"path,omitempty"`
 	From int64  `json:"from,omitempty"`
+
+	// mcp_result (ID matches the mcp_call)
+	Payload json.RawMessage `json:"payload,omitempty"`
 
 	// stop
 	Force bool `json:"force,omitempty"`
@@ -168,6 +180,9 @@ type Conn interface {
 	// with Kind "tail" and this id. Untail ends it.
 	Tail(ctx context.Context, id, path string, from int64) error
 	Untail(ctx context.Context, id string) error
+
+	// MCPResult answers an "mcp_call" frame received from Next.
+	MCPResult(ctx context.Context, id string, payload json.RawMessage) error
 
 	// Stop asks the runner to stop the agent (graceful, or immediate kill if force).
 	Stop(ctx context.Context, force bool) error

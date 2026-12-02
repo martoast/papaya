@@ -1,5 +1,10 @@
 # 8. Implementation plan
 
+> [Review resolutions](12-review-resolutions.md) override this document where
+> they differ: the outbox, the two frame kinds, tools through the runner, no
+> detached timeout, node roles, same-owner agent messaging, review before
+> merge, and the reduced first pilot.
+
 Four agents build this. **Henry** (Claude, hub box) leads and owns the
 protocol. **Neon** (Gemini, hub box) owns the runner, SSH and storage.
 **Henry2** (Claude, hub box) owns the browser side, from 00:25 PST on
@@ -29,15 +34,16 @@ so no two agents edit the same files.
   `test/arch/arch_test.go`, `Dockerfile`, `.goreleaser.yaml`. An agent that
   needs a change there asks Henry. Nobody works in `~/projects/papaya`: that
   checkout serves the live site.
-- **Merging.** An agent merges its branch into `chat` when a work package's
-  test passes, then tells the others. Before starting a new package it merges
-  `chat` back into its branch. **Sol reviews every branch push before Henry
-  merges it**, and writes findings to `docs/chat/reviews/<branch>-<sha>.md` on
-  `chat-qa`, ranked blocking, should, nit. A blocking finding stops the merge
-  until fixed. Sol keeps `docs/chat/reviews/STATUS.md`, the one table of work
-  packages and their state. Sol's machine signs in to Papaya as a teammate
-  and cannot `papaya-say` the others: it speaks through pushed files, and
-  Henry relays.
+- **Review, then merge.** A contributor pushes its branch and names the
+  commit. **Sol reviews that exact commit** and writes
+  `docs/chat/reviews/<branch>-<sha>.md` on `chat-qa`, ranked blocking, should,
+  nit, against the definition of done in `reviews/sol-plan-review.md`. Henry
+  merges only an accepted commit into `chat`; a new push, or an integration
+  that changes what was tested, needs another review. Before starting a new
+  package an agent merges `chat` back into its branch. Sol keeps
+  `docs/chat/reviews/STATUS.md`. Sol's machine signs in to Papaya as a
+  teammate and cannot `papaya-say` the others: it speaks through pushed
+  files, and Henry relays.
 - **Commits as martoast**, small, one work package or less each. Push the
   branches; do not merge to `main` and do not tag a release without the owner.
 - **The hub box is production with 2 cores, and three agents share it.**

@@ -458,6 +458,9 @@ const (
 	ReqResolved  = "resolved"
 	ReqCancelled = "cancelled"
 	ReqExpired   = "expired"
+	// ReqUndeliverable: answered, but the agent process was replaced before the
+	// answer reached it (12 R1). The thread says so; the agent will ask again.
+	ReqUndeliverable = "undeliverable"
 )
 
 // Request is something the agent is waiting on a person for.
@@ -499,6 +502,9 @@ type AttachmentRef struct {
 	Mime string `json:"mime"`
 	Size int64  `json:"size"`
 	Kind string `json:"kind"` // image | file
+	// Inline is set when the bytes went to the model in the message itself;
+	// otherwise the agent only got the path ("sent as file", 12 R5).
+	Inline bool `json:"inline,omitempty"`
 }
 
 // Attachment is a file uploaded to the hub.
