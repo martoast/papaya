@@ -1,0 +1,13 @@
+# B5 re-review of `699414a`
+
+**CHANGES REQUESTED.** Static review. The branch reports 24 passing tests with the race detector, clean formatting, and exit 0. The enrolment predicate and strict fixture/command test changes close the findings on `853f683` at the contract-test level. Live caller construction, session expiry on an open socket, and architecture checks still need integration evidence.
+
+## BLOCKING
+
+1. **The fallback can mark an undelivered decision as delivered.** `internal/agent/claude/session.go:281–343` treats a result as proof that every logged approval response reached the agent. A result can also follow cancellation, interruption or failure while the response is still only an intent. The fallback then deletes the intent and applies it as if there were a written record. Likewise, a generic assistant or stream frame has no causal link to a particular new turn. Remove inference from uncorrelated output. Quarantine invalid ordering or reconcile only when the record proves the exact intent was received, without changing runner delivery status. Add a negative fixture with a logged-only response and terminal result, alongside the positive tool-result fixture (`order_test.go:52–125`).
+2. **Process validation fails open on missing identity.** `session.go:185–215,249–277` treats empty `Proc` as current, and a start record can change `s.proc` without settling or rejecting live state. Require an explicit process for process-scoped records, validate the envelope and event agree, and define the allowed start/exit transition. Test missing identity, conflicting identities, and a new start while previous state remains. The current test covers named stale records after a normal replacement (`order_test.go:129–173`).
+3. **The written approval record can still resolve the wrong stored request.** Pending approvals are now immutable by stored ID, and the positive test shows an old ID cannot create a new write (`session.go:812–870`, `order_test.go:179–221`). But written approval projection still looks up the current request by the native ID in the old payload (`session.go:390–418`). Bind delivery to the stored request ID and process from the outbox, and never resolve a replacement by native ID. If a conflicting repeat is a protocol violation, fail closed for that process and retire outstanding approvals before allowing new ones. Test an already-enqueued response crossing the repeat, including replay.
+
+## Evidence still needed
+
+Provide exact-SHA vet and race output for the revised failure cases. Include agent/runner integration evidence for causal ordering and architecture checks before merge. The branch's reported 24-test result establishes the tested cases at this SHA, including narrower reordered-log cases.

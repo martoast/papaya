@@ -31,7 +31,7 @@ Baseline `5722a0d`. Static review of the plan and draft contracts. Test executio
 
 ### Interface packages (U1–U7 and later)
 
-- [ ] Apply all 25 numbered checks in [Interface feel §14.13](../14-interface-feel.md#1413-the-checklist) at the exact review SHA. The package evidence maps each number to a passing test or explicit manual check, an unchanged check with a reference to passing coverage, or a reason it does not apply and the package that owns it. A shared primitive change must cover its affected callers. Unresolved wording for a check follows the [checklist review](interface-checklist-review.md).
+- [ ] Apply all 25 numbered checks in [Interface feel §14.13](../14-interface-feel.md#1413-the-checklist) at the exact review SHA. The package evidence maps each number to a passing test or explicit manual check, an unchanged check with a reference to passing coverage, or a reason it does not apply and the package that owns it. A shared primitive change must cover its affected callers. Apply the amendments in [Part 5 of the review resolutions](../12-review-resolutions.md#interface-checklist-document-14) when checking the original rules.
 - [ ] For applicable checks, include the fixture, browser, viewport, input method and motion setting. Use controlled time or frames for exact timing and actual-browser evidence for focus, scrolling, touch and reduced motion. Supply before/after images for visual changes and a short recording for motion, as specified in §14.12. Run browser checks only in the authorized test environment.
 
 ## M1 manual acceptance on the isolated instance
