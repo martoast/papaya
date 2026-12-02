@@ -167,6 +167,11 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 	case req.PermMode != "" && req.PermMode != agent.ModePlan && agent.ModeRank(req.PermMode) == 0:
 		writeError(w, http.StatusBadRequest, "unknown permMode")
 		return
+	case req.PermMode == agent.ModePlan && !planModeAvailable():
+		// A well-formed request for what the pilot does not offer (see
+		// chat_caps.go): refused before anything is resolved or written.
+		writeError(w, http.StatusUnprocessableEntity, errPlanModeUnavailable)
+		return
 	case len(req.Name) > 64 || len(req.Model) > 128 || len(req.Cwd) > 4096 || strings.ContainsAny(req.Cwd+req.Name+req.Model, "\x00\r\n"):
 		writeError(w, http.StatusBadRequest, "a field is too long or holds a control character")
 		return
