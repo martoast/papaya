@@ -153,11 +153,11 @@ func pointerEscape(sv string) string {
 // ErrNoOpenRequest is returned by Respond when the request is not pending any
 // more (answered, withdrawn by the agent, closed with its turn or process) or
 // belongs to an agent process other than the one named.
-var ErrNoOpenRequest = fmt.Errorf("claude: the request is no longer open")
+var ErrNoOpenRequest = agent.ErrRequestClosed
 
 // ErrProcessRetired is returned by Respond once the agent process has broken
 // the approval protocol: no answer is written to it again.
-var ErrProcessRetired = fmt.Errorf("claude: the agent process is retired and accepts no answers")
+var ErrProcessRetired = agent.ErrProcessRetired
 
 // Respond answers a permission request, a question or a plan. requestID is the
 // stored id and proc the agent process the caller believes asked. It refuses,

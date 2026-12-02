@@ -64,6 +64,12 @@ type ThreadPatch struct {
 	ContextTokens    *int
 	ContextWindow    *int
 	QueuedCount      *int
+	Phase            *string // "" clears it
+	Offline          *bool
+	PendingKind      *string
+	LastLine         *string
+	AttachGen        *int64  // last writer generation handed to the runner; only ever raised
+	RunnerLogID      *string // identity of the runner log this thread's RunnerSeq refers to
 	PinnedAt         *int64
 	SettledAt        *int64
 	ArchivedAt       *int64
@@ -89,6 +95,25 @@ type Batch struct {
 	// the change are one transaction and two answers can never both be
 	// recorded (docs/chat/12-review-resolutions.md T6).
 	ExpectPending []string
+	// Receipt, when set, is stored with the batch: the record that a browser
+	// command was handled, and its result, exist exactly when its effects do.
+	// If a receipt with the same principal and client id is already stored the
+	// batch is not applied and the error wraps ErrConflict; the caller reads
+	// the stored one with GetReceipt.
+	Receipt *Receipt
+	// OutboxStates changes the state of existing outbox rows in the same
+	// transaction as whatever the batch records about them (a run started
+	// because its line was written, a request cancelled because its answer
+	// can no longer be delivered).
+	OutboxStates []OutboxState
+}
+
+// OutboxState is a change to one outbox row.
+type OutboxState struct {
+	ID      string
+	State   string // OutboxSent | OutboxUndeliverable | OutboxUnknown
+	SentSeq int64  // for OutboxSent: the runner sequence of the logged line
+	Reason  string // for OutboxUndeliverable
 }
 
 // Outbox states.
@@ -217,16 +242,18 @@ type Store interface {
 	// Outbox rows are added through Batch.Outbox, in the same transaction as
 	// the state change that caused them.
 	PendingOutbox(ctx context.Context, threadID string) ([]OutboxEntry, error)
-	MarkOutboxSent(ctx context.Context, id string, runnerSeq int64) error
-	MarkOutboxUndeliverable(ctx context.Context, id, reason string) error
-	// MarkOutboxUnknown records that the runner logged the line but never
-	// confirmed it written before the process ended. Never re-sent.
-	MarkOutboxUnknown(ctx context.Context, id string) error
+	// ListOutbox returns every row of a thread in insertion order, whatever
+	// its state. Outbox state changes go through Batch.OutboxStates.
+	ListOutbox(ctx context.Context, threadID string) ([]OutboxEntry, error)
 
 	// --- Command receipts: safe retry of browser commands (12 R1) ---
-	// PutReceipt stores the result of a command. If a receipt exists for
-	// (principal, clientID) it returns it with existed=true; when its payload
-	// hash differs, err is ErrConflict.
+	// GetReceipt returns the stored result of a command, if there is one.
+	// Receipts are written only through Batch.Receipt, or with PutReceipt for
+	// a command that was refused and so has no batch.
+	GetReceipt(ctx context.Context, principal, clientID string) (r Receipt, found bool, err error)
+	// PutReceipt stores the result of a refused command. If a receipt exists
+	// for (principal, clientID) it returns it with existed=true; when its
+	// payload hash differs, err wraps ErrConflict.
 	PutReceipt(ctx context.Context, r Receipt) (stored Receipt, existed bool, err error)
 	PruneReceiptsBefore(ctx context.Context, cutoffMs int64) (int64, error)
 

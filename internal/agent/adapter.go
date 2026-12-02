@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"errors"
 
 	"github.com/martoast/papaya/internal/runner"
 )
@@ -55,6 +56,9 @@ type SentAttachment struct {
 type Adapter interface {
 	Kind() string
 	Capabilities() Caps
+	// NewSessionID mints the id of a new native session in the form this
+	// agent kind requires (Claude Code: a UUID).
+	NewSessionID() string
 	// LaunchSpec builds what the runner needs to start or resume the agent.
 	LaunchSpec(t Thread, opt LaunchOptions) (runner.Spec, error)
 	// NewSession wraps one thread's runner connection. It does no I/O itself.
@@ -153,6 +157,18 @@ type FatalOutcome struct {
 	Proc   string
 	Reason string
 }
+
+// Errors a Session returns from Respond that a caller must tell apart from a
+// malformed decision.
+var (
+	// ErrRequestClosed: the request is not pending any more (answered,
+	// withdrawn, closed with its turn or process) or belongs to another agent
+	// process than the one named.
+	ErrRequestClosed = errors.New("agent: the request is no longer open")
+	// ErrProcessRetired: the agent process broke the approval protocol and
+	// accepts no answers; work continues only in a new process.
+	ErrProcessRetired = errors.New("agent: the agent process is retired")
+)
 
 // ControlOutcome is the agent's answer to a control request the hub sent
 // (initialize, interrupt, set_model, set_permission_mode, mcp_set_servers).
