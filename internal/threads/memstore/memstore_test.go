@@ -1509,3 +1509,24 @@ func TestOutboxAuthorityRoundTrip(t *testing.T) {
 		t.Fatalf("the person row after its state change: %+v", p)
 	}
 }
+
+// A run keeps the authorisation it was asked for under (agent.Run Decider);
+// an update never changes it, as in SQLite.
+func TestRunDeciderRoundTripAndWriteOnce(t *testing.T) {
+	s := newStore(t, "t1")
+	dec := agent.Decider{Authority: store.AuthorityPerson, Policy: 3, Login: "alice", Node: "n-phone", NotAfter: 4321}
+	run := agent.Run{ID: "r1", ThreadID: "t1", Ordinal: 1, Status: agent.RunQueued, QueuePos: 1, Decider: dec}
+	if _, err := s.CommitBatch(ctx, "t1", store.Batch{Runs: []agent.Run{run}}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.GetRun(ctx, "r1"); err != nil || got.Decider != dec {
+		t.Fatalf("the run: %+v, %v", got, err)
+	}
+	run.Status, run.QueuePos, run.Decider = agent.RunStarting, 0, agent.Decider{}
+	if _, err := s.CommitBatch(ctx, "t1", store.Batch{Runs: []agent.Run{run}}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.GetRun(ctx, "r1"); err != nil || got.Status != agent.RunStarting || got.Decider != dec {
+		t.Fatalf("the run after an update: %+v, %v", got, err)
+	}
+}

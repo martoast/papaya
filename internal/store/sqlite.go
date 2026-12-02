@@ -21,7 +21,7 @@ import (
 	"github.com/martoast/papaya/internal/agent"
 )
 
-const currentSchemaVersion = 2
+const currentSchemaVersion = 3
 
 // SQLite implements Store backed by a single WAL-mode SQLite file using the
 // pure-Go modernc.org/sqlite driver (docs/chat/03-data-model.md §3.2,
@@ -593,6 +593,16 @@ ALTER TABLE outbox ADD COLUMN node TEXT NOT NULL DEFAULT '';
 ALTER TABLE outbox ADD COLUMN not_after INTEGER NOT NULL DEFAULT 0;
 `
 
+// schemaV3 adds the authorisation a run was asked for under (agent.Run
+// Decider; 12 T7). A run stored at v2 reads as authority unknown.
+const schemaV3 = `
+ALTER TABLE runs ADD COLUMN decider_authority TEXT NOT NULL DEFAULT '';
+ALTER TABLE runs ADD COLUMN decider_policy INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE runs ADD COLUMN decider_login TEXT NOT NULL DEFAULT '';
+ALTER TABLE runs ADD COLUMN decider_node TEXT NOT NULL DEFAULT '';
+ALTER TABLE runs ADD COLUMN decider_not_after INTEGER NOT NULL DEFAULT 0;
+`
+
 func migrate(db *sql.DB) error {
 	tx, err := db.Begin()
 	if err != nil {
@@ -624,6 +634,13 @@ func migrate(db *sql.DB) error {
 		// dispatch gate refuses for anything it cannot prove harmless.
 		if _, err := tx.Exec(schemaV2); err != nil {
 			return fmt.Errorf("migrate to v2: %w", err)
+		}
+	}
+	if version < 3 {
+		// v3: the authorisation a queued run was asked for under, so the
+		// lines written when it starts are judged by its sender's.
+		if _, err := tx.Exec(schemaV3); err != nil {
+			return fmt.Errorf("migrate to v3: %w", err)
 		}
 	}
 	if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", currentSchemaVersion)); err != nil {
@@ -1024,8 +1041,11 @@ func (s *SQLite) CommitBatch(ctx context.Context, threadID string, b Batch) ([]a
 				id, thread_id, ordinal, user_item_id, status, queue_pos,
 				origin, sender_thread_id, sender_mode, hop, agent_message_id,
 				output_schema, output_json, requested_at, started_at, completed_at,
-				failure_json, usage_json, checkpoint_before, checkpoint_after
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				failure_json, usage_json, checkpoint_before, checkpoint_after,
+				decider_authority, decider_policy, decider_login, decider_node, decider_not_after
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			-- The decider is written with the run and never changed: an
+			-- update leaves its columns alone.
 			ON CONFLICT(id) DO UPDATE SET
 				ordinal = excluded.ordinal,
 				user_item_id = excluded.user_item_id,
@@ -1049,6 +1069,7 @@ func (s *SQLite) CommitBatch(ctx context.Context, threadID string, b Batch) ([]a
 			r.Origin, r.SenderThreadID, r.SenderMode, r.Hop, r.AgentMessageID,
 			[]byte(r.OutputSchema), []byte(r.Output), r.RequestedAt, r.StartedAt, r.CompletedAt,
 			failJSON, []byte(r.Usage), r.CheckpointBefore, r.CheckpointAfter,
+			r.Decider.Authority, r.Decider.Policy, r.Decider.Login, r.Decider.Node, r.Decider.NotAfter,
 		)
 		if isConstraintErr(err) {
 			return nil, ErrConflict
@@ -1462,7 +1483,8 @@ const runCols = `
 	id, thread_id, ordinal, user_item_id, status, queue_pos,
 	origin, sender_thread_id, sender_mode, hop, agent_message_id,
 	output_schema, output_json, requested_at, started_at, completed_at,
-	failure_json, usage_json, checkpoint_before, checkpoint_after`
+	failure_json, usage_json, checkpoint_before, checkpoint_after,
+	decider_authority, decider_policy, decider_login, decider_node, decider_not_after`
 
 func scanRun(r rowScanner) (agent.Run, error) {
 	var run agent.Run
@@ -1473,6 +1495,7 @@ func scanRun(r rowScanner) (agent.Run, error) {
 		&run.Origin, &run.SenderThreadID, &run.SenderMode, &run.Hop, &run.AgentMessageID,
 		&outSchema, &outJSON, &run.RequestedAt, &run.StartedAt, &run.CompletedAt,
 		&failJSON, &usageJSON, &run.CheckpointBefore, &run.CheckpointAfter,
+		&run.Decider.Authority, &run.Decider.Policy, &run.Decider.Login, &run.Decider.Node, &run.Decider.NotAfter,
 	)
 	if err != nil {
 		return agent.Run{}, err

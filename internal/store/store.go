@@ -159,7 +159,8 @@ type Batch struct {
 // that evidence fails the batch. Any other transition, and any state change
 // for a row that does not exist, fails the batch, and with it everything else
 // in the batch. A row's authorisation (Authority, Policy, Login, Node,
-// NotAfter) is written with it and never changed.
+// NotAfter) is written with it and never changed, and so is a run's
+// (agent.Run Decider): an upsert of an existing run keeps the stored one.
 //
 // Durability. A batch that has returned without error survives a crash of the
 // hub and of the host: its outbox rows may already be on their way to a

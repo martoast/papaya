@@ -1311,3 +1311,32 @@ func TestOutboxAuthorityRoundTrip(t *testing.T) {
 	require.Len(t, all, 3)
 	check(all)
 }
+
+// A run keeps the authorisation it was asked for under (agent.Run Decider)
+// through a reopen; an update of the run never changes it.
+func TestRunDeciderRoundTripAndWriteOnce(t *testing.T) {
+	s, dbPath := openTestDB(t, "t1")
+	dec := agent.Decider{Authority: store.AuthorityPerson, Policy: 3, Login: "alice", Node: "n-phone", NotAfter: 4321}
+	run := agent.Run{ID: "r1", ThreadID: "t1", Ordinal: 1, Status: agent.RunQueued, QueuePos: 1, Decider: dec}
+	_, err := s.CommitBatch(ctx, "t1", store.Batch{Runs: []agent.Run{run}})
+	require.NoError(t, err)
+	require.NoError(t, s.Close())
+
+	s2, err := openTrusted(dbPath)
+	require.NoError(t, err)
+	t.Cleanup(func() { s2.Close() })
+	got, err := s2.GetRun(ctx, "r1")
+	require.NoError(t, err)
+	require.Equal(t, dec, got.Decider)
+
+	// An update (the run starting) that carries another decider, or none,
+	// leaves the stored one.
+	run.Status, run.QueuePos, run.Decider = agent.RunStarting, 0, agent.Decider{Authority: store.AuthorityNone}
+	_, err = s2.CommitBatch(ctx, "t1", store.Batch{Runs: []agent.Run{run}})
+	require.NoError(t, err)
+	runs, err := s2.ListRuns(ctx, "t1")
+	require.NoError(t, err)
+	require.Len(t, runs, 1)
+	require.Equal(t, agent.RunStarting, runs[0].Status)
+	require.Equal(t, dec, runs[0].Decider)
+}

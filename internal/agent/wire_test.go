@@ -464,3 +464,26 @@ func TestCommandStatusFrameShape(t *testing.T) {
 		}
 	}
 }
+
+// A run's decider is store only: marshalling a run for the wire (a
+// thread.event, a snapshot) leaves it out, whatever it holds.
+func TestRunDeciderIsNotOnTheWire(t *testing.T) {
+	r := Run{ID: "r1", ThreadID: "t1", Ordinal: 1, Status: RunQueued,
+		Decider: Decider{Authority: "person", Policy: 7, Login: "secret-login", Node: "secret-node", NotAfter: 987654321}}
+	raw, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, leak := range []string{"ecider", "uthority", "secret-login", "secret-node", "987654321", `"policy"`} {
+		if bytes.Contains(raw, []byte(leak)) {
+			t.Fatalf("the wire form of a run carries %q: %s", leak, raw)
+		}
+	}
+	var back Run
+	if err := json.Unmarshal([]byte(`{"id":"r1","Decider":{"Authority":"person"}}`), &back); err != nil {
+		t.Fatal(err)
+	}
+	if back.Decider != (Decider{}) {
+		t.Fatalf("a decider was read from the wire: %+v", back.Decider)
+	}
+}

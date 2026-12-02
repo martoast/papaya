@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/martoast/papaya/internal/agent"
 )
 
 // TestWriterSynchronousFullAndUserVersion verifies on the active writer
@@ -92,4 +94,37 @@ func TestOutboxAuthorityMigrationFromV1(t *testing.T) {
 	require.Equal(t, "alice", rows[1].Login)
 	require.Equal(t, "n-phone", rows[1].Node)
 	require.Equal(t, int64(99), rows[1].NotAfter)
+}
+
+// A database at schema v2, before runs kept the authorisation they were
+// asked for under (agent.Run Decider; 12 T7), opens at the current version:
+// its queued run reads as authority unknown.
+func TestRunDeciderMigrationFromV2(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "db")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	require.NoError(t, os.Chmod(dir, 0o700))
+	path := filepath.Join(dir, "papaya.db")
+
+	raw, err := sql.Open("sqlite", "file:"+path)
+	require.NoError(t, err)
+	for _, q := range []string{schemaV1, schemaV2, "PRAGMA user_version = 2",
+		`INSERT INTO threads (id, owner, machine) VALUES ('t1', 'alice', 'm1')`,
+		`INSERT INTO runs (id, thread_id, ordinal, status, queue_pos) VALUES ('r1', 't1', 1, 'queued', 1)`,
+	} {
+		_, err = raw.Exec(q)
+		require.NoError(t, err, q)
+	}
+	require.NoError(t, raw.Close())
+	require.NoError(t, os.Chmod(path, 0o600))
+
+	s, err := OpenSQLiteWithOptions(path, SQLiteOptions{TrustedRoot: root})
+	require.NoError(t, err)
+	defer s.Close()
+	var userVer int
+	require.NoError(t, s.writer.QueryRow("PRAGMA user_version").Scan(&userVer))
+	require.Equal(t, currentSchemaVersion, userVer)
+	r, err := s.GetRun(context.Background(), "r1")
+	require.NoError(t, err)
+	require.Equal(t, agent.Decider{}, r.Decider, "a run from before the upgrade has no recorded decider")
 }

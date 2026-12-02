@@ -393,8 +393,12 @@ func (s *Store) CommitBatch(_ context.Context, threadID string, b store.Batch) (
 		if err := adopt(&r.ThreadID, threadID, "run", r.ID); err != nil {
 			return nil, err
 		}
-		if old, ok := s.runs[r.ID]; ok && old.ThreadID != threadID {
-			return nil, moved("run", r.ID, old.ThreadID, threadID)
+		if old, ok := s.runs[r.ID]; ok {
+			if old.ThreadID != threadID {
+				return nil, moved("run", r.ID, old.ThreadID, threadID)
+			}
+			// The decider is written with the run and never changed.
+			r.Decider = old.Decider
 		}
 		if other, ok := ordinals[r.Ordinal]; ok && other != r.ID {
 			return nil, ordinalConflict(threadID, r.Ordinal)

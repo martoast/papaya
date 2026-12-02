@@ -195,6 +195,29 @@ type Run struct {
 	Usage            json.RawMessage `json:"usage,omitempty"`
 	CheckpointBefore string          `json:"checkpointBefore,omitempty"`
 	CheckpointAfter  string          `json:"checkpointAfter,omitempty"`
+
+	// Decider is the authorisation under which the run was asked for: the
+	// caller whose command created it (12 T7). Store only, never on the
+	// wire (as Request.Proc): every line written on the run's behalf when
+	// it starts later carries it to the hub's dispatch gate. The store
+	// writes it with the run and never changes it.
+	Decider Decider `json:"-"`
+}
+
+// Decider is the authorisation a change was decided under (12 T7), as the
+// store keeps it with an outbox row (store.OutboxEntry) and a run.
+// Authority is "" when not recorded (unknown), "none" when the change
+// carries no person session's authority, "person" when it does (the
+// constants are store.Authority*). Policy is the policy version the caller
+// was authorised under (0: no caller), Login and Node the caller's,
+// NotAfter the end of the deciding person session (unix milliseconds, the
+// last allowed moment; 0: none).
+type Decider struct {
+	Authority string
+	Policy    int64
+	Login     string
+	Node      string
+	NotAfter  int64
 }
 
 // ItemStatus is shared by every timeline item.
