@@ -16,7 +16,7 @@ QA tracking starts at `7063cc1`. States track package review progress, including
 | B4 | accepted |
 | B5 | accepted |
 | B6 | accepted |
-| B7 | changes requested |
+| B7 | accepted |
 | U1 | accepted |
 | U2 | accepted |
 | U3 | accepted |
@@ -120,3 +120,5 @@ UI follow-up [`7c799eb`](chat-ui-2-7c799eb.md) needs changes to Settings confirm
 The 200% browser zoom gate is closed by the Chromium evidence at [`7a6a7c0`](chat-ui-2-7a6a7c0.md). That SHA still needs the Settings confirmation and HTTPS fixes and Devices modal focus containment. The separate real B7 browser flow remains open.
 
 Runner client merged in `77de0f7` at accepted SHA `fa2620e`. The integration report records passing runner-client, SSH, runner and architecture checks. B7 [`d3111be`](chat-core-b7-d3111be.md) needs changes for quarantine persistence across restart. End-to-end evidence at `fed4f13` reports eight passing cases and forced stop skipped pending B8. Formal review awaits the combined submission.
+
+B7 [`a848e06`](chat-core-b7-a848e06.md) is accepted. Startup verification and independent quarantine markers close the restart finding. Verified runner wiring, the real browser flows and the B8 end-to-end candidate remain pilot gates.
