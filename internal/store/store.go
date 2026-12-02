@@ -65,6 +65,9 @@ const (
 	OutboxPending       = "pending"
 	OutboxSent          = "sent"
 	OutboxUndeliverable = "undeliverable"
+	// OutboxUnknown: logged by the runner, never confirmed written, and the
+	// process has since ended. Never re-sent automatically (12 R1).
+	OutboxUnknown = "unknown"
 )
 
 // OutboxEntry is one line for an agent. ID is the runner write id.
@@ -77,6 +80,7 @@ type OutboxEntry struct {
 	Redact    []string
 	State     string
 	SentSeq   int64
+	Proc      int64 // agent process instance the line was addressed to
 	CreatedAt int64
 }
 
