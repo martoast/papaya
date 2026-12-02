@@ -1,0 +1,2245 @@
+package store
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+
+	_ "modernc.org/sqlite"
+
+	"github.com/martoast/papaya/internal/agent"
+)
+
+const currentSchemaVersion = 1
+
+// SQLite implements Store backed by a single WAL-mode SQLite file using the
+// pure-Go modernc.org/sqlite driver (docs/chat/03-data-model.md §3.2,
+// docs/chat/10-performance-memory.md §10.3).
+type SQLite struct {
+	path   string
+	writer *sql.DB // MaxOpenConns(1): serialized durable writes (synchronous=FULL)
+	reader *sql.DB // small reader pool for concurrent WAL snapshot reads
+	// writeMu serializes multi-statement writer transactions in Go so SQLite
+	// never encounters busy/lock errors between goroutines in this process.
+	writeMu sync.Mutex
+}
+
+var _ Store = (*SQLite)(nil)
+
+// SQLiteOptions configures OpenSQLiteWithOptions.
+type SQLiteOptions struct {
+	// TrustedRoot is the deployment's private state root, for a database kept
+	// outside the user's home directory (for example /var/lib/papaya). It
+	// must be an absolute path to an existing real directory owned by the
+	// effective user or by root and not writable by group or others; the
+	// database must lie in it or beneath it. Every directory from the
+	// database's directory up to (excluding) the root is then validated. When
+	// empty, the database must be inside the home directory, which becomes the
+	// boundary. Ancestors above the boundary are not inspected: naming the
+	// boundary is the deployment's statement that the path to it is trusted.
+	TrustedRoot string
+}
+
+// trustedBoundary returns the directory up to which dbDir's ancestors are
+// validated, or an error naming what to configure (12 T3 private storage).
+func trustedBoundary(dbPath, dbDir string, opts SQLiteOptions) (string, error) {
+	if opts.TrustedRoot != "" {
+		if !filepath.IsAbs(opts.TrustedRoot) {
+			return "", fmt.Errorf("store: trusted root %q must be an absolute path", opts.TrustedRoot)
+		}
+		root := filepath.Clean(opts.TrustedRoot)
+		if !pathWithin(root, dbDir) {
+			return "", fmt.Errorf("store: database %s is not beneath the trusted root %s; set SQLiteOptions.TrustedRoot to the private state directory that contains it", dbPath, root)
+		}
+		return root, nil
+	}
+	if home, err := os.UserHomeDir(); err == nil && filepath.IsAbs(home) {
+		home = filepath.Clean(home)
+		if pathWithin(home, dbDir) {
+			return home, nil
+		}
+	}
+	return "", fmt.Errorf("store: database %s is outside the home directory; set SQLiteOptions.TrustedRoot to the deployment's private state root that contains it (a directory owned by this user or root, not writable by group or others)", dbPath)
+}
+
+// pathWithin reports whether p is root or lies beneath it, comparing path
+// components so /x/state-evil is not taken to be inside /x/state. Both paths
+// must be absolute and clean.
+func pathWithin(root, p string) bool {
+	rel, err := filepath.Rel(root, p)
+	if err != nil || filepath.IsAbs(rel) {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// ensurePrivateStoreDir validates the trusted boundary, then walks from it
+// down to dir one component at a time. Each component must be a real
+// directory (never a symlink) owned by the effective user and not writable by
+// group or others; dir itself must have mode 0700. Missing components are
+// created 0700, but only beneath a component that has already passed, so
+// nothing is ever created under an untrusted parent (12 T3).
+func ensurePrivateStoreDir(dir, boundary string) error {
+	if err := checkTrustedBoundary(boundary); err != nil {
+		return err
+	}
+	rel, err := filepath.Rel(boundary, dir)
+	if err != nil {
+		return fmt.Errorf("store: relate %s to %s: %w", dir, boundary, err)
+	}
+	cur := boundary
+	if rel != "." {
+		for _, comp := range strings.Split(rel, string(filepath.Separator)) {
+			cur = filepath.Join(cur, comp)
+			info, err := os.Lstat(cur)
+			if errors.Is(err, os.ErrNotExist) {
+				if mkErr := os.Mkdir(cur, 0o700); mkErr != nil && !errors.Is(mkErr, os.ErrExist) {
+					return fmt.Errorf("store: create db dir %s: %w", cur, mkErr)
+				}
+				info, err = os.Lstat(cur)
+			}
+			if err != nil {
+				return fmt.Errorf("store: stat %s: %w", cur, err)
+			}
+			if err := checkOwnedPrivateComponent(cur, info); err != nil {
+				return err
+			}
+		}
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return fmt.Errorf("store: stat db dir %s: %w", dir, err)
+	}
+	if err := checkOwnedPrivateComponent(dir, info); err != nil {
+		return err
+	}
+	if info.Mode().Perm() != 0o700 {
+		return fmt.Errorf("store: db dir %s has mode %04o; must be 0700", dir, info.Mode().Perm())
+	}
+	return nil
+}
+
+// checkOwnedPrivateComponent requires a real directory owned by the
+// effective user that group and others cannot write.
+func checkOwnedPrivateComponent(p string, info os.FileInfo) error {
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("store: %s must not be a symlink", p)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("store: %s is not a directory", p)
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return fmt.Errorf("store: cannot verify owner of %s", p)
+	}
+	if int(st.Uid) != os.Geteuid() {
+		return fmt.Errorf("store: %s owned by uid %d; expected %d", p, st.Uid, os.Geteuid())
+	}
+	if info.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("store: %s has mode %04o (group/world writable)", p, info.Mode().Perm())
+	}
+	return nil
+}
+
+// checkTrustedBoundary requires the boundary to be a real directory owned by
+// the effective user or root and not writable by group or others. A
+// root-owned 0755 parent such as /var/lib qualifies; a world-writable one
+// such as /tmp does not, sticky bit or not, because any user could have
+// created the next component.
+func checkTrustedBoundary(boundary string) error {
+	info, err := os.Lstat(boundary)
+	if err != nil {
+		return fmt.Errorf("store: trusted root %s: %w", boundary, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("store: trusted root %s must not be a symlink; name the directory it resolves to", boundary)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("store: trusted root %s is not a directory", boundary)
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return fmt.Errorf("store: cannot verify owner of trusted root %s", boundary)
+	}
+	if int(st.Uid) != os.Geteuid() && st.Uid != 0 {
+		return fmt.Errorf("store: trusted root %s owned by uid %d; expected %d or root", boundary, st.Uid, os.Geteuid())
+	}
+	if info.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("store: trusted root %s has mode %04o (group/world writable)", boundary, info.Mode().Perm())
+	}
+	return nil
+}
+
+// preflightStorePaths validates the database file and its WAL/SHM sidecar paths
+// BEFORE the first SQLite operation: any pre-existing path must be a regular
+// file (never a symlink, FIFO, or device), owned by euid, and not accessible
+// to group or others.
+func preflightStorePaths(path string) error {
+	for _, p := range []string{path, path + "-wal", path + "-shm"} {
+		info, err := os.Lstat(p)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("store: stat %s: %w", p, err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("store: %s must not be a symlink", p)
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("store: %s must be a regular file", p)
+		}
+		if st, ok := info.Sys().(*syscall.Stat_t); ok {
+			if int(st.Uid) != os.Geteuid() {
+				return fmt.Errorf("store: %s owned by uid %d; expected %d", p, st.Uid, os.Geteuid())
+			}
+		}
+		if info.Mode().Perm()&0o077 != 0 {
+			return fmt.Errorf("store: %s has mode %04o; must have no group/other bits", p, info.Mode().Perm())
+		}
+	}
+	return nil
+}
+
+// hardenStoreFiles restricts newly created SQLite DB and WAL/SHM sidecar files
+// to mode 0600 so they are unreadable by other OS accounts.
+func hardenStoreFiles(path string) error {
+	for _, p := range []string{path, path + "-wal", path + "-shm"} {
+		info, err := os.Lstat(p)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("store: stat %s: %w", p, err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return fmt.Errorf("store: %s must be a regular file", p)
+		}
+		if info.Mode().Perm()&0o077 != 0 {
+			if err := os.Chmod(p, 0o600); err != nil {
+				return fmt.Errorf("store: chmod 0600 %s: %w", p, err)
+			}
+		}
+	}
+	return nil
+}
+
+func sqliteFileURI(absPath string) string {
+	u := url.URL{
+		Scheme:   "file",
+		Path:     absPath,
+		RawQuery: "_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)&_pragma=temp_store(MEMORY)&_pragma=synchronous(FULL)",
+	}
+	return u.String()
+}
+
+// OpenSQLite opens (or creates) the SQLite database at path inside the
+// user's home directory. It is OpenSQLiteWithOptions with no trusted root, so
+// a path outside the home directory is refused.
+func OpenSQLite(path string) (*SQLite, error) {
+	return OpenSQLiteWithOptions(path, SQLiteOptions{})
+}
+
+// OpenSQLiteWithOptions opens (or creates) the SQLite database at path,
+// enforces private storage preconditions BEFORE any SQLite operation (every
+// directory from the database's up to the trusted boundary, then the
+// database file and its sidecars), configures durable WAL mode
+// (synchronous=FULL on the writer connection), and runs versioned schema
+// migrations in a transaction. See SQLiteOptions for the boundary.
+func OpenSQLiteWithOptions(path string, opts SQLiteOptions) (*SQLite, error) {
+	if path == "" {
+		return nil, errors.New("store: sqlite path is empty")
+	}
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("store: resolve db path: %w", err)
+	}
+	dbDir := filepath.Dir(absPath)
+	boundary, err := trustedBoundary(absPath, dbDir, opts)
+	if err != nil {
+		return nil, err
+	}
+	if err := ensurePrivateStoreDir(dbDir, boundary); err != nil {
+		return nil, err
+	}
+	// Validate existing DB and sidecar paths BEFORE opening or touching SQLite.
+	if err := preflightStorePaths(absPath); err != nil {
+		return nil, err
+	}
+
+	// Pre-create the DB file with 0600 if absent so it is never created world/group readable.
+	if _, err := os.Lstat(absPath); errors.Is(err, os.ErrNotExist) {
+		f, err := os.OpenFile(absPath, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+		if err == nil {
+			_ = f.Close()
+		}
+	}
+
+	// Properly escaped file: URI so paths containing '?', '#', '%', or spaces
+	// refer to the exact intended file.
+	dsn := sqliteFileURI(absPath)
+
+	writer, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("store: open writer: %w", err)
+	}
+	writer.SetMaxOpenConns(1)
+	writer.SetMaxIdleConns(1)
+
+	// auto_vacuum=INCREMENTAL must be set before tables are created on a fresh DB.
+	for _, stmt := range []string{
+		"PRAGMA auto_vacuum = INCREMENTAL",
+		"PRAGMA journal_mode = WAL",
+		"PRAGMA journal_size_limit = 134217728",
+		"PRAGMA busy_timeout = 5000",
+		"PRAGMA foreign_keys = ON",
+		"PRAGMA synchronous = FULL",
+		"PRAGMA temp_store = MEMORY",
+	} {
+		if _, err := writer.Exec(stmt); err != nil {
+			writer.Close()
+			return nil, fmt.Errorf("store: pragma %q: %w", stmt, err)
+		}
+	}
+
+	// Verify durable synchronous=FULL (2) on the active writer connection.
+	var syncMode int
+	if err := writer.QueryRow("PRAGMA synchronous").Scan(&syncMode); err != nil {
+		writer.Close()
+		return nil, fmt.Errorf("store: verify synchronous pragma: %w", err)
+	}
+	if syncMode < 2 {
+		writer.Close()
+		return nil, fmt.Errorf("store: writer synchronous mode is %d; must be >= 2 (FULL)", syncMode)
+	}
+
+	if err := migrate(writer); err != nil {
+		writer.Close()
+		return nil, fmt.Errorf("store: migrate: %w", err)
+	}
+
+	reader, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		writer.Close()
+		return nil, fmt.Errorf("store: open reader: %w", err)
+	}
+	reader.SetMaxOpenConns(4)
+	reader.SetMaxIdleConns(4)
+
+	if err := hardenStoreFiles(absPath); err != nil {
+		reader.Close()
+		writer.Close()
+		return nil, err
+	}
+
+	return &SQLite{path: absPath, writer: writer, reader: reader}, nil
+}
+
+// Close closes both the reader and writer database pools.
+func (s *SQLite) Close() error {
+	errR := s.reader.Close()
+	errW := s.writer.Close()
+	if errW != nil {
+		return errW
+	}
+	return errR
+}
+
+func migrate(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var version int
+	if err := tx.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		return fmt.Errorf("read user_version: %w", err)
+	}
+	if version > currentSchemaVersion {
+		return fmt.Errorf("unsupported schema version %d (max supported %d)", version, currentSchemaVersion)
+	}
+	if version == currentSchemaVersion {
+		return tx.Commit()
+	}
+
+	if version == 0 {
+		const baselineV1 = `
+CREATE TABLE IF NOT EXISTS meta (
+	k TEXT PRIMARY KEY,
+	v INTEGER NOT NULL
+);
+INSERT OR IGNORE INTO meta(k, v) VALUES ('event_seq', 0);
+INSERT OR IGNORE INTO meta(k, v) VALUES ('pruned_through_seq', 0);
+INSERT OR IGNORE INTO meta(k, v) VALUES ('policy_version', 1);
+
+CREATE TABLE IF NOT EXISTS threads (
+	id TEXT PRIMARY KEY,
+	owner TEXT NOT NULL,
+	name TEXT NOT NULL DEFAULT '',
+	title TEXT NOT NULL DEFAULT '',
+	machine TEXT NOT NULL,
+	ssh_user TEXT NOT NULL DEFAULT '',
+	cwd TEXT NOT NULL DEFAULT '',
+	worktree_path TEXT NOT NULL DEFAULT '',
+	branch TEXT NOT NULL DEFAULT '',
+	agent TEXT NOT NULL DEFAULT '',
+	account TEXT NOT NULL DEFAULT '',
+	model TEXT NOT NULL DEFAULT '',
+	effort TEXT NOT NULL DEFAULT '',
+	perm_mode TEXT NOT NULL DEFAULT '',
+	access TEXT NOT NULL DEFAULT '',
+	native_session_id TEXT NOT NULL DEFAULT '',
+	native_opened INTEGER NOT NULL DEFAULT 0,
+	status TEXT NOT NULL DEFAULT '',
+	phase TEXT NOT NULL DEFAULT '',
+	active_run_id TEXT NOT NULL DEFAULT '',
+	pending_request_id TEXT NOT NULL DEFAULT '',
+	pending_kind TEXT NOT NULL DEFAULT '',
+	last_error TEXT NOT NULL DEFAULT '',
+	last_error_class TEXT NOT NULL DEFAULT '',
+	limit_reset_at INTEGER NOT NULL DEFAULT 0,
+	offline INTEGER NOT NULL DEFAULT 0,
+	last_seq INTEGER NOT NULL DEFAULT 0,
+	pruned_through_seq INTEGER NOT NULL DEFAULT 0,
+	runner_seq INTEGER NOT NULL DEFAULT 0,
+	attach_gen INTEGER NOT NULL DEFAULT 0,
+	runner_log_id TEXT NOT NULL DEFAULT '',
+	context_tokens INTEGER NOT NULL DEFAULT 0,
+	context_window INTEGER NOT NULL DEFAULT 0,
+	parent_thread_id TEXT NOT NULL DEFAULT '',
+	last_line TEXT NOT NULL DEFAULT '',
+	queued_count INTEGER NOT NULL DEFAULT 0,
+	pinned_at INTEGER NOT NULL DEFAULT 0,
+	settled_at INTEGER NOT NULL DEFAULT 0,
+	archived_at INTEGER NOT NULL DEFAULT 0,
+	created_at INTEGER NOT NULL DEFAULT 0,
+	updated_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_threads_owner_updated ON threads(owner, updated_at DESC, id ASC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_threads_live_name ON threads(owner, LOWER(name)) WHERE name != '' AND archived_at = 0;
+
+CREATE TABLE IF NOT EXISTS thread_reads (
+	thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+	user TEXT NOT NULL,
+	last_read_seq INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (thread_id, user)
+);
+
+CREATE TABLE IF NOT EXISTS runs (
+	id TEXT PRIMARY KEY,
+	thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+	ordinal INTEGER NOT NULL,
+	user_item_id TEXT NOT NULL DEFAULT '',
+	status TEXT NOT NULL DEFAULT '',
+	queue_pos INTEGER NOT NULL DEFAULT 0,
+	origin TEXT NOT NULL DEFAULT '',
+	sender_thread_id TEXT NOT NULL DEFAULT '',
+	sender_mode TEXT NOT NULL DEFAULT '',
+	hop INTEGER NOT NULL DEFAULT 0,
+	agent_message_id TEXT NOT NULL DEFAULT '',
+	output_schema BLOB,
+	output_json BLOB,
+	requested_at INTEGER NOT NULL DEFAULT 0,
+	started_at INTEGER NOT NULL DEFAULT 0,
+	completed_at INTEGER NOT NULL DEFAULT 0,
+	failure_json BLOB,
+	usage_json BLOB,
+	checkpoint_before TEXT NOT NULL DEFAULT '',
+	checkpoint_after TEXT NOT NULL DEFAULT '',
+	UNIQUE(thread_id, ordinal)
+);
+CREATE INDEX IF NOT EXISTS idx_runs_thread_queue ON runs(thread_id, status, queue_pos, ordinal);
+
+CREATE TABLE IF NOT EXISTS items (
+	id TEXT PRIMARY KEY,
+	thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+	run_id TEXT NOT NULL DEFAULT '',
+	pos INTEGER NOT NULL,
+	type TEXT NOT NULL DEFAULT '',
+	status TEXT NOT NULL DEFAULT '',
+	parent_id TEXT NOT NULL DEFAULT '',
+	streaming INTEGER NOT NULL DEFAULT 0,
+	payload_json BLOB,
+	body_omitted INTEGER NOT NULL DEFAULT 0,
+	started_at INTEGER NOT NULL DEFAULT 0,
+	completed_at INTEGER NOT NULL DEFAULT 0,
+	updated_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_items_thread_pos_id ON items(thread_id, pos, id);
+
+CREATE TABLE IF NOT EXISTS requests (
+	id TEXT PRIMARY KEY,
+	thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+	run_id TEXT NOT NULL DEFAULT '',
+	item_id TEXT NOT NULL DEFAULT '',
+	kind TEXT NOT NULL DEFAULT '',
+	status TEXT NOT NULL DEFAULT '',
+	native_id TEXT NOT NULL DEFAULT '',
+	proc TEXT NOT NULL DEFAULT '',
+	payload_json BLOB,
+	answer_json BLOB,
+	answered_by TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL DEFAULT 0,
+	resolved_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_requests_thread_status ON requests(thread_id, status, created_at, id);
+
+CREATE TABLE IF NOT EXISTS events (
+	seq INTEGER PRIMARY KEY,
+	thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+	kind TEXT NOT NULL DEFAULT '',
+	payload_json BLOB,
+	at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_events_thread_seq ON events(thread_id, seq);
+CREATE INDEX IF NOT EXISTS idx_events_at ON events(at);
+
+CREATE TABLE IF NOT EXISTS outbox (
+	seq INTEGER PRIMARY KEY AUTOINCREMENT,
+	id TEXT NOT NULL UNIQUE,
+	thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+	kind TEXT NOT NULL DEFAULT '',
+	request_id TEXT NOT NULL DEFAULT '',
+	line_json BLOB,
+	redact_json BLOB,
+	state TEXT NOT NULL DEFAULT 'pending',
+	reason TEXT NOT NULL DEFAULT '',
+	sent_seq INTEGER NOT NULL DEFAULT 0,
+	proc TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_outbox_thread_state ON outbox(thread_id, state, seq);
+
+CREATE TABLE IF NOT EXISTS receipts (
+	principal TEXT NOT NULL,
+	client_id TEXT NOT NULL,
+	payload_hash TEXT NOT NULL,
+	result_json BLOB,
+	created_at INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (principal, client_id)
+);
+CREATE INDEX IF NOT EXISTS idx_receipts_created ON receipts(created_at);
+
+CREATE TABLE IF NOT EXISTS audit (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	at INTEGER NOT NULL DEFAULT 0,
+	actor TEXT NOT NULL DEFAULT '',
+	role TEXT NOT NULL DEFAULT '',
+	action TEXT NOT NULL DEFAULT '',
+	thread_id TEXT NOT NULL DEFAULT '',
+	target TEXT NOT NULL DEFAULT '',
+	outcome TEXT NOT NULL DEFAULT '',
+	policy INTEGER NOT NULL DEFAULT 0,
+	node TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_audit_thread_id ON audit(thread_id, id);
+CREATE INDEX IF NOT EXISTS idx_audit_at ON audit(at, id);
+
+CREATE TABLE IF NOT EXISTS machine_accounts (
+	machine TEXT NOT NULL,
+	ssh_user TEXT NOT NULL,
+	owner TEXT NOT NULL,
+	PRIMARY KEY (machine, ssh_user)
+);
+
+CREATE TABLE IF NOT EXISTS attachments (
+	id TEXT PRIMARY KEY,
+	thread_id TEXT NOT NULL DEFAULT '',
+	owner TEXT NOT NULL DEFAULT '',
+	name TEXT NOT NULL DEFAULT '',
+	mime TEXT NOT NULL DEFAULT '',
+	size INTEGER NOT NULL DEFAULT 0,
+	kind TEXT NOT NULL DEFAULT '',
+	inline_flag INTEGER NOT NULL DEFAULT 0,
+	path TEXT NOT NULL DEFAULT '',
+	remote_path TEXT NOT NULL DEFAULT '',
+	sent INTEGER NOT NULL DEFAULT 0,
+	created_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS agent_messages (
+	id TEXT PRIMARY KEY,
+	request_key TEXT UNIQUE,
+	from_thread TEXT NOT NULL DEFAULT '',
+	to_thread TEXT NOT NULL DEFAULT '',
+	text TEXT NOT NULL DEFAULT '',
+	expect_reply INTEGER NOT NULL DEFAULT 0,
+	output_schema BLOB,
+	state TEXT NOT NULL DEFAULT '',
+	run_id TEXT NOT NULL DEFAULT '',
+	reply_text TEXT NOT NULL DEFAULT '',
+	reply_json BLOB,
+	hop INTEGER NOT NULL DEFAULT 0,
+	created_at INTEGER NOT NULL DEFAULT 0,
+	replied_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_agent_messages_to_state ON agent_messages(to_thread, state, created_at, id);
+CREATE INDEX IF NOT EXISTS idx_agent_messages_pair ON agent_messages(from_thread, to_thread, created_at);
+`
+		if _, err := tx.Exec(baselineV1); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", currentSchemaVersion)); err != nil {
+			return fmt.Errorf("set user_version: %w", err)
+		}
+	}
+	return tx.Commit()
+}
+
+func jsonEqual(a, b []byte) bool {
+	if len(a) == 0 && len(b) == 0 {
+		return true
+	}
+	var ca, cb bytes.Buffer
+	errA := json.Compact(&ca, a)
+	errB := json.Compact(&cb, b)
+	if errA == nil && errB == nil {
+		return bytes.Equal(ca.Bytes(), cb.Bytes())
+	}
+	return bytes.Equal(bytes.TrimSpace(a), bytes.TrimSpace(b))
+}
+
+func isConstraintErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "UNIQUE constraint failed") ||
+		strings.Contains(msg, "PRIMARY KEY constraint failed") ||
+		strings.Contains(msg, "constraint failed")
+}
+
+func boolToInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+func copyBytes(b []byte) []byte {
+	if len(b) == 0 {
+		return nil
+	}
+	cp := make([]byte, len(b))
+	copy(cp, b)
+	return cp
+}
+
+// --- Threads ---
+
+func (s *SQLite) CreateThread(ctx context.Context, t agent.Thread) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	_, err := s.writer.ExecContext(ctx, `
+		INSERT INTO threads (
+			id, owner, name, title, machine, ssh_user, cwd, worktree_path, branch,
+			agent, account, model, effort, perm_mode, access,
+			native_session_id, native_opened, status, phase, active_run_id,
+			pending_request_id, pending_kind, last_error, last_error_class,
+			limit_reset_at, offline, last_seq, runner_seq, attach_gen, runner_log_id,
+			context_tokens, context_window, parent_thread_id, last_line, queued_count,
+			pinned_at, settled_at, archived_at, created_at, updated_at
+		) VALUES (
+			?, ?, ?, ?, ?, ?, ?, ?, ?,
+			?, ?, ?, ?, ?, ?,
+			?, ?, ?, ?, ?,
+			?, ?, ?, ?,
+			?, ?, ?, ?, ?, ?,
+			?, ?, ?, ?, ?,
+			?, ?, ?, ?, ?
+		)`,
+		t.ID, t.Owner, t.Name, t.Title, t.Machine, t.SSHUser, t.Cwd, t.WorktreePath, t.Branch,
+		t.Agent, t.Account, t.Model, t.Effort, t.PermMode, t.Access,
+		t.NativeSessionID, boolToInt(t.NativeOpened), string(t.Status), t.Phase, t.ActiveRunID,
+		t.PendingRequestID, t.PendingKind, t.LastError, t.LastErrorClass,
+		t.LimitResetAt, boolToInt(t.Offline), t.LastSeq, t.RunnerSeq, t.AttachGen, t.RunnerLogID,
+		t.ContextTokens, t.ContextWindow, t.ParentThreadID, t.LastLine, t.QueuedCount,
+		t.PinnedAt, t.SettledAt, t.ArchivedAt, t.CreatedAt, t.UpdatedAt,
+	)
+	if isConstraintErr(err) {
+		return ErrConflict
+	}
+	return err
+}
+
+const threadCols = `
+	id, owner, name, title, machine, ssh_user, cwd, worktree_path, branch,
+	agent, account, model, effort, perm_mode, access,
+	native_session_id, native_opened, status, phase, active_run_id,
+	pending_request_id, pending_kind, last_error, last_error_class,
+	limit_reset_at, offline, last_seq, runner_seq, attach_gen, runner_log_id,
+	context_tokens, context_window, parent_thread_id, last_line, queued_count,
+	pinned_at, settled_at, archived_at, created_at, updated_at`
+
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+func scanThread(r rowScanner) (agent.Thread, error) {
+	var t agent.Thread
+	var nativeOpened, offline int
+	var status string
+	err := r.Scan(
+		&t.ID, &t.Owner, &t.Name, &t.Title, &t.Machine, &t.SSHUser, &t.Cwd, &t.WorktreePath, &t.Branch,
+		&t.Agent, &t.Account, &t.Model, &t.Effort, &t.PermMode, &t.Access,
+		&t.NativeSessionID, &nativeOpened, &status, &t.Phase, &t.ActiveRunID,
+		&t.PendingRequestID, &t.PendingKind, &t.LastError, &t.LastErrorClass,
+		&t.LimitResetAt, &offline, &t.LastSeq, &t.RunnerSeq, &t.AttachGen, &t.RunnerLogID,
+		&t.ContextTokens, &t.ContextWindow, &t.ParentThreadID, &t.LastLine, &t.QueuedCount,
+		&t.PinnedAt, &t.SettledAt, &t.ArchivedAt, &t.CreatedAt, &t.UpdatedAt,
+	)
+	if err != nil {
+		return agent.Thread{}, err
+	}
+	t.NativeOpened = nativeOpened != 0
+	t.Offline = offline != 0
+	t.Status = agent.ThreadStatus(status)
+	return t, nil
+}
+
+func (s *SQLite) GetThread(ctx context.Context, id string) (agent.Thread, error) {
+	row := s.reader.QueryRowContext(ctx, `SELECT `+threadCols+` FROM threads WHERE id = ?`, id)
+	t, err := scanThread(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return agent.Thread{}, ErrNotFound
+	}
+	return t, err
+}
+
+func (s *SQLite) GetThreadByName(ctx context.Context, owner, name string) (agent.Thread, error) {
+	if name == "" {
+		return agent.Thread{}, ErrNotFound
+	}
+	row := s.reader.QueryRowContext(ctx,
+		`SELECT `+threadCols+` FROM threads WHERE owner = ? AND LOWER(name) = LOWER(?) AND archived_at = 0`,
+		owner, name,
+	)
+	t, err := scanThread(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return agent.Thread{}, ErrNotFound
+	}
+	return t, err
+}
+
+func (s *SQLite) ListThreads(ctx context.Context, f ThreadFilter) ([]agent.Thread, error) {
+	var conds []string
+	var args []any
+
+	if len(f.Owners) > 0 {
+		placeholders := make([]string, len(f.Owners))
+		for i, o := range f.Owners {
+			placeholders[i] = "?"
+			args = append(args, o)
+		}
+		conds = append(conds, "owner IN ("+strings.Join(placeholders, ",")+")")
+	}
+	if f.Machine != "" {
+		conds = append(conds, "machine = ?")
+		args = append(args, f.Machine)
+	}
+	if !f.IncludeArchived {
+		conds = append(conds, "archived_at = 0")
+	}
+	if !f.IncludeSettled {
+		conds = append(conds, "settled_at = 0")
+	}
+
+	q := "SELECT " + threadCols + " FROM threads"
+	if len(conds) > 0 {
+		q += " WHERE " + strings.Join(conds, " AND ")
+	}
+	q += " ORDER BY updated_at DESC, id ASC"
+
+	rows, err := s.reader.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []agent.Thread
+	for rows.Next() {
+		t, err := scanThread(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLite) DeleteThread(ctx context.Context, id string) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	res, err := s.writer.ExecContext(ctx, `DELETE FROM threads WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// --- Per-user read state ---
+
+func (s *SQLite) MarkRead(ctx context.Context, threadID, user string, seq int64) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	var exists int
+	if err := s.writer.QueryRowContext(ctx, `SELECT 1 FROM threads WHERE id = ?`, threadID).Scan(&exists); errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	} else if err != nil {
+		return err
+	}
+	_, err := s.writer.ExecContext(ctx, `
+		INSERT INTO thread_reads(thread_id, user, last_read_seq) VALUES (?, ?, ?)
+		ON CONFLICT(thread_id, user) DO UPDATE SET last_read_seq = MAX(last_read_seq, excluded.last_read_seq)`,
+		threadID, user, seq,
+	)
+	return err
+}
+
+func (s *SQLite) GetReadSeqs(ctx context.Context, user string) (map[string]int64, error) {
+	rows, err := s.reader.QueryContext(ctx, `SELECT thread_id, last_read_seq FROM thread_reads WHERE user = ?`, user)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make(map[string]int64)
+	for rows.Next() {
+		var tid string
+		var seq int64
+		if err := rows.Scan(&tid, &seq); err != nil {
+			return nil, err
+		}
+		out[tid] = seq
+	}
+	return out, rows.Err()
+}
+
+// --- CommitBatch ---
+
+func (s *SQLite) CommitBatch(ctx context.Context, threadID string, b Batch) ([]agent.Event, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	th, err := scanThread(tx.QueryRowContext(ctx, `SELECT `+threadCols+` FROM threads WHERE id = ?`, threadID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	// Validate cross-thread ownership for every entity in the batch.
+	for i := range b.Items {
+		if b.Items[i].ThreadID != "" && b.Items[i].ThreadID != threadID {
+			return nil, ErrConflict
+		}
+		b.Items[i].ThreadID = threadID
+		var ownerThread string
+		if err := tx.QueryRowContext(ctx, `SELECT thread_id FROM items WHERE id = ?`, b.Items[i].ID).Scan(&ownerThread); err == nil && ownerThread != threadID {
+			return nil, ErrConflict
+		}
+	}
+	for i := range b.Runs {
+		if b.Runs[i].ThreadID != "" && b.Runs[i].ThreadID != threadID {
+			return nil, ErrConflict
+		}
+		b.Runs[i].ThreadID = threadID
+		var ownerThread string
+		if err := tx.QueryRowContext(ctx, `SELECT thread_id FROM runs WHERE id = ?`, b.Runs[i].ID).Scan(&ownerThread); err == nil && ownerThread != threadID {
+			return nil, ErrConflict
+		}
+	}
+	for i := range b.Requests {
+		if b.Requests[i].ThreadID != "" && b.Requests[i].ThreadID != threadID {
+			return nil, ErrConflict
+		}
+		b.Requests[i].ThreadID = threadID
+		var ownerThread string
+		if err := tx.QueryRowContext(ctx, `SELECT thread_id FROM requests WHERE id = ?`, b.Requests[i].ID).Scan(&ownerThread); err == nil && ownerThread != threadID {
+			return nil, ErrConflict
+		}
+	}
+	// Check ExpectPolicy inside the transaction before applying any mutation.
+	if b.ExpectPolicy != 0 {
+		var curPolicy int64
+		if err := tx.QueryRowContext(ctx, `SELECT v FROM meta WHERE k = 'policy_version'`).Scan(&curPolicy); err != nil {
+			return nil, err
+		}
+		if curPolicy != b.ExpectPolicy {
+			return nil, fmt.Errorf("%w: policy version %d != expected %d", ErrConflict, curPolicy, b.ExpectPolicy)
+		}
+	}
+
+	// Atomic command receipt check + insert inside this transaction (873988b).
+	if b.Receipt != nil {
+		var exists int
+		err := tx.QueryRowContext(ctx,
+			`SELECT 1 FROM receipts WHERE principal = ? AND client_id = ?`,
+			b.Receipt.Principal, b.Receipt.ClientID,
+		).Scan(&exists)
+		if err == nil {
+			return nil, fmt.Errorf("%w: receipt already exists", ErrConflict)
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO receipts (principal, client_id, payload_hash, result_json, created_at)
+			VALUES (?, ?, ?, ?, ?)`,
+			b.Receipt.Principal, b.Receipt.ClientID, b.Receipt.PayloadHash, b.Receipt.ResultJSON, b.Receipt.CreatedAt,
+		); err != nil {
+			if isConstraintErr(err) {
+				return nil, fmt.Errorf("%w: receipt conflict", ErrConflict)
+			}
+			return nil, err
+		}
+	}
+
+	// T6: ExpectPending + ExpectProc compare-and-commit inside this transaction.
+	// ExpectPending requires status == pending AND no answer or answerer
+	// recorded yet, AND a non-empty Proc matching ExpectProc (if set).
+	for _, reqID := range b.ExpectPending {
+		var reqThread, reqStatus, reqProc, reqAnsweredBy string
+		var reqAnswer []byte
+		err := tx.QueryRowContext(ctx,
+			`SELECT thread_id, status, proc, answer_json, answered_by FROM requests WHERE id = ?`, reqID,
+		).Scan(&reqThread, &reqStatus, &reqProc, &reqAnswer, &reqAnsweredBy)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("%w: request %s not found", ErrConflict, reqID)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if reqThread != threadID || reqStatus != agent.ReqPending {
+			return nil, fmt.Errorf("%w: request %s not pending", ErrConflict, reqID)
+		}
+		if len(reqAnswer) > 0 || reqAnsweredBy != "" {
+			return nil, fmt.Errorf("%w: request %s already decided", ErrConflict, reqID)
+		}
+		if reqProc == "" {
+			return nil, fmt.Errorf("%w: request %s has empty process identity", ErrConflict, reqID)
+		}
+		if b.ExpectProc != "" && reqProc != b.ExpectProc {
+			return nil, fmt.Errorf("%w: request %s proc %q != expected %q", ErrConflict, reqID, reqProc, b.ExpectProc)
+		}
+	}
+	for i := range b.Events {
+		if b.Events[i].ThreadID != "" && b.Events[i].ThreadID != threadID {
+			return nil, ErrConflict
+		}
+		b.Events[i].ThreadID = threadID
+	}
+	for i := range b.Outbox {
+		if b.Outbox[i].ThreadID != "" && b.Outbox[i].ThreadID != threadID {
+			return nil, ErrConflict
+		}
+		b.Outbox[i].ThreadID = threadID
+		// Outbox rows are inserted in state pending only.
+		if b.Outbox[i].State == "" {
+			b.Outbox[i].State = OutboxPending
+		} else if b.Outbox[i].State != OutboxPending {
+			return nil, fmt.Errorf("%w: outbox %s must be inserted in pending state, got %q", ErrConflict, b.Outbox[i].ID, b.Outbox[i].State)
+		}
+	}
+
+	// Upsert runs.
+	for _, r := range b.Runs {
+		var failJSON []byte
+		if r.Failure != nil {
+			failJSON, err = json.Marshal(r.Failure)
+			if err != nil {
+				return nil, err
+			}
+		}
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO runs (
+				id, thread_id, ordinal, user_item_id, status, queue_pos,
+				origin, sender_thread_id, sender_mode, hop, agent_message_id,
+				output_schema, output_json, requested_at, started_at, completed_at,
+				failure_json, usage_json, checkpoint_before, checkpoint_after
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(id) DO UPDATE SET
+				ordinal = excluded.ordinal,
+				user_item_id = excluded.user_item_id,
+				status = excluded.status,
+				queue_pos = excluded.queue_pos,
+				origin = excluded.origin,
+				sender_thread_id = excluded.sender_thread_id,
+				sender_mode = excluded.sender_mode,
+				hop = excluded.hop,
+				agent_message_id = excluded.agent_message_id,
+				output_schema = excluded.output_schema,
+				output_json = excluded.output_json,
+				requested_at = excluded.requested_at,
+				started_at = excluded.started_at,
+				completed_at = excluded.completed_at,
+				failure_json = excluded.failure_json,
+				usage_json = excluded.usage_json,
+				checkpoint_before = excluded.checkpoint_before,
+				checkpoint_after = excluded.checkpoint_after`,
+			r.ID, r.ThreadID, r.Ordinal, r.UserItemID, string(r.Status), r.QueuePos,
+			r.Origin, r.SenderThreadID, r.SenderMode, r.Hop, r.AgentMessageID,
+			[]byte(r.OutputSchema), []byte(r.Output), r.RequestedAt, r.StartedAt, r.CompletedAt,
+			failJSON, []byte(r.Usage), r.CheckpointBefore, r.CheckpointAfter,
+		)
+		if isConstraintErr(err) {
+			return nil, ErrConflict
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	// Upsert items.
+	for _, it := range b.Items {
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO items (
+				id, thread_id, run_id, pos, type, status, parent_id,
+				streaming, payload_json, body_omitted, started_at, completed_at, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(id) DO UPDATE SET
+				run_id = excluded.run_id,
+				pos = excluded.pos,
+				type = excluded.type,
+				status = excluded.status,
+				parent_id = excluded.parent_id,
+				streaming = excluded.streaming,
+				payload_json = excluded.payload_json,
+				body_omitted = excluded.body_omitted,
+				started_at = excluded.started_at,
+				completed_at = excluded.completed_at,
+				updated_at = excluded.updated_at`,
+			it.ID, it.ThreadID, it.RunID, it.Pos, it.Type, string(it.Status), it.ParentID,
+			boolToInt(it.Streaming), []byte(it.Payload), boolToInt(it.BodyOmitted),
+			it.StartedAt, it.CompletedAt, it.UpdatedAt,
+		)
+		if isConstraintErr(err) {
+			return nil, ErrConflict
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	// Upsert requests with immutability and kept attribution (df71914):
+	// Kind, NativeID, Proc, ThreadID, RunID, ItemID, Payload, CreatedAt are
+	// immutable; Answer and AnsweredBy are never cleared or replaced once set.
+	for _, q := range b.Requests {
+		existing, err := scanRequest(tx.QueryRowContext(ctx, `SELECT `+reqCols+` FROM requests WHERE id = ?`, q.ID))
+		if errors.Is(err, sql.ErrNoRows) {
+			_, err = tx.ExecContext(ctx, `
+				INSERT INTO requests (
+					id, thread_id, run_id, item_id, kind, status, native_id, proc,
+					payload_json, answer_json, answered_by, created_at, resolved_at
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				q.ID, q.ThreadID, q.RunID, q.ItemID, q.Kind, q.Status, q.NativeID, q.Proc,
+				[]byte(q.Payload), []byte(q.Answer), q.AnsweredBy, q.CreatedAt, q.ResolvedAt,
+			)
+			if isConstraintErr(err) {
+				return nil, ErrConflict
+			}
+			if err != nil {
+				return nil, err
+			}
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+
+		// Verify immutable fields match the stored request.
+		if existing.ThreadID != q.ThreadID ||
+			existing.RunID != q.RunID ||
+			existing.ItemID != q.ItemID ||
+			existing.Kind != q.Kind ||
+			existing.NativeID != q.NativeID ||
+			existing.Proc != q.Proc ||
+			existing.CreatedAt != q.CreatedAt ||
+			!jsonEqual(existing.Payload, q.Payload) {
+			return nil, fmt.Errorf("%w: immutable request field changed for %s", ErrConflict, q.ID)
+		}
+
+		// Request status moves only forward: pending -> final (resolved,
+		// cancelled, expired, undeliverable). An upsert that would return a
+		// final request to pending or change one final status into another
+		// keeps the stored status.
+		newStatus := existing.Status
+		if existing.Status == agent.ReqPending && q.Status != "" {
+			newStatus = q.Status
+		}
+		newResolvedAt := existing.ResolvedAt
+		if newResolvedAt == 0 && q.ResolvedAt != 0 {
+			newResolvedAt = q.ResolvedAt
+		} else if existing.Status == agent.ReqPending && q.ResolvedAt != 0 {
+			newResolvedAt = q.ResolvedAt
+		}
+		newAnswer := existing.Answer
+		if len(newAnswer) == 0 && len(q.Answer) > 0 {
+			newAnswer = q.Answer
+		}
+		newAnsweredBy := existing.AnsweredBy
+		if newAnsweredBy == "" && q.AnsweredBy != "" {
+			newAnsweredBy = q.AnsweredBy
+		}
+
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE requests SET
+				status = ?, answer_json = ?, answered_by = ?, resolved_at = ?
+			WHERE id = ?`,
+			newStatus, []byte(newAnswer), newAnsweredBy, newResolvedAt, q.ID,
+		); err != nil {
+			return nil, err
+		}
+	}
+
+	// Insert outbox rows (IDs must be unique).
+	for _, ob := range b.Outbox {
+		var redactJSON []byte
+		if len(ob.Redact) > 0 {
+			redactJSON, err = json.Marshal(ob.Redact)
+			if err != nil {
+				return nil, err
+			}
+		}
+		_, err := tx.ExecContext(ctx, `
+			INSERT INTO outbox (
+				id, thread_id, kind, request_id, line_json, redact_json,
+				state, reason, sent_seq, proc, created_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			ob.ID, ob.ThreadID, ob.Kind, ob.RequestID, ob.Line, redactJSON,
+			ob.State, ob.Reason, ob.SentSeq, ob.Proc, ob.CreatedAt,
+		)
+		if isConstraintErr(err) {
+			return nil, ErrConflict
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	// Apply forward-only outbox state transitions inside this transaction (873988b, df71914).
+	for _, st := range b.OutboxStates {
+		var rowThread, curState string
+		var curSentSeq int64
+		err := tx.QueryRowContext(ctx,
+			`SELECT thread_id, state, sent_seq FROM outbox WHERE id = ?`, st.ID,
+		).Scan(&rowThread, &curState, &curSentSeq)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("%w: outbox %s", ErrNotFound, st.ID)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if rowThread != threadID {
+			return nil, fmt.Errorf("%w: outbox %s belongs to another thread", ErrConflict, st.ID)
+		}
+		if !validOutboxTransition(curState, st.State) {
+			return nil, fmt.Errorf("%w: invalid outbox transition %q -> %q for %s", ErrConflict, curState, st.State, st.ID)
+		}
+		if st.State == OutboxSent && st.SentSeq <= 0 {
+			return nil, fmt.Errorf("%w: outbox %s transition to sent requires SentSeq > 0", ErrConflict, st.ID)
+		}
+		nextSentSeq := curSentSeq
+		if st.SentSeq > 0 {
+			nextSentSeq = st.SentSeq
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE outbox SET state = ?, sent_seq = ?, reason = CASE WHEN ? != '' THEN ? ELSE reason END
+			WHERE id = ?`,
+			st.State, nextSentSeq, st.Reason, st.Reason, st.ID,
+		); err != nil {
+			return nil, err
+		}
+	}
+
+	// Insert audit entries.
+	for _, a := range b.Audit {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO audit (at, actor, role, action, thread_id, target, outcome, policy, node)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			a.At, a.Actor, a.Role, a.Action, a.ThreadID, a.Target, a.Outcome, a.Policy, a.Node,
+		); err != nil {
+			return nil, err
+		}
+	}
+
+	// Apply ThreadPatch, Events, and AdvanceRunnerSeq to th.
+	if b.ThreadPatch != nil {
+		applyThreadPatch(&th, *b.ThreadPatch)
+	}
+	if b.AdvanceRunnerSeq != nil && *b.AdvanceRunnerSeq > th.RunnerSeq {
+		th.RunnerSeq = *b.AdvanceRunnerSeq
+	}
+
+	var assigned []agent.Event
+	if len(b.Events) > 0 {
+		var curSeq int64
+		if err := tx.QueryRowContext(ctx, `SELECT v FROM meta WHERE k = 'event_seq'`).Scan(&curSeq); err != nil {
+			return nil, err
+		}
+		assigned = make([]agent.Event, len(b.Events))
+		for i, ev := range b.Events {
+			curSeq++
+			ev.Seq = curSeq
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO events (seq, thread_id, kind, payload_json, at)
+				VALUES (?, ?, ?, ?, ?)`,
+				ev.Seq, ev.ThreadID, ev.Kind, []byte(ev.Payload), ev.At,
+			); err != nil {
+				return nil, err
+			}
+			assigned[i] = ev
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE meta SET v = ? WHERE k = 'event_seq'`, curSeq); err != nil {
+			return nil, err
+		}
+		if curSeq > th.LastSeq {
+			th.LastSeq = curSeq
+		}
+	}
+
+	if b.ThreadPatch != nil || b.AdvanceRunnerSeq != nil || len(assigned) > 0 {
+		_, err := tx.ExecContext(ctx, `
+			UPDATE threads SET
+				name = ?, title = ?, model = ?, effort = ?, perm_mode = ?,
+				native_session_id = ?, native_opened = ?, status = ?, phase = ?,
+				active_run_id = ?, pending_request_id = ?, pending_kind = ?,
+				last_error = ?, last_error_class = ?, limit_reset_at = ?, offline = ?,
+				last_seq = ?, runner_seq = ?, attach_gen = ?, runner_log_id = ?,
+				context_tokens = ?, context_window = ?, last_line = ?,
+				queued_count = ?, pinned_at = ?, settled_at = ?,
+				archived_at = ?, updated_at = ?
+			WHERE id = ?`,
+			th.Name, th.Title, th.Model, th.Effort, th.PermMode,
+			th.NativeSessionID, boolToInt(th.NativeOpened), string(th.Status), th.Phase,
+			th.ActiveRunID, th.PendingRequestID, th.PendingKind,
+			th.LastError, th.LastErrorClass, th.LimitResetAt, boolToInt(th.Offline),
+			th.LastSeq, th.RunnerSeq, th.AttachGen, th.RunnerLogID,
+			th.ContextTokens, th.ContextWindow, th.LastLine,
+			th.QueuedCount, th.PinnedAt, th.SettledAt,
+			th.ArchivedAt, th.UpdatedAt, th.ID,
+		)
+		if isConstraintErr(err) {
+			return nil, ErrConflict
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return assigned, nil
+}
+
+// validOutboxTransition enforces the forward-only outbox state machine:
+// pending -> sent | undeliverable | unknown; unknown -> sent;
+// undeliverable -> sent (late proven acknowledgement). Sent is final.
+func validOutboxTransition(from, to string) bool {
+	switch from {
+	case OutboxPending:
+		return to == OutboxSent || to == OutboxUndeliverable || to == OutboxUnknown
+	case OutboxUnknown:
+		return to == OutboxSent
+	case OutboxUndeliverable:
+		return to == OutboxSent
+	case OutboxSent:
+		return false
+	default:
+		return false
+	}
+}
+
+func applyThreadPatch(t *agent.Thread, p ThreadPatch) {
+	if p.Name != nil {
+		t.Name = *p.Name
+	}
+	if p.Title != nil {
+		t.Title = *p.Title
+	}
+	if p.Model != nil {
+		t.Model = *p.Model
+	}
+	if p.Effort != nil {
+		t.Effort = *p.Effort
+	}
+	if p.PermMode != nil {
+		t.PermMode = *p.PermMode
+	}
+	if p.NativeSessionID != nil {
+		t.NativeSessionID = *p.NativeSessionID
+	}
+	if p.NativeOpened != nil {
+		t.NativeOpened = *p.NativeOpened
+	}
+	if p.Status != nil {
+		t.Status = agent.ThreadStatus(*p.Status)
+	}
+	if p.Phase != nil {
+		t.Phase = *p.Phase
+	}
+	if p.ActiveRunID != nil {
+		t.ActiveRunID = *p.ActiveRunID
+	}
+	if p.PendingRequestID != nil {
+		t.PendingRequestID = *p.PendingRequestID
+	}
+	if p.PendingKind != nil {
+		t.PendingKind = *p.PendingKind
+	}
+	if p.LastError != nil {
+		t.LastError = *p.LastError
+	}
+	if p.LastErrorClass != nil {
+		t.LastErrorClass = *p.LastErrorClass
+	}
+	if p.LimitResetAt != nil {
+		t.LimitResetAt = *p.LimitResetAt
+	}
+	if p.Offline != nil {
+		t.Offline = *p.Offline
+	}
+	if p.ContextTokens != nil {
+		t.ContextTokens = *p.ContextTokens
+	}
+	if p.ContextWindow != nil {
+		t.ContextWindow = *p.ContextWindow
+	}
+	if p.LastLine != nil {
+		t.LastLine = *p.LastLine
+	}
+	if p.QueuedCount != nil {
+		t.QueuedCount = *p.QueuedCount
+	}
+	// AttachGen is only ever raised; a lower value is ignored (873988b).
+	if p.AttachGen != nil && *p.AttachGen > t.AttachGen {
+		t.AttachGen = *p.AttachGen
+	}
+	if p.RunnerLogID != nil {
+		t.RunnerLogID = *p.RunnerLogID
+	}
+	if p.PinnedAt != nil {
+		t.PinnedAt = *p.PinnedAt
+	}
+	if p.SettledAt != nil {
+		t.SettledAt = *p.SettledAt
+	}
+	if p.ArchivedAt != nil {
+		t.ArchivedAt = *p.ArchivedAt
+	}
+	if p.UpdatedAt != 0 {
+		t.UpdatedAt = p.UpdatedAt
+	}
+}
+
+// --- Snapshot (single WAL read transaction, 12 R2) ---
+
+func (s *SQLite) Snapshot(ctx context.Context, threadID string, itemLimit int) (Snapshot, error) {
+	tx, err := s.reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return Snapshot{}, err
+	}
+	defer tx.Rollback()
+
+	th, err := scanThread(tx.QueryRowContext(ctx, `SELECT `+threadCols+` FROM threads WHERE id = ?`, threadID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Snapshot{}, ErrNotFound
+	}
+	if err != nil {
+		return Snapshot{}, err
+	}
+
+	runs, err := queryRuns(ctx, tx, `SELECT `+runCols+` FROM runs WHERE thread_id = ? ORDER BY ordinal ASC`, threadID)
+	if err != nil {
+		return Snapshot{}, err
+	}
+
+	reqs, err := queryRequests(ctx, tx, `SELECT `+reqCols+` FROM requests WHERE thread_id = ? AND status = ? ORDER BY created_at ASC, id ASC`, threadID, agent.ReqPending)
+	if err != nil {
+		return Snapshot{}, err
+	}
+
+	items, cursor, err := listItemsTx(ctx, tx, threadID, itemLimit, "")
+	if err != nil {
+		return Snapshot{}, err
+	}
+
+	return Snapshot{
+		Seq:           th.LastSeq,
+		Thread:        th,
+		Runs:          runs,
+		Items:         items,
+		Requests:      reqs,
+		HistoryCursor: cursor,
+	}, nil
+}
+
+// --- Runs ---
+
+const runCols = `
+	id, thread_id, ordinal, user_item_id, status, queue_pos,
+	origin, sender_thread_id, sender_mode, hop, agent_message_id,
+	output_schema, output_json, requested_at, started_at, completed_at,
+	failure_json, usage_json, checkpoint_before, checkpoint_after`
+
+func scanRun(r rowScanner) (agent.Run, error) {
+	var run agent.Run
+	var status string
+	var outSchema, outJSON, failJSON, usageJSON []byte
+	err := r.Scan(
+		&run.ID, &run.ThreadID, &run.Ordinal, &run.UserItemID, &status, &run.QueuePos,
+		&run.Origin, &run.SenderThreadID, &run.SenderMode, &run.Hop, &run.AgentMessageID,
+		&outSchema, &outJSON, &run.RequestedAt, &run.StartedAt, &run.CompletedAt,
+		&failJSON, &usageJSON, &run.CheckpointBefore, &run.CheckpointAfter,
+	)
+	if err != nil {
+		return agent.Run{}, err
+	}
+	run.Status = agent.RunStatus(status)
+	run.OutputSchema = copyBytes(outSchema)
+	run.Output = copyBytes(outJSON)
+	run.Usage = copyBytes(usageJSON)
+	if len(failJSON) > 0 {
+		var f agent.Failure
+		if err := json.Unmarshal(failJSON, &f); err != nil {
+			return agent.Run{}, err
+		}
+		run.Failure = &f
+	}
+	return run, nil
+}
+
+type queryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+func queryRuns(ctx context.Context, q queryer, query string, args ...any) ([]agent.Run, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []agent.Run
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLite) GetRun(ctx context.Context, id string) (agent.Run, error) {
+	r, err := scanRun(s.reader.QueryRowContext(ctx, `SELECT `+runCols+` FROM runs WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return agent.Run{}, ErrNotFound
+	}
+	return r, err
+}
+
+func (s *SQLite) ListRuns(ctx context.Context, threadID string) ([]agent.Run, error) {
+	return queryRuns(ctx, s.reader, `SELECT `+runCols+` FROM runs WHERE thread_id = ? ORDER BY ordinal ASC`, threadID)
+}
+
+func (s *SQLite) NextQueuedRun(ctx context.Context, threadID string) (agent.Run, bool, error) {
+	r, err := scanRun(s.reader.QueryRowContext(ctx,
+		`SELECT `+runCols+` FROM runs WHERE thread_id = ? AND status = ? ORDER BY queue_pos ASC, ordinal ASC LIMIT 1`,
+		threadID, string(agent.RunQueued),
+	))
+	if errors.Is(err, sql.ErrNoRows) {
+		return agent.Run{}, false, nil
+	}
+	if err != nil {
+		return agent.Run{}, false, err
+	}
+	return r, true, nil
+}
+
+// --- Items ---
+
+const itemCols = `
+	id, thread_id, run_id, pos, type, status, parent_id,
+	streaming, payload_json, body_omitted, started_at, completed_at, updated_at`
+
+func scanItem(r rowScanner) (agent.Item, error) {
+	var it agent.Item
+	var status string
+	var streaming, bodyOmitted int
+	var payload []byte
+	err := r.Scan(
+		&it.ID, &it.ThreadID, &it.RunID, &it.Pos, &it.Type, &status, &it.ParentID,
+		&streaming, &payload, &bodyOmitted, &it.StartedAt, &it.CompletedAt, &it.UpdatedAt,
+	)
+	if err != nil {
+		return agent.Item{}, err
+	}
+	it.Status = agent.ItemStatus(status)
+	it.Streaming = streaming != 0
+	it.BodyOmitted = bodyOmitted != 0
+	it.Payload = copyBytes(payload)
+	return it, nil
+}
+
+type itemCursor struct {
+	T string `json:"t"`
+	P int64  `json:"p"`
+	I string `json:"i"`
+}
+
+func encodeCursor(threadID string, pos int64, id string) string {
+	raw, _ := json.Marshal(itemCursor{T: threadID, P: pos, I: id})
+	return base64.RawURLEncoding.EncodeToString(raw)
+}
+
+func decodeCursor(threadID, cur string) (int64, string, error) {
+	raw, err := base64.RawURLEncoding.DecodeString(cur)
+	if err != nil {
+		return 0, "", ErrConflict
+	}
+	var c itemCursor
+	if err := json.Unmarshal(raw, &c); err != nil || c.T == "" || c.I == "" || c.T != threadID {
+		return 0, "", ErrConflict
+	}
+	return c.P, c.I, nil
+}
+
+func listItemsTx(ctx context.Context, q queryer, threadID string, limit int, before string) ([]agent.Item, string, error) {
+	var args []any
+	var sb strings.Builder
+	sb.WriteString("SELECT " + itemCols + " FROM items WHERE thread_id = ?")
+	args = append(args, threadID)
+
+	if before != "" {
+		pos, id, err := decodeCursor(threadID, before)
+		if err != nil {
+			return nil, "", err
+		}
+		sb.WriteString(" AND (pos < ? OR (pos = ? AND id < ?))")
+		args = append(args, pos, pos, id)
+	}
+
+	if limit > 0 {
+		sb.WriteString(" ORDER BY pos DESC, id DESC LIMIT ?")
+		args = append(args, limit+1)
+	} else {
+		sb.WriteString(" ORDER BY pos ASC, id ASC")
+	}
+
+	rows, err := q.QueryContext(ctx, sb.String(), args...)
+	if err != nil {
+		return nil, "", err
+	}
+	defer rows.Close()
+
+	var items []agent.Item
+	for rows.Next() {
+		it, err := scanItem(rows)
+		if err != nil {
+			return nil, "", err
+		}
+		items = append(items, it)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, "", err
+	}
+
+	if limit <= 0 {
+		return items, "", nil
+	}
+
+	hasMore := len(items) > limit
+	if hasMore {
+		items = items[:limit]
+	}
+	// Reverse to ascending (pos, id) order.
+	for i, j := 0, len(items)-1; i < j; i, j = i+1, j-1 {
+		items[i], items[j] = items[j], items[i]
+	}
+	next := ""
+	if hasMore && len(items) > 0 {
+		next = encodeCursor(threadID, items[0].Pos, items[0].ID)
+	}
+	return items, next, nil
+}
+
+func (s *SQLite) ListItems(ctx context.Context, threadID string, limit int, before string) ([]agent.Item, string, error) {
+	tx, err := s.reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, "", err
+	}
+	defer tx.Rollback()
+
+	var exists int
+	if err := tx.QueryRowContext(ctx, `SELECT 1 FROM threads WHERE id = ?`, threadID).Scan(&exists); errors.Is(err, sql.ErrNoRows) {
+		return nil, "", ErrNotFound
+	} else if err != nil {
+		return nil, "", err
+	}
+	return listItemsTx(ctx, tx, threadID, limit, before)
+}
+
+func (s *SQLite) GetItem(ctx context.Context, id string) (agent.Item, error) {
+	it, err := scanItem(s.reader.QueryRowContext(ctx, `SELECT `+itemCols+` FROM items WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return agent.Item{}, ErrNotFound
+	}
+	return it, err
+}
+
+// --- Requests ---
+
+const reqCols = `
+	id, thread_id, run_id, item_id, kind, status, native_id, proc,
+	payload_json, answer_json, answered_by, created_at, resolved_at`
+
+func scanRequest(r rowScanner) (agent.Request, error) {
+	var q agent.Request
+	var payload, answer []byte
+	err := r.Scan(
+		&q.ID, &q.ThreadID, &q.RunID, &q.ItemID, &q.Kind, &q.Status, &q.NativeID, &q.Proc,
+		&payload, &answer, &q.AnsweredBy, &q.CreatedAt, &q.ResolvedAt,
+	)
+	if err != nil {
+		return agent.Request{}, err
+	}
+	q.Payload = copyBytes(payload)
+	q.Answer = copyBytes(answer)
+	return q, nil
+}
+
+func queryRequests(ctx context.Context, q queryer, query string, args ...any) ([]agent.Request, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []agent.Request
+	for rows.Next() {
+		req, err := scanRequest(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, req)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLite) GetRequest(ctx context.Context, id string) (agent.Request, error) {
+	q, err := scanRequest(s.reader.QueryRowContext(ctx, `SELECT `+reqCols+` FROM requests WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return agent.Request{}, ErrNotFound
+	}
+	return q, err
+}
+
+func (s *SQLite) ListPendingRequests(ctx context.Context, threadID string) ([]agent.Request, error) {
+	return queryRequests(ctx, s.reader,
+		`SELECT `+reqCols+` FROM requests WHERE thread_id = ? AND status = ? ORDER BY created_at ASC, id ASC`,
+		threadID, agent.ReqPending,
+	)
+}
+
+// --- Events ---
+
+func (s *SQLite) AppendEvent(ctx context.Context, ev agent.Event) (agent.Event, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return agent.Event{}, err
+	}
+	defer tx.Rollback()
+
+	var exists int
+	if err := tx.QueryRowContext(ctx, `SELECT 1 FROM threads WHERE id = ?`, ev.ThreadID).Scan(&exists); errors.Is(err, sql.ErrNoRows) {
+		return agent.Event{}, ErrNotFound
+	} else if err != nil {
+		return agent.Event{}, err
+	}
+
+	var curSeq int64
+	if err := tx.QueryRowContext(ctx, `SELECT v FROM meta WHERE k = 'event_seq'`).Scan(&curSeq); err != nil {
+		return agent.Event{}, err
+	}
+	curSeq++
+	ev.Seq = curSeq
+
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO events (seq, thread_id, kind, payload_json, at) VALUES (?, ?, ?, ?, ?)`,
+		ev.Seq, ev.ThreadID, ev.Kind, []byte(ev.Payload), ev.At,
+	); err != nil {
+		return agent.Event{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE meta SET v = ? WHERE k = 'event_seq'`, curSeq); err != nil {
+		return agent.Event{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE threads SET last_seq = MAX(last_seq, ?) WHERE id = ?`, curSeq, ev.ThreadID); err != nil {
+		return agent.Event{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return agent.Event{}, err
+	}
+	return ev, nil
+}
+
+func (s *SQLite) ListEventsAfter(ctx context.Context, threadID string, afterSeq int64, maxCount, maxBytes int) ([]agent.Event, ReplayOutcome, error) {
+	tx, err := s.reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, ReplayOK, err
+	}
+	defer tx.Rollback()
+
+	var prunedThrough int64
+	if threadID == "" {
+		if err := tx.QueryRowContext(ctx, `SELECT v FROM meta WHERE k = 'pruned_through_seq'`).Scan(&prunedThrough); err != nil {
+			return nil, ReplayOK, err
+		}
+	} else {
+		err := tx.QueryRowContext(ctx, `SELECT pruned_through_seq FROM threads WHERE id = ?`, threadID).Scan(&prunedThrough)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, ReplayOK, err
+		}
+	}
+	if prunedThrough > 0 && afterSeq < prunedThrough {
+		return nil, ReplayPruned, nil
+	}
+
+	var rows *sql.Rows
+	if threadID == "" {
+		rows, err = tx.QueryContext(ctx, `SELECT seq, thread_id, kind, payload_json, at FROM events WHERE seq > ? ORDER BY seq ASC`, afterSeq)
+	} else {
+		rows, err = tx.QueryContext(ctx, `SELECT seq, thread_id, kind, payload_json, at FROM events WHERE thread_id = ? AND seq > ? ORDER BY seq ASC`, threadID, afterSeq)
+	}
+	if err != nil {
+		return nil, ReplayOK, err
+	}
+	defer rows.Close()
+
+	var out []agent.Event
+	totalBytes := 0
+	for rows.Next() {
+		var ev agent.Event
+		var payload []byte
+		if err := rows.Scan(&ev.Seq, &ev.ThreadID, &ev.Kind, &payload, &ev.At); err != nil {
+			return nil, ReplayOK, err
+		}
+		ev.Payload = copyBytes(payload)
+		totalBytes += len(ev.Payload)
+		out = append(out, ev)
+		if (maxCount > 0 && len(out) > maxCount) || (maxBytes > 0 && totalBytes > maxBytes) {
+			return nil, ReplayOverflow, nil
+		}
+	}
+	return out, ReplayOK, rows.Err()
+}
+
+func (s *SQLite) PruneEventsBefore(ctx context.Context, cutoffMs int64) (int64, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	// Record per-thread pruned_through_seq before deleting.
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE threads
+		SET pruned_through_seq = MAX(
+			pruned_through_seq,
+			COALESCE((SELECT MAX(seq) FROM events WHERE events.thread_id = threads.id AND events.at < ?), 0)
+		)
+		WHERE id IN (SELECT DISTINCT thread_id FROM events WHERE at < ?)`,
+		cutoffMs, cutoffMs,
+	); err != nil {
+		return 0, err
+	}
+
+	// Record global pruned_through_seq before deleting.
+	var maxPruned sql.NullInt64
+	if err := tx.QueryRowContext(ctx, `SELECT MAX(seq) FROM events WHERE at < ?`, cutoffMs).Scan(&maxPruned); err != nil {
+		return 0, err
+	}
+	if maxPruned.Valid {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE meta SET v = MAX(v, ?) WHERE k = 'pruned_through_seq'`,
+			maxPruned.Int64,
+		); err != nil {
+			return 0, err
+		}
+	}
+
+	res, err := tx.ExecContext(ctx, `DELETE FROM events WHERE at < ?`, cutoffMs)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
+// --- Outbox ---
+
+func (s *SQLite) PendingOutbox(ctx context.Context, threadID string) ([]OutboxEntry, error) {
+	return s.queryOutbox(ctx, `
+		SELECT id, thread_id, kind, request_id, line_json, redact_json, state, reason, sent_seq, proc, created_at
+		FROM outbox WHERE thread_id = ? AND state = ? ORDER BY seq ASC`,
+		threadID, OutboxPending,
+	)
+}
+
+func (s *SQLite) ListOutbox(ctx context.Context, threadID string) ([]OutboxEntry, error) {
+	return s.queryOutbox(ctx, `
+		SELECT id, thread_id, kind, request_id, line_json, redact_json, state, reason, sent_seq, proc, created_at
+		FROM outbox WHERE thread_id = ? ORDER BY seq ASC`,
+		threadID,
+	)
+}
+
+func (s *SQLite) queryOutbox(ctx context.Context, query string, args ...any) ([]OutboxEntry, error) {
+	rows, err := s.reader.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []OutboxEntry
+	for rows.Next() {
+		var e OutboxEntry
+		var line, redactJSON []byte
+		if err := rows.Scan(&e.ID, &e.ThreadID, &e.Kind, &e.RequestID, &line, &redactJSON, &e.State, &e.Reason, &e.SentSeq, &e.Proc, &e.CreatedAt); err != nil {
+			return nil, err
+		}
+		e.Line = copyBytes(line)
+		if len(redactJSON) > 0 {
+			_ = json.Unmarshal(redactJSON, &e.Redact)
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// --- Command receipts ---
+
+func (s *SQLite) GetReceipt(ctx context.Context, principal, clientID string) (Receipt, bool, error) {
+	var r Receipt
+	var resJSON []byte
+	err := s.reader.QueryRowContext(ctx, `
+		SELECT principal, client_id, payload_hash, result_json, created_at
+		FROM receipts WHERE principal = ? AND client_id = ?`,
+		principal, clientID,
+	).Scan(&r.Principal, &r.ClientID, &r.PayloadHash, &resJSON, &r.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Receipt{}, false, nil
+	}
+	if err != nil {
+		return Receipt{}, false, err
+	}
+	r.ResultJSON = copyBytes(resJSON)
+	return r, true, nil
+}
+
+func (s *SQLite) PutReceipt(ctx context.Context, r Receipt) (Receipt, bool, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return Receipt{}, false, err
+	}
+	defer tx.Rollback()
+
+	var existing Receipt
+	var resJSON []byte
+	err = tx.QueryRowContext(ctx, `
+		SELECT principal, client_id, payload_hash, result_json, created_at
+		FROM receipts WHERE principal = ? AND client_id = ?`,
+		r.Principal, r.ClientID,
+	).Scan(&existing.Principal, &existing.ClientID, &existing.PayloadHash, &resJSON, &existing.CreatedAt)
+	if err == nil {
+		existing.ResultJSON = copyBytes(resJSON)
+		if existing.PayloadHash != r.PayloadHash {
+			return existing, true, ErrConflict
+		}
+		return existing, true, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return Receipt{}, false, err
+	}
+
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO receipts (principal, client_id, payload_hash, result_json, created_at)
+		VALUES (?, ?, ?, ?, ?)`,
+		r.Principal, r.ClientID, r.PayloadHash, r.ResultJSON, r.CreatedAt,
+	); err != nil {
+		return Receipt{}, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Receipt{}, false, err
+	}
+	r.ResultJSON = copyBytes(r.ResultJSON)
+	return r, false, nil
+}
+
+func (s *SQLite) PruneReceiptsBefore(ctx context.Context, cutoffMs int64) (int64, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	res, err := s.writer.ExecContext(ctx, `DELETE FROM receipts WHERE created_at < ?`, cutoffMs)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// --- Audit ---
+
+func (s *SQLite) AppendAudit(ctx context.Context, e AuditEntry) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	_, err := s.writer.ExecContext(ctx, `
+		INSERT INTO audit (at, actor, role, action, thread_id, target, outcome, policy, node)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		e.At, e.Actor, e.Role, e.Action, e.ThreadID, e.Target, e.Outcome, e.Policy, e.Node,
+	)
+	return err
+}
+
+func (s *SQLite) ListAudit(ctx context.Context, f AuditFilter) ([]AuditEntry, error) {
+	var conds []string
+	var args []any
+
+	q := `SELECT a.at, a.actor, a.role, a.action, a.thread_id, a.target, a.outcome, a.policy, a.node FROM audit a`
+	if f.Owner != "" {
+		q += ` JOIN threads t ON t.id = a.thread_id`
+		conds = append(conds, "t.owner = ?")
+		args = append(args, f.Owner)
+	}
+	if f.ThreadID != "" {
+		conds = append(conds, "a.thread_id = ?")
+		args = append(args, f.ThreadID)
+	}
+	if f.SinceMs > 0 {
+		conds = append(conds, "a.at >= ?")
+		args = append(args, f.SinceMs)
+	}
+	if len(conds) > 0 {
+		q += " WHERE " + strings.Join(conds, " AND ")
+	}
+	if f.Limit > 0 {
+		q += " ORDER BY a.id DESC LIMIT ?"
+		args = append(args, f.Limit)
+	} else {
+		q += " ORDER BY a.id ASC"
+	}
+
+	rows, err := s.reader.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []AuditEntry
+	for rows.Next() {
+		var e AuditEntry
+		if err := rows.Scan(&e.At, &e.Actor, &e.Role, &e.Action, &e.ThreadID, &e.Target, &e.Outcome, &e.Policy, &e.Node); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if f.Limit > 0 {
+		for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
+			out[i], out[j] = out[j], out[i]
+		}
+	}
+	return out, nil
+}
+
+// --- Policy and machine accounts ---
+
+func (s *SQLite) PolicyVersion(ctx context.Context) (int64, error) {
+	var v int64
+	err := s.reader.QueryRowContext(ctx, `SELECT v FROM meta WHERE k = 'policy_version'`).Scan(&v)
+	return v, err
+}
+
+func (s *SQLite) BumpPolicyVersion(ctx context.Context) (int64, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	var v int64
+	if err := tx.QueryRowContext(ctx, `SELECT v FROM meta WHERE k = 'policy_version'`).Scan(&v); err != nil {
+		return 0, err
+	}
+	v++
+	if _, err := tx.ExecContext(ctx, `UPDATE meta SET v = ? WHERE k = 'policy_version'`, v); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return v, nil
+}
+
+// ClaimMachineAccount binds a machine account to owner.
+// Note: although the parameter and column are named sshUser / ssh_user, the
+// claim key is the canonical machine identifier and the EFFECTIVE OS identity
+// resolved on that machine (docs/chat/12-review-resolutions.md T3).
+func (s *SQLite) ClaimMachineAccount(ctx context.Context, machine, sshUser, owner string) (string, bool, error) {
+	if machine == "" || sshUser == "" || owner == "" {
+		return "", false, ErrConflict
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return "", false, err
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.ExecContext(ctx,
+		`INSERT OR IGNORE INTO machine_accounts(machine, ssh_user, owner) VALUES (?, ?, ?)`,
+		machine, sshUser, owner,
+	); err != nil {
+		return "", false, err
+	}
+	var current string
+	if err := tx.QueryRowContext(ctx,
+		`SELECT owner FROM machine_accounts WHERE machine = ? AND ssh_user = ?`,
+		machine, sshUser,
+	).Scan(&current); err != nil {
+		return "", false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return "", false, err
+	}
+	return current, current == owner, nil
+}
+
+// --- Attachments ---
+
+func (s *SQLite) CreateAttachment(ctx context.Context, a agent.Attachment) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	_, err := s.writer.ExecContext(ctx, `
+		INSERT INTO attachments (
+			id, thread_id, owner, name, mime, size, kind, inline_flag,
+			path, remote_path, sent, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		a.ID, a.ThreadID, a.Owner, a.Name, a.Mime, a.Size, a.Kind, boolToInt(a.Inline),
+		a.Path, a.RemotePath, boolToInt(a.Sent), a.CreatedAt,
+	)
+	if isConstraintErr(err) {
+		return ErrConflict
+	}
+	return err
+}
+
+func (s *SQLite) GetAttachment(ctx context.Context, id string) (agent.Attachment, error) {
+	var a agent.Attachment
+	var inlineFlag, sent int
+	err := s.reader.QueryRowContext(ctx, `
+		SELECT id, thread_id, owner, name, mime, size, kind, inline_flag,
+		       path, remote_path, sent, created_at
+		FROM attachments WHERE id = ?`, id,
+	).Scan(
+		&a.ID, &a.ThreadID, &a.Owner, &a.Name, &a.Mime, &a.Size, &a.Kind, &inlineFlag,
+		&a.Path, &a.RemotePath, &sent, &a.CreatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return agent.Attachment{}, ErrNotFound
+	}
+	if err != nil {
+		return agent.Attachment{}, err
+	}
+	a.Inline = inlineFlag != 0
+	a.Sent = sent != 0
+	return a, nil
+}
+
+func (s *SQLite) MarkAttachmentSent(ctx context.Context, id, remotePath string) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	res, err := s.writer.ExecContext(ctx, `UPDATE attachments SET sent = 1, remote_path = ? WHERE id = ?`, remotePath, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// --- Agent messages ---
+
+const msgCols = `
+	id, COALESCE(request_key, ''), from_thread, to_thread, text, expect_reply,
+	output_schema, state, run_id, reply_text, reply_json, hop, created_at, replied_at`
+
+func scanAgentMessage(r rowScanner) (agent.AgentMessage, error) {
+	var m agent.AgentMessage
+	var expectReply int
+	var outSchema, replyJSON []byte
+	err := r.Scan(
+		&m.ID, &m.RequestKey, &m.FromThread, &m.ToThread, &m.Text, &expectReply,
+		&outSchema, &m.State, &m.RunID, &m.ReplyText, &replyJSON, &m.Hop, &m.CreatedAt, &m.RepliedAt,
+	)
+	if err != nil {
+		return agent.AgentMessage{}, err
+	}
+	m.ExpectReply = expectReply != 0
+	m.OutputSchema = copyBytes(outSchema)
+	m.ReplyJSON = copyBytes(replyJSON)
+	return m, nil
+}
+
+func (s *SQLite) CreateAgentMessage(ctx context.Context, m agent.AgentMessage) (agent.AgentMessage, bool, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	tx, err := s.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return agent.AgentMessage{}, false, err
+	}
+	defer tx.Rollback()
+
+	if m.RequestKey != "" {
+		existing, err := scanAgentMessage(tx.QueryRowContext(ctx,
+			`SELECT `+msgCols+` FROM agent_messages WHERE request_key = ?`, m.RequestKey,
+		))
+		if err == nil {
+			return existing, false, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return agent.AgentMessage{}, false, err
+		}
+	}
+
+	var reqKey any
+	if m.RequestKey != "" {
+		reqKey = m.RequestKey
+	}
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO agent_messages (
+			id, request_key, from_thread, to_thread, text, expect_reply,
+			output_schema, state, run_id, reply_text, reply_json, hop, created_at, replied_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		m.ID, reqKey, m.FromThread, m.ToThread, m.Text, boolToInt(m.ExpectReply),
+		[]byte(m.OutputSchema), m.State, m.RunID, m.ReplyText, []byte(m.ReplyJSON), m.Hop, m.CreatedAt, m.RepliedAt,
+	)
+	if isConstraintErr(err) {
+		return agent.AgentMessage{}, false, ErrConflict
+	}
+	if err != nil {
+		return agent.AgentMessage{}, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return agent.AgentMessage{}, false, err
+	}
+	return m, true, nil
+}
+
+func (s *SQLite) GetAgentMessage(ctx context.Context, id string) (agent.AgentMessage, error) {
+	m, err := scanAgentMessage(s.reader.QueryRowContext(ctx, `SELECT `+msgCols+` FROM agent_messages WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return agent.AgentMessage{}, ErrNotFound
+	}
+	return m, err
+}
+
+func (s *SQLite) UpdateAgentMessage(ctx context.Context, m agent.AgentMessage) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	res, err := s.writer.ExecContext(ctx, `
+		UPDATE agent_messages SET
+			state = ?, run_id = ?, reply_text = ?, reply_json = ?, replied_at = ?
+		WHERE id = ?`,
+		m.State, m.RunID, m.ReplyText, []byte(m.ReplyJSON), m.RepliedAt, m.ID,
+	)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *SQLite) ListOpenAgentMessages(ctx context.Context, toThread string) ([]agent.AgentMessage, error) {
+	rows, err := s.reader.QueryContext(ctx, `
+		SELECT `+msgCols+` FROM agent_messages
+		WHERE to_thread = ? AND state IN (?, ?, ?)
+		ORDER BY created_at ASC, id ASC`,
+		toThread, agent.MsgQueued, agent.MsgDelivered, agent.MsgNeedsHuman,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []agent.AgentMessage
+	for rows.Next() {
+		m, err := scanAgentMessage(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLite) CountPairMessagesSince(ctx context.Context, threadA, threadB string, sinceMs int64) (int, error) {
+	var n int
+	err := s.reader.QueryRowContext(ctx, `
+		SELECT COUNT(*) FROM agent_messages
+		WHERE ((from_thread = ? AND to_thread = ?) OR (from_thread = ? AND to_thread = ?))
+		  AND created_at >= ?`,
+		threadA, threadB, threadB, threadA, sinceMs,
+	).Scan(&n)
+	return n, err
+}
