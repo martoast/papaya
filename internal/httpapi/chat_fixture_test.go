@@ -99,6 +99,7 @@ type chatFix struct {
 	tailnet  *fakeTailnet
 	accounts *fakeAccounts
 	mem      *memstore.Store
+	db       *countingStore // mem, counting writes; what the chat and the manager use
 	runners  *fakeRunners
 	mgr      *threads.Manager
 	chat     *httpapi.Chat
@@ -106,6 +107,9 @@ type chatFix struct {
 	clock    *testClock
 	// tickers receives the tick channel of every sidebar poller started.
 	tickers chan chan time.Time
+	// capsTickers receives the tick channel of every socket's approval
+	// re-check (the hello frame's approveHere).
+	capsTickers chan chan time.Time
 
 	mu      sync.Mutex
 	servers map[ident]*httptest.Server
@@ -203,14 +207,16 @@ func newChatFix(t *testing.T, o fixOpts) *chatFix {
 			"nBox": "box.tail0000.ts.net", "nBobBox": "bobbox.tail0000.ts.net",
 			"nSpare": "spare.tail0000.ts.net", "nDesk": "desk.tail0000.ts.net",
 		}},
-		accounts: &fakeAccounts{same: map[string]string{}},
-		clock:    &testClock{t: time.UnixMilli(1_800_000_000_000)},
-		tickers:  make(chan chan time.Time, 64),
-		servers:  map[ident]*httptest.Server{},
+		accounts:    &fakeAccounts{same: map[string]string{}},
+		clock:       &testClock{t: time.UnixMilli(1_800_000_000_000)},
+		tickers:     make(chan chan time.Time, 64),
+		capsTickers: make(chan chan time.Time, 64),
+		servers:     map[ident]*httptest.Server{},
 	}
+	f.db = &countingStore{Store: f.mem}
 	var ids atomic.Int64
 	f.mgr = threads.New(threads.Config{
-		Store: f.mem, Adapters: map[string]agent.Adapter{agent.KindClaude: claude.Adapter{}}, Runners: f.runners,
+		Store: f.db, Adapters: map[string]agent.Adapter{agent.KindClaude: claude.Adapter{}}, Runners: f.runners,
 		Now:     func() int64 { return f.clock.Now().UnixMilli() },
 		NewID:   func(p string) string { return fmt.Sprintf("%s-%04d", p, ids.Add(1)) },
 		Backoff: func(int) time.Duration { return time.Millisecond },
@@ -224,12 +230,20 @@ func newChatFix(t *testing.T, o fixOpts) *chatFix {
 		accounts = nil
 	}
 	f.chat = httpapi.NewChat(httpapi.ChatOptions{
-		Store: f.mem, Manager: f.mgr, Threads: svc, Now: f.clock.Now, Tailnet: f.tailnet, Accounts: accounts,
+		Store: f.db, Manager: f.mgr, Threads: svc, Now: f.clock.Now, Tailnet: f.tailnet, Accounts: accounts,
 		NewTicker: func(time.Duration) httpapi.Ticker {
 			c := make(chan time.Time)
 			select {
 			case f.tickers <- c:
 			default: // a test that starts many pollers ticks none of them
+			}
+			return manualTicker{c}
+		},
+		NewCapsTicker: func(time.Duration) httpapi.Ticker {
+			c := make(chan time.Time)
+			select {
+			case f.capsTickers <- c:
+			default:
 			}
 			return manualTicker{c}
 		},
@@ -386,6 +400,8 @@ type wsc struct {
 	t    *testing.T
 	conn *websocket.Conn
 	n    int
+	// hello is the first frame the socket received.
+	hello httpapi.HelloFrame
 }
 
 type dialOpts struct {
@@ -398,6 +414,7 @@ func (f *chatFix) dial(id ident, o dialOpts) *wsc {
 	f.t.Helper()
 	c, resp, err := f.dialRaw(id, o)
 	require.NoErrorf(f.t, err, "dial: %v", resp)
+	c.hello = c.nextHello()
 	return c
 }
 
@@ -472,6 +489,18 @@ func (w *wsc) next() frame {
 	return fr
 }
 
+// nextHello reads the next frame and requires it to be a hello frame.
+func (w *wsc) nextHello() httpapi.HelloFrame {
+	w.t.Helper()
+	fr := w.next()
+	require.Equalf(w.t, "hello", fr.Type, "expected a hello frame: %s", fr.raw)
+	var h httpapi.HelloFrame
+	dec := json.NewDecoder(bytes.NewReader(fr.raw))
+	dec.DisallowUnknownFields()
+	require.NoError(w.t, dec.Decode(&h))
+	return h
+}
+
 // until reads frames until one matches, and returns it.
 func (w *wsc) until(match func(frame) bool) frame {
 	w.t.Helper()
@@ -522,4 +551,88 @@ func (w *wsc) pendingRequest(threadID string) agent.Request {
 			return req
 		}
 	}
+}
+
+// countingStore is the fixture's store, counting every call that writes, so
+// a test can show that something wrote nothing.
+type countingStore struct {
+	store.Store
+	writes atomic.Int64
+}
+
+func (c *countingStore) count() { c.writes.Add(1) }
+
+func (c *countingStore) CreateThread(ctx context.Context, t agent.Thread) error {
+	c.count()
+	return c.Store.CreateThread(ctx, t)
+}
+
+func (c *countingStore) DeleteThread(ctx context.Context, id string) error {
+	c.count()
+	return c.Store.DeleteThread(ctx, id)
+}
+
+func (c *countingStore) MarkRead(ctx context.Context, threadID, user string, seq int64) error {
+	c.count()
+	return c.Store.MarkRead(ctx, threadID, user, seq)
+}
+
+func (c *countingStore) CommitBatch(ctx context.Context, threadID string, b store.Batch) ([]agent.Event, error) {
+	c.count()
+	return c.Store.CommitBatch(ctx, threadID, b)
+}
+
+func (c *countingStore) AppendEvent(ctx context.Context, ev agent.Event) (agent.Event, error) {
+	c.count()
+	return c.Store.AppendEvent(ctx, ev)
+}
+
+func (c *countingStore) PruneEventsBefore(ctx context.Context, cutoffMs int64) (int64, error) {
+	c.count()
+	return c.Store.PruneEventsBefore(ctx, cutoffMs)
+}
+
+func (c *countingStore) PutReceipt(ctx context.Context, r store.Receipt) (store.Receipt, bool, error) {
+	c.count()
+	return c.Store.PutReceipt(ctx, r)
+}
+
+func (c *countingStore) PruneReceiptsBefore(ctx context.Context, cutoffMs int64) (int64, error) {
+	c.count()
+	return c.Store.PruneReceiptsBefore(ctx, cutoffMs)
+}
+
+func (c *countingStore) AppendAudit(ctx context.Context, e store.AuditEntry) error {
+	c.count()
+	return c.Store.AppendAudit(ctx, e)
+}
+
+func (c *countingStore) BumpPolicyVersion(ctx context.Context) (int64, error) {
+	c.count()
+	return c.Store.BumpPolicyVersion(ctx)
+}
+
+func (c *countingStore) ClaimMachineAccount(ctx context.Context, machine, sshUser, owner string) (string, bool, error) {
+	c.count()
+	return c.Store.ClaimMachineAccount(ctx, machine, sshUser, owner)
+}
+
+func (c *countingStore) CreateAttachment(ctx context.Context, a agent.Attachment) error {
+	c.count()
+	return c.Store.CreateAttachment(ctx, a)
+}
+
+func (c *countingStore) MarkAttachmentSent(ctx context.Context, id, remotePath string) error {
+	c.count()
+	return c.Store.MarkAttachmentSent(ctx, id, remotePath)
+}
+
+func (c *countingStore) CreateAgentMessage(ctx context.Context, m agent.AgentMessage) (agent.AgentMessage, bool, error) {
+	c.count()
+	return c.Store.CreateAgentMessage(ctx, m)
+}
+
+func (c *countingStore) UpdateAgentMessage(ctx context.Context, m agent.AgentMessage) error {
+	c.count()
+	return c.Store.UpdateAgentMessage(ctx, m)
 }

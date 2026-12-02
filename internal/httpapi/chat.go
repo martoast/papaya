@@ -86,6 +86,11 @@ type ChatOptions struct {
 	// NewTicker makes the ticker the sidebar of a socket polls the store on.
 	// Nil uses the system clock; a test passes ticks it sends itself.
 	NewTicker func(d time.Duration) Ticker
+	// NewCapsTicker makes the ticker on which an open socket rebuilds its
+	// caller, so an idle socket learns that it may no longer (or may now)
+	// answer approvals. Nil uses the system clock; a test passes ticks it
+	// sends itself.
+	NewCapsTicker func(d time.Duration) Ticker
 	// SessionTTL is how long a person session lasts. Zero means 12 hours.
 	SessionTTL time.Duration
 	// SocketQueueFrames and SocketQueueBytes bound what waits to be written to
@@ -184,6 +189,10 @@ const (
 	// maxCommandsQueued bounds the commands one socket has waiting or
 	// running; past it a command is refused as busy.
 	maxCommandsQueued = 64
+	// capsCheckEvery is how often an open socket re-checks, unprompted,
+	// whether its caller may answer approvals: a session expires without
+	// any frame.
+	capsCheckEvery = 30 * time.Second
 	// maxSessions bounds the person sessions kept in memory.
 	maxSessions = 256
 )
@@ -195,6 +204,9 @@ func NewChat(o ChatOptions) *Chat {
 	}
 	if o.NewTicker == nil {
 		o.NewTicker = func(d time.Duration) Ticker { return sysTicker{time.NewTicker(d)} }
+	}
+	if o.NewCapsTicker == nil {
+		o.NewCapsTicker = func(d time.Duration) Ticker { return sysTicker{time.NewTicker(d)} }
 	}
 	if o.SessionTTL <= 0 {
 		o.SessionTTL = defaultSessionTTL

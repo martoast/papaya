@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"sync"
+	"sync/atomic"
 
 	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/hub"
@@ -31,6 +32,17 @@ import (
 // manager holds (a send waiting on a commit) never delays a stop or a
 // subscription; two commands for the same thread from one socket still run
 // one after the other, in the order they arrived.
+//
+// The first frame of every connection is a HelloFrame (chat_caps.go): what
+// the hub supports, and whether this caller may answer approvals here. That
+// last part is recomputed with every caller rebuild and on a slow ticker, so
+// an idle socket also learns that its session expired; a new hello is sent
+// whenever it changes.
+//
+// command.status is answered by the read loop from the store's receipt of
+// the command it names. It neither waits for nor orders itself after a
+// command still running on this socket: a browser asks it about a command
+// whose ack it never received (typically after a reconnect).
 //
 // thread.closed carries one of three codes (agent.ClosedFrame):
 //   - not_found: the thread does not exist for this caller (missing, or one
@@ -72,6 +84,16 @@ type chatSocket struct {
 	lanes  map[string]*cmdLane
 	queued int // commands waiting in a lane or running
 	slots  chan struct{}
+
+	// The approveHere part of the hello frame. Every caller rebuild takes a
+	// number before it starts; only a result newer than the last one applied
+	// may change what was sent, so a slow rebuild cannot overwrite a newer
+	// answer.
+	rebuilds    atomic.Int64
+	helloMu     sync.Mutex
+	helloSent   bool
+	helloApply  int64 // number of the rebuild last applied
+	approveHere bool  // what the last hello said
 }
 
 // cmdLane is the commands of one thread waiting on one socket, in arrival
@@ -143,9 +165,19 @@ func (s *Server) serveChatWS(w http.ResponseWriter, r *http.Request) {
 	k.run()
 }
 
-// run reads commands until the socket ends, then ends everything of it and
-// waits for all of its goroutines.
+// run sends the hello frame, reads commands until the socket ends, then ends
+// everything of it and waits for all of its goroutines.
 func (k *chatSocket) run() {
+	// The hello goes out before any goroutine that could send is started,
+	// so it is the first frame of the connection.
+	if !k.hello() {
+		k.sock.Close()
+		k.cancel()
+		k.sock.Wait()
+		return
+	}
+	k.wg.Add(1)
+	go k.watchApproval()
 	k.wg.Add(1)
 	go func() {
 		defer k.wg.Done()
@@ -168,6 +200,74 @@ func (k *chatSocket) run() {
 	k.sock.Wait()
 }
 
+// caller builds the agent.Caller of this connection now, and brings the
+// hello frame's approveHere up to date with it. Every caller rebuild of the
+// socket goes through here.
+func (k *chatSocket) caller() (agent.Caller, scope, error) {
+	n := k.rebuilds.Add(1)
+	caller, sc, err := k.s.callerOf(k.ctx, k.facts, k.token)
+	if err != nil {
+		// Unknown is not a change: the command that needed the caller is
+		// refused, and the next rebuild decides.
+		return caller, sc, err
+	}
+	may := caller.MayApprove(k.c.now().UnixMilli())
+	k.helloMu.Lock()
+	defer k.helloMu.Unlock()
+	if n <= k.helloApply {
+		return caller, sc, nil // a newer rebuild already decided
+	}
+	k.helloApply = n
+	if k.helloSent && may == k.approveHere {
+		return caller, sc, nil
+	}
+	k.approveHereLocked(may)
+	return caller, sc, nil
+}
+
+// hello sends the connection's first hello frame. When the caller cannot be
+// built now, approveHere is false until a later rebuild says otherwise. It
+// returns false when the socket must end.
+func (k *chatSocket) hello() bool {
+	_, _, err := k.caller()
+	if errors.Is(err, errNoLongerMember) {
+		return false
+	}
+	k.helloMu.Lock()
+	defer k.helloMu.Unlock()
+	if k.helloSent {
+		return true // k.caller sent it; a failed send has closed the socket
+	}
+	return k.approveHereLocked(false)
+}
+
+// approveHereLocked records may and sends the hello frame that says it. The
+// caller holds helloMu, which keeps hello frames in the order decided.
+func (k *chatSocket) approveHereLocked(may bool) bool {
+	k.helloSent, k.approveHere = true, may
+	return k.send(HelloFrame{Type: frameHello, Capabilities: chatCapabilities(may)})
+}
+
+// watchApproval rebuilds the caller on a slow ticker, so a socket that sends
+// nothing still learns that its session expired, or that its device was
+// enrolled, removed or made a machine, and gets a new hello frame.
+func (k *chatSocket) watchApproval() {
+	defer k.wg.Done()
+	t := k.c.opts.NewCapsTicker(capsCheckEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-k.ctx.Done():
+			return
+		case <-t.C():
+		}
+		if _, _, err := k.caller(); errors.Is(err, errNoLongerMember) {
+			k.sock.Close()
+			return
+		}
+	}
+}
+
 func (k *chatSocket) send(v any) bool {
 	if k.sock.Send(v) {
 		return true
@@ -183,7 +283,7 @@ func (k *chatSocket) handle(raw []byte) bool {
 	if err != nil {
 		return k.send(agent.Ack{Type: agent.FrameAck, ClientID: looseClientID(raw), Code: threads.CodeInvalid, Error: err.Error()})
 	}
-	caller, sc, err := k.s.callerOf(k.ctx, k.facts, k.token)
+	caller, sc, err := k.caller()
 	if errors.Is(err, errNoLongerMember) {
 		return false
 	}
@@ -206,6 +306,11 @@ func (k *chatSocket) handle(raw []byte) bool {
 		return true
 	case agent.CmdOutputSubscribe, agent.CmdOutputUnsubscribe:
 		return k.send(agent.Ack{Type: agent.FrameAck, ClientID: cmd.ClientID, Code: threads.CodeInvalid, Error: "live output is not available yet"})
+	case agent.CmdCommandStatus:
+		return k.send(k.commandStatus(caller, cmd.ClientID))
+	}
+	if nack := unavailable(cmd); nack != nil {
+		return k.send(*nack)
 	}
 	return k.enqueue(sc, cmd)
 }
@@ -272,7 +377,7 @@ func (k *chatSocket) runCommand(cmd agent.ClientCommand) {
 	if k.ctx.Err() != nil {
 		return
 	}
-	caller, sc, err := k.s.callerOf(k.ctx, k.facts, k.token)
+	caller, sc, err := k.caller()
 	if errors.Is(err, errNoLongerMember) {
 		k.sock.Close()
 		return
@@ -282,6 +387,45 @@ func (k *chatSocket) runCommand(cmd agent.ClientCommand) {
 		return
 	}
 	k.send(k.do(caller, sc, cmd))
+}
+
+// codeUnknown answers command.status for a command the hub holds no receipt
+// of, for this caller (agent.CmdCommandStatus).
+const codeUnknown = "unknown"
+
+// commandStatus answers command.status: the ack of the caller's command
+// clientID exactly as the thread manager stored it with its receipt (12 R1),
+// or "unknown" when there is no receipt for this caller and id. The receipt
+// is looked up under the caller's own login only, so another person's
+// command answers exactly as one never sent. It reads one receipt and writes
+// nothing, a receipt for itself included.
+//
+// Only what the manager decided has a receipt. A command refused before it
+// reached the manager (a missing or hidden thread, an unavailable feature, a
+// busy socket) or answered "busy" left none and answers "unknown"; so does a
+// receipt older than the store keeps.
+func (k *chatSocket) commandStatus(caller agent.Caller, clientID string) agent.Ack {
+	unknown := agent.Ack{Type: agent.FrameAck, ClientID: clientID, Code: codeUnknown, Error: "no record of this command"}
+	if caller.Login == "" {
+		return unknown
+	}
+	ctx, cancel := context.WithTimeout(k.ctx, commandTimeout)
+	defer cancel()
+	r, found, err := k.c.opts.Store.GetReceipt(ctx, caller.Login, clientID)
+	switch {
+	case err != nil:
+		return agent.Ack{Type: agent.FrameAck, ClientID: clientID, Code: threads.CodeBusy, Error: "could not read the command's record; retry"}
+	case !found:
+		return unknown
+	}
+	// The manager stores the whole ack it returned, as JSON
+	// (threads.receiptOf), so decoding it gives that ack back field for field.
+	var first agent.Ack
+	if err := json.Unmarshal(r.ResultJSON, &first); err != nil || first.ClientID != clientID {
+		return agent.Ack{Type: agent.FrameAck, ClientID: clientID, Code: threads.CodeBusy, Error: "the command's record is unreadable"}
+	}
+	first.Type = agent.FrameAck
+	return first
 }
 
 // looseClientID reads clientId from a frame that failed strict decoding, so
@@ -482,7 +626,7 @@ func (k *chatSocket) forward(cs *chatSub) {
 // seq forwarded, with a caller built now. It returns nil when that fails or
 // the subscription was ended meanwhile.
 func (k *chatSocket) resubscribe(cs *chatSub) ThreadSubscription {
-	caller, _, err := k.s.callerOf(k.ctx, k.facts, k.token)
+	caller, _, err := k.caller()
 	if err != nil {
 		return nil
 	}
