@@ -93,6 +93,7 @@ type batch struct {
 	expect  []string       // requests that must still be undecided (12 T6)
 	expProc string         // the process every expected request must belong to
 	receipt *store.Receipt // the browser command this batch carries out (12 R1)
+	policy  int64          // the policy version its caller was authorised under; 0: none
 	advance *int64
 	streams []agent.StreamUpdate
 	maxPos  int64
@@ -755,8 +756,7 @@ func (a *actor) commit(b *batch) error {
 	sb := store.Batch{
 		ThreadPatch: patch, Outbox: b.outbox, Audit: b.audit,
 		ExpectPending: b.expect, ExpectProc: b.expProc, Receipt: b.receipt, OutboxStates: b.states,
-		// ExpectPolicy stays 0: this slice does not authorise callers against
-		// a policy version. The policy gate is a later package.
+		ExpectPolicy: b.policy,
 	}
 	for _, e := range b.order {
 		var payload any

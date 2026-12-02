@@ -1,6 +1,7 @@
 package threads
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -47,8 +48,8 @@ func (a *actor) handleCmd(c cmdMsg) {
 // and stores its receipt alone.
 func (a *actor) execute(c cmdMsg) agent.Ack {
 	cmd := c.cmd
-	if !visible(c.caller, a.thread) {
-		return nack(cmd, CodeNotFound, "no such thread")
+	if !a.m.visible(c.caller, a.thread) {
+		return notFound(cmd)
 	}
 	hash, err := payloadHash(cmd)
 	if err != nil {
@@ -62,6 +63,12 @@ func (a *actor) execute(c cmdMsg) agent.Ack {
 		return fromReceipt(cmd, stored, hash)
 	}
 	b := a.newBatch()
+	if cmd.Mutates() {
+		// The store refuses the batch if the policy moved since the caller
+		// was built (12 T7): a revocation that lands while this command
+		// waits or is decided cannot be crossed at the commit.
+		b.policy = c.caller.Policy
+	}
 	ack := a.decide(c, b)
 	ack.Type, ack.ClientID = agent.FrameAck, cmd.ClientID
 	if ack.Code == CodeBusy {
@@ -146,6 +153,12 @@ func (a *actor) afterConflict(c cmdMsg, hash string, now int64) agent.Ack {
 	if found {
 		return fromReceipt(cmd, stored, hash)
 	}
+	// A revocation committed after the caller was built: the command is
+	// refused without a receipt, so a retry with the same clientId is decided
+	// again for a caller built afresh.
+	if a.m.policyMoved(a.ctx, c.caller) {
+		return nack(cmd, CodeForbidden, msgPolicyMoved)
+	}
 	if cmd.Type == agent.CmdRequestRespond {
 		req, err := a.store().GetRequest(a.ctx, cmd.RequestID)
 		if err != nil {
@@ -161,6 +174,21 @@ func (a *actor) afterConflict(c cmdMsg, hash string, now int64) agent.Ack {
 		}
 	}
 	return nack(cmd, CodeConflict, "the change contradicts what is stored; retry")
+}
+
+// msgPolicyMoved is the refusal of a change whose caller's authority was
+// revoked or changed while it was being decided.
+const msgPolicyMoved = "your access changed while this was being decided; retry"
+
+// policyMoved reports whether the store's policy version is no longer the
+// one c was authorised under. A caller with no version (0) was not
+// authorised against one. A failed read answers yes: unknown is refused.
+func (m *Manager) policyMoved(ctx context.Context, c agent.Caller) bool {
+	if c.Policy == 0 {
+		return false
+	}
+	v, err := m.cfg.Store.PolicyVersion(ctx)
+	return err != nil || v != c.Policy
 }
 
 func alreadyAnswered(cmd agent.ClientCommand, req agent.Request) agent.Ack {
@@ -431,7 +459,7 @@ func respondRefusal(cmd agent.ClientCommand, req agent.Request, err error) agent
 // committed sequence (12 R2). The actor is the thread's only writer, so
 // nothing can commit between reading W and registering.
 func (a *actor) handleSub(r subReq) error {
-	if !r.resnap && !visible(r.caller, a.thread) {
+	if !r.resnap && !a.m.visible(r.caller, a.thread) {
 		return ErrNotFound
 	}
 	if a.broken != nil {

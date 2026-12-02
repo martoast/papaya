@@ -66,6 +66,12 @@ type Config struct {
 	// permission change that must be confirmed, runner progress still to be
 	// saved). Nil uses the system clock; a test passes timers it fires itself.
 	NewTimer func(d time.Duration) Timer
+	// Visible, when set, narrows who may see a thread: a caller sees it only
+	// if the owner-or-admin rule of 12 T2 AND this function both say so. The
+	// hub passes its own rule (an admin sees members' threads, never another
+	// admin's), so no caller of the manager depends on remembering to apply
+	// it first. A thread it hides answers exactly as a missing one.
+	Visible func(agent.Caller, agent.Thread) bool
 }
 
 // Timer is a one-shot timer, as time.Timer is.
@@ -187,6 +193,15 @@ func visible(c agent.Caller, t agent.Thread) bool {
 	return c.Login != "" && (t.Owner == c.Login || c.Admin)
 }
 
+// visible is the rule the manager applies: the base rule, narrowed by
+// Config.Visible when one is given. It can only hide more, never show more.
+func (m *Manager) visible(c agent.Caller, t agent.Thread) bool {
+	if !visible(c, t) {
+		return false
+	}
+	return m.cfg.Visible == nil || m.cfg.Visible(c, t)
+}
+
 // CreateThread stores a new idle thread owned by the caller.
 func (m *Manager) CreateThread(ctx context.Context, caller agent.Caller, spec ThreadSpec) (agent.Thread, error) {
 	if caller.Login == "" {
@@ -238,6 +253,9 @@ func (m *Manager) CreateThread(ctx context.Context, caller agent.Caller, spec Th
 		evs, err = m.cfg.Store.CommitBatch(ctx, t.ID, store.Batch{
 			Events: []agent.Event{{ThreadID: t.ID, Kind: agent.EventThread, Payload: payload, At: now}},
 			Audit:  []store.AuditEntry{auditOf(caller, t, now, "thread.create", t.ID)},
+			// The creator was authorised under this policy version; a
+			// revocation committed since refuses the thread (12 T7).
+			ExpectPolicy: caller.Policy,
 		})
 		if err == nil {
 			t.LastSeq = evs[len(evs)-1].Seq
@@ -249,6 +267,9 @@ func (m *Manager) CreateThread(ctx context.Context, caller agent.Caller, spec Th
 	defer cancel()
 	if derr := m.cfg.Store.DeleteThread(dctx, t.ID); derr != nil && !errors.Is(derr, store.ErrNotFound) {
 		return agent.Thread{}, fmt.Errorf("threads: announce thread: %w (and removing it again failed: %v)", err, derr)
+	}
+	if m.policyMoved(dctx, caller) {
+		return agent.Thread{}, fmt.Errorf("%w: %s", ErrForbidden, msgPolicyMoved)
 	}
 	return agent.Thread{}, fmt.Errorf("threads: announce thread: %w", err)
 }
@@ -283,7 +304,7 @@ func (m *Manager) Do(ctx context.Context, caller agent.Caller, cmd agent.ClientC
 		a, err := m.actorForID(ctx, caller, threadID)
 		if err != nil {
 			if errors.Is(err, ErrNotFound) {
-				return nack(cmd, CodeNotFound, "no such thread")
+				return notFound(cmd)
 			}
 			return nack(cmd, CodeBusy, err.Error())
 		}
@@ -372,7 +393,7 @@ func (m *Manager) actorForID(ctx context.Context, caller agent.Caller, threadID 
 	if err != nil {
 		return nil, fmt.Errorf("threads: read thread: %w", err)
 	}
-	if !visible(caller, t) {
+	if !m.visible(caller, t) {
 		return nil, ErrNotFound
 	}
 	return m.actorFor(t)
@@ -404,6 +425,17 @@ func (m *Manager) actorFor(t agent.Thread) (*actor, error) {
 		m.mu.Unlock()
 	}()
 	return a, nil
+}
+
+// notFound answers a command whose thread is missing or hidden. An answer
+// named only by its request says the request is missing, exactly as for a
+// request id that does not exist, so a hidden thread's request id tells
+// nothing.
+func notFound(cmd agent.ClientCommand) agent.Ack {
+	if cmd.Type == agent.CmdRequestRespond && cmd.ThreadID == "" {
+		return nack(cmd, CodeNotFound, "no such request")
+	}
+	return nack(cmd, CodeNotFound, "no such thread")
 }
 
 func nack(cmd agent.ClientCommand, code, msg string) agent.Ack {

@@ -1,0 +1,190 @@
+package threads
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"testing"
+
+	"github.com/martoast/papaya/internal/agent"
+	"github.com/martoast/papaya/internal/store"
+)
+
+// heldStore holds the first batch that match selects just before it reaches
+// the store, until the test releases it: the moment between deciding a
+// command and committing it, made visible.
+type heldStore struct {
+	store.Store
+	mu      sync.Mutex
+	match   func(store.Batch) bool
+	entered chan struct{}
+	release chan struct{}
+}
+
+func newHeldStore(inner store.Store, match func(store.Batch) bool) *heldStore {
+	return &heldStore{Store: inner, match: match, entered: make(chan struct{}), release: make(chan struct{})}
+}
+
+func (s *heldStore) CommitBatch(ctx context.Context, threadID string, b store.Batch) ([]agent.Event, error) {
+	s.mu.Lock()
+	hold := s.match != nil && s.match(b)
+	if hold {
+		s.match = nil // once
+	}
+	s.mu.Unlock()
+	if hold {
+		s.entered <- struct{}{}
+		<-s.release
+	}
+	return s.Store.CommitBatch(ctx, threadID, b)
+}
+
+// useStore rebuilds the harness's manager on st.
+func (h *harness) useStore(st store.Store) {
+	h.st = st
+	h.m.Close()
+	h.m = h.newManager()
+}
+
+// A decision held just before its commit while the policy moves (a member
+// removed, a device removed, a session revoked: each bumps the version) is
+// refused at the commit: no answer, no receipt, no line for the agent. A
+// retry with the same clientId, by a caller built under the new version, is
+// decided afresh.
+func TestADecisionCannotCommitUnderARevokedPolicy(t *testing.T) {
+	h := newHarness(t)
+	held := newHeldStore(h.mem, func(b store.Batch) bool { return len(b.ExpectPending) > 0 })
+	h.useStore(held)
+	p := newPlayer(t, "02-approve")
+	th := h.create(p)
+	h.send(th.ID, "touch d.txt")
+	req := h.pendingRequest(th.ID)
+	rows := len(h.outbox(th.ID))
+
+	cmd := respond(req, agent.DecideAllow)
+	cmd.ClientID = "c-held"
+	got := make(chan agent.Ack, 1)
+	go func() { got <- h.do(alice, cmd) }()
+	<-held.entered
+	if _, err := h.mem.BumpPolicyVersion(bg); err != nil {
+		t.Fatal(err)
+	}
+	close(held.release)
+	ack := <-got
+
+	if ack.OK || ack.Code != CodeForbidden {
+		t.Fatalf("a decision across a revocation: %+v", ack)
+	}
+	if _, found, err := h.st.GetReceipt(bg, "alice", "c-held"); err != nil || found {
+		t.Fatalf("a refused decision left a receipt (found %v, %v)", found, err)
+	}
+	stored, err := h.st.GetRequest(bg, req.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.AnsweredBy != "" || len(stored.Answer) != 0 || len(h.outbox(th.ID)) != rows {
+		t.Fatalf("a refused decision wrote something: %+v", stored)
+	}
+
+	// The same clientId from a caller built under the new version.
+	fresh := alice
+	fresh.Policy = 2
+	h.mustDo(fresh, cmd)
+	h.waitIdle(th.ID, 1)
+}
+
+// The same holds for a plain send: a run started across a revocation would
+// be a command carried out for someone no longer allowed.
+func TestASendCannotCommitUnderARevokedPolicy(t *testing.T) {
+	h := newHarness(t)
+	held := newHeldStore(h.mem, func(b store.Batch) bool { return b.Receipt != nil })
+	h.useStore(held)
+	th := h.create(newPlayer(t, "01-plain-tool"))
+
+	got := make(chan agent.Ack, 1)
+	go func() {
+		got <- h.do(alice, agent.ClientCommand{Type: agent.CmdMessageSend, ClientID: "c-send", ThreadID: th.ID, Text: "ls"})
+	}()
+	<-held.entered
+	if _, err := h.mem.BumpPolicyVersion(bg); err != nil {
+		t.Fatal(err)
+	}
+	close(held.release)
+	if ack := <-got; ack.OK || ack.Code != CodeForbidden {
+		t.Fatalf("a send across a revocation: %+v", ack)
+	}
+	if len(h.runs(th.ID)) != 0 || len(h.outbox(th.ID)) != 0 {
+		t.Fatal("a refused send started something")
+	}
+	if _, found, _ := h.st.GetReceipt(bg, "alice", "c-send"); found {
+		t.Fatal("a refused send left a receipt")
+	}
+}
+
+// A thread whose creator's authority moved while it was being created is
+// not created.
+func TestCreateThreadRefusedUnderARevokedPolicy(t *testing.T) {
+	h := newHarness(t)
+	held := newHeldStore(h.mem, func(store.Batch) bool { return true })
+	h.useStore(held)
+	got := make(chan error, 1)
+	go func() {
+		_, err := h.m.CreateThread(bg, alice, ThreadSpec{Machine: "m1", Cwd: "/p", Agent: agent.KindClaude})
+		got <- err
+	}()
+	<-held.entered
+	if _, err := h.mem.BumpPolicyVersion(bg); err != nil {
+		t.Fatal(err)
+	}
+	close(held.release)
+	if err := <-got; !errors.Is(err, ErrForbidden) {
+		t.Fatalf("creation across a revocation: %v", err)
+	}
+	ts, err := h.st.ListThreads(bg, store.ThreadFilter{IncludeArchived: true, IncludeSettled: true})
+	if err != nil || len(ts) != 0 {
+		t.Fatalf("threads after a refused creation: %v %v", ts, err)
+	}
+}
+
+// Config.Visible narrows the manager itself: a thread it hides answers every
+// call exactly as a missing thread does, whatever the caller checked first.
+func TestAHiddenThreadAnswersAsAMissingOne(t *testing.T) {
+	h := newHarness(t)
+	th := h.create(newPlayer(t, "02-approve"))
+	h.send(th.ID, "touch d.txt")
+	req := h.pendingRequest(th.ID)
+	h.m.Close()
+	h.m = New(Config{
+		Store: h.st, Adapters: map[string]agent.Adapter{agent.KindClaude: h.adapter}, Runners: h.r,
+		Now: func() int64 { return testNow }, NewID: h.newID, NewTimer: h.timers.newTimer,
+		// The hub's rule, in short: an admin does not see another admin's
+		// threads; alice counts as one here.
+		Visible: func(c agent.Caller, t agent.Thread) bool { return t.Owner == c.Login },
+	})
+	t.Cleanup(h.m.Close)
+
+	title := "mine now"
+	pairs := [][2]agent.ClientCommand{
+		{{Type: agent.CmdMessageSend, ThreadID: th.ID, Text: "hi"}, {Type: agent.CmdMessageSend, ThreadID: "t-missing", Text: "hi"}},
+		{{Type: agent.CmdRunInterrupt, ThreadID: th.ID}, {Type: agent.CmdRunInterrupt, ThreadID: "t-missing"}},
+		{{Type: agent.CmdThreadSet, ThreadID: th.ID, Title: &title}, {Type: agent.CmdThreadSet, ThreadID: "t-missing", Title: &title}},
+		{respond(req, agent.DecideAllow), respond(agent.Request{ID: "q-missing"}, agent.DecideAllow)},
+	}
+	for _, pair := range pairs {
+		pair[0].ClientID, pair[1].ClientID = "c-same", "c-same"
+		hidden, missing := h.do(admin, pair[0]), h.do(admin, pair[1])
+		if hidden.OK || hidden != missing {
+			t.Errorf("%s: hidden %+v, missing %+v", pair[0].Type, hidden, missing)
+		}
+	}
+	_, errHidden := h.m.Subscribe(bg, admin, th.ID, nil)
+	_, errMissing := h.m.Subscribe(bg, admin, "t-missing", nil)
+	if !errors.Is(errHidden, ErrNotFound) || !errors.Is(errMissing, ErrNotFound) || errHidden.Error() != errMissing.Error() {
+		t.Errorf("subscribe: hidden %v, missing %v", errHidden, errMissing)
+	}
+	if got := h.thread(th.ID); got.Title != "" {
+		t.Fatalf("a hidden thread was changed: %+v", got)
+	}
+	// The owner still sees it through the same manager.
+	h.mustDo(alice, respond(req, agent.DecideAllow))
+}
