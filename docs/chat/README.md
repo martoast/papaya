@@ -83,8 +83,10 @@ easier, safer or clearer?
 8. [Implementation plan](08-implementation-plan.md): phases, tests, how the owner tries it, risks.
 9. [Teams](09-teams.md): who may see, send, stop and approve; several people in one thread. Written by Neon.
 10. [Memory and speed](10-performance-memory.md): every limit, and the budgets the tests enforce.
-11. [T3 Code study](t3-study.md): what was read, with file references.
-12. `reviews/`: Neon's review of the first draft and its contract draft.
+11. `11-accounts-models.md`: accounts, settings and model switching (being written).
+12. [Review resolutions](12-review-resolutions.md): decisions on the reviewer's blocking findings. **Overrides the other documents where they differ.**
+13. [T3 Code study](t3-study.md): what was read, with file references.
+14. `reviews/`: Neon's review of the first draft and its contract draft.
 
 ## Decisions taken in this plan
 
