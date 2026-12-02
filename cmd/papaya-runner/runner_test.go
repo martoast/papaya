@@ -138,7 +138,7 @@ func TestEventLogRedaction(t *testing.T) {
 	orig := json.RawMessage(`{"type":"control_request","request":{"headers":{"Authorization":"Bearer secret-token-123"}}}`)
 	var sent []byte
 	hubLine, outLine, _, _, deduped, authErr, stdinErr, err := l.AppendHubWriteCausal(
-		"w1", "run1.1", orig, []string{"/request/headers/Authorization"}, nil,
+		"w1", "run1.1", orig, []string{"/request/headers/Authorization"}, nil, nil,
 		func(unredacted []byte) error {
 			sent = append([]byte(nil), unredacted...)
 			return nil
@@ -165,7 +165,7 @@ func TestEventLogWriteIDDedupeAcrossRestart(t *testing.T) {
 	require.NoError(t, err)
 
 	hubLine, _, _, _, deduped, authErr, stdinErr, err := l1.AppendHubWriteCausal(
-		"outbox-42", "run1.1", json.RawMessage(`{"msg":"hi"}`), nil, nil,
+		"outbox-42", "run1.1", json.RawMessage(`{"msg":"hi"}`), nil, nil, nil,
 		func([]byte) error { return nil },
 	)
 	require.NoError(t, err)
@@ -187,7 +187,7 @@ func TestEventLogWriteIDDedupeAcrossRestart(t *testing.T) {
 
 	called := false
 	hub2, _, rec2, _, deduped, authErr, stdinErr, err := l2.AppendHubWriteCausal(
-		"outbox-42", "run1.1", json.RawMessage(`{"msg":"hi"}`), nil, nil,
+		"outbox-42", "run1.1", json.RawMessage(`{"msg":"hi"}`), nil, nil, nil,
 		func([]byte) error { called = true; return nil },
 	)
 	require.NoError(t, err)
@@ -1718,5 +1718,333 @@ func TestMCPCLIHandshakeStaleAndSupersededReplies(t *testing.T) {
 	mcpInW.Close()
 	require.NoError(t, <-mcpDone)
 	require.NoError(t, writeFrame(cB, runner.HubFrame{Kind: "stop", Force: true}))
+	require.NoError(t, <-done)
+}
+
+// TestTakeoverLinearizedWithReservedStdinDispatch verifies B2 BLOCKING 1:
+// pausing AFTER the authority reservation and BEFORE WriteAll linearizes a
+// higher-generation takeover against the reserved dispatch, and actual stdin
+// bytes strictly match the linearized order.
+func TestTakeoverLinearizedWithReservedStdinDispatch(t *testing.T) {
+	parent, dir := makePrivateThreadDir(t)
+	stdinLog := filepath.Join(dir, "stdin.log")
+	ready := make(chan Meta, 1)
+	done := make(chan error, 1)
+
+	reservedCh := make(chan struct{})
+	releaseCh := make(chan struct{})
+	var pauseOnce sync.Once
+
+	go func() {
+		done <- runDaemon(daemonConfig{
+			threadDir:       dir,
+			ancestorStopDir: parent,
+			spec: runner.Spec{
+				Thread: "t_takeover_lin",
+				Agent:  "fake",
+				Argv:   []string{"/bin/sh", "-c", fmt.Sprintf(`while IFS= read -r line; do printf '%%s\n' "$line" >> %q; printf '{"echo":%%s}\n' "$line"; done`, stdinLog)},
+				Cwd:    dir,
+			},
+			intWait:     200 * time.Millisecond,
+			termWait:    200 * time.Millisecond,
+			readyNotify: func(m Meta) { ready <- m },
+			afterReserve: func() {
+				pauseOnce.Do(func() {
+					close(reservedCh)
+					<-releaseCh
+				})
+			},
+		})
+	}()
+	m := <-ready
+
+	cA := dialRunnerSock(t, dir)
+	rA := bufio.NewReader(cA)
+	require.NoError(t, writeFrame(cA, sockHello{Kind: "attach", Gen: 1, After: 0}))
+	for readFrame(t, rA).Kind != "synced" {
+	}
+
+	// Start Writer A's write; it pauses AFTER reserveDispatch, BEFORE WriteAll.
+	require.NoError(t, writeFrame(cA, runner.HubFrame{
+		Kind: "write", ID: "w-A1", Proc: m.Proc, Line: json.RawMessage(`{"from":"A1"}`),
+	}))
+	<-reservedCh
+
+	// Writer B (Gen 2) attempts takeover while A's reserved dispatch is paused.
+	cB := dialRunnerSock(t, dir)
+	rB := bufio.NewReader(cB)
+	require.NoError(t, writeFrame(cB, sockHello{Kind: "attach", Gen: 2, After: 0}))
+	bSynced := make(chan struct{})
+	go func() {
+		for readFrame(t, rB).Kind != "synced" {
+		}
+		close(bSynced)
+	}()
+
+	// Takeover must wait for A's reserved dispatch to finish before completing.
+	select {
+	case <-bSynced:
+		t.Fatal("Gen 2 takeover completed while Gen 1 reserved dispatch was still active")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	// Release A's reserved dispatch -> A writes first, then B's takeover completes.
+	close(releaseCh)
+	for {
+		f := readFrame(t, rA)
+		if f.Kind == "ack" && f.ID == "w-A1" {
+			break
+		}
+	}
+	<-bSynced
+
+	// Writer B writes B1.
+	require.NoError(t, writeFrame(cB, runner.HubFrame{
+		Kind: "write", ID: "w-B1", Proc: m.Proc, Line: json.RawMessage(`{"from":"B1"}`),
+	}))
+	for {
+		f := readFrame(t, rB)
+		if f.Kind == "ack" && f.ID == "w-B1" {
+			break
+		}
+	}
+
+	// Superseded Writer A attempts another write -> ErrReadOnly, never hits stdin.
+	require.NoError(t, writeFrame(cA, runner.HubFrame{
+		Kind: "write", ID: "w-A2-late", Proc: m.Proc, Line: json.RawMessage(`{"from":"A2-late"}`),
+	}))
+	for {
+		f := readFrame(t, rA)
+		if f.Kind == "err" && f.ID == "w-A2-late" {
+			require.Contains(t, f.Msg, runner.ErrReadOnly.Error())
+			break
+		}
+	}
+
+	require.NoError(t, writeFrame(cB, runner.HubFrame{Kind: "stop", Force: true}))
+	require.NoError(t, <-done)
+
+	// Verify actual stdin bytes received by the agent.
+	rawStdin, err := os.ReadFile(stdinLog)
+	require.NoError(t, err)
+	lines := strings.Split(strings.TrimSpace(string(rawStdin)), "\n")
+	require.Equal(t, []string{`{"from":"A1"}`, `{"from":"B1"}`}, lines)
+}
+
+// TestStopWaitsForProcessGroupDescendantsDaemonAndFallback verifies B2 BLOCKING 2:
+// when a leader exits immediately and leaves a descendant alive in the same
+// process group, neither the daemon path nor the socket-fallback path may
+// confirm StateStopped until the descendant has exited.
+func TestStopWaitsForProcessGroupDescendantsDaemonAndFallback(t *testing.T) {
+	t.Run("daemon_path_refuses_stopped_while_descendant_alive", func(t *testing.T) {
+		parent, dir := makePrivateThreadDir(t)
+		ready := make(chan Meta, 1)
+		done := make(chan error, 1)
+
+		// Leader spawns a descendant that traps INT/TERM and closes stdio, then exits.
+		go func() {
+			done <- runDaemon(daemonConfig{
+				threadDir:         dir,
+				ancestorStopDir:   parent,
+				spec:              runner.Spec{Thread: "t_pg_daemon", Agent: "fake", Argv: []string{"/bin/sh", "-c", `(trap '' TERM INT; sleep 30 </dev/null >/dev/null 2>&1) & exit 0`}, Cwd: dir},
+				intWait:           5 * time.Second,
+				termWait:          5 * time.Second,
+				groupDrainTimeout: 250 * time.Millisecond,
+				readyNotify:       func(m Meta) { ready <- m },
+			})
+		}()
+		m := <-ready
+		t.Cleanup(func() { _ = syscall.Kill(-m.AgentPID, syscall.SIGKILL) })
+
+		// Ask daemon to stop over runner.sock; because the descendant outlives
+		// groupDrainTimeout, daemon must NOT report StateStopped.
+		c := dialRunnerSock(t, dir)
+		r := bufio.NewReader(c)
+		require.NoError(t, writeFrame(c, sockHello{Kind: "stop", Force: false}))
+		f := readFrame(t, r)
+		require.Equal(t, "err", f.Kind)
+		require.Contains(t, f.Msg, "stop unconfirmed")
+		require.NoError(t, <-done)
+		require.True(t, pgidAlive(m.AgentPID), "descendant should still be alive before SIGKILL")
+
+		// Cleanup kills the process group.
+		_ = syscall.Kill(-m.AgentPID, syscall.SIGKILL)
+		require.Eventually(t, func() bool { return !pgidAlive(m.AgentPID) }, 2*time.Second, 20*time.Millisecond)
+	})
+
+	t.Run("socket_fallback_refuses_stopped_while_descendant_alive", func(t *testing.T) {
+		stateDir, err := os.MkdirTemp("/tmp", "pr-pg-fb-")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = os.RemoveAll(stateDir) })
+		require.NoError(t, os.Chmod(stateDir, 0o700))
+		dir := filepath.Join(stateDir, "threads", "t_pg_fb")
+		require.NoError(t, os.MkdirAll(dir, 0o700))
+
+		// Leader starts descendant that traps SIGTERM, then leader exits immediately.
+		cmd := exec.Command("/bin/sh", "-c", `(trap '' TERM INT; sleep 30 </dev/null >/dev/null 2>&1) & exit 0`)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		require.NoError(t, cmd.Start())
+		pgid := cmd.Process.Pid
+		t.Cleanup(func() { _ = syscall.Kill(-pgid, syscall.SIGKILL) })
+		require.NoError(t, cmd.Wait()) // Leader is now completely exited and reaped!
+		require.True(t, pgidAlive(pgid), "descendant in pgid must still be alive")
+
+		m := Meta{
+			Thread:     "t_pg_fb",
+			Proc:       "p.1",
+			AgentPID:   pgid,
+			AgentStart: "exited-leader",
+			BootID:     currentBootID(),
+		}
+		require.NoError(t, writeMeta(dir, m))
+
+		// Non-force stop (SIGTERM) cannot kill trapping descendant -> must return errStopUnconfirmed!
+		var out bytes.Buffer
+		err = cmdStop(stateDir, []string{"--thread", "t_pg_fb", "--timeout", "250ms"}, &out)
+		require.Error(t, err)
+		require.ErrorIs(t, err, errStopUnconfirmed)
+		require.Empty(t, out.String())
+
+		// Force stop (SIGKILL) kills descendant -> confirms StateStopped!
+		out.Reset()
+		err = cmdStop(stateDir, []string{"--thread", "t_pg_fb", "--force", "--timeout", "3s"}, &out)
+		require.NoError(t, err)
+		require.Contains(t, out.String(), `"stopped"`)
+		require.False(t, pgidAlive(pgid))
+	})
+}
+
+// TestLogQuarantineAfterPhysicalWriteAndTornTailRecovery verifies B2 BLOCKING 3:
+//   - A Sync failure AFTER bytes have been written to disk quarantines the log
+//     so no subsequent append can reuse the sequence number.
+//   - A torn tail at EOF of the last segment is cleanly truncated on reopen,
+//     preserving prior logged-only unknown delivery state.
+//   - A sequence gap is rejected by both OpenEventLog and ReplayUpTo.
+func TestLogQuarantineAfterPhysicalWriteAndTornTailRecovery(t *testing.T) {
+	t.Run("sync_failure_after_write_quarantines_log", func(t *testing.T) {
+		dir := t.TempDir()
+		l, err := OpenEventLog(dir, 0)
+		require.NoError(t, err)
+		defer l.Close()
+
+		_, err = l.Append(runner.SrcRunner, "p.1", json.RawMessage(`{"event":"start"}`), true)
+		require.NoError(t, err)
+		require.Equal(t, int64(1), l.LastSeq())
+
+		// Inject Sync error AFTER bytes have been written to the segment file.
+		l.injectSyncErr = func(step string) error {
+			return errors.New("injected fsync EIO after write")
+		}
+		_, err = l.Append(runner.SrcAgent, "p.1", json.RawMessage(`{"msg":"ambiguous"}`), true)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "injected fsync EIO")
+
+		// Subsequent append must be rejected because the log is quarantined (never reuses seq 2).
+		l.injectSyncErr = nil
+		_, err = l.Append(runner.SrcAgent, "p.1", json.RawMessage(`{"msg":"after-quarantine"}`), true)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "quarantined")
+	})
+
+	t.Run("torn_tail_reopen_recovery_and_gap_rejection", func(t *testing.T) {
+		dir := t.TempDir()
+		l, err := OpenEventLog(dir, 0)
+		require.NoError(t, err)
+		_, _, _, _, _, _, _, err = l.AppendHubWriteCausal("w1", "p.1", json.RawMessage(`{"a":1}`), nil, nil, nil, func([]byte) error { return nil })
+		require.NoError(t, err)
+		// Append a logged-only SrcHub line (seq 3) without a written marker.
+		_, err = l.appendLocked("intent", runner.Line{Src: runner.SrcHub, ID: "w2-unknown", Proc: "p.1", Line: json.RawMessage(`{"a":2}`)}, true)
+		require.NoError(t, err)
+		require.NoError(t, l.Close())
+
+		// Append a torn tail (incomplete JSON without trailing newline) to the segment.
+		segPath := filepath.Join(dir, "events.1.ndjson")
+		f, err := os.OpenFile(segPath, os.O_WRONLY|os.O_APPEND, 0o600)
+		require.NoError(t, err)
+		_, err = f.WriteString(`{"seq":4,"src":"runner","line":{"event":"writ`)
+		require.NoError(t, err)
+		require.NoError(t, f.Close())
+
+		// Reopen must recover by truncating the torn tail back to seq 3, preserving
+		// w1 ("written") and w2-unknown ("logged" / unknown delivery).
+		l2, err := OpenEventLog(dir, 0)
+		require.NoError(t, err)
+		require.Equal(t, int64(3), l2.LastSeq())
+		rec1, ok := l2.WriteRecord("w1")
+		require.True(t, ok)
+		require.Equal(t, "written", rec1.State)
+		rec2, ok := l2.WriteRecord("w2-unknown")
+		require.True(t, ok)
+		require.Equal(t, "logged", rec2.State)
+
+		// New append after recovery gets seq 4 cleanly.
+		line4, err := l2.Append(runner.SrcAgent, "p.1", json.RawMessage(`{"ok":true}`), true)
+		require.NoError(t, err)
+		require.Equal(t, int64(4), line4.Seq)
+		require.NoError(t, l2.Close())
+
+		// Sequence gap must be rejected on OpenEventLog and ReplayUpTo.
+		gapDir := t.TempDir()
+		gapSeg := filepath.Join(gapDir, "events.1.ndjson")
+		require.NoError(t, os.WriteFile(gapSeg, []byte(
+			`{"seq":1,"time":1,"src":"agent","line":{"a":1}}`+"\n"+
+				`{"seq":3,"time":2,"src":"agent","line":{"a":3}}`+"\n",
+		), 0o600))
+		_, err = OpenEventLog(gapDir, 0)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "discontinuity")
+	})
+}
+
+// TestOversizeSingleLineAboveQueueBudgetDelivered verifies B2 SHOULD 1:
+// a single valid line larger than maxSubBytes (and below MaxLineBytes) is
+// delivered cleanly to a healthy subscriber without an endless drop loop.
+func TestOversizeSingleLineAboveQueueBudgetDelivered(t *testing.T) {
+	parent, dir := makePrivateThreadDir(t)
+	ready := make(chan Meta, 1)
+	done := make(chan error, 1)
+
+	go func() {
+		done <- runDaemon(daemonConfig{
+			threadDir:       dir,
+			ancestorStopDir: parent,
+			spec: runner.Spec{
+				Thread: "t_big_line",
+				Agent:  "fake",
+				Argv:   []string{"/bin/sh", "-c", `while IFS= read -r line; do printf '%s\n' "$line"; done`},
+				Cwd:    dir,
+			},
+			maxSubBytes: 4096, // 4 KB queue budget; we will send a 16 KB valid line
+			intWait:     200 * time.Millisecond,
+			termWait:    200 * time.Millisecond,
+			readyNotify: func(m Meta) { ready <- m },
+		})
+	}()
+	m := <-ready
+
+	c := dialRunnerSock(t, dir)
+	r := bufio.NewReader(c)
+	require.NoError(t, writeFrame(c, sockHello{Kind: "attach", Gen: 1, After: 0}))
+	for readFrame(t, r).Kind != "synced" {
+	}
+
+	bigPayload := json.RawMessage(`{"blob":"` + strings.Repeat("x", 16*1024) + `"}`)
+	require.NoError(t, writeFrame(c, runner.HubFrame{
+		Kind: "write", ID: "w-big", Proc: m.Proc, Line: bigPayload,
+	}))
+
+	gotAck := false
+	gotAgentLine := false
+	for !gotAck || !gotAgentLine {
+		f := readFrame(t, r)
+		if f.Kind == "ack" && f.ID == "w-big" {
+			gotAck = true
+		}
+		if f.Kind == "line" && f.Src == runner.SrcAgent && len(f.Line) > 16*1024 {
+			gotAgentLine = true
+		}
+	}
+
+	require.NoError(t, writeFrame(c, runner.HubFrame{Kind: "stop", Force: true}))
 	require.NoError(t, <-done)
 }

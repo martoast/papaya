@@ -348,15 +348,17 @@ func attachStopped(dir, threadID string, after int64, stdout io.Writer) error {
 	}
 
 	lastSeq := evLog.LastSeq()
+	resumeSeq := evLog.ResumeSeqFor(after, lastSeq)
 	if err := writeFrame(stdout, runner.RunnerFrame{
-		Kind:    "hello",
-		Runner:  runnerVersion,
-		Thread:  threadID,
-		State:   runner.StateStopped,
-		LastSeq: lastSeq,
-		Proc:    proc,
-		LogID:   logID,
-		ProcSeq: 0,
+		Kind:      "hello",
+		Runner:    runnerVersion,
+		Thread:    threadID,
+		State:     runner.StateStopped,
+		LastSeq:   lastSeq,
+		Proc:      proc,
+		LogID:     logID,
+		ProcSeq:   0,
+		ResumeSeq: resumeSeq,
 	}); err != nil {
 		return err
 	}
@@ -525,7 +527,7 @@ func cmdStop(stateDir string, args []string, stdout io.Writer) error {
 		}
 	}
 
-	if processMatches(m.AgentPID, m.AgentStart, m.BootID) {
+	if processMatches(m.AgentPID, m.AgentStart, m.BootID) || pgidAlive(m.AgentPID) {
 		sig := syscall.SIGTERM
 		if *force {
 			sig = syscall.SIGKILL
@@ -537,9 +539,10 @@ func cmdStop(stateDir string, args []string, stdout io.Writer) error {
 
 	for {
 		agentAlive := processMatches(m.AgentPID, m.AgentStart, m.BootID)
+		groupAlive := pgidAlive(m.AgentPID)
 		runnerAlive := m.RunnerPID > 0 && processMatches(m.RunnerPID, m.RunnerStart, m.BootID)
 		lockHeld := isRunnerLockHeld(dir)
-		if !agentAlive && !runnerAlive && !lockHeld {
+		if !agentAlive && !groupAlive && !runnerAlive && !lockHeld {
 			return writeFrame(stdout, runner.RunnerFrame{
 				Kind:  "state",
 				State: runner.StateStopped,

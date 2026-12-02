@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -208,6 +209,55 @@ func processMatches(pid int, startTime, bootID string) bool {
 		}
 	}
 	return true
+}
+
+// pgidAlive reports whether any non-zombie process still belongs to process
+// group pgid. Fails safe (returns true) if membership cannot be ruled out.
+func pgidAlive(pgid int) bool {
+	if pgid <= 0 {
+		return false
+	}
+	err := syscall.Kill(-pgid, 0)
+	if errors.Is(err, syscall.ESRCH) {
+		return false
+	}
+	if err != nil {
+		// EPERM or other error: cannot confirm group is gone.
+		return true
+	}
+	if runtime.GOOS != "linux" {
+		return true
+	}
+	entries, rerr := os.ReadDir("/proc")
+	if rerr != nil {
+		return true
+	}
+	pgidStr := strconv.Itoa(pgid)
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if len(name) == 0 || name[0] < '0' || name[0] > '9' {
+			continue
+		}
+		raw, err := os.ReadFile("/proc/" + name + "/stat")
+		if err != nil {
+			continue
+		}
+		idx := strings.LastIndexByte(string(raw), ')')
+		if idx < 0 || idx+2 >= len(raw) {
+			continue
+		}
+		fields := strings.Fields(string(raw[idx+2:]))
+		if len(fields) <= 2 {
+			continue
+		}
+		if fields[2] == pgidStr && fields[0] != "Z" && fields[0] != "X" {
+			return true
+		}
+	}
+	return false
 }
 
 // cappedFileWriter appends to stderr.log up to maxBytes and retains the last

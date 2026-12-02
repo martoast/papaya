@@ -126,8 +126,10 @@ func estimateFrameBytes(f runner.RunnerFrame) int {
 }
 
 // emit enqueues f into s's bounded queue without blocking or doing network I/O.
-// If the subscriber exceeds maxFrames or maxBytes, it is marked stalled and
-// disconnected immediately so it cannot backpressure log appends or other readers.
+// A single valid line larger than maxBytes is admitted when the queue is empty
+// (up to runner.MaxLineBytes+4096) so a healthy reader can drain valid large
+// lines without an endless drop/reconnect loop; once queued data backs up, a
+// stalled subscriber is disconnected immediately.
 func (s *subscriber) emit(f runner.RunnerFrame) bool {
 	size := estimateFrameBytes(f)
 	s.mu.Lock()
@@ -135,7 +137,10 @@ func (s *subscriber) emit(f runner.RunnerFrame) bool {
 		s.mu.Unlock()
 		return false
 	}
-	if len(s.queue) >= s.maxFrames || (s.maxBytes > 0 && s.queuedBytes+size > s.maxBytes) {
+	overFrames := len(s.queue) >= s.maxFrames
+	overBytes := s.maxBytes > 0 && len(s.queue) > 0 && s.queuedBytes+size > s.maxBytes
+	tooLarge := size > runner.MaxLineBytes+4096
+	if overFrames || overBytes || tooLarge {
 		s.stalled = true
 		s.closed = true
 		s.queue = nil
@@ -196,13 +201,16 @@ type daemonConfig struct {
 	maxSubFrames      int
 	maxSubBytes       int
 	subWriteTimeout   time.Duration
+	groupDrainTimeout time.Duration
 	clk               clock
 	readyNotify       func(Meta)
 
 	// Test-only hooks (nil in production).
 	beforePublish  func(runner.Line)
 	injectWriteErr func(step string) error
+	injectSyncErr  func(step string) error
 	beforeStdout   func()
+	afterReserve   func()
 }
 
 type daemon struct {
@@ -230,8 +238,10 @@ type daemon struct {
 	pendingLines map[int64]runner.Line
 	pubSubs      map[*subscriber]struct{}
 
-	// Lock ordering: EventLog.mu -> d.mu (never acquire EventLog.mu under d.mu).
+	// Lock ordering: EventLog.mu -> d.mu -> d.mcpMu (never invert).
 	mu             sync.Mutex
+	dispatchCond   *sync.Cond
+	dispatchActive int
 	state          runner.State
 	logID          string
 	proc           string
@@ -247,6 +257,7 @@ type daemon struct {
 	writesInFlight int
 	readsPending   int
 	stopReason     string
+	stopConfirmed  bool
 	stopOnce       sync.Once
 	exited         chan struct{}
 	exitCode       int
@@ -322,6 +333,7 @@ func runDaemon(cfg daemonConfig) error {
 		return err
 	}
 	evLog.injectWriteErr = cfg.injectWriteErr
+	evLog.injectSyncErr = cfg.injectSyncErr
 	defer evLog.Close()
 	initialSeq := evLog.LastSeq()
 
@@ -449,6 +461,7 @@ func runDaemon(cfg daemonConfig) error {
 		subs:         make(map[*subscriber]struct{}),
 		exited:       make(chan struct{}),
 	}
+	d.dispatchCond = sync.NewCond(&d.mu)
 
 	if startLine, err := d.log.AppendEvent(runner.Event{
 		Event: runner.EventStart,
@@ -485,6 +498,20 @@ func runDaemon(cfg daemonConfig) error {
 	stdinWrite.Close()
 	d.failAllPendingMCP("agent process exited")
 
+	// B2 BLOCKING 2: wait until the entire agent process group has drained
+	// before confirming StateStopped. If descendants outlive the leader, keep
+	// waiting up to groupDrainTimeout (while stop escalation signals -pgid).
+	drainTimeout := cfg.groupDrainTimeout
+	if drainTimeout <= 0 {
+		drainTimeout = cfg.intWait + cfg.termWait + 2*time.Second
+	}
+	drainDeadline := time.Now().Add(drainTimeout)
+	groupGone := !pgidAlive(agentPID)
+	for !groupGone && time.Now().Before(drainDeadline) {
+		time.Sleep(25 * time.Millisecond)
+		groupGone = !pgidAlive(agentPID)
+	}
+
 	d.mu.Lock()
 	if d.idleTimer != nil {
 		d.idleTimer.Stop()
@@ -498,6 +525,7 @@ func runDaemon(cfg daemonConfig) error {
 	}
 	d.state = runner.StateStopped
 	d.exitCode = code
+	d.stopConfirmed = groupGone
 	subs := d.snapshotSubsLocked()
 	d.mu.Unlock()
 
@@ -510,13 +538,20 @@ func runDaemon(cfg daemonConfig) error {
 	}, true); err == nil {
 		d.publishLine(line)
 	}
-	d.broadcastTo(subs, runner.RunnerFrame{
-		Kind:   "state",
-		State:  runner.StateStopped,
-		Proc:   procID,
-		Reason: reason,
-		Code:   code,
-	})
+	if groupGone {
+		d.broadcastTo(subs, runner.RunnerFrame{
+			Kind:   "state",
+			State:  runner.StateStopped,
+			Proc:   procID,
+			Reason: reason,
+			Code:   code,
+		})
+	} else {
+		d.broadcastTo(subs, runner.RunnerFrame{
+			Kind: "err",
+			Msg:  "stop unconfirmed: process group still active",
+		})
+	}
 
 	meta.UpdatedAt = cfg.clk.Now().UnixMilli()
 	_ = writeMeta(cfg.threadDir, meta)
@@ -639,7 +674,15 @@ func (d *daemon) handleLocalConn(conn net.Conn) {
 		code := d.exitCode
 		reason := d.stopReason
 		proc := d.proc
+		confirmed := d.stopConfirmed
 		d.mu.Unlock()
+		if !confirmed {
+			_ = writeFrame(conn, runner.RunnerFrame{
+				Kind: "err",
+				Msg:  "stop unconfirmed: process group still active",
+			})
+			return
+		}
 		_ = writeFrame(conn, runner.RunnerFrame{
 			Kind:   "state",
 			State:  runner.StateStopped,
@@ -714,15 +757,16 @@ func (d *daemon) forwardMCPCall(payload json.RawMessage) json.RawMessage {
 	callID := "m_" + strconv.FormatInt(d.mcpSeq.Add(1), 10)
 	rpcID := extractJSONRPCID(payload)
 
+	// Guard writer lookup and MCP waiter registration together under d.mu -> d.mcpMu
+	// so a writer takeover cannot run failMCPForOwner before w is registered.
 	d.mu.Lock()
 	writer := d.writerSub
 	writerGen := d.writerGen
 	proc := d.proc
-	d.mu.Unlock()
 	if writer == nil {
+		d.mu.Unlock()
 		return mcpErrorJSON(rpcID, "hub is not attached")
 	}
-
 	w := &mcpWaiter{
 		owner: writer,
 		gen:   writerGen,
@@ -734,6 +778,7 @@ func (d *daemon) forwardMCPCall(payload json.RawMessage) json.RawMessage {
 	})
 	d.mcpPending[callID] = w
 	d.mcpMu.Unlock()
+	d.mu.Unlock()
 
 	if !writer.emit(runner.RunnerFrame{
 		Kind:    "mcp_call",
@@ -858,10 +903,20 @@ func (d *daemon) handleAttach(conn net.Conn, r *bufio.Reader, hello sockHello) {
 	// - Strictly higher generation takes over and revokes the previous writer.
 	// - Equal generation acquires writer only if no writer is currently attached;
 	//   two simultaneous equal-generation attaches cannot both write.
+	tookOver := false
 	if hello.Gen > d.writerGen || (hello.Gen == d.writerGen && d.writerSub == nil) {
 		supersededWriter = d.writerSub
 		d.writerGen = hello.Gen
 		d.writerSub = sub
+		tookOver = supersededWriter != nil
+	}
+	// Linearize takeover against any stdin dispatch already reserved by the
+	// superseded writer: wait until dispatchActive drains before completing
+	// takeover, while Stop remains able to interrupt a stalled write.
+	if tookOver && d.dispatchCond != nil {
+		for d.dispatchActive > 0 && !d.closing && d.state != runner.StateStopped {
+			d.dispatchCond.Wait()
+		}
 	}
 	state := d.state
 	logID := d.logID
@@ -913,16 +968,18 @@ func (d *daemon) handleAttach(conn net.Conn, r *bufio.Reader, hello sockHello) {
 		return writeFrame(conn, f)
 	}
 
+	resumeSeq := d.log.ResumeSeqFor(hello.After, watermark)
 	if err := sendNow(runner.RunnerFrame{
-		Kind:     "hello",
-		Runner:   runnerVersion,
-		Thread:   d.cfg.spec.Thread,
-		State:    state,
-		LastSeq:  watermark,
-		AgentPID: agentPID,
-		Proc:     proc,
-		LogID:    logID,
-		ProcSeq:  procSeq,
+		Kind:      "hello",
+		Runner:    runnerVersion,
+		Thread:    d.cfg.spec.Thread,
+		State:     state,
+		LastSeq:   watermark,
+		AgentPID:  agentPID,
+		Proc:      proc,
+		LogID:     logID,
+		ProcSeq:   procSeq,
+		ResumeSeq: resumeSeq,
 	}); err != nil {
 		return
 	}
@@ -1009,11 +1066,8 @@ func (d *daemon) handleAttach(conn net.Conn, r *bufio.Reader, hello sockHello) {
 		case "write":
 			d.handleWrite(sub, sendNow, hf)
 		case "idle_ok":
-			if !d.isWriterSub(sub) {
-				continue
-			}
 			if hf.V != nil {
-				d.setIdleOK(*hf.V, hf.Proc, hf.Seq)
+				d.setIdleOKFrom(sub, *hf.V, hf.Proc, hf.Seq)
 			}
 		case "mcp_result":
 			if !d.isWriterSub(sub) {
@@ -1021,11 +1075,10 @@ func (d *daemon) handleAttach(conn net.Conn, r *bufio.Reader, hello sockHello) {
 			}
 			d.resolveMCPFrom(sub, hf.ID, hf.Payload)
 		case "stop":
-			if !d.isWriterSub(sub) {
-				_ = sendNow(runner.RunnerFrame{Kind: "err", Msg: runner.ErrReadOnly.Error()})
+			if err := d.requestStopFrom(sub, hf.Force, hf.Proc, ""); err != nil {
+				_ = sendNow(runner.RunnerFrame{Kind: "err", ID: hf.ID, Msg: err.Error()})
 				continue
 			}
-			d.requestStop(hf.Force, "")
 		case "ping":
 			_ = sendNow(runner.RunnerFrame{Kind: "pong"})
 		case "tail", "untail":
@@ -1061,6 +1114,40 @@ func (d *daemon) checkWriteAuthority(sub *subscriber, proc string) error {
 		return runner.ErrStaleProcess
 	}
 	return nil
+}
+
+func (d *daemon) reserveDispatch(sub *subscriber, proc string) (func(), error) {
+	d.mu.Lock()
+	if d.writerSub != sub || sub.gen != d.writerGen {
+		d.mu.Unlock()
+		return nil, runner.ErrReadOnly
+	}
+	if d.closing {
+		d.mu.Unlock()
+		return nil, runner.ErrClosing
+	}
+	if d.state == runner.StateStopped {
+		d.mu.Unlock()
+		return nil, runner.ErrStopped
+	}
+	if proc != d.proc {
+		d.mu.Unlock()
+		return nil, runner.ErrStaleProcess
+	}
+	d.dispatchActive++
+	d.mu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			d.mu.Lock()
+			d.dispatchActive--
+			if d.dispatchCond != nil {
+				d.dispatchCond.Broadcast()
+			}
+			d.mu.Unlock()
+		})
+	}, nil
 }
 
 func (d *daemon) handleWrite(sub *subscriber, sendNow func(runner.RunnerFrame) error, hf runner.HubFrame) {
@@ -1106,13 +1193,20 @@ func (d *daemon) handleWrite(sub *subscriber, sendNow func(runner.RunnerFrame) e
 	}()
 
 	// Part 5 & 6 R1: single causal append lock held across authority verification,
-	// hub line fsync, bounded non-blocking stdin write, and written/write_failed fsync.
+	// hub line fsync, takeover-linearized dispatch reservation, bounded
+	// non-blocking stdin write, and written/write_failed fsync.
 	hubLine, outcomeLine, existing, incomingHash, deduped, authErr, stdinErr, logErr := d.log.AppendHubWriteCausal(
 		hf.ID, proc, hf.Line, hf.Redact,
 		func() error {
 			return d.checkWriteAuthority(sub, proc)
 		},
+		func() (func(), error) {
+			return d.reserveDispatch(sub, proc)
+		},
 		func(unredacted []byte) error {
+			if d.cfg.afterReserve != nil {
+				d.cfg.afterReserve()
+			}
 			payload := append(bytes.TrimRight(unredacted, "\r\n"), '\n')
 			return d.stdin.WriteAll(payload, d.cfg.stdinWriteTimeout)
 		},
@@ -1174,12 +1268,24 @@ func (d *daemon) handleWrite(sub *subscriber, sendNow func(runner.RunnerFrame) e
 	_ = sendNow(runner.RunnerFrame{Kind: "ack", ID: hf.ID, Seq: hubLine.Seq, Deduped: false})
 }
 
-// setIdleOK implements Part 4 R6: honour v=true ONLY if proc is the running
-// process, seq equals the runner's current lastSeq, and no write or stdout
-// append is in flight.
+// setIdleOKFrom enforces writer authority and applies the idle_ok hint under
+// the same d.mu critical section (no check-then-act gap across takeover).
+func (d *daemon) setIdleOKFrom(sub *subscriber, ok bool, proc string, seq int64) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.writerSub != sub || sub.gen != d.writerGen {
+		return
+	}
+	d.setIdleOKLocked(ok, proc, seq)
+}
+
 func (d *daemon) setIdleOK(ok bool, proc string, seq int64) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.setIdleOKLocked(ok, proc, seq)
+}
+
+func (d *daemon) setIdleOKLocked(ok bool, proc string, seq int64) {
 	if d.closing || d.state == runner.StateStopped {
 		return
 	}
@@ -1274,12 +1380,42 @@ func (d *daemon) publishLine(l runner.Line) {
 	}
 }
 
+// requestStopFrom enforces writer authority AND optional process binding under
+// the same d.mu critical section as setting closing/stopReason (4d02304):
+//   - Non-writer -> runner.ErrReadOnly
+//   - Non-empty proc != d.proc -> runner.ErrStaleProcess
+//   - Empty proc -> unconditional stop (person's own force stop)
+func (d *daemon) requestStopFrom(sub *subscriber, force bool, proc, reason string) error {
+	d.mu.Lock()
+	if d.writerSub != sub || sub.gen != d.writerGen {
+		d.mu.Unlock()
+		return runner.ErrReadOnly
+	}
+	if proc != "" && proc != d.proc {
+		d.mu.Unlock()
+		return runner.ErrStaleProcess
+	}
+	pgid := d.markStoppingLocked(force, reason)
+	d.mu.Unlock()
+	d.signalStop(pgid, force)
+	return nil
+}
+
 // requestStop NEVER waits for the append lock (12 Part 6 R1): it signals the
 // process group and closes the runner's end of stdin, which makes any blocked
 // write return immediately and release the append lock.
 func (d *daemon) requestStop(force bool, reason string) {
 	d.mu.Lock()
+	pgid := d.markStoppingLocked(force, reason)
+	d.mu.Unlock()
+	d.signalStop(pgid, force)
+}
+
+func (d *daemon) markStoppingLocked(force bool, reason string) int {
 	d.closing = true
+	if d.dispatchCond != nil {
+		d.dispatchCond.Broadcast()
+	}
 	if d.stopReason == "" {
 		if reason != "" {
 			d.stopReason = reason
@@ -1289,8 +1425,10 @@ func (d *daemon) requestStop(force bool, reason string) {
 			d.stopReason = "exit"
 		}
 	}
-	pgid := d.agentPID
-	d.mu.Unlock()
+	return d.agentPID
+}
+
+func (d *daemon) signalStop(pgid int, force bool) {
 
 	if pgid > 0 {
 		if force {

@@ -49,9 +49,11 @@ type EventLog struct {
 	dir             string
 	maxSegmentBytes int64
 
-	// injectWriteErr is a test-only failure-injection hook called before writing
-	// a log record ("intent", "written", "write_failed", "stdout", "event").
+	// Test-only failure-injection hooks:
+	// - injectWriteErr fires before writing bytes.
+	// - injectSyncErr fires AFTER bytes have been written to curFile, before/during Sync.
 	injectWriteErr func(step string) error
+	injectSyncErr  func(step string) error
 
 	mu            sync.Mutex
 	segments      []segmentFile
@@ -60,6 +62,9 @@ type EventLog struct {
 	lastSeq       int64
 	lastSeqAtomic atomic.Int64
 	writes        map[string]writeRecord
+	procStartSeq  map[string]int64
+	quarantined   bool
+	quarantineErr error
 }
 
 // OpenEventLog opens or initializes the segmented log in dir, scanning existing
@@ -82,10 +87,12 @@ func OpenEventLog(dir string, maxSegmentBytes int64) (*EventLog, error) {
 		maxSegmentBytes: maxSegmentBytes,
 		segments:        segs,
 		writes:          make(map[string]writeRecord),
+		procStartSeq:    make(map[string]int64),
 	}
 
-	for _, seg := range segs {
-		if err := l.scanSegment(filepath.Join(dir, seg.name)); err != nil {
+	for i, seg := range segs {
+		isLast := i == len(segs)-1
+		if err := l.scanSegment(filepath.Join(dir, seg.name), isLast); err != nil {
 			return nil, fmt.Errorf("scan %s: %w", seg.name, err)
 		}
 	}
@@ -189,10 +196,15 @@ func (l *EventLog) AppendHubWriteCausal(
 	raw json.RawMessage,
 	redact []string,
 	checkAuthority func() error,
+	reserveDispatch func() (release func(), err error),
 	writeStdin func(unredacted []byte) error,
 ) (hubLine runner.Line, outcomeLine runner.Line, existing writeRecord, incomingHash string, deduped bool, authErr error, stdinErr error, err error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+
+	if l.quarantined {
+		return runner.Line{}, runner.Line{}, writeRecord{}, "", false, nil, nil, fmt.Errorf("event log quarantined: %w", l.quarantineErr)
+	}
 
 	if checkAuthority != nil {
 		if authErr = checkAuthority(); authErr != nil {
@@ -231,10 +243,13 @@ func (l *EventLog) AppendHubWriteCausal(
 		}
 	}
 
-	// Re-check authority right before final stdin dispatch. If ownership was
-	// lost between intent log and dispatch, mark write_failed and abort.
-	if checkAuthority != nil {
-		if authErr = checkAuthority(); authErr != nil {
+	// Atomically verify writer authority and reserve stdin dispatch under the
+	// takeover boundary so a higher-generation takeover cannot overtake this
+	// write after the check (B2 BLOCKING 1).
+	var releaseDispatch func()
+	if reserveDispatch != nil {
+		releaseDispatch, authErr = reserveDispatch()
+		if authErr != nil {
 			evRaw, _ := json.Marshal(runner.Event{
 				Event: runner.EventWriteFailed,
 				ID:    writeID,
@@ -259,6 +274,9 @@ func (l *EventLog) AppendHubWriteCausal(
 	}
 
 	stdinErr = writeStdin(raw)
+	if releaseDispatch != nil {
+		releaseDispatch()
+	}
 	if stdinErr != nil {
 		evRaw, _ := json.Marshal(runner.Event{
 			Event: runner.EventWriteFailed,
@@ -306,10 +324,23 @@ func (l *EventLog) AppendHubWriteCausal(
 	return hubLine, outcomeLine, l.writes[writeID], incomingHash, false, nil, nil, nil
 }
 
+func (l *EventLog) quarantineLocked(err error) error {
+	l.quarantined = true
+	l.quarantineErr = err
+	if l.curFile != nil {
+		_ = l.curFile.Close()
+		l.curFile = nil
+	}
+	return err
+}
+
 func (l *EventLog) appendLocked(step string, rec runner.Line, fsync bool) (runner.Line, error) {
+	if l.quarantined {
+		return runner.Line{}, fmt.Errorf("event log quarantined: %w", l.quarantineErr)
+	}
 	if l.injectWriteErr != nil {
 		if err := l.injectWriteErr(step); err != nil {
-			return runner.Line{}, err
+			return runner.Line{}, l.quarantineLocked(err)
 		}
 	}
 	if !json.Valid(rec.Line) {
@@ -330,23 +361,54 @@ func (l *EventLog) appendLocked(step string, rec runner.Line, fsync bool) (runne
 
 	if l.curFile == nil || (l.curSize > 0 && l.curSize+int64(len(encoded)) > l.maxSegmentBytes) {
 		if err := l.rotateLocked(seq); err != nil {
-			return runner.Line{}, err
+			return runner.Line{}, l.quarantineLocked(err)
 		}
 	}
 
 	n, err := l.curFile.Write(encoded)
 	if err != nil {
-		return runner.Line{}, fmt.Errorf("write log record: %w", err)
+		return runner.Line{}, l.quarantineLocked(fmt.Errorf("write log record: %w", err))
+	}
+	if l.injectSyncErr != nil {
+		if serr := l.injectSyncErr(step); serr != nil {
+			return runner.Line{}, l.quarantineLocked(serr)
+		}
 	}
 	if fsync {
 		if err := l.curFile.Sync(); err != nil {
-			return runner.Line{}, fmt.Errorf("fsync log record: %w", err)
+			return runner.Line{}, l.quarantineLocked(fmt.Errorf("fsync log record: %w", err))
 		}
 	}
 	l.curSize += int64(n)
 	l.lastSeq = seq
 	l.lastSeqAtomic.Store(seq)
+	if rec.Src == runner.SrcRunner {
+		var ev runner.Event
+		if json.Unmarshal(rec.Line, &ev) == nil && ev.Event == runner.EventStart && ev.Proc != "" {
+			if _, ok := l.procStartSeq[ev.Proc]; !ok {
+				l.procStartSeq[ev.Proc] = seq
+			}
+		}
+	}
 	return rec, nil
+}
+
+// ResumeSeqFor returns the sequence number of the EventStart record for the
+// process that the first line with afterSeq < seq <= watermark belongs to
+// (0 if no such line exists or its process has no start record).
+func (l *EventLog) ResumeSeqFor(afterSeq, watermark int64) int64 {
+	var firstProc string
+	errStop := errors.New("found")
+	_ = l.ReplayUpTo(afterSeq, watermark, func(line runner.Line) error {
+		firstProc = line.Proc
+		return errStop
+	})
+	if firstProc == "" {
+		return 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.procStartSeq[firstProc]
 }
 
 func (l *EventLog) rotateLocked(firstSeq int64) error {
@@ -399,47 +461,108 @@ func (l *EventLog) ReplayUpTo(afterSeq, maxSeq int64, fn func(runner.Line) error
 		}
 	}
 
+	var prevSeq int64
+	if afterSeq > 0 {
+		prevSeq = afterSeq
+	}
 	for _, seg := range segs[startIdx:] {
 		if maxSeq > 0 && seg.firstSeq > maxSeq {
 			break
 		}
-		done, err := replaySegmentUpTo(filepath.Join(l.dir, seg.name), afterSeq, maxSeq, fn)
+		done, nextPrev, err := replaySegmentUpTo(filepath.Join(l.dir, seg.name), afterSeq, maxSeq, prevSeq, fn)
 		if err != nil {
 			return err
 		}
+		prevSeq = nextPrev
 		if done {
 			break
 		}
 	}
+	if maxSeq > 0 && prevSeq < maxSeq {
+		return fmt.Errorf("event log gap: expected seq up to %d, reached %d", maxSeq, prevSeq)
+	}
 	return nil
 }
 
-func (l *EventLog) scanSegment(path string) error {
+// scanSegment reads and validates one segment file on open/restart:
+//   - Sequences must be strictly contiguous (expected = l.lastSeq + 1);
+//     repeated or missing sequences fail OpenEventLog.
+//   - A torn tail (incomplete/corrupt trailing bytes at EOF of the LAST segment)
+//     is cleanly truncated back to lastValidOffset and synced so subsequent
+//     appends cannot collide with or follow corrupt bytes. Earlier records
+//     (including logged-only hub writes) remain intact with unknown delivery.
+//   - Any malformed record before EOF or in a non-final segment fails OpenEventLog.
+func (l *EventLog) scanSegment(path string, isLast bool) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return err
+	}
+	fileSize := info.Size()
+
+	var offset int64
+	var lastValidOffset int64
+	needTruncate := false
 
 	r := bufio.NewReaderSize(f, 64*1024)
 	for {
-		raw, oversize, err := readLineLimited(r, runner.MaxLineBytes+4096)
-		if errors.Is(err, io.EOF) {
-			return nil
+		lineBytes, readErr := r.ReadBytes('\n')
+		if len(lineBytes) == 0 && errors.Is(readErr, io.EOF) {
+			break
 		}
-		if err != nil {
-			return err
+		hasNewline := len(lineBytes) > 0 && lineBytes[len(lineBytes)-1] == '\n'
+		lineLen := int64(len(lineBytes))
+		atEOF := errors.Is(readErr, io.EOF) || offset+lineLen >= fileSize
+
+		if readErr != nil && !errors.Is(readErr, io.EOF) {
+			f.Close()
+			return readErr
 		}
-		if oversize || len(bytes.TrimSpace(raw)) == 0 {
-			continue
+		if len(lineBytes) > runner.MaxLineBytes+4096 {
+			f.Close()
+			return fmt.Errorf("corrupt log: record exceeds max size at offset %d", offset)
 		}
+
+		trimmed := bytes.TrimSpace(lineBytes)
+		if len(trimmed) == 0 {
+			if hasNewline {
+				offset += lineLen
+				lastValidOffset = offset
+				continue
+			}
+			if isLast && atEOF {
+				needTruncate = true
+				break
+			}
+			f.Close()
+			return fmt.Errorf("corrupt log: empty non-terminated line at offset %d", offset)
+		}
+
 		var rec runner.Line
-		if err := json.Unmarshal(raw, &rec); err != nil {
-			continue
+		uerr := json.Unmarshal(trimmed, &rec)
+		if !hasNewline || uerr != nil {
+			if isLast && atEOF {
+				// Torn tail at EOF of the last segment: truncate back to lastValidOffset.
+				needTruncate = true
+				break
+			}
+			f.Close()
+			return fmt.Errorf("corrupt log record at offset %d: %v", offset, uerr)
 		}
-		if rec.Seq > l.lastSeq {
-			l.lastSeq = rec.Seq
+
+		expectedSeq := l.lastSeq + 1
+		if rec.Seq != expectedSeq {
+			f.Close()
+			return fmt.Errorf("log sequence discontinuity at offset %d: got seq %d, expected %d", offset, rec.Seq, expectedSeq)
 		}
+		l.lastSeq = rec.Seq
+		offset += lineLen
+		lastValidOffset = offset
+
 		switch rec.Src {
 		case runner.SrcHub:
 			if rec.ID != "" {
@@ -454,34 +577,61 @@ func (l *EventLog) scanSegment(path string) error {
 			}
 		case runner.SrcRunner:
 			var ev runner.Event
-			if json.Unmarshal(rec.Line, &ev) == nil && ev.ID != "" {
-				prev := l.writes[ev.ID]
-				if prev.Seq == 0 {
-					prev.Seq = rec.Seq
+			if json.Unmarshal(rec.Line, &ev) == nil {
+				if ev.Event == runner.EventStart && ev.Proc != "" {
+					if _, ok := l.procStartSeq[ev.Proc]; !ok {
+						l.procStartSeq[ev.Proc] = rec.Seq
+					}
 				}
-				if ev.Proc != "" {
-					prev.Proc = ev.Proc
-				}
-				switch ev.Event {
-				case runner.EventWritten:
-					prev.State = "written"
-					l.writes[ev.ID] = prev
-				case runner.EventWriteFailed:
-					prev.State = "write_failed"
-					l.writes[ev.ID] = prev
+				if ev.ID != "" {
+					prev := l.writes[ev.ID]
+					if prev.Seq == 0 {
+						prev.Seq = rec.Seq
+					}
+					if ev.Proc != "" {
+						prev.Proc = ev.Proc
+					}
+					switch ev.Event {
+					case runner.EventWritten:
+						prev.State = "written"
+						l.writes[ev.ID] = prev
+					case runner.EventWriteFailed:
+						prev.State = "write_failed"
+						l.writes[ev.ID] = prev
+					}
 				}
 			}
 		}
 	}
+	f.Close()
+
+	if needTruncate {
+		tf, err := os.OpenFile(path, os.O_WRONLY, 0o600)
+		if err != nil {
+			return fmt.Errorf("truncate torn tail %s: %w", path, err)
+		}
+		if err := tf.Truncate(lastValidOffset); err != nil {
+			tf.Close()
+			return fmt.Errorf("truncate torn tail %s: %w", path, err)
+		}
+		if err := tf.Sync(); err != nil {
+			tf.Close()
+			return fmt.Errorf("sync truncated tail %s: %w", path, err)
+		}
+		if err := tf.Close(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-func replaySegmentUpTo(path string, afterSeq, maxSeq int64, fn func(runner.Line) error) (bool, error) {
+func replaySegmentUpTo(path string, afterSeq, maxSeq, prevSeq int64, fn func(runner.Line) error) (bool, int64, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return false, nil
+			return false, prevSeq, nil
 		}
-		return false, err
+		return false, prevSeq, err
 	}
 	defer f.Close()
 
@@ -489,26 +639,33 @@ func replaySegmentUpTo(path string, afterSeq, maxSeq int64, fn func(runner.Line)
 	for {
 		raw, oversize, err := readLineLimited(r, runner.MaxLineBytes+4096)
 		if errors.Is(err, io.EOF) {
-			return false, nil
+			return false, prevSeq, nil
 		}
 		if err != nil {
-			return false, err
+			return false, prevSeq, err
 		}
-		if oversize || len(bytes.TrimSpace(raw)) == 0 {
+		if oversize {
+			return false, prevSeq, errors.New("corrupt log: oversize record during replay")
+		}
+		if len(bytes.TrimSpace(raw)) == 0 {
 			continue
 		}
 		var rec runner.Line
 		if err := json.Unmarshal(raw, &rec); err != nil {
-			continue
+			return false, prevSeq, fmt.Errorf("corrupt log record during replay: %w", err)
 		}
 		if rec.Seq <= afterSeq {
 			continue
 		}
 		if maxSeq > 0 && rec.Seq > maxSeq {
-			return true, nil
+			return true, prevSeq, nil
 		}
+		if prevSeq > 0 && rec.Seq != prevSeq+1 {
+			return false, prevSeq, fmt.Errorf("event log sequence gap during replay: got %d after %d", rec.Seq, prevSeq)
+		}
+		prevSeq = rec.Seq
 		if err := fn(rec); err != nil {
-			return false, err
+			return false, prevSeq, err
 		}
 	}
 }
