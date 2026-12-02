@@ -82,3 +82,32 @@ func TestIsAdmin(t *testing.T) {
 	require.False(t, a.IsAdmin("tag:other"))
 	require.False(t, a.IsAdmin("ariosto@example.com"))
 }
+
+type nodeWhoIs struct{ id, name string }
+
+func (w nodeWhoIs) WhoIs(context.Context, string) (*apitype.WhoIsResponse, error) {
+	return &apitype.WhoIsResponse{
+		Node:        &tailcfg.Node{StableID: tailcfg.StableNodeID(w.id), Name: w.name},
+		UserProfile: &tailcfg.UserProfile{LoginName: "alex@example.com"},
+	}, nil
+}
+
+func TestTheNodeIDComesFromWhoIs(t *testing.T) {
+	var got string
+	var caller Caller
+	a := NewAuth(nodeWhoIs{id: "nPHONE123", name: "phone.example.ts.net."}, map[string]bool{"alex@example.com": true}, nil)
+	h := a.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = NodeIDFrom(r.Context())
+		caller, _ = CallerFrom(r.Context())
+	}))
+	req := httptest.NewRequest("GET", "/", nil)
+	// Nothing the client sends can name the node.
+	req.Header.Set("X-Node-Id", "nFORGED")
+	h.ServeHTTP(httptest.NewRecorder(), req)
+	require.Equal(t, "nPHONE123", got)
+	require.Equal(t, "nPHONE123", caller.NodeID)
+	require.Equal(t, "phone.example.ts.net", caller.Name)
+
+	// A context without a node has no id.
+	require.Empty(t, NodeIDFrom(context.Background()))
+}

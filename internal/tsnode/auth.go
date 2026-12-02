@@ -96,7 +96,11 @@ func (a *Auth) Middleware(next http.Handler) http.Handler {
 		ctx := context.WithValue(r.Context(), ctxUserKey, login)
 		ctx = context.WithValue(ctx, ctxRoleKey, role)
 		if who.Node != nil {
-			c := Caller{Name: strings.TrimSuffix(who.Node.Name, "."), Tagged: len(who.Node.Tags) > 0}
+			c := Caller{
+				Name:   strings.TrimSuffix(who.Node.Name, "."),
+				Tagged: len(who.Node.Tags) > 0,
+				NodeID: string(who.Node.StableID),
+			}
 			if who.Node.Hostinfo.Valid() {
 				c.Hostname = who.Node.Hostinfo.Hostname()
 			}
@@ -184,6 +188,18 @@ type Caller struct {
 	Name     string
 	Hostname string
 	Tagged   bool
+	// NodeID is the node's stable id as the tailnet reports it (WhoIs). It
+	// survives renames and address changes, so chat enrols a device by it
+	// (docs/chat/12-review-resolutions.md T1). Empty when unknown.
+	NodeID string
+}
+
+// NodeIDFrom returns the stable id of the tailnet node a request came from,
+// attached by Middleware from WhoIs; "" when there is none. It is a fact the
+// tailnet reports about the connection, never anything the client sent.
+func NodeIDFrom(ctx context.Context) string {
+	n, _ := ctx.Value(ctxNodeKey).(Caller)
+	return n.NodeID
 }
 
 // CallerFrom returns the machine a request came from, attached by Middleware.
