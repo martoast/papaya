@@ -18,6 +18,7 @@ QA tracking starts at `7063cc1`. States track package review progress, including
 | B6 | accepted |
 | B7 | accepted |
 | B8 | changes requested |
+| B9 | accepted |
 | Pilot wiring and end-to-end | changes requested |
 | U1 | accepted |
 | U2 | accepted |
@@ -134,3 +135,5 @@ Packaging [`c921c52`](chat-infra-pack-c921c52.md) remains under changes requeste
 [B8 `3126e22`](chat-core-b8-3126e22.md) and [wiring `a727517`](chat-wire-a727517.md) need changes. B8 needs durable stop idempotency across restart. Wiring needs the runner dequeue authorization gate for an existing attachment. The retirement test's durable-notice assertion is accepted. [Packaging `c921c52`](chat-infra-pack-c921c52.md) remains under changes requested.
 
 UI follow-up [`95b28fa`](chat-ui-2-95b28fa.md) is accepted. Settings waits for the new hello, blocks sensitive requests outside a secure context, and contains modal focus. The real browser flow against the wired hub remains a pilot gate.
+
+[B9 `89d05f4`](chat-core-b9-89d05f4.md) and [UI follow-up `61da216`](chat-ui-2-61da216.md) are accepted. The session cap now has a distinct response code with matching Settings and chat behavior.
