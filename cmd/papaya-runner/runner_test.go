@@ -2138,12 +2138,13 @@ func TestStartReturnsPromptlyAndAgentInheritsOnlyStdioFDs(t *testing.T) {
 //   - a stop request with an ID naming the current process returns a correlated
 //     ack frame carrying the same ID and Proc, then stops the agent.
 func TestCorrelatedStopAckAndStaleRefusal(t *testing.T) {
-	dir := tempThreadDir(t)
+	parent, dir := makePrivateThreadDir(t)
 	ready := make(chan Meta, 1)
 	done := make(chan error, 1)
 	go func() {
 		done <- runDaemon(daemonConfig{
-			dir: dir,
+			threadDir:       dir,
+			ancestorStopDir: parent,
 			spec: runner.Spec{
 				Thread: "t_corr_stop",
 				Agent:  "claude",
