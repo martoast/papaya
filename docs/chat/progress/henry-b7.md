@@ -13,6 +13,7 @@ the server is exactly what it was.
 | `internal/config/config.go` | `Config.Chat` from `PAPAYA_CHAT`, `ChatDBPath()`. |
 | `internal/httpapi/chat.go` | `Chat`, `ChatOptions`, `NewChat`, `OpenChat` (SQLite store under the state dir, manager, Claude adapter), route table, the policy barrier on `PUT /api/team` and `PUT /api/setup/machines`, `unavailableRunners`. |
 | `internal/httpapi/chat_caller.go` | `agent.Caller` construction (T1), person sessions, `/api/chat/session`, `/api/chat/devices`. |
+| `internal/httpapi/chat_nodes.go` | Worker detection by tailnet node id, canonical machine names. |
 | `internal/httpapi/chat_http.go` | Visibility (T2), `POST/GET /api/threads`, history, items. |
 | `internal/httpapi/chat_ws.go` | `/ws/chat`: per-frame caller, subscriptions, the sidebar poller. |
 | `internal/httpapi/routes.go` | Registers the chat routes only when a `Chat` is enabled. |
@@ -76,76 +77,170 @@ the server is exactly what it was.
    TestChatIsOffUnlessAskedFor. `unavailableRunners`:
    TestTheUnavailableRunnerClientRefusesEverything.
 
+## Hardening before review (second pass)
+
+New code: `internal/httpapi/chat_nodes.go`; tests in
+`internal/httpapi/chat_harden_test.go` and `chat_internal_test.go`. Each
+change below was checked by undoing it: the named tests then fail (and pass
+again with it restored).
+
+1. **Workers by node id, not name.** Every machine Papaya runs work on (setup
+   machines by full name when they have one, `PAPAYA_HOSTS`, open tab hosts,
+   chat thread machines) is resolved through the tailnet status
+   (`ChatOptions.Tailnet`, default the Server's own; cached 10 s by
+   `TailnetTTL`) to stable node ids, and the caller's WhoIs node id is
+   compared with them. The machine list is read fresh on every check. A
+   status failure, or an unreadable thread list, makes every node a worker.
+   Tests: TestAWorkerIsRecognisedByNodeIDNotByName (same short name on two
+   tailnets), TestAnEnrolledDeviceMadeAMachineIsAWorkerAtOnce (no status
+   re-read needed), TestATailnetStatusFailureMakesEveryDeviceAWorker,
+   TestMachinesResolveToNodeIDs. Undo (fail open; short names; machine list
+   cached): each fails.
+2. **Authority-bearing settings routes (12 T1).** With chat on and at least
+   one device enrolled, `PUT /api/team` and `PUT /api/setup/machines` need
+   `MayApprove(now)`; otherwise 403 "this change needs an enrolled device
+   with an active session; make it from your enrolled device", and no
+   policy bump. A member still gets the admin check's `forbidden`. No device
+   enrolled, or chat off: admin role only, as before. Tests:
+   TestTeamAndMachinesNeedAnEnrolledDeviceOnceOneExists,
+   TestWithChatOffTeamAndMachinesAreTheAdminsAsBefore. Undo: fails.
+
+   **Every route that changes who may do what:**
+
+   | Route | Guard when chat is on |
+   |---|---|
+   | `PUT /api/team` | admin; plus a person device once one is enrolled; bumps policy |
+   | `PUT /api/setup/machines` | admin; plus a person device once one is enrolled; bumps policy |
+   | `PUT /api/chat/devices/{nodeId}` | admin, Origin; a person device (or the first-device bootstrap); bumps policy |
+   | `DELETE /api/chat/devices/{nodeId}` | admin, Origin; a person device; bumps policy |
+   | `POST /api/setup/join` | unchanged (run by the machine itself from a shell; it can only add or describe the calling machine, which makes it a worker); bumps policy |
+   | `POST /api/threads` with `permMode: full` | Origin; a person device |
+   | socket `request.respond`, mode raises | the manager's `MayApprove` check, caller rebuilt per command |
+
+   Not authority-bearing (read and left alone): `POST /api/setup/test`,
+   `/complete`, `/seen`, themes, the voice key (billing, admin only).
+3. **Admin visibility = the terminal rule.** `sees()` became
+   `seesOwned(scope, owner, host)`; terminals and threads both call it
+   (terminal results unchanged: `test/team_test.go` passes untouched).
+   `chatSees` applies it to the sidebar, list, history, items, subscribe and
+   every command, after resolving request, run and item ids to their thread.
+   Tests: TestAnAdminSeesMembersThreadsNeverAnotherAdmins (list, history,
+   item, subscribe, send, stop, answer, rename; byte-identical to missing),
+   plus the existing TestAnotherOwnersIDsAnswerAsMissing. Undo (admin sees
+   all): fails.
+4. **Account claim on the effective identity (12 T3).** `AccountResolver`
+   (`ChatOptions.Accounts`); the built-in one answers "cannot resolve the
+   account on <machine> yet", and creation is refused with 503, nothing
+   written. Key: canonical machine (setup name) + uid. Order: every check
+   (including the owner's name being free) before the claim; the claim
+   last before `CreateThread`. Tests: TestAThreadNeedsTheAccountsIdentity,
+   TestTwoNamesForOneAccountAreOneClaim, TestTheBuiltInAccountResolverRefuses.
+   Undo (fall back to the name): both fail.
+5. **thread.closed codes.** Only `not_found`, `behind`, `forbidden`. Limit:
+   `forbidden`, error "too many subscriptions on this connection (32)". A
+   subscription the manager ends is resubscribed once from the last seq
+   forwarded (the client sees only the catch-up); if it fails or ends again
+   before reaching live frames: `not_found` when the thread is gone or
+   hidden, else `behind`. Tests: TestAtMost32ThreadSubscriptions,
+   TestASubscriptionTheManagerEndsIsResumedOnceThenExplained. Undo: fail.
+6. **Concurrent commands.** At most 8 in flight per socket, up to 64 queued
+   (then `busy`); a lane per thread keeps arrival order; subscription frames
+   are handled by the read loop and never wait for a command; the caller is
+   rebuilt when a command starts. Tests:
+   TestAStopIsNotHeldUpByABlockedSendOnAnotherThread,
+   TestTwoCommandsOnOneThreadKeepTheirOrder,
+   TestAtMostEightCommandsRunAtOnceOnASocket. Undo (sequential; no lanes;
+   no bound): each fails.
+7. **Origin and cookie negatives.** Missing and foreign Origin refused, with
+   nothing changed and no cookie set, on `/ws/chat`, `POST`/`DELETE
+   /api/chat/session`, `PUT`/`DELETE /api/chat/devices/*`, `POST
+   /api/threads`: TestStateChangingChatRoutesRefuseAMissingOrForeignOrigin.
+   Cookie attributes: TestAPersonSessionCookie. A valid cookie from another
+   node is refused, cannot end the session (`DELETE` used to end any session
+   whose token it named: fixed), reveals nothing and does not extend it:
+   TestASessionCookieFromAnotherNodeIsRefused. Undo (no Origin check on
+   threads; unbound `endSession`): fail.
+
 ## Commands and results
 
-The required command, three times in a row, all exit 0:
+The required command, three times in a row after the last commit, all exit
+0 with `gofmt -l` printing nothing:
 
 ```
-flock /tmp/papaya-chat-build.lock nice -n 15 docker run --rm --cpus 1.5 -e GOFLAGS=-buildvcs=false -e GOCACHE=/cache/build -e GOMODCACHE=/cache/mod -v papaya-chat-gocache:/cache -v <worktree>:/src -w /src golang:1.26 sh -c 'gofmt -l cmd internal test | head; go build ./... && go vet ./internal/... ./cmd/... && go test -race -count=1 ./internal/httpapi/... ./internal/hub/... ./internal/setup/... ./internal/tsnode/... ./internal/threads/... && go test -count=1 ./test/arch/...'
+flock /tmp/papaya-chat-build.lock nice -n 15 docker run --rm --cpus 1.5 -e GOFLAGS=-buildvcs=false -e GOCACHE=/cache/build -e GOMODCACHE=/cache/mod -v papaya-chat-gocache:/cache -v <worktree>:/src -w /src golang:1.26 sh -c 'gofmt -l cmd internal test | head; go build ./... && go vet ./internal/... ./cmd/... && go test -race -count=1 ./internal/httpapi/... ./internal/hub/... ./internal/setup/... ./internal/tsnode/... ./internal/threads/... ./internal/config/... ./cmd/papaya/... && go test -count=1 ./test/arch/... && go test -race -count=1 ./test/...'
 ok  github.com/martoast/papaya/internal/httpapi
 ok  github.com/martoast/papaya/internal/hub
 ok  github.com/martoast/papaya/internal/setup
 ok  github.com/martoast/papaya/internal/tsnode
 ok  github.com/martoast/papaya/internal/threads
 ok  github.com/martoast/papaya/internal/threads/memstore
+ok  github.com/martoast/papaya/internal/config
+ok  github.com/martoast/papaya/cmd/papaya
+ok  github.com/martoast/papaya/test/arch
+ok  github.com/martoast/papaya/test
 ok  github.com/martoast/papaya/test/arch
 ```
 
-Same container form, once: `go test -race -count=1 ./internal/config/...
-./cmd/papaya/... && go test -race -count=1 ./test/...`: all ok
-(`test`, `test/arch`). `test/integration`, `test/live` and `test/tailnet`
-are behind build tags (`integration`: a real OpenSSH server; `live`: a real
-host; `tailnet`: a real tailnet) and were not run.
+The undo checks used the same container form with `go test -race -run
+<names> ./internal/httpapi/`. `test/integration`, `test/live` and
+`test/tailnet` are behind build tags (a real OpenSSH server, a real host, a
+real tailnet) and were not run.
 
 ## Known limits
 
-- **The sidebar polls.** The manager has no "any thread changed" hook, so
-  each socket's sidebar reads `ListEventsAfter("", lastSeq, 512, 1 MB)` every
-  250 ms (injectable ticker); overflow or a pruned cursor sends a fresh
-  snapshot. A deleted thread whose events go with it is not noticed. The
-  machine list is sent with the snapshot only.
-- **Sessions are in memory** and lost on restart (the browser mints again).
-  At most 256 are kept; the oldest goes first.
+- **Commands can still commit just after a revocation.** The manager leaves
+  `Batch.ExpectPolicy` at 0 (`internal/threads/batch.go`), so a command whose
+  caller was built just before a revocation can still commit. The caller is
+  now built when a queued command starts (not when it arrived), which
+  narrows the window but does not close it. Holding the gate's read side
+  across `Do` would close it but would stall every revocation behind a slow
+  command.
 - **No passkey.** A machine that is both a desk and an agent host cannot
   approve (it is a worker), as 12 T1 Part 3 decides.
-- **No runner client.** `unavailableRunners` fails every call; a send on a
-  thread fails visibly, and an actor that tries to attach retries with the
-  manager's backoff.
+- **Sessions are in memory** and lost on restart (the browser mints again).
+  At most 256 are kept; the oldest goes first. They are never extended.
+- **The sidebar polls.** The manager has no "any thread changed" hook, so
+  each socket's sidebar reads `ListEventsAfter` every 250 ms (injectable
+  ticker); overflow or a pruned cursor sends a fresh snapshot. A deleted
+  thread whose events go with it is not noticed. The machine list is sent
+  with the snapshot only.
+- **The runner client and the account resolver are stand-ins.**
+  `unavailableRunners` fails every call, and the built-in `AccountResolver`
+  resolves nothing, so **a hub built today refuses every thread creation**
+  with 503 "cannot resolve the account on <machine> yet". Tests inject a
+  resolver. The real one must run `id -u` through the runner client.
+- **The claim can outlive a failed creation.** The store has no call to
+  release a claim (and does not say whether this request created it), so
+  the claim is taken last, after every check that can refuse (visibility,
+  account rules, full-access authority, the identity, the name being free).
+  What remains: `Manager.CreateThread` failing after the claim (a storage
+  error, or a concurrent request taking the same name between the check and
+  the insert) leaves the claim with the requesting owner. Only that owner
+  can then use the account until an admin reassigns it (not built).
+- **The canonical machine** for a claim is the setup machine's name (matched
+  by its name or full name, any case), else the host as typed, lowercased.
+  A host reached by an address and by a name not in setup is two machines.
+- **Why a subscription ended is guessed.** `threads.Subscription` does not
+  say whether the subscriber fell behind or the actor stopped; the hub
+  resubscribes once either way (section "5" above).
+- **Tailnet status reads** are cached 10 s; while the source fails, every
+  enrolled device is a worker (no approvals) whenever any machine is
+  configured. Without any status source (a Server built with none) the same
+  holds permanently.
+- **`POST /api/setup/join`** bumps the policy but is not gated by a person
+  device (see the list of authority-bearing routes).
 - **The Secure cookie** is not stored by a browser on a plain-HTTP page, so
   approvals need Papaya served over HTTPS.
-- **The race between building a caller and the manager committing.** A
-  command whose caller was built just before a revocation can still commit:
-  the manager leaves `Batch.ExpectPolicy` at 0 (`internal/threads/batch.go`).
-  Holding the gate's read side across `Manager.Do` would close it but would
-  stall every revocation behind a slow command, so it is not done here.
-- **Worker detection matches names**, not node ids: a node is a worker when
-  its MagicDNS name, hostname or tailnet address matches (first label is
-  enough) a setup machine, a `PAPAYA_HOSTS` entry, an open terminal tab's
-  host or a chat thread's machine. Lenient on purpose; a machine reached by a
-  name Papaya cannot relate to the node would be missed.
-- **The machine-account claim** uses the account name given, not the
-  effective OS identity (no runner resolves it yet), and stays if the thread
-  creation that followed it fails.
-- **Commands on one socket are sequential.** A command parked by the manager
-  (waiting for the agent to catch up) holds up later frames on that socket
-  for up to 30 s.
-- **`thread.closed` "behind"** is also what a browser gets when the manager
-  ends a subscription because the thread stopped: `threads.Subscription`
-  does not say why it ended.
 - **The host list** for the sidebar is produced by running the existing
   `listHosts` handler on a recorder, to reuse its scope rules without a
-  second copy; `internal/httpapi/sessions.go` was outside this slice. It
-  should become a `hostsFor(ctx, scope)` function both use.
-- **`PUT /api/team` and `PUT /api/setup/machines`** now bump the chat policy
-  version (when chat is on), but they are still guarded only by the admin
-  role, not by worker denial (12 T1 lists team and roles as authority-bearing).
+  second copy. It should become a `hostsFor(ctx, scope)` function both use.
 
 ## Contract problems found
 
-- `internal/agent/wire.go`, `ClosedFrame.Code`: the comment lists
-  `not_found | behind | forbidden`. A subscription refused because the
-  socket follows 32 threads needs its own code; this slice sends `limit`
-  (`httpapi.ClosedLimit`). Add it to the comment.
+- `internal/agent/wire.go`, `ClosedFrame.Code`: the closed set
+  `not_found | behind | forbidden` is now all the hub sends; the 32-thread
+  limit is `forbidden` with an explanatory `error`. The comment should say
+  that `forbidden` also covers "refused by a per-connection limit".
 - `internal/threads`: `Subscription` should expose why it ended (behind,
   thread stopped, manager closed), so `thread.closed` can say so.
 - `internal/threads/batch.go`: authority-bearing batches should carry
@@ -153,10 +248,15 @@ host; `tailnet`: a real tailnet) and were not run.
   the gate of 12 T7 cannot be complete at the commit.
 - `internal/threads`: a hook for "a thread's row changed" (or a hub-wide
   event fan-out) would replace the sidebar's polling.
-- Visibility: the task and `threads.visible` say an admin sees every thread;
-  `docs/chat/09-teams.md` 9.1 (and the terminal rule in `scope.go`) say an
-  admin sees members' threads, never another admin's. One should be chosen
-  and both places made to agree.
+- Visibility: the hub now applies 09-teams 9.1 (an admin sees members'
+  threads, never another admin's) before every manager call, but
+  `threads.visible` is still "owner or any admin". The manager should take
+  the stricter rule (or a visibility function from the hub) so a future
+  caller of the manager cannot skip it.
+- `store.Store` has no `ReleaseMachineAccount` (or a "created" result from
+  `ClaimMachineAccount`), so a claim cannot be undone when the creation
+  after it fails; and no call creates a thread and claims in one
+  transaction.
 - `docs/chat/02-protocols.md` 2.3 says "Auth is unchanged: tailnet identity",
   while 12 T1 requires an allowed browser Origin on the socket; the socket
   now refuses a handshake with no Origin. 2.3 should say so.
