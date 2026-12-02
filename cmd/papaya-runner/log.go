@@ -502,23 +502,14 @@ func ReadLastSeqReadOnly(dir string) int64 {
 		}
 		r := bufio.NewReaderSize(f, 64*1024)
 		for {
-			raw, oversize, rerr := readLineLimited(r, runner.MaxLineBytes+4096)
-			if oversize {
-				break
-			}
-			// Ignore a partial trailing line without a newline (possible live append).
-			if errors.Is(rerr, io.EOF) {
-				if len(raw) == 0 {
-					break
-				}
-				// Only count an EOF line if it is complete valid JSON; never truncate.
-				var rec runner.Line
-				if json.Unmarshal(bytes.TrimSpace(raw), &rec) == nil && rec.Seq > lastSeq {
-					lastSeq = rec.Seq
-				}
-				break
-			}
+			// ReadBytes('\n') returns err == nil ONLY when a terminating '\n'
+			// is present. Any unterminated final record returns io.EOF and is
+			// ignored even if its bytes parse as valid JSON.
+			raw, rerr := r.ReadBytes('\n')
 			if rerr != nil {
+				break
+			}
+			if len(raw) > runner.MaxLineBytes+4096 {
 				break
 			}
 			trimmed := bytes.TrimSpace(raw)

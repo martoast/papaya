@@ -160,5 +160,10 @@ Addressed every finding in `origin/chat-qa:docs/chat/reviews/chat-infra-7871ce3.
       - Results: `gofmt -l internal/runner` empty; `go vet` clean; `PASS` (`ok github.com/martoast/papaya/internal/runner 7.725s`, all 12 suites); `PASS` (`ok github.com/martoast/papaya/test/arch 0.322s`, all 7 arch tests)
       - Exit status: `0`
 
+- **B2 fix 3 (`cmd/papaya-runner`) — ignore unterminated final record in read-only `list` on `chat-infra-b2fix3` (based on `origin/chat` `77de0f7`):**
+  - `ReadLastSeqReadOnly` (`cmd/papaya-runner/log.go`): uses `r.ReadBytes('\n')` so any unterminated final record (missing trailing `\n`) is ignored even if its bytes parse as valid JSON.
+  - Test (`cmd/papaya-runner/runner_test.go`): extended `TestListIsReadOnlyAndDoesNotTruncateTornTail` with a valid-JSON final record missing its trailing `\n`, asserting `info.LastSeq` ignores it and exact bytes on disk remain untouched.
+  - Verification evidence (uncached `-count=1`, behind `/tmp/papaya-chat-build.lock`): `gofmt -l cmd/papaya-runner` empty; `go vet ./cmd/papaya-runner/...` clean; `PASS` (`ok github.com/martoast/papaya/cmd/papaya-runner 6.659s`); `PASS` (`ok github.com/martoast/papaya/test/arch 0.362s`); exit `0`.
+
 ## Blocked
 - None.

@@ -2235,4 +2235,21 @@ func TestListIsReadOnlyAndDoesNotTruncateTornTail(t *testing.T) {
 	// log.id must not have been created by list.
 	_, statErr := os.Stat(filepath.Join(unrelatedDir, "log.id"))
 	require.True(t, os.IsNotExist(statErr), "list must not create log.id")
+
+	// An unterminated final record must be ignored even when its bytes parse as
+	// valid JSON (no trailing newline yet), leaving exact bytes on disk intact.
+	unterminatedValid := []byte(`{"seq":1,"t":1000,"src":"runner","line":{"event":"start","proc":"r1.1"}}` + "\n" +
+		`{"seq":2,"t":1001,"src":"agent","line":{"ok":true}}`)
+	require.NoError(t, os.WriteFile(segPath, unterminatedValid, 0o600))
+
+	out.Reset()
+	require.NoError(t, cmdList(stateDir, nil, &out))
+	infos = nil
+	require.NoError(t, json.Unmarshal(bytes.TrimSpace(out.Bytes()), &infos))
+	require.Len(t, infos, 1)
+	require.Equal(t, int64(1), infos[0].LastSeq, "unterminated valid-JSON final record must be ignored")
+
+	rawAfterValid, err := os.ReadFile(segPath)
+	require.NoError(t, err)
+	require.Equal(t, unterminatedValid, rawAfterValid)
 }
