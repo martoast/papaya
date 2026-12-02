@@ -54,6 +54,9 @@ type sendResult struct {
 	proc string // the process the write was addressed to
 	seq  int64
 	err  error
+	// withheld: the row's process was retired before the sender handed the
+	// row to Conn.Write, so it was never written.
+	withheld bool
 }
 
 type stopResult struct {
@@ -67,6 +70,13 @@ type connResult struct {
 	conn  runner.Conn
 	hello runner.RunnerFrame
 	err   error
+	// started: this job started the agent process. A start job finds an
+	// agent that is already running and leaves it alone.
+	started bool
+	// reattach: the job found no agent running and asked for a start (its
+	// outcome in startErr); an attach with a generation of its own follows.
+	reattach bool
+	startErr error
 }
 
 // connJob is one attempt to reach the runner: start the agent (after making
@@ -78,6 +88,13 @@ type connJob struct {
 	spec   runner.Spec
 	after  int64
 	gen    int64
+	// startErr: this attach follows a start that failed. It goes ahead only
+	// if hello shows an agent running after all.
+	startErr error
+	// logID is the identity of the log the stored runner sequence refers to
+	// ("" before the first attach). A runner whose log has another one is
+	// never started against.
+	logID string
 	// check: the session has no memory yet, so after reading hello the actor
 	// decides whether the log must be read from an earlier point.
 	check bool
@@ -91,6 +108,35 @@ type link struct {
 	cancel context.CancelFunc
 	jobs   chan sendJob
 	wg     sync.WaitGroup
+
+	// mu orders the sender's last check before Conn.Write against the
+	// retirement of a process (12 R1, agent.FatalOutcome). The actor records
+	// the retired process under mu before it commits the retirement; the
+	// sender records the row it is about to write under mu after checking
+	// that its process is not retired. So once a retirement is committed no
+	// write for that process can begin, and the actor knows exactly which row,
+	// if any, was already with the transport.
+	mu      sync.Mutex
+	retired string // the retired process; nothing more is written for it
+	handed  string // the row the sender has handed to Conn.Write; cleared by the actor on its result
+}
+
+// retire records that nothing more may be written for proc on this link and
+// returns the row already handed to the transport, if any.
+func (l *link) retire(proc string) (handed string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.retired = proc
+	return l.handed
+}
+
+// taken clears the handed row once the actor has its result.
+func (l *link) taken(id string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.handed == id {
+		l.handed = ""
+	}
 }
 
 // logRec is a hub line seen in the runner log and not yet reported written.
@@ -115,6 +161,7 @@ type mark struct {
 	state  string
 	seq    int64  // for sent: the runner sequence of the logged hub line
 	reason string // for undeliverable and unknown: one of the reason phrases
+	quiet  bool   // the person is told in one notice of its own, not per row
 }
 
 // Why an outbox row was not delivered, or may not have been: the Reason
@@ -154,6 +201,11 @@ type steerRef struct {
 	msgID  string
 	itemID string
 	runID  string
+	// senderMode is the ceiling of the run the steer becomes if the turn
+	// ends without taking it. A steer found again after a restart has lost
+	// it and gets agent.ModeAuto: it may run lower than its sender could,
+	// never higher.
+	senderMode string
 }
 
 // actor is the single goroutine that owns one thread.
@@ -201,12 +253,25 @@ type actor struct {
 	stopLink      int64  // the link a stop of the retired process was sent on
 	foreignLog    bool   // the runner's log is not the one RunnerSeq refers to
 	startAsked    bool
+	launchMode    string // the permission mode of the start asked for
 	logged        map[string]logRec
 	inflight      *store.OutboxEntry
 	hold          holdKind
 	parked        []cmdMsg
 	broken        error // a store write failed: no more lines are applied
 	finished      bool  // the failure is recorded; the actor ends so a fresh one can replay
+
+	mode         modeState
+	modeTimer    Timer // the confirmation deadline of mode.wait
+	modeTimerC   <-chan time.Time
+	modeTimerFor string // the change modeTimer is for
+
+	// Runner progress of lines that changed nothing, not stored yet (see the
+	// cursor rule at the top of batch.go).
+	quietSeq   int64
+	quietLines int
+	quietTimer Timer
+	quietC     <-chan time.Time
 }
 
 func newActor(m *Manager, t agent.Thread, ad agent.Adapter) *actor {
@@ -284,6 +349,11 @@ func (a *actor) run() {
 			}
 			a.connect()
 			a.pump()
+		case <-a.modeTimerC:
+			a.modeDeadline()
+		case <-a.quietC:
+			a.quietTimer, a.quietC = nil, nil
+			a.flushQuiet()
 		}
 	}
 }
@@ -291,8 +361,14 @@ func (a *actor) run() {
 // shutdown releases everything the actor started and answers what is waiting.
 func (a *actor) shutdown() {
 	a.cancel()
+	// Progress of quiet lines is stored before the actor ends: a new one
+	// attaches after it.
+	a.flushQuiet()
 	if a.retry != nil {
 		a.retry.Stop()
+	}
+	if a.modeTimer != nil {
+		a.modeTimer.Stop()
 	}
 	a.dropLink()
 	a.bg.Wait()
@@ -352,7 +428,7 @@ func (a *actor) loadSteers() error {
 			}
 			var um agent.UserMessage
 			if json.Unmarshal(it.Payload, &um) == nil && um.Intent == agent.IntentSteer && um.Steer == agent.SteerPending {
-				found = append(found, steerRef{msgID: msgOfItem(a.id, it.ID), itemID: it.ID, runID: run.ID})
+				found = append(found, steerRef{msgID: msgOfItem(a.id, it.ID), itemID: it.ID, runID: run.ID, senderMode: agent.ModeAuto})
 			}
 		}
 		if next == "" {
@@ -366,8 +442,13 @@ func (a *actor) loadSteers() error {
 
 // ---- runner connection ----
 
-func (a *actor) launchOptions() agent.LaunchOptions {
-	return agent.LaunchOptions{AllowFullAccess: a.thread.PermMode == agent.ModeFull}
+// launchFor is the thread as the agent is launched for the active run: in
+// that run's effective mode, with full access allowed only when the run is
+// itself entitled to it. With no active run, nothing entitles full access.
+func (a *actor) launchFor() (agent.Thread, agent.LaunchOptions) {
+	t := a.thread
+	t.PermMode = effectiveMode(a.thread.PermMode, a.runs[a.thread.ActiveRunID])
+	return t, agent.LaunchOptions{AllowFullAccess: t.PermMode == agent.ModeFull}
 }
 
 // connect decides whether the runner must be reached, and starts at most one
@@ -437,8 +518,10 @@ func (a *actor) connect() {
 	// The job carries everything the dialling goroutine needs: it must not
 	// read the actor's state.
 	job.target = runner.Target{Host: a.thread.Machine, User: a.thread.SSHUser}
+	job.logID = a.thread.RunnerLogID
 	if job.start {
-		spec, err := a.adapter.LaunchSpec(a.thread, a.launchOptions())
+		lt, opt := a.launchFor()
+		spec, err := a.adapter.LaunchSpec(lt, opt)
 		if err != nil {
 			// failStart ends the run the rows belong to, so the next look
 			// finds nothing that needs an agent.
@@ -447,7 +530,7 @@ func (a *actor) connect() {
 			return
 		}
 		job.spec = spec
-		a.startAsked = true
+		a.startAsked, a.launchMode = true, lt.PermMode
 	}
 	a.launch(job)
 }
@@ -488,24 +571,62 @@ func activeStatus(s agent.ThreadStatus) bool {
 
 // dial runs on its own goroutine: EnsureBinary, Start and Attach as the job
 // asks (01 "Lifecycle of one message", step 3).
+//
+// A job that may start the agent first looks at what the runner already has:
+// it attaches, and starts the agent only when there is no runner for the
+// thread (runner.ErrNotFound) or hello shows no agent process; the actor then
+// attaches again, with a generation of its own, to read what runs. A runner
+// whose log is not the one the stored progress refers to is never started
+// against: the actor refuses it. A start that fails while the attach after it
+// shows a running agent has lost a race with another start, or found the
+// agent already running; the attach goes ahead on that evidence, whatever the
+// error said.
 func (a *actor) dial(job connJob) connResult {
 	rc, t := a.m.cfg.Runners, job.target
-	if job.start {
-		if _, err := rc.EnsureBinary(a.ctx, t); err != nil {
-			return connResult{job: job, err: fmt.Errorf("prepare runner: %w", err)}
-		}
-		if err := rc.Start(a.ctx, t, job.spec); err != nil {
-			return connResult{job: job, err: fmt.Errorf("start agent: %w", err)}
-		}
-	}
 	if !job.attach {
-		return connResult{job: job}
+		if err := a.provision(job); err != nil {
+			return connResult{job: job, err: err}
+		}
+		return connResult{job: job, started: true}
 	}
 	conn, err := rc.Attach(a.ctx, t, a.id, job.after, job.gen)
-	if err != nil {
-		return connResult{job: job, err: fmt.Errorf("attach: %w", err)}
+	if !job.start {
+		if err != nil {
+			return connResult{job: job, err: fmt.Errorf("attach: %w", err)}
+		}
+		return connResult{job: job, conn: conn, hello: conn.Hello()}
 	}
-	return connResult{job: job, conn: conn, hello: conn.Hello()}
+	switch {
+	case errors.Is(err, runner.ErrNotFound):
+	case err != nil:
+		return connResult{job: job, err: fmt.Errorf("attach: %w", err)}
+	default:
+		h := conn.Hello()
+		if (job.logID != "" && h.LogID != job.logID) || agentRunning(h) {
+			return connResult{job: job, conn: conn, hello: h}
+		}
+		conn.Close()
+	}
+	startErr := a.provision(job)
+	return connResult{job: job, started: startErr == nil, reattach: true, startErr: startErr}
+}
+
+// provision makes sure the runner binary is on the machine and starts the
+// agent.
+func (a *actor) provision(job connJob) error {
+	rc, t := a.m.cfg.Runners, job.target
+	if _, err := rc.EnsureBinary(a.ctx, t); err != nil {
+		return fmt.Errorf("prepare runner: %w", err)
+	}
+	if err := rc.Start(a.ctx, t, job.spec); err != nil {
+		return fmt.Errorf("start agent: %w", err)
+	}
+	return nil
+}
+
+// agentRunning reports whether hello shows an agent process.
+func agentRunning(h runner.RunnerFrame) bool {
+	return h.Proc != "" && h.State != runner.StateStopped
 }
 
 // attachPoint is where a session with no memory must start reading the log,
@@ -531,13 +652,21 @@ func attachPoint(h runner.RunnerFrame, runnerSeq int64) int64 {
 
 func (a *actor) handleConnResult(r connResult) {
 	a.connecting = false
+	if r.reattach {
+		if r.startErr != nil {
+			a.startAsked, a.launchMode = false, ""
+		}
+		a.launch(connJob{target: r.job.target, attach: true, after: r.job.after, check: r.job.check,
+			logID: r.job.logID, startErr: r.startErr})
+		return
+	}
 	if r.err != nil {
-		if r.job.start {
+		if r.job.start || r.job.startErr != nil {
 			a.startAsked = false
 		}
 		// No runner for a thread that is not asking for one: nothing runs and
 		// there is no log to replay.
-		if !r.job.start && errors.Is(r.err, runner.ErrNotFound) {
+		if !r.job.start && r.job.startErr == nil && errors.Is(r.err, runner.ErrNotFound) {
 			a.attempt = 0
 			a.proc = ""
 			if a.thread.ActiveRunID != "" {
@@ -556,6 +685,10 @@ func (a *actor) handleConnResult(r connResult) {
 		return
 	}
 	a.attempt = 0
+	if r.job.start && !r.started {
+		// The agent was already running: no start of ours is on its way.
+		a.startAsked, a.launchMode = false, ""
+	}
 	if r.conn == nil {
 		a.pump()
 		return
@@ -576,6 +709,13 @@ func (a *actor) handleConnResult(r connResult) {
 			a.fail(fmt.Errorf("store the runner log id: %w", err))
 			return
 		}
+	}
+	if r.job.startErr != nil && !agentRunning(r.hello) {
+		// The start failed and nothing runs: try again later.
+		r.conn.Close()
+		a.setOffline(true)
+		a.scheduleRetry()
+		return
 	}
 	if r.job.check {
 		if from := attachPoint(r.hello, a.thread.RunnerSeq); from != r.job.after {
@@ -619,7 +759,7 @@ func (a *actor) scheduleRetry() {
 func (a *actor) installLink(conn runner.Conn) {
 	a.linkSeq++
 	ctx, cancel := context.WithCancel(a.ctx)
-	l := &link{id: a.linkSeq, conn: conn, ctx: ctx, cancel: cancel, jobs: make(chan sendJob, 1)}
+	l := &link{id: a.linkSeq, conn: conn, ctx: ctx, cancel: cancel, jobs: make(chan sendJob, 1), retired: a.retired}
 	a.link = l
 	a.hold = holdNone
 	l.wg.Add(2)
@@ -637,15 +777,33 @@ func (a *actor) installLink(conn runner.Conn) {
 			}
 		}
 	}()
+	before, after := a.m.beforeHandoff, a.m.afterHandoff
 	go func() { // sender: one write at a time, in the order the actor hands them
 		defer l.wg.Done()
 		for job := range l.jobs {
+			if before != nil {
+				before(job.row.ID)
+			}
 			if ctx.Err() != nil {
 				return // the link is being dropped: nothing more is written on it
 			}
-			seq, err := conn.Write(ctx, job.proc, job.row.ID, job.row.Line, job.row.Redact)
+			// The last check, under the lock retirement is recorded with:
+			// a row for a retired process is withheld, never written.
+			l.mu.Lock()
+			handed := l.retired == "" || l.retired != job.proc
+			if handed {
+				l.handed = job.row.ID
+			}
+			l.mu.Unlock()
+			if after != nil {
+				after(job.row.ID, handed)
+			}
+			res := sendResult{link: l.id, row: job.row, proc: job.proc, withheld: !handed}
+			if handed {
+				res.seq, res.err = conn.Write(ctx, job.proc, job.row.ID, job.row.Line, job.row.Redact)
+			}
 			select {
-			case a.sendRes <- sendResult{link: l.id, row: job.row, proc: job.proc, seq: seq, err: err}:
+			case a.sendRes <- res:
 			case <-ctx.Done():
 				return
 			}
@@ -671,6 +829,7 @@ func (a *actor) dropLink() {
 // detach handles a broken connection: the thread keeps its state, shows
 // offline, and the actor reattaches with backoff.
 func (a *actor) detach() {
+	a.flushQuiet()
 	a.dropLink()
 	a.startAsked = false
 	a.setOffline(true)
@@ -706,6 +865,10 @@ func (a *actor) handleFrame(f frameMsg) {
 func (a *actor) setWarm() {
 	if !a.warm {
 		a.warm = true
+		if err := a.resumeModeWait(); err != nil {
+			a.fail(fmt.Errorf("read outbox: %w", err))
+			return
+		}
 		parked := a.parked
 		a.parked = nil
 		for _, c := range parked {
@@ -769,10 +932,17 @@ func (b *batch) retireRows(f agent.FatalOutcome) ([]mark, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read outbox: %w", err)
 	}
+	// From here on the sender writes nothing more for f.Proc; a row it had
+	// already handed to the transport is the only one whose fate is open. A
+	// row still queued in the manager is withheld.
+	withTransport := ""
+	if a.link != nil {
+		withTransport = a.link.retire(f.Proc)
+	}
 	var marks []mark
 	for _, r := range rows {
 		rec, logged := a.logged[r.ID]
-		handed := (logged && rec.proc == f.Proc) || (a.inflight != nil && a.inflight.ID == r.ID)
+		handed := (logged && rec.proc == f.Proc) || withTransport == r.ID
 		switch {
 		case handed:
 			marks = append(marks, mark{row: r, state: store.OutboxUnknown, reason: reasonUnconfirmed})
@@ -784,7 +954,26 @@ func (b *batch) retireRows(f agent.FatalOutcome) ([]mark, error) {
 		"answers and changes not yet delivered to it were cancelled. Send a message to continue in a new process."
 	b.t.LastError, b.t.LastErrorClass = text, agent.FailUnknown
 	b.putItem(b.notice(noticeID(a.id, "fatal", f.Proc), b.managerPos(), "warn", text))
+	// No answer from the retired process counts: a permission change in
+	// flight is void.
+	b.voidMode()
 	return marks, nil
+}
+
+// retire records a retired process; the link withholds whatever is still
+// queued for it.
+func (a *actor) retire(proc, reason string) {
+	a.retired, a.retiredReason = proc, reason
+	if a.link != nil {
+		a.link.retire(proc)
+	}
+}
+
+// handedToRunner reports whether a row may already be with the runner: logged,
+// or handed to the sender.
+func (a *actor) handedToRunner(id string) bool {
+	_, logged := a.logged[id]
+	return logged || (a.inflight != nil && a.inflight.ID == id)
 }
 
 func fatalOf(ups []agent.Update) *agent.FatalOutcome {
@@ -800,10 +989,12 @@ func fatalOf(ups []agent.Update) *agent.FatalOutcome {
 
 // applyLine feeds one runner line to the session and commits what it changed
 // as one batch that advances runner_seq to the line (03 section 3.6), with
-// the outbox states the line reveals. Lines at or below the stored runner_seq
-// were committed before: they only rebuild the session's memory, and commit
-// nothing but outbox states the store does not have yet (re-derived from the
-// log, so a lost state is recovered after a restart).
+// the outbox states the line reveals. A line that changes nothing has its
+// sequence stored later (the cursor rule at the top of batch.go). Lines at or
+// below the stored runner_seq were committed before: they only rebuild the
+// session's memory, and commit nothing but outbox states the store does not
+// have yet (re-derived from the log, so a lost state is recovered after a
+// restart).
 func (a *actor) applyLine(f runner.RunnerFrame) {
 	line := runner.Line{Seq: f.Seq, Time: f.Time, Src: f.Src, Line: f.Line, ID: f.ID, Proc: f.Proc}
 	if a.broken != nil || line.Seq <= a.applied {
@@ -820,10 +1011,16 @@ func (a *actor) applyLine(f runner.RunnerFrame) {
 	var marks []mark
 	var ended *runner.Event
 	started := ""
+	var startOpt agent.LaunchOptions
 	switch line.Src {
 	case runner.SrcHub:
 		if line.ID != "" {
 			a.logged[line.ID] = logRec{proc: line.Proc, seq: line.Seq}
+			// Catching up after a restart: a permission change logged for
+			// the running process is in flight until its answer is seen.
+			if !a.warm && b.mode.wait == nil && line.Proc != "" && line.Proc == a.proc {
+				b.mode.wait = newModeChange(line.ID, line.Proc, b.t.PermMode)
+			}
 		}
 	case runner.SrcRunner:
 		var ev runner.Event
@@ -855,8 +1052,17 @@ func (a *actor) applyLine(f runner.RunnerFrame) {
 				}
 				marks = append(marks, m...)
 				ended = &old
+				b.endModeWait(replay)
 			}
-			a.proc, a.retired, a.retiredReason, a.startAsked, a.hold = ev.Proc, "", "", false, holdNone
+			// A process this actor asked for runs in the mode it was
+			// launched in; any other one tells its mode first thing.
+			launched := ""
+			if a.startAsked {
+				launched = a.launchMode
+			}
+			startOpt = agent.LaunchOptions{AllowFullAccess: launched == agent.ModeFull}
+			b.mode.processStarted(launched, b.t.PermMode)
+			a.proc, a.retired, a.retiredReason, a.startAsked, a.launchMode, a.hold = ev.Proc, "", "", false, "", holdNone
 			started = ev.Proc
 		case runner.EventExit:
 			if ev.Proc != a.proc {
@@ -869,7 +1075,18 @@ func (a *actor) applyLine(f runner.RunnerFrame) {
 			}
 			marks = append(marks, m...)
 			ended = &ev
+			b.endModeWait(replay)
+			b.mode = modeState{}
 			a.proc, a.startAsked, a.hold = "", false, holdNone
+		}
+	}
+	// The answer to a permission change of ours, if this line is one.
+	var settled *modeChange
+	mo := modeOutcomeOf(ups)
+	if mo != nil {
+		settled = b.resolveMode(mo)
+		if (settled != nil && settled.fails) || (settled == nil && mo.purpose != modeBySet) {
+			b.modeHandled = mo.oc.ID // its notice is the mode machinery's
 		}
 	}
 	fatal := fatalOf(ups)
@@ -878,19 +1095,25 @@ func (a *actor) applyLine(f runner.RunnerFrame) {
 	}
 	if replay {
 		a.sess.Flush(line.Time) // text of a committed past: nothing to show
+		for _, u := range ups {
+			if u.Thread != nil && u.Thread.PermMode != nil {
+				b.mode.noteReported(*u.Thread.PermMode, b.t.PermMode, b.modeForRun)
+			}
+		}
 		if fatal != nil {
-			a.retired, a.retiredReason = fatal.Proc, fatal.Reason
+			b.endModeWait(replay)
+			a.retire(fatal.Proc, fatal.Reason)
 		}
 		if err := b.settleRows(marks, &line); err != nil {
 			a.fail(err)
 			return
 		}
-		if len(b.states) > 0 {
-			b.keepStatus = true
-			if err := a.commit(b); err != nil {
-				a.fail(fmt.Errorf("commit outbox states of runner line %d: %w", line.Seq, err))
-				return
-			}
+		// What is new here is outbox states the store lacks and what the line
+		// teaches about the agent's mode, which lives in memory only.
+		b.keepStatus = true
+		if err := a.commit(b); err != nil {
+			a.fail(fmt.Errorf("commit outbox states of runner line %d: %w", line.Seq, err))
+			return
 		}
 		a.stopRetired()
 		return
@@ -907,10 +1130,18 @@ func (a *actor) applyLine(f runner.RunnerFrame) {
 		}
 	}
 	if started != "" {
-		if err := b.processStarted(); err != nil {
+		if err := b.processStarted(startOpt); err != nil {
 			a.fail(err)
 			return
 		}
+	}
+	if settled != nil && settled.fails && !mo.confirmed() {
+		m, err := b.modeFailed(settled, mo.why())
+		if err != nil {
+			a.fail(err)
+			return
+		}
+		marks = append(marks, m...)
 	}
 	if fatal != nil {
 		m, err := b.retireRows(*fatal)
@@ -932,7 +1163,7 @@ func (a *actor) applyLine(f runner.RunnerFrame) {
 		return
 	}
 	if fatal != nil {
-		a.retired, a.retiredReason = fatal.Proc, fatal.Reason
+		a.retire(fatal.Proc, fatal.Reason)
 	}
 	a.stopRetired()
 }
@@ -1013,7 +1244,10 @@ func (a *actor) settle(marks []mark) error {
 // pump hands the next outbox row to the sender. Rows go in insertion order,
 // except that the initialize line of the running process goes first: it must
 // be the first line every process receives. Rows found dead on the way are
-// settled in one batch before the next row is handed over.
+// settled in one batch before the next row is handed over. While a
+// permission change is unconfirmed, turns and steers wait and the rows after
+// them go ahead (mode.go); before a turn is handed over, the agent is brought
+// to its run's effective mode.
 func (a *actor) pump() {
 	if a.broken != nil || a.foreignLog {
 		return
@@ -1025,69 +1259,85 @@ func (a *actor) pump() {
 	if !a.warm || a.inflight != nil || a.hold != holdNone {
 		return
 	}
-	rows, err := a.store().PendingOutbox(a.ctx, a.id)
-	if err != nil {
-		a.fail(fmt.Errorf("read outbox: %w", err))
-		return
-	}
-	if len(rows) == 0 {
-		return
-	}
-	if a.proc == "" {
-		a.connect()
-		return
-	}
-	var dead []mark
-	if a.retiredRunning() {
-		// Nothing more goes to this process. Rows addressed to it can never
-		// be delivered; rows for no process in particular wait for the next.
-		for _, r := range rows {
-			if _, logged := a.logged[r.ID]; !logged && r.Proc == a.proc {
-				dead = append(dead, mark{row: r, state: store.OutboxUndeliverable, reason: reasonRetired(a.retiredReason)})
+	for {
+		rows, err := a.store().PendingOutbox(a.ctx, a.id)
+		if err != nil {
+			a.fail(fmt.Errorf("read outbox: %w", err))
+			return
+		}
+		if len(rows) == 0 {
+			return
+		}
+		if a.proc == "" {
+			a.connect()
+			return
+		}
+		var dead []mark
+		if a.retiredRunning() {
+			// Nothing more goes to this process. Rows addressed to it can
+			// never be delivered; rows for no process in particular wait for
+			// the next.
+			for _, r := range rows {
+				if _, logged := a.logged[r.ID]; !logged && r.Proc == a.proc {
+					dead = append(dead, mark{row: r, state: store.OutboxUndeliverable, reason: reasonRetired(a.retiredReason)})
+				}
 			}
+			if err := a.settle(dead); err != nil {
+				a.fail(err)
+			}
+			return
+		}
+		if i := slices.IndexFunc(rows, func(r store.OutboxEntry) bool { return r.Kind == kindInit && r.Proc == a.proc }); i > 0 {
+			first := rows[i]
+			rows = append([]store.OutboxEntry{first}, slices.Delete(rows, i, i+1)...)
+		}
+		var next *store.OutboxEntry
+		for _, r := range rows {
+			if _, logged := a.logged[r.ID]; logged {
+				// The runner has it; its written record or the process exit
+				// settles it. Re-sending would only be deduplicated.
+				continue
+			}
+			if r.Proc != "" && r.Proc != a.proc {
+				dead = append(dead, mark{row: r, state: store.OutboxUndeliverable, reason: reasonEnded})
+				continue
+			}
+			live, reason, err := a.rowLive(r)
+			if err != nil {
+				a.fail(err)
+				return
+			}
+			if !live {
+				dead = append(dead, mark{row: r, state: store.OutboxUndeliverable, reason: reason})
+				continue
+			}
+			if a.mode.wait != nil && (r.Kind == kindTurn || r.Kind == kindSteer) {
+				continue // waits for the agent to confirm its mode
+			}
+			row := r
+			next = &row
+			break
 		}
 		if err := a.settle(dead); err != nil {
 			a.fail(err)
-		}
-		return
-	}
-	if i := slices.IndexFunc(rows, func(r store.OutboxEntry) bool { return r.Kind == kindInit && r.Proc == a.proc }); i > 0 {
-		first := rows[i]
-		rows = append([]store.OutboxEntry{first}, slices.Delete(rows, i, i+1)...)
-	}
-	var next *store.OutboxEntry
-	for _, r := range rows {
-		if _, logged := a.logged[r.ID]; logged {
-			// The runner has it; its written record or the process exit
-			// settles it. Re-sending would only be deduplicated.
-			continue
-		}
-		if r.Proc != "" && r.Proc != a.proc {
-			dead = append(dead, mark{row: r, state: store.OutboxUndeliverable, reason: reasonEnded})
-			continue
-		}
-		live, reason, err := a.rowLive(r)
-		if err != nil {
-			a.fail(err)
 			return
 		}
-		if !live {
-			dead = append(dead, mark{row: r, state: store.OutboxUndeliverable, reason: reason})
-			continue
+		if next == nil {
+			return
 		}
-		row := r
-		next = &row
-		break
-	}
-	if err := a.settle(dead); err != nil {
-		a.fail(err)
+		if next.Kind == kindTurn {
+			if purpose, target := a.modeNeeded(a.runs[a.thread.ActiveRunID]); purpose != "" {
+				if err := a.requestMode(purpose, target); err != nil {
+					a.fail(err)
+					return
+				}
+				continue // the turn now waits for the change, which goes first
+			}
+		}
+		a.inflight = next
+		a.link.jobs <- sendJob{link: a.link.id, row: *next, proc: a.proc}
 		return
 	}
-	if next == nil {
-		return
-	}
-	a.inflight = next
-	a.link.jobs <- sendJob{link: a.link.id, row: *next, proc: a.proc}
 }
 
 // rowLive reports whether a row still means something to the agent. A turn,
@@ -1133,7 +1383,11 @@ func (a *actor) handleSendResult(r sendResult) {
 		return // a write on a connection that is gone: the log settles it
 	}
 	a.inflight = nil
+	a.link.taken(r.row.ID)
 	switch {
+	case r.withheld:
+		// The row's process was retired before the row reached the
+		// transport; the retirement settled the row.
 	case r.err == nil:
 		if err := a.settle([]mark{{row: r.row, state: store.OutboxSent, seq: r.seq}}); err != nil {
 			a.fail(err)

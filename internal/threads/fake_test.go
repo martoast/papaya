@@ -106,6 +106,8 @@ type fakeRunner struct {
 	// onAttach, when set, is called (without the lock) with the generation of
 	// every attach before it is served.
 	onAttach func(threadID string, gen int64)
+	// startRefusals counts the starts refused because the agent was running.
+	startRefusals int
 }
 
 func newFakeRunner() *fakeRunner { return &fakeRunner{threads: map[string]*fakeThread{}} }
@@ -152,15 +154,22 @@ func (r *fakeRunner) EnsureBinary(context.Context, runner.Target) (string, error
 	return "fake", nil
 }
 
-// Start starts the agent unless it is already running, as the real runner's
-// start does for a live process.
+// errAlreadyRunning is what the fake's Start returns for a thread whose agent
+// is running. The real runner does not promise a typed outcome there (it
+// refuses, or changes nothing), so the manager must never rely on Start to
+// tell it what runs: it looks at hello first.
+var errAlreadyRunning = errors.New("fake: the agent is already running")
+
+// Start starts the agent. It refuses when the agent is already running, so a
+// manager that calls Start without first looking at what runs fails here.
 func (r *fakeRunner) Start(_ context.Context, _ runner.Target, spec runner.Spec) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.specs = append(r.specs, spec)
 	t := r.thread(spec.Thread)
 	if t.proc != "" {
-		return nil
+		r.startRefusals++
+		return errAlreadyRunning
 	}
 	t.starts++
 	t.proc = fmt.Sprintf("%s.%d", fakeRunnerID, t.starts)
@@ -691,11 +700,12 @@ type harness struct {
 	n       *atomic.Int64
 	adapter agent.Adapter
 	backoff time.Duration // wait before every reconnect attempt
+	timers  *fakeTimers   // the manager's deadlines: they fire only when the test says
 }
 
 func newHarness(t *testing.T) *harness {
 	mem := memstore.New()
-	h := &harness{t: t, st: mem, mem: mem, r: newFakeRunner(), n: &atomic.Int64{}, adapter: claude.Adapter{}}
+	h := &harness{t: t, st: mem, mem: mem, r: newFakeRunner(), n: &atomic.Int64{}, adapter: claude.Adapter{}, timers: &fakeTimers{}}
 	h.m = h.newManager()
 	return h
 }
@@ -711,7 +721,8 @@ func (h *harness) newManager() *Manager {
 	m := New(Config{
 		Store: h.st, Adapters: map[string]agent.Adapter{agent.KindClaude: h.adapter}, Runners: h.r,
 		Now: func() int64 { return testNow }, NewID: h.newID,
-		Backoff: func(int) time.Duration { return h.backoff },
+		Backoff:  func(int) time.Duration { return h.backoff },
+		NewTimer: h.timers.newTimer,
 	})
 	h.t.Cleanup(m.Close)
 	return m
@@ -836,6 +847,69 @@ func (h *harness) outboxByID(threadID string) map[string]store.OutboxEntry {
 		out[r.ID] = r
 	}
 	return out
+}
+
+// ---- timers the test fires ----
+
+// fakeTimers makes the manager's timers. None fires by itself: a test fires
+// the ones of a given duration, so nothing depends on how fast the machine is.
+type fakeTimers struct {
+	mu     sync.Mutex
+	timers []*fakeTimer
+}
+
+type fakeTimer struct {
+	d       time.Duration
+	c       chan time.Time
+	stopped bool
+	fired   bool
+	ts      *fakeTimers
+}
+
+func (ts *fakeTimers) newTimer(d time.Duration) Timer {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	t := &fakeTimer{d: d, c: make(chan time.Time, 1), ts: ts}
+	ts.timers = append(ts.timers, t)
+	return t
+}
+
+func (t *fakeTimer) C() <-chan time.Time { return t.c }
+
+func (t *fakeTimer) Stop() bool {
+	t.ts.mu.Lock()
+	defer t.ts.mu.Unlock()
+	active := !t.stopped && !t.fired
+	t.stopped = true
+	return active
+}
+
+// armed counts the timers of duration d that are neither stopped nor fired.
+func (ts *fakeTimers) armed(d time.Duration) int {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	n := 0
+	for _, t := range ts.timers {
+		if t.d == d && !t.stopped && !t.fired {
+			n++
+		}
+	}
+	return n
+}
+
+// fire fires every armed timer of duration d and returns how many it fired.
+func (ts *fakeTimers) fire(d time.Duration) int {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	n := 0
+	for _, t := range ts.timers {
+		if t.d == d && !t.stopped && !t.fired {
+			t.fired = true
+			t.c <- time.Unix(0, testNow*int64(time.Millisecond))
+			n++
+		}
+	}
+	return n
 }
 
 // ---- an adapter that records what its sessions are fed ----

@@ -58,7 +58,28 @@ type Config struct {
 	// Backoff is the wait before reconnect attempt n (1-based) after a runner
 	// connection failed. Nil doubles from 500 ms up to 30 s.
 	Backoff func(attempt int) time.Duration
+	// ModeConfirmTimeout is how long the manager waits for the agent to
+	// confirm a permission-mode change before treating it as not confirmed.
+	// Zero means 30 s.
+	ModeConfirmTimeout time.Duration
+	// NewTimer makes the one-shot timers of the manager's own deadlines (a
+	// permission change that must be confirmed, runner progress still to be
+	// saved). Nil uses the system clock; a test passes timers it fires itself.
+	NewTimer func(d time.Duration) Timer
 }
+
+// Timer is a one-shot timer, as time.Timer is.
+type Timer interface {
+	// C delivers the time once, when the timer fires.
+	C() <-chan time.Time
+	// Stop prevents the timer from firing; it reports whether it did.
+	Stop() bool
+}
+
+type sysTimer struct{ t *time.Timer }
+
+func (s sysTimer) C() <-chan time.Time { return s.t.C }
+func (s sysTimer) Stop() bool          { return s.t.Stop() }
 
 // ThreadSpec is what a person chooses when creating a thread.
 type ThreadSpec struct {
@@ -83,6 +104,13 @@ type Manager struct {
 	actors map[string]*actor
 	closed bool
 	wg     sync.WaitGroup // one per actor goroutine
+
+	// Test seams around the last handoff of an outbox row to Conn.Write; nil
+	// in production. beforeHandoff runs on the sender goroutine before it
+	// checks whether the row's process has been retired; afterHandoff runs
+	// after that check, with its outcome. Set them before any thread is used.
+	beforeHandoff func(rowID string)
+	afterHandoff  func(rowID string, handed bool)
 }
 
 // New returns a Manager. It starts no thread until one is used; call Resume
@@ -102,6 +130,12 @@ func New(cfg Config) *Manager {
 			}
 			return min(d, 30*time.Second)
 		}
+	}
+	if cfg.ModeConfirmTimeout <= 0 {
+		cfg.ModeConfirmTimeout = 30 * time.Second
+	}
+	if cfg.NewTimer == nil {
+		cfg.NewTimer = func(d time.Duration) Timer { return sysTimer{time.NewTimer(d)} }
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Manager{cfg: cfg, ctx: ctx, cancel: cancel, actors: map[string]*actor{}}
@@ -191,19 +225,31 @@ func (m *Manager) CreateThread(ctx context.Context, caller agent.Caller, spec Th
 	}
 	// The creation is announced like every other change, so the thread has a
 	// committed event and an audit entry from its first moment.
+	//
+	// store.Store cannot create a thread and commit a batch in one
+	// transaction (that would need CreateThread to take the batch, or Batch to
+	// carry the new thread). Until it can, a failed announcement removes the
+	// thread again: CreateThread then fails with nothing left behind, and a
+	// retry with the same spec mints a fresh id and finds the name free.
 	payload, err := marshal(t)
-	if err != nil {
-		return agent.Thread{}, err
+	if err == nil {
+		var evs []agent.Event
+		evs, err = m.cfg.Store.CommitBatch(ctx, t.ID, store.Batch{
+			Events: []agent.Event{{ThreadID: t.ID, Kind: agent.EventThread, Payload: payload, At: now}},
+			Audit:  []store.AuditEntry{auditOf(caller, t, now, "thread.create", t.ID)},
+		})
+		if err == nil {
+			t.LastSeq = evs[len(evs)-1].Seq
+			return t, nil
+		}
 	}
-	evs, err := m.cfg.Store.CommitBatch(ctx, t.ID, store.Batch{
-		Events: []agent.Event{{ThreadID: t.ID, Kind: agent.EventThread, Payload: payload, At: now}},
-		Audit:  []store.AuditEntry{auditOf(caller, t, now, "thread.create", t.ID)},
-	})
-	if err != nil {
-		return agent.Thread{}, fmt.Errorf("threads: announce thread: %w", err)
+	// The removal must happen even when the caller's context is what failed.
+	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if derr := m.cfg.Store.DeleteThread(dctx, t.ID); derr != nil && !errors.Is(derr, store.ErrNotFound) {
+		return agent.Thread{}, fmt.Errorf("threads: announce thread: %w (and removing it again failed: %v)", err, derr)
 	}
-	t.LastSeq = evs[len(evs)-1].Seq
-	return t, nil
+	return agent.Thread{}, fmt.Errorf("threads: announce thread: %w", err)
 }
 
 // Do carries out one browser command and answers it. The command has been

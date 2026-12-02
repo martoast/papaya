@@ -193,6 +193,13 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 	if len(cmd.Attachments) > 0 {
 		return nack(cmd, CodeInvalid, "attachments are not available yet")
 	}
+	// Using a thread that runs with full access is authority-bearing (12 T1):
+	// a worker machine, an agent or an expired session may not, and is
+	// refused before anything is written.
+	if b.t.PermMode == agent.ModeFull && !c.caller.MayApprove(b.now) {
+		return nack(cmd, CodeForbidden, "this thread runs with full access: send from an enrolled device, or lower the thread's permission mode first")
+	}
+	sm := senderMode(c.caller, b.now)
 	sender := agent.Sender{Kind: agent.OriginHuman, Login: c.caller.Login}
 	active := b.t.ActiveRunID
 	ack := agent.Ack{OK: true}
@@ -215,16 +222,16 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 		if err != nil {
 			return nack(cmd, CodeInvalid, err.Error())
 		}
-		b.steers = append(b.steers, steerRef{msgID: msgID, itemID: it.ID, runID: active})
+		b.steers = append(b.steers, steerRef{msgID: msgID, itemID: it.ID, runID: active, senderMode: sm})
 		ack.RunID, ack.ItemID = active, it.ID
 	case active != "":
-		runID, itemID, err := b.addRun(agent.RunQueued, len(b.queued())+1, cmd.Text, sender, agent.IntentQueued)
+		runID, itemID, err := b.addRun(agent.RunQueued, len(b.queued())+1, cmd.Text, sender, sm, agent.IntentQueued)
 		if err != nil {
 			return nack(cmd, CodeInvalid, err.Error())
 		}
 		ack.RunID, ack.ItemID = runID, itemID
 	default:
-		runID, itemID, err := b.addRun(agent.RunQueued, 0, cmd.Text, sender, agent.IntentTurn)
+		runID, itemID, err := b.addRun(agent.RunQueued, 0, cmd.Text, sender, sm, agent.IntentTurn)
 		if err != nil {
 			return nack(cmd, CodeInvalid, err.Error())
 		}
@@ -292,10 +299,22 @@ func (a *actor) decideSet(c cmdMsg, b *batch) agent.Ack {
 			return nack(cmd, CodeForbidden, "raising the permission mode needs a person on an enrolled device")
 		}
 		if live {
-			id := a.m.cfg.NewID("o")
+			// One change at a time: what the agent confirms must be matched
+			// to what was asked (mode.go).
+			if a.mode.wait != nil {
+				return nack(cmd, CodeBusy, "a permission change is still waiting for the agent to confirm it; try again in a moment")
+			}
+			// The running message keeps its sender's ceiling: the agent is
+			// not raised above it in the middle of that run.
+			if run, ok := b.runs[b.t.ActiveRunID]; ok && agent.ModeRank(mode) > agent.ModeRank(ceiling(run)) {
+				return nack(cmd, CodeConflict, "the message the agent is working on was sent from a device that may not use "+mode+
+					"; raise the mode when it has finished")
+			}
+			id := modeRowID(a.m.cfg.NewID("o"), modeBySet, mode)
 			if err := b.write(kindSet, "", func() error { return a.sess.SetPermissionMode(id, mode) }); err != nil {
 				return nack(cmd, CodeInvalid, err.Error())
 			}
+			b.mode.wait = newModeChange(id, a.proc, b.t.PermMode)
 		} else {
 			b.t.PermMode = mode
 		}

@@ -41,7 +41,7 @@ tools, the model catalog, force stop, the history paging endpoint.
 | Real recordings end in the adapter's golden state | TestPlainTurnFromRecording, TestApprovalAllowedAndDenied, TestSteerDelivered, TestInterrupt |
 | No goroutine leaks; nothing written after Close | TestCloseLeaksNoGoroutines (a race where a write could follow Close, about 1 in 100 runs, was found and fixed in this slice; 600 race runs clean) |
 
-45 tests in `threads`, 39 in `memstore`.
+53 tests in `threads`, 39 in `memstore`.
 
 ## Evidence on this candidate
 
@@ -50,6 +50,42 @@ In the Go 1.26 container on the hub box, exit 0, gofmt prints nothing:
 `go test -race -count=1 ./internal/threads/...` three times in a row: pass.
 `go test -race -count=1 ./internal/agent/... ./internal/hub/... ./test/arch/...`: pass
 (7 architecture checks).
+
+## Revision answering reviews/chat-core-b6-c454efd.md
+
+| Finding | Change | Tests |
+|---|---|---|
+| 1. A worker could send through a full-access thread | A send or steer to a thread in full access from a caller who may not approve (a worker machine, an agent, a missing or expired person session) is refused with `forbidden` before any run, item or outbox row exists. Each run records the highest mode its sender may run (`Run.SenderMode`). A queued run does not ride a later raise: at dispatch the agent is set to the lower of the thread's mode and the run's, confirmed, and restored afterwards; a new process is launched in the run's mode, with full access allowed only for an entitled run | TestSendToAFullAccessThreadNeedsAnApprovingDevice, TestQueuedRunDoesNotRideARaiseToFull |
+| 2. An unconfirmed downgrade did not fence execution | While a change that lowers the effective mode is outstanding, no turn or steer is dispatched. Dispatch resumes only on a confirmed outcome naming the requested mode. Refused, unverified, a different mode, or no outcome before the deadline: the waiting work is failed with a notice that says how to retry. A process exit voids the change and the work starts in a new process launched in the right mode | TestLoweringHoldsTheWorkBehindIt (delayed success, refused, no mode, different mode, deadline, process exit) |
+| 3. Fatal versus the manager's own send queue | Retirement is recorded under the lock the sender takes immediately before `Write`, so no write for a retired process can begin once the Fatal is recorded. A row still queued in the manager becomes undeliverable; one already handed to the transport becomes unknown | TestRetirementWithholdsARowStillQueuedInTheManager (a response paused just before Write, the Fatal committed, the sender released before Stop completes: zero writes) |
+| 4. Reconnect could call Start forever | Attach first and read hello; check the log identity; start an agent only when there is no runner or hello shows no process. The fake runner's Start now fails when an agent is already running, so the old behaviour would be caught | TestReconnectToALiveAgentDoesNotStartIt, TestForeignLogIsRefusedBeforeAnyStart |
+| 5. Quiet lines did not advance the durable cursor | Lines with no visible effect advance the stored cursor, coalesced (with the next batch, or alone after 64 lines or 250 ms, and always before a stop, a detach or the acknowledgement of a turn end). The rule is documented at the top of batch.go | TestQuietLinesAdvanceTheStoredCursor |
+| Should: creation is not one transaction | If the announcing batch fails, the thread is deleted again and the error returned; a second create succeeds | TestCreateThreadLeavesNothingWhenTheAnnouncementFails |
+
+Each fix was also checked by removing it: its test then fails.
+
+### Evidence on this revision
+
+In the Go 1.26 container on the hub box, exit 0, gofmt prints nothing:
+`go build ./... && go vet ./internal/...`; `go test -race -count=1
+./internal/threads/...` three times in a row: pass; `go test -race -count=1
+./internal/agent/... ./internal/hub/... ./test/arch/...`: pass. The four
+permission and retirement tests were also run 200 times under -race: pass.
+
+### Added to the known limits
+
+- Creating a thread is two store calls with a compensating delete, not one
+  transaction: that needs the store contract to accept the thread inside a
+  batch. To be added to the contract with B7.
+- The purpose and requested mode of a mode-change line are encoded in its
+  outbox row id so they survive a restart; an outbox column would be cleaner.
+- A steer requeued after a hub restart does not know its sender and runs at
+  the auto ceiling: it can run lower than it might, never higher.
+- No test covers a hub restart while a mode change is outstanding (the code
+  rebuilds it from the log and the outbox).
+- Raising a thread to full access while a run from a sender who may not run
+  it is active is refused with `conflict`.
+- Agent kinds that cannot switch mode without a restart are not handled.
 
 ## Known limits, stated plainly
 

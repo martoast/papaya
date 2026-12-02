@@ -1,12 +1,35 @@
 package threads
 
+// The runner cursor (threads.runner_seq, store.Batch.AdvanceRunnerSeq).
+//
+// The stored cursor is the last runner line whose effects are durable. The
+// next attach continues after it, and lines at or below it are only replayed
+// to rebuild the session's memory, never committed again (03 section 3.6).
+//
+//   - A line with visible effects advances the cursor in the batch that
+//     commits those effects.
+//   - A line with no effect to store (a keep-alive, a "written" record of a
+//     row already marked sent, an exit with nothing open) is durable by
+//     definition, so its sequence is committed too. To avoid a transaction
+//     per token-level line, this cursor-only progress is coalesced: it is
+//     committed with the next batch that has mutations, or on its own after
+//     at most maxQuietLines such lines or quietFlushWait (Config.NewTimer),
+//     and always before the actor stops or detaches. A turn end always has
+//     mutations, so it carries the cursor with it.
+//   - Streaming text is memory only, as before: it is never committed, and
+//     the cursor does not wait for it, because the session rebuilds it by
+//     replaying from the start record of the running process
+//     (attachPoint), which may lie before the cursor.
+
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/martoast/papaya/internal/agent"
@@ -22,6 +45,9 @@ const (
 	kindInterrupt = "interrupt"
 	kindSet       = "set"
 	kindInit      = "init"
+	// kindMode is a permission change Papaya makes for one run (mode.go),
+	// not one a person asked for.
+	kindMode = "mode"
 )
 
 // Ids the manager makes. A user message item is named after the message id
@@ -73,6 +99,16 @@ type batch struct {
 
 	kind, reqID string // what the session's next write is
 	keepStatus  bool   // the status is set outright, not derived from the active run
+
+	// mode is the actor's knowledge of the agent's permission mode as this
+	// batch leaves it; the actor adopts it with the batch.
+	mode modeState
+	// modeForRun: the mode the agent reports in this line answers a change
+	// made for a run, so it is the process's mode, never the thread's.
+	modeForRun bool
+	// modeHandled is the id of a permission change whose outcome the mode
+	// machinery reports; the generic control notice stays away from it.
+	modeHandled string
 }
 
 func (a *actor) newBatch() *batch {
@@ -83,7 +119,7 @@ func (a *actor) newBatch() *batch {
 	return &batch{
 		a: a, now: a.m.now(), t: a.thread, runs: runs, steers: slices.Clone(a.steers),
 		items: map[string]agent.Item{}, reqs: map[string]agent.Request{}, upsert: map[string]agent.Request{},
-		seen: map[entity]bool{}, maxPos: a.maxPos,
+		seen: map[entity]bool{}, maxPos: a.maxPos, mode: a.mode,
 	}
 }
 
@@ -210,8 +246,8 @@ func (b *batch) noticeUndelivered(mk mark, line runner.Line, i int) {
 		kindTurn: "Your message", kindSteer: "Your message", kindRespond: "Your answer",
 		kindInterrupt: "Your stop request", kindSet: "A settings change",
 	}[mk.row.Kind]
-	if what == "" || mk.state == store.OutboxSent {
-		return // the initialize line is Papaya's own; a delivered line needs no word
+	if what == "" || mk.state == store.OutboxSent || mk.quiet {
+		return // Papaya's own lines, delivered ones and rows with a notice of their own need no word
 	}
 	text := what + " did not reach the agent and will not be sent."
 	if mk.state == store.OutboxUnknown {
@@ -386,7 +422,9 @@ func (b *batch) threadDelta(d agent.ThreadDelta) {
 	if d.Model != nil {
 		b.t.Model = *d.Model
 	}
-	if d.PermMode != nil {
+	// The mode the agent reports is the thread's only when it is not the
+	// mode of a process running for one run (mode.go).
+	if d.PermMode != nil && b.mode.noteReported(*d.PermMode, b.t.PermMode, b.modeForRun) {
 		b.t.PermMode = *d.PermMode
 	}
 	if d.Phase != nil {
@@ -434,6 +472,9 @@ var controlWhat = map[string]string{
 // control makes a refused or unconfirmed control request visible. The stored
 // setting is left alone: it only ever changes from a confirmed value.
 func (b *batch) control(oc agent.ControlOutcome, line runner.Line) {
+	if oc.ID == b.modeHandled {
+		return
+	}
 	unverified := oc.OK && !oc.Verified && (oc.Subtype == "set_permission_mode" || oc.Subtype == "set_model")
 	if oc.OK && !unverified {
 		return
@@ -531,7 +572,7 @@ func (b *batch) requeueSteers(runID string) error {
 		b.putItem(it)
 		// QueuePos 0 sorts before every queued run; ordinals keep the steers
 		// in the order they were sent.
-		if _, _, err := b.addRun(agent.RunQueued, 0, um.Text, um.Sender, agent.IntentQueued); err != nil {
+		if _, _, err := b.addRun(agent.RunQueued, 0, um.Text, um.Sender, s.senderMode, agent.IntentQueued); err != nil {
 			return err
 		}
 	}
@@ -539,7 +580,11 @@ func (b *batch) requeueSteers(runID string) error {
 }
 
 // addRun creates run N+1 and its user message, and returns both ids.
-func (b *batch) addRun(status agent.RunStatus, queuePos int, text string, sender agent.Sender, intent string) (string, string, error) {
+// senderMode is the highest permission mode the sender may run (mode.go).
+func (b *batch) addRun(status agent.RunStatus, queuePos int, text string, sender agent.Sender, senderMode, intent string) (string, string, error) {
+	if senderMode == "" {
+		senderMode = agent.ModeAuto
+	}
 	ordinal := 0
 	for _, r := range b.runs {
 		ordinal = max(ordinal, r.Ordinal)
@@ -560,7 +605,7 @@ func (b *batch) addRun(status agent.RunStatus, queuePos int, text string, sender
 	})
 	b.putRun(agent.Run{
 		ID: runID, Ordinal: ordinal + 1, UserItemID: itemID, Status: status, QueuePos: queuePos,
-		Origin: agent.OriginHuman, RequestedAt: b.now,
+		Origin: agent.OriginHuman, SenderMode: senderMode, RequestedAt: b.now,
 	})
 	return runID, itemID, nil
 }
@@ -661,13 +706,13 @@ func (b *batch) processEnded(ev runner.Event, activeBefore string, ended []mark)
 }
 
 // processStarted writes the initialize line, the first line every new
-// process receives.
-func (b *batch) processStarted() error {
+// process receives, with the options the process was launched with.
+func (b *batch) processStarted(opt agent.LaunchOptions) error {
 	if b.t.ActiveRunID != "" {
 		b.t.Phase = agent.PhaseLaunching
 	}
 	return b.write(kindInit, "", func() error {
-		return b.a.sess.Initialize(b.a.m.cfg.NewID("o"), b.a.launchOptions())
+		return b.a.sess.Initialize(b.a.m.cfg.NewID("o"), opt)
 	})
 }
 
@@ -693,7 +738,9 @@ func (b *batch) syncStatus() {
 
 // commit stores the batch as one transaction with an event per changed row,
 // then adopts it and publishes the events. A batch that changes nothing is
-// not written.
+// not written; when it only consumed a runner line, that line's sequence is
+// stored later, by the cursor rule at the top of this file. Every batch that
+// is written carries the progress of the quiet lines before it.
 func (a *actor) commit(b *batch) error {
 	b.syncStatus()
 	visible := threadChanged(a.thread, b.t)
@@ -705,7 +752,7 @@ func (a *actor) commit(b *batch) error {
 		patch.UpdatedAt = b.now
 	}
 	sb := store.Batch{
-		ThreadPatch: patch, AdvanceRunnerSeq: b.advance, Outbox: b.outbox, Audit: b.audit,
+		ThreadPatch: patch, Outbox: b.outbox, Audit: b.audit,
 		ExpectPending: b.expect, ExpectProc: b.expProc, Receipt: b.receipt, OutboxStates: b.states,
 		// ExpectPolicy stays 0: this slice does not authorise callers against
 		// a policy version. The policy gate is a later package.
@@ -745,8 +792,24 @@ func (a *actor) commit(b *batch) error {
 	}
 	if len(sb.Events) == 0 && len(sb.Outbox) == 0 && len(sb.Audit) == 0 && len(sb.OutboxStates) == 0 &&
 		sb.Receipt == nil && sb.ThreadPatch == nil {
+		a.adoptMode(b.mode)
 		a.publishStreams(b.streams)
+		if b.advance != nil {
+			a.noteQuiet(*b.advance)
+		}
 		return nil
+	}
+	// A broken actor stores no more progress: the lines after the last
+	// committed one are replayed by the next actor.
+	advance := a.thread.RunnerSeq
+	if a.broken == nil {
+		advance = max(advance, a.quietSeq)
+	}
+	if b.advance != nil {
+		advance = max(advance, *b.advance)
+	}
+	if advance > a.thread.RunnerSeq {
+		sb.AdvanceRunnerSeq = &advance
 	}
 	evs, err := a.store().CommitBatch(a.ctx, a.id, sb)
 	if err != nil {
@@ -756,10 +819,12 @@ func (a *actor) commit(b *batch) error {
 	if len(evs) > 0 {
 		a.thread.LastSeq = evs[len(evs)-1].Seq
 	}
-	if b.advance != nil {
-		a.thread.RunnerSeq = max(a.thread.RunnerSeq, *b.advance)
+	a.thread.RunnerSeq = advance
+	if a.thread.RunnerSeq >= a.quietSeq {
+		a.resetQuiet()
 	}
 	a.runs, a.steers, a.maxPos = b.runs, b.steers, b.maxPos
+	a.adoptMode(b.mode)
 	for _, it := range sb.Items {
 		if !it.Streaming {
 			delete(a.streamRev, it.ID) // the committed item replaces the overlay
@@ -768,6 +833,67 @@ func (a *actor) commit(b *batch) error {
 	a.publish(evs)
 	a.publishStreams(b.streams)
 	return nil
+}
+
+// adoptMode takes the batch's view of the agent's mode and keeps the
+// confirmation deadline in step with it.
+func (a *actor) adoptMode(ms modeState) {
+	a.mode = ms
+	a.syncModeTimer()
+}
+
+// Coalescing of quiet progress (the cursor rule at the top of this file).
+const (
+	maxQuietLines  = 64
+	quietFlushWait = 250 * time.Millisecond
+)
+
+// noteQuiet records that every line up to seq is durable although nothing
+// was written for it, and stores that progress once enough has gathered.
+func (a *actor) noteQuiet(seq int64) {
+	if seq <= a.thread.RunnerSeq || seq <= a.quietSeq {
+		return
+	}
+	a.quietSeq = seq
+	a.quietLines++
+	if a.quietLines >= maxQuietLines {
+		a.flushQuiet()
+		return
+	}
+	if a.quietTimer == nil {
+		a.quietTimer = a.m.cfg.NewTimer(quietFlushWait)
+		a.quietC = a.quietTimer.C()
+	}
+}
+
+// flushQuiet stores the progress of quiet lines on its own. It also runs
+// while the actor stops, so it does not use the actor's context, which may
+// already be cancelled.
+func (a *actor) flushQuiet() {
+	if a.quietSeq <= a.thread.RunnerSeq || a.broken != nil {
+		a.resetQuiet()
+		return
+	}
+	seq := a.quietSeq
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(a.ctx), 10*time.Second)
+	defer cancel()
+	if _, err := a.store().CommitBatch(ctx, a.id, store.Batch{AdvanceRunnerSeq: &seq}); err != nil {
+		// Nothing is lost: the lines are replayed from the stored progress.
+		if a.ctx.Err() == nil {
+			a.fail(fmt.Errorf("store runner progress %d: %w", seq, err))
+		}
+		return
+	}
+	a.thread.RunnerSeq = max(a.thread.RunnerSeq, seq)
+	a.resetQuiet()
+}
+
+func (a *actor) resetQuiet() {
+	a.quietLines = 0
+	if a.quietTimer != nil {
+		a.quietTimer.Stop()
+		a.quietTimer, a.quietC = nil, nil
+	}
 }
 
 // threadChanged compares what a browser sees of a thread. The runner

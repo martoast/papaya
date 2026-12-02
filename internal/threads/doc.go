@@ -20,6 +20,10 @@
 // retired: what was not yet handed to it is cancelled, it is stopped, and work
 // continues in a new process.
 //
+// A run executes at an effective permission mode, capped by what its sender
+// may run; only a person on an enrolled device may run full access, and the
+// agent is held at a lower mode until it confirms one (mode.go).
+//
 // Not here yet (later slices): HTTP and WebSocket handlers, attachments, the
 // policy gate and revocation barrier of 12 T7, idle hints to the runner (12
 // R6), agent-to-agent messaging, git checkpoints, MCP tools, the model
