@@ -31,6 +31,7 @@ import (
 	"github.com/martoast/papaya/internal/tlsx"
 	"github.com/martoast/papaya/internal/transcribe"
 	"github.com/martoast/papaya/internal/tsnode"
+	"github.com/martoast/papaya/internal/version"
 	"github.com/martoast/papaya/web"
 )
 
@@ -43,10 +44,15 @@ func main() {
 		os.Exit(machineCommand(os.Args[2:], os.Stdout, os.Stderr))
 	}
 	var (
-		addr    = flag.String("addr", ":80", "tailnet listen address")
-		verbose = flag.Bool("verbose", false, "log verbose tailscale backend output")
+		addr        = flag.String("addr", ":80", "tailnet listen address")
+		verbose     = flag.Bool("verbose", false, "log verbose tailscale backend output")
+		showVersion = flag.Bool("version", false, "print papaya version and exit")
 	)
 	flag.Parse()
+	if *showVersion {
+		fmt.Println(version.Version)
+		return
+	}
 
 	log.SetFlags(log.LstdFlags | log.Lmsgprefix)
 	log.SetPrefix("papaya: ")

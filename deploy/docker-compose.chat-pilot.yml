@@ -1,0 +1,53 @@
+# Example Docker Compose file for a SECOND, separate Papaya instance used to
+# try out the single-person chat pilot alongside an existing terminal-only
+# Papaya instance.
+#
+# - Uses its own state volume (papaya-chat-state) and its own tailnet device
+#   name (papaya-chat), so your existing terminal instance is untouched.
+# - Binds NO host ports, no cap_add, no devices, and no host networking: tsnet
+#   joins the tailnet in userspace.
+# - Builds with INCLUDE_RUNNER=1 so the container carries pre-built
+#   papaya-runner binaries for linux/amd64, linux/arm64, and darwin/arm64 under
+#   /usr/local/share/papaya/runners.
+services:
+  papaya-chat:
+    build:
+      context: ..
+      args:
+        INCLUDE_RUNNER: "1"
+        PAPAYA_VERSION: ${PAPAYA_VERSION:-0.1.0}
+    environment:
+      # Optional. Leave empty to sign in via the Tailscale URL printed in logs.
+      TS_AUTHKEY: ${TS_AUTHKEY:-}
+      # Separate tailnet device name for the try-out instance.
+      PAPAYA_HOSTNAME: ${PAPAYA_HOSTNAME:-papaya-chat}
+      # Enable the single-person chat pilot (both variables are required).
+      PAPAYA_CHAT: "1"
+      PAPAYA_CHAT_PILOT: single-person
+      # Directory inside the container carrying papaya-runner-<os>-<arch>.
+      PAPAYA_RUNNER_BIN_DIR: ${PAPAYA_RUNNER_BIN_DIR:-/usr/local/share/papaya/runners}
+      # Empty means only the single tailnet account signed in to this node.
+      # Do not add teammates or tag admins while PAPAYA_CHAT_PILOT=single-person.
+      PAPAYA_ALLOWED_USERS: ${PAPAYA_ALLOWED_USERS:-}
+      PAPAYA_HOSTS: ${PAPAYA_HOSTS:-}
+      PAPAYA_ALLOWED_HOSTS: ${PAPAYA_ALLOWED_HOSTS:-}
+      PAPAYA_ALLOWED_SSH_USERS: ${PAPAYA_ALLOWED_SSH_USERS:-}
+      PAPAYA_SSH_USER: ${PAPAYA_SSH_USER:-}
+      PAPAYA_TMUX: ${PAPAYA_TMUX:-true}
+      # Empty: serve HTTPS automatically once the tailnet offers a certificate.
+      PAPAYA_TLS: ${PAPAYA_TLS:-}
+      PAPAYA_EPHEMERAL: ${PAPAYA_EPHEMERAL:-false}
+      PAPAYA_STATE_DIR: /var/lib/papaya
+      PAPAYA_KNOWN_HOSTS: /etc/papaya/known_hosts
+      PAPAYA_KEY_PATH: ${PAPAYA_KEY_PATH:-}
+    volumes:
+      # Dedicated state volume (tsnet identity, settings, SQLite chat DB).
+      - papaya-chat-state:/var/lib/papaya
+      # Optional read-only host keys / custom certs directory.
+      - .:/etc/papaya:ro
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  papaya-chat-state:
