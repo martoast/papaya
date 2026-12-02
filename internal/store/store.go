@@ -88,8 +88,11 @@ type Batch struct {
 	AdvanceRunnerSeq *int64        // if non-nil, sets threads.runner_seq = max(runner_seq, *AdvanceRunnerSeq)
 	Outbox           []OutboxEntry // lines for the agent caused by this change
 	Audit            []AuditEntry
-	// ExpectPending lists stored request ids that must still be pending for
-	// this batch to apply. If any is not, nothing is applied and the error
+	// ExpectPending lists stored request ids that must still be undecided for
+	// this batch to apply: status pending AND no answer or answerer recorded.
+	// (A decision records the answer while the status stays pending until the
+	// agent is known to have received it, so "pending" alone would let a
+	// second decision through.) If any is not, nothing is applied and the error
 	// wraps ErrConflict. A decision on a request is committed with this set,
 	// in the same batch as its audit row and its outbox row, so the check and
 	// the change are one transaction and two answers can never both be
@@ -128,11 +131,19 @@ type Batch struct {
 // update knows nothing of who decided). Proc is persisted and returned by
 // GetRequest, ListPendingRequests and Snapshot.
 //
-// Outbox rows move only forward: pending -> sent | undeliverable | unknown,
+// A request's status moves only forward: pending -> resolved | cancelled |
+// expired | undeliverable. An upsert that would return a request to pending,
+// or change one final status into another, keeps the stored status (a late or
+// replayed projection must never reopen a decided request).
+//
+// Outbox rows are inserted in state pending only. They move only forward: pending -> sent | undeliverable | unknown,
 // and unknown -> sent (a late acknowledgement is a fact). Sent is final.
 // Undeliverable is final unless a later acknowledgement proves the line was
-// written after all, in which case it becomes sent. Any other transition, and
-// any state change for a row that does not exist, fails the batch.
+// written after all, in which case it becomes sent. A change to sent must
+// carry the runner sequence of the logged line (SentSeq > 0): "sent" without
+// that evidence fails the batch. Any other transition, and any state change
+// for a row that does not exist, fails the batch, and with it everything else
+// in the batch.
 //
 // Durability. A batch that has returned without error survives a crash of the
 // hub and of the host: its outbox rows may already be on their way to a
