@@ -178,6 +178,7 @@ type OutboxEntry struct {
 	Redact    []string
 	State     string
 	SentSeq   int64
+	Reason    string // why the row is undeliverable or its outcome unknown
 	Proc      string // agent process instance the line was addressed to
 	CreatedAt int64
 }
