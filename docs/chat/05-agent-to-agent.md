@@ -82,8 +82,15 @@ Lessons recorded in T3's code comments:
 One MCP endpoint on the hub: `POST /mcp` (streamable HTTP). Every chat thread
 gets its own bearer token when its session starts. The token is delivered to
 the agent with the `mcp_set_servers` control request after boot, so it never
-appears in process arguments or the environment. The hub also checks that the
-request comes from that thread's machine on the tailnet.
+appears in process arguments or the environment, and the runner keeps it out
+of its log.
+
+`/mcp` is mounted outside the normal tailnet-login middleware. That
+middleware refuses any peer whose login or tag is not on the allow list, which
+would reject an agent on a tagged server or on a machine reached by plain SSH
+before its token was even read. `/mcp` has its own check: a valid thread
+token, and, when the thread's machine is on the tailnet, that the request
+comes from that machine.
 
 Agents are addressed by **name**, as now: "Henry", "Boxly". Names are
 case-insensitive and a unique prefix works. This keeps the feel of
@@ -118,8 +125,12 @@ above). They need the new-thread flow and the ownership rules first.
    "Henry → Boxly" with the text and a link to the sender. The text Claude
    receives is prefixed with one line: `Message from agent Henry (hp), id m_…:`
    and, when a reply is expected, `Reply with papaya_reply.`
-4. **The reply returns as a wake.** When the receiver calls `papaya_reply`, or
-   finishes its turn without calling it, the hub delivers to the sender:
+4. **The reply returns as a wake.** When the receiver calls `papaya_reply`,
+   the hub delivers it. If the receiver's turn ends without calling it, its
+   final answer is used as the reply only when the turn ended in success and
+   the receiver has no message of its own still waiting for a reply. A turn
+   that failed, was stopped, or is itself waiting on a third agent sends
+   `failed` or nothing, never half an answer. The hub delivers to the sender:
    `Boxly replied to m_…:` plus the text, inlined up to 16 KB, otherwise a
    pointer to `papaya_read`. If the sender is mid-turn the wake steers it;
    otherwise it starts a turn. Several replies merge into one wake.
@@ -130,7 +141,10 @@ above). They need the new-thread flow and the ownership rules first.
    open message to it gets one wake: `Boxly is waiting for a person (approval)`
    or `(question: "...")`. A question can be answered with `papaya_answer`
    when the answer follows from the sender's own task. An approval cannot be
-   answered by any agent.
+   answered by any agent. The person is notified once per pending request:
+   if the receiver's own notification already went out, a `papaya_notify_user`
+   from a waiting sender about the same request is shown in the thread but
+   does not notify again.
 7. **Structured replies.** With `outputSchema`, the receiver's prompt gains:
    "A program reads the result of this message. When done, call papaya_reply
    once with `output`." The hub validates and rejects extra fields, naming
@@ -148,19 +162,26 @@ Each thread has an agent access level, set by its owner:
 
 Rules:
 
-- A sender never causes work above its own permission mode. A message from a
-  supervised agent cannot make a full-access agent do something the sender
-  could not; in practice the receiver's own mode still governs its tools, and
-  the hub records the sender's mode on the run so the receiver's prompt says
-  what level asked.
+- **A sender never causes work above its own permission mode, and this is
+  enforced, not asked for in the prompt.** A run started by an agent message
+  executes at the lower of the sender's mode and the receiver's mode: the hub
+  sets the receiver's mode for that run with `set_permission_mode` and
+  restores it afterwards. A supervised agent messaging a full-access agent
+  gets a supervised run, so anything risky lands on the person as an approval.
+  The run header shows "asked by Henry (supervised)".
 - Scope follows teams: an agent reaches only threads its owner may see.
 - A teammate's agents cannot message the admin's agents unless allowed per
   thread. The reverse is allowed, as the admin can already open those tabs.
 
 ### Loop and cost guards
 
-- **Hop count.** A message sent while handling an agent message carries
-  `hop + 1`. At hop 3 the send is refused with an explanation.
+- **Hop count.** Every run has a hop number. A run started by a person is
+  hop 0. A run started by an agent message or by a wake (a reply or a
+  needs-human notice coming back) is the message's hop plus 1, and any message
+  sent during that run carries the run's hop. Only a person's own message
+  resets it. At hop 4 a send is refused with an explanation. Without the rule
+  for wakes, two agents could bounce replies forever with every message
+  looking like hop 1.
 - **Pair rate.** More than 10 messages between the same two agents in 10
   minutes pauses that pair and notifies the person.
 - **No fan-out by default.** `papaya_start` and `papaya_delegate` are limited

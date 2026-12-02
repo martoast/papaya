@@ -37,8 +37,13 @@ claude --output-format stream-json --input-format stream-json --verbose \
 - The system prompt addition is not a flag in the SDK path: it travels in the
   `initialize` control request as `appendSystemPrompt` (sdk).
   `--append-system-prompt` also exists as a flag (help).
-- Environment the SDK sets: `CLAUDE_CODE_ENTRYPOINT=sdk-ts`. Papaya sets
-  `CLAUDE_CODE_ENTRYPOINT=papaya`.
+- Environment the SDK sets: `CLAUDE_CODE_ENTRYPOINT=sdk-ts`. Papaya would
+  set `CLAUDE_CODE_ENTRYPOINT=papaya`, as T3 sets `t3-code`. Whether the CLI
+  changes any control-protocol behaviour on this value is **unverified**;
+  Phase 0 checks it and falls back to `sdk-ts` if so.
+- Full access (`bypassPermissions`) also needs
+  `--allow-dangerously-skip-permissions` at launch (t3). A thread that may
+  ever be switched to full access must be launched with it.
 
 ### What the agent writes (stdout)
 
@@ -129,6 +134,20 @@ Answering a permission request (sdk):
 `updatedPermissions` with destination `session` is what "always allow this
 session" sends (t3). `interrupt:true` is what Cancel sends.
 
+Leaving plan mode is also a `can_use_tool`, for `tool_name:"ExitPlanMode"`,
+carrying the plan. T3 stores the plan as a card and answers **deny** with a
+message telling the agent to stop and wait for the person (t3). If the adapter
+does not answer it, plan mode hangs.
+
+Two more cases the adapter must handle or cards get stuck:
+
+- `control_cancel_request` from the agent withdraws a request it sent (for
+  example when the turn was interrupted). The matching request becomes
+  `cancelled` and its card closes.
+- The `initialize` response lists `pending_permission_requests`. After a
+  reattach or a resume, these are matched against stored requests: unknown
+  ones are created, stored ones that are no longer listed are cancelled.
+
 A question to the user is a normal `can_use_tool` with
 `tool_name:"AskUserQuestion"`. The answer is an allow whose `updatedInput` is
 `{questions: <the original>, answers: {"<question text>": "<chosen label>"}}`
@@ -200,8 +219,9 @@ Runner to hub:
 Hub to runner:
 
 ```json
-{"k":"write","id":"w1","line":{...}}        // append to the agent's stdin
-{"k":"interrupt"}                             // adapter-independent stop request
+{"k":"attach","gen":7}                                    // first frame; newest generation is the writer
+{"k":"write","id":"w1","line":{...},"redact":["/request/servers/papaya/headers/Authorization"]}
+{"k":"idle_ok","v":true}                                  // the hub's view of whether closing is safe
 {"k":"stop","force":false}
 {"k":"ping"}
 ```
@@ -213,8 +233,14 @@ Rules:
 - Every `write` is logged as a `src:"hub"` line before it reaches the agent
   and acknowledged with its sequence number, so the log is a complete record
   of the conversation in both directions.
-- More than one `attach` at a time is allowed (hub restart overlap). Writes
-  from any of them are serialized.
+- **Secrets never reach the log.** A write can name JSON paths to redact.
+  The runner sends the real line to the agent and stores the line with those
+  values replaced by `"[redacted]"`. The MCP bearer token in
+  `mcp_set_servers` is the case that needs it: without this the token would
+  sit in plain text on disk and be replayed to every later attach.
+- More than one `attach` at a time is allowed (hub restart overlap), but only
+  the newest generation may write; the others are read-only. A write whose
+  `id` was already applied is acknowledged and ignored.
 - A heartbeat line every 20 s keeps idle SSH channels and proxies open.
 
 The launch spec given to `start`:
@@ -277,8 +303,9 @@ Rules, taken from T3 and kept because they are right:
   retry safe: the same id returns the same result.
 - **A slow browser is dropped, not buffered without limit**, and comes back
   with a snapshot. The terminal socket already works this way.
-- The existing architecture tests stay true: every socket write goes through
-  the single writer queue.
+- The existing architecture test allows socket writes only in
+  `internal/hub/ws.go`. The chat socket reuses that writer: the write pump is
+  exported from `internal/hub` and `/ws/chat` sends through it.
 
 ## 2.4 Codex (later phase)
 

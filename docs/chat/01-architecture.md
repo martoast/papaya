@@ -46,17 +46,25 @@ So the agent's parent is a process on the same machine:
 - If the machine reboots, the log is still on disk. The hub shows the full
   conversation and resumes the Claude session on the next message.
 
-The runner understands almost nothing about the agent's protocol. It forwards
-lines both ways and knows only enough to tell "a turn is running" from "idle".
+The runner understands nothing about the agent's protocol. It forwards lines
+both ways. Whether the agent is busy, waiting on a person or safe to close is
+decided by the hub, which tells the runner with a hint (see idle close below).
 All interpretation is in the hub, so a change in Claude Code's format means
 upgrading the hub, not every machine.
 
 ## The runner
 
 One binary, `papaya-runner`, built for linux and darwin, amd64 and arm64, and
-shipped inside the hub image. The hub uploads it over SFTP to
+shipped inside the hub image (four static binaries, about 25 MB in all; the
+Dockerfile today builds only `cmd/papaya` for one platform, so this is a build
+change). The hub uploads it over SFTP to
 `~/.local/share/papaya/runner/<version>/papaya-runner` when a machine has no
-copy or an older one. Nothing is installed system-wide and nothing needs root.
+copy or an older one, writing to a temporary name and renaming, so a dropped
+connection never leaves half a binary. Nothing is installed system-wide and
+nothing needs root.
+
+Every subcommand takes `--state-dir` (default `~/.local/state/papaya`), so a
+test instance and the real one never share thread directories.
 
 Subcommands:
 
@@ -70,11 +78,17 @@ Subcommands:
 
 Per thread, under `~/.local/state/papaya/threads/<id>/`:
 
-- `events.ndjson`: append-only. One JSON object per line:
+- `events.<firstSeq>.ndjson`: append-only segments. The file name carries the
+  sequence number of its first line, so `attach --after N` finds the right
+  segment without reading the others. One JSON object per line:
   `{"seq":N,"t":<ms>,"src":"agent"|"hub"|"runner","line":<raw object>}`.
   `agent` lines are the agent's stdout, untouched. `hub` lines are what was
-  written to the agent's stdin. `runner` lines are lifecycle facts (started,
-  exited with code, idle-closed, killed).
+  written to the agent's stdin (with secrets replaced, see
+  [Protocols 2.2](02-protocols.md)). `runner` lines are lifecycle facts
+  (started, exited with code, idle-closed, killed).
+  Lines can be large: a tool result or a base64 image runs to megabytes. Both
+  runner and hub read with a 32 MB line cap, never a default 64 KB scanner. A
+  line over the cap is replaced by a `runner` line saying what was dropped.
 - `runner.sock`: unix socket the `attach` command connects to. Mode 600.
 - `meta.json`: runner pid and start time, agent pid and start time, boot id,
   agent kind and version, native session id, launch spec minus secrets.
@@ -90,15 +104,24 @@ What the runner is responsible for:
    process group.
 3. **Recording pid plus start time** before the agent is released, so a later
    command never kills an unrelated process that reused the pid.
-4. **Idle close.** When a turn has ended, no background work is pending and
-   nobody has sent anything for a set time (default 10 minutes), the runner
-   closes the agent and exits. The next message starts a new runner that
-   resumes the session. A thread with a pending permission request or pending
-   background task is never idle.
+4. **Idle close, on the hub's word.** The hub knows when a turn has ended
+   and nothing is pending (no permission request, no background task, no
+   scheduled wakeup). It then sends `idle_ok: true`; anything that makes the
+   thread busy again sends `idle_ok: false`. The runner closes the agent and
+   exits only after `idle_ok` has been true for the idle time (default 10
+   minutes). With no hub attached the runner cannot know, so it keeps the last
+   hint and applies a long safety limit instead: close after 60 minutes with
+   no line in either direction. The next message starts a new runner that
+   resumes the session.
 5. **Stop.** Interrupt request to the agent, wait 10 s, then TERM the group,
    wait 5 s, then KILL. Force stop goes straight to killing the scope or group.
-6. **Log hygiene.** Rotate `events.ndjson` at a size cap by starting a new
-   segment; never rewrite a segment.
+6. **Log hygiene.** Start a new segment at a size cap; never rewrite a
+   segment.
+7. **One writer.** Each `attach` presents a generation number issued by the
+   hub. The newest generation may write; an older attach becomes read-only
+   and is told so. Every write carries an id, and the runner ignores an id it
+   has already applied. Two hubs overlapping during a restart therefore cannot
+   send the same turn or the same approval twice.
 
 What it is not: a daemon. There is no always-on Papaya process on the machine.
 A machine with no active threads runs nothing of ours.

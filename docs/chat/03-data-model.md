@@ -15,13 +15,25 @@ leaves the rest. Where this document simplifies, it says what was dropped.
 | Attachments | Files on the hub, copied to the machine when sent | See [Chat interface](04-chat-ui.md) |
 | Checkpoints | Hidden git refs in the repository on the machine | See [Git](07-git.md) |
 
-The hub's tables are a **projection** of the runner log. If the hub database
-is lost, a thread's timeline can be rebuilt by replaying its log through the
-adapter. That is also the main test technique (see the plan).
+Two kinds of truth, kept apart on purpose:
+
+- **The runner log is the truth for what the agent said and was told.** The
+  agent-derived part of a timeline (assistant text, tool calls, results,
+  requests as the agent issued them) is a pure replay of that log through the
+  adapter. Lose the hub database and that part can be rebuilt. This is also
+  the main test technique (see the plan).
+- **The hub database is the truth for everything the hub decided.** Owner,
+  name, title, pins, account, worktree, attachments, queued runs that have not
+  reached the agent yet, who answered a request, agent-to-agent mail,
+  checkpoints, and the history of imported sessions (which have no runner log
+  for the time before import). None of this can be rebuilt from the log, so
+  the database is backed up like any other state.
 
 ## 3.2 Tables
 
-SQLite, one file `papaya.db` in the state directory, pure-Go driver, WAL mode.
+SQLite, one file `papaya.db` in the state directory, pure-Go driver
+(`modernc.org/sqlite`), WAL mode, `busy_timeout=5000`, `foreign_keys=ON`, and
+a single connection for writes so two writers never collide.
 
 ```sql
 machines     -- stays in settings.json for now; referenced by name
@@ -67,15 +79,15 @@ runs(
 items(
   id TEXT PRIMARY KEY,          -- derived from the agent's own ids, so replays are idempotent
   thread_id TEXT NOT NULL, run_id TEXT,
-  pos INTEGER NOT NULL,         -- run ordinal * 1e6 + n: stable order
+  pos INTEGER NOT NULL,         -- order in the timeline; see below. Indexed, not unique
   type TEXT NOT NULL, status TEXT NOT NULL,
   parent_id TEXT,               -- subagent nesting
   streaming INTEGER NOT NULL DEFAULT 0,
   payload_json TEXT NOT NULL,   -- the type-specific fields
   body_ref TEXT,                -- large tool output stored outside the row
-  started_at INTEGER, completed_at INTEGER, updated_at INTEGER NOT NULL,
-  UNIQUE(thread_id, pos)
+  started_at INTEGER, completed_at INTEGER, updated_at INTEGER NOT NULL
 );
+CREATE INDEX items_thread_pos ON items(thread_id, pos);
 
 requests(
   id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, run_id TEXT, item_id TEXT,
@@ -141,6 +153,12 @@ Every item has: `id`, `threadId`, `runId`, `pos`, `type`, `status`
 | `interrupt` | `by`, `forced` | stop requests and their result |
 | `agent_message` | `from`, `messageId`, `state` | agent-to-agent mail shown in the receiver |
 
+`pos` for an agent-derived item is `runner_seq * 100 + n`, from the log line
+that first produced it, so it never moves when an adapter fix changes how
+later lines are read. Items the hub creates (queued user messages,
+checkpoints, interrupts, agent mail) take the position after the newest item
+at the time. The index is not unique: writes are upserts by `id`.
+
 Item ids are derived, not random: `claude:<message id>:text:<index>`,
 `claude:tool:<tool_use_id>`, and so on. Replaying the same log lines produces
 the same ids and overwrites the same rows, which is what makes "replay from
@@ -202,10 +220,14 @@ requests, run and thread; insert the resulting events; advance `runner_seq`.
 A crash between lines leaves nothing half-applied, and reattaching with
 `--after runner_seq` continues exactly where it stopped.
 
-Streaming text is the exception to "store every update". While an item is
-streaming, the hub keeps the growing text in memory and writes the row at most
-every 250 ms and at the end. Browsers get the in-memory version every 50 ms.
-If the hub crashes mid-stream it rebuilds the text from the runner log.
+Streaming text is the exception to "one transaction per line". While an item
+is streaming, the hub keeps the growing text in memory, writes the row at most
+every 250 ms and at the end, and sends browsers the in-memory version every 50
+ms. **`runner_seq` advances only in the same transaction as a durable write.**
+Token lines applied in memory but not yet flushed leave `runner_seq` behind
+them, so after a crash the hub asks the runner for those lines again and
+loses nothing. Replaying lines it had already applied is harmless because ids
+are derived.
 
 Retention: `items` and `requests` are kept until the thread is deleted.
 `events` is a replay buffer and is pruned after one day; a browser asking for
@@ -235,6 +257,9 @@ type Session interface {
     Steer(messageID, text string, att []Attachment) error
     Interrupt() error
     Respond(nativeRequestID string, r Response) error  // decision, feedback, answers, scope
+    // IdleOK reports whether closing the agent now would lose nothing
+    // (no open turn, request, background task or wakeup).
+    IdleOK() bool
     SetModel(model string) error
     SetPermissionMode(mode string) error
     SetMCPServers(servers map[string]MCPServer) error
@@ -242,7 +267,7 @@ type Session interface {
 
 // Update is one of: ItemUpsert, RequestUpsert, RunUpdate, ThreadUpdate
 // (native session id, model, context usage, limits), SteerUpdate,
-// OutputDelta (not stored), TurnEnd{Status, Failure}.
+// RequestCancelled, OutputDelta (not stored), TurnEnd{Status, Failure}.
 ```
 
 `Apply` being a pure function of the log is the property everything else
