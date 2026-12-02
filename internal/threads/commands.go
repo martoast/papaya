@@ -76,6 +76,7 @@ func (a *actor) execute(c cmdMsg) agent.Ack {
 		// was built (12 T7): a revocation that lands while this command
 		// waits or is decided cannot be crossed at the commit.
 		b.policy = c.caller.Policy
+		b.login, b.node = c.caller.Login, c.caller.Node
 		// A caller who may approve now may be deciding with that authority
 		// (an approval, a raised mode, a send that may run with full access).
 		// The session's end is then a commit-boundary deadline: a session

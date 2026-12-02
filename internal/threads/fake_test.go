@@ -704,7 +704,7 @@ type harness struct {
 	// commitGate is the manager's Config.CommitGate (nil: none).
 	commitGate func(context.Context) (func(), bool)
 	// dispatchGate is the manager's Config.DispatchGate (nil: none).
-	dispatchGate func(context.Context, string) (func(), bool)
+	dispatchGate func(context.Context, DispatchInfo) (func(), bool, string)
 }
 
 func newHarness(t *testing.T) *harness {

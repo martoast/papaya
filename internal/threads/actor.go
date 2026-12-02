@@ -49,12 +49,15 @@ package threads
 // which never passes the dial path again. So the sender asks the hub's gate
 // for every row it takes from link.jobs, immediately before the reservation,
 // and holds what the gate returns until Conn.Write has returned its handoff
-// result. Stop is not a row and does not pass it: stopping a process is
+// result. The question carries the authorisation stored with the row
+// (reviews/chat-wire-e151221.md finding 1): who decided it, under which
+// policy version, and until when their session's authority held, so the
+// hub also refuses a row whose decider's authority ended since. Stop is not a row and does not pass it: stopping a process is
 // always allowed.
 //
 //   - Refused: the row is not reserved, so it is never written; the sender
-//     reports it untrusted and the actor records it undeliverable
-//     (reasonUntrusted) with a notice. It was never reserved, so it is never
+//     reports the gate's reason and the actor records it undeliverable with
+//     that reason and a notice. It was never reserved, so it is never
 //     unknown, and it is final: nothing re-sends an undeliverable row.
 //   - Admitted: the reservation follows under the gate (a fence or cancel can
 //     still refuse it, as above), then Conn.Write, then the release.
@@ -81,6 +84,7 @@ package threads
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -136,9 +140,10 @@ type sendResult struct {
 	// withheld: the reservation was refused (the row's process was fenced or
 	// the row cancelled first), so it was never written.
 	withheld bool
-	// untrusted: the hub's dispatch gate refused the row before its
-	// reservation (Config.DispatchGate), so it was never written.
-	untrusted bool
+	// refused: the hub's dispatch gate refused the row before its
+	// reservation (Config.DispatchGate), so it was never written; the
+	// gate's reason, never empty.
+	refused string
 }
 
 type stopResult struct {
@@ -299,7 +304,7 @@ const (
 	// reasonUntrusted: the hub's dispatch gate refused the row: the
 	// thread's machine is not trusted right now, or approvals are paused
 	// (Config.DispatchGate).
-	reasonUntrusted = "the machine is not trusted right now"
+	reasonUntrusted = ReasonUntrusted
 )
 
 // reasonRetired is the reason of a row addressed to a process the adapter
@@ -457,10 +462,21 @@ func (w batchWriter) Write(id string, line json.RawMessage, redact []string) err
 	if b.kind == kindTurn {
 		proc = ""
 	}
+	// The row keeps the authorisation it was decided under, for the dispatch
+	// gate at its dequeue (12 T7). It is authority-bearing exactly when the
+	// batch carries a session deadline: its caller may approve, so the
+	// change may be an approval, a raised mode or a message that runs with
+	// full access (notAfterOf). Every row of that batch is, whatever its
+	// kind: the stricter reading.
+	authority := store.AuthorityNone
+	if b.notAfter != 0 {
+		authority = store.AuthorityPerson
+	}
 	b.outbox = append(b.outbox, store.OutboxEntry{
 		ID: id, ThreadID: w.a.id, Kind: b.kind, RequestID: b.reqID,
 		Line: bytes.Clone(line), Redact: slices.Clone(redact),
 		State: store.OutboxPending, Proc: proc, CreatedAt: b.now,
+		Authority: authority, Policy: b.policy, Login: b.login, Node: b.node, NotAfter: b.notAfter,
 	})
 	return nil
 }
@@ -960,12 +976,14 @@ func (a *actor) dispatch(ctx context.Context, l *link, job sendJob) (res sendRes
 	res = sendResult{link: l.id, row: job.row, proc: job.proc}
 	after := a.m.afterHandoff
 	if gate := a.m.cfg.DispatchGate; gate != nil {
-		release, ok := gate(ctx, l.machine)
+		// The row's own stored authorisation goes with the question
+		// (12 T7): a revocation since its decision refuses it here.
+		release, ok, reason := gate(ctx, dispatchInfo(l.machine, job.row))
 		if !ok {
 			if after != nil {
 				after(job.row.ID, false)
 			}
-			res.untrusted = true
+			res.refused = cmp.Or(reason, reasonUntrusted)
 			return res, true
 		}
 		defer release()
@@ -1694,8 +1712,8 @@ func (a *actor) handleSendResult(r sendResult) {
 	a.inflight = nil
 	a.link.gate.done(r.row.ID)
 	switch {
-	case r.untrusted:
-		if err := a.refuseUntrusted(r.row); err != nil {
+	case r.refused != "":
+		if err := a.refuseDispatch(r.row, r.refused); err != nil {
 			a.fail(err)
 			return
 		}
@@ -1809,7 +1827,7 @@ func streamsOf(ups []agent.Update) []agent.StreamUpdate {
 	return out
 }
 
-// refuseUntrusted records a row the hub's dispatch gate refused
+// refuseDispatch records a row the hub's dispatch gate refused for reason
 // (Config.DispatchGate). It was never reserved, so never written: it is
 // undeliverable, never unknown, and final. The thread says so. A refused
 // answer leaves its request undeliverable (answered, and the answer never
@@ -1817,12 +1835,12 @@ func streamsOf(ups []agent.Update) []agent.StreamUpdate {
 // was delivered. A refused turn never reached the agent: its run ends
 // cancelled, and the queue goes on. A row settled meanwhile by a fence or a
 // cancel is left as it is.
-func (a *actor) refuseUntrusted(row store.OutboxEntry) error {
+func (a *actor) refuseDispatch(row store.OutboxEntry, reason string) error {
 	if a.broken != nil {
 		return nil
 	}
 	b := a.newBatch()
-	if err := b.settleRows([]mark{{row: row, state: store.OutboxUndeliverable, reason: reasonUntrusted, quiet: true}}, nil); err != nil {
+	if err := b.settleRows([]mark{{row: row, state: store.OutboxUndeliverable, reason: reason, quiet: true}}, nil); err != nil {
 		return err
 	}
 	if len(b.states) == 0 {
@@ -1835,8 +1853,11 @@ func (a *actor) refuseUntrusted(row store.OutboxEntry) error {
 	if what == "" {
 		what = "A line for the agent"
 	}
-	b.putItem(b.notice(noticeID(a.id, "untrusted", row.ID), b.managerPos(), "warn",
-		what+" was not sent: "+reasonUntrusted+". New commands work again once the machine is verified."))
+	next := " New commands work again once the machine is verified."
+	if reason != reasonUntrusted {
+		next = " Send it again from a device with an active session."
+	}
+	b.putItem(b.notice(noticeID(a.id, "untrusted", row.ID), b.managerPos(), "warn", what+" was not sent: "+reason+"."+next))
 	switch row.Kind {
 	case kindRespond:
 		req, err := b.getRequest(row.RequestID)

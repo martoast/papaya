@@ -217,11 +217,11 @@ func Open(o Options) (*Chat, error) {
 		// The hub's visibility rule, commit fence and dispatch fence.
 		Visible:    func(caller agent.Caller, t agent.Thread) bool { return c.Visible(caller, t) },
 		CommitGate: func(ctx context.Context) (func(), bool) { return c.CommitGate(ctx) },
-		DispatchGate: func(ctx context.Context, machine string) (func(), bool) {
+		DispatchGate: func(ctx context.Context, d threads.DispatchInfo) (func(), bool, string) {
 			if o.BeforeDispatch != nil {
-				o.BeforeDispatch(machine)
+				o.BeforeDispatch(d.Machine)
 			}
-			return c.DispatchGate(ctx, machine)
+			return c.DispatchGate(ctx, d)
 		},
 	})
 

@@ -109,16 +109,66 @@ type Config struct {
 	// point of a runner write (12 T7; the protocol at the top of actor.go).
 	// The sender calls it for every outbox row (messages, answers, control
 	// lines, steers) immediately before the row's reservation, with the
-	// thread's machine, and holds what it returns until Conn.Write has
+	// thread's machine and the authorisation stored with the row
+	// (DispatchInfo), and holds what it returns until Conn.Write has
 	// returned, then calls release. ok false refuses the row: it is never
-	// written and is recorded undeliverable ("the machine is not trusted
-	// right now"). A forced stop's Conn.Stop does not pass it: stopping is
-	// always allowed. ctx is the connection's. Nil dispatches as before.
+	// written and is recorded undeliverable with reason (ReasonUntrusted
+	// when reason is empty). A forced stop's Conn.Stop does not pass it:
+	// stopping is always allowed. ctx is the connection's. Nil dispatches as
+	// before.
 	//
 	// It may block until a policy transition ends; the sender holds none of
 	// the manager's locks while it waits, and a transition must not wait on
 	// the manager while it holds the gate.
-	DispatchGate func(ctx context.Context, machine string) (release func(), ok bool)
+	DispatchGate func(ctx context.Context, d DispatchInfo) (release func(), ok bool, reason string)
+}
+
+// DispatchInfo is what the dispatch gate is asked about: one outbox row at
+// the moment the sender takes it from its queue (12 T7: the dequeue is the
+// last cancellable point). The authorisation fields are the row's as stored
+// (store.OutboxEntry), so a row read back after a restart carries the same.
+type DispatchInfo struct {
+	Machine  string // the thread's machine: its verified identity key
+	ThreadID string
+	RowID    string
+	Kind     string // turn | steer | respond | interrupt | set | mode | init
+	// Authority, Policy, Login, Node and NotAfter: store.OutboxEntry's.
+	Authority string
+	Policy    int64
+	Login     string
+	Node      string
+	NotAfter  int64
+}
+
+// dispatchInfo is the gate's question about row on machine.
+func dispatchInfo(machine string, row store.OutboxEntry) DispatchInfo {
+	return DispatchInfo{
+		Machine: machine, ThreadID: row.ThreadID, RowID: row.ID, Kind: row.Kind,
+		Authority: row.Authority, Policy: row.Policy, Login: row.Login, Node: row.Node, NotAfter: row.NotAfter,
+	}
+}
+
+// Reasons a dispatch gate gives for a refused row; each is stored as the
+// row's undeliverable reason and shown to the person.
+const (
+	// ReasonUntrusted: the thread's machine is not trusted right now, or
+	// approvals are paused.
+	ReasonUntrusted = "the machine is not trusted right now"
+	// ReasonApprovalWithdrawn: an answer whose authority (the session that
+	// gave it, or the policy it was given under) ended before it was sent.
+	ReasonApprovalWithdrawn = "the approval was withdrawn before it was sent"
+	// ReasonAccessChanged: any other row whose caller's authority ended or
+	// changed before it was sent.
+	ReasonAccessChanged = "the access it was sent with changed before it was sent"
+)
+
+// WithdrawnReason is the reason a gate gives for a row of kind whose
+// recorded authority no longer holds.
+func WithdrawnReason(kind string) string {
+	if kind == kindRespond {
+		return ReasonApprovalWithdrawn
+	}
+	return ReasonAccessChanged
 }
 
 // Timer is a one-shot timer, as time.Timer is.

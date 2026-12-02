@@ -507,44 +507,102 @@ func (c *Chat) CommitGate(ctx context.Context) (release func(), ok bool) {
 
 // DispatchGate is the dispatch fence of the thread manager this Chat runs
 // (threads.Config.DispatchGate; 12 T7, the last cancellable point;
-// reviews/chat-wire-a727517.md finding 1). The manager's sender calls it for
-// every runner write of a thread, immediately before the write's
-// reservation, with the thread's machine (its verified identity key), and
-// keeps what it returns until Conn.Write returned. A connection already
-// attached never passes DialTarget again, so this is what stops queued work
-// leaving through it once its machine is no longer trusted.
+// reviews/chat-wire-a727517.md and chat-wire-e151221.md, finding 1). The
+// manager's sender calls it for every runner write of a thread, immediately
+// before the write's reservation, with the thread's machine (its verified
+// identity key) and the authorisation stored with the row, and keeps what it
+// returns until Conn.Write returned. A connection already attached never
+// passes DialTarget again, so this is what stops queued work leaving through
+// it once its machine is no longer trusted, or once the authority that
+// decided it has ended.
 //
 // It takes the gate's read side and refuses (the read side released, ok
-// false) when the fail-closed latch holds or a machine loaded at start is
-// not yet verified (approvals paused install-wide, approvalsHeld), when the
-// chat is closing, or when this machine does not resolve to a record that
-// is verified in this run, not quarantined (Changed) and not latched
-// (targetRecord, the check DialTarget makes). A quarantine takes the write
-// side, so it is entirely before an admission, which then refuses, or
-// entirely after the admitted write returned: it waits for at most one
-// runner write handoff per sender, bounded by the runner client's write
-// deadline. Lock order: the gate first, then the identity records' locks
-// (targetRecord) and the manager's handoff lock; the manager's sender holds
-// no lock while it waits here, and no transition calls the manager under the
-// write side.
-func (c *Chat) DispatchGate(ctx context.Context, machine string) (release func(), ok bool) {
+// false, with the reason the row is recorded with):
+//
+//   - the machine (threads.ReasonUntrusted): the fail-closed latch holds or
+//     a machine loaded at start is not yet verified (approvals paused
+//     install-wide, approvalsHeld), the chat is closing, or this machine
+//     does not resolve to a record that is verified in this run, not
+//     quarantined (Changed) and not latched (targetRecord, the check
+//     DialTarget makes);
+//   - the row's authority (threads.WithdrawnReason; rowAuthority).
+//
+// A transition (a quarantine, a session ended, a device or member removed)
+// takes the write side, so it is entirely before an admission, which then
+// refuses, or entirely after the admitted write returned: it waits for at
+// most one runner write handoff per sender, bounded by the runner client's
+// write deadline. Lock order: the gate first, then the identity records'
+// locks (targetRecord), the store's policy read and the manager's handoff
+// lock; the manager's sender holds no lock while it waits here, and no
+// transition calls the manager under the write side.
+func (c *Chat) DispatchGate(ctx context.Context, d threads.DispatchInfo) (release func(), ok bool, reason string) {
 	if c == nil {
-		return nil, false
+		return nil, false, threads.ReasonUntrusted
 	}
 	s := c.srv.Load()
 	if s == nil {
-		return nil, false
+		return nil, false, threads.ReasonUntrusted
 	}
 	c.gate.RLock()
 	if c.approvalsHeld() || c.ctx.Err() != nil {
 		c.gate.RUnlock()
-		return nil, false
+		return nil, false, threads.ReasonUntrusted
 	}
-	if _, err := s.targetRecord(machine); err != nil {
+	if _, err := s.targetRecord(d.Machine); err != nil {
 		c.gate.RUnlock()
-		return nil, false
+		return nil, false, threads.ReasonUntrusted
 	}
-	return c.gate.RUnlock, true
+	if !c.rowAuthority(ctx, d) {
+		c.gate.RUnlock()
+		return nil, false, threads.WithdrawnReason(d.Kind)
+	}
+	return c.gate.RUnlock, true, ""
+}
+
+// rowAuthority reports whether the authority row d was decided under still
+// holds. The caller holds the gate's read side, so the policy version read
+// here cannot move until the row's write returned.
+//
+// The pilot's rule is conservative: it never re-runs the authorisation, it
+// only proves nothing changed. Every change to who may do what (a session
+// ended, a device enrolled or removed, the team or the machines saved, a
+// quarantine recorded, and the start of this process, which ended every
+// person session of the previous one: StartPolicyEpoch) raises the policy
+// version, so:
+//
+//   - an authority-bearing row (store.AuthorityPerson: an answer, a raised
+//     mode, a message that may run with full access) is admitted only if the
+//     policy version is still the one it was decided under and its session
+//     deadline (NotAfter) has not passed by this hub's clock: a session that
+//     ends by the clock alone moves no version;
+//   - a row a caller decided without that authority (store.AuthorityNone
+//     with a policy version: a message from a worker machine or a device
+//     without a session) is admitted only if the version has not moved
+//     either: the change may have removed its sender, and the gate cannot
+//     tell which change it was, so it takes the stricter reading;
+//   - a row the manager wrote on its own (store.AuthorityNone, no version:
+//     an initialize line, a queued message started when the run before it
+//     ended, a mode change for a run) has no caller whose authority could
+//     end, and keeps the machine checks only;
+//   - a row whose authority is not recorded (store.AuthorityUnknown: stored
+//     before the store kept it) or is anything else is refused.
+//
+// A failed read of the policy version refuses: unknown is refused.
+func (c *Chat) rowAuthority(ctx context.Context, d threads.DispatchInfo) bool {
+	switch d.Authority {
+	case store.AuthorityNone:
+		if d.Policy == 0 {
+			return true
+		}
+	case store.AuthorityPerson:
+		if d.Policy == 0 || d.NotAfter == 0 || c.now().UnixMilli() > d.NotAfter {
+			return false
+		}
+	default:
+		return false
+	}
+	v, err := c.opts.Store.PolicyVersion(ctx)
+	return err == nil && v == d.Policy
 }
 
 // readSideKey marks a context whose goroutine holds the gate's read side.

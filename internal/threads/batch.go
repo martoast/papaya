@@ -94,6 +94,10 @@ type batch struct {
 	expProc string         // the process every expected request must belong to
 	receipt *store.Receipt // the browser command this batch carries out (12 R1)
 	policy  int64          // the policy version its caller was authorised under; 0: none
+	// login and node: the caller whose command this batch decides; empty
+	// for a batch the manager makes on its own. Stored with every outbox
+	// row the batch writes (store.OutboxEntry; 12 T7).
+	login, node string
 
 	// notAfter is the last moment the batch may commit (store.Batch.NotAfter):
 	// the end of the person session whose authority decided it; 0: none.
