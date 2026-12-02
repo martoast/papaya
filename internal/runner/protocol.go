@@ -136,6 +136,13 @@ type RunnerFrame struct {
 	// that keeps no state of its own can rebuild it by replaying from there.
 	LogID   string `json:"logId,omitempty"`
 	ProcSeq int64  `json:"procSeq,omitempty"`
+	// ResumeSeq is the sequence of the start record of the process that the
+	// first line after the requested cursor belongs to (0 when there is no
+	// such line, or it belongs to no process). A consumer that keeps no state
+	// of its own must replay from ResumeSeq - 1 to interpret that line: the
+	// adapter ignores lines of a process whose start it never saw, so resuming
+	// in the middle of an ended process would lose its result or its exit.
+	ResumeSeq int64 `json:"resumeSeq,omitempty"`
 
 	// line / synced / ack
 	Seq  int64           `json:"seq,omitempty"`
@@ -238,7 +245,11 @@ type Conn interface {
 	MCPResult(ctx context.Context, id string, payload json.RawMessage) error
 
 	// Stop asks the runner to stop the agent (graceful, or immediate kill if force).
-	Stop(ctx context.Context, force bool) error
+	// proc names the process to stop, as Write does: a stop meant for a
+	// retired process must never reach the one that replaced it
+	// (ErrStaleProcess). An empty proc stops whatever is running and is for
+	// the person's own force stop only.
+	Stop(ctx context.Context, proc string, force bool) error
 
 	// Close detaches from the runner without stopping the agent.
 	Close() error
