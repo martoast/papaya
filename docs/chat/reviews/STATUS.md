@@ -24,6 +24,7 @@ QA tracking starts at `7063cc1`. States track package review progress, including
 | U5 | accepted |
 | U6 | accepted |
 | U7 | accepted |
+| UI follow-up and device settings | changes requested |
 | S1 | not started |
 | S2 | not started |
 | S3 | not started |
@@ -113,3 +114,5 @@ Runner stop and read-only List fix [`a30b8a1`](chat-infra-b2fix2-a30b8a1.md) is 
 Runner stop and List fix merged in `5969512` at accepted SHA `a30b8a1`. Runner and architecture tests pass as reported. Runner client [`22d157f`](chat-infra-runner-client-22d157f.md) remains under changes requested because an unresolved stop ID can be reused by a write on the same attachment.
 
 Runner client [`fa2620e`](chat-infra-runner-client-fa2620e.md) is accepted. Timed-out Stop IDs cannot be reused by a Write on the same attachment. Verified production acquisition and the separate end-to-end candidate remain pilot gates.
+
+UI follow-up [`7c799eb`](chat-ui-2-7c799eb.md) needs changes to Settings confirmation and HTTPS handling, and to keyboard containment in the Devices modal. The earlier responder and transient confirmation retry follow-ups pass review.
