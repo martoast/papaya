@@ -98,3 +98,5 @@ Runner client [`693e734`](chat-infra-runner-client-693e734.md) remains under cha
 B3 merged in `ded6064` at accepted SHA `770429c`, followed by formatting commit `e1d058d`. Tests pass as reported. The [B7 pilot ruling](b7-scope-ruling.md) approves verified-target quarantine and single-person scope subject to the server-side gates in the ruling.
 
 UI [`bd56c46`](chat-ui-bd56c46.md) needs changes before merging U1–U7 together. The remaining blockers are status errors presented as send refusals, delayed question dispatch after closure, and missing browser session activation for approvals. Actual 200% browser zoom remains a manual check.
+
+B7 [`452bf5b`](chat-core-b7-452bf5b.md) remains under changes requested. Remaining blockers are authority snapshots spanning policy transitions, expiry at decision commit, the socket handoff gap, and binding execution to the verified endpoint.
