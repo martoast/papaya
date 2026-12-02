@@ -51,3 +51,36 @@ func TestRowAuthority(t *testing.T) {
 		}
 	}
 }
+
+// A hub that starts raises the policy version (StartPolicyEpoch): the
+// person sessions of the previous process ended with it, so an
+// authority-bearing row it left pending in the outbox is refused at its
+// dequeue, while a row of the manager's own still passes.
+func TestStartPolicyEpochRefusesRowsFromBeforeTheStart(t *testing.T) {
+	ctx := context.Background()
+	mem := memstore.New()
+	before, err := mem.PolicyVersion(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const now = int64(1_800_000_000_000)
+	c := NewChat(ChatOptions{Store: mem, Now: func() time.Time { return time.UnixMilli(now) }})
+	defer c.Close()
+	left := threads.DispatchInfo{Kind: "respond", Authority: store.AuthorityPerson, Policy: before, Login: "robin", Node: "n1", NotAfter: now + 1000}
+	if !c.rowAuthority(ctx, left) {
+		t.Fatal("the row was refused before the start")
+	}
+	if err := c.StartPolicyEpoch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	after, err := mem.PolicyVersion(ctx)
+	if err != nil || after <= before {
+		t.Fatalf("the version after the start: %d (before %d), %v", after, before, err)
+	}
+	if c.rowAuthority(ctx, left) {
+		t.Fatal("a row decided by a session of the previous process was admitted")
+	}
+	if !c.rowAuthority(ctx, threads.DispatchInfo{Kind: "init", Authority: store.AuthorityNone}) {
+		t.Fatal("the manager's own line was refused")
+	}
+}

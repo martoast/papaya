@@ -340,3 +340,19 @@ func (s *Server) acceptIdentities(w http.ResponseWriter, r *http.Request, hosts 
 	}
 	return true
 }
+
+// StartPolicyEpoch raises the policy version once as this process starts,
+// before chat serves anything or resumes a thread (chatwire.Start). Person
+// sessions are kept in memory only, so every one the previous process held
+// ended with it: that is a change to who may do what like any other ending
+// of a session (DELETE /api/chat/session), and is recorded the same way.
+// Without it, an outbox row a session decided before the restart would read
+// as decided under the current version, and the dispatch gate
+// (rowAuthority) would admit it although no session of its decider exists
+// any more. A failure is returned: chat must not start then.
+func (c *Chat) StartPolicyEpoch(ctx context.Context) error {
+	return c.policyChange(ctx, func(version int64) error {
+		c.auditOperator(ctx, "session.end.restart", "", "ok", version)
+		return nil
+	})
+}

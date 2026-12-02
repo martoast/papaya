@@ -254,6 +254,12 @@ func chatOptions(o Options, chatDir string, st store.Store, m *threads.Manager, 
 // Account claims a previous process left without their thread are reported
 // (a journal that cannot be read is logged and kept for the next start).
 func (w *Chat) Start(ctx context.Context, api *httpapi.Server) error {
+	// First of all: every person session of the previous process ended with
+	// it, so authority recorded before this start (a pending outbox row's
+	// policy version) must not read as current (12 T7).
+	if err := w.Chat.StartPolicyEpoch(ctx); err != nil {
+		return fmt.Errorf("chat: start: %w", err)
+	}
 	api.EnableChat(w.Chat)
 	if _, err := w.Chat.CheckClaims(ctx); err != nil {
 		// Kept in the journal and tried again at the next start.
