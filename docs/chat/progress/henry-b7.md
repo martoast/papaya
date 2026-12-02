@@ -497,6 +497,14 @@ below, under "What the page relies on" (TestConfirmItIsYouThroughTheRealHandlers
 
 Device enrolment and "Confirm it is you", as the hub implements them now.
 
+- **Whether chat is there at all**: `GET /api/capabilities` carries
+  `"chat": true` exactly when chat is enabled on this hub and serving now
+  (switched on, and not switched off by the single-person pilot's rule);
+  otherwise `false`. The page shows its Devices menu only when it is true,
+  so nothing probes chat routes on a hub without chat. (Added in the fourth
+  revision; TestCapabilitiesSayWhetherChatIsServing: on, a server without
+  chat, switched off by a second person and on again.)
+
 - **The approval state** in every hello (`capabilities.approval`): `here`,
   `confirm`, `enrol`, `other_device`, `paused` as above. `enrol` exactly when
   this device is not enrolled, is not a worker, approvals are not paused,
@@ -717,6 +725,9 @@ through `saveRecordIf`, which raises the generation):
   side, snapshot re-check, bump first, save.
 - No other writer: settings updates are read-modify-write under the
   settings store's lock, so other setup routes never rewrite the records.
+
+**Interface addition.** `GET /api/capabilities` gains `chat` (see "What
+the page relies on"); test TestCapabilitiesSayWhetherChatIsServing.
 
 **Existing tests changed.** One encoded an interleaving the fence now
 forbids: TestADecisionHeldBeforeItsCommitDiesWithTheAuthority (second

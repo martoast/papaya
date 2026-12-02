@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"runtime"
 	"sync/atomic"
 	"testing"
@@ -13,7 +14,9 @@ import (
 
 	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/httpapi"
+	"github.com/martoast/papaya/internal/setup"
 	"github.com/martoast/papaya/internal/store"
+	"github.com/martoast/papaya/internal/tsnode"
 )
 
 // Tests for the fourth revision of B7 (reviews/chat-core-b7-974546e.md): each
@@ -246,4 +249,37 @@ func TestOnlyAnAcceptanceClearsAQuarantine(t *testing.T) {
 	require.False(t, f.recorded(spareHost).Changed)
 	require.Greater(t, f.policy(), p, "an acceptance is a policy transition")
 	require.Equal(t, agent.ApprovalHere, f.approval(rootPhone, phone))
+}
+
+// ---- GET /api/capabilities says whether chat is serving ----
+
+// capsChat is the chat field of GET /api/capabilities on the server at srvURL.
+func capsChat(t *testing.T, srvURL string, client *http.Client) bool {
+	t.Helper()
+	res, err := client.Get(srvURL + "/api/capabilities")
+	require.NoError(t, err)
+	defer res.Body.Close()
+	require.Equal(t, http.StatusOK, res.StatusCode)
+	var c httpapi.Capabilities
+	require.NoError(t, json.NewDecoder(res.Body).Decode(&c))
+	return c.Chat
+}
+
+// On when chat is enabled and serving; off on a server without chat; off
+// while the single-person pilot has switched it off for a second person,
+// and on again when the second person is gone.
+func TestCapabilitiesSayWhetherChatIsServing(t *testing.T) {
+	f := newChatFix(t, fixOpts{onePerson: true})
+	on := f.server(rootPhone)
+	require.True(t, capsChat(t, on.URL, on.Client()), "chat enabled and serving")
+
+	auth := tsnode.NewAuth(rootPhone, map[string]bool{root: true}, nil)
+	plain := httptest.NewServer(httpapi.New(nil, auth, nil, nil, httpapi.Options{Hostname: "papaya", DefaultSSHUser: "dev"}).Handler())
+	t.Cleanup(plain.Close)
+	require.False(t, capsChat(t, plain.URL, plain.Client()), "a server without chat")
+
+	require.NoError(t, f.settings.SetTeam([]setup.Member{{Login: alice, Machines: []string{"box"}}}, func(l string) bool { return l == root }))
+	require.False(t, capsChat(t, on.URL, on.Client()), "switched off by a second person")
+	require.NoError(t, f.settings.SetTeam(nil, func(l string) bool { return l == root }))
+	require.True(t, capsChat(t, on.URL, on.Client()), "one person again")
 }
