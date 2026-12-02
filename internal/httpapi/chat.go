@@ -47,14 +47,43 @@ type Chat struct {
 	// a test can lift it for one Chat without touching another.
 	onePerson bool
 	// Test seams, nil in production: beforeWrite runs in each socket's
-	// writer as it takes a frame; frameQueued after a protected frame was
-	// queued.
-	beforeWrite func()
-	frameQueued func(v any)
+	// writer as it takes a frame; beforeHandoff in a socket's writer after a
+	// protected frame passed its check, with the gate's read side held, just
+	// before the bytes are written; afterHandoff when that write returned,
+	// just before the read side is released; frameQueued after a protected frame was
+	// queued; gateWait just before an authority takes the gate's read side,
+	// with the caller's login; callerBuilt when an authority was built, under
+	// the gate; afterBump inside a policy transition, after the durable bump
+	// and before the change is applied, with the write side held; lockWait
+	// just before a transition takes the write side; saveIDErr
+	// replaces the result of recording a machine identity (atomic: a test
+	// changes it while the hub runs). The others are set before any request.
+	beforeWrite   func()
+	beforeHandoff func()
+	afterHandoff  func()
+	frameQueued   func(v any)
+	gateWait      func(login string)
+	callerBuilt   func(login string, c agent.Caller, err error)
+	afterBump     func()
+	lockWait      func()
+	saveIDErr     atomic.Pointer[func(setup.MachineID) error]
+
+	// sessionCap is the most live person sessions one login may hold; a
+	// mint past it is refused (mintSession). Never an eviction.
+	sessionCap int
+
+	// latch is the fail-closed latch of a quarantine whose persistence
+	// failed (chat_nodes.go): the hosts it holds are unusable as targets and,
+	// while it holds any, no device may approve anywhere. It is set and
+	// cleared only with the gate's write side held; latchMu guards the map
+	// for readers that hold the read side or no side.
+	latchMu sync.Mutex
+	latch   map[string]bool
 
 	// vis is the visibility rule of the Server the Chat is enabled on, for
-	// the thread manager (Visible).
+	// the thread manager (Visible); srv is that Server (DialTarget).
 	vis atomic.Pointer[func(agent.Caller, agent.Thread) bool]
+	srv atomic.Pointer[Server]
 	// ids are machine identities and their verification (chat_nodes.go).
 	ids identityCache
 	// claims is the journal of account claims not yet followed by their
@@ -118,6 +147,11 @@ type ChatOptions struct {
 	// hub's defaults (1000 frames, 8 MB).
 	SocketQueueFrames int
 	SocketQueueBytes  int64
+	// SocketWriteTimeout bounds the write of one protected frame, during
+	// which the socket's writer holds the gate's read side (chat_guard.go):
+	// the longest a slow client can delay a policy change. Past it the
+	// socket is closed. Zero takes the hub's default, 5 s.
+	SocketWriteTimeout time.Duration
 	// Identify verifies the machines Papaya runs work on: what the tailnet
 	// answers for the address dialled for each (chat_nodes.go). Nil takes
 	// the tailnet node of the Server the Chat is enabled on. With none at
@@ -137,9 +171,15 @@ type ChatOptions struct {
 	// of 12 T3. Nil takes the hub of the Server the Chat is enabled on.
 	Terminals TerminalLister
 	// Accounts resolves the effective OS identity behind an account on a
-	// machine, the key of its owner claim (12 T3). Nil refuses every thread
-	// creation: no resolver is built into this version.
+	// machine, the key of its owner claim (12 T3), over a connection
+	// DialTarget checked. Nil refuses every thread creation: no resolver is
+	// built into this version.
 	Accounts AccountResolver
+	// Targets opens the SSH connections of chat work, each checked against
+	// its target's verified identity on the connection itself (DialTarget).
+	// *sshx.Pool is one. Nil: no machine can be reached for chat work, so no
+	// thread can be created.
+	Targets TargetDialer
 	// Threads, when set, is used instead of Manager for every thread
 	// operation of the routes and the socket. Tests wrap the manager in it to
 	// delay or end operations; nil adapts Manager.
@@ -149,11 +189,13 @@ type ChatOptions struct {
 // AccountResolver finds the effective OS identity of an account on a machine
 // (docs/chat/12-review-resolutions.md T3): two names for one account must be
 // one claim, so the claim is keyed by what the machine says, not by the name
-// typed. Resolving it means running a command on the machine.
+// typed. Resolving it means running a command on the machine, over conn: a
+// connection DialTarget checked against the machine's verified identity, for
+// conn.User, so the identity resolved is the verified machine's.
 type AccountResolver interface {
-	// EffectiveUser returns a stable identity (the uid) for sshUser on
-	// machine, or an error when it cannot be known.
-	EffectiveUser(ctx context.Context, machine, sshUser string) (uid string, err error)
+	// EffectiveUser returns a stable identity (the uid) of conn.User on
+	// conn's machine, or an error when it cannot be known.
+	EffectiveUser(ctx context.Context, conn *TargetConn) (uid string, err error)
 }
 
 // unresolvedAccounts is the AccountResolver of a hub built without a runner
@@ -161,8 +203,8 @@ type AccountResolver interface {
 // identity.
 type unresolvedAccounts struct{}
 
-func (unresolvedAccounts) EffectiveUser(_ context.Context, machine, _ string) (string, error) {
-	return "", fmt.Errorf("cannot resolve the account on %s yet", machine)
+func (unresolvedAccounts) EffectiveUser(_ context.Context, conn *TargetConn) (string, error) {
+	return "", fmt.Errorf("cannot resolve the account on %s yet", conn.Host)
 }
 
 // ThreadSubscription is one thread subscription: frames until it ends, and
@@ -224,8 +266,11 @@ const (
 	// whether its caller may answer approvals: a session expires without
 	// any frame.
 	capsCheckEvery = 30 * time.Second
-	// maxSessions bounds the person sessions kept in memory.
-	maxSessions = 256
+	// maxSessions bounds the person sessions kept in memory, over every
+	// login; maxSessionsPerLogin bounds one login's. Past either a mint is
+	// refused; a live session is never evicted.
+	maxSessions         = 256
+	maxSessionsPerLogin = 32
 )
 
 // NewChat returns a Chat over a store and its manager.
@@ -255,7 +300,8 @@ func NewChat(o ChatOptions) *Chat {
 		o.Threads = NewThreadService(o.Manager)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	c := &Chat{opts: o, ctx: ctx, cancel: cancel, onePerson: pilotOnePerson, kick: make(chan struct{}, 1)}
+	c := &Chat{opts: o, ctx: ctx, cancel: cancel, onePerson: pilotOnePerson, kick: make(chan struct{}, 1),
+		sessionCap: maxSessionsPerLogin, latch: map[string]bool{}}
 	c.ids.src = o.Identify
 	c.ids.mem = map[string]setup.MachineID{}
 	c.ids.retry = map[string]time.Time{}
@@ -344,6 +390,26 @@ func (c *Chat) socketStarted() bool {
 
 func (c *Chat) now() time.Time { return c.opts.Now() }
 
+// readGate takes the gate's read side for an authority of login. Lock order:
+// the gate comes before any per-socket, per-thread or session lock, and its
+// write side is never requested while its read side is held.
+func (c *Chat) readGate(login string) {
+	if h := c.gateWait; h != nil {
+		h(login)
+	}
+	c.gate.RLock()
+}
+
+// writeGate takes the gate's write side, for a policy transition. It is
+// never called with the read side held (sync.RWMutex is not reentrant, and a
+// waiting writer blocks new readers).
+func (c *Chat) writeGate() {
+	if h := c.lockWait; h != nil {
+		h()
+	}
+	c.gate.Lock()
+}
+
 // EnableChat turns on the chat routes and socket for this server. A Chat
 // built without a machine identifier takes this server's tailnet node, and
 // without a terminal list this server's hub; the first Server a Chat is
@@ -358,6 +424,7 @@ func (s *Server) EnableChat(c *Chat) {
 	c.ids.mu.Unlock()
 	vis := s.callerSees
 	c.vis.CompareAndSwap(nil, &vis)
+	c.srv.CompareAndSwap(nil, s)
 	s.chat = c
 	c.verifyOnce.Do(func() {
 		c.bg.Add(1)

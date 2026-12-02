@@ -317,24 +317,26 @@ func TestAThreadNeedsTheAccountsIdentity(t *testing.T) {
 	f := newChatFix(t, fixOpts{noResolver: true})
 	code, body, _ := f.call(rootPhone, "POST", "/api/threads", map[string]string{"machine": "box", "cwd": "/w", "agent": "claude"}, "")
 	require.Equal(t, http.StatusServiceUnavailable, code)
-	require.Contains(t, string(body), "cannot resolve the account on box yet")
+	require.Contains(t, string(body), "cannot resolve the account on box.tail0000.ts.net yet")
 
 	ts, err := f.mem.ListThreads(t.Context(), storeAll)
 	require.NoError(t, err)
 	require.Empty(t, ts, "no thread")
 	// Nothing was claimed, under the name or any identity: a probe owner
 	// gets each key.
-	for _, acct := range []string{"dev", "uid-dev"} {
-		_, claimed, err := f.mem.ClaimMachineAccount(t.Context(), "box", acct, "probe@example.com")
-		require.NoError(t, err)
-		require.Truef(t, claimed, "a claim on box/%s was left behind", acct)
+	for _, machine := range []string{"box", "node:nBox"} {
+		for _, acct := range []string{"dev", "uid-dev"} {
+			_, claimed, err := f.mem.ClaimMachineAccount(t.Context(), machine, acct, "probe@example.com")
+			require.NoError(t, err)
+			require.Truef(t, claimed, "a claim on %s/%s was left behind", machine, acct)
+		}
 	}
 }
 
 func TestTwoNamesForOneAccountAreOneClaim(t *testing.T) {
 	f := newChatFix(t, fixOpts{})
-	f.accounts.same["box/dev"] = "1000"
-	f.accounts.same["box/developer"] = "1000"
+	f.accounts.same["node:nBox/dev"] = "1000"
+	f.accounts.same["node:nBox/developer"] = "1000"
 
 	f.createThread(rootPhone, "", map[string]string{"machine": "box", "sshUser": "dev"})
 	// Another owner, under the other name, and under the machine's full name.

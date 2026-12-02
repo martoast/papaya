@@ -1,6 +1,7 @@
 package httpapi_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"slices"
@@ -31,10 +32,25 @@ func (w *wsc) sendAs(clientID string, cmd map[string]any) agent.Ack {
 	return ackOf(w.t, w.ack(clientID))
 }
 
-// status asks command.status about clientID and returns the answer.
-func (w *wsc) status(clientID string) agent.Ack {
+// status asks command.status about clientID and returns the answer, a
+// command.status frame (never an ack).
+func (w *wsc) status(clientID string) agent.CommandStatusFrame {
 	w.t.Helper()
-	return w.sendAs(clientID, map[string]any{"type": agent.CmdCommandStatus})
+	w.send(map[string]any{"type": agent.CmdCommandStatus, "clientId": clientID})
+	fr := w.until(func(fr frame) bool {
+		require.Falsef(w.t, fr.Type == agent.FrameAck && fr.ClientID == clientID, "command.status answered with an ack: %s", fr.raw)
+		return fr.Type == agent.FrameCommandStatus && fr.ClientID == clientID
+	})
+	var st agent.CommandStatusFrame
+	dec := json.NewDecoder(bytes.NewReader(fr.raw))
+	dec.DisallowUnknownFields()
+	require.NoError(w.t, dec.Decode(&st))
+	return st
+}
+
+// found is the status answer that carries ack.
+func found(ack agent.Ack) agent.CommandStatusFrame {
+	return agent.CommandStatusFrame{Type: agent.FrameCommandStatus, ClientID: ack.ClientID, State: agent.StatusFound, Ack: &ack}
 }
 
 // eventCount is the number of events in the store, over every thread.
@@ -53,8 +69,10 @@ func (f *chatFix) hasReceipt(login, clientID string) bool {
 	return found
 }
 
-func unknownAck(clientID string) agent.Ack {
-	return agent.Ack{Type: agent.FrameAck, ClientID: clientID, Code: "unknown", Error: "no record of this command"}
+// noneStatus is the status answer for a command the hub holds no receipt of
+// for the caller.
+func noneStatus(clientID string) agent.CommandStatusFrame {
+	return agent.CommandStatusFrame{Type: agent.FrameCommandStatus, ClientID: clientID, State: agent.StatusNone}
 }
 
 // ---- command.status ----
@@ -80,13 +98,13 @@ func TestCommandStatusGivesBackTheFirstAck(t *testing.T) {
 	require.Equal(t, "already_answered", again.Code)
 	require.Equal(t, root, again.By)
 
-	require.Equal(t, sent, w.status("send-1"))
-	require.Equal(t, answered, w.status("answer-1"))
-	require.Equal(t, again, w.status("answer-2"), "a refusal the manager decided is its answer")
+	require.Equal(t, found(sent), w.status("send-1"))
+	require.Equal(t, found(answered), w.status("answer-1"))
+	require.Equal(t, found(again), w.status("answer-2"), "a refusal the manager decided is its answer")
 
 	// The same from another socket of the same person.
 	other := f.dial(rootPhone, dialOpts{})
-	require.Equal(t, sent, other.status("send-1"))
+	require.Equal(t, found(sent), other.status("send-1"))
 }
 
 // command.status reveals nothing about a command that is not the caller's,
@@ -109,12 +127,12 @@ func TestCommandStatusIsUnknownForOthersAndWritesNothing(t *testing.T) {
 	aliceSock := f.dial(alicePhone, dialOpts{})
 	writes, events := f.db.writes.Load(), f.eventCount()
 
-	require.Equal(t, renamed, w.status("rename-1"))
-	require.Equal(t, refused, w.status("send-1"))
-	require.Equal(t, unknownAck("never-sent"), w.status("never-sent"))
-	require.Equal(t, unknownAck("never-sent"), w.status("never-sent"), "asking twice stored nothing in between")
-	require.Equal(t, unknownAck("rename-1"), aliceSock.status("rename-1"), "another login's command")
-	require.Equal(t, unknownAck("send-1"), aliceSock.status("send-1"), "another login's refusal")
+	require.Equal(t, found(renamed), w.status("rename-1"))
+	require.Equal(t, found(refused), w.status("send-1"))
+	require.Equal(t, noneStatus("never-sent"), w.status("never-sent"))
+	require.Equal(t, noneStatus("never-sent"), w.status("never-sent"), "asking twice stored nothing in between")
+	require.Equal(t, noneStatus("rename-1"), aliceSock.status("rename-1"), "another login's command")
+	require.Equal(t, noneStatus("send-1"), aliceSock.status("send-1"), "another login's refusal")
 
 	require.Equal(t, writes, f.db.writes.Load(), "a status request writes nothing")
 	require.Equal(t, events, f.eventCount())
@@ -177,10 +195,10 @@ func TestThePilotRefusesPlanMode(t *testing.T) {
 
 // ---- capabilities ----
 
-func pilotCaps(approveHere bool) httpapi.ChatCapabilities {
+func pilotCaps(approval string) httpapi.ChatCapabilities {
 	return httpapi.ChatCapabilities{
 		CommandStatus: true, PlanMode: false, Steer: false, QueueEdit: false, Attachments: false,
-		ApproveHere: approveHere, Models: []string{"default", "opus", "sonnet", "haiku"},
+		ApproveHere: approval == agent.ApprovalHere, Approval: approval, Models: []string{"default", "opus", "sonnet", "haiku"},
 	}
 }
 
@@ -193,13 +211,13 @@ func TestEveryConnectionStartsWithHello(t *testing.T) {
 		name   string
 		id     ident
 		cookie string
-		may    bool
+		may    string
 	}{
-		{"an enrolled device with a live session", rootPhone, phone, true},
-		{"the same device without its session", rootPhone, "", false},
-		{"a machine Papaya runs work on", rootBox, "", false},
-		{"a teammate's device that is not enrolled", alicePhone, "", false},
-		{"the session cookie on another node", rootDesk, phone, false},
+		{"an enrolled device with a live session", rootPhone, phone, agent.ApprovalHere},
+		{"the same device without its session", rootPhone, "", agent.ApprovalConfirm},
+		{"a machine Papaya runs work on", rootBox, "", agent.ApprovalOtherDevice},
+		{"a teammate's device that is not enrolled", alicePhone, "", agent.ApprovalOtherDevice},
+		{"the session cookie on another node", rootDesk, phone, agent.ApprovalOtherDevice},
 	} {
 		w := f.dial(c.id, dialOpts{cookie: c.cookie})
 		require.Equal(t, httpapi.HelloFrame{Type: "hello", Capabilities: pilotCaps(c.may)}, w.hello, c.name)
@@ -238,12 +256,12 @@ func TestApproveHereFollowsTheCallerOnAnOpenSocket(t *testing.T) {
 	}
 	setMachines(true)
 	tick <- f.clock.Now()
-	require.Equal(t, pilotCaps(false), w.nextHello().Capabilities)
+	require.Equal(t, pilotCaps(agent.ApprovalOtherDevice), w.nextHello().Capabilities)
 
 	// No longer a machine: a person device again, its session still live.
 	setMachines(false)
 	tick <- f.clock.Now()
-	require.Equal(t, pilotCaps(true), w.nextHello().Capabilities)
+	require.Equal(t, pilotCaps(agent.ApprovalHere), w.nextHello().Capabilities)
 
 	// A tick that changes nothing sends nothing: the next frame is the pong.
 	tick <- f.clock.Now()
@@ -255,9 +273,9 @@ func TestApproveHereFollowsTheCallerOnAnOpenSocket(t *testing.T) {
 	// answer.
 	f.clock.advance(12*time.Hour + time.Second)
 	tick <- f.clock.Now()
-	require.Equal(t, pilotCaps(false), w.nextHello().Capabilities)
+	require.Equal(t, pilotCaps(agent.ApprovalConfirm), w.nextHello().Capabilities)
 	phoneSock.send(map[string]any{"type": agent.CmdPing})
-	require.Equal(t, pilotCaps(false), phoneSock.nextHello().Capabilities)
+	require.Equal(t, pilotCaps(agent.ApprovalConfirm), phoneSock.nextHello().Capabilities)
 	require.Equal(t, agent.FramePong, phoneSock.next().Type)
 
 	// A session minted now is carried by the cookie of a new connection: the

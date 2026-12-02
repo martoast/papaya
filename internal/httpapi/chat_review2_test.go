@@ -439,13 +439,13 @@ func TestNameAndAddressAliasesAreOneTarget(t *testing.T) {
 	f.ident.set("100.64.0.2", "nBox")
 	f.ident.set("box-alias.example.com", "nBox")
 	first := f.createThread(rootPhone, "", map[string]string{"machine": "100.64.0.2", "sshUser": "dev"})
-	require.Equal(t, "box", first.Machine, "the execution target is the canonical one, not the typed address")
+	require.Equal(t, "node:nBox", first.Machine, "the execution target is the verified identity, not the typed address")
 	for _, typed := range []string{"BOX", "box.tail0000.ts.net", "box-alias.example.com"} {
 		code, body, _ := f.call(opsPhone, "POST", "/api/threads", map[string]string{"machine": typed, "sshUser": "dev", "cwd": "/w", "agent": "claude"}, "")
 		require.Equalf(t, http.StatusConflict, code, "%s: %s", typed, body)
 	}
 	second := f.createThread(rootPhone, "", map[string]string{"machine": "box-alias.example.com", "sshUser": "dev"})
-	require.Equal(t, "box", second.Machine)
+	require.Equal(t, "node:nBox", second.Machine)
 }
 
 // ---- finding 5: the account claim and the single-person pilot ----
@@ -492,7 +492,7 @@ func TestAFailedCreationAfterItsClaimIsReportedAndRecovers(t *testing.T) {
 	require.True(t, hasAction(audit, "machine.claim.stranded"), "the stranded claim was reported")
 
 	th := f.createThread(rootPhone, "", map[string]string{"machine": "box"})
-	require.Equal(t, "box", th.Machine, "the same person's retry uses the claim")
+	require.Equal(t, "node:nBox", th.Machine, "the same person's retry uses the claim")
 	stranded, err := f.chat.CheckClaims(t.Context())
 	require.NoError(t, err)
 	require.Empty(t, stranded)
