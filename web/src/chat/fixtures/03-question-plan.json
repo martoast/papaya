@@ -1,6 +1,6 @@
 {
  "about": "A two-part question (single and multi select), then a plan card waiting for approval. Ends waiting.",
- "note": "Hand-written from the documented shapes on 2026-12-01; to be replaced by recordings from Phase 0. \"at\" is milliseconds from the start.",
+ "note": "Hand-written from the contract on 2026-12-01; to be replaced by frames generated from recorded sessions. \"at\" is milliseconds from the start.",
  "frames": [
   {
    "at": 0,
@@ -405,21 +405,8 @@
       "kind": "plan",
       "status": "pending",
       "payload": {
-       "requestId": "q_3",
-       "kind": "plan",
-       "title": "Plan ready",
-       "detail": "## Plan: CSV export\n\n1. Add `OrdersExport` with the four table columns.\n2. Add a **Export CSV** button to the orders page.\n3. Queue exports over 5,000 rows and email a link.\n4. Tests for both paths.\n",
-       "toolName": "ExitPlanMode",
-       "options": [
-        {
-         "id": "allow",
-         "label": "Approve and build"
-        },
-        {
-         "id": "deny",
-         "label": "Keep planning"
-        }
-       ]
+       "markdown": "## Plan: CSV export\n\n1. Add `OrdersExport` with the four table columns.\n2. Add a **Export CSV** button to the orders page.\n3. Queue exports over 5,000 rows and email a link.\n4. Tests for both paths.\n",
+       "requestId": "q_3"
       },
       "createdAt": 1764655200000
      }

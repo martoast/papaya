@@ -221,6 +221,7 @@ const (
 	FrameThreadStream   = "thread.stream" // text still streaming; no seq; never stored
 	FrameThreadSynced   = "thread.synced"
 	FrameOutputDelta    = "output.delta"
+	FrameThreadClosed   = "thread.closed" // a subscription the hub refused or ended
 	FrameAck            = "ack"
 	FramePong           = "pong"
 )
@@ -262,6 +263,66 @@ type SnapshotFrame struct {
 	Requests      []Request `json:"requests"`
 	HistoryCursor string    `json:"historyCursor,omitempty"`
 }
+
+// SyncedFrame ends the catch-up of a subscription: everything up to Seq has
+// been sent, and what follows is live.
+type SyncedFrame struct {
+	Type     string `json:"type"` // FrameThreadSynced
+	ThreadID string `json:"threadId"`
+	Seq      int64  `json:"seq"`
+}
+
+// ClosedFrame tells a browser that a thread subscription was refused or has
+// ended on the hub's side: the thread does not exist for this caller
+// (not_found), the subscriber fell too far behind (behind: resubscribe with
+// the last sequence), or access was revoked (forbidden).
+type ClosedFrame struct {
+	Type     string `json:"type"` // FrameThreadClosed
+	ThreadID string `json:"threadId"`
+	Code     string `json:"code"` // not_found | behind | forbidden
+	Error    string `json:"error,omitempty"`
+}
+
+// Machine is one row of the sidebar's machine list.
+type Machine struct {
+	Name     string            `json:"name"`
+	Online   bool              `json:"online"`
+	LastSeen int64             `json:"lastSeen,omitempty"`
+	Agents   map[string]string `json:"agents,omitempty"` // agent kind -> installed version
+}
+
+// ShellSnapshotFrame is the sidebar: every thread the caller may see (settled
+// ones beyond the newest 25 are paged separately) and the machines.
+type ShellSnapshotFrame struct {
+	Type     string    `json:"type"` // FrameShellSnapshot
+	Seq      int64     `json:"seq"`
+	Threads  []Thread  `json:"threads"`
+	Machines []Machine `json:"machines"`
+}
+
+// ShellThreadFrame is one sidebar row, whole, after it changed.
+type ShellThreadFrame struct {
+	Type   string `json:"type"` // FrameShellThread
+	Seq    int64  `json:"seq"`
+	Thread Thread `json:"thread"`
+}
+
+// ShellRemovedFrame says a thread left the caller's sidebar (deleted, or no
+// longer visible to them).
+type ShellRemovedFrame struct {
+	Type     string `json:"type"` // FrameShellRemoved
+	Seq      int64  `json:"seq"`
+	ThreadID string `json:"threadId"`
+}
+
+// Request payloads. A stored Request's Payload is, by kind:
+//
+//	ReqCommand, ReqFileChange, ReqFileRead, ReqTool: an Approval
+//	ReqPlan:     a Plan
+//	ReqQuestion: a Question
+//
+// the same value its timeline item carries, so a card can be drawn from
+// either.
 
 // Ack answers a command.
 type Ack struct {

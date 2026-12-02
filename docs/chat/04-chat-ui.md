@@ -130,7 +130,9 @@ uses the same unless said.
    newest version of each streaming item. Anything that is not a streaming
    update flushes the window first, so order is preserved.
 7. **Socket.** One JSON text frame,
-   `{"type":"thread.event","threadId":…,"seq":N,"event":{"kind":"item","item":{…full item…}}}`,
+   `{"type":"thread.stream","threadId":…,"itemId":…,"itemType":"assistant_message","rev":7,"text":"…all text so far…"}`
+   while the block is streaming, then one committed
+   `{"type":"thread.event","threadId":…,"seq":N,"event":{"kind":"item","payload":{…the finished item…}}}`,
    with per-message compression on, as the terminal socket has today.
 8. **Browser store.** Drops frames with `seq` at or below the last seen.
    Replaces the item in an immutable list; other items keep their identity.
