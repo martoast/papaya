@@ -29,6 +29,11 @@ Baseline `5722a0d`. Static review of the plan and draft contracts. Test executio
 - [ ] Boundary changes prove denied access across owners/machines, revocation on open subscriptions, and no credential leakage in logs or fixtures. Rendering/upload changes prove inert untrusted HTML/URLs, safe content handling, and bounded sizes. Unaffected checks can reference the existing passing coverage and explain why it applies.
 - [ ] Run affected tests and the integration architecture and terminal regressions before merge. For shared socket, SSH or tab code, prove an existing terminal opens, accepts input, survives browser reconnect, and still sees connection death while chat is active. Update documentation, protocol definitions, fixtures and migration/rollback notes in the change when applicable. No unresolved BLOCKING findings.
 
+### Interface packages (U1–U7 and later)
+
+- [ ] Apply all 25 numbered checks in [Interface feel §14.13](../14-interface-feel.md#1413-the-checklist) at the exact review SHA. The package evidence maps each number to a passing test or explicit manual check, an unchanged check with a reference to passing coverage, or a reason it does not apply and the package that owns it. A shared primitive change must cover its affected callers. Unresolved wording for a check follows the [checklist review](interface-checklist-review.md).
+- [ ] For applicable checks, include the fixture, browser, viewport, input method and motion setting. Use controlled time or frames for exact timing and actual-browser evidence for focus, scrolling, touch and reduced motion. Supply before/after images for visual changes and a short recording for motion, as specified in §14.12. Run browser checks only in the authorized test environment.
+
 ## M1 manual acceptance on the isolated instance
 
 1. Open an existing terminal tab and run a harmless command. Start a chat on the hub box in a disposable folder. Confirm the machine, folder and supervised permission mode.
