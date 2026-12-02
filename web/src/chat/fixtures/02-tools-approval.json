@@ -1,6 +1,6 @@
 {
  "about": "Search, read, a command that needs approval (the fixture waits for the allow command), a failing run, a todo list, a file edit with diff, a passing run, the final answer and the checkpoint.",
- "note": "Hand-written from the documented shapes on 2026-12-01; to be replaced by recordings from Phase 0. \"at\" is milliseconds from the start.",
+ "note": "Hand-written from the contract on 2026-12-01; to be replaced by frames generated from recorded sessions. \"at\" is milliseconds from the start.",
  "frames": [
   {
    "at": 0,
@@ -126,26 +126,14 @@
   {
    "at": 600,
    "frame": {
-    "type": "thread.event",
+    "type": "thread.stream",
     "threadId": "t_demo1",
-    "seq": 4,
-    "event": {
-     "kind": "item",
-     "payload": {
-      "id": "claude:msg_02:text:0",
-      "threadId": "t_demo1",
-      "runId": "r_1",
-      "pos": 1000100,
-      "type": "assistant_message",
-      "status": "running",
-      "payload": {
-       "text": "I'll run the suite first."
-      },
-      "updatedAt": 1764655200000,
-      "streaming": true,
-      "startedAt": 1764655200000
-     }
-    }
+    "itemId": "claude:msg_02:text:0",
+    "itemType": "assistant_message",
+    "runId": "r_1",
+    "pos": 1000100,
+    "rev": 1,
+    "text": "I'll run the suite first."
    }
   },
   {
@@ -153,7 +141,7 @@
    "frame": {
     "type": "thread.event",
     "threadId": "t_demo1",
-    "seq": 5,
+    "seq": 4,
     "event": {
      "kind": "item",
      "payload": {
@@ -178,7 +166,7 @@
    "frame": {
     "type": "thread.event",
     "threadId": "t_demo1",
-    "seq": 6,
+    "seq": 5,
     "event": {
      "kind": "item",
      "payload": {
@@ -205,7 +193,7 @@
    "frame": {
     "type": "thread.event",
     "threadId": "t_demo1",
-    "seq": 7,
+    "seq": 6,
     "event": {
      "kind": "item",
      "payload": {
@@ -230,7 +218,7 @@
    "frame": {
     "type": "thread.event",
     "threadId": "t_demo1",
-    "seq": 8,
+    "seq": 7,
     "event": {
      "kind": "item",
      "payload": {
@@ -255,7 +243,7 @@
    "frame": {
     "type": "thread.event",
     "threadId": "t_demo1",
-    "seq": 9,
+    "seq": 8,
     "event": {
      "kind": "request",
      "payload": {
@@ -266,10 +254,29 @@
       "kind": "command",
       "status": "pending",
       "payload": {
+       "requestId": "q_1",
+       "kind": "command",
+       "title": "Run a command",
+       "detail": "php artisan test",
+       "reason": "This command is not in the allow list.",
        "toolName": "Bash",
        "input": {
         "command": "php artisan test"
-       }
+       },
+       "options": [
+        {
+         "id": "allow",
+         "label": "Allow"
+        },
+        {
+         "id": "allow_session",
+         "label": "Always allow this session"
+        },
+        {
+         "id": "deny",
+         "label": "Deny"
+        }
+       ]
       },
       "createdAt": 1764655200000
      }
@@ -281,7 +288,7 @@
    "frame": {
     "type": "thread.event",
     "threadId": "t_demo1",
-    "seq": 10,
+    "seq": 9,
     "event": {
      "kind": "item",
      "payload": {
@@ -326,7 +333,7 @@
    "frame": {
     "type": "thread.event",
     "threadId": "t_demo1",
-    "seq": 11,
+    "seq": 10,
     "event": {
      "kind": "run",
      "payload": {
@@ -348,7 +355,7 @@
    "frame": {
     "type": "thread.event",
     "threadId": "t_demo1",
-    "seq": 12,
+    "seq": 11,
     "event": {
      "kind": "thread",
      "payload": {
@@ -395,7 +402,7 @@
    "frame": {
     "type": "thread.event",
     "threadId": "t_demo1",
-    "seq": 13,
+    "seq": 12,
     "event": {
      "kind": "request",
      "payload": {
@@ -406,10 +413,29 @@
       "kind": "command",
       "status": "resolved",
       "payload": {
+       "requestId": "q_1",
+       "kind": "command",
+       "title": "Run a command",
+       "detail": "php artisan test",
+       "reason": "This command is not in the allow list.",
        "toolName": "Bash",
        "input": {
         "command": "php artisan test"
-       }
+       },
+       "options": [
+        {
+         "id": "allow",
+         "label": "Allow"
+        },
+        {
+         "id": "allow_session",
+         "label": "Always allow this session"
+        },
+        {
+         "id": "deny",
+         "label": "Deny"
+        }
+       ]
       },
       "createdAt": 1764655200000,
       "answer": {
@@ -426,7 +452,7 @@
    "frame": {
     "type": "thread.event",
     "threadId": "t_demo1",
-    "seq": 14,
+    "seq": 13,
     "event": {
      "kind": "item",
      "payload": {
@@ -473,7 +499,7 @@
    "frame": {
     "type": "thread.event",
     "threadId": "t_demo1",
-    "seq": 15,
+    "seq": 14,
     "event": {
      "kind": "run",
      "payload": {
@@ -495,7 +521,7 @@
    "frame": {
     "type": "thread.event",
     "threadId": "t_demo1",
-    "seq": 16,
+    "seq": 15,
     "event": {
      "kind": "thread",
      "payload": {
@@ -527,7 +553,7 @@
    "frame": {
     "type": "thread.event",
     "threadId": "t_demo1",
-    "seq": 17,
+    "seq": 16,
     "event": {
      "kind": "item",
      "payload": {
@@ -552,7 +578,7 @@
    "frame": {
     "type": "thread.event",
     "threadId": "t_demo1",
-    "seq": 18,
+    "seq": 17,
     "event": {
      "kind": "item",
      "payload": {
@@ -581,7 +607,7 @@
    "frame": {
     "type": "thread.event",
     "threadId": "t_demo1",
-    "seq": 19,
+    "seq": 18,
     "event": {
      "kind": "item",
      "payload": {
@@ -617,7 +643,7 @@
    "frame": {
     "type": "thread.event",
     "threadId": "t_demo1",
-    "seq": 20,
+    "seq": 19,
     "event": {
      "kind": "item",
      "payload": {
@@ -646,7 +672,7 @@
    "frame": {
     "type": "thread.event",
     "threadId": "t_demo1",
-    "seq": 21,
+    "seq": 20,
     "event": {
      "kind": "item",
      "payload": {
@@ -675,7 +701,7 @@
    "frame": {
     "type": "thread.event",
     "threadId": "t_demo1",
-    "seq": 22,
+    "seq": 21,
     "event": {
      "kind": "item",
      "payload": {
@@ -709,51 +735,27 @@
   {
    "at": 20320,
    "frame": {
-    "type": "thread.event",
+    "type": "thread.stream",
     "threadId": "t_demo1",
-    "seq": 23,
-    "event": {
-     "kind": "item",
-     "payload": {
-      "id": "claude:msg_05:text:0",
-      "threadId": "t_demo1",
-      "runId": "r_1",
-      "pos": 1000700,
-      "type": "assistant_message",
-      "status": "running",
-      "payload": {
-       "text": "All 42 tests pass. The failure was a rounding error in `Invoice::total` (`app/Models/Invoice.php:43`): the sum was not rounded to cents."
-      },
-      "updatedAt": 1764655200000,
-      "streaming": true,
-      "startedAt": 1764655200000
-     }
-    }
+    "itemId": "claude:msg_05:text:0",
+    "itemType": "assistant_message",
+    "runId": "r_1",
+    "pos": 1000700,
+    "rev": 1,
+    "text": "All 42 tests pass. The failure was a rounding error in `Invoice::total` (`app/Models/Invoice.php:43`): the sum was not rounded to cents."
    }
   },
   {
    "at": 20620,
    "frame": {
-    "type": "thread.event",
+    "type": "thread.stream",
     "threadId": "t_demo1",
-    "seq": 24,
-    "event": {
-     "kind": "item",
-     "payload": {
-      "id": "claude:msg_05:text:0",
-      "threadId": "t_demo1",
-      "runId": "r_1",
-      "pos": 1000700,
-      "type": "assistant_message",
-      "status": "running",
-      "payload": {
-       "text": "All 42 tests pass. The failure was a rounding error in `Invoice::total` (`app/Models/Invoice.php:43`): the sum was not rounded to cents."
-      },
-      "updatedAt": 1764655200000,
-      "streaming": true,
-      "startedAt": 1764655200000
-     }
-    }
+    "itemId": "claude:msg_05:text:0",
+    "itemType": "assistant_message",
+    "runId": "r_1",
+    "pos": 1000700,
+    "rev": 2,
+    "text": "All 42 tests pass. The failure was a rounding error in `Invoice::total` (`app/Models/Invoice.php:43`): the sum was not rounded to cents."
    }
   },
   {
@@ -761,7 +763,7 @@
    "frame": {
     "type": "thread.event",
     "threadId": "t_demo1",
-    "seq": 25,
+    "seq": 22,
     "event": {
      "kind": "item",
      "payload": {
@@ -787,7 +789,7 @@
    "frame": {
     "type": "thread.event",
     "threadId": "t_demo1",
-    "seq": 26,
+    "seq": 23,
     "event": {
      "kind": "run",
      "payload": {
@@ -810,7 +812,7 @@
    "frame": {
     "type": "thread.event",
     "threadId": "t_demo1",
-    "seq": 27,
+    "seq": 24,
     "event": {
      "kind": "item",
      "payload": {
@@ -842,7 +844,7 @@
    "frame": {
     "type": "thread.event",
     "threadId": "t_demo1",
-    "seq": 28,
+    "seq": 25,
     "event": {
      "kind": "thread",
      "payload": {

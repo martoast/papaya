@@ -1,6 +1,6 @@
 {
  "about": "A user message with an image, a file and a pasted-text file; a tool result carrying an image; an image the agent read; an answer containing HTML, a javascript: link and a remote image that must all be inert; then a message from another agent and the reply.",
- "note": "Hand-written from the documented shapes on 2026-12-01; to be replaced by recordings from Phase 0. \"at\" is milliseconds from the start.",
+ "note": "Hand-written from the contract on 2026-12-01; to be replaced by frames generated from recorded sessions. \"at\" is milliseconds from the start.",
  "frames": [
   {
    "at": 0,
@@ -233,176 +233,92 @@
   {
    "at": 3600,
    "frame": {
-    "type": "thread.event",
+    "type": "thread.stream",
     "threadId": "t_demo1",
-    "seq": 7,
-    "event": {
-     "kind": "item",
-     "payload": {
-      "id": "claude:msg_20:text:0",
-      "threadId": "t_demo1",
-      "runId": "r_1",
-      "pos": 1000400,
-      "type": "assistant_message",
-      "status": "running",
-      "payload": {
-       "text": "The table overflows because of a fixed width."
-      },
-      "updatedAt": 1764655200000,
-      "streaming": true,
-      "startedAt": 1764655200000
-     }
-    }
+    "itemId": "claude:msg_20:text:0",
+    "itemType": "assistant_message",
+    "runId": "r_1",
+    "pos": 1000400,
+    "rev": 1,
+    "text": "The table overflows because of a fixed width."
    }
   },
   {
    "at": 3900,
    "frame": {
-    "type": "thread.event",
+    "type": "thread.stream",
     "threadId": "t_demo1",
-    "seq": 8,
-    "event": {
-     "kind": "item",
-     "payload": {
-      "id": "claude:msg_20:text:0",
-      "threadId": "t_demo1",
-      "runId": "r_1",
-      "pos": 1000400,
-      "type": "assistant_message",
-      "status": "running",
-      "payload": {
-       "text": "The table overflows because of a fixed width.\n\nThe page source contains this, which must show as text and never run:"
-      },
-      "updatedAt": 1764655200000,
-      "streaming": true,
-      "startedAt": 1764655200000
-     }
-    }
+    "itemId": "claude:msg_20:text:0",
+    "itemType": "assistant_message",
+    "runId": "r_1",
+    "pos": 1000400,
+    "rev": 2,
+    "text": "The table overflows because of a fixed width.\n\nThe page source contains this, which must show as text and never run:"
    }
   },
   {
    "at": 4200,
    "frame": {
-    "type": "thread.event",
+    "type": "thread.stream",
     "threadId": "t_demo1",
-    "seq": 9,
-    "event": {
-     "kind": "item",
-     "payload": {
-      "id": "claude:msg_20:text:0",
-      "threadId": "t_demo1",
-      "runId": "r_1",
-      "pos": 1000400,
-      "type": "assistant_message",
-      "status": "running",
-      "payload": {
-       "text": "The table overflows because of a fixed width.\n\nThe page source contains this, which must show as text and never run:"
-      },
-      "updatedAt": 1764655200000,
-      "streaming": true,
-      "startedAt": 1764655200000
-     }
-    }
+    "itemId": "claude:msg_20:text:0",
+    "itemType": "assistant_message",
+    "runId": "r_1",
+    "pos": 1000400,
+    "rev": 3,
+    "text": "The table overflows because of a fixed width.\n\nThe page source contains this, which must show as text and never run:"
    }
   },
   {
    "at": 4500,
    "frame": {
-    "type": "thread.event",
+    "type": "thread.stream",
     "threadId": "t_demo1",
-    "seq": 10,
-    "event": {
-     "kind": "item",
-     "payload": {
-      "id": "claude:msg_20:text:0",
-      "threadId": "t_demo1",
-      "runId": "r_1",
-      "pos": 1000400,
-      "type": "assistant_message",
-      "status": "running",
-      "payload": {
-       "text": "The table overflows because of a fixed width.\n\nThe page source contains this, which must show as text and never run:\n\n<script>alert(1)</script>\n<img src=x onerror=alert(2)>"
-      },
-      "updatedAt": 1764655200000,
-      "streaming": true,
-      "startedAt": 1764655200000
-     }
-    }
+    "itemId": "claude:msg_20:text:0",
+    "itemType": "assistant_message",
+    "runId": "r_1",
+    "pos": 1000400,
+    "rev": 4,
+    "text": "The table overflows because of a fixed width.\n\nThe page source contains this, which must show as text and never run:\n\n<script>alert(1)</script>\n<img src=x onerror=alert(2)>"
    }
   },
   {
    "at": 4800,
    "frame": {
-    "type": "thread.event",
+    "type": "thread.stream",
     "threadId": "t_demo1",
-    "seq": 11,
-    "event": {
-     "kind": "item",
-     "payload": {
-      "id": "claude:msg_20:text:0",
-      "threadId": "t_demo1",
-      "runId": "r_1",
-      "pos": 1000400,
-      "type": "assistant_message",
-      "status": "running",
-      "payload": {
-       "text": "The table overflows because of a fixed width.\n\nThe page source contains this, which must show as text and never run:\n\n<script>alert(1)</script>\n<img src=x onerror=alert(2)>\n\n[a link](javascript:alert(3)) and ![remote](https://example.com/pixel.png)"
-      },
-      "updatedAt": 1764655200000,
-      "streaming": true,
-      "startedAt": 1764655200000
-     }
-    }
+    "itemId": "claude:msg_20:text:0",
+    "itemType": "assistant_message",
+    "runId": "r_1",
+    "pos": 1000400,
+    "rev": 5,
+    "text": "The table overflows because of a fixed width.\n\nThe page source contains this, which must show as text and never run:\n\n<script>alert(1)</script>\n<img src=x onerror=alert(2)>\n\n[a link](javascript:alert(3)) and ![remote](https://example.com/pixel.png)"
    }
   },
   {
    "at": 5100,
    "frame": {
-    "type": "thread.event",
+    "type": "thread.stream",
     "threadId": "t_demo1",
-    "seq": 12,
-    "event": {
-     "kind": "item",
-     "payload": {
-      "id": "claude:msg_20:text:0",
-      "threadId": "t_demo1",
-      "runId": "r_1",
-      "pos": 1000400,
-      "type": "assistant_message",
-      "status": "running",
-      "payload": {
-       "text": "The table overflows because of a fixed width.\n\nThe page source contains this, which must show as text and never run:\n\n<script>alert(1)</script>\n<img src=x onerror=alert(2)>\n\n[a link](javascript:alert(3)) and ![remote](https://example.com/pixel.png)"
-      },
-      "updatedAt": 1764655200000,
-      "streaming": true,
-      "startedAt": 1764655200000
-     }
-    }
+    "itemId": "claude:msg_20:text:0",
+    "itemType": "assistant_message",
+    "runId": "r_1",
+    "pos": 1000400,
+    "rev": 6,
+    "text": "The table overflows because of a fixed width.\n\nThe page source contains this, which must show as text and never run:\n\n<script>alert(1)</script>\n<img src=x onerror=alert(2)>\n\n[a link](javascript:alert(3)) and ![remote](https://example.com/pixel.png)"
    }
   },
   {
    "at": 5400,
    "frame": {
-    "type": "thread.event",
+    "type": "thread.stream",
     "threadId": "t_demo1",
-    "seq": 13,
-    "event": {
-     "kind": "item",
-     "payload": {
-      "id": "claude:msg_20:text:0",
-      "threadId": "t_demo1",
-      "runId": "r_1",
-      "pos": 1000400,
-      "type": "assistant_message",
-      "status": "running",
-      "payload": {
-       "text": "The table overflows because of a fixed width.\n\nThe page source contains this, which must show as text and never run:\n\n<script>alert(1)</script>\n<img src=x onerror=alert(2)>\n\n[a link](javascript:alert(3)) and ![remote](https://example.com/pixel.png)\n\nFix: `resources/css/orders.css:12`."
-      },
-      "updatedAt": 1764655200000,
-      "streaming": true,
-      "startedAt": 1764655200000
-     }
-    }
+    "itemId": "claude:msg_20:text:0",
+    "itemType": "assistant_message",
+    "runId": "r_1",
+    "pos": 1000400,
+    "rev": 7,
+    "text": "The table overflows because of a fixed width.\n\nThe page source contains this, which must show as text and never run:\n\n<script>alert(1)</script>\n<img src=x onerror=alert(2)>\n\n[a link](javascript:alert(3)) and ![remote](https://example.com/pixel.png)\n\nFix: `resources/css/orders.css:12`."
    }
   },
   {
@@ -410,7 +326,7 @@
    "frame": {
     "type": "thread.event",
     "threadId": "t_demo1",
-    "seq": 14,
+    "seq": 7,
     "event": {
      "kind": "item",
      "payload": {
@@ -436,7 +352,7 @@
    "frame": {
     "type": "thread.event",
     "threadId": "t_demo1",
-    "seq": 15,
+    "seq": 8,
     "event": {
      "kind": "run",
      "payload": {
@@ -459,7 +375,7 @@
    "frame": {
     "type": "thread.event",
     "threadId": "t_demo1",
-    "seq": 16,
+    "seq": 9,
     "event": {
      "kind": "thread",
      "payload": {
@@ -490,7 +406,7 @@
    "frame": {
     "type": "thread.event",
     "threadId": "t_demo1",
-    "seq": 17,
+    "seq": 10,
     "event": {
      "kind": "item",
      "payload": {
@@ -522,7 +438,7 @@
    "frame": {
     "type": "thread.event",
     "threadId": "t_demo1",
-    "seq": 18,
+    "seq": 11,
     "event": {
      "kind": "run",
      "payload": {
@@ -547,7 +463,7 @@
    "frame": {
     "type": "thread.event",
     "threadId": "t_demo1",
-    "seq": 19,
+    "seq": 12,
     "event": {
      "kind": "thread",
      "payload": {
@@ -579,7 +495,7 @@
    "frame": {
     "type": "thread.event",
     "threadId": "t_demo1",
-    "seq": 20,
+    "seq": 13,
     "event": {
      "kind": "item",
      "payload": {
@@ -606,26 +522,14 @@
   {
    "at": 11280,
    "frame": {
-    "type": "thread.event",
+    "type": "thread.stream",
     "threadId": "t_demo1",
-    "seq": 21,
-    "event": {
-     "kind": "item",
-     "payload": {
-      "id": "claude:msg_30:text:0",
-      "threadId": "t_demo1",
-      "runId": "r_2",
-      "pos": 2000200,
-      "type": "assistant_message",
-      "status": "running",
-      "payload": {
-       "text": "Replied to Atlas with the path."
-      },
-      "updatedAt": 1764655200000,
-      "streaming": true,
-      "startedAt": 1764655200000
-     }
-    }
+    "itemId": "claude:msg_30:text:0",
+    "itemType": "assistant_message",
+    "runId": "r_2",
+    "pos": 2000200,
+    "rev": 1,
+    "text": "Replied to Atlas with the path."
    }
   },
   {
@@ -633,7 +537,7 @@
    "frame": {
     "type": "thread.event",
     "threadId": "t_demo1",
-    "seq": 22,
+    "seq": 14,
     "event": {
      "kind": "item",
      "payload": {
@@ -659,7 +563,7 @@
    "frame": {
     "type": "thread.event",
     "threadId": "t_demo1",
-    "seq": 23,
+    "seq": 15,
     "event": {
      "kind": "run",
      "payload": {
@@ -685,7 +589,7 @@
    "frame": {
     "type": "thread.event",
     "threadId": "t_demo1",
-    "seq": 24,
+    "seq": 16,
     "event": {
      "kind": "thread",
      "payload": {

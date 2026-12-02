@@ -402,6 +402,15 @@ The hub builds `argv`; the runner does not know what the flags mean.
 
 ## 2.3 Hub and browser
 
+> The exact shapes are the Go types in `internal/agent/wire.go` and
+> `internal/agent/types.go`, checked against the fixtures by
+> `TestFixturesMatchContract`. Where the tables below differ from those
+> files, the files are right: streaming text travels in `thread.stream`
+> frames (no sequence), committed changes in `thread.event` frames whose
+> `event` is `{kind, payload}`; every state-changing command carries
+> `clientId`; a refused or ended subscription is answered with
+> `thread.closed {threadId, code}`.
+
 Chat uses a new WebSocket, `GET /ws/chat`, separate from the terminal socket.
 One socket per browser tab carries every thread the page is showing. All
 frames are JSON text. Auth is unchanged: tailnet identity on the request, then

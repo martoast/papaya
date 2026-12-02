@@ -190,6 +190,9 @@ func checkFixture(raw []byte) []string {
 		itemTypes[it] = true
 	}
 	checkItem := func(i int, it Item) {
+		if it.Streaming {
+			bad("frame %d: item %q is marked streaming: text still streaming travels in thread.stream frames, never as a committed item (12 R2)", i, it.ID)
+		}
 		if it.ID == "" || it.ThreadID == "" || !itemTypes[it.Type] || it.Status == "" || len(it.Payload) == 0 {
 			bad("frame %d: item missing id, thread, a known type, status or payload (type %q, id %q)", i, it.Type, it.ID)
 		}
@@ -252,6 +255,29 @@ func checkFixture(raw []byte) []string {
 				var r Request
 				if err := strict(f.Event.Payload, &r); err != nil || r.ID == "" || r.ThreadID == "" || r.Kind == "" || r.Status == "" || len(r.Payload) == 0 {
 					bad("frame %d: request missing id, thread, kind, status or payload (%v)", i, err)
+					break
+				}
+				// the payload has one shape per kind
+				var perr error
+				switch r.Kind {
+				case ReqQuestion:
+					var q Question
+					if perr = strict(r.Payload, &q); perr == nil && (q.RequestID != r.ID || len(q.Questions) == 0) {
+						perr = fmt.Errorf("a question payload needs requestId = the request id, and questions")
+					}
+				case ReqPlan:
+					var p Plan
+					if perr = strict(r.Payload, &p); perr == nil && (p.RequestID != r.ID || p.Markdown == "") {
+						perr = fmt.Errorf("a plan payload needs requestId = the request id, and markdown")
+					}
+				default:
+					var a Approval
+					if perr = strict(r.Payload, &a); perr == nil && (a.RequestID != r.ID || a.Kind != r.Kind || a.Title == "" || len(a.Options) == 0) {
+						perr = fmt.Errorf("an approval payload needs requestId = the request id, the same kind, a title and options")
+					}
+				}
+				if perr != nil {
+					bad("frame %d: request payload: %v", i, perr)
 				}
 			case EventThread:
 				var th Thread
@@ -287,15 +313,15 @@ func checkFixture(raw []byte) []string {
 				bad("frame %d: synced needs threadId and seq (%v)", i, err)
 			}
 		case FrameShellSnapshot:
-			var f struct {
-				Type     string            `json:"type"`
-				Seq      *int64            `json:"seq"`
-				Threads  []Thread          `json:"threads"`
-				Machines []json.RawMessage `json:"machines"`
-			}
-			if err := strict(fr.Frame, &f); err != nil || f.Seq == nil || f.Threads == nil || f.Machines == nil {
+			var f ShellSnapshotFrame
+			if err := strict(fr.Frame, &f); err != nil || f.Threads == nil || f.Machines == nil {
 				bad("frame %d: shell snapshot needs seq, threads and machines (%v)", i, err)
 				continue
+			}
+			for _, m := range f.Machines {
+				if m.Name == "" {
+					bad("frame %d: a machine without a name", i)
+				}
 			}
 			for _, th := range f.Threads {
 				checkThread(i, th)
