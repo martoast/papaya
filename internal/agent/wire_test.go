@@ -26,6 +26,7 @@ func TestClientCommandValidate(t *testing.T) {
 		{Type: CmdThreadSet, ClientID: "c", ThreadID: "t", PermMode: sp(ModeAuto)},
 		{Type: CmdQueueEdit, ClientID: "c", RunID: "r", Op: "cancel"},
 		{Type: CmdOutputSubscribe, ItemID: "i"},
+		{Type: CmdCommandStatus, ClientID: "c"},
 	}
 	for _, c := range ok {
 		if err := c.Validate(); err != nil {
@@ -53,6 +54,7 @@ func TestClientCommandValidate(t *testing.T) {
 		"queue edit without run":     {Type: CmdQueueEdit, ClientID: "c", Op: "cancel"},
 		"output subscribe no item":   {Type: CmdOutputSubscribe},
 		"subscribe without thread":   {Type: CmdThreadSubscribe},
+		"status without a client id": {Type: CmdCommandStatus},
 	}
 	for name, c := range bad {
 		if err := c.Validate(); !errors.Is(err, ErrInvalidCommand) {
