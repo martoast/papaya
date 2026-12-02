@@ -153,6 +153,12 @@ Addressed every finding in `origin/chat-qa:docs/chat/reviews/chat-infra-7871ce3.
       - Command: `flock /tmp/papaya-chat-build.lock nice -n 15 docker run --rm --cpus 1.5 -e GOFLAGS=-buildvcs=false -e GOCACHE=/cache/build -e GOMODCACHE=/cache/mod -v papaya-chat-gocache:/cache -v "$PWD":/src -w /src golang:1.26 sh -c 'gofmt -l internal/runner && test -z "$(gofmt -l internal/runner)" && go vet ./internal/runner/... && go test -race -count=1 -timeout 90s -v ./internal/runner/... && go test -count=1 -timeout 60s -v ./test/arch/...'`
       - Results: `gofmt -l internal/runner` empty; `go vet` clean; `PASS` (`ok github.com/martoast/papaya/internal/runner 7.371s`, all 11 suites); `PASS` (`ok github.com/martoast/papaya/test/arch 0.391s`, all 7 arch tests)
       - Exit status: `0`
+  - **Rework for `origin/chat-qa:docs/chat/reviews/chat-infra-runner-client-22d157f.md` (code commit `3900df3`, merged `origin/chat` `5969512`):**
+    - **BLOCKING 1 (quarantine unresolved Stop wire IDs through detachment):** `sshConn.Stop` now passes `quarantine = handedOff` on send failure and `quarantine = true` on `<-stopCtx.Done()` to `removePending`, reserving the unresolved stop wire ID in `c.quarantined` for the life of the attachment so a later `Write` reusing that wire ID cannot register or receive the late stale-stop reply. Tested with the gated test `TestSSHConnTimedOutStopQuarantinesWireIDFromLaterWrite`.
+    - Verification evidence (tested on `3900df3`, uncached `-count=1`, behind `/tmp/papaya-chat-build.lock`):
+      - Command: `flock /tmp/papaya-chat-build.lock nice -n 15 docker run --rm --cpus 1.5 -e GOFLAGS=-buildvcs=false -e GOCACHE=/cache/build -e GOMODCACHE=/cache/mod -v papaya-chat-gocache:/cache -v "$PWD":/src -w /src golang:1.26 sh -c 'gofmt -l internal/runner && test -z "$(gofmt -l internal/runner)" && go vet ./internal/runner/... && go test -race -count=1 -timeout 90s -v ./internal/runner/... && go test -count=1 -timeout 60s -v ./test/arch/...'`
+      - Results: `gofmt -l internal/runner` empty; `go vet` clean; `PASS` (`ok github.com/martoast/papaya/internal/runner 7.725s`, all 12 suites); `PASS` (`ok github.com/martoast/papaya/test/arch 0.322s`, all 7 arch tests)
+      - Exit status: `0`
 
 ## Blocked
 - None.
