@@ -126,3 +126,5 @@ B7 [`a848e06`](chat-core-b7-a848e06.md) is accepted. Startup verification and in
 B7 merged in `ed9b8bf` at accepted SHA `a848e06`. Build, vet, internal and command race suites, terminal tests and architecture checks pass as reported. B8 and end-to-end review await submission after the forced-stop failure is explained.
 
 The [fake-agent follow-up](chat-infra-b3fix-807ca72.md) is accepted. Changes requested for the [List follow-up](chat-infra-b2fix3-1d1bc31.md), [pilot packaging](chat-infra-pack-2743edc.md), and [Git integration](chat-infra-gitx-24d463b.md).
+
+Packaging [`c921c52`](chat-infra-pack-c921c52.md) remains under changes requested. Operator request timing and audit instructions are present. The runner build can still mask an earlier failure and the quarantine instructions still contradict the operator recovery path.
