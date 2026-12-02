@@ -113,10 +113,21 @@ Close); `internal/httpapi` `TestAMachineChatCannotRunOnRefusesTheCreation`;
 Only the shared container form, load checked before each run (all runs
 started at a 1-minute load between 2.96 and 4.86).
 
-Full command, twice in a row after the last code commit: gofmt empty, build
-and vet clean, every package `ok` (results in the report that accompanies
-this candidate), including `test/chatflow` (all 17 tests, old and new) and
-`test/fakeagent`. `go test -race -count=20 ./test/chatflow/`: see the report.
+Full command, twice in a row after the last code commit (`396f48e`): gofmt
+empty, build and vet clean, and every package `ok` both times: internal/agent,
+agent/claude, chatwire, config, httpapi, hub, runner, runnerbin, setup, sshx,
+store, themes, threads, threads/memstore, tlsx, transcribe, tsnode,
+cmd/papaya, cmd/papaya-runner, test/arch, test, test/chatflow (all 17 tests,
+old and new; 30.6 s), test/fakeagent.
+
+`go test -race -count=20 ./test/chatflow/`: the first attempt (before
+`396f48e`) failed once in 20 in the accepted
+`TestNoApprovalDispatchedAfterRetirement` at `retire_test.go:91`, which read
+`thread.LastError` after the retirement: the held steer becomes a run in the
+next process, and a starting run clears the last error, so the read raced
+with that start. That test encoded a timing, not a defect; it now reads the
+durable retirement notice item (`<thread>/notice:fatal:<proc>`), which says
+the same thing. Repeated: `ok test/chatflow 494.9s` (20 runs, no failure).
 
 ## Not done
 
