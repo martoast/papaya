@@ -102,3 +102,5 @@ UI [`bd56c46`](chat-ui-bd56c46.md) needs changes before merging U1–U7 together
 B7 [`452bf5b`](chat-core-b7-452bf5b.md) remains under changes requested. Remaining blockers are authority snapshots spanning policy transitions, expiry at decision commit, the socket handoff gap, and binding execution to the verified endpoint.
 
 UI [`655f69e`](chat-ui-655f69e.md) is accepted for U1–U7 against the wire contract at `f8b458b`. Real B7 session and status integration and the manual 200% browser zoom check remain pilot gates.
+
+U1–U7 merged in `5505a1b` at accepted SHA `655f69e`, with an identical web tree. The merged Go build, fixture validation and architecture checks pass as reported. Merged-branch unit and browser results are pending. The real B7 session cookie, reconnect, approval and status-frame flows, and manual 200% browser zoom remain pilot checks. B7 and the runner client are under revision. B8 awaits submission after B7.
