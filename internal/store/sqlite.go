@@ -1035,10 +1035,10 @@ func (s *SQLite) CommitBatch(ctx context.Context, threadID string, b Batch) ([]a
 		_, err := tx.ExecContext(ctx, `
 			INSERT INTO outbox (
 				id, thread_id, kind, request_id, line_json, redact_json,
-				state, sent_seq, proc, created_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				state, reason, sent_seq, proc, created_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			ob.ID, ob.ThreadID, ob.Kind, ob.RequestID, ob.Line, redactJSON,
-			ob.State, ob.SentSeq, ob.Proc, ob.CreatedAt,
+			ob.State, ob.Reason, ob.SentSeq, ob.Proc, ob.CreatedAt,
 		)
 		if isConstraintErr(err) {
 			return nil, ErrConflict
@@ -1719,7 +1719,7 @@ func (s *SQLite) PruneEventsBefore(ctx context.Context, cutoffMs int64) (int64, 
 
 func (s *SQLite) PendingOutbox(ctx context.Context, threadID string) ([]OutboxEntry, error) {
 	return s.queryOutbox(ctx, `
-		SELECT id, thread_id, kind, request_id, line_json, redact_json, state, sent_seq, proc, created_at
+		SELECT id, thread_id, kind, request_id, line_json, redact_json, state, reason, sent_seq, proc, created_at
 		FROM outbox WHERE thread_id = ? AND state = ? ORDER BY seq ASC`,
 		threadID, OutboxPending,
 	)
@@ -1727,7 +1727,7 @@ func (s *SQLite) PendingOutbox(ctx context.Context, threadID string) ([]OutboxEn
 
 func (s *SQLite) ListOutbox(ctx context.Context, threadID string) ([]OutboxEntry, error) {
 	return s.queryOutbox(ctx, `
-		SELECT id, thread_id, kind, request_id, line_json, redact_json, state, sent_seq, proc, created_at
+		SELECT id, thread_id, kind, request_id, line_json, redact_json, state, reason, sent_seq, proc, created_at
 		FROM outbox WHERE thread_id = ? ORDER BY seq ASC`,
 		threadID,
 	)
@@ -1744,7 +1744,7 @@ func (s *SQLite) queryOutbox(ctx context.Context, query string, args ...any) ([]
 	for rows.Next() {
 		var e OutboxEntry
 		var line, redactJSON []byte
-		if err := rows.Scan(&e.ID, &e.ThreadID, &e.Kind, &e.RequestID, &line, &redactJSON, &e.State, &e.SentSeq, &e.Proc, &e.CreatedAt); err != nil {
+		if err := rows.Scan(&e.ID, &e.ThreadID, &e.Kind, &e.RequestID, &line, &redactJSON, &e.State, &e.Reason, &e.SentSeq, &e.Proc, &e.CreatedAt); err != nil {
 			return nil, err
 		}
 		e.Line = copyBytes(line)

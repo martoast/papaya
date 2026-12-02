@@ -382,6 +382,7 @@ func TestEventsOutboxReceiptsAuditPolicyClaimsAttachmentsMessages(t *testing.T) 
 	require.Len(t, allOut, 4)
 	require.Equal(t, store.OutboxSent, allOut[1].State)
 	require.Equal(t, int64(42), allOut[1].SentSeq)
+	require.Equal(t, "stale", allOut[2].Reason)
 
 	// Receipts.
 	r1 := store.Receipt{Principal: "alice", ClientID: "c1", PayloadHash: "h1", ResultJSON: []byte(`{"ok":1}`), CreatedAt: 10}
