@@ -1,0 +1,106 @@
+package httpapi
+
+import (
+	"github.com/martoast/papaya/internal/agent"
+	"github.com/martoast/papaya/internal/setup"
+)
+
+// Test seams for the external test package. They exist only in test builds.
+
+// AllowManyPeople lifts the single-person pilot's rule (pilotOnePerson) for
+// c, for the tests that exercise teams on chat.
+func AllowManyPeople(c *Chat) { c.onePerson = false }
+
+// SetSocketBeforeWrite makes every chat socket's writer call f as it takes a
+// frame from its queue, before the frame's guard is asked. Set it before any
+// socket opens.
+func SetSocketBeforeWrite(c *Chat, f func()) { c.beforeWrite = f }
+
+// SetFrameQueued makes every chat socket call f after it queued a protected
+// frame. Set it before any socket opens.
+func SetFrameQueued(c *Chat, f func(v any)) { c.frameQueued = f }
+
+// The seams below, except SetSaveIDErr, must be set before the fixture
+// serves any request.
+
+// SetGateWait makes every authority call f with the caller's login just
+// before it takes the gate's read side.
+func SetGateWait(c *Chat, f func(login string)) { c.gateWait = f }
+
+// SetCallerBuilt makes every authority call f once it is built, under the
+// gate.
+func SetCallerBuilt(c *Chat, f func(login string, caller agent.Caller, err error)) { c.callerBuilt = f }
+
+// SetAfterBump makes every policy transition call f after its durable bump
+// and before it applies its change, with the write side held.
+func SetAfterBump(c *Chat, f func()) { c.afterBump = f }
+
+// SetLockWait makes every policy transition call f just before it takes the
+// gate's write side.
+func SetLockWait(c *Chat, f func()) { c.lockWait = f }
+
+// SetBeforeHandoff makes every chat socket's writer call f after a
+// protected frame passed its check, with the gate's read side held, just
+// before the write; SetAfterHandoff after the write returned, just before
+// the read side is released.
+func SetBeforeHandoff(c *Chat, f func()) { c.beforeHandoff = f }
+
+// SetAfterHandoff: see SetBeforeHandoff.
+func SetAfterHandoff(c *Chat, f func()) { c.afterHandoff = f }
+
+// SetSaveIDErr makes recording a machine identity fail with what f returns
+// (nil: recorded as usual).
+func SetSaveIDErr(c *Chat, f func(setup.MachineID) error) {
+	if f == nil {
+		c.saveIDErr.Store(nil)
+		return
+	}
+	c.saveIDErr.Store(&f)
+}
+
+// SetSessionCap sets the most live sessions one login may hold.
+func SetSessionCap(c *Chat, n int) { c.sessionCap = n }
+
+// GateFree reports whether nobody holds the gate on either side now.
+func GateFree(c *Chat) bool {
+	if !c.gate.TryLock() {
+		return false
+	}
+	c.gate.Unlock()
+	return true
+}
+
+// JournalClaim records a pending claim in c's journal, as a creation does
+// just before it claims: what a crash at that moment leaves behind.
+func JournalClaim(c *Chat, machine, key, account, owner string) error {
+	return c.claims.begin(pendingClaim{Machine: machine, Key: key, Account: account, Owner: owner})
+}
+
+// GateWriterWaiting reports whether a policy transition is waiting for, or
+// holds, the gate's write side (a waiting writer makes TryRLock fail).
+func GateWriterWaiting(c *Chat) bool {
+	if c.gate.TryRLock() {
+		c.gate.RUnlock()
+		return false
+	}
+	return true
+}
+
+// SetCommitGateWait makes the thread manager's commit gate call f just
+// before it takes the gate's read side: after a command was decided and
+// before anything of it is committed.
+func SetCommitGateWait(c *Chat, f func()) { c.commitGateWait = f }
+
+// SetBeforeIDSave makes every verification call f with the host after its
+// remote lookup, just before it takes the write side to save what it found.
+func SetBeforeIDSave(c *Chat, f func(host string)) { c.beforeIDSave = f }
+
+// SetMarkerErr makes writing a quarantine marker fail with what f returns
+// (nil: as normal). Safe while the hub runs.
+func SetMarkerErr(c *Chat, f func(host string) error) {
+	if f == nil {
+		c.markerErr.Store(nil)
+		return
+	}
+	c.markerErr.Store(&f)
+}

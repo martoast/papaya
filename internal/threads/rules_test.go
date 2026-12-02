@@ -289,7 +289,7 @@ func TestDecisionBatchChecksPendingAndProcess(t *testing.T) {
 		t.Fatalf("%d decision batches", len(spy.decisions))
 	}
 	b := spy.decisions[0]
-	if !slices.Equal(b.ExpectPending, []string{req.ID}) || b.ExpectProc != "run1.1" || req.Proc != "run1.1" || b.ExpectPolicy != 0 {
+	if !slices.Equal(b.ExpectPending, []string{req.ID}) || b.ExpectProc != "run1.1" || req.Proc != "run1.1" || b.ExpectPolicy != alice.Policy {
 		t.Fatalf("checks: pending %v proc %q policy %d (request proc %q)", b.ExpectPending, b.ExpectProc, b.ExpectPolicy, req.Proc)
 	}
 	if len(b.Requests) != 1 {

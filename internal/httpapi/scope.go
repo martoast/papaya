@@ -83,14 +83,23 @@ func (s *Server) isTeamMember(owner string) bool {
 
 // sees reports whether the caller may reach sess.
 func (s *Server) sees(sc scope, sess *hub.Session) bool {
+	return s.seesOwned(sc, sess.Owner, sess.Host)
+}
+
+// seesOwned is the one visibility rule of Papaya, for anything owned by a
+// login on a machine: a terminal tab and a chat thread alike
+// (docs/chat/09-teams.md 9.1). A member reaches only their own, and only on
+// a machine that is still one of theirs; an admin reaches their own and the
+// team members', never another admin's.
+func (s *Server) seesOwned(sc scope, owner, host string) bool {
 	if sc.member {
-		if sess.Owner != sc.user {
+		if owner != sc.user {
 			return false
 		}
-		_, ok := s.machine(sc, sess.Host)
+		_, ok := s.machine(sc, host)
 		return ok
 	}
-	return sess.Owner == sc.user || s.isTeamMember(sess.Owner)
+	return owner == sc.user || s.isTeamMember(owner)
 }
 
 // sessionsFor lists the tabs the caller may reach. An admin's own come first,

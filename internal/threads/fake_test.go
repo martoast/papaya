@@ -701,6 +701,8 @@ type harness struct {
 	adapter agent.Adapter
 	backoff time.Duration // wait before every reconnect attempt
 	timers  *fakeTimers   // the manager's deadlines: they fire only when the test says
+	// commitGate is the manager's Config.CommitGate (nil: none).
+	commitGate func(context.Context) (func(), bool)
 }
 
 func newHarness(t *testing.T) *harness {
@@ -721,8 +723,9 @@ func (h *harness) newManager() *Manager {
 	m := New(Config{
 		Store: h.st, Adapters: map[string]agent.Adapter{agent.KindClaude: h.adapter}, Runners: h.r,
 		Now: func() int64 { return testNow }, NewID: h.newID,
-		Backoff:  func(int) time.Duration { return h.backoff },
-		NewTimer: h.timers.newTimer,
+		Backoff:    func(int) time.Duration { return h.backoff },
+		NewTimer:   h.timers.newTimer,
+		CommitGate: h.commitGate,
 	})
 	h.t.Cleanup(m.Close)
 	return m

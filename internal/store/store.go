@@ -16,6 +16,11 @@ var (
 	// name, a row for another thread, a cursor for another thread, a receipt
 	// with a different payload).
 	ErrConflict = errors.New("store: conflict")
+	// ErrExpired: a batch carried a commit-boundary deadline (Batch.NotAfter)
+	// and the store's clock, read inside the transaction, was past it. Nothing
+	// of the batch was written, its receipt included. It is distinct from
+	// ErrConflict: what was stored did not change, the caller's time ran out.
+	ErrExpired = errors.New("store: authority expired before the commit")
 )
 
 // ReplayOutcome says whether a replay from a cursor is complete.
@@ -106,6 +111,16 @@ type Batch struct {
 	// caller was authorised under that version, and a revocation committed
 	// since makes the batch fail with ErrConflict rather than apply.
 	ExpectPolicy int64
+	// NotAfter, when non-zero, is the last moment (unix milliseconds) at which
+	// the batch may commit. The store reads its own clock inside the
+	// transaction, after every other check has been made and before anything
+	// is written; if that clock is past NotAfter the whole batch is refused
+	// with ErrExpired and nothing is written. Equal is allowed. A decision
+	// whose authority comes from a person session sets it to the session's
+	// end, so a session that expires by the clock alone (no policy change)
+	// between the decision and the commit cannot commit
+	// (docs/chat/12-review-resolutions.md T6).
+	NotAfter int64
 	// Receipt, when set, is stored with the batch: the record that a browser
 	// command was handled, and its result, exist exactly when its effects do.
 	// If a receipt with the same principal and client id is already stored the

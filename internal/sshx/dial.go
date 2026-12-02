@@ -73,6 +73,35 @@ type Dialer interface {
 //     approval URL as a prompt rather than a real challenge.
 //  3. public key from PAPAYA_KEY_PATH, for hosts not running Tailscale SSH.
 func Dial(ctx context.Context, d Dialer, host, user string, cfg Config) (*ssh.Client, error) {
+	return DialVerified(ctx, d, host, user, cfg, nil)
+}
+
+// ConnVerifier checks one connection against an identity its caller already
+// verified: remote is the address the connection actually reached, hostKey
+// the host key the server presented on it. It runs during the handshake,
+// after the configured host-key trust accepted the key and before any
+// authentication or use; a non-nil error refuses the connection.
+type ConnVerifier func(ctx context.Context, remote net.Addr, hostKey ssh.PublicKey) error
+
+// EndpointRefusedError is the error of a connection its ConnVerifier
+// refused. The connection was closed before anything was sent on it.
+type EndpointRefusedError struct {
+	Host   string // the host as dialled
+	Remote string // the address the connection reached
+	Err    error  // the verifier's reason
+}
+
+func (e *EndpointRefusedError) Error() string {
+	return fmt.Sprintf("the endpoint reached for %s (%s) is not the verified one: %v", e.Host, e.Remote, e.Err)
+}
+
+func (e *EndpointRefusedError) Unwrap() error { return e.Err }
+
+// DialVerified is Dial with an optional per-connection verifier: when verify
+// is not nil it is run on the connection being established, before it is
+// returned, and a refusal closes the connection and returns an
+// *EndpointRefusedError. A nil verify is exactly Dial.
+func DialVerified(ctx context.Context, d Dialer, host, user string, cfg Config, verify ConnVerifier) (*ssh.Client, error) {
 	addr := net.JoinHostPort(host, "22")
 
 	conn, err := d.DialContext(ctx, "tcp", addr)
@@ -84,6 +113,20 @@ func Dial(ctx context.Context, d Dialer, host, user string, cfg Config) (*ssh.Cl
 	if err != nil {
 		conn.Close()
 		return nil, err
+	}
+	var refused *EndpointRefusedError
+	if verify != nil {
+		trusted := hkcb
+		hkcb = func(hostname string, remote net.Addr, key ssh.PublicKey) error {
+			if err := trusted(hostname, remote, key); err != nil {
+				return err
+			}
+			if err := verify(ctx, remote, key); err != nil {
+				refused = &EndpointRefusedError{Host: host, Remote: remote.String(), Err: err}
+				return refused
+			}
+			return nil
+		}
 	}
 
 	timeout := cfg.DialTimeout
@@ -145,6 +188,9 @@ func Dial(ctx context.Context, d Dialer, host, user string, cfg Config) (*ssh.Cl
 	c, chans, reqs, err := ssh.NewClientConn(conn, addr, cc)
 	if err != nil {
 		conn.Close()
+		if refused != nil {
+			return nil, refused
+		}
 
 		// A handshake that stalls rather than failing has a specific and common
 		// cause worth naming: a Tailscale SSH policy whose action is "check"

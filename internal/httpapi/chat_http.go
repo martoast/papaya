@@ -1,0 +1,486 @@
+package httpapi
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"log"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/martoast/papaya/internal/agent"
+	"github.com/martoast/papaya/internal/store"
+	"github.com/martoast/papaya/internal/threads"
+)
+
+// Every id in a chat request is resolved to its thread and owner on the
+// server, and checked against the caller's scope, before anything is read or
+// returned (docs/chat/12-review-resolutions.md T2). A thread, item or cursor
+// the caller may not see answers exactly as a missing one does.
+
+// storeAllThreads lists every thread, archived and settled included.
+var storeAllThreads = store.ThreadFilter{IncludeArchived: true, IncludeSettled: true}
+
+// notFoundBody is the one answer for "missing" and "not yours".
+const notFoundBody = "not found"
+
+// chatSees is the visibility rule of chat, which is the terminal rule
+// (seesOwned): a member sees their own threads while the thread's machine is
+// still one of theirs; an admin sees their own and the team members' threads,
+// never another admin's. The thread manager's own check is looser (owner or
+// any admin), so every chat route and socket command applies this one before
+// it calls the manager.
+func (s *Server) chatSees(sc scope, t agent.Thread) bool {
+	if sc.user == "" || t.Owner == "" {
+		return false
+	}
+	if isTargetKey(t.Machine) {
+		// The thread's machine is a verified identity: a member sees it
+		// while one of their machines is recorded as that identity.
+		if sc.member {
+			return t.Owner == sc.user && s.memberHasTarget(sc, t.Machine)
+		}
+		return s.seesOwned(sc, t.Owner, "")
+	}
+	return s.seesOwned(sc, t.Owner, t.Machine)
+}
+
+// memberHasTarget reports whether one of a member's machines is recorded with
+// the verified identity key target.
+func (s *Server) memberHasTarget(sc scope, target string) bool {
+	for _, name := range sc.machines {
+		if m, ok := s.recordedID(s.preciseHost(name)); ok && claimKey(m) == target {
+			return true
+		}
+	}
+	return false
+}
+
+// visibleThread resolves a thread id for sc. found=false means "answer as
+// missing"; err is a storage failure.
+func (s *Server) visibleThread(ctx context.Context, sc scope, id string) (agent.Thread, bool, error) {
+	if id == "" {
+		return agent.Thread{}, false, nil
+	}
+	t, err := s.chat.opts.Store.GetThread(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return agent.Thread{}, false, nil
+	}
+	if err != nil {
+		return agent.Thread{}, false, err
+	}
+	if !s.chatSees(sc, t) {
+		return agent.Thread{}, false, nil
+	}
+	return t, true, nil
+}
+
+// sidebar is what the shell snapshot and GET /api/threads show: the threads
+// sc may see, newest activity first, and the watermark the list was read at.
+func (s *Server) sidebar(ctx context.Context, sc scope) ([]agent.Thread, int64, error) {
+	all, err := s.chat.opts.Store.ListThreads(ctx, storeAllThreads)
+	if err != nil {
+		return nil, 0, err
+	}
+	// The watermark is the newest sequence of any thread, seen or not: every
+	// event committed after this read has a higher one, so a poll from here
+	// misses nothing.
+	var seq int64
+	out := []agent.Thread{}
+	for _, t := range all {
+		seq = max(seq, t.LastSeq)
+		if t.ArchivedAt == 0 && s.chatSees(sc, t) {
+			out = append(out, t)
+		}
+	}
+	slices.SortFunc(out, func(a, b agent.Thread) int {
+		return cmp.Or(cmp.Compare(b.UpdatedAt, a.UpdatedAt), cmp.Compare(a.ID, b.ID))
+	})
+	return out, seq, nil
+}
+
+// machinesFor is the machine list of the sidebar: the host picker's own list
+// (GET /api/hosts), with every scope rule it applies, as agent.Machine rows.
+// It runs that handler on r rather than restating its rules here.
+func (s *Server) machinesFor(r *http.Request) []agent.Machine {
+	rec := httptest.NewRecorder()
+	s.listHosts(rec, r)
+	out := []agent.Machine{}
+	if rec.Code != http.StatusOK {
+		return out
+	}
+	var hosts []Host
+	if err := json.Unmarshal(rec.Body.Bytes(), &hosts); err != nil {
+		log.Printf("chat: read the host list: %v", err)
+		return out
+	}
+	for _, h := range hosts {
+		out = append(out, agent.Machine{Name: h.Name, Online: h.Online})
+	}
+	return out
+}
+
+// ThreadList is GET /api/threads: the shell snapshot for a client with no
+// socket.
+type ThreadList struct {
+	Seq      int64           `json:"seq"`
+	Threads  []agent.Thread  `json:"threads"`
+	Machines []agent.Machine `json:"machines"`
+}
+
+func (s *Server) listThreads(w http.ResponseWriter, r *http.Request) {
+	f, ok := factsOf(r)
+	if !ok {
+		writeError(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	sc, err := s.scopeFor(f)
+	if err != nil {
+		writeError(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	ts, seq, err := s.sidebar(r.Context(), sc)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not read the threads")
+		return
+	}
+	writeJSON(w, http.StatusOK, ThreadList{Seq: seq, Threads: ts, Machines: s.machinesFor(r)})
+}
+
+// createThreadRequest is the body of POST /api/threads.
+type createThreadRequest struct {
+	Machine  string `json:"machine"`
+	SSHUser  string `json:"sshUser"`
+	Cwd      string `json:"cwd"`
+	Agent    string `json:"agent"`
+	Name     string `json:"name"`
+	Model    string `json:"model"`
+	PermMode string `json:"permMode"`
+}
+
+func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
+	f, ok := factsOf(r)
+	if !ok {
+		writeError(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	var req createThreadRequest
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+	req.Machine, req.SSHUser, req.Cwd = strings.TrimSpace(req.Machine), strings.TrimSpace(req.SSHUser), strings.TrimSpace(req.Cwd)
+	switch {
+	case req.Machine == "" || req.Cwd == "":
+		writeError(w, http.StatusBadRequest, "machine and cwd are required")
+		return
+	case req.Agent != agent.KindClaude:
+		writeError(w, http.StatusBadRequest, "agent must be claude")
+		return
+	case req.PermMode != "" && req.PermMode != agent.ModePlan && agent.ModeRank(req.PermMode) == 0:
+		writeError(w, http.StatusBadRequest, "unknown permMode")
+		return
+	case req.PermMode == agent.ModePlan && !planModeAvailable():
+		// A well-formed request for what the pilot does not offer (see
+		// chat_caps.go): refused before anything is resolved or written.
+		writeError(w, http.StatusUnprocessableEntity, errPlanModeUnavailable)
+		return
+	case len(req.Name) > 64 || len(req.Model) > 128 || len(req.Cwd) > 4096 || strings.ContainsAny(req.Cwd+req.Name+req.Model, "\x00\r\n"):
+		writeError(w, http.StatusBadRequest, "a field is too long or holds a control character")
+		return
+	}
+	c := s.chat
+	ctx := r.Context()
+	caller, sc, err := s.callerOf(ctx, f, sessionToken(r))
+	if err != nil {
+		writeError(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	host, acct, code, msg := s.threadTarget(sc, req)
+	if code != 0 {
+		writeError(w, code, msg)
+		return
+	}
+	// Above auto is authority-bearing (12 T1). The manager checks this as
+	// well; it is refused here before anything is resolved or claimed.
+	full := agent.ModeRank(req.PermMode) > agent.ModeRank(agent.ModeAuto)
+	if full && !caller.MayApprove(c.now().UnixMilli()) {
+		writeError(w, http.StatusForbidden, errFullNeedsApprover)
+		return
+	}
+	// A name the owner already uses on a live thread would make the creation
+	// fail after the claim below; it is refused before anything is written.
+	if req.Name != "" {
+		taken, err := s.nameTaken(ctx, caller.Login, req.Name)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "could not read the threads")
+			return
+		}
+		if taken {
+			writeError(w, http.StatusBadRequest, "you already have an agent with that name")
+			return
+		}
+	}
+	// One stable target identity (12 T3): the claim, the account's
+	// resolution and the thread's execution target all use the canonical
+	// target of the machine's verified identity, never the spelling typed.
+	// A machine whose identity is not verified is quarantined.
+	canon, id, err := s.canonicalTarget(ctx, host)
+	if err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	// The thread's execution target is the verified identity itself, never a
+	// name (chat_target.go).
+	target := claimKey(id)
+	// One owner per machine account, keyed by the EFFECTIVE OS identity
+	// there, so two names for one account are one claim. It is resolved over
+	// a connection checked against the verified identity on the connection
+	// itself; one that reaches another machine quarantines it and nothing is
+	// sent. When the identity cannot be resolved nothing is created and
+	// nothing is claimed: falling back to the typed name would let a second
+	// name escape its owner.
+	uid, code, err := s.resolveAccount(ctx, target, acct)
+	if err != nil {
+		log.Printf("chat: refused a thread on %s: the account's identity is unknown: %v", canon, err)
+		writeError(w, code, err.Error())
+		return
+	}
+	// An account another person's terminal tabs already use is shared: chat
+	// is refused there (12 T3, final).
+	if msg := s.sharedAccount(ctx, caller.Login, canon, target, acct, uid); msg != "" {
+		writeError(w, http.StatusConflict, msg)
+		return
+	}
+
+	// The remote lookups above took time, during which the caller's
+	// authority may have been revoked. Everything is authorised again with a
+	// caller built now, under the gate's read side, which is held across
+	// the claim and the creation (12 T7): no policy change can land between
+	// this check and the thread existing.
+	c.gate.RLock()
+	defer c.gate.RUnlock()
+	now, sc, err := s.callerOfLocked(ctx, f, sessionToken(r))
+	if err != nil {
+		writeError(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	if now.Policy != caller.Policy {
+		writeError(w, http.StatusForbidden, errAccessChanged)
+		return
+	}
+	if h2, a2, code, _ := s.threadTarget(sc, req); code != 0 || h2 != host || a2 != acct {
+		writeError(w, http.StatusForbidden, errAccessChanged)
+		return
+	}
+	if full && !now.MayApprove(c.now().UnixMilli()) {
+		writeError(w, http.StatusForbidden, errFullNeedsApprover)
+		return
+	}
+	caller = now
+
+	// The claim is the last step that can refuse. The journal records it
+	// until its thread exists, so a claim stranded by a failure (or a crash)
+	// is reported (chat_claims.go). The holder is never told: it would name
+	// another person.
+	// The identity must still be the verified one: a quarantine since the
+	// lookup above refuses the claim.
+	if cur, ok := s.recordedID(id.Host); !ok || cur.Changed || !cur.SameEndpoint(id) || c.isLatched(id.Host) {
+		writeError(w, http.StatusConflict, errQuarantined{canon}.Error())
+		return
+	}
+	key := target
+	p := pendingClaim{Machine: target, Key: key, Account: uid, Owner: caller.Login, At: c.now().UnixMilli()}
+	if err := c.claims.begin(p); err != nil {
+		log.Printf("chat: claim journal: %v", err)
+		writeError(w, http.StatusInternalServerError, "could not claim the account")
+		return
+	}
+	_, claimed, err := c.opts.Store.ClaimMachineAccount(ctx, key, uid, caller.Login)
+	if err != nil || !claimed {
+		c.claims.end(p)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "could not claim the account")
+		} else {
+			writeError(w, http.StatusConflict, "that account on that machine belongs to someone else; use another account")
+		}
+		return
+	}
+	// The machine hosts an agent from now on: a worker from now on.
+	c.addThreadHost(target)
+	// The read side is held here: the manager's commit gate must not take it
+	// again (Chat.CommitGate).
+	t, err := c.opts.Threads.CreateThread(withReadSideHeld(ctx), caller, threads.ThreadSpec{
+		Name: req.Name, Machine: target, SSHUser: acct, Cwd: req.Cwd, Agent: req.Agent, Model: req.Model, PermMode: req.PermMode,
+	})
+	if err != nil {
+		c.claimFailed(ctx, p)
+	}
+	switch {
+	case errors.Is(err, threads.ErrForbidden):
+		writeError(w, http.StatusForbidden, "forbidden")
+		return
+	case errors.Is(err, threads.ErrInvalid):
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, "could not create the thread")
+		return
+	}
+	c.claims.end(p)
+	writeJSON(w, http.StatusCreated, t)
+}
+
+// Refusals of a thread creation.
+const (
+	errFullNeedsApprover = "full access needs an enrolled device with an active session"
+	errAccessChanged     = "your access changed while the thread was being set up; retry"
+)
+
+// resolveAccount resolves the effective identity of acct on target over a
+// checked connection (DialTarget). code is the HTTP status of a refusal: 409
+// for a quarantined target, 503 otherwise.
+func (s *Server) resolveAccount(ctx context.Context, target, acct string) (uid string, code int, err error) {
+	conn, err := s.dialTarget(ctx, target, acct)
+	if err != nil {
+		var q errQuarantined
+		if errors.As(err, &q) {
+			return "", http.StatusConflict, err
+		}
+		return "", http.StatusServiceUnavailable, err
+	}
+	defer conn.Close()
+	uid, err = s.chat.opts.Accounts.EffectiveUser(ctx, conn)
+	if err == nil && strings.TrimSpace(uid) == "" {
+		err = errors.New("the machine reported no identity for that account")
+	}
+	if err != nil {
+		return "", http.StatusServiceUnavailable, err
+	}
+	return uid, 0, nil
+}
+
+// threadTarget applies the machine and account rules of terminal tabs,
+// unchanged (scope.go), to a creation: a member only on their machines, as
+// the account each is set up with. code is 0 when it passes.
+func (s *Server) threadTarget(sc scope, req createThreadRequest) (host, acct string, code int, msg string) {
+	host, acct, msg, ok := s.memberTarget(sc, req.Machine, req.SSHUser)
+	if !ok {
+		return "", "", http.StatusForbidden, msg
+	}
+	if acct == "" {
+		acct = s.sshUserFor(host)
+	}
+	if acct == "" {
+		return "", "", http.StatusBadRequest, noAccountMessage(host)
+	}
+	if s.opts.HostAllowed != nil && !s.opts.HostAllowed(host) {
+		return "", "", http.StatusForbidden, "that host is not permitted"
+	}
+	if s.opts.SSHUserAllowed != nil && !s.opts.SSHUserAllowed(acct) {
+		return "", "", http.StatusForbidden, "that remote user is not permitted"
+	}
+	return host, acct, 0, ""
+}
+
+// nameTaken reports whether owner already has a live thread called name, as
+// the store's uniqueness rule counts it (per owner, not archived, any case).
+func (s *Server) nameTaken(ctx context.Context, owner, name string) (bool, error) {
+	ts, err := s.chat.opts.Store.ListThreads(ctx, store.ThreadFilter{Owners: []string{owner}, IncludeSettled: true})
+	if err != nil {
+		return false, err
+	}
+	for _, t := range ts {
+		if t.Owner == owner && t.ArchivedAt == 0 && strings.EqualFold(t.Name, name) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// HistoryPage is GET /api/threads/{id}/history.
+type HistoryPage struct {
+	Items      []agent.Item `json:"items"`
+	NextCursor string       `json:"nextCursor,omitempty"`
+}
+
+func (s *Server) threadHistory(w http.ResponseWriter, r *http.Request) {
+	f, ok := factsOf(r)
+	if !ok {
+		writeError(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	sc, err := s.scopeFor(f)
+	if err != nil {
+		writeError(w, http.StatusNotFound, notFoundBody)
+		return
+	}
+	// Visibility first: nothing about a hidden thread, not even whether its
+	// parameters parse, is answered differently from a missing one.
+	t, found, err := s.visibleThread(r.Context(), sc, r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not read the thread")
+		return
+	}
+	if !found {
+		writeError(w, http.StatusNotFound, notFoundBody)
+		return
+	}
+	limit := 50
+	if v := r.URL.Query().Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 {
+			writeError(w, http.StatusBadRequest, "limit must be a positive number")
+			return
+		}
+		limit = min(n, maxHistoryPage)
+	}
+	items, next, err := s.chat.opts.Store.ListItems(r.Context(), t.ID, limit, r.URL.Query().Get("cursor"))
+	if err != nil {
+		// The store refuses a cursor of another thread (and a malformed one).
+		// It is answered as a missing thread, so a cursor tells nothing about
+		// the thread it came from.
+		writeError(w, http.StatusNotFound, notFoundBody)
+		return
+	}
+	if items == nil {
+		items = []agent.Item{}
+	}
+	writeJSON(w, http.StatusOK, HistoryPage{Items: items, NextCursor: next})
+}
+
+func (s *Server) getItem(w http.ResponseWriter, r *http.Request) {
+	f, ok := factsOf(r)
+	if !ok {
+		writeError(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	sc, err := s.scopeFor(f)
+	if err != nil {
+		writeError(w, http.StatusNotFound, notFoundBody)
+		return
+	}
+	it, err := s.chat.opts.Store.GetItem(r.Context(), r.PathValue("id"))
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, notFoundBody)
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not read the item")
+		return
+	}
+	if _, found, err := s.visibleThread(r.Context(), sc, it.ThreadID); err != nil {
+		writeError(w, http.StatusInternalServerError, "could not read the thread")
+		return
+	} else if !found {
+		writeError(w, http.StatusNotFound, notFoundBody)
+		return
+	}
+	writeJSON(w, http.StatusOK, it)
+}
