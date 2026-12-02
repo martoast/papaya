@@ -11,7 +11,7 @@ QA tracking starts at `7063cc1`. States track package review progress, including
 | B1 | accepted |
 | B2 | changes requested |
 | B3 | not started |
-| B4 | changes requested |
+| B4 | accepted |
 | B5 | accepted |
 | B6 | changes requested |
 | B7 | not started |
@@ -63,3 +63,5 @@ B6 `c454efd` needs changes in full-access command gating, mode-change dispatch, 
 UI `59914f0` (U1–U3) needs changes to production fixture gating, subscription lifecycle, touch targets and checklist evidence. The Markdown rendering approach is accepted.
 
 B6 revision `50bf3d0` remains under changes requested. Direct full-access Send and quiet cursor persistence pass review. Remaining issues are timed-out mode handoff, unexpected mode persistence, Fatal fencing before storage commit, and replay before restarting a stopped runner.
+
+B4 `e0dc1fc` is accepted. B2 `555f13c` remains under changes requested because mixed or changing process inspection can still authorize a group signal or confirm Stop.
