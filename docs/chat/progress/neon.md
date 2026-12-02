@@ -87,15 +87,17 @@ Addressed every finding in `origin/chat-qa:docs/chat/reviews/chat-infra-7871ce3.
       - Command: `flock /tmp/papaya-chat-build.lock nice -n 15 docker run --rm --cpus 1.5 -e GOFLAGS=-buildvcs=false -e GOCACHE=/cache/build -e GOMODCACHE=/cache/mod -v papaya-chat-gocache:/cache -v "$PWD":/src -w /src golang:1.26 sh -c 'gofmt -l cmd internal test | head; go build ./... && GOOS=darwin GOARCH=arm64 go build -o /dev/null ./cmd/papaya-runner/ && go vet ./cmd/papaya-runner/... && go test -race -count=1 ./cmd/papaya-runner/... && go test -count=1 ./test/arch/... && go test -race -count=1 ./internal/hub/... ./internal/sshx/...'`
       - Result of each run: `gofmt -l` empty, linux and darwin/arm64 builds and vet clean; exit status `0`. Runs: runner 4.929s / 4.962s / 4.956s. Last run: `ok cmd/papaya-runner 4.956s`, `ok test/arch 0.224s`, `ok internal/hub 1.067s`, `ok internal/sshx 8.391s`, exit `0`.
 
-- **B3 (`test/fakeagent`) — isolated candidate on `chat-infra-b3` (code commit `4f2156d`, based on `origin/chat` `f972bba`):**
-  - Implemented `test/fakeagent/main.go` and `test/fakeagent/fakeagent_test.go`:
-    - Replays recorded Claude Code `stream-json` sessions from `internal/agent/claude/testdata/` (`01-plain-tool.ndjson`, `02-approve.ndjson`, etc.), patching live `request_id` on `control_response`, `command_uuid` on `command_lifecycle`, and `session_id` when `--session-id`/`--resume` is passed; pauses at `can_use_tool` for live `control_response`; synthesizes valid `control_response` / turns for out-of-band requests or when no fixture is given.
-    - Tolerates standard Claude CLI flags from `internal/agent/claude/launch.go`.
-    - Supports fault-injection switches (flags or `FAKEAGENT_*` env): `--delay`, `--fast`, `--slow-boot`, `--crash-after` / `--crash-code`, and `--hang-stop` (traps `SIGINT`/`SIGTERM` until `SIGKILL`).
-  - Verification evidence (tested on `4f2156d`, uncached `-count=1`, behind `/tmp/papaya-chat-build.lock`):
-    - Command: `docker run --rm --cpus 1.5 -e GOFLAGS=-buildvcs=false -e GOCACHE=/cache/build -e GOMODCACHE=/cache/mod -v papaya-chat-gocache:/cache -v "$PWD":/src -w /src golang:1.26 sh -c 'go vet ./test/fakeagent/... && go test -race -count=1 -timeout 60s -v ./test/fakeagent/... && go test -count=1 -timeout 60s -v ./test/arch/...'`
-    - Results: `go vet` clean; `PASS` (`ok github.com/martoast/papaya/test/fakeagent 1.719s`, all 4 suites); `PASS` (`ok github.com/martoast/papaya/test/arch 0.273s`, all 7 arch tests)
+- **B2 fix (`cmd/papaya-runner`) — ready-pipe fd-3 CLOEXEC & bounded `start` read on `chat-infra-b2fix` (merged `670a583`):**
+  - `cmdServe` (`cmd/papaya-runner/main.go`): calls `syscall.CloseOnExec(3)` before wrapping fd 3 so the spawned agent child never inherits the ready pipe write end.
+  - `cmdStart` (`cmd/papaya-runner/main.go`): uses bounded single-line `readLineLimited(bufio.NewReaderSize(pr, 4096), 64<<10)` instead of `io.ReadAll(pr)` so `start` returns as soon as `_serve` writes the ready frame.
+  - Regression test (`cmd/papaya-runner/runner_test.go`): `TestStartReturnsPromptlyAndAgentInheritsOnlyStdioFDs` builds the real `papaya-runner`, runs `start` with a long-lived agent under a 5 s deadline, and inspects `/proc/<agentPid>/fd` on Linux to assert the agent inherits ONLY `["0", "1", "2"]` (no ready pipe, `runner.sock`, `runner.lock`, or log files).
+  - Verification evidence (tested on `59a978f`, uncached `-count=1`, behind `/tmp/papaya-chat-build.lock`):
+    - Command: `docker run --rm --cpus 1.5 -e GOFLAGS=-buildvcs=false -e GOCACHE=/cache/build -e GOMODCACHE=/cache/mod -v papaya-chat-gocache:/cache -v "$PWD":/src -w /src golang:1.26 sh -c 'go vet ./cmd/papaya-runner/... && go test -race -count=1 -timeout 60s -v ./cmd/papaya-runner/... && go test -count=1 -timeout 60s -v ./test/arch/...'`
+    - Results: `go vet` clean; `PASS` (`ok github.com/martoast/papaya/cmd/papaya-runner 6.170s`, incl. `TestStartReturnsPromptlyAndAgentInheritsOnlyStdioFDs`); `PASS` (`ok github.com/martoast/papaya/test/arch 0.290s`, all 7 arch tests)
     - Exit status: `0`
+
+- **B3 (`test/fakeagent`) — rework on `chat-infra-b3` (code commit `e541dbc`, merged `origin/chat` `670a583`, supersedes `47f75c9`):**
+  - Addressed all 2 BLOCKING + 3 SHOULD findings from `origin/chat-qa:docs/chat/reviews/chat-infra-b3-47f75c9.md` (pending verification below).
 
 ## Blocked
 - None.
