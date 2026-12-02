@@ -1,0 +1,155 @@
+[
+  {
+    "check": "screenshots",
+    "viewport": "1280x800",
+    "input": "mouse",
+    "motion": "no-preference",
+    "files": [
+      "desktop-01-plain-answer.png",
+      "desktop-02-folded.png",
+      "desktop-02-unfolded.png",
+      "desktop-06-long-stream.png",
+      "desktop-07-more-items.png",
+      "desktop-09-hostile-markdown.png"
+    ]
+  },
+  {
+    "check": "screenshots",
+    "viewport": "390x844",
+    "input": "touch (coarse pointer)",
+    "motion": "no-preference",
+    "files": [
+      "touch-06-long-stream.png",
+      "touch-02-unfolded.png"
+    ]
+  },
+  {
+    "check": "200% zoom",
+    "viewport": "640x400 CSS px, deviceScaleFactor 2 (1280x800 device px)",
+    "input": "none",
+    "motion": "no-preference",
+    "observed": {
+      "06-long-stream": {
+        "pageScrollsSideways": false,
+        "composerInView": true,
+        "codeScrollsInside": false,
+        "tableInsideColumn": true
+      },
+      "08-composer": {
+        "pageScrollsSideways": false,
+        "composerInView": true,
+        "codeScrollsInside": null,
+        "tableInsideColumn": null
+      }
+    },
+    "files": [
+      "zoom200-06-long-stream.png",
+      "zoom200-08-composer.png"
+    ]
+  },
+  {
+    "check": "keyboard and focus",
+    "viewport": "1280x800",
+    "input": "keyboard only (Tab, Enter, Space)",
+    "motion": "no-preference",
+    "observed": {
+      "tabStopsInChat": [
+        "button.chat-toggle \"Worked for 20 s, 7 steps\"",
+        "button.chat-path \"app/Models/Invoice.php:43\"",
+        "button.chat-toggle \"›1 file changed+1−1\"",
+        "textarea.chat-input \"Message Robin\"",
+        "select.chat-pick-model \"Defaultclaude-opus-5-5OpusSonn\"",
+        "select.chat-pick-mode \"SupervisedAccept editsAutoFull\"",
+        "button.chat-toggle \"Worked for 20 s, 7 steps\""
+      ],
+      "withoutVisibleRing": [
+        {
+          "what": "textarea.chat-input \"Message Robin\"",
+          "outline": "none 3px",
+          "focusVisible": true
+        }
+      ],
+      "foldAfterEnter": "true",
+      "foldAfterSpace": "false"
+    },
+    "files": [
+      "keyboard-02-focus.png"
+    ]
+  },
+  {
+    "check": "reduced motion",
+    "viewport": "1280x800",
+    "input": "none",
+    "motion": "reduce vs no-preference",
+    "observed": {
+      "runningAnimationsReduced": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "whichReduced": [],
+      "runningAnimationsNormal": [
+        3,
+        4,
+        3,
+        2,
+        3,
+        2,
+        2,
+        2,
+        2,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        2,
+        2,
+        2,
+        2,
+        4,
+        3,
+        4,
+        4,
+        1
+      ],
+      "whichNormal": [
+        "chat-pulse on .chat-status-dot",
+        "chat-fade on .chat-block.chat-block-new"
+      ]
+    }
+  },
+  {
+    "check": "motion recording",
+    "viewport": "1280x800",
+    "input": "none",
+    "motion": "no-preference",
+    "files": [
+      "motion-06-stream.webm"
+    ]
+  }
+]
