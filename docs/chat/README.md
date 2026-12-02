@@ -85,8 +85,9 @@ easier, safer or clearer?
 10. [Memory and speed](10-performance-memory.md): every limit, and the budgets the tests enforce.
 11. `11-accounts-models.md`: accounts, settings and model switching (being written).
 12. [Review resolutions](12-review-resolutions.md): decisions on the reviewer's blocking findings. **Overrides the other documents where they differ.**
-13. [T3 Code study](t3-study.md): what was read, with file references.
-14. `reviews/`: Neon's review of the first draft and its contract draft.
+13. [Agents that start agents](13-orchestration.md): helpers, teams proposed by an agent and approved by a person, templates. Draft for review.
+14. [T3 Code study](t3-study.md): what was read, with file references.
+15. `reviews/`: Neon's review of the first draft and its contract draft.
 
 ## Decisions taken in this plan
 
