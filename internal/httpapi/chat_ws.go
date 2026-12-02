@@ -1,0 +1,572 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log"
+	"net/http"
+	"sync"
+
+	"github.com/martoast/papaya/internal/agent"
+	"github.com/martoast/papaya/internal/hub"
+	"github.com/martoast/papaya/internal/store"
+	"github.com/martoast/papaya/internal/threads"
+)
+
+// The chat socket, GET /ws/chat (docs/chat/02-protocols.md section 2.3).
+//
+// One socket per browser tab carries the sidebar and every thread the page
+// shows. Frames are written only by the hub's socket writer (hub.Socket).
+// The agent.Caller is built again for every incoming frame, so a role
+// change, a device removed, a session that expired or a new policy version
+// applies to the very next command on a socket that is already open. Thread
+// subscriptions are checked against the policy again when it changes, on the
+// next frame in either direction.
+
+// ClosedLimit is the thread.closed code for a subscription refused because
+// the socket already follows maxThreadSubs threads.
+const ClosedLimit = "limit"
+
+// chatSocket is one open /ws/chat.
+type chatSocket struct {
+	s     *Server
+	c     *Chat
+	sock  *hub.Socket
+	req   *http.Request // the upgrade request: identity for the host list
+	facts connFacts
+	token []byte // the person-session token the socket was opened with
+
+	ctx    context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup // forwarders and the sidebar poller
+
+	mu    sync.Mutex
+	subs  map[string]*chatSub
+	shell *shellWatch
+
+	// What the subscriptions were last checked under (read loop only).
+	checkedGen    int64
+	checkedPolicy int64
+}
+
+// chatSub is one thread subscription of a socket.
+type chatSub struct {
+	threadID string
+	sub      *threads.Subscription
+	stop     chan struct{} // closed when the socket ends the subscription itself
+	stopOnce sync.Once
+	done     chan struct{} // closed when its forwarder has returned
+
+	// mu orders the subscription's last frame: a forwarded frame and the
+	// thread.closed that ends it are never sent out of order.
+	mu    sync.Mutex
+	ended bool
+	gen   int64 // policy generation the forwarder last checked under
+}
+
+type shellWatch struct {
+	stop chan struct{}
+	done chan struct{}
+}
+
+func (s *Server) serveChatWS(w http.ResponseWriter, r *http.Request) {
+	f, ok := factsOf(r)
+	if !ok {
+		writeError(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	// The chat socket carries approvals: a browser page of this origin only
+	// (12 T1), never a program that leaves Origin out.
+	if !s.browserOrigin(r) {
+		writeError(w, http.StatusForbidden, "this needs the Papaya page")
+		return
+	}
+	if _, err := s.scopeFor(f); err != nil {
+		writeError(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	c := s.chat
+	if c.ctx.Err() != nil {
+		writeError(w, http.StatusServiceUnavailable, "chat is shutting down")
+		return
+	}
+	c.sockets.Add(1)
+	defer c.sockets.Done()
+	sock, err := hub.UpgradeSocket(s.up, w, r, hub.SocketOptions{QueueFrames: c.opts.SocketQueueFrames, QueueBytes: c.opts.SocketQueueBytes})
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithCancel(c.ctx)
+	k := &chatSocket{s: s, c: c, sock: sock, req: r, facts: f, token: sessionToken(r), ctx: ctx, cancel: cancel, subs: map[string]*chatSub{}}
+	k.run()
+}
+
+// run reads commands until the socket ends, then ends everything of it and
+// waits for all of its goroutines.
+func (k *chatSocket) run() {
+	k.wg.Add(1)
+	go func() {
+		defer k.wg.Done()
+		select {
+		case <-k.ctx.Done():
+			k.sock.Close() // chat is closing
+		case <-k.sock.Done():
+			k.cancel() // a command waiting on the manager gives up
+		}
+	}()
+	for raw := range k.sock.Incoming() {
+		if !k.handle(raw) {
+			break
+		}
+	}
+	k.sock.Close()
+	k.cancel()
+	k.endAll()
+	k.wg.Wait()
+	k.sock.Wait()
+}
+
+func (k *chatSocket) send(v any) bool {
+	if k.sock.Send(v) {
+		return true
+	}
+	// Too slow, or gone: everything of this socket ends (run cleans up).
+	k.sock.Close()
+	return false
+}
+
+// handle carries out one frame. It returns false when the socket must end.
+func (k *chatSocket) handle(raw []byte) bool {
+	cmd, err := agent.DecodeCommand(raw)
+	if err != nil {
+		return k.send(agent.Ack{Type: agent.FrameAck, ClientID: looseClientID(raw), Code: threads.CodeInvalid, Error: err.Error()})
+	}
+	caller, sc, err := k.s.callerOf(k.ctx, k.facts, k.token)
+	if errors.Is(err, errNoLongerMember) {
+		return false
+	}
+	if err != nil {
+		return k.send(agent.Ack{Type: agent.FrameAck, ClientID: cmd.ClientID, Code: threads.CodeBusy, Error: "could not check who is calling; retry"})
+	}
+	k.recheck(caller.Policy)
+
+	switch cmd.Type {
+	case agent.CmdPing:
+		return k.send(struct {
+			Type string `json:"type"`
+		}{agent.FramePong})
+	case agent.CmdShellSubscribe:
+		return k.startShell(sc)
+	case agent.CmdThreadSubscribe:
+		return k.subscribe(caller, sc, cmd)
+	case agent.CmdThreadUnsubscribe:
+		k.unsubscribe(cmd.ThreadID)
+		return true
+	case agent.CmdOutputSubscribe, agent.CmdOutputUnsubscribe:
+		return k.send(agent.Ack{Type: agent.FrameAck, ClientID: cmd.ClientID, Code: threads.CodeInvalid, Error: "live output is not available yet"})
+	}
+	return k.send(k.do(caller, sc, cmd))
+}
+
+// looseClientID reads clientId from a frame that failed strict decoding, so
+// the refusal can name the command it answers.
+func looseClientID(raw []byte) string {
+	var probe struct {
+		ClientID string `json:"clientId"`
+	}
+	if json.Unmarshal(raw, &probe) != nil || len(probe.ClientID) > 200 {
+		return ""
+	}
+	return probe.ClientID
+}
+
+// do resolves every id of a state-changing command to its thread and checks
+// the caller may see it (12 T2), then hands it to the manager.
+func (k *chatSocket) do(caller agent.Caller, sc scope, cmd agent.ClientCommand) agent.Ack {
+	nack := func(code, msg string) agent.Ack {
+		return agent.Ack{Type: agent.FrameAck, ClientID: cmd.ClientID, Code: code, Error: msg}
+	}
+	st := k.c.opts.Store
+	threadID := cmd.ThreadID
+	if cmd.Type == agent.CmdRequestRespond {
+		req, err := st.GetRequest(k.ctx, cmd.RequestID)
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			return nack(threads.CodeNotFound, "no such request")
+		case err != nil:
+			return nack(threads.CodeBusy, "could not read the request; retry")
+		case threadID != "" && req.ThreadID != threadID:
+			return nack(threads.CodeNotFound, "no such request")
+		}
+		threadID = req.ThreadID
+	}
+	if cmd.Type == agent.CmdQueueEdit && cmd.RunID != "" {
+		run, err := st.GetRun(k.ctx, cmd.RunID)
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			return nack(threads.CodeNotFound, "no such run")
+		case err != nil:
+			return nack(threads.CodeBusy, "could not read the run; retry")
+		case threadID != "" && run.ThreadID != threadID:
+			return nack(threads.CodeNotFound, "no such run")
+		}
+		threadID = run.ThreadID
+	}
+	_, found, err := k.s.visibleThread(k.ctx, sc, threadID)
+	if err != nil {
+		return nack(threads.CodeBusy, "could not read the thread; retry")
+	}
+	if !found {
+		// Named after the id the command gave, so a request or run of a
+		// hidden thread answers exactly as a missing one.
+		switch {
+		case cmd.Type == agent.CmdRequestRespond:
+			return nack(threads.CodeNotFound, "no such request")
+		case cmd.Type == agent.CmdQueueEdit && cmd.RunID != "":
+			return nack(threads.CodeNotFound, "no such run")
+		}
+		return nack(threads.CodeNotFound, "no such thread")
+	}
+	ctx, cancel := context.WithTimeout(k.ctx, commandTimeout)
+	defer cancel()
+	return k.c.opts.Manager.Do(ctx, caller, cmd)
+}
+
+// ---- thread subscriptions ----
+
+func (k *chatSocket) closed(threadID, code, msg string) bool {
+	return k.send(agent.ClosedFrame{Type: agent.FrameThreadClosed, ThreadID: threadID, Code: code, Error: msg})
+}
+
+func (k *chatSocket) subscribe(caller agent.Caller, sc scope, cmd agent.ClientCommand) bool {
+	if _, found, err := k.s.visibleThread(k.ctx, sc, cmd.ThreadID); err != nil || !found {
+		return k.closed(cmd.ThreadID, threads.CodeNotFound, "")
+	}
+	// A second subscribe to the same thread starts it over: the old one ends
+	// first, so its last frame comes before the new snapshot.
+	k.unsubscribe(cmd.ThreadID)
+	k.mu.Lock()
+	n := len(k.subs)
+	k.mu.Unlock()
+	if n >= maxThreadSubs {
+		return k.closed(cmd.ThreadID, ClosedLimit, "a socket follows at most 32 threads")
+	}
+	ctx, cancel := context.WithTimeout(k.ctx, commandTimeout)
+	defer cancel()
+	sub, err := k.c.opts.Manager.Subscribe(ctx, caller, cmd.ThreadID, cmd.AfterSeq)
+	if err != nil {
+		msg := ""
+		if !errors.Is(err, threads.ErrNotFound) {
+			msg = "the thread could not be followed now; retry"
+		}
+		return k.closed(cmd.ThreadID, threads.CodeNotFound, msg)
+	}
+	cs := &chatSub{threadID: cmd.ThreadID, sub: sub, stop: make(chan struct{}), done: make(chan struct{}), gen: k.c.gen.Load()}
+	k.mu.Lock()
+	k.subs[cmd.ThreadID] = cs
+	k.mu.Unlock()
+	k.wg.Add(1)
+	go k.forward(cs)
+	return true
+}
+
+// forward moves one subscription's frames to the socket.
+func (k *chatSocket) forward(cs *chatSub) {
+	defer k.wg.Done()
+	defer close(cs.done)
+	for {
+		select {
+		case <-cs.stop:
+			return
+		case f, ok := <-cs.sub.Frames():
+			if !ok {
+				select {
+				case <-cs.stop:
+				default:
+					// The manager ended it: the subscriber fell too far
+					// behind (or the thread stopped). Resubscribing with the
+					// last seq resumes it.
+					k.end(cs, "behind")
+				}
+				return
+			}
+			if !k.forwardOne(cs, f) {
+				return
+			}
+		}
+	}
+}
+
+// forwardOne queues one frame of a subscription. Under the gate's read side
+// it first re-checks visibility if the policy changed since the last check,
+// so no frame is queued for someone a revocation has cut off (12 T7).
+func (k *chatSocket) forwardOne(cs *chatSub, f any) bool {
+	k.c.gate.RLock()
+	defer k.c.gate.RUnlock()
+	if g := k.c.gen.Load(); g != cs.gen {
+		if !k.stillVisible(cs.threadID) {
+			k.end(cs, "forbidden")
+			return false
+		}
+		cs.gen = g
+	}
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	if cs.ended {
+		return false
+	}
+	return k.send(f)
+}
+
+// end finishes a subscription. With a code, the browser is told why with
+// thread.closed; without one (an unsubscribe, the socket ending) it is not.
+// It never waits for the forwarder, which may be the caller.
+func (k *chatSocket) end(cs *chatSub, code string) {
+	k.mu.Lock()
+	if k.subs[cs.threadID] == cs {
+		delete(k.subs, cs.threadID)
+	}
+	k.mu.Unlock()
+	cs.stopOnce.Do(func() { close(cs.stop) })
+	cs.mu.Lock()
+	first := !cs.ended
+	cs.ended = true
+	if first && code != "" {
+		k.closed(cs.threadID, code, "")
+	}
+	cs.mu.Unlock()
+	cs.sub.Close()
+}
+
+func (k *chatSocket) unsubscribe(threadID string) {
+	k.mu.Lock()
+	cs := k.subs[threadID]
+	k.mu.Unlock()
+	if cs == nil {
+		return
+	}
+	k.end(cs, "")
+	<-cs.done
+}
+
+// endAll ends every subscription and the sidebar when the socket goes.
+func (k *chatSocket) endAll() {
+	k.mu.Lock()
+	all := make([]*chatSub, 0, len(k.subs))
+	for _, cs := range k.subs {
+		all = append(all, cs)
+	}
+	k.mu.Unlock()
+	for _, cs := range all {
+		k.end(cs, "")
+	}
+	k.stopShell()
+}
+
+// stillVisible re-reads the caller's scope and the thread, and reports
+// whether the thread is still theirs to see. Any failure answers no.
+func (k *chatSocket) stillVisible(threadID string) bool {
+	sc, err := k.s.scopeFor(k.facts)
+	if err != nil {
+		return false
+	}
+	_, found, err := k.s.visibleThread(k.ctx, sc, threadID)
+	return err == nil && found
+}
+
+// recheck re-checks every open subscription when the policy changed since
+// the last frame: the in-memory generation, or the store's version.
+func (k *chatSocket) recheck(policy int64) {
+	g := k.c.gen.Load()
+	if g == k.checkedGen && policy == k.checkedPolicy {
+		return
+	}
+	k.checkedGen, k.checkedPolicy = g, policy
+	k.mu.Lock()
+	all := make([]*chatSub, 0, len(k.subs))
+	for _, cs := range k.subs {
+		all = append(all, cs)
+	}
+	k.mu.Unlock()
+	for _, cs := range all {
+		if !k.stillVisible(cs.threadID) {
+			k.end(cs, "forbidden")
+		}
+	}
+}
+
+// ---- the sidebar ----
+
+// startShell sends the sidebar snapshot and follows it. The manager offers no
+// hook for "a thread changed", so the store's events are polled.
+func (k *chatSocket) startShell(sc scope) bool {
+	k.stopShell()
+	ts, seq, err := k.s.sidebar(k.ctx, sc)
+	if err != nil {
+		log.Printf("chat: sidebar: %v", err)
+		return true
+	}
+	policy, err := k.c.opts.Store.PolicyVersion(k.ctx)
+	if err != nil {
+		return true
+	}
+	st := &shellState{seq: seq, gen: k.c.gen.Load(), policy: policy, known: map[string]int64{}}
+	for _, t := range ts {
+		st.known[t.ID] = t.LastSeq
+	}
+	if !k.send(agent.ShellSnapshotFrame{Type: agent.FrameShellSnapshot, Seq: seq, Threads: ts, Machines: k.s.machinesFor(k.req)}) {
+		return false
+	}
+	sw := &shellWatch{stop: make(chan struct{}), done: make(chan struct{})}
+	k.mu.Lock()
+	k.shell = sw
+	k.mu.Unlock()
+	k.wg.Add(1)
+	go k.pollShell(sw, st)
+	return true
+}
+
+func (k *chatSocket) stopShell() {
+	k.mu.Lock()
+	sw := k.shell
+	k.shell = nil
+	k.mu.Unlock()
+	if sw != nil {
+		close(sw.stop)
+		<-sw.done
+	}
+}
+
+// shellState is what a sidebar poller knows.
+type shellState struct {
+	seq    int64            // the last event read
+	gen    int64            // the policy generation the list was made under
+	policy int64            // and the store's policy version
+	known  map[string]int64 // threads shown -> the LastSeq last sent
+}
+
+func (k *chatSocket) pollShell(sw *shellWatch, st *shellState) {
+	defer k.wg.Done()
+	defer close(sw.done)
+	t := k.c.opts.NewTicker(shellPollEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-sw.stop:
+			return
+		case <-k.ctx.Done():
+			return
+		case <-t.C():
+		}
+		if !k.pollOnce(st) {
+			k.sock.Close()
+			return
+		}
+	}
+}
+
+// pollOnce reads what changed since the last poll and sends the sidebar rows
+// that changed, under the gate's read side (12 T7). It returns false when the
+// socket must end.
+func (k *chatSocket) pollOnce(st *shellState) bool {
+	k.c.gate.RLock()
+	defer k.c.gate.RUnlock()
+	sc, err := k.s.scopeFor(k.facts)
+	if err != nil {
+		return false
+	}
+	db := k.c.opts.Store
+	policy, err := db.PolicyVersion(k.ctx)
+	if err != nil {
+		return true // try again on the next tick
+	}
+	if g := k.c.gen.Load(); g != st.gen || policy != st.policy {
+		st.gen, st.policy = g, policy
+		if !k.shellDiff(sc, st) {
+			return false
+		}
+	}
+	evs, outcome, err := db.ListEventsAfter(k.ctx, "", st.seq, 512, 1<<20)
+	if err != nil {
+		return true
+	}
+	if outcome != store.ReplayOK {
+		// Too much changed, or the cursor is older than what is kept: the
+		// whole sidebar again.
+		ts, seq, err := k.s.sidebar(k.ctx, sc)
+		if err != nil {
+			return true
+		}
+		st.seq, st.known = seq, map[string]int64{}
+		for _, t := range ts {
+			st.known[t.ID] = t.LastSeq
+		}
+		return k.send(agent.ShellSnapshotFrame{Type: agent.FrameShellSnapshot, Seq: seq, Threads: ts, Machines: k.s.machinesFor(k.req)})
+	}
+	if len(evs) == 0 {
+		return true
+	}
+	last := map[string]int64{}
+	var order []string
+	for _, ev := range evs {
+		if _, seen := last[ev.ThreadID]; !seen {
+			order = append(order, ev.ThreadID)
+		}
+		last[ev.ThreadID] = ev.Seq
+	}
+	for _, id := range order {
+		t, found, err := k.s.visibleThread(k.ctx, sc, id)
+		if err != nil {
+			return true // the next poll reads these events again
+		}
+		if found && t.ArchivedAt == 0 {
+			if !k.send(agent.ShellThreadFrame{Type: agent.FrameShellThread, Seq: last[id], Thread: t}) {
+				return false
+			}
+			st.known[id] = t.LastSeq
+			continue
+		}
+		if _, shown := st.known[id]; shown {
+			delete(st.known, id)
+			if !k.send(agent.ShellRemovedFrame{Type: agent.FrameShellRemoved, Seq: last[id], ThreadID: id}) {
+				return false
+			}
+		}
+	}
+	st.seq = evs[len(evs)-1].Seq
+	return true
+}
+
+// shellDiff brings the sidebar in line with a new policy: threads no longer
+// visible are removed, threads newly visible are sent.
+func (k *chatSocket) shellDiff(sc scope, st *shellState) bool {
+	ts, _, err := k.s.sidebar(k.ctx, sc)
+	if err != nil {
+		// Unknown is not visible: everything shown goes until the next poll
+		// reads the list again.
+		ts = nil
+	}
+	now := map[string]agent.Thread{}
+	for _, t := range ts {
+		now[t.ID] = t
+	}
+	for id := range st.known {
+		if _, ok := now[id]; !ok {
+			delete(st.known, id)
+			if !k.send(agent.ShellRemovedFrame{Type: agent.FrameShellRemoved, Seq: st.seq, ThreadID: id}) {
+				return false
+			}
+		}
+	}
+	for _, t := range ts {
+		if seen, ok := st.known[t.ID]; ok && seen == t.LastSeq {
+			continue
+		}
+		st.known[t.ID] = t.LastSeq
+		if !k.send(agent.ShellThreadFrame{Type: agent.FrameShellThread, Seq: t.LastSeq, Thread: t}) {
+			return false
+		}
+	}
+	return true
+}
