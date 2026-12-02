@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -43,13 +44,24 @@ type wsConn struct {
 	send      chan wsMessage
 	done      chan struct{}
 	closeOnce sync.Once
+
+	// maxBytes, when positive, bounds the bytes waiting in send as well as
+	// the number of frames; queued counts them. The terminal socket leaves it
+	// at zero: its frames are bounded by count alone, as they always were.
+	maxBytes int64
+	queued   atomic.Int64
 }
 
 func newWSConn(c *websocket.Conn) *wsConn {
+	return newWSConnSized(c, sendQueueDepth, 0)
+}
+
+func newWSConnSized(c *websocket.Conn, depth int, maxBytes int64) *wsConn {
 	return &wsConn{
-		conn: c,
-		send: make(chan wsMessage, sendQueueDepth),
-		done: make(chan struct{}),
+		conn:     c,
+		send:     make(chan wsMessage, depth),
+		done:     make(chan struct{}),
+		maxBytes: maxBytes,
 	}
 }
 
@@ -63,6 +75,35 @@ func (c *wsConn) enqueue(m wsMessage) {
 	default:
 		log.Printf("ws: send queue full, closing slow client")
 		c.close()
+	}
+}
+
+// tryEnqueue queues a frame and reports whether it was queued. A client that
+// is too slow (the queue is full by count or by bytes) is dropped, as enqueue
+// drops it, and false tells the caller so it can stop producing for it.
+func (c *wsConn) tryEnqueue(m wsMessage) bool {
+	select {
+	case <-c.done:
+		return false
+	default:
+	}
+	n := int64(len(m.data))
+	if c.maxBytes > 0 && c.queued.Add(n) > c.maxBytes {
+		c.queued.Add(-n)
+		log.Printf("ws: send queue over its byte budget, closing slow client")
+		c.close()
+		return false
+	}
+	select {
+	case c.send <- m:
+		return true
+	default:
+		if c.maxBytes > 0 {
+			c.queued.Add(-n)
+		}
+		log.Printf("ws: send queue full, closing slow client")
+		c.close()
+		return false
 	}
 }
 
@@ -99,7 +140,11 @@ func (c *wsConn) writePump() {
 			// add latency and framing to it. A no-op when the browser did not
 			// negotiate permessage-deflate.
 			c.conn.EnableWriteCompression(len(m.data) >= compressMinBytes)
-			if err := c.conn.WriteMessage(typ, m.data); err != nil {
+			err := c.conn.WriteMessage(typ, m.data)
+			if c.maxBytes > 0 {
+				c.queued.Add(-int64(len(m.data)))
+			}
+			if err != nil {
 				return
 			}
 
@@ -232,3 +277,116 @@ func ServeWS(up *websocket.Upgrader, w http.ResponseWriter, r *http.Request, s *
 	c.readPump(s)
 	s.detach(c)
 }
+
+// Socket is a second kind of WebSocket served through the same single writer
+// as the terminal socket: every frame is queued and written by the write pump
+// of this file, so nothing outside it ever writes to a connection. It carries
+// JSON text frames both ways. The chat socket (/ws/chat) is one.
+//
+// A Socket is created by UpgradeSocket and ends when the client goes away,
+// when it is too slow to drain its queue, or when Close is called.
+type Socket struct {
+	c  *wsConn
+	in chan []byte
+	wg sync.WaitGroup
+}
+
+// SocketOptions bounds a Socket. Zero values take the defaults.
+type SocketOptions struct {
+	// QueueFrames and QueueBytes bound the frames waiting to be written. A
+	// client that lets either fill is dropped rather than buffered without
+	// limit (docs/chat/10-performance-memory.md section 10.3). Defaults: 1000
+	// frames, 8 MB.
+	QueueFrames int
+	QueueBytes  int64
+	// MaxMessageBytes is the largest frame accepted from the client. Default
+	// 1 MB, as for the terminal socket.
+	MaxMessageBytes int64
+}
+
+// UpgradeSocket upgrades the request with up (whose Origin check applies) and
+// starts the socket's write pump and read pump. On error the upgrader has
+// already answered the request.
+func UpgradeSocket(up *websocket.Upgrader, w http.ResponseWriter, r *http.Request, o SocketOptions) (*Socket, error) {
+	if o.QueueFrames <= 0 {
+		o.QueueFrames = 1000
+	}
+	if o.QueueBytes <= 0 {
+		o.QueueBytes = 8 << 20
+	}
+	if o.MaxMessageBytes <= 0 {
+		o.MaxMessageBytes = maxMessageSize
+	}
+	conn, err := up.Upgrade(w, r, nil)
+	if err != nil {
+		return nil, err
+	}
+	s := &Socket{c: newWSConnSized(conn, o.QueueFrames, o.QueueBytes), in: make(chan []byte)}
+	s.wg.Add(2)
+	go func() {
+		defer s.wg.Done()
+		s.c.writePump()
+	}()
+	go func() {
+		defer s.wg.Done()
+		s.readPump(o.MaxMessageBytes)
+	}()
+	return s, nil
+}
+
+// readPump delivers the client's text frames until the socket dies. Pings
+// and pongs keep it alive exactly as on the terminal socket.
+func (s *Socket) readPump(limit int64) {
+	defer close(s.in)
+	defer s.c.close()
+	conn := s.c.conn
+	conn.SetReadLimit(limit)
+	conn.SetReadDeadline(time.Now().Add(pongWait))
+	conn.SetPongHandler(func(string) error {
+		conn.SetReadDeadline(time.Now().Add(pongWait))
+		return nil
+	})
+	for {
+		typ, data, err := conn.ReadMessage()
+		if err != nil {
+			return
+		}
+		// Any frame shows the client is alive, as on the terminal socket.
+		conn.SetReadDeadline(time.Now().Add(pongWait))
+		if typ != websocket.TextMessage {
+			continue
+		}
+		select {
+		case s.in <- data:
+		case <-s.c.done:
+			return
+		}
+	}
+}
+
+// Send queues v as one JSON text frame. It returns false when the frame was
+// not queued: the socket has closed, or the client was too slow and has just
+// been dropped. A caller stops producing for a socket once Send fails.
+func (s *Socket) Send(v any) bool {
+	data, err := json.Marshal(v)
+	if err != nil {
+		log.Printf("ws: encode frame: %v", err)
+		return false
+	}
+	return s.c.tryEnqueue(wsMessage{data: data})
+}
+
+// Incoming delivers the client's text frames, in order. It is closed when the
+// socket ends.
+func (s *Socket) Incoming() <-chan []byte { return s.in }
+
+// Done is closed when the socket has ended, for whatever reason.
+func (s *Socket) Done() <-chan struct{} { return s.c.done }
+
+// Close ends the socket. It is safe to call more than once and from any
+// goroutine.
+func (s *Socket) Close() { s.c.close() }
+
+// Wait blocks until the socket's own goroutines have finished. Call it after
+// Close, or after Done, to know nothing of the socket is left running.
+func (s *Socket) Wait() { s.wg.Wait() }
