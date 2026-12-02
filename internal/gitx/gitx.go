@@ -16,6 +16,8 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/crypto/ssh"
+
 	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/sshx"
 )
@@ -30,6 +32,7 @@ const (
 	defaultOpTimeout         = 30 * time.Second
 	maxPatchBytes            = 8 << 20 // 8 MiB cap on diff patch output
 	exitNotGitRepo           = 42
+	exitBadRef               = 43
 )
 
 var (
@@ -40,6 +43,8 @@ var (
 	// ErrRevertUnsafe is returned when revert is refused (e.g., another live
 	// thread shares the same checkout).
 	ErrRevertUnsafe = errors.New("gitx: revert refused")
+	// ErrRefNotFound is returned when a target ref/commit does not exist in the repo.
+	ErrRefNotFound = errors.New("gitx: ref not found")
 
 	safeThreadIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
 	safeRefRe      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9/_.-]{0,255}$`)
@@ -108,6 +113,33 @@ func checkpointRef(threadID string, runOrdinal int, phase string) string {
 	return fmt.Sprintf("refs/papaya/checkpoints/%s/%d-%s", threadID, runOrdinal, phase)
 }
 
+// openExecContext bounds SSH session creation and exec acceptance by ctx.
+func openExecContext(ctx context.Context, client *ssh.Client, cmd string) (*sshx.Exec, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	type res struct {
+		ex  *sshx.Exec
+		err error
+	}
+	ch := make(chan res, 1)
+	go func() {
+		ex, err := sshx.OpenExec(client, cmd)
+		ch <- res{ex: ex, err: err}
+	}()
+	select {
+	case r := <-ch:
+		return r.ex, r.err
+	case <-ctx.Done():
+		go func() {
+			if r := <-ch; r.err == nil && r.ex != nil {
+				_ = r.ex.Close()
+			}
+		}()
+		return nil, ctx.Err()
+	}
+}
+
 func (c *Client) execScript(ctx context.Context, t Target, timeout time.Duration, script string, maxOut int64) (stdout, stderr []byte, exitCode int, err error) {
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -118,7 +150,7 @@ func (c *Client) execScript(ctx context.Context, t Target, timeout time.Duration
 	}
 	defer release()
 
-	ex, err := sshx.OpenExec(sshClient, script)
+	ex, err := openExecContext(runCtx, sshClient, script)
 	if err != nil {
 		return nil, nil, -1, err
 	}
@@ -138,15 +170,18 @@ func (c *Client) execScript(ctx context.Context, t Target, timeout time.Duration
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		var r io.Reader = ex.Stdout()
 		if maxOut > 0 {
-			r = io.LimitReader(r, maxOut)
+			_, _ = io.Copy(&outBuf, io.LimitReader(ex.Stdout(), maxOut))
+			// Drain any remaining output so the remote process never stalls on a full SSH window.
+			_, _ = io.Copy(io.Discard, ex.Stdout())
+		} else {
+			_, _ = io.Copy(&outBuf, ex.Stdout())
 		}
-		_, _ = io.Copy(&outBuf, r)
 	}()
 	go func() {
 		defer wg.Done()
 		_, _ = io.Copy(&errBuf, io.LimitReader(ex.Stderr(), 64<<10))
+		_, _ = io.Copy(io.Discard, ex.Stderr())
 	}()
 
 	_ = ex.CloseStdin()
@@ -200,14 +235,19 @@ func (c *Client) Checkpoint(ctx context.Context, t Target, cwd, threadID string,
 	msg := fmt.Sprintf("papaya checkpoint thread=%s run=%d at=%s", threadID, runOrdinal, phase)
 
 	// One shell script, one round trip (07-git.md §7.1).
-	// GIT_INDEX_FILE uses a temp file removed on EXIT so the real staging area
-	// is never touched.
+	// GIT_INDEX_FILE points inside a private temporary directory removed on EXIT
+	// so the real staging area is never touched and git creates a fresh index.
 	script := fmt.Sprintf(
-		`cd %s || exit 1
+		`umask 077
+cd %s || exit 1
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 || exit %d
-tmp_idx=$(mktemp) || exit 1
-trap 'rm -f "$tmp_idx"' EXIT
-export GIT_INDEX_FILE="$tmp_idx"
+tmp_dir=$(mktemp -d) || exit 1
+trap 'rm -rf "$tmp_dir"' EXIT
+export GIT_INDEX_FILE="$tmp_dir/index"
+export GIT_AUTHOR_NAME="${GIT_AUTHOR_NAME:-papaya}"
+export GIT_AUTHOR_EMAIL="${GIT_AUTHOR_EMAIL:-papaya@local}"
+export GIT_COMMITTER_NAME="${GIT_COMMITTER_NAME:-papaya}"
+export GIT_COMMITTER_EMAIL="${GIT_COMMITTER_EMAIL:-papaya@local}"
 if git rev-parse --verify HEAD >/dev/null 2>&1; then
   git read-tree --reset HEAD || exit 1
   git add -A || exit 1
@@ -257,9 +297,9 @@ func (c *Client) DiffSummary(ctx context.Context, t Target, cwd, beforeRef, afte
 	script := fmt.Sprintf(
 		`cd %s || exit 1
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 || exit %d
-git diff --numstat %s %s -- || exit 1
+git diff --no-renames --numstat %s %s -- || exit 1
 printf '__PAPAYA_STATUS__\n'
-git diff --name-status %s %s -- || exit 1`,
+git diff --no-renames --name-status %s %s -- || exit 1`,
 		shellQuote(cwd), exitNotGitRepo,
 		shellQuote(beforeRef), shellQuote(afterRef),
 		shellQuote(beforeRef), shellQuote(afterRef),
@@ -378,25 +418,31 @@ func (c *Client) PreviewRevert(ctx context.Context, t Target, cwd, targetRef str
 	}
 
 	script := fmt.Sprintf(
-		`cd %s || exit 1
+		`umask 077
+cd %s || exit 1
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 || exit %d
-tmp_idx=$(mktemp) || exit 1
-trap 'rm -f "$tmp_idx"' EXIT
-export GIT_INDEX_FILE="$tmp_idx"
+git rev-parse --verify --quiet %s^{commit} >/dev/null 2>&1 || exit %d
+tmp_dir=$(mktemp -d) || exit 1
+trap 'rm -rf "$tmp_dir"' EXIT
+export GIT_INDEX_FILE="$tmp_dir/index"
 if git rev-parse --verify HEAD >/dev/null 2>&1; then
   git read-tree --reset HEAD || exit 1
 fi
 git add -A || exit 1
 cur_tree=$(git write-tree) || exit 1
-git diff --numstat "$cur_tree" %s -- || exit 1
+git diff --no-renames --numstat "$cur_tree" %s -- || exit 1
 printf '__PAPAYA_STATUS__\n'
-git diff --name-status "$cur_tree" %s -- || exit 1`,
-		shellQuote(cwd), exitNotGitRepo, shellQuote(targetRef), shellQuote(targetRef),
+git diff --no-renames --name-status "$cur_tree" %s -- || exit 1`,
+		shellQuote(cwd), exitNotGitRepo, shellQuote(targetRef), exitBadRef,
+		shellQuote(targetRef), shellQuote(targetRef),
 	)
 
 	stdout, stderr, code, err := c.execScript(ctx, t, c.cfg.OpTimeout, script, 2<<20)
 	if code == exitNotGitRepo {
 		return nil, ErrNotGitRepo
+	}
+	if code == exitBadRef {
+		return nil, fmt.Errorf("%w: %s", ErrRefNotFound, targetRef)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("gitx: preview revert: %w (%s)", err, strings.TrimSpace(string(stderr)))
@@ -406,6 +452,7 @@ git diff --name-status "$cur_tree" %s -- || exit 1`,
 
 // Revert restores the working tree in cwd to targetRef (07-git.md §7.3):
 //   - Refuses with ErrRevertUnsafe when liveThreadsInCwd > 1.
+//   - Verifies targetRef exists before mutating anything.
 //   - Takes a pre-revert safety checkpoint first so the revert itself can be undone.
 //   - Runs `git restore --source <targetRef> --worktree --staged -- .`,
 //     `git clean -fd -- .`, and `git reset -q`.
@@ -413,8 +460,34 @@ func (c *Client) Revert(ctx context.Context, t Target, cwd, threadID string, run
 	if liveThreadsInCwd > 1 {
 		return "", "", fmt.Errorf("%w: %d live threads share folder %s", ErrRevertUnsafe, liveThreadsInCwd, cwd)
 	}
+	if cwd == "" {
+		return "", "", fmt.Errorf("%w: cwd is empty", ErrInvalidArg)
+	}
+	if err := validateThreadID(threadID); err != nil {
+		return "", "", err
+	}
+	if runOrdinal <= 0 {
+		return "", "", fmt.Errorf("%w: runOrdinal must be positive", ErrInvalidArg)
+	}
 	if err := validateRef(targetRef); err != nil {
 		return "", "", err
+	}
+
+	// Verify repo and targetRef exist before taking the safety checkpoint.
+	checkScript := fmt.Sprintf(
+		`cd %s || exit 1
+git rev-parse --is-inside-work-tree >/dev/null 2>&1 || exit %d
+git rev-parse --verify --quiet %s^{commit} >/dev/null 2>&1 || exit %d`,
+		shellQuote(cwd), exitNotGitRepo, shellQuote(targetRef), exitBadRef,
+	)
+	if _, stderr, code, err := c.execScript(ctx, t, c.cfg.OpTimeout, checkScript, 4096); err != nil {
+		if code == exitNotGitRepo {
+			return "", "", ErrNotGitRepo
+		}
+		if code == exitBadRef {
+			return "", "", fmt.Errorf("%w: %s", ErrRefNotFound, targetRef)
+		}
+		return "", "", fmt.Errorf("gitx: verify revert target %s: %w (%s)", targetRef, err, strings.TrimSpace(string(stderr)))
 	}
 
 	// Rule 3 (§7.3): take a checkpoint first so the revert itself can be undone.
@@ -428,7 +501,11 @@ func (c *Client) Revert(ctx context.Context, t Target, cwd, threadID string, run
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 || exit %d
 git restore --source %s --worktree --staged -- . || exit 1
 git clean -fd -- . || exit 1
-git reset -q || exit 1`,
+if git rev-parse --verify HEAD >/dev/null 2>&1; then
+  git reset -q || exit 1
+else
+  git rm -r --cached -q . >/dev/null 2>&1 || true
+fi`,
 		shellQuote(cwd), exitNotGitRepo, shellQuote(targetRef),
 	)
 

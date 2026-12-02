@@ -173,6 +173,13 @@ func TestPreviewRevertSafeRevertUndoRevertAndCleanup(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, preview, 3)
 
+	// Missing target ref fails with ErrRefNotFound without creating an orphan pre-revert checkpoint.
+	_, err = c.PreviewRevert(ctx, target, repo, "refs/papaya/checkpoints/t3/99-before")
+	require.ErrorIs(t, err, gitx.ErrRefNotFound)
+	_, _, err = c.Revert(ctx, target, repo, "t3", 99, "refs/papaya/checkpoints/t3/99-before", 1)
+	require.ErrorIs(t, err, gitx.ErrRefNotFound)
+	require.Empty(t, runGit(t, repo, "for-each-ref", "refs/papaya/checkpoints/t3/99-pre-revert"))
+
 	// Rule 3 (§7.3): Revert takes pre-revert safety checkpoint first and restores worktree.
 	safetyOID, safetyRef, err := c.Revert(ctx, target, repo, "t3", 1, beforeRef, 1)
 	require.NoError(t, err)
