@@ -1,5 +1,5 @@
 {
- "about": "A long answer streamed block by block: heading, paragraph, an ordered list in two releases, a code fence that streams open line by line and then closes, a table, a bullet list, a closing line.",
+ "about": "A long user message (folds at 11 rem) and a long answer streamed block by block: heading, paragraph, an ordered list in two releases, a code fence that streams open line by line and then closes, a table, a bullet list, a closing line.",
  "note": "For U3: while it streams only the last Markdown block changes; earlier blocks keep their DOM. Every stream frame carries the whole text so far with rev rising from 1; the committed item ends it.",
  "frames": [
   {
@@ -57,7 +57,7 @@
       "type": "user_message",
       "status": "completed",
       "payload": {
-       "text": "Walk me through the release flow, with the script and a table of the stages.",
+       "text": "Walk me through the release flow, with the script and a table of the stages.\n\nHere is the log from the last failed release, so you can see where it stopped:\n\nstep 1: build ok\nstep 2: test ok\nstep 3: sign ok\nstep 4: publish ok\nstep 5: build ok\nstep 6: test ok\nstep 7: sign ok\nstep 8: publish ok\nstep 9: build ok\nstep 10: test ok\nstep 11: sign ok\nstep 12: publish ok\nstep 13: build ok\nstep 14: test ok\nstep 15: sign ok\nstep 16: publish ok\nstep 17: build ok\nstep 18: test FAILED: registry refused the push",
        "intent": "turn",
        "sender": {
         "kind": "human",

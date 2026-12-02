@@ -1,0 +1,114 @@
+# Progress: Henry2 (UI, branch `chat-ui`)
+
+## Done
+
+### U1 (merged from `chat-ui-u1` @ dd37af6)
+
+Reviewed against 14 and 12 and kept as written; see `ui-u1.md`. After
+merging `origin/chat`, the replay tests expect streamed text as
+`thread.stream` frames and check that each one shows as an overlay until the
+committed item replaces it.
+
+### U2: timeline
+
+| File (under `web/src/chat/`) | What it is |
+|---|---|
+| `rows.js` | Items → rows, pure. Finished work next to each other becomes one group ("Ran 3 commands, edited 2 files"). A finished run folds under "Worked for 3 m 12 s" / "You stopped after 40 s" / "Failed after 9 s". Never folded: the answer (`final`, else the part's last assistant message), errors, pending approvals, questions and plans, todo lists, notices, checkpoint, compaction. A steer starts a new part that folds on its own. "Working for" follows an active run only while nothing in it is live. A subagent's items (by `parentId`) nest under it. `createRowBuilder` keeps row identity. |
+| `scroll.js` | Following means within 48 px of the end. A new turn of the person's own goes 24 px from the top (a spacer makes room and shrinks as the answer grows), clamped. When scrolled away, the row being read stays put: the browser's own anchoring is off, and the controller keeps the anchor row's offset through new content, folds, earlier turns and resizes. The jump button appears 150 ms after leaving the end and hides at once. |
+| `timeline/Timeline.jsx` | Rows memoized by identity; an item row subscribes to its own entry. "Load earlier turns" (button, pages via `GET /api/threads/{id}/history`). Rows present at the first paint, and for two frames after it, never get the arrival animation. |
+| `timeline/items.jsx` | One view per item type (all 19 v1 types). Work rows open to their detail; a body left out of the snapshot is fetched on open (`GET /api/items/{id}`), and a failure reads "Couldn't load. Click to retry." in place. Approval, question and plan cards show their state; their buttons are U5. A message from another agent is one folded line, "Atlas → Robin: first words…", which opens to the text and a link to the sender's thread (`papaya:open-thread` event; the sidebar acts on it in U6). |
+| `timeline/bits.jsx` | `Elapsed` (the shared tick), `Spinner` (stepped, visible-only), `useDelayed` (400/400), `WithBody`, `Toggle`. |
+| `store.js` | `applyHistory(threadId, page, cursor)`: adds earlier items once; a page for a stale cursor is dropped. |
+| `devBigThread.js` | `?chat-fixture=big-<rows>`: a synthetic thread for the scroll test. |
+
+No virtualization: bounded history plus `content-visibility: auto` (12,
+"before the pilot"). "Work detail while running: all, failures or none" is
+left to after the pilot (agreed with Henry).
+
+### U3: Markdown and code
+
+- **Markdown is rendered from markdown-it tokens straight to Preact elements.
+  No HTML string exists and nothing is assigned as HTML; the token map in
+  `markdown/render.js` is the allow list, and a token type it does not name
+  renders as its text (unit test).**
+- **highlight.js output is parsed by DOMParser and only text plus
+  `span.hljs-*` classes are kept (`markdown/highlight.js`).** The core and
+  each language load on first use, as separate chunks.
+- `markdown/split.js`: blocks cut at blank lines, never inside a fence or a
+  list; it gives up on link reference definitions, footnotes, setext headings
+  and raw HTML lines. Each block is its own memoized component.
+- Links: http, https and mailto only; external ones `target=_blank
+  rel="noopener noreferrer"`. **Images:** the page's CSP (`img-src 'self'
+  data: blob:`) blocks remote images, so instead of "load image" an image is a
+  link to its address ("Image: alt"). Inline code that looks like a file path
+  (`:line`, `:line-line`, `:line:col`, `#L10-L20`) is a chip that dispatches
+  `papaya:open-file {path, line, endLine}` (the preview panel is S6).
+- Code blocks: title from `title=` or a name-like token, Copy (a check for one
+  second), Wrap, `diff` coloured by line; while the fence is open each line
+  is its own component, so finished lines keep their nodes.
+- Headings: `#` renders as h3 and `##` as h4, at 1.25 rem at most (14.5).
+- In the built chunks, `innerHTML` appears only inside library code the chat
+  never calls: Preact's `dangerouslySetInnerHTML` and highlight.js's
+  `highlightElement`. `source.test.js` forbids it in the chat sources.
+
+### Fixtures added (contract; the Go check passes)
+
+- `06-long-stream.json`: a long user message, then an answer streamed in 14
+  releases: a heading, a paragraph, a list released in two parts, a fence that
+  streams open line by line and closes, a table, a bullet list, a closing line.
+- `07-more-items.json`: a message from another agent (`sender.kind: "agent"`),
+  a warning notice, a web search and a page fetch, and a subagent with a
+  search and a read nested by `parentId`.
+
+The generator is not in the repository; the files are the source.
+
+## Verification (commit in the message to Henry)
+
+| What | Where | Result |
+|---|---|---|
+| `npm run test:unit` | hub box, behind the lock | 144 pass |
+| Go fixture check (`-run Fixture ./internal/agent/`) | hub box, behind the lock | ok (all 8 fixtures) |
+| `npx vite build` | hub box, behind the lock | ok; the chat chunk is 173 kB (71 kB gzip), highlight core 21 kB, one chunk per language |
+| Playwright, whole suite (`tests/`) | test workstation: page and dev server built on the hub box, run there | 151 pass, 0 fail |
+| … of which `tests/chat/` | same | 16 pass: block renders while 06 streams = 16 for 14 frames and 8 blocks; 2,000-row scroll p95 frame gap 33 ms (headless) |
+
+How the browser run is done: the test workstation has no Go or npm, so the
+hub box builds `web/dist` and the dev server binary (`CGO_ENABLED=0 go build
+./test/devserver`), copies `web/` (with `node_modules`), `bin/` and
+`test/fixtures/` across, starts the server on 127.0.0.1:8099, and Playwright
+reuses it.
+
+## Checklist (14.13 as amended by 12 Part 5)
+
+| # | Check | How it is covered |
+|---|---|---|
+| 1 | Loops stepped ≤ 30, transform/opacity only | `css.test.js` (every infinite animation uses `steps(n≤30)`; every keyframe touches only opacity and transform): pulse `steps(6)`, spinner `steps(8)` rotate |
+| 2 | Loops paused unless seen | `css.test.js` (each loop reads `--visible-animation-state`, default paused); `Spinner` and the status dot use `markVisibleAnimation`; its unit tests (U1) |
+| 3 | Reduced-motion fallback | `css.test.js` (each animated class in the reduced-motion block; transitions off there too) |
+| 4 | Streamed block fades once, 600 ms, never replayed | `css.test.js` (600 ms); "once" is the `shown` set in `Markdown.jsx` keyed by item and block. Manual: watch 06 stream, scroll away and back, and open and close the fold above it: nothing fades again |
+| 5 | Panels 0 ms; nothing animates two frames after navigation | Playwright "rows present at the first paint do not animate". Panels: not this package (S6, Henry2); thread switching: U6 |
+| 6 | Fades 150, hover 200, dialogs 200 at 0.98 | `css.test.js` (jump fade 150, toggle hover 200, arrival 180 + 4 px). Dialogs: U5 |
+| 7 | Pressed 0.97; disabled 64% | `css.test.js` (toggle, code buttons, disabled link). Composer buttons: U4 |
+| 8 | Status after 400 ms, kept 400 ms | `delayedStatus` unit tests; used for "Loading…" (thread, body, earlier turns) |
+| 9 | Transient status takes no height | "Loading…" sits in a zero-height overlay and the jump button is absolutely positioned. Manual: the timeline does not move when either appears. "Reconnecting": U7 |
+| 10 | Banners fixed order | not this package (U4/U5) |
+| 11 | Long user message folds at 11 rem only when ≥ 22 rem | Playwright "a long user message folds at 11 rem…" (06 folds, 01 does not, Show full message and Show less) |
+| 12 | Timers on one tick, tabular numerals | `tick` unit tests; `Elapsed` is the only timer in rows ("Working for", live work, subagent, retry countdown) |
+| 13–16 | Send, draft restore, stop guard, upload retry | not this package (U4) |
+| 17 | Type to the composer | helper and tests from U1; wired in U4 |
+| 18 | Stop, Scroll to end, Cancel take no focus | Scroll to end: Playwright jump-button test (`preventDefault` on pointer-down; focus not on it after the click). Stop and Cancel: U4 |
+| 19, 20 | Focus return; Esc one layer | not this package (U5/U4) |
+| 21, 22 | Shortcut labels; tooltip timing | not this package (U4) |
+| 23 | New turn 24 px from top; jump button after 150 ms, hides at once, names what is below | `scroll.test.js` (48/24/150), Playwright jump-button test (not at once, then "Scroll to end", hides at once). Placement after Send is tested in U4, when there is a Send; the "· 2 queued" part comes with the queue (U4) |
+| 24 | Row actions in the page; 44 px touch targets | All row actions (open, Copy, Wrap, Show full message) are real buttons, always in the page; none is hover-only. `@media (pointer: coarse)` gives toggles, links and the jump button 44 px. Manual at phone width: S8 |
+| 25 | Sidebar rows recede | not this package (U6) |
+
+Definition of done added by 12 Part 5, for the review: keyboard only (Tab to
+each toggle, Enter or Space opens and closes, focus ring visible) and 200 %
+zoom (the column reflows; tables and code scroll inside themselves) are manual
+checks for this package. The screen-reader pass covers send, approve, deny
+and stop, so it starts with U4/U5.
+
+## Next
+
+U4 (composer) after Sol's review of U2 and U3.

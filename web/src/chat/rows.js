@@ -13,7 +13,8 @@
 //   its user message and its answer under one line, "Worked for 3 m 12 s"
 //   ("You stopped after 40 s", "Failed after 9 s"). Never folded: the final
 //   answer, errors, approvals and questions still pending, todo lists,
-//   notices. A steer starts a new part, folded on its own.
+//   notices, the checkpoint and compaction dividers. A steer starts a new
+//   part, folded on its own.
 // - While a run is active and nothing in it is live (streaming text, a
 //   running item, a pending request), a "Working for" row follows it.
 
@@ -40,6 +41,8 @@ export function neverFolds(entry, isAnswer) {
     case 'error':
     case 'todo_list':
     case 'notice':
+    case 'checkpoint': // the end of the turn: "4 files changed" (4.9)
+    case 'compaction': // a divider in the conversation, not work
       return true
     case 'approval':
     case 'question':

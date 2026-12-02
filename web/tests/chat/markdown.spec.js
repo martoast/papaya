@@ -27,8 +27,8 @@ test('06-long-stream: only the last block re-renders while streaming; earlier bl
   console.log('block renders', renders, 'blocks', blocks)
   expect(renders).toBeLessThanOrEqual(streamFrames + blocks + 2)
 
-  // The content: heading (small), list, highlighted code with a title, a table in its own scroller.
-  await expect(answer.locator('h3.chat-h2')).toHaveText('Release flow')
+  // The content: heading (## shown as h4, styled small), list, highlighted code with a title, a table in its own scroller.
+  await expect(answer.locator('h4.chat-h2')).toHaveText('Release flow')
   await expect(answer.locator('ol > li')).toHaveCount(4)
   await expect(answer.locator('.chat-code-title')).toHaveText('release.sh')
   await expect.poll(() => answer.locator('.chat-code [class^="hljs-"]').count()).toBeGreaterThan(0)

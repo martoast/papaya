@@ -32,6 +32,7 @@ test('a finished turn folds its work; the answer, errors, todos and notices stay
     item('err', 'error'),
     item('n', 'notice'),
     item('ans', 'assistant_message', { payload: { text: 'Done.', final: true } }),
+    item('cp', 'checkpoint'),
   ]
   assert.deepEqual(kinds(buildRows(entries, [run('completed')])), [
     'item:u',
@@ -40,6 +41,7 @@ test('a finished turn folds its work; the answer, errors, todos and notices stay
     'item:err',
     'item:n',
     'item:ans',
+    'item:cp',
   ])
   const open = buildRows(entries, [run('completed')], new Set(['f:r_1:0']))
   assert.deepEqual(kinds(open), [
@@ -52,6 +54,7 @@ test('a finished turn folds its work; the answer, errors, todos and notices stay
     'item:err',
     'item:n',
     'item:ans',
+    'item:cp',
   ])
   assert.equal(open[1].count, 4)
 })
