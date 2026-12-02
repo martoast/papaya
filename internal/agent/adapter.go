@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"errors"
 
 	"github.com/martoast/papaya/internal/runner"
 )
@@ -55,6 +56,9 @@ type SentAttachment struct {
 type Adapter interface {
 	Kind() string
 	Capabilities() Caps
+	// NewSessionID mints the id of a new native session in the form this
+	// agent kind requires (Claude Code: a UUID).
+	NewSessionID() string
 	// LaunchSpec builds what the runner needs to start or resume the agent.
 	LaunchSpec(t Thread, opt LaunchOptions) (runner.Spec, error)
 	// NewSession wraps one thread's runner connection. It does no I/O itself.
@@ -80,14 +84,24 @@ type Session interface {
 	// filter that is now due. The thread manager calls it on a timer.
 	Flush(nowMs int64) []Update
 
-	Initialize(opt LaunchOptions) error
-	StartTurn(in TurnInput) error
+	// Every command takes the id of its outbox row. That id is the runner
+	// write id and the correlation id the agent answers with, so identity is
+	// owned by the durable outbox, never by a counter in memory
+	// (docs/chat/12-review-resolutions.md R1). A command writes one line and
+	// changes no state: state changes when the line comes back through Apply,
+	// and its effect only when the runner reports it written.
+	Initialize(id string, opt LaunchOptions) error
+	StartTurn(in TurnInput) error // the write id is in.MessageID
 	Steer(in TurnInput) error
-	Interrupt() error
-	Respond(nativeRequestID string, r Response) error
-	SetModel(model string) error
-	SetPermissionMode(mode string) error
-	SetMCPServers(servers map[string]MCPServer) error
+	Interrupt(id string) error
+	SetModel(id, model string) error
+	SetPermissionMode(id, mode string) error
+	SetMCPServers(id string, servers map[string]MCPServer) error
+	// Respond answers the request with this stored id, asked by this agent
+	// process. A request that is not pending, or that belongs to another
+	// process, is refused without a write: the agent's own request ids repeat,
+	// so they are never accepted as identity here.
+	Respond(requestID, proc string, r Response) error
 
 	// IdleOK reports whether closing the agent now would lose nothing: no
 	// open turn, request, background task or wakeup.
@@ -97,12 +111,15 @@ type Session interface {
 // Update is one change produced by Session.Apply. Exactly one field is set.
 type Update struct {
 	Item             *Item        // upsert by ID; whole item
-	Request          *Request     // upsert by NativeID
-	RequestCancelled string       // native request id withdrawn by the agent
+	Request          *Request     // upsert by ID
+	RequestCancelled string       // stored id of a request withdrawn by the agent or closed with its process
 	Run              *RunUpdate   // the active run changed
 	Thread           *ThreadDelta // session id, model, context, limits, phase
 	Steer            *SteerUpdate
-	Output           *OutputDelta // live command output; never stored
+	Output           *OutputDelta    // live command output; never stored
+	Stream           *StreamUpdate   // text still streaming; never stored (12 R2)
+	Control          *ControlOutcome // the agent answered one of our control requests
+	Fatal            *FatalOutcome   // the agent process can no longer be trusted and must be retired
 	TurnEnd          *TurnEnd
 }
 
@@ -128,6 +145,53 @@ type ThreadDelta struct {
 type SteerUpdate struct {
 	MessageID string
 	State     string // SteerDelivered | SteerRequeued
+}
+
+// FatalOutcome reports a protocol violation after which answers can no longer
+// be matched to requests for this agent process. The adapter has already
+// closed every request the process had open and will accept no approval for it
+// again. The thread manager must cancel every answer not yet delivered to that
+// process and stop it; an answer that had already been handed to the runner
+// has an unknown outcome. Work continues only in a new process.
+type FatalOutcome struct {
+	Proc   string
+	Reason string
+}
+
+// Errors a Session returns from Respond that a caller must tell apart from a
+// malformed decision.
+var (
+	// ErrRequestClosed: the request is not pending any more (answered,
+	// withdrawn, closed with its turn or process) or belongs to another agent
+	// process than the one named.
+	ErrRequestClosed = errors.New("agent: the request is no longer open")
+	// ErrProcessRetired: the agent process broke the approval protocol and
+	// accepts no answers; work continues only in a new process.
+	ErrProcessRetired = errors.New("agent: the agent process is retired")
+)
+
+// ControlOutcome is the agent's answer to a control request the hub sent
+// (initialize, interrupt, set_model, set_permission_mode, mcp_set_servers).
+// The thread manager must treat a failed one as not having happened: a
+// refused permission downgrade, for example, must stop the run that needed it.
+type ControlOutcome struct {
+	ID      string
+	Subtype string
+	OK      bool
+	Error   string
+	// Verified is false when the agent said yes without confirming the value
+	// it now uses (a mode change answered without a recognised mode). The
+	// thread manager must not rely on an unverified change.
+	Verified bool
+}
+
+// StreamUpdate is the whole text so far of a block that is still streaming.
+// The committed Item with the same ID replaces it when the block ends.
+type StreamUpdate struct {
+	ItemID string
+	Type   string // ItemAssistantMessage | ItemReasoning
+	Pos    int64
+	Text   string
 }
 
 type OutputDelta struct {

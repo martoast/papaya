@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -220,6 +221,7 @@ const (
 	FrameThreadStream   = "thread.stream" // text still streaming; no seq; never stored
 	FrameThreadSynced   = "thread.synced"
 	FrameOutputDelta    = "output.delta"
+	FrameThreadClosed   = "thread.closed" // a subscription the hub refused or ended
 	FrameAck            = "ack"
 	FramePong           = "pong"
 )
@@ -262,6 +264,66 @@ type SnapshotFrame struct {
 	HistoryCursor string    `json:"historyCursor,omitempty"`
 }
 
+// SyncedFrame ends the catch-up of a subscription: everything up to Seq has
+// been sent, and what follows is live.
+type SyncedFrame struct {
+	Type     string `json:"type"` // FrameThreadSynced
+	ThreadID string `json:"threadId"`
+	Seq      int64  `json:"seq"`
+}
+
+// ClosedFrame tells a browser that a thread subscription was refused or has
+// ended on the hub's side: the thread does not exist for this caller
+// (not_found), the subscriber fell too far behind (behind: resubscribe with
+// the last sequence), or access was revoked (forbidden).
+type ClosedFrame struct {
+	Type     string `json:"type"` // FrameThreadClosed
+	ThreadID string `json:"threadId"`
+	Code     string `json:"code"` // not_found | behind | forbidden
+	Error    string `json:"error,omitempty"`
+}
+
+// Machine is one row of the sidebar's machine list.
+type Machine struct {
+	Name     string            `json:"name"`
+	Online   bool              `json:"online"`
+	LastSeen int64             `json:"lastSeen,omitempty"`
+	Agents   map[string]string `json:"agents,omitempty"` // agent kind -> installed version
+}
+
+// ShellSnapshotFrame is the sidebar: every thread the caller may see (settled
+// ones beyond the newest 25 are paged separately) and the machines.
+type ShellSnapshotFrame struct {
+	Type     string    `json:"type"` // FrameShellSnapshot
+	Seq      int64     `json:"seq"`
+	Threads  []Thread  `json:"threads"`
+	Machines []Machine `json:"machines"`
+}
+
+// ShellThreadFrame is one sidebar row, whole, after it changed.
+type ShellThreadFrame struct {
+	Type   string `json:"type"` // FrameShellThread
+	Seq    int64  `json:"seq"`
+	Thread Thread `json:"thread"`
+}
+
+// ShellRemovedFrame says a thread left the caller's sidebar (deleted, or no
+// longer visible to them).
+type ShellRemovedFrame struct {
+	Type     string `json:"type"` // FrameShellRemoved
+	Seq      int64  `json:"seq"`
+	ThreadID string `json:"threadId"`
+}
+
+// Request payloads. A stored Request's Payload is, by kind:
+//
+//	ReqCommand, ReqFileChange, ReqFileRead, ReqTool: an Approval
+//	ReqPlan:     a Plan
+//	ReqQuestion: a Question
+//
+// the same value its timeline item carries, so a card can be drawn from
+// either.
+
 // Ack answers a command.
 type Ack struct {
 	Type     string `json:"type"` // FrameAck
@@ -274,17 +336,50 @@ type Ack struct {
 	By       string `json:"by,omitempty"` // already_answered: who did
 }
 
-// Caller is who is making a request (12 T1).
+// Node roles (docs/chat/12-review-resolutions.md T1).
+const (
+	NodePerson = "person" // an enrolled device that runs no agents
+	NodeWorker = "worker" // a machine that runs agents, or any machine not enrolled
+)
+
+// Caller is who is making a request. It is built by the hub from the tailnet
+// identity of the connection and its own records, never from anything the
+// client sends.
 type Caller struct {
-	Login   string `json:"login"`
-	Admin   bool   `json:"admin"`
-	Node    string `json:"node"`    // tailnet machine the request came from
-	Worker  bool   `json:"worker"`  // that machine runs agents: it can never approve
-	Person  bool   `json:"person"`  // a passkey-backed person session is present
-	Policy  int64  `json:"policy"`  // policy version the caller was checked against
-	AgentOf string `json:"agentOf"` // set when the caller is an agent: its thread id
+	Login    string `json:"login"`
+	Admin    bool   `json:"admin"`
+	Node     string `json:"node"`     // stable tailnet node id the request came from
+	NodeRole string `json:"nodeRole"` // NodePerson only for an enrolled device; anything else is a worker
+	// SessionExpiresAt is when this caller's person session ends, in unix
+	// milliseconds; 0 when there is none.
+	SessionExpiresAt int64  `json:"sessionExpiresAt"`
+	Policy           int64  `json:"policy"`  // policy version the caller was checked against
+	AgentOf          string `json:"agentOf"` // set when the caller is an agent: its thread id
 }
 
-// MayApprove reports whether this caller may answer authority-bearing
-// requests at all. Thread-level rights are checked separately.
-func (c Caller) MayApprove() bool { return c.AgentOf == "" && !c.Worker }
+// MayApprove reports whether this caller may answer authority-bearing requests
+// at all: a person, on an enrolled device, with a person session that has not
+// expired. A login alone is never enough: an agent on a machine shares its
+// owner's login. Thread-level rights are checked separately.
+func (c Caller) MayApprove(nowMs int64) bool {
+	return c.AgentOf == "" && c.Login != "" && c.Node != "" && c.NodeRole == NodePerson && c.SessionExpiresAt > nowMs
+}
+
+// DecodeCommand is the one way a browser frame becomes a command. It is
+// strict: an unknown field, trailing data or a command that fails Validate is
+// an error, so a client and the hub can never silently disagree about a shape.
+func DecodeCommand(raw []byte) (ClientCommand, error) {
+	var c ClientCommand
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&c); err != nil {
+		return ClientCommand{}, invalid("%v", err)
+	}
+	if dec.More() {
+		return ClientCommand{}, invalid("trailing data after the command")
+	}
+	if err := c.Validate(); err != nil {
+		return ClientCommand{}, err
+	}
+	return c, nil
+}

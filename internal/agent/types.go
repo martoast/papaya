@@ -99,6 +99,13 @@ type Thread struct {
 
 	LastSeq   int64 `json:"lastSeq"`
 	RunnerSeq int64 `json:"-"`
+	// AttachGen is the last writer generation given to the runner. Stored, so
+	// it keeps rising across hub restarts.
+	AttachGen int64 `json:"-"`
+	// RunnerLogID is the identity of the runner log RunnerSeq refers to. A
+	// runner that answers with another log id has lost or replaced the log,
+	// and its sequence numbers mean nothing against the stored ones.
+	RunnerLogID string `json:"-"`
 
 	ContextTokens int `json:"contextTokens,omitempty"`
 	ContextWindow int `json:"contextWindow,omitempty"`
@@ -471,7 +478,8 @@ type Request struct {
 	ItemID     string          `json:"itemId,omitempty"`
 	Kind       string          `json:"kind"`
 	Status     string          `json:"status"`
-	NativeID   string          `json:"-"` // the agent's request_id
+	NativeID   string          `json:"-"` // the agent's request_id; repeats across processes, never an identity
+	Proc       string          `json:"-"` // the agent process instance that asked
 	Payload    json.RawMessage `json:"payload"`
 	Answer     json.RawMessage `json:"answer,omitempty"`
 	AnsweredBy string          `json:"answeredBy,omitempty"`

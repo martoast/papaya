@@ -64,6 +64,12 @@ type ThreadPatch struct {
 	ContextTokens    *int
 	ContextWindow    *int
 	QueuedCount      *int
+	Phase            *string // "" clears it
+	Offline          *bool
+	PendingKind      *string
+	LastLine         *string
+	AttachGen        *int64  // last writer generation handed to the runner; only ever raised
+	RunnerLogID      *string // identity of the runner log this thread's RunnerSeq refers to
 	PinnedAt         *int64
 	SettledAt        *int64
 	ArchivedAt       *int64
@@ -89,6 +95,56 @@ type Batch struct {
 	// the change are one transaction and two answers can never both be
 	// recorded (docs/chat/12-review-resolutions.md T6).
 	ExpectPending []string
+	// ExpectProc, when set, must equal the stored Proc of every request in
+	// ExpectPending: a decision is for a request of one agent process, and a
+	// request whose process is unknown (empty) can never be answered.
+	ExpectProc string
+	// ExpectPolicy, when non-zero, must equal the current policy version: the
+	// caller was authorised under that version, and a revocation committed
+	// since makes the batch fail with ErrConflict rather than apply.
+	ExpectPolicy int64
+	// Receipt, when set, is stored with the batch: the record that a browser
+	// command was handled, and its result, exist exactly when its effects do.
+	// If a receipt with the same principal and client id is already stored the
+	// batch is not applied and the error wraps ErrConflict; the caller reads
+	// the stored one with GetReceipt.
+	Receipt *Receipt
+	// OutboxStates changes the state of existing outbox rows in the same
+	// transaction as whatever the batch records about them (a run started
+	// because its line was written, a request cancelled because its answer
+	// can no longer be delivered).
+	OutboxStates []OutboxState
+}
+
+// Rules every implementation enforces inside CommitBatch.
+//
+// Requests. A request is created once and what it asks never changes. An
+// upsert of an existing request may change Status and ResolvedAt, and may set
+// Answer and AnsweredBy when they are still empty. Kind, NativeID, Proc,
+// ThreadID, RunID, ItemID, Payload and CreatedAt are immutable: an upsert that
+// differs in any of them fails the batch with ErrConflict. An Answer or
+// AnsweredBy already stored is never cleared or replaced: an upsert carrying an
+// empty or different one keeps the stored value (the adapter's later "resolved"
+// update knows nothing of who decided). Proc is persisted and returned by
+// GetRequest, ListPendingRequests and Snapshot.
+//
+// Outbox rows move only forward: pending -> sent | undeliverable | unknown,
+// and unknown -> sent (a late acknowledgement is a fact). Sent is final.
+// Undeliverable is final unless a later acknowledgement proves the line was
+// written after all, in which case it becomes sent. Any other transition, and
+// any state change for a row that does not exist, fails the batch.
+//
+// Durability. A batch that has returned without error survives a crash of the
+// hub and of the host: its outbox rows may already be on their way to a
+// runner. An implementation on SQLite therefore commits with
+// synchronous=FULL on its writer connection.
+
+// OutboxState is a change to one outbox row.
+type OutboxState struct {
+	ID      string
+	State   string // OutboxSent | OutboxUndeliverable | OutboxUnknown
+	SentSeq int64  // for OutboxSent: the runner sequence of the logged line
+	Reason  string // for OutboxUndeliverable
 }
 
 // Outbox states.
@@ -217,16 +273,18 @@ type Store interface {
 	// Outbox rows are added through Batch.Outbox, in the same transaction as
 	// the state change that caused them.
 	PendingOutbox(ctx context.Context, threadID string) ([]OutboxEntry, error)
-	MarkOutboxSent(ctx context.Context, id string, runnerSeq int64) error
-	MarkOutboxUndeliverable(ctx context.Context, id, reason string) error
-	// MarkOutboxUnknown records that the runner logged the line but never
-	// confirmed it written before the process ended. Never re-sent.
-	MarkOutboxUnknown(ctx context.Context, id string) error
+	// ListOutbox returns every row of a thread in insertion order, whatever
+	// its state. Outbox state changes go through Batch.OutboxStates.
+	ListOutbox(ctx context.Context, threadID string) ([]OutboxEntry, error)
 
 	// --- Command receipts: safe retry of browser commands (12 R1) ---
-	// PutReceipt stores the result of a command. If a receipt exists for
-	// (principal, clientID) it returns it with existed=true; when its payload
-	// hash differs, err is ErrConflict.
+	// GetReceipt returns the stored result of a command, if there is one.
+	// Receipts are written only through Batch.Receipt, or with PutReceipt for
+	// a command that was refused and so has no batch.
+	GetReceipt(ctx context.Context, principal, clientID string) (r Receipt, found bool, err error)
+	// PutReceipt stores the result of a refused command. If a receipt exists
+	// for (principal, clientID) it returns it with existed=true; when its
+	// payload hash differs, err wraps ErrConflict.
 	PutReceipt(ctx context.Context, r Receipt) (stored Receipt, existed bool, err error)
 	PruneReceiptsBefore(ctx context.Context, cutoffMs int64) (int64, error)
 
@@ -238,7 +296,10 @@ type Store interface {
 	// PolicyVersion rises on every change to team, machine grants or roles.
 	PolicyVersion(ctx context.Context) (int64, error)
 	BumpPolicyVersion(ctx context.Context) (int64, error)
-	// ClaimMachineAccount binds (machine, sshUser) to owner for chat. It
+	// ClaimMachineAccount binds a machine account to owner. The key is the
+	// canonical machine id and the EFFECTIVE OS identity there (resolved on
+	// the machine), passed as sshUser: two names for one account are one
+	// claim (docs/chat/12-review-resolutions.md T3). It
 	// returns the current owner; claimed is false when someone else holds it.
 	ClaimMachineAccount(ctx context.Context, machine, sshUser, owner string) (current string, claimed bool, err error)
 

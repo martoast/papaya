@@ -1,6 +1,6 @@
 {
  "about": "A retried API error, a queued message, a steer that is delivered, a compaction divider, a stop, the queued run starting, and a usage limit.",
- "note": "Hand-written from the documented shapes on 2026-12-01; to be replaced by recordings from Phase 0. \"at\" is milliseconds from the start.",
+ "note": "Hand-written from the contract on 2026-12-01; to be replaced by frames generated from recorded sessions. \"at\" is milliseconds from the start.",
  "frames": [
   {
    "at": 0,

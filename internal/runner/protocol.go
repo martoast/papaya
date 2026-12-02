@@ -125,8 +125,17 @@ type RunnerFrame struct {
 	LastSeq  int64  `json:"lastSeq,omitempty"`
 	AgentPID int    `json:"agentPid,omitempty"`
 	// Proc is the agent process instance: "<runner start id>.<n>". The runner
-	// start id is random per runner start, so it never repeats (12 R1).
+	// start id is random per runner start, so it never repeats (12 R1). On a
+	// "line" frame, ID and Proc are the logged line's own (runner.Line.ID and
+	// Line.Proc).
 	Proc string `json:"proc,omitempty"`
+	// hello only. LogID is a random id made when the thread's log was created:
+	// a different one means the log was lost or replaced and its sequence
+	// numbers cannot be compared with stored ones. ProcSeq is the sequence of
+	// the running process's start record (0 when no process runs): a consumer
+	// that keeps no state of its own can rebuild it by replaying from there.
+	LogID   string `json:"logId,omitempty"`
+	ProcSeq int64  `json:"procSeq,omitempty"`
 
 	// line / synced / ack
 	Seq  int64           `json:"seq,omitempty"`
@@ -245,6 +254,9 @@ type Target struct {
 // Threads codes against this interface so unit tests can substitute a fake.
 type Client interface {
 	EnsureBinary(ctx context.Context, t Target) (version string, err error)
+	// Start starts the thread's runner and agent. If a runner for the thread
+	// is already running with an agent process, Start changes nothing and
+	// returns nil: the caller attaches and reads the process from hello.
 	Start(ctx context.Context, t Target, spec Spec) error
 	Attach(ctx context.Context, t Target, threadID string, afterSeq int64, gen int64) (Conn, error)
 	List(ctx context.Context, t Target) ([]ThreadInfo, error)
