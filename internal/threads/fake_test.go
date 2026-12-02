@@ -1,0 +1,1124 @@
+package threads
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/martoast/papaya/internal/agent"
+	"github.com/martoast/papaya/internal/agent/claude"
+	"github.com/martoast/papaya/internal/runner"
+	"github.com/martoast/papaya/internal/store"
+	"github.com/martoast/papaya/internal/threads/memstore"
+)
+
+// ---- a fake runner: an in-memory log per thread ----
+
+const fakeRunnerID = "run1"
+
+func lineTime(seq int64) int64 { return 1_700_000_000_000 + seq*10 }
+
+// agentScript decides what the "agent" writes after a hub line was written to
+// it. It is called with the runner's lock held.
+type agentScript interface {
+	onHub(line json.RawMessage) []json.RawMessage
+}
+
+type fakeWrite struct {
+	thread, id, proc string
+	deduped          bool
+}
+
+type fakeThread struct {
+	log        []runner.Line
+	logID      string // the log's identity, as hello reports it
+	proc       string
+	procSeq    int64 // seq of the running process's start record
+	starts     int
+	written    map[string]int64  // write id -> seq of its hub line, once written
+	loggedProc map[string]string // write id -> process it was logged for
+	changed    chan struct{}     // closed and replaced on every change
+	script     agentScript
+	conns      []*fakeConn
+}
+
+func (t *fakeThread) notify() {
+	close(t.changed)
+	t.changed = make(chan struct{})
+}
+
+func (t *fakeThread) append(l runner.Line) int64 {
+	l.Seq = int64(len(t.log)) + 1
+	l.Time = lineTime(l.Seq)
+	t.log = append(t.log, l)
+	t.notify()
+	return l.Seq
+}
+
+func (t *fakeThread) event(ev runner.Event) int64 {
+	b, _ := json.Marshal(ev)
+	return t.append(runner.Line{Src: runner.SrcRunner, Line: b, Proc: ev.Proc})
+}
+
+// writeHook lets a test hold a write (before or after it is logged) or make
+// the agent process die in the middle of it.
+type writeHook struct {
+	match       func(id string, line json.RawMessage) bool
+	beforeLog   chan struct{} // closed by the test to let the write proceed
+	afterLog    chan struct{} // closed by the test to let the ack return
+	reached     chan struct{} // closed by the fake when the write reaches the hook
+	dieBeforeWr bool          // log the line, then the process exits without "written"
+	exitFirst   bool          // the process exits (an idle close) just before the write arrives
+	once        bool
+	used        bool
+}
+
+type fakeRunner struct {
+	mu       sync.Mutex
+	threads  map[string]*fakeThread
+	specs    []runner.Spec
+	ensured  int
+	writes   []fakeWrite
+	attaches []int64 // afterSeq of every attach
+	gens     []int64
+	failAtt  int // the next n attaches fail with a network error
+	hooks    []*writeHook
+	stops    []string // the process each Conn.Stop named
+	// holdStops: Conn.Stop is recorded but the process keeps running until
+	// the test ends it with exit.
+	holdStops bool
+	// stopGate, when set, holds every Conn.Stop after it is recorded until the
+	// test closes it; only then does the stop act, on whatever runs by then.
+	stopGate chan struct{}
+	// stopsDone counts the stops that have returned, after the gate.
+	stopsDone int
+	// onAttach, when set, is called (without the lock) with the generation of
+	// every attach before it is served.
+	onAttach func(threadID string, gen int64)
+	// startRefusals counts the starts refused because the agent was running.
+	startRefusals int
+}
+
+func newFakeRunner() *fakeRunner { return &fakeRunner{threads: map[string]*fakeThread{}} }
+
+func (r *fakeRunner) thread(id string) *fakeThread {
+	t, ok := r.threads[id]
+	if !ok {
+		t = &fakeThread{logID: "log-" + id, written: map[string]int64{}, loggedProc: map[string]string{}, changed: make(chan struct{})}
+		r.threads[id] = t
+	}
+	return t
+}
+
+func (r *fakeRunner) setScript(threadID string, s agentScript) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.thread(threadID).script = s
+}
+
+func (r *fakeRunner) addHook(h *writeHook) *writeHook {
+	h.reached = make(chan struct{})
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.hooks = append(r.hooks, h)
+	return h
+}
+
+func (r *fakeRunner) hookFor(id string, line json.RawMessage) *writeHook {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, h := range r.hooks {
+		if (!h.once || !h.used) && h.match(id, line) {
+			h.used = true
+			return h
+		}
+	}
+	return nil
+}
+
+func (r *fakeRunner) EnsureBinary(context.Context, runner.Target) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.ensured++
+	return "fake", nil
+}
+
+// errAlreadyRunning is what the fake's Start returns for a thread whose agent
+// is running. The real runner does not promise a typed outcome there (it
+// refuses, or changes nothing), so the manager must never rely on Start to
+// tell it what runs: it looks at hello first.
+var errAlreadyRunning = errors.New("fake: the agent is already running")
+
+// Start starts the agent. It refuses when the agent is already running, so a
+// manager that calls Start without first looking at what runs fails here.
+func (r *fakeRunner) Start(_ context.Context, _ runner.Target, spec runner.Spec) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.specs = append(r.specs, spec)
+	t := r.thread(spec.Thread)
+	if t.proc != "" {
+		r.startRefusals++
+		return errAlreadyRunning
+	}
+	t.starts++
+	t.proc = fmt.Sprintf("%s.%d", fakeRunnerID, t.starts)
+	t.procSeq = t.event(runner.Event{Event: runner.EventStart, Proc: t.proc})
+	return nil
+}
+
+func (r *fakeRunner) Attach(_ context.Context, _ runner.Target, threadID string, afterSeq, gen int64) (runner.Conn, error) {
+	r.mu.Lock()
+	hook := r.onAttach
+	r.mu.Unlock()
+	if hook != nil {
+		hook(threadID, gen)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.attaches = append(r.attaches, afterSeq)
+	r.gens = append(r.gens, gen)
+	if r.failAtt > 0 {
+		r.failAtt--
+		return nil, errors.New("fake: machine unreachable")
+	}
+	t, ok := r.threads[threadID]
+	if !ok || len(t.log) == 0 {
+		return nil, runner.ErrNotFound
+	}
+	c := &fakeConn{r: r, threadID: threadID, after: afterSeq, pos: afterSeq, closed: make(chan struct{})}
+	t.conns = append(t.conns, c)
+	return c, nil
+}
+
+func (r *fakeRunner) List(context.Context, runner.Target) ([]runner.ThreadInfo, error) {
+	return nil, nil
+}
+
+func (r *fakeRunner) Stop(context.Context, runner.Target, string, bool) error { return nil }
+
+func (r *fakeRunner) RemoveState(context.Context, runner.Target, string) error { return nil }
+
+// exit ends the thread's agent process.
+func (r *fakeRunner) exit(threadID, reason string, code int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	t := r.thread(threadID)
+	if t.proc == "" {
+		return
+	}
+	t.exit(reason, code)
+}
+
+func (t *fakeThread) exit(reason string, code int) {
+	t.event(runner.Event{Event: runner.EventExit, Proc: t.proc, Reason: reason, Code: code})
+	t.proc, t.procSeq = "", 0
+}
+
+// replaceLog gives the thread a new log with another identity, as a runner
+// whose state directory was lost and recreated would, and drops every
+// connection. The new log holds a process that says something.
+func (r *fakeRunner) replaceLog(threadID string, lines ...json.RawMessage) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	t := r.thread(threadID)
+	for _, c := range t.conns {
+		c.broken = true
+	}
+	t.conns = nil
+	t.log, t.logID = nil, "log-replaced-"+threadID
+	t.written, t.loggedProc = map[string]int64{}, map[string]string{}
+	t.starts++
+	t.proc = fmt.Sprintf("%s.%d", "other", t.starts)
+	t.procSeq = t.event(runner.Event{Event: runner.EventStart, Proc: t.proc})
+	for _, l := range lines {
+		t.append(runner.Line{Src: runner.SrcAgent, Line: l, Proc: t.proc})
+	}
+}
+
+// deliver does on the runner's side what a write does, with no hub connected:
+// log the hub line, write it to the agent, let the script answer. It stands
+// for a write the hub handed over just before it went down.
+func (r *fakeRunner) deliver(threadID, id string, line json.RawMessage) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	t := r.thread(threadID)
+	seq := t.append(runner.Line{Src: runner.SrcHub, Line: bytes.Clone(line), ID: id, Proc: t.proc})
+	t.loggedProc[id] = t.proc
+	t.event(runner.Event{Event: runner.EventWritten, ID: id, Proc: t.proc})
+	t.written[id] = seq
+	if t.script != nil {
+		for _, out := range t.script.onHub(line) {
+			t.append(runner.Line{Src: runner.SrcAgent, Line: out, Proc: t.proc})
+		}
+	}
+}
+
+// logOnly logs a hub line the way the runner does before writing it, and
+// nothing more: the write never completes.
+func (r *fakeRunner) logOnly(threadID, id string, line json.RawMessage) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	t := r.thread(threadID)
+	t.append(runner.Line{Src: runner.SrcHub, Line: bytes.Clone(line), ID: id, Proc: t.proc})
+	t.loggedProc[id] = t.proc
+}
+
+func (r *fakeRunner) stopsOf() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.stops)
+}
+
+// writesTo returns the write ids that reached the agent process proc.
+func (r *fakeRunner) writesTo(threadID, proc string) []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []string
+	for _, w := range r.writes {
+		if w.thread == threadID && w.proc == proc && !w.deduped {
+			out = append(out, w.id)
+		}
+	}
+	return out
+}
+
+// emit logs a line from the agent, as if it had written it on its own.
+func (r *fakeRunner) emit(threadID string, line json.RawMessage) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	t := r.thread(threadID)
+	t.append(runner.Line{Src: runner.SrcAgent, Line: line, Proc: t.proc})
+}
+
+// breakConns makes every open connection of the thread fail, as a dropped
+// SSH channel would.
+func (r *fakeRunner) breakConns(threadID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	t := r.thread(threadID)
+	for _, c := range t.conns {
+		c.broken = true
+	}
+	t.conns = nil
+	t.notify()
+}
+
+func (r *fakeRunner) logOf(threadID string) []runner.Line {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.thread(threadID).log)
+}
+
+func (r *fakeRunner) writeIDs(threadID string) []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []string
+	for _, w := range r.writes {
+		if w.thread == threadID {
+			out = append(out, w.id)
+		}
+	}
+	return out
+}
+
+type fakeConn struct {
+	r        *fakeRunner
+	threadID string
+	after    int64 // the cursor the attach asked for
+	pos      int64 // seq of the last line sent
+	synced   bool
+	broken   bool
+	closed   chan struct{}
+	once     sync.Once
+}
+
+func (c *fakeConn) Hello() runner.RunnerFrame {
+	c.r.mu.Lock()
+	defer c.r.mu.Unlock()
+	t := c.r.thread(c.threadID)
+	return runner.RunnerFrame{Kind: "hello", Thread: c.threadID, LastSeq: int64(len(t.log)), Proc: t.proc, LogID: t.logID,
+		ProcSeq: t.procSeq, ResumeSeq: t.resumeSeq(c.after)}
+}
+
+// resumeSeq is hello's ResumeSeq for an attach after the cursor: the sequence
+// of the start record of the process the first line after it belongs to, or
+// 0 when there is no such line or it belongs to no process.
+func (t *fakeThread) resumeSeq(after int64) int64 {
+	if after < 0 || after >= int64(len(t.log)) || t.log[after].Proc == "" {
+		return 0
+	}
+	proc := t.log[after].Proc
+	for _, l := range t.log[:after+1] {
+		var ev runner.Event
+		if l.Src == runner.SrcRunner && json.Unmarshal(l.Line, &ev) == nil && ev.Event == runner.EventStart && ev.Proc == proc {
+			return l.Seq
+		}
+	}
+	return 0
+}
+
+// Next replays the log after the attach point, sends "synced", then follows.
+func (c *fakeConn) Next(ctx context.Context) (runner.RunnerFrame, error) {
+	for {
+		c.r.mu.Lock()
+		if c.broken {
+			c.r.mu.Unlock()
+			return runner.RunnerFrame{}, errors.New("fake: connection lost")
+		}
+		t := c.r.thread(c.threadID)
+		if c.pos < int64(len(t.log)) {
+			l := t.log[c.pos]
+			c.pos++
+			c.r.mu.Unlock()
+			return runner.RunnerFrame{Kind: "line", Seq: l.Seq, Time: l.Time, Src: l.Src, Line: l.Line, ID: l.ID, Proc: l.Proc}, nil
+		}
+		if !c.synced {
+			c.synced = true
+			c.r.mu.Unlock()
+			return runner.RunnerFrame{Kind: "synced", Seq: c.pos}, nil
+		}
+		ch := t.changed
+		c.r.mu.Unlock()
+		select {
+		case <-ch:
+		case <-c.closed:
+			return runner.RunnerFrame{}, errors.New("fake: closed")
+		case <-ctx.Done():
+			return runner.RunnerFrame{}, ctx.Err()
+		}
+	}
+}
+
+// Write logs the hub line, writes it to the "agent" (its "written" record),
+// lets the script answer, and returns the hub line's sequence. A write id
+// already written is acknowledged again without being applied.
+func (c *fakeConn) Write(ctx context.Context, proc, id string, line json.RawMessage, redact []string) (int64, error) {
+	h := c.r.hookFor(id, line)
+	if h != nil {
+		close(h.reached)
+		if h.beforeLog != nil {
+			select {
+			case <-h.beforeLog:
+			case <-ctx.Done():
+				return 0, ctx.Err()
+			}
+		}
+	}
+	c.r.mu.Lock()
+	t := c.r.thread(c.threadID)
+	if h != nil && h.exitFirst && t.proc != "" {
+		t.exit("idle", 0)
+	}
+	if seq, ok := t.written[id]; ok {
+		c.r.writes = append(c.r.writes, fakeWrite{thread: c.threadID, id: id, proc: proc, deduped: true})
+		c.r.mu.Unlock()
+		return seq, nil
+	}
+	if lp, ok := t.loggedProc[id]; ok && lp != t.proc {
+		c.r.mu.Unlock()
+		return 0, runner.ErrStaleProcess // logged for a process that is gone; never written
+	}
+	if t.proc == "" || proc != t.proc {
+		c.r.mu.Unlock()
+		return 0, runner.ErrStaleProcess
+	}
+	c.r.writes = append(c.r.writes, fakeWrite{thread: c.threadID, id: id, proc: proc})
+	seq := t.append(runner.Line{Src: runner.SrcHub, Line: bytes.Clone(line), ID: id, Proc: proc})
+	t.loggedProc[id] = proc
+	if h != nil && h.dieBeforeWr {
+		t.exit("exit", 1)
+		c.r.mu.Unlock()
+		return 0, runner.ErrStopped
+	}
+	t.event(runner.Event{Event: runner.EventWritten, ID: id, Proc: proc})
+	t.written[id] = seq
+	if t.script != nil {
+		for _, out := range t.script.onHub(line) {
+			t.append(runner.Line{Src: runner.SrcAgent, Line: out, Proc: proc})
+		}
+	}
+	c.r.mu.Unlock()
+	if h != nil && h.afterLog != nil {
+		select {
+		case <-h.afterLog:
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		}
+	}
+	return seq, nil
+}
+
+func (c *fakeConn) SetIdleOK(context.Context, bool, string, int64) error { return nil }
+
+func (c *fakeConn) Tail(context.Context, string, string, int64) error { return nil }
+
+func (c *fakeConn) Untail(context.Context, string) error { return nil }
+
+func (c *fakeConn) MCPResult(context.Context, string, json.RawMessage) error { return nil }
+
+// Stop records the process it names, waits for the stop gate if there is
+// one, and then, as the real runner does, refuses a stop that names a process
+// other than the running one (runner.ErrStaleProcess) and stops nothing. An
+// empty proc means whatever runs. Unless the runner holds stops, it kills the
+// process: the runner logs its exit.
+func (c *fakeConn) Stop(ctx context.Context, proc string, _ bool) error {
+	c.r.mu.Lock()
+	c.r.stops = append(c.r.stops, proc)
+	gate := c.r.stopGate
+	c.r.mu.Unlock()
+	if gate != nil {
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	c.r.mu.Lock()
+	defer c.r.mu.Unlock()
+	c.r.stopsDone++
+	t := c.r.thread(c.threadID)
+	if t.proc == "" || (proc != "" && proc != t.proc) {
+		return runner.ErrStaleProcess
+	}
+	if !c.r.holdStops {
+		t.exit("killed", 137)
+	}
+	return nil
+}
+
+func (c *fakeConn) Close() error {
+	c.once.Do(func() { close(c.closed) })
+	return nil
+}
+
+// ---- the agent side, played from real recordings ----
+
+type recLine struct {
+	Dir  string          `json:"dir"`
+	Line json.RawMessage `json:"line"`
+}
+
+const recordings = "../agent/claude/testdata"
+
+func loadRecording(t *testing.T, name string) []recLine {
+	t.Helper()
+	f, err := os.Open(filepath.Join(recordings, name+".ndjson"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	var out []recLine
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 1<<20), 32<<20)
+	for sc.Scan() {
+		var r recLine
+		if err := json.Unmarshal(sc.Bytes(), &r); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, r)
+	}
+	if err := sc.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// hubKind names a host line's shape, to match it with the recording's.
+func hubKind(line json.RawMessage) string {
+	var m struct {
+		Type     string `json:"type"`
+		Priority string `json:"priority"`
+		Request  struct {
+			Subtype string `json:"subtype"`
+		} `json:"request"`
+	}
+	_ = json.Unmarshal(line, &m)
+	switch m.Type {
+	case "user":
+		return "user/" + m.Priority
+	case "control_request":
+		return "control_request/" + m.Request.Subtype
+	}
+	return m.Type
+}
+
+// player plays a recording as the agent: each hub line the manager sends is
+// matched with the next host line of the recording, and the agent lines that
+// followed it there are logged, with the recording's message uuids and our
+// control request ids replaced by the ones the manager actually used. Where
+// the recording waits for a host line (an answer, a steer), the player waits
+// for the manager to send it.
+type player struct {
+	recs   []recLine
+	pos    int
+	ids    map[string]string
+	misses []string
+	loop   int // index of the first user line, to replay turns when the recording runs out
+}
+
+func newPlayer(t *testing.T, name string) *player {
+	p := &player{recs: loadRecording(t, name), ids: map[string]string{}, loop: -1}
+	for i, r := range p.recs {
+		if r.Dir == "in" && hubKind(r.Line) == "user/" {
+			p.loop = i
+			break
+		}
+	}
+	return p
+}
+
+func (p *player) onHub(line json.RawMessage) []json.RawMessage {
+	if p.pos >= len(p.recs) && hubKind(line) == "user/" && p.loop >= 0 {
+		p.pos = p.loop // another turn: play the first turn again
+	}
+	if p.pos >= len(p.recs) || p.recs[p.pos].Dir != "in" || hubKind(p.recs[p.pos].Line) != hubKind(line) {
+		p.misses = append(p.misses, fmt.Sprintf("unexpected hub line %s at recording line %d", hubKind(line), p.pos))
+		return nil
+	}
+	var rec, got struct {
+		UUID      string `json:"uuid"`
+		RequestID string `json:"request_id"`
+	}
+	_ = json.Unmarshal(p.recs[p.pos].Line, &rec)
+	_ = json.Unmarshal(line, &got)
+	if rec.UUID != "" {
+		p.ids[rec.UUID] = got.UUID
+	}
+	if rec.RequestID != "" {
+		p.ids[rec.RequestID] = got.RequestID
+	}
+	p.pos++
+	var out []json.RawMessage
+	for p.pos < len(p.recs) && p.recs[p.pos].Dir == "out" {
+		out = append(out, rewrite(p.recs[p.pos].Line, p.ids))
+		p.pos++
+	}
+	return out
+}
+
+// rewrite replaces every string value equal to a key of ids.
+func rewrite(line json.RawMessage, ids map[string]string) json.RawMessage {
+	dec := json.NewDecoder(bytes.NewReader(line))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		panic(err)
+	}
+	var walk func(any) any
+	walk = func(x any) any {
+		switch t := x.(type) {
+		case string:
+			if r, ok := ids[t]; ok {
+				return r
+			}
+		case []any:
+			for i := range t {
+				t[i] = walk(t[i])
+			}
+		case map[string]any:
+			for k := range t {
+				t[k] = walk(t[k])
+			}
+		}
+		return x
+	}
+	out, err := json.Marshal(walk(v))
+	if err != nil {
+		panic(err)
+	}
+	return out
+}
+
+// hostAnswer returns a field of the recording's host answer (the first
+// control_response it sent), to answer exactly as the recording did.
+func hostAnswer(t *testing.T, name string) (message string, answers map[string]string) {
+	t.Helper()
+	for _, r := range loadRecording(t, name) {
+		if r.Dir != "in" || hubKind(r.Line) != "control_response" {
+			continue
+		}
+		var m struct {
+			Response struct {
+				Response struct {
+					Message      string `json:"message"`
+					UpdatedInput struct {
+						Answers map[string]string `json:"answers"`
+					} `json:"updatedInput"`
+				} `json:"response"`
+			} `json:"response"`
+		}
+		if err := json.Unmarshal(r.Line, &m); err != nil {
+			t.Fatal(err)
+		}
+		return m.Response.Response.Message, m.Response.Response.UpdatedInput.Answers
+	}
+	t.Fatalf("%s has no host answer", name)
+	return "", nil
+}
+
+// scriptFunc is an agent written in the test.
+type scriptFunc func(line json.RawMessage) []json.RawMessage
+
+func (f scriptFunc) onHub(line json.RawMessage) []json.RawMessage { return f(line) }
+
+func jsonLine(v any) json.RawMessage {
+	b, err := json.Marshal(v)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+// ---- harness ----
+
+const testNow = 1_800_000_000_000
+
+var (
+	alice       = agent.Caller{Login: "alice", Node: "n-phone", NodeRole: agent.NodePerson, SessionExpiresAt: testNow + 3_600_000, Policy: 1}
+	aliceWorker = agent.Caller{Login: "alice", Node: "n-desk", NodeRole: agent.NodeWorker, Policy: 1}
+	bob         = agent.Caller{Login: "bob", Node: "n-bob", NodeRole: agent.NodePerson, SessionExpiresAt: testNow + 3_600_000, Policy: 1}
+	admin       = agent.Caller{Login: "root", Admin: true, Node: "n-admin", NodeRole: agent.NodePerson, SessionExpiresAt: testNow + 3_600_000, Policy: 1}
+)
+
+type harness struct {
+	t       *testing.T
+	st      store.Store
+	mem     *memstore.Store
+	r       *fakeRunner
+	m       *Manager
+	n       *atomic.Int64
+	adapter agent.Adapter
+	backoff time.Duration // wait before every reconnect attempt
+	timers  *fakeTimers   // the manager's deadlines: they fire only when the test says
+}
+
+func newHarness(t *testing.T) *harness {
+	mem := memstore.New()
+	h := &harness{t: t, st: mem, mem: mem, r: newFakeRunner(), n: &atomic.Int64{}, adapter: claude.Adapter{}, timers: &fakeTimers{}}
+	h.m = h.newManager()
+	return h
+}
+
+func (h *harness) newID(prefix string) string {
+	return fmt.Sprintf("%s-%06d", prefix, h.n.Add(1))
+}
+
+// newManager builds a manager on the harness's store and runner. Ids come
+// from one counter for the whole test, so a second manager (a hub restart)
+// never repeats an id.
+func (h *harness) newManager() *Manager {
+	m := New(Config{
+		Store: h.st, Adapters: map[string]agent.Adapter{agent.KindClaude: h.adapter}, Runners: h.r,
+		Now: func() int64 { return testNow }, NewID: h.newID,
+		Backoff:  func(int) time.Duration { return h.backoff },
+		NewTimer: h.timers.newTimer,
+	})
+	h.t.Cleanup(m.Close)
+	return m
+}
+
+func (h *harness) create(script agentScript) agent.Thread {
+	h.t.Helper()
+	th, err := h.m.CreateThread(context.Background(), alice, ThreadSpec{Machine: "m1", SSHUser: "dev", Cwd: "/home/dev/p", Agent: agent.KindClaude})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if script != nil {
+		h.r.setScript(th.ID, script)
+	}
+	return th
+}
+
+func (h *harness) do(c agent.Caller, cmd agent.ClientCommand) agent.Ack {
+	h.t.Helper()
+	if cmd.ClientID == "" {
+		cmd.ClientID = h.newID("c")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return h.m.Do(ctx, c, cmd)
+}
+
+func (h *harness) mustDo(c agent.Caller, cmd agent.ClientCommand) agent.Ack {
+	h.t.Helper()
+	ack := h.do(c, cmd)
+	if !ack.OK {
+		h.t.Fatalf("%s: %+v", cmd.Type, ack)
+	}
+	return ack
+}
+
+func (h *harness) send(threadID, text string) agent.Ack {
+	h.t.Helper()
+	return h.mustDo(alice, agent.ClientCommand{Type: agent.CmdMessageSend, ThreadID: threadID, Text: text})
+}
+
+func (h *harness) thread(id string) agent.Thread {
+	h.t.Helper()
+	th, err := h.st.GetThread(context.Background(), id)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return th
+}
+
+func (h *harness) runs(id string) []agent.Run {
+	h.t.Helper()
+	rs, err := h.st.ListRuns(context.Background(), id)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return rs
+}
+
+func (h *harness) items(id string) []agent.Item {
+	h.t.Helper()
+	its, _, err := h.st.ListItems(context.Background(), id, 0, "")
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return its
+}
+
+func (h *harness) item(id string) agent.Item {
+	h.t.Helper()
+	it, err := h.st.GetItem(context.Background(), id)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return it
+}
+
+func (h *harness) events(id string) []agent.Event {
+	h.t.Helper()
+	evs, _, err := h.st.ListEventsAfter(context.Background(), id, 0, 0, 0)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return evs
+}
+
+func (h *harness) pendingRequest(id string) agent.Request {
+	h.t.Helper()
+	var req agent.Request
+	waitFor(h.t, "a pending request", func() bool {
+		rs, err := h.st.ListPendingRequests(context.Background(), id)
+		if err != nil || len(rs) == 0 {
+			return false
+		}
+		req = rs[0]
+		return true
+	})
+	return req
+}
+
+func (h *harness) waitIdle(id string, runs int) {
+	h.t.Helper()
+	waitFor(h.t, fmt.Sprintf("thread idle after %d runs", runs), func() bool {
+		th := h.thread(id)
+		rs := h.runs(id)
+		return th.Status == agent.ThreadIdle && len(rs) == runs && !rs[len(rs)-1].Status.Active() && rs[len(rs)-1].Status != agent.RunQueued
+	})
+}
+
+func (h *harness) outbox(threadID string) []store.OutboxEntry {
+	h.t.Helper()
+	rows, err := h.mem.ListOutbox(context.Background(), threadID)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return rows
+}
+
+func (h *harness) outboxByID(threadID string) map[string]store.OutboxEntry {
+	out := map[string]store.OutboxEntry{}
+	for _, r := range h.outbox(threadID) {
+		out[r.ID] = r
+	}
+	return out
+}
+
+// ---- timers the test fires ----
+
+// fakeTimers makes the manager's timers. None fires by itself: a test fires
+// the ones of a given duration, so nothing depends on how fast the machine is.
+type fakeTimers struct {
+	mu     sync.Mutex
+	timers []*fakeTimer
+}
+
+type fakeTimer struct {
+	d       time.Duration
+	c       chan time.Time
+	stopped bool
+	fired   bool
+	ts      *fakeTimers
+}
+
+func (ts *fakeTimers) newTimer(d time.Duration) Timer {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	t := &fakeTimer{d: d, c: make(chan time.Time, 1), ts: ts}
+	ts.timers = append(ts.timers, t)
+	return t
+}
+
+func (t *fakeTimer) C() <-chan time.Time { return t.c }
+
+func (t *fakeTimer) Stop() bool {
+	t.ts.mu.Lock()
+	defer t.ts.mu.Unlock()
+	active := !t.stopped && !t.fired
+	t.stopped = true
+	return active
+}
+
+// armed counts the timers of duration d that are neither stopped nor fired.
+func (ts *fakeTimers) armed(d time.Duration) int {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	n := 0
+	for _, t := range ts.timers {
+		if t.d == d && !t.stopped && !t.fired {
+			n++
+		}
+	}
+	return n
+}
+
+// fire fires every armed timer of duration d and returns how many it fired.
+func (ts *fakeTimers) fire(d time.Duration) int {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	n := 0
+	for _, t := range ts.timers {
+		if t.d == d && !t.stopped && !t.fired {
+			t.fired = true
+			t.c <- time.Unix(0, testNow*int64(time.Millisecond))
+			n++
+		}
+	}
+	return n
+}
+
+// ---- an adapter that records what its sessions are fed ----
+
+// recAdapter wraps an adapter and records the sequence of every runner line
+// given to a session it made.
+type recAdapter struct {
+	agent.Adapter
+	mu   *sync.Mutex
+	seqs *[]int64
+}
+
+func newRecAdapter(inner agent.Adapter) recAdapter {
+	return recAdapter{Adapter: inner, mu: &sync.Mutex{}, seqs: &[]int64{}}
+}
+
+func (a recAdapter) NewSession(t agent.Thread, w agent.Writer) agent.Session {
+	return recSession{Session: a.Adapter.NewSession(t, w), a: a}
+}
+
+func (a recAdapter) reset() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	*a.seqs = nil
+}
+
+func (a recAdapter) fed() []int64 {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(*a.seqs)
+}
+
+type recSession struct {
+	agent.Session
+	a recAdapter
+}
+
+func (s recSession) Apply(l runner.Line) ([]agent.Update, error) {
+	s.a.mu.Lock()
+	*s.a.seqs = append(*s.a.seqs, l.Seq)
+	s.a.mu.Unlock()
+	return s.Session.Apply(l)
+}
+
+func (h *harness) misses(p *player) []string {
+	h.r.mu.Lock()
+	defer h.r.mu.Unlock()
+	return slices.Clone(p.misses)
+}
+
+// waitFor polls cond until it holds, failing the test after a deadline.
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(15 * time.Second)
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		<-tick.C
+	}
+}
+
+// ---- comparing with the adapter's golden replay ----
+
+type golden struct {
+	Items    []agent.Item    `json:"items"`
+	Requests []agent.Request `json:"requests"`
+}
+
+func compact(t *testing.T, raw json.RawMessage) string {
+	t.Helper()
+	if len(raw) == 0 {
+		return ""
+	}
+	var b bytes.Buffer
+	if err := json.Compact(&b, raw); err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
+}
+
+// managerItem reports whether the manager, not the adapter, made the item.
+func managerItem(threadID, id string) bool {
+	return strings.HasPrefix(id, threadID+"/user:") || strings.HasPrefix(id, threadID+"/interrupt:") ||
+		strings.HasPrefix(id, threadID+"/notice:")
+}
+
+// checkGolden compares the stored agent items and requests with the golden
+// file of the adapter's own replay of the recording. The fake runner logs the
+// recording exactly as the adapter's replay test lays it out, so positions,
+// ids and times must agree; only the run and the answerer are the manager's.
+func (h *harness) checkGolden(name, threadID string) {
+	t := h.t
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(recordings, name+".golden.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = bytes.ReplaceAll(raw, []byte("t_test"), []byte(threadID))
+	var g golden
+	if err := json.Unmarshal(raw, &g); err != nil {
+		t.Fatal(err)
+	}
+	var got []agent.Item
+	for _, it := range h.items(threadID) {
+		if !managerItem(threadID, it.ID) {
+			got = append(got, it)
+		}
+	}
+	if len(got) != len(g.Items) {
+		t.Fatalf("%s: %d agent items stored, the recording implies %d", name, len(got), len(g.Items))
+	}
+	for i, want := range g.Items {
+		have := got[i]
+		if have.RunID == "" {
+			t.Errorf("%s: item %s has no run", name, have.ID)
+		}
+		if compact(t, have.Payload) != compact(t, want.Payload) {
+			t.Errorf("%s: item %s payload\n got %s\nwant %s", name, have.ID, have.Payload, want.Payload)
+		}
+		have.RunID, have.Payload, want.Payload = "", nil, nil
+		if fmt.Sprintf("%+v", have) != fmt.Sprintf("%+v", want) {
+			t.Errorf("%s: item differs\n got %+v\nwant %+v", name, have, want)
+		}
+	}
+	for _, want := range g.Requests {
+		have, err := h.st.GetRequest(context.Background(), want.ID)
+		if err != nil {
+			t.Fatalf("%s: request %s: %v", name, want.ID, err)
+		}
+		var ans agent.Response
+		if len(have.Answer) > 0 {
+			if err := json.Unmarshal(have.Answer, &ans); err != nil {
+				t.Fatal(err)
+			}
+			ans.By = ""
+			have.Answer = jsonLine(ans)
+		}
+		if compact(t, have.Answer) != compact(t, want.Answer) || compact(t, have.Payload) != compact(t, want.Payload) {
+			t.Errorf("%s: request %s answer/payload\n got %s %s\nwant %s %s", name, want.ID, have.Answer, have.Payload, want.Answer, want.Payload)
+		}
+		if have.Status != want.Status || have.Kind != want.Kind || have.ItemID != want.ItemID || have.ResolvedAt != want.ResolvedAt {
+			t.Errorf("%s: request %s: got %s/%s, want %s/%s", name, want.ID, have.Kind, have.Status, want.Kind, want.Status)
+		}
+	}
+}
+
+// ---- scripted agents ----
+
+// echoAgent answers every control request with success and finishes every
+// turn at once with one line of text.
+func echoAgent() scriptFunc {
+	return func(line json.RawMessage) []json.RawMessage {
+		var m struct {
+			Type      string `json:"type"`
+			UUID      string `json:"uuid"`
+			RequestID string `json:"request_id"`
+			Request   struct {
+				Subtype string `json:"subtype"`
+				Mode    string `json:"mode"`
+			} `json:"request"`
+		}
+		_ = json.Unmarshal(line, &m)
+		switch m.Type {
+		case "control_request":
+			resp := map[string]any{}
+			if m.Request.Subtype == "set_permission_mode" {
+				resp["mode"] = m.Request.Mode
+			}
+			return []json.RawMessage{jsonLine(map[string]any{"type": "control_response", "response": map[string]any{
+				"subtype": "success", "request_id": m.RequestID, "response": resp}})}
+		case "user":
+			return []json.RawMessage{
+				jsonLine(map[string]any{"type": "command_lifecycle", "command_uuid": m.UUID, "state": "started"}),
+				jsonLine(map[string]any{"type": "assistant", "message": map[string]any{"id": "msg-" + m.UUID, "role": "assistant",
+					"content": []any{map[string]any{"type": "text", "text": "done: " + m.UUID}}}}),
+				jsonLine(map[string]any{"type": "result", "subtype": "success", "result": "done", "user_message_uuid": m.UUID}),
+			}
+		}
+		return nil
+	}
+}
+
+// askOnce is echoAgent, except that the first turn it gets asks for
+// permission to run a command (native request id "r1") and waits.
+func askOnce() scriptFunc {
+	echo := echoAgent()
+	var turns int // the fake runner calls scripts with its lock held
+	return func(line json.RawMessage) []json.RawMessage {
+		if hubKind(line) != "user/" {
+			return echo(line)
+		}
+		if turns++; turns > 1 {
+			return echo(line)
+		}
+		var m struct {
+			UUID string `json:"uuid"`
+		}
+		_ = json.Unmarshal(line, &m)
+		return []json.RawMessage{
+			jsonLine(map[string]any{"type": "command_lifecycle", "command_uuid": m.UUID, "state": "started"}),
+			canUseTool("r1", "tu1", "ls"),
+		}
+	}
+}
+
+func canUseTool(requestID, toolUseID, command string) json.RawMessage {
+	return jsonLine(map[string]any{"type": "control_request", "request_id": requestID, "request": map[string]any{
+		"subtype": "can_use_tool", "tool_name": "Bash", "input": map[string]any{"command": command}, "tool_use_id": toolUseID}})
+}

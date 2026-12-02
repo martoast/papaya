@@ -1,0 +1,962 @@
+package threads
+
+// The runner cursor (threads.runner_seq, store.Batch.AdvanceRunnerSeq).
+//
+// The stored cursor is the last runner line whose effects are durable. The
+// next attach continues after it, and lines at or below it are only replayed
+// to rebuild the session's memory, never committed again (03 section 3.6).
+//
+//   - A line with visible effects advances the cursor in the batch that
+//     commits those effects.
+//   - A line with no effect to store (a keep-alive, a "written" record of a
+//     row already marked sent, an exit with nothing open) is durable by
+//     definition, so its sequence is committed too. To avoid a transaction
+//     per token-level line, this cursor-only progress is coalesced: it is
+//     committed with the next batch that has mutations, or on its own after
+//     at most maxQuietLines such lines or quietFlushWait (Config.NewTimer),
+//     and always before the actor stops or detaches. A turn end always has
+//     mutations, so it carries the cursor with it.
+//   - Streaming text is memory only, as before: it is never committed, and
+//     the cursor does not wait for it, because the session rebuilds it by
+//     replaying from the start record of the running process
+//     (attachPoint), which may lie before the cursor.
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/martoast/papaya/internal/agent"
+	"github.com/martoast/papaya/internal/runner"
+	"github.com/martoast/papaya/internal/store"
+)
+
+// Outbox row kinds (store.OutboxEntry.Kind).
+const (
+	kindTurn      = "turn"
+	kindSteer     = "steer"
+	kindRespond   = "respond"
+	kindInterrupt = "interrupt"
+	kindSet       = "set"
+	kindInit      = "init"
+	// kindMode is a permission change Papaya makes for one run (mode.go),
+	// not one a person asked for.
+	kindMode = "mode"
+)
+
+// Ids the manager makes. A user message item is named after the message id
+// the agent echoes, and an interrupt item after its control request id, so the
+// outbox row of either leads back to its item and its run.
+func userItemID(threadID, msgID string) string { return threadID + "/user:" + msgID }
+
+func interruptItemID(threadID, reqID string) string { return threadID + "/interrupt:" + reqID }
+
+func noticeID(threadID, kind, key string) string { return threadID + "/notice:" + kind + ":" + key }
+
+func msgOfItem(threadID, itemID string) string { return strings.TrimPrefix(itemID, threadID+"/user:") }
+
+func marshal(v any) (json.RawMessage, error) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil, fmt.Errorf("threads: marshal %T: %w", v, err)
+	}
+	return b, nil
+}
+
+// entity names one changed row, for the order of events.
+type entity struct{ kind, id string }
+
+// batch is one change being built. It works on copies of the actor's state;
+// the actor adopts them only when the store has committed the batch.
+type batch struct {
+	a   *actor
+	now int64
+
+	t      agent.Thread
+	runs   map[string]agent.Run
+	steers []steerRef
+	items  map[string]agent.Item
+	reqs   map[string]agent.Request // each request as it will be stored and announced
+	upsert map[string]agent.Request // what is written for a request, where it differs from reqs
+	order  []entity
+	seen   map[entity]bool
+
+	outbox  []store.OutboxEntry
+	states  []store.OutboxState // changes of existing outbox rows, committed with the rest
+	audit   []store.AuditEntry
+	expect  []string       // requests that must still be undecided (12 T6)
+	expProc string         // the process every expected request must belong to
+	receipt *store.Receipt // the browser command this batch carries out (12 R1)
+	advance *int64
+	streams []agent.StreamUpdate
+	maxPos  int64
+
+	kind, reqID string // what the session's next write is
+	keepStatus  bool   // the status is set outright, not derived from the active run
+
+	// mode is the actor's knowledge of the agent's permission mode as this
+	// batch leaves it; the actor adopts it with the batch.
+	mode modeState
+	// modeHandled is the id of a permission change whose outcome the mode
+	// machinery reports; the generic control notice stays away from it.
+	modeHandled string
+	// owed is a retirement fenced by fenceIfOver whose rows retireOver has
+	// not classified yet in this batch.
+	owed *owedRetire
+}
+
+func (a *actor) newBatch() *batch {
+	runs := make(map[string]agent.Run, len(a.runs))
+	for id, r := range a.runs {
+		runs[id] = r
+	}
+	return &batch{
+		a: a, now: a.m.now(), t: a.thread, runs: runs, steers: slices.Clone(a.steers),
+		items: map[string]agent.Item{}, reqs: map[string]agent.Request{}, upsert: map[string]agent.Request{},
+		seen: map[entity]bool{}, maxPos: a.maxPos, mode: a.mode,
+	}
+}
+
+func (b *batch) touch(kind, id string) {
+	e := entity{kind, id}
+	if !b.seen[e] {
+		b.seen[e] = true
+		b.order = append(b.order, e)
+	}
+}
+
+// maxLastLine is how much of the newest text the sidebar keeps, in characters.
+const maxLastLine = 200
+
+func (b *batch) putItem(it agent.Item) {
+	it.ThreadID = b.a.id
+	// The sidebar shows the newest visible text. An older item updated later
+	// (a steer's state, the final flag on an answer) does not take it back.
+	if text := visibleText(it); text != "" && it.Pos >= b.maxPos {
+		b.t.LastLine = text
+	}
+	b.items[it.ID] = it
+	b.maxPos = max(b.maxPos, it.Pos)
+	b.touch(agent.EventItem, it.ID)
+}
+
+// visibleText is the start of a person's or the agent's message, or "" for
+// any other item.
+func visibleText(it agent.Item) string {
+	var text string
+	switch it.Type {
+	case agent.ItemUserMessage:
+		var um agent.UserMessage
+		if json.Unmarshal(it.Payload, &um) != nil {
+			return ""
+		}
+		text = um.Text
+	case agent.ItemAssistantMessage:
+		var am agent.AssistantMessage
+		if json.Unmarshal(it.Payload, &am) != nil {
+			return ""
+		}
+		text = am.Text
+	default:
+		return ""
+	}
+	if utf8.RuneCountInString(text) > maxLastLine {
+		text = string([]rune(text)[:maxLastLine])
+	}
+	return text
+}
+
+func (b *batch) putRequest(r agent.Request) {
+	r.ThreadID = b.a.id
+	b.reqs[r.ID] = r
+	delete(b.upsert, r.ID)
+	b.touch(agent.EventRequest, r.ID)
+}
+
+func (b *batch) putRun(r agent.Run) {
+	r.ThreadID = b.a.id
+	b.runs[r.ID] = r
+	b.touch(agent.EventRun, r.ID)
+}
+
+func (b *batch) getItem(id string) (agent.Item, error) {
+	if it, ok := b.items[id]; ok {
+		return it, nil
+	}
+	it, err := b.a.store().GetItem(b.a.ctx, id)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return agent.Item{}, fmt.Errorf("read item %s: %w", id, err)
+	}
+	return it, err
+}
+
+func (b *batch) getRequest(id string) (agent.Request, error) {
+	if r, ok := b.reqs[id]; ok {
+		return r, nil
+	}
+	r, err := b.a.store().GetRequest(b.a.ctx, id)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return agent.Request{}, fmt.Errorf("read request %s: %w", id, err)
+	}
+	return r, err
+}
+
+// write runs one session command with its writes going into this batch as
+// outbox rows of the given kind. A command that fails leaves no row.
+func (b *batch) write(kind, reqID string, f func() error) error {
+	n := len(b.outbox)
+	b.kind, b.reqID = kind, reqID
+	b.a.cur = b
+	err := f()
+	b.a.cur = nil
+	if err != nil {
+		b.outbox = b.outbox[:n]
+	}
+	return err
+}
+
+// managerPos places an item the manager creates (a person's message, a
+// notice) after everything the runner log has produced so far. Agent items
+// are placed by the adapter at line seq*100 plus a small index, so seq*100+50
+// sits between the last line and the next.
+func (b *batch) managerPos() int64 {
+	p := max(max(b.a.applied, b.a.thread.RunnerSeq)*100+50, b.maxPos+1)
+	b.maxPos = p
+	return p
+}
+
+func (b *batch) notice(id string, pos int64, level, text string) agent.Item {
+	payload, _ := json.Marshal(agent.Notice{Level: level, Text: text}) // two strings cannot fail
+	return agent.Item{
+		ID: id, RunID: b.t.ActiveRunID, Pos: pos, Type: agent.ItemNotice, Status: agent.ItemCompleted,
+		Payload: payload, StartedAt: b.now, CompletedAt: b.now, UpdatedAt: b.now,
+	}
+}
+
+// noticeUndelivered tells the person that something they did never reached
+// the agent, or may not have (12 R1: nothing is dropped silently).
+func (b *batch) noticeUndelivered(mk mark, line runner.Line, i int) {
+	what := map[string]string{
+		kindTurn: "Your message", kindSteer: "Your message", kindRespond: "Your answer",
+		kindInterrupt: "Your stop request", kindSet: "A settings change",
+	}[mk.row.Kind]
+	if what == "" || mk.state == store.OutboxSent || mk.quiet {
+		return // Papaya's own lines, delivered ones and rows with a notice of their own need no word
+	}
+	text := what + " did not reach the agent and will not be sent."
+	if mk.state == store.OutboxUnknown {
+		text = what + " was being delivered when the agent's process ended or was stopped; it may not have reached it."
+	}
+	b.putItem(b.notice(noticeID(b.a.id, "undelivered", mk.row.ID), line.Seq*100+91+int64(i), "warn", text))
+}
+
+// ---- updates from the adapter ----
+
+func (b *batch) applyUpdates(ups []agent.Update, line runner.Line) error {
+	for _, u := range ups {
+		var err error
+		switch {
+		case u.Item != nil:
+			err = b.agentItem(*u.Item)
+		case u.Request != nil:
+			err = b.agentRequest(*u.Request)
+		case u.RequestCancelled != "":
+			err = b.cancelRequest(u.RequestCancelled, line.Time)
+		case u.Run != nil:
+			b.runUpdate(*u.Run)
+		case u.Thread != nil:
+			b.threadDelta(*u.Thread)
+		case u.Steer != nil:
+			err = b.steerUpdate(*u.Steer)
+		case u.Stream != nil:
+			b.streams = append(b.streams, *u.Stream)
+		case u.Control != nil:
+			b.control(*u.Control, line)
+		case u.TurnEnd != nil:
+			err = b.endRun(u.TurnEnd.Status, u.TurnEnd.Failure, u.TurnEnd.Usage)
+		case u.Output != nil:
+			// live command output belongs to output.subscribe, a later slice
+		case u.Fatal != nil:
+			// applyLine retires the process once the line's other effects
+			// are known (retireRows), in this same batch
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// agentItem stores an item the adapter produced. The adapter does not know
+// runs: a new item belongs to the active run, an existing one keeps its own.
+func (b *batch) agentItem(it agent.Item) error {
+	if it.RunID == "" {
+		prev, err := b.getItem(it.ID)
+		switch {
+		case err == nil:
+			it.RunID = prev.RunID
+		case errors.Is(err, store.ErrNotFound):
+			it.RunID = b.t.ActiveRunID
+		default:
+			return err
+		}
+	}
+	// The phase clears on the first real output (03 section 3.4).
+	b.t.Phase = ""
+	b.putItem(it)
+	return nil
+}
+
+// agentRequest stores a request the adapter reported. The adapter does not
+// know runs: a new request belongs to the active run, an existing one keeps
+// its own. Everything else is written as the adapter gives it. For a request
+// already stored, the store's rules decide what changes (store.Store,
+// "Rules every implementation enforces inside CommitBatch"): who answered and
+// what is the manager's record (12 T6), and the adapter's later "resolved"
+// update, which carries no answerer and its own shape of the answer, never
+// replaces it. The batch announces the request as the store will hold it
+// (asStored).
+func (b *batch) agentRequest(r agent.Request) error {
+	prev, err := b.getRequest(r.ID)
+	if errors.Is(err, store.ErrNotFound) {
+		if r.RunID == "" {
+			r.RunID = b.t.ActiveRunID
+		}
+		b.putRequest(r)
+		b.notePending(r)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if r.RunID == "" {
+		r.RunID = prev.RunID
+	}
+	r.ThreadID = b.a.id
+	stored := asStored(prev, r)
+	b.putRequest(stored)
+	b.upsert[r.ID] = r
+	b.notePending(stored)
+	return nil
+}
+
+// asStored is what the store holds after the upsert r of the stored request
+// prev, by the store's rules: what the request asks stays prev's, its status
+// moves only forward from pending, and an answer or answerer is taken only
+// while prev has none.
+func asStored(prev, r agent.Request) agent.Request {
+	out := prev
+	if prev.Status == agent.ReqPending {
+		out.Status, out.ResolvedAt = r.Status, r.ResolvedAt
+	}
+	if len(out.Answer) == 0 {
+		out.Answer = r.Answer
+	}
+	if out.AnsweredBy == "" {
+		out.AnsweredBy = r.AnsweredBy
+	}
+	return out
+}
+
+// notePending keeps the thread's pending request in step with a request.
+func (b *batch) notePending(r agent.Request) {
+	if r.Status == agent.ReqPending {
+		b.t.PendingRequestID = r.ID
+		b.t.PendingKind = "approval"
+		if r.Kind == agent.ReqQuestion {
+			b.t.PendingKind = "question"
+		}
+		return
+	}
+	if b.t.PendingRequestID == r.ID {
+		b.t.PendingRequestID, b.t.PendingKind = "", ""
+	}
+}
+
+func (b *batch) cancelRequest(id string, at int64) error {
+	r, err := b.getRequest(id)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil // never stored, so there is nothing to withdraw
+	}
+	if err != nil {
+		return err
+	}
+	if r.Status != agent.ReqPending {
+		return nil // already final: a status never moves back or sideways
+	}
+	r.Status, r.ResolvedAt = agent.ReqCancelled, at
+	b.putRequest(r)
+	b.notePending(r)
+	return nil
+}
+
+func (b *batch) runUpdate(u agent.RunUpdate) {
+	run, ok := b.runs[b.t.ActiveRunID]
+	if !ok || !run.Status.Active() {
+		return
+	}
+	run.Status = u.Status
+	if u.Status == agent.RunRunning && run.StartedAt == 0 {
+		run.StartedAt = b.now
+	}
+	if len(u.Usage) > 0 {
+		run.Usage = u.Usage
+	}
+	b.putRun(run)
+}
+
+// threadDelta stores what the agent reports about itself. The model changes
+// here, and only here: a value the agent confirmed (item 10). A permission
+// mode it reports is never stored: it is what the running process runs at
+// (the observed mode, mode.go), while the thread's PermMode is the setting
+// its owner chose, which changes only by a confirmed change of the owner's.
+func (b *batch) threadDelta(d agent.ThreadDelta) {
+	if d.NativeSessionID != nil {
+		b.t.NativeSessionID = *d.NativeSessionID
+		// The agent has opened its session: every later launch resumes it.
+		b.t.NativeOpened = true
+	}
+	if d.Model != nil {
+		b.t.Model = *d.Model
+	}
+	if d.PermMode != nil {
+		b.mode.noteReported(*d.PermMode, b.t.PermMode)
+	}
+	if d.Phase != nil {
+		b.t.Phase = *d.Phase
+	}
+	if d.ContextTokens != nil {
+		b.t.ContextTokens = *d.ContextTokens
+	}
+	if d.ContextWindow != nil {
+		b.t.ContextWindow = *d.ContextWindow
+	}
+	if d.LimitResetAt != nil {
+		b.t.LimitResetAt = *d.LimitResetAt
+	}
+}
+
+func (b *batch) steerUpdate(u agent.SteerUpdate) error {
+	id := userItemID(b.a.id, u.MessageID)
+	it, err := b.getItem(id)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var um agent.UserMessage
+	if err := json.Unmarshal(it.Payload, &um); err != nil {
+		return fmt.Errorf("steer item %s: %w", id, err)
+	}
+	um.Steer = u.State
+	if it.Payload, err = marshal(um); err != nil {
+		return err
+	}
+	it.Status, it.UpdatedAt = agent.ItemCompleted, b.now
+	b.putItem(it)
+	b.steers = slices.DeleteFunc(b.steers, func(s steerRef) bool { return s.msgID == u.MessageID })
+	return nil
+}
+
+var controlWhat = map[string]string{
+	"initialize": "start up", "interrupt": "stop the run", "set_model": "switch the model",
+	"set_permission_mode": "change the permission mode", "mcp_set_servers": "register its tools",
+}
+
+// control makes a refused or unconfirmed control request visible. The stored
+// setting is left alone: it only ever changes from a confirmed value.
+func (b *batch) control(oc agent.ControlOutcome, line runner.Line) {
+	if oc.ID == b.modeHandled {
+		return
+	}
+	unverified := oc.OK && !oc.Verified && (oc.Subtype == "set_permission_mode" || oc.Subtype == "set_model")
+	if oc.OK && !unverified {
+		return
+	}
+	what := controlWhat[oc.Subtype]
+	if what == "" {
+		what = "carry out " + oc.Subtype
+	}
+	text := fmt.Sprintf("The agent refused to %s: %s", what, oc.Error)
+	if unverified {
+		text = fmt.Sprintf("The agent did not confirm that it could %s; the thread keeps its previous setting.", what)
+	}
+	b.putItem(b.notice(noticeID(b.a.id, "control", oc.ID), line.Seq*100+91, "warn", text))
+}
+
+// ---- runs and the queue ----
+
+// endRun closes the active run and starts the next one (03 section 3.5).
+func (b *batch) endRun(status agent.RunStatus, f *agent.Failure, usage json.RawMessage) error {
+	run, ok := b.runs[b.t.ActiveRunID]
+	if !ok {
+		return nil // a turn end with no run of ours open: nothing to close
+	}
+	run.Status, run.CompletedAt = status, b.now
+	if f != nil {
+		fc := *f
+		run.Failure = &fc
+	}
+	if len(usage) > 0 {
+		run.Usage = usage
+	}
+	b.putRun(run)
+	b.t.ActiveRunID, b.t.PendingRequestID, b.t.PendingKind, b.t.Phase = "", "", "", ""
+	switch {
+	case status == agent.RunFailed && f != nil && f.Class == agent.FailUsageLimit:
+		b.t.Status, b.t.LimitResetAt = agent.ThreadLimited, f.ResetAt
+		b.t.LastError, b.t.LastErrorClass = f.Message, f.Class
+	case status == agent.RunFailed:
+		b.t.Status, b.t.LastError, b.t.LastErrorClass = agent.ThreadFailed, "the run failed", agent.FailUnknown
+		if f != nil {
+			b.t.LastError, b.t.LastErrorClass = f.Message, f.Class
+		}
+	default:
+		b.t.Status = agent.ThreadIdle
+	}
+	if err := b.requeueSteers(run.ID); err != nil {
+		return err
+	}
+	return b.startNextQueued()
+}
+
+// requeueSteers handles the steers a turn ended without taking. One that
+// never left the hub becomes the next run instead of being lost (03 section
+// 3.5); its outbox row is then settled by pump as belonging to an ended run.
+// One that may already be with the agent cannot be taken back: the person is
+// told the agent may answer it next.
+func (b *batch) requeueSteers(runID string) error {
+	var mine []steerRef
+	b.steers = slices.DeleteFunc(b.steers, func(s steerRef) bool {
+		if s.runID == runID {
+			mine = append(mine, s)
+			return true
+		}
+		return false
+	})
+	if len(mine) == 0 {
+		return nil
+	}
+	rows, err := b.a.store().PendingOutbox(b.a.ctx, b.a.id)
+	if err != nil {
+		return fmt.Errorf("read outbox: %w", err)
+	}
+	for _, s := range mine {
+		_, logged := b.a.logged[s.msgID]
+		inflight := b.a.inflight != nil && b.a.inflight.ID == s.msgID
+		pending := slices.ContainsFunc(rows, func(r store.OutboxEntry) bool { return r.ID == s.msgID })
+		if !pending || logged || inflight {
+			b.putItem(b.notice(noticeID(b.a.id, "steer", s.msgID), b.managerPos(), "info",
+				"Your message reached the agent after its turn ended; it may answer it next."))
+			continue
+		}
+		it, err := b.getItem(s.itemID)
+		if err != nil {
+			return err
+		}
+		var um agent.UserMessage
+		if err := json.Unmarshal(it.Payload, &um); err != nil {
+			return fmt.Errorf("steer item %s: %w", s.itemID, err)
+		}
+		um.Steer = agent.SteerRequeued
+		if it.Payload, err = marshal(um); err != nil {
+			return err
+		}
+		it.Status, it.UpdatedAt = agent.ItemCompleted, b.now
+		b.putItem(it)
+		// QueuePos 0 sorts before every queued run; ordinals keep the steers
+		// in the order they were sent.
+		if _, _, err := b.addRun(agent.RunQueued, 0, um.Text, um.Sender, s.senderMode, agent.IntentQueued); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// addRun creates run N+1 and its user message, and returns both ids.
+// senderMode is the highest permission mode the sender may run (mode.go).
+func (b *batch) addRun(status agent.RunStatus, queuePos int, text string, sender agent.Sender, senderMode, intent string) (string, string, error) {
+	if senderMode == "" {
+		senderMode = agent.ModeAuto
+	}
+	ordinal := 0
+	for _, r := range b.runs {
+		ordinal = max(ordinal, r.Ordinal)
+	}
+	runID, msgID := b.a.m.cfg.NewID("r"), b.a.m.cfg.NewID("m")
+	itemID := userItemID(b.a.id, msgID)
+	payload, err := marshal(agent.UserMessage{Text: text, Intent: intent, Sender: sender})
+	if err != nil {
+		return "", "", err
+	}
+	itemStatus := agent.ItemCompleted
+	if status == agent.RunQueued {
+		itemStatus = agent.ItemPending
+	}
+	b.putItem(agent.Item{
+		ID: itemID, RunID: runID, Pos: b.managerPos(), Type: agent.ItemUserMessage, Status: itemStatus,
+		Payload: payload, StartedAt: b.now, UpdatedAt: b.now,
+	})
+	b.putRun(agent.Run{
+		ID: runID, Ordinal: ordinal + 1, UserItemID: itemID, Status: status, QueuePos: queuePos,
+		Origin: agent.OriginHuman, SenderMode: senderMode, RequestedAt: b.now,
+	})
+	return runID, itemID, nil
+}
+
+// queued returns the queued runs in queue order.
+func (b *batch) queued() []agent.Run {
+	var q []agent.Run
+	for _, r := range b.runs {
+		if r.Status == agent.RunQueued {
+			q = append(q, r)
+		}
+	}
+	slices.SortFunc(q, func(x, y agent.Run) int {
+		return cmp.Or(cmp.Compare(x.QueuePos, y.QueuePos), cmp.Compare(x.Ordinal, y.Ordinal))
+	})
+	return q
+}
+
+// startNextQueued starts the oldest queued run, if the thread is free, and
+// renumbers the rest of the queue from 1.
+func (b *batch) startNextQueued() error {
+	q := b.queued()
+	for b.t.ActiveRunID == "" && len(q) > 0 {
+		next := q[0]
+		q = q[1:]
+		if err := b.startRun(next); err != nil {
+			return err
+		}
+	}
+	for i, r := range q {
+		if r.QueuePos != i+1 {
+			r.QueuePos = i + 1
+			b.putRun(r)
+		}
+	}
+	return nil
+}
+
+// startRun makes run the active run and writes its user message for the
+// agent. A message the adapter cannot send at all fails the run at once.
+func (b *batch) startRun(run agent.Run) error {
+	it, err := b.getItem(run.UserItemID)
+	if err != nil {
+		return err
+	}
+	var um agent.UserMessage
+	if err := json.Unmarshal(it.Payload, &um); err != nil {
+		return fmt.Errorf("user item %s: %w", it.ID, err)
+	}
+	if it.Status != agent.ItemCompleted {
+		it.Status, it.UpdatedAt = agent.ItemCompleted, b.now
+		b.putItem(it)
+	}
+	run.Status, run.QueuePos = agent.RunStarting, 0
+	b.t.ActiveRunID, b.t.Status, b.t.LastError, b.t.LastErrorClass = run.ID, agent.ThreadStarting, "", ""
+	if b.a.proc == "" {
+		b.t.Phase = agent.PhasePreparing
+	}
+	err = b.write(kindTurn, "", func() error {
+		return b.a.sess.StartTurn(agent.TurnInput{RunID: run.ID, MessageID: msgOfItem(b.a.id, run.UserItemID), Text: um.Text})
+	})
+	if err != nil {
+		run.Status, run.CompletedAt = agent.RunFailed, b.now
+		run.Failure = &agent.Failure{Class: agent.FailStartup, Message: err.Error()}
+		b.t.ActiveRunID, b.t.Phase = "", ""
+		b.t.Status, b.t.LastError, b.t.LastErrorClass = agent.ThreadFailed, err.Error(), agent.FailStartup
+	}
+	b.putRun(run)
+	return nil
+}
+
+// processEnded fails a run whose message never opened a turn in the process
+// that has just ended: no result will ever come for it. A run that started in
+// this same batch (the next in the queue) is for the next process, and so is
+// one whose message never reached the ended process at all (it is still
+// pending and was not logged for it, ended lists what was): an idle close
+// that races a send must not cost the person their message (12 R6).
+func (b *batch) processEnded(ev runner.Event, activeBefore string, ended []mark) error {
+	if b.t.ActiveRunID == "" || b.t.ActiveRunID != activeBefore {
+		return nil
+	}
+	turn := msgOfItem(b.a.id, b.runs[b.t.ActiveRunID].UserItemID)
+	rows, err := b.a.store().PendingOutbox(b.a.ctx, b.a.id)
+	if err != nil {
+		return fmt.Errorf("read outbox: %w", err)
+	}
+	pending := slices.ContainsFunc(rows, func(r store.OutboxEntry) bool { return r.ID == turn && r.Kind == kindTurn })
+	handed := slices.ContainsFunc(ended, func(mk mark) bool { return mk.row.ID == turn })
+	if pending && !handed {
+		b.t.Phase = agent.PhasePreparing
+		return nil
+	}
+	return b.endRun(agent.RunFailed, &agent.Failure{
+		Class:   agent.FailAgentExit,
+		Message: fmt.Sprintf("the agent exited before the run began (%s, code %d)", ev.Reason, ev.Code),
+		Stderr:  ev.Stderr,
+	}, nil)
+}
+
+// processStarted writes the initialize line, the first line every new
+// process receives, with the options the process was launched with.
+func (b *batch) processStarted(opt agent.LaunchOptions) error {
+	if b.t.ActiveRunID != "" {
+		b.t.Phase = agent.PhaseLaunching
+	}
+	return b.write(kindInit, "", func() error {
+		return b.a.sess.Initialize(b.a.m.cfg.NewID("o"), opt)
+	})
+}
+
+// syncStatus derives the thread status from the active run while one is
+// open. "stopping" holds until the run ends.
+func (b *batch) syncStatus() {
+	b.t.QueuedCount = len(b.queued())
+	run, ok := b.runs[b.t.ActiveRunID]
+	if !ok || b.keepStatus || b.t.Status == agent.ThreadStopping {
+		return
+	}
+	switch run.Status {
+	case agent.RunStarting:
+		b.t.Status = agent.ThreadStarting
+	case agent.RunRunning:
+		b.t.Status = agent.ThreadRunning
+	case agent.RunWaiting:
+		b.t.Status = agent.ThreadWaiting
+	}
+}
+
+// ---- commit ----
+
+// commit stores the batch as one transaction with an event per changed row,
+// then adopts it and publishes the events. A batch that changes nothing is
+// not written; when it only consumed a runner line, that line's sequence is
+// stored later, by the cursor rule at the top of this file. Every batch that
+// is written carries the progress of the quiet lines before it.
+func (a *actor) commit(b *batch) error {
+	b.syncStatus()
+	visible := threadChanged(a.thread, b.t)
+	if visible {
+		b.t.UpdatedAt = b.now
+	}
+	patch := diffPatch(a.thread, b.t)
+	if patch != nil && visible {
+		patch.UpdatedAt = b.now
+	}
+	sb := store.Batch{
+		ThreadPatch: patch, Outbox: b.outbox, Audit: b.audit,
+		ExpectPending: b.expect, ExpectProc: b.expProc, Receipt: b.receipt, OutboxStates: b.states,
+		// ExpectPolicy stays 0: this slice does not authorise callers against
+		// a policy version. The policy gate is a later package.
+	}
+	for _, e := range b.order {
+		var payload any
+		switch e.kind {
+		case agent.EventItem:
+			it := b.items[e.id]
+			sb.Items = append(sb.Items, it)
+			payload = it
+		case agent.EventRequest:
+			r := b.reqs[e.id]
+			if up, ok := b.upsert[e.id]; ok {
+				sb.Requests = append(sb.Requests, up)
+			} else {
+				sb.Requests = append(sb.Requests, r)
+			}
+			payload = r
+		case agent.EventRun:
+			r := b.runs[e.id]
+			sb.Runs = append(sb.Runs, r)
+			payload = r
+		}
+		raw, err := marshal(payload)
+		if err != nil {
+			return err
+		}
+		sb.Events = append(sb.Events, agent.Event{ThreadID: a.id, Kind: e.kind, Payload: raw, At: b.now})
+	}
+	if visible {
+		raw, err := marshal(b.t)
+		if err != nil {
+			return err
+		}
+		sb.Events = append(sb.Events, agent.Event{ThreadID: a.id, Kind: agent.EventThread, Payload: raw, At: b.now})
+	}
+	if len(sb.Events) == 0 && len(sb.Outbox) == 0 && len(sb.Audit) == 0 && len(sb.OutboxStates) == 0 &&
+		sb.Receipt == nil && sb.ThreadPatch == nil {
+		a.adoptMode(b.mode)
+		a.publishStreams(b.streams)
+		if b.advance != nil {
+			a.noteQuiet(*b.advance)
+		}
+		return nil
+	}
+	// A broken actor stores no more progress: the lines after the last
+	// committed one are replayed by the next actor.
+	advance := a.thread.RunnerSeq
+	if a.broken == nil {
+		advance = max(advance, a.quietSeq)
+	}
+	if b.advance != nil {
+		advance = max(advance, *b.advance)
+	}
+	if advance > a.thread.RunnerSeq {
+		sb.AdvanceRunnerSeq = &advance
+	}
+	evs, err := a.store().CommitBatch(a.ctx, a.id, sb)
+	if err != nil {
+		return err
+	}
+	a.thread = b.t
+	if len(evs) > 0 {
+		a.thread.LastSeq = evs[len(evs)-1].Seq
+	}
+	a.thread.RunnerSeq = advance
+	if a.thread.RunnerSeq >= a.quietSeq {
+		a.resetQuiet()
+	}
+	a.runs, a.steers, a.maxPos = b.runs, b.steers, b.maxPos
+	a.adoptMode(b.mode)
+	for _, it := range sb.Items {
+		if !it.Streaming {
+			delete(a.streamRev, it.ID) // the committed item replaces the overlay
+		}
+	}
+	a.publish(evs)
+	a.publishStreams(b.streams)
+	return nil
+}
+
+// adoptMode takes the batch's view of the agent's mode and keeps the
+// confirmation deadline in step with it.
+func (a *actor) adoptMode(ms modeState) {
+	a.mode = ms
+	a.syncModeTimer()
+}
+
+// Coalescing of quiet progress (the cursor rule at the top of this file).
+const (
+	maxQuietLines  = 64
+	quietFlushWait = 250 * time.Millisecond
+)
+
+// noteQuiet records that every line up to seq is durable although nothing
+// was written for it, and stores that progress once enough has gathered.
+func (a *actor) noteQuiet(seq int64) {
+	if seq <= a.thread.RunnerSeq || seq <= a.quietSeq {
+		return
+	}
+	a.quietSeq = seq
+	a.quietLines++
+	if a.quietLines >= maxQuietLines {
+		a.flushQuiet()
+		return
+	}
+	if a.quietTimer == nil {
+		a.quietTimer = a.m.cfg.NewTimer(quietFlushWait)
+		a.quietC = a.quietTimer.C()
+	}
+}
+
+// flushQuiet stores the progress of quiet lines on its own. It also runs
+// while the actor stops, so it does not use the actor's context, which may
+// already be cancelled.
+func (a *actor) flushQuiet() {
+	if a.quietSeq <= a.thread.RunnerSeq || a.broken != nil {
+		a.resetQuiet()
+		return
+	}
+	seq := a.quietSeq
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(a.ctx), 10*time.Second)
+	defer cancel()
+	if _, err := a.store().CommitBatch(ctx, a.id, store.Batch{AdvanceRunnerSeq: &seq}); err != nil {
+		// Nothing is lost: the lines are replayed from the stored progress.
+		if a.ctx.Err() == nil {
+			a.fail(fmt.Errorf("store runner progress %d: %w", seq, err))
+		}
+		return
+	}
+	a.thread.RunnerSeq = max(a.thread.RunnerSeq, seq)
+	a.resetQuiet()
+}
+
+func (a *actor) resetQuiet() {
+	a.quietLines = 0
+	if a.quietTimer != nil {
+		a.quietTimer.Stop()
+		a.quietTimer, a.quietC = nil, nil
+	}
+}
+
+// threadChanged compares what a browser sees of a thread. The runner
+// bookkeeping (sequence, writer generation, log identity) is stored but never
+// announced.
+func threadChanged(old, cur agent.Thread) bool {
+	cur.UpdatedAt, cur.LastSeq, cur.RunnerSeq = old.UpdatedAt, old.LastSeq, old.RunnerSeq
+	cur.AttachGen, cur.RunnerLogID = old.AttachGen, old.RunnerLogID
+	return old != cur
+}
+
+// diffPatch returns the stored fields that differ, or nil when none does.
+func diffPatch(old, cur agent.Thread) *store.ThreadPatch {
+	p := &store.ThreadPatch{}
+	changed := false
+	str := func(dst **string, o, c string) {
+		if o != c {
+			*dst, changed = &c, true
+		}
+	}
+	str(&p.Name, old.Name, cur.Name)
+	str(&p.Title, old.Title, cur.Title)
+	str(&p.Model, old.Model, cur.Model)
+	str(&p.Effort, old.Effort, cur.Effort)
+	str(&p.PermMode, old.PermMode, cur.PermMode)
+	str(&p.NativeSessionID, old.NativeSessionID, cur.NativeSessionID)
+	str(&p.Status, string(old.Status), string(cur.Status))
+	str(&p.ActiveRunID, old.ActiveRunID, cur.ActiveRunID)
+	str(&p.PendingRequestID, old.PendingRequestID, cur.PendingRequestID)
+	str(&p.LastError, old.LastError, cur.LastError)
+	str(&p.LastErrorClass, old.LastErrorClass, cur.LastErrorClass)
+	str(&p.Phase, old.Phase, cur.Phase)
+	str(&p.PendingKind, old.PendingKind, cur.PendingKind)
+	str(&p.LastLine, old.LastLine, cur.LastLine)
+	str(&p.RunnerLogID, old.RunnerLogID, cur.RunnerLogID)
+	flag := func(dst **bool, o, c bool) {
+		if o != c {
+			*dst, changed = &c, true
+		}
+	}
+	flag(&p.NativeOpened, old.NativeOpened, cur.NativeOpened)
+	flag(&p.Offline, old.Offline, cur.Offline)
+	i64 := func(dst **int64, o, c int64) {
+		if o != c {
+			*dst, changed = &c, true
+		}
+	}
+	i64(&p.LimitResetAt, old.LimitResetAt, cur.LimitResetAt)
+	i64(&p.PinnedAt, old.PinnedAt, cur.PinnedAt)
+	i64(&p.SettledAt, old.SettledAt, cur.SettledAt)
+	i64(&p.ArchivedAt, old.ArchivedAt, cur.ArchivedAt)
+	i64(&p.AttachGen, old.AttachGen, cur.AttachGen)
+	num := func(dst **int, o, c int) {
+		if o != c {
+			*dst, changed = &c, true
+		}
+	}
+	num(&p.ContextTokens, old.ContextTokens, cur.ContextTokens)
+	num(&p.ContextWindow, old.ContextWindow, cur.ContextWindow)
+	num(&p.QueuedCount, old.QueuedCount, cur.QueuedCount)
+	if !changed {
+		return nil
+	}
+	return p
+}

@@ -1,0 +1,422 @@
+package threads
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/martoast/papaya/internal/agent"
+	"github.com/martoast/papaya/internal/runner"
+	"github.com/martoast/papaya/internal/store"
+)
+
+// Errors returned by CreateThread, Subscribe and Resume. Do reports the same
+// outcomes as Ack codes.
+var (
+	// ErrNotFound: the thread does not exist, or the caller may not see it.
+	// The two are deliberately the same answer (12 T2).
+	ErrNotFound = errors.New("threads: not found")
+	// ErrForbidden: the caller may see the thread but not do this.
+	ErrForbidden = errors.New("threads: forbidden")
+	// ErrInvalid: the request is malformed.
+	ErrInvalid = errors.New("threads: invalid")
+	// ErrClosed: the manager has been closed.
+	ErrClosed = errors.New("threads: manager closed")
+)
+
+// Ack codes (agent.Ack.Code).
+const (
+	CodeInvalid         = "invalid"
+	CodeForbidden       = "forbidden"
+	CodeNotFound        = "not_found"
+	CodeConflict        = "conflict"
+	CodeAlreadyAnswered = "already_answered"
+	// CodeBusy means the command was not carried out, or its outcome is not
+	// known yet: retry with the same clientId, and the receipt answers.
+	CodeBusy = "busy"
+)
+
+// Config is what a Manager is built from.
+type Config struct {
+	// Store holds every thread; the manager is the only writer of the
+	// threads it runs.
+	Store store.Store
+	// Adapters knows each agent kind, by kind.
+	Adapters map[string]agent.Adapter
+	// Runners reaches papaya-runner on the machines.
+	Runners runner.Client
+	// Now returns the time in unix milliseconds. Nil uses the system clock.
+	Now func() int64
+	// NewID returns a fresh unique id with the given prefix. Ids must never
+	// repeat, also across restarts: outbox ids are runner write ids, and the
+	// runner drops an id it has seen. Nil uses random UUIDs. An agent's native
+	// session id is not one of these: its adapter mints it (NewSessionID).
+	NewID func(prefix string) string
+	// Backoff is the wait before reconnect attempt n (1-based) after a runner
+	// connection failed. Nil doubles from 500 ms up to 30 s.
+	Backoff func(attempt int) time.Duration
+	// ModeConfirmTimeout is how long the manager waits for the agent to
+	// confirm a permission-mode change before treating it as not confirmed.
+	// Zero means 30 s.
+	ModeConfirmTimeout time.Duration
+	// NewTimer makes the one-shot timers of the manager's own deadlines (a
+	// permission change that must be confirmed, runner progress still to be
+	// saved). Nil uses the system clock; a test passes timers it fires itself.
+	NewTimer func(d time.Duration) Timer
+}
+
+// Timer is a one-shot timer, as time.Timer is.
+type Timer interface {
+	// C delivers the time once, when the timer fires.
+	C() <-chan time.Time
+	// Stop prevents the timer from firing; it reports whether it did.
+	Stop() bool
+}
+
+type sysTimer struct{ t *time.Timer }
+
+func (s sysTimer) C() <-chan time.Time { return s.t.C }
+func (s sysTimer) Stop() bool          { return s.t.Stop() }
+
+// ThreadSpec is what a person chooses when creating a thread.
+type ThreadSpec struct {
+	Name     string // optional: makes the thread a named agent
+	Title    string // optional: shown until a title is generated
+	Machine  string // tailnet host the agent runs on
+	SSHUser  string // account on that machine
+	Cwd      string // the project folder on that machine
+	Agent    string // agent kind; an adapter must exist for it
+	Account  string // optional: the agent's own account (config directory)
+	Model    string // optional: the agent's default when empty
+	PermMode string // empty means agent.ModeAuto
+}
+
+// Manager owns the live threads. All methods are safe for concurrent use.
+type Manager struct {
+	cfg    Config
+	ctx    context.Context
+	cancel context.CancelFunc
+
+	mu     sync.Mutex
+	actors map[string]*actor
+	closed bool
+	wg     sync.WaitGroup // one per actor goroutine
+
+	// Test seams around the last handoff of an outbox row to Conn.Write; nil
+	// in production. beforeHandoff runs on the sender goroutine just before
+	// the row's reservation (the protocol at the top of actor.go);
+	// afterHandoff runs just after it, with its outcome (true: reserved and
+	// about to be written). Set them before any thread is used.
+	beforeHandoff func(rowID string)
+	afterHandoff  func(rowID string, handed bool)
+}
+
+// New returns a Manager. It starts no thread until one is used; call Resume
+// after a hub start to pick up threads that were working.
+func New(cfg Config) *Manager {
+	if cfg.Now == nil {
+		cfg.Now = func() int64 { return time.Now().UnixMilli() }
+	}
+	if cfg.NewID == nil {
+		cfg.NewID = func(prefix string) string { return prefix + "_" + uuid.NewString() }
+	}
+	if cfg.Backoff == nil {
+		cfg.Backoff = func(n int) time.Duration {
+			d := 500 * time.Millisecond
+			for i := 1; i < n && d < 30*time.Second; i++ {
+				d *= 2
+			}
+			return min(d, 30*time.Second)
+		}
+	}
+	if cfg.ModeConfirmTimeout <= 0 {
+		cfg.ModeConfirmTimeout = 30 * time.Second
+	}
+	if cfg.NewTimer == nil {
+		cfg.NewTimer = func(d time.Duration) Timer { return sysTimer{time.NewTimer(d)} }
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	return &Manager{cfg: cfg, ctx: ctx, cancel: cancel, actors: map[string]*actor{}}
+}
+
+// Close stops every thread actor and waits for all of their goroutines.
+// Agents keep running on their machines; a new Manager reattaches.
+func (m *Manager) Close() {
+	m.mu.Lock()
+	m.closed = true
+	m.mu.Unlock()
+	m.cancel()
+	m.wg.Wait()
+}
+
+func (m *Manager) now() int64 { return m.cfg.Now() }
+
+// Resume starts the actor of every thread that was working when the hub
+// stopped: an active status, or agent lines still waiting in the outbox. Each
+// reattaches to its runner and replays the log (01 "Failure cases").
+func (m *Manager) Resume(ctx context.Context) error {
+	ts, err := m.cfg.Store.ListThreads(ctx, store.ThreadFilter{IncludeArchived: true, IncludeSettled: true})
+	if err != nil {
+		return fmt.Errorf("threads: list threads: %w", err)
+	}
+	for _, t := range ts {
+		working := activeStatus(t.Status)
+		if !working {
+			rows, err := m.cfg.Store.PendingOutbox(ctx, t.ID)
+			if err != nil {
+				return fmt.Errorf("threads: pending outbox of %s: %w", t.ID, err)
+			}
+			working = len(rows) > 0
+		}
+		if !working {
+			continue
+		}
+		if _, err := m.actorFor(t); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// visible is the scope rule of 12 T2: the owner and admins see a thread,
+// nobody else learns that it exists.
+func visible(c agent.Caller, t agent.Thread) bool {
+	return c.Login != "" && (t.Owner == c.Login || c.Admin)
+}
+
+// CreateThread stores a new idle thread owned by the caller.
+func (m *Manager) CreateThread(ctx context.Context, caller agent.Caller, spec ThreadSpec) (agent.Thread, error) {
+	if caller.Login == "" {
+		return agent.Thread{}, fmt.Errorf("%w: no caller", ErrForbidden)
+	}
+	ad, ok := m.cfg.Adapters[spec.Agent]
+	if !ok {
+		return agent.Thread{}, fmt.Errorf("%w: no adapter for agent %q", ErrInvalid, spec.Agent)
+	}
+	if spec.Machine == "" || spec.Cwd == "" {
+		return agent.Thread{}, fmt.Errorf("%w: a thread needs a machine and a folder", ErrInvalid)
+	}
+	mode := spec.PermMode
+	if mode == "" {
+		mode = agent.ModeAuto
+	}
+	if agent.ModeRank(mode) == 0 && mode != agent.ModePlan {
+		return agent.Thread{}, fmt.Errorf("%w: unknown permission mode %q", ErrInvalid, mode)
+	}
+	now := m.now()
+	// Full access is authority-bearing (12 T1): only a person on an enrolled
+	// device may start a thread in it.
+	if mode == agent.ModeFull && !caller.MayApprove(now) {
+		return agent.Thread{}, fmt.Errorf("%w: full access needs an approving device", ErrForbidden)
+	}
+	t := agent.Thread{
+		ID: m.cfg.NewID("t"), Owner: caller.Login, Name: spec.Name, Title: spec.Title,
+		Machine: spec.Machine, SSHUser: spec.SSHUser, Cwd: spec.Cwd, Agent: spec.Agent,
+		Account: spec.Account, Model: spec.Model, PermMode: mode,
+		NativeSessionID: ad.NewSessionID(), Status: agent.ThreadIdle, CreatedAt: now, UpdatedAt: now,
+	}
+	if err := m.cfg.Store.CreateThread(ctx, t); err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			return agent.Thread{}, fmt.Errorf("%w: %v", ErrInvalid, err)
+		}
+		return agent.Thread{}, fmt.Errorf("threads: create thread: %w", err)
+	}
+	// The creation is announced like every other change, so the thread has a
+	// committed event and an audit entry from its first moment.
+	//
+	// store.Store cannot create a thread and commit a batch in one
+	// transaction (that would need CreateThread to take the batch, or Batch to
+	// carry the new thread). Until it can, a failed announcement removes the
+	// thread again: CreateThread then fails with nothing left behind, and a
+	// retry with the same spec mints a fresh id and finds the name free.
+	payload, err := marshal(t)
+	if err == nil {
+		var evs []agent.Event
+		evs, err = m.cfg.Store.CommitBatch(ctx, t.ID, store.Batch{
+			Events: []agent.Event{{ThreadID: t.ID, Kind: agent.EventThread, Payload: payload, At: now}},
+			Audit:  []store.AuditEntry{auditOf(caller, t, now, "thread.create", t.ID)},
+		})
+		if err == nil {
+			t.LastSeq = evs[len(evs)-1].Seq
+			return t, nil
+		}
+	}
+	// The removal must happen even when the caller's context is what failed.
+	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if derr := m.cfg.Store.DeleteThread(dctx, t.ID); derr != nil && !errors.Is(derr, store.ErrNotFound) {
+		return agent.Thread{}, fmt.Errorf("threads: announce thread: %w (and removing it again failed: %v)", err, derr)
+	}
+	return agent.Thread{}, fmt.Errorf("threads: announce thread: %w", err)
+}
+
+// Do carries out one browser command and answers it. The command has been
+// decoded with agent.DecodeCommand; it is validated again here.
+func (m *Manager) Do(ctx context.Context, caller agent.Caller, cmd agent.ClientCommand) agent.Ack {
+	if err := cmd.Validate(); err != nil {
+		return nack(cmd, CodeInvalid, err.Error())
+	}
+	switch cmd.Type {
+	case agent.CmdMessageSend, agent.CmdRunInterrupt, agent.CmdRequestRespond, agent.CmdThreadSet:
+	case agent.CmdQueueEdit:
+		return nack(cmd, CodeInvalid, "queue editing is not available yet")
+	default:
+		return nack(cmd, CodeInvalid, cmd.Type+" is not a command for Do")
+	}
+	threadID := cmd.ThreadID
+	if cmd.Type == agent.CmdRequestRespond && threadID == "" {
+		req, err := m.cfg.Store.GetRequest(ctx, cmd.RequestID)
+		if errors.Is(err, store.ErrNotFound) {
+			return nack(cmd, CodeNotFound, "no such request")
+		}
+		if err != nil {
+			return nack(cmd, CodeBusy, "could not read the request: "+err.Error())
+		}
+		threadID = req.ThreadID
+	}
+	// One retry: an actor that ended itself after a store failure is replaced
+	// by a fresh one that replays the log (see actor.fail).
+	for attempt := 0; attempt < 2; attempt++ {
+		a, err := m.actorForID(ctx, caller, threadID)
+		if err != nil {
+			if errors.Is(err, ErrNotFound) {
+				return nack(cmd, CodeNotFound, "no such thread")
+			}
+			return nack(cmd, CodeBusy, err.Error())
+		}
+		reply := make(chan agent.Ack, 1)
+		select {
+		case a.cmds <- cmdMsg{caller: caller, cmd: cmd, reply: reply}:
+		case <-a.done:
+			continue
+		case <-ctx.Done():
+			return nack(cmd, CodeBusy, "not sent: "+ctx.Err().Error())
+		}
+		select {
+		case ack := <-reply:
+			return ack
+		case <-a.done:
+			// The actor answers every command it took before it ends, so
+			// a reply may be waiting.
+			select {
+			case ack := <-reply:
+				return ack
+			default:
+				return nack(cmd, CodeBusy, "the thread stopped; retry with the same clientId")
+			}
+		case <-ctx.Done():
+			// The command may still be carried out; its receipt will
+			// answer a retry with the same clientId (12 R1).
+			return nack(cmd, CodeBusy, "no answer yet; retry with the same clientId")
+		}
+	}
+	return nack(cmd, CodeBusy, "the thread is restarting; retry with the same clientId")
+}
+
+// Subscribe follows one thread's timeline (12 R2). The first frames are a
+// snapshot (or, when afterSeq is given and the gap is small, the missed
+// events), then a SyncedFrame, then live frames in order.
+func (m *Manager) Subscribe(ctx context.Context, caller agent.Caller, threadID string, afterSeq *int64) (*Subscription, error) {
+	for attempt := 0; attempt < 2; attempt++ {
+		a, err := m.actorForID(ctx, caller, threadID)
+		if err != nil {
+			return nil, err
+		}
+		s := newSubscription(a, threadID)
+		reply := make(chan error, 1)
+		select {
+		case a.subReqs <- subReq{sub: s, caller: caller, afterSeq: afterSeq, reply: reply}:
+		case <-a.done:
+			continue
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		select {
+		case err := <-reply:
+			if err != nil {
+				s.Close()
+				return nil, err
+			}
+			go s.pump()
+			return s, nil
+		case <-a.done:
+			select {
+			case err := <-reply:
+				if err == nil {
+					go s.pump()
+					return s, nil
+				}
+			default:
+			}
+			s.Close()
+		case <-ctx.Done():
+			// The actor may have registered it; closing makes it drop the
+			// subscription on its next frame.
+			s.Close()
+			return nil, ctx.Err()
+		}
+	}
+	return nil, fmt.Errorf("threads: the thread is restarting")
+}
+
+// actorForID loads the thread, checks the caller may see it, and returns its
+// actor, starting one if needed.
+func (m *Manager) actorForID(ctx context.Context, caller agent.Caller, threadID string) (*actor, error) {
+	t, err := m.cfg.Store.GetThread(ctx, threadID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("threads: read thread: %w", err)
+	}
+	if !visible(caller, t) {
+		return nil, ErrNotFound
+	}
+	return m.actorFor(t)
+}
+
+func (m *Manager) actorFor(t agent.Thread) (*actor, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return nil, ErrClosed
+	}
+	if a, ok := m.actors[t.ID]; ok {
+		return a, nil
+	}
+	ad, ok := m.cfg.Adapters[t.Agent]
+	if !ok {
+		return nil, fmt.Errorf("threads: no adapter for agent %q", t.Agent)
+	}
+	a := newActor(m, t, ad)
+	m.actors[t.ID] = a
+	m.wg.Add(1)
+	go func() {
+		defer m.wg.Done()
+		a.run()
+		m.mu.Lock()
+		if m.actors[t.ID] == a {
+			delete(m.actors, t.ID)
+		}
+		m.mu.Unlock()
+	}()
+	return a, nil
+}
+
+func nack(cmd agent.ClientCommand, code, msg string) agent.Ack {
+	return agent.Ack{Type: agent.FrameAck, ClientID: cmd.ClientID, Code: code, Error: msg}
+}
+
+func auditOf(c agent.Caller, t agent.Thread, now int64, action, target string) store.AuditEntry {
+	role := "owner"
+	if t.Owner != c.Login {
+		role = "admin"
+	}
+	return store.AuditEntry{
+		At: now, Actor: c.Login, Role: role, Action: action, ThreadID: t.ID,
+		Target: target, Outcome: "ok", Policy: c.Policy, Node: c.Node,
+	}
+}
