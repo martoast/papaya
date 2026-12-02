@@ -703,6 +703,8 @@ type harness struct {
 	timers  *fakeTimers   // the manager's deadlines: they fire only when the test says
 	// commitGate is the manager's Config.CommitGate (nil: none).
 	commitGate func(context.Context) (func(), bool)
+	// dispatchGate is the manager's Config.DispatchGate (nil: none).
+	dispatchGate func(context.Context, string) (func(), bool)
 }
 
 func newHarness(t *testing.T) *harness {
@@ -723,9 +725,10 @@ func (h *harness) newManager() *Manager {
 	m := New(Config{
 		Store: h.st, Adapters: map[string]agent.Adapter{agent.KindClaude: h.adapter}, Runners: h.r,
 		Now: func() int64 { return testNow }, NewID: h.newID,
-		Backoff:    func(int) time.Duration { return h.backoff },
-		NewTimer:   h.timers.newTimer,
-		CommitGate: h.commitGate,
+		Backoff:      func(int) time.Duration { return h.backoff },
+		NewTimer:     h.timers.newTimer,
+		CommitGate:   h.commitGate,
+		DispatchGate: h.dispatchGate,
 	})
 	h.t.Cleanup(m.Close)
 	return m

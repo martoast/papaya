@@ -43,6 +43,32 @@ package threads
 // installing the fence or cancel: the outbox is read only afterwards, while
 // the sender is already refusing what it must not write.
 //
+// The dispatch gate (Config.DispatchGate; 12 T7, the last cancellable point
+// is the dequeue; reviews/chat-wire-a727517.md finding 1). Revocation of the
+// thread's machine must also stop work already queued on a live connection,
+// which never passes the dial path again. So the sender asks the hub's gate
+// for every row it takes from link.jobs, immediately before the reservation,
+// and holds what the gate returns until Conn.Write has returned its handoff
+// result. Stop is not a row and does not pass it: stopping a process is
+// always allowed.
+//
+//   - Refused: the row is not reserved, so it is never written; the sender
+//     reports it untrusted and the actor records it undeliverable
+//     (reasonUntrusted) with a notice. It was never reserved, so it is never
+//     unknown, and it is final: nothing re-sends an undeliverable row.
+//   - Admitted: the reservation follows under the gate (a fence or cancel can
+//     still refuse it, as above), then Conn.Write, then the release.
+//
+// The linearisation point of a dispatch against the hub's policy is the
+// gate's admission. A transition (a quarantine) takes the gate's write side,
+// so it is entirely before an admission (which then refuses) or entirely
+// after the admitted row's Conn.Write returned; it waits for at most one
+// handoff per sender, bounded by the runner client's write deadline. Lock
+// order: the hub's gate comes before handoff.mu (taken inside it); the
+// sender holds no lock of its own while it waits for the gate, and a
+// transition never waits on the manager under the write side, so neither
+// can wait for the other.
+//
 // After a fence or cancel the actor reads the outbox and commits the
 // classification. If the read or the commit fails, the actor stops (fail):
 // its link is dropped and the fence or cancel stays in force until then, so
@@ -110,6 +136,9 @@ type sendResult struct {
 	// withheld: the reservation was refused (the row's process was fenced or
 	// the row cancelled first), so it was never written.
 	withheld bool
+	// untrusted: the hub's dispatch gate refused the row before its
+	// reservation (Config.DispatchGate), so it was never written.
+	untrusted bool
 }
 
 type stopResult struct {
@@ -162,6 +191,9 @@ type link struct {
 	jobs   chan sendJob
 	wg     sync.WaitGroup
 	gate   handoff // the reservation of this link's sender (top of this file)
+	// machine is the thread's machine, for the dispatch gate; copied here
+	// so the sender never reads the actor's state.
+	machine string
 }
 
 // handoff is the reservation protocol described at the top of this file. Its
@@ -264,6 +296,10 @@ const (
 	// reasonRequestClosed: an answer to a request that is no longer open in
 	// the running process.
 	reasonRequestClosed = "the request is no longer open"
+	// reasonUntrusted: the hub's dispatch gate refused the row: the
+	// thread's machine is not trusted right now, or approvals are paused
+	// (Config.DispatchGate).
+	reasonUntrusted = "the machine is not trusted right now"
 )
 
 // reasonRetired is the reason of a row addressed to a process the adapter
@@ -874,7 +910,7 @@ func (a *actor) logReplaced(logID string) {
 func (a *actor) installLink(conn runner.Conn) {
 	a.linkSeq++
 	ctx, cancel := context.WithCancel(a.ctx)
-	l := &link{id: a.linkSeq, conn: conn, ctx: ctx, cancel: cancel, jobs: make(chan sendJob, 1)}
+	l := &link{id: a.linkSeq, conn: conn, ctx: ctx, cancel: cancel, jobs: make(chan sendJob, 1), machine: a.thread.Machine}
 	l.gate.fenced = a.retired // a retirement outlives the connection it was decided on
 	a.link = l
 	a.hold = holdNone
@@ -893,7 +929,7 @@ func (a *actor) installLink(conn runner.Conn) {
 			}
 		}
 	}()
-	before, after := a.m.beforeHandoff, a.m.afterHandoff
+	before := a.m.beforeHandoff
 	go func() { // sender: one write at a time, in the order the actor hands them
 		defer l.wg.Done()
 		for job := range l.jobs {
@@ -903,15 +939,9 @@ func (a *actor) installLink(conn runner.Conn) {
 			if ctx.Err() != nil {
 				return // the link is being dropped: nothing more is written on it
 			}
-			// The reservation (top of this file): a row of a fenced process,
-			// or a cancelled row, is withheld and never written.
-			handed := l.gate.reserve(job.row.ID, job.proc)
-			if after != nil {
-				after(job.row.ID, handed)
-			}
-			res := sendResult{link: l.id, row: job.row, proc: job.proc, withheld: !handed}
-			if handed {
-				res.seq, res.err = conn.Write(ctx, job.proc, job.row.ID, job.row.Line, job.row.Redact)
+			res, live := a.dispatch(ctx, l, job)
+			if !live {
+				return
 			}
 			select {
 			case a.sendRes <- res:
@@ -920,6 +950,40 @@ func (a *actor) installLink(conn runner.Conn) {
 			}
 		}
 	}()
+}
+
+// dispatch hands one row to the transport, on the sender goroutine: the
+// hub's dispatch gate, then the reservation, then Conn.Write, the gate held
+// until Write returned (the protocol at the top of this file). live is false
+// when the link was dropped while the gate was awaited: nothing is written.
+func (a *actor) dispatch(ctx context.Context, l *link, job sendJob) (res sendResult, live bool) {
+	res = sendResult{link: l.id, row: job.row, proc: job.proc}
+	after := a.m.afterHandoff
+	if gate := a.m.cfg.DispatchGate; gate != nil {
+		release, ok := gate(ctx, l.machine)
+		if !ok {
+			if after != nil {
+				after(job.row.ID, false)
+			}
+			res.untrusted = true
+			return res, true
+		}
+		defer release()
+		if ctx.Err() != nil {
+			return res, false
+		}
+	}
+	// The reservation (top of this file): a row of a fenced process, or a
+	// cancelled row, is withheld and never written.
+	handed := l.gate.reserve(job.row.ID, job.proc)
+	if after != nil {
+		after(job.row.ID, handed)
+	}
+	res.withheld = !handed
+	if handed {
+		res.seq, res.err = l.conn.Write(ctx, job.proc, job.row.ID, job.row.Line, job.row.Redact)
+	}
+	return res, true
 }
 
 // dropLink closes the connection and waits for its goroutines. The agent
@@ -1630,6 +1694,11 @@ func (a *actor) handleSendResult(r sendResult) {
 	a.inflight = nil
 	a.link.gate.done(r.row.ID)
 	switch {
+	case r.untrusted:
+		if err := a.refuseUntrusted(r.row); err != nil {
+			a.fail(err)
+			return
+		}
 	case r.withheld:
 		// The row's process was fenced, or the row cancelled, before the
 		// sender reserved it; whoever did that settled the row.
@@ -1738,4 +1807,54 @@ func streamsOf(ups []agent.Update) []agent.StreamUpdate {
 		}
 	}
 	return out
+}
+
+// refuseUntrusted records a row the hub's dispatch gate refused
+// (Config.DispatchGate). It was never reserved, so never written: it is
+// undeliverable, never unknown, and final. The thread says so. A refused
+// answer leaves its request undeliverable (answered, and the answer never
+// reached the agent; agent.ReqUndeliverable), so the card does not claim it
+// was delivered. A refused turn never reached the agent: its run ends
+// cancelled, and the queue goes on. A row settled meanwhile by a fence or a
+// cancel is left as it is.
+func (a *actor) refuseUntrusted(row store.OutboxEntry) error {
+	if a.broken != nil {
+		return nil
+	}
+	b := a.newBatch()
+	if err := b.settleRows([]mark{{row: row, state: store.OutboxUndeliverable, reason: reasonUntrusted, quiet: true}}, nil); err != nil {
+		return err
+	}
+	if len(b.states) == 0 {
+		return nil // not pending any more: whoever settled it said so
+	}
+	what := map[string]string{
+		kindTurn: "Your message", kindSteer: "Your message", kindRespond: "Your answer",
+		kindInterrupt: "Your stop request", kindSet: "A settings change", kindInit: "The agent's setup",
+	}[row.Kind]
+	if what == "" {
+		what = "A line for the agent"
+	}
+	b.putItem(b.notice(noticeID(a.id, "untrusted", row.ID), b.managerPos(), "warn",
+		what+" was not sent: "+reasonUntrusted+". New commands work again once the machine is verified."))
+	switch row.Kind {
+	case kindRespond:
+		req, err := b.getRequest(row.RequestID)
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+		case err != nil:
+			return err
+		case req.Status == agent.ReqPending:
+			req.Status, req.ResolvedAt = agent.ReqUndeliverable, b.now
+			b.putRequest(req)
+			b.notePending(req)
+		}
+	case kindTurn:
+		if run, ok := b.runs[b.t.ActiveRunID]; ok && run.UserItemID == userItemID(a.id, row.ID) {
+			if err := b.endRun(agent.RunCancelled, nil, nil); err != nil {
+				return err
+			}
+		}
+	}
+	return a.commit(b)
 }

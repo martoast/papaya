@@ -105,6 +105,20 @@ type Config struct {
 	// commit; Manager.mu is never held there): a transition never waits on
 	// the manager, so nothing it needs is held while the gate is awaited.
 	CommitGate func(ctx context.Context) (release func(), ok bool)
+	// DispatchGate, when set, is the hub's fence at the last cancellable
+	// point of a runner write (12 T7; the protocol at the top of actor.go).
+	// The sender calls it for every outbox row (messages, answers, control
+	// lines, steers) immediately before the row's reservation, with the
+	// thread's machine, and holds what it returns until Conn.Write has
+	// returned, then calls release. ok false refuses the row: it is never
+	// written and is recorded undeliverable ("the machine is not trusted
+	// right now"). A forced stop's Conn.Stop does not pass it: stopping is
+	// always allowed. ctx is the connection's. Nil dispatches as before.
+	//
+	// It may block until a policy transition ends; the sender holds none of
+	// the manager's locks while it waits, and a transition must not wait on
+	// the manager while it holds the gate.
+	DispatchGate func(ctx context.Context, machine string) (release func(), ok bool)
 }
 
 // Timer is a one-shot timer, as time.Timer is.
