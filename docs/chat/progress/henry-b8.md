@@ -38,9 +38,12 @@ Order of events, and why:
 Outcome, whichever comes first:
 
 - the process's `exit` (or a `start` that replaces it) in the log: the run ends
-  `cancelled` (the session's turn end is turned into the cancellation; a run
-  whose turn never opened is cancelled too and its unsent message row is
-  undeliverable "stopped"). Requests of the process are cancelled by the
+  `interrupted` (`agent.RunInterrupted`, "You stopped"): the session's turn end
+  becomes the interruption. A run whose turn the session never saw open ends
+  interrupted too if its message may have reached the agent (logged, with the
+  sender, or stored sent/unknown), and `cancelled` (`agent.RunCancelled`, the
+  contract's status for work that never reached the agent) only if it did not;
+  its unsent message row is then undeliverable "stopped". Requests of the process are cancelled by the
   session as at any process end. The item becomes completed with `Done`.
   Queued work starts in process N+1, launched with resume.
 - `ErrStaleProcess` from Stop: the process had already ended. Nothing about
@@ -58,12 +61,15 @@ Deadline: 15 s (`Config.StopConfirmTimeout`; the interrupt timeout in
 decision, on `Config.NewTimer`. When it fires before the process ends, the
 thread gets the notice `thread/notice:stop:<proc>` and its last error, a
 command still waiting is answered ok false, and the fence stays until that
-process ends. A late exit still cancels the run.
+process ends. A late exit still ends the run interrupted.
 
 Idempotent: until the process ends, another forced stop for it sends nothing,
 gets the same answer (waiting for it if needed), with its own receipt and
 audit entry. With no process for the run at all (none started, e.g. the
-machine unreachable), the run is cancelled at once with nothing sent.
+machine unreachable), the run ends at once with nothing sent: cancelled when
+its message never reached an agent (`TestForcedStopBeforeAnyProcess`),
+interrupted if it was handed to an earlier process. `RunCancelled` is used only
+through `stoppedStatus`, from `cancelUnstarted` and from the exit path.
 
 Restart: a fresh actor finds the in-flight item (`loadSteers`), fences the
 process when the log replays its start, and asks Stop again; the deadline runs
@@ -120,14 +126,14 @@ runs, as before: it is a correlated result, and a fresh connection asks again.
 
 | Requirement | Test |
 |---|---|
-| fence before Stop; unreserved row "stopped", zero writes; reserved row unknown then sent; exit → cancelled, who stopped, receipt; N+1 with resume | `TestForcedStopFencesBeforeStopping` |
+| fence before Stop; unreserved row "stopped", zero writes; reserved row unknown then sent; exit → interrupted, who stopped, receipt; N+1 with resume | `TestForcedStopFencesBeforeStopping` |
 | stale: replacement untouched, completes a turn, no detach; Ack conflict "that process already ended"; repeat same answer | `TestForcedStopOfAnEndedProcess` |
-| confirmation deadline: notice, last error, waiting command told, fence stays; late exit cancels, open request cancelled | `TestForcedStopConfirmationDeadline` |
+| confirmation deadline: notice, last error, waiting command told, fence stays; late exit interrupts the run, open request cancelled | `TestForcedStopConfirmationDeadline` |
 | double forced stop: one Stop, same answer, two receipts | `TestDoubleForcedStop` |
 | racing the turn end, both orders: one terminal status | `TestForcedStopRacingTheTurnEnd` |
 | other member: not_found; revoked policy: forbidden; nothing written, no fence | `TestForcedStopRefusedWritesNothing` |
 | stop survives a restart | `TestForcedStopSurvivesARestart` |
-| no process for the run | `TestForcedStopBeforeAnyProcess` |
+| no process for the run: cancelled, message row "stopped" | `TestForcedStopBeforeAnyProcess` |
 | delay sequence with fixed jitter, reset after success, notice once | `TestReconnectBacksOffAndResets` |
 | a command retries at once, once per wait | `TestCommandRetriesAtOnceOncePerWait` |
 | ErrNotFound provisions instead of backing off | `TestNotFoundProvisionsWithoutBackoff` |
@@ -198,10 +204,6 @@ No loop retries without a timer or a bound.
 - `TestInterrupt` (`manager_test.go`) asserted that force stop is refused
   (`CodeInvalid`). Requirement 1 removes that; the three lines are deleted.
   Nothing else in existing tests changed.
-- `agent.RunCancelled` is documented as "a queued run the person removed before
-  it started. It never reached the agent." A forced stop now ends a started run
-  with it, as the task asked; the doc comment in `internal/agent` needs
-  widening (not edited: outside this package).
 - `agent.Run` has no field for who stopped it; the run's interrupt item
   (`Interrupt{By, Forced, Done}`) carries it.
 - 12 R1 says a command's receipt commits with its effects. A forced stop's
@@ -218,7 +220,18 @@ No loop retries without a timer or a bound.
   and shows the error instead of retrying ten times a second, but still never
   provisions.
 
+## Revision: interrupted, not cancelled
+
+A started run that is force-stopped ends `RunInterrupted`; `RunCancelled` is
+kept for a run whose message never reached the agent. Tests updated. Three
+clean runs of the required command again (threads 3.2 s each, memstore and
+arch ok), and `-race -count=200 -run ForcedStop`: `ok ... 18.985s`.
+
 ## Known limits
+
+- The exit-path case that ends `cancelled` (a run whose message was never
+  logged or handed to the stopped process) has no test of its own; it shares
+  `stoppedStatus` with the tested no-process case.
 
 - A forced stop for a process whose stop is decided already joins it even if
   the active run changed meanwhile (the first run ended and a queued one
