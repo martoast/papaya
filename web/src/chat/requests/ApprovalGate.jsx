@@ -20,12 +20,13 @@ export function ApprovalGate({ approval, session, compact = false }) {
   if (approval === 'confirm') {
     const busy = st.phase === 'confirming' || st.phase === 'reconnecting'
     const refused = st.phase === 'refused'
+    const failed = st.phase === 'failed'
     return (
       <span class={compact ? 'chat-gate chat-gate-compact' : 'chat-gate'}>
         <button type="button" class="chat-btn chat-btn-primary chat-confirm" disabled={busy || refused} onClick={() => session?.confirm()}>
-          {busy ? 'Confirming…' : 'Confirm it is you'}
+          {busy ? 'Confirming…' : failed ? 'Try again' : 'Confirm it is you'}
         </button>
-        {refused ? (
+        {refused || failed ? (
           <span class="chat-req-error" role="alert">
             {st.reason}
           </span>

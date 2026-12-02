@@ -380,6 +380,13 @@ dispose. `connection.spec.js` covers:
 | Should: unknown request answer | `respond.js` keeps the earlier answer. A late ack settles it, and only the same answer can go again (same id). Conflicting decisions are disabled, question options are locked, and the card says "You answered “Allowed”." | `review-bd56c46.spec.js` |
 | Should: 200% zoom | **Still open.** The 640 x 400 at device scale 2 run covers layout at those values. The browser's own zoom interaction is not verified: it needs a manual check in a real browser, recorded here when done. | (open) |
 
+## chat-ui-2: Sol's should-fix items after 655f69e
+
+- **Same-answer-only retries, in the responder itself** (`requests/respond.js`). While an answer's outcome is unknown, only that exact command (decision, feedback or answers) may go again, with the same client id. Anything else is refused at the send boundary, whatever the view allows; a typed decline gets its words back. A definite refusal of the earlier answer ends the wait. Tests: `requests.test.js` (changed feedback, changed decision and answers refused; the same answer with the same id; a new id after a definite refusal); `followup-ui2.spec.js` (a typed decline with different words is not sent and the words stay; the same words go with the same id and the fixture continues, zero mismatches).
+- **Confirm it is you after a temporary failure** (`requests/session.js`, `ApprovalGate.jsx`). No answer, a 5xx, 408 or 429 gives "Try again" with the reason. Any other 4xx is the hub's refusal and stays disabled. Approving stays off until a hello says "here". Tests: `requests.test.js` (network, then 503, then success); `followup-ui2.spec.js` (the same through the page: Try again twice, Deny disabled throughout, then enabled).
+- **200% browser zoom: still open** for the pilot (manual check in a real browser).
+- **The merged result, origin/chat 5505a1b**, verified from a clean worktree: 212 unit, Go fixture check ok, whole Playwright suite 223/223 on the test workstation, production build `check:dist` ok, production-build spec 1/1.
+
 ## Next
 
 Sol's review of U1 to U4 (df28b53), then U5 to U7.
