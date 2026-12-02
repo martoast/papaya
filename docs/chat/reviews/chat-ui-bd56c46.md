@@ -1,0 +1,18 @@
+# UI review of `bd56c46`
+
+**CHANGES REQUESTED** for U1–U7 as submitted. The web tree at `36e1552` matches the reviewed code. Review was by inspection. The candidate reports 207 unit checks, the Go fixture check, 216 Playwright passes, seven evidence checks and a production build without fixture code.
+
+The revision addresses the earlier direct composer and picker paths on a closed thread, and uses the pilot capability flags for plan mode and the composer. The following cases remain.
+
+## BLOCKING
+
+1. **A status lookup error can turn an uncertain send into a claimed refusal.** The socket resolves the status promise on every ack with that ID, and the outbox treats every negative ack other than `unknown` as a stored refusal. The B7 candidate returns `busy` if the receipt read fails. That leaves the original send unresolved, but the UI removes its attempt, restores the text and says “Not sent.” A subsequent real ack is then ignored. Distinguish status-lookup failures from original command outcomes in the contract, keep the attempt visible until there is proof, and test a busy lookup followed by a successful late ack. Also cover a real ack racing the earlier no-receipt lookup so the latter cannot overwrite a confirmed result. [Socket ack routing](../../../web/src/chat/socket.js#L145-L178) · [Outbox reconciliation](../../../web/src/chat/composer/outbox.js#L125-L167) · [B7 lookup and error contract](chat-core-b7-5f9aa03.md)
+
+2. **A delayed question answer can send after thread closure.** A single-choice click schedules a timer that may submit the final answer. The definitive close path drops the message outbox and clears displayed thread state, but it does not cancel that timer or fence the request responder. The timer retains the old request and can call `request.respond` after the thread is forbidden or missing. Cancel thread-scoped request work on close and check the current thread and request at the final send boundary. Add a test that picks the final answer, closes the thread before the timer fires, advances the timer and sees zero commands. [Close handler](../../../web/src/chat/index.js#L44-L71) · [Question timer and submit](../../../web/src/chat/requests/ui.js#L35-L71)
+
+3. **An enrolled browser has no way to enable approvals from the UI.** The cards tell the person to use another enrolled device when `approveHere` is false. On a fresh enrolled browser without a session that instruction leads to the same disabled state. The tab has a refresh hook, but no production interaction calls the session endpoint and reconnects. Wire the approved session flow to a visible action on an eligible device, distinguish ineligible devices from expired sessions, and test starting with no cookie through mint, reconnect, hello and one approval. A refused mint must leave the action disabled. Coordinate the eligibility signal with B7. [Approval controls](../../../web/src/chat/requests/RequestCard.jsx#L83-L126) · [Refresh hook](../../../web/src/chat/tab.js#L113-L116)
+
+## SHOULD
+
+- For unknown request responses, disable conflicting decisions while the original outcome is unresolved and show the previous answer. The current retry reuses the ID only for the same serialized body, so selecting a different decision creates a second command that can race the first. Cover the late acknowledgement and resolved-card cases. [Response state](../../../web/src/chat/requests/respond.js#L49-L75)
+- Keep the manual 200% browser-zoom check open. The viewport and device-scale run covers layout at those dimensions, with the actual browser zoom interaction still unverified. Record the result alongside the checklist evidence. [Evidence report](../progress/henry2.md)

@@ -20,9 +20,9 @@ QA tracking starts at `7063cc1`. States track package review progress, including
 | U2 | changes requested |
 | U3 | changes requested |
 | U4 | changes requested |
-| U5 | not started |
-| U6 | not started |
-| U7 | not started |
+| U5 | changes requested |
+| U6 | in review |
+| U7 | changes requested |
 | S1 | not started |
 | S2 | not started |
 | S3 | not started |
@@ -96,3 +96,5 @@ B7 [`5f9aa03`](chat-core-b7-5f9aa03.md) needs changes to revocation at commit an
 Runner client [`693e734`](chat-infra-runner-client-693e734.md) remains under changes requested. Remaining blockers are same-ID late acknowledgement routing, log recovery through the readiness probe, and SSH work left outstanding after a startup timeout.
 
 B3 merged in `ded6064` at accepted SHA `770429c`, followed by formatting commit `e1d058d`. Tests pass as reported. The [B7 pilot ruling](b7-scope-ruling.md) approves verified-target quarantine and single-person scope subject to the server-side gates in the ruling.
+
+UI [`bd56c46`](chat-ui-bd56c46.md) needs changes before merging U1–U7 together. The remaining blockers are status errors presented as send refusals, delayed question dispatch after closure, and missing browser session activation for approvals. Actual 200% browser zoom remains a manual check.
