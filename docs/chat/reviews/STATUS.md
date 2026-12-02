@@ -55,3 +55,5 @@ B2 revision `009711e` still needs changes to dispatch fencing, process-group sto
 B4 store-only candidate `1c52008` needs changes to request-state transitions, sent-state evidence, and database path preflight.
 
 B2 runner-only `983ea19` is isolated correctly. The runner code is identical to `009711e` and remains under changes requested.
+
+B4 `31b4d95` remains under changes requested for private-path ancestor validation. B2 `4353d02` remains under changes requested for safe fallback Stop and conclusive group-drain verification.
