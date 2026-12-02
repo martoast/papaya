@@ -41,7 +41,7 @@ tools, the model catalog, force stop, the history paging endpoint.
 | Real recordings end in the adapter's golden state | TestPlainTurnFromRecording, TestApprovalAllowedAndDenied, TestSteerDelivered, TestInterrupt |
 | No goroutine leaks; nothing written after Close | TestCloseLeaksNoGoroutines (a race where a write could follow Close, about 1 in 100 runs, was found and fixed in this slice; 600 race runs clean) |
 
-53 tests in `threads`, 39 in `memstore`.
+62 tests in `threads`, 39 in `memstore`.
 
 ## Evidence on this candidate
 
@@ -72,7 +72,50 @@ In the Go 1.26 container on the hub box, exit 0, gofmt prints nothing:
 ./internal/agent/... ./internal/hub/... ./test/arch/...`: pass. The four
 permission and retirement tests were also run 200 times under -race: pass.
 
+## Second revision, answering reviews/chat-core-b6-50bf3d0.md
+
+| Finding | Change | Tests |
+|---|---|---|
+| 1. A timed-out mode write could still leave the sender | One handoff reservation, taken by the sender immediately before `Conn.Write` under one lock, decides between a row's reservation and its cancellation or its process's fence (the protocol is documented at the top of actor.go). At the deadline a row not yet reserved is cancelled and undeliverable; a row already reserved is unknown and becomes sent only on an acknowledgement | TestModeDeadlineWithdrawsAWriteNotYetHandedOver, TestModeDeadlineAfterTheReservationLeavesTheOutcomeUnknown, TestLateAnswerToATimedOutRaise (same hub, and across a restart) |
+| 2. An unexpected mode response could become the saved setting | The stored permission mode is the owner's SETTING and changes only on a verified answer that matches a person's change, or at once when no process runs. What the agent reports is the OBSERVED mode of that process, kept in memory and rebuilt from the log, never stored as the setting. If the observed mode is above what the next run may execute at, that process is stopped by name and the run starts in a new process launched in the allowed mode | TestUnconfirmedLoweringForARunStartsAFreshProcess (wrong mode, refused, timeout), TestLoweringAnsweredWithAHigherMode, TestAgentsOwnModeReportIsNeverTheSetting |
+| 3. Fatal fenced after its commit | The process is fenced the moment the Fatal is seen, rows are classified under that same lock, then the batch commits; a failed commit leaves the process fenced and replay recovers the classification | TestFatalFencesBeforeItsCommit (the commit held open, Stop delayed, the sender released first: zero writes), TestFatalCommitFailureKeepsTheProcessFenced |
+| 4. A stopped runner relaunched before its log tail was read | The connection to a stopped runner is kept through catch-up; whether a process is needed is decided only at the synced point | TestStoppedRunnerTailIsReplayedBeforeAnyLaunch (the tail already holds the delivery and the completion: zero launches, no repeat dispatch, completed; the tail shows the row never written: one launch, one delivery) |
+
+Each fix was checked by undoing it: its tests then fail. Stated exactly, as
+the helper that wrote the fix reported it: for finding 3 the earlier code
+already set the fence inside the row classification before the commit, so
+`TestFatalFencesBeforeItsCommit` fails when the fence is moved after the
+commit, and the commit-failure test fails only when the early fence is
+removed and the failing actor also keeps its link.
+
+Three existing tests changed their expectation, because finding 2 changes
+what is correct: `TestPlainTurnFromRecording` and one case of
+`TestLoweringHoldsTheWorkBehindIt` now expect the stored setting to stay what
+the owner set (previously they expected the mode the agent reported), and
+`TestPermissionModeRefusedOrUnverified` creates its thread in the supervised
+mode and runs its confirmed case on a second process, since an unverified
+raise now stops the process. All their other checks are unchanged.
+
+### Evidence on this revision
+
+In the Go 1.26 container on the hub box, exit 0, gofmt prints nothing:
+build, vet, `go test -race -count=1 ./internal/threads/...` three times in a
+row, agent, hub and 7 architecture checks: pass. The nine new timing tests
+were run 300 times under -race: pass.
+
 ### Added to the known limits
+
+- **Plan mode is not usable through this manager yet.** Plan is not ranked
+  among the permission modes, so when the agent leaves plan mode after a
+  person approves the plan, its observed mode is above "plan" and the manager
+  would stop the process. The adapter must link that mode change to the
+  approved plan request. No test covers it, and plan mode must stay out of
+  the first pilot until it does.
+- The case "the stopped runner's tail shows the mode changed" has no test.
+- An answer addressed to a fenced process is refused; an unknown outbox row
+  moves to sent on a late acknowledgement (the store allows it).
+
+### Added to the known limits (first revision)
 
 - Creating a thread is two store calls with a compensating delete, not one
   transaction: that needs the store contract to accept the thread inside a

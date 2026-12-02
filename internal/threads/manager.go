@@ -106,9 +106,10 @@ type Manager struct {
 	wg     sync.WaitGroup // one per actor goroutine
 
 	// Test seams around the last handoff of an outbox row to Conn.Write; nil
-	// in production. beforeHandoff runs on the sender goroutine before it
-	// checks whether the row's process has been retired; afterHandoff runs
-	// after that check, with its outcome. Set them before any thread is used.
+	// in production. beforeHandoff runs on the sender goroutine just before
+	// the row's reservation (the protocol at the top of actor.go);
+	// afterHandoff runs just after it, with its outcome (true: reserved and
+	// about to be written). Set them before any thread is used.
 	beforeHandoff func(rowID string)
 	afterHandoff  func(rowID string, handed bool)
 }

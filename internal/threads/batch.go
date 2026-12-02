@@ -103,9 +103,6 @@ type batch struct {
 	// mode is the actor's knowledge of the agent's permission mode as this
 	// batch leaves it; the actor adopts it with the batch.
 	mode modeState
-	// modeForRun: the mode the agent reports in this line answers a change
-	// made for a run, so it is the process's mode, never the thread's.
-	modeForRun bool
 	// modeHandled is the id of a permission change whose outcome the mode
 	// machinery reports; the generic control notice stays away from it.
 	modeHandled string
@@ -411,8 +408,11 @@ func (b *batch) runUpdate(u agent.RunUpdate) {
 	b.putRun(run)
 }
 
-// threadDelta stores what the agent reports about itself. Model and mode
-// change here, and only here: a value the agent confirmed (item 10).
+// threadDelta stores what the agent reports about itself. The model changes
+// here, and only here: a value the agent confirmed (item 10). A permission
+// mode it reports is never stored: it is what the running process runs at
+// (the observed mode, mode.go), while the thread's PermMode is the setting
+// its owner chose, which changes only by a confirmed change of the owner's.
 func (b *batch) threadDelta(d agent.ThreadDelta) {
 	if d.NativeSessionID != nil {
 		b.t.NativeSessionID = *d.NativeSessionID
@@ -422,10 +422,8 @@ func (b *batch) threadDelta(d agent.ThreadDelta) {
 	if d.Model != nil {
 		b.t.Model = *d.Model
 	}
-	// The mode the agent reports is the thread's only when it is not the
-	// mode of a process running for one run (mode.go).
-	if d.PermMode != nil && b.mode.noteReported(*d.PermMode, b.t.PermMode, b.modeForRun) {
-		b.t.PermMode = *d.PermMode
+	if d.PermMode != nil {
+		b.mode.noteReported(*d.PermMode, b.t.PermMode)
 	}
 	if d.Phase != nil {
 		b.t.Phase = *d.Phase

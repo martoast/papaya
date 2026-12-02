@@ -352,7 +352,9 @@ func TestLoweringHoldsTheWorkBehindIt(t *testing.T) {
 	t.Run("success with another mode", func(t *testing.T) {
 		f := setup(t)
 		answerMode(f.h, f.th.ID, f.set, "success", "acceptEdits")
-		failed(t, f, agent.ModeAcceptEdits) // what the agent reports is what runs
+		// What the agent reports is what its process runs at, never the
+		// owner's setting: the lowering was not confirmed, so the setting stays.
+		failed(t, f, agent.ModeAuto)
 	})
 	t.Run("no answer before the deadline", func(t *testing.T) {
 		f := setup(t)

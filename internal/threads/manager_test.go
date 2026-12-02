@@ -96,7 +96,10 @@ func TestPlainTurnFromRecording(t *testing.T) {
 	if want := []rune(last.Text); got.LastLine != string(want[:min(len(want), maxLastLine)]) || got.LastLine == "" {
 		t.Errorf("last line %q, closing answer %q", got.LastLine, last.Text)
 	}
-	if got.ActiveRunID != "" || !got.NativeOpened || got.QueuedCount != 0 || got.PermMode != agent.ModeSupervised {
+	// The recording's agent reports "default" (supervised) at init. That is
+	// the mode its process runs at, never the owner's setting, which stays as
+	// created.
+	if got.ActiveRunID != "" || !got.NativeOpened || got.QueuedCount != 0 || got.PermMode != agent.ModeAuto {
 		t.Errorf("thread after the turn: %+v", got)
 	}
 
@@ -716,7 +719,14 @@ func TestPermissionModeRefusedOrUnverified(t *testing.T) {
 		}
 		return []json.RawMessage{jsonLine(map[string]any{"type": "control_response", "response": resp})}
 	})
-	th := h.create(agentFn)
+	// The thread is set to supervised, the mode the recording's agent reports
+	// at init: what the agent reports is never stored as the setting, so the
+	// setting is chosen here.
+	th, err := h.m.CreateThread(bg, alice, ThreadSpec{Machine: "m1", SSHUser: "dev", Cwd: "/home/dev/p", Agent: agent.KindClaude, PermMode: agent.ModeSupervised})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.r.setScript(th.ID, agentFn)
 	h.send(th.ID, "ls")
 	h.waitIdle(th.ID, 1)
 	if got := h.thread(th.ID).PermMode; got != agent.ModeSupervised {
@@ -747,7 +757,16 @@ func TestPermissionModeRefusedOrUnverified(t *testing.T) {
 		if got := h.thread(th.ID).PermMode; got != agent.ModeSupervised {
 			t.Fatalf("case %d: stored mode changed to %s", k, got)
 		}
+		if k == 0 && len(h.r.stopsOf()) != 0 {
+			t.Fatalf("a refused raise stopped the process: %v", h.r.stopsOf())
+		}
 	}
+	// A yes that names no mode may have raised the process above the setting
+	// it keeps, so that process is stopped (mode.go). The confirmed change
+	// below is made to the next one.
+	waitFor(t, "the unverified process stopped", func() bool { return slices.Equal(h.r.stopsOf(), []string{"run1.1"}) })
+	h.send(th.ID, "ls")
+	h.waitIdle(th.ID, 2)
 	reply.Store(2)
 	h.mustDo(alice, set)
 	waitFor(t, "the confirmed mode", func() bool { return h.thread(th.ID).PermMode == agent.ModeAcceptEdits })

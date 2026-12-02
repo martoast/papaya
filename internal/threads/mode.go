@@ -1,6 +1,8 @@
 package threads
 
 import (
+	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -10,27 +12,57 @@ import (
 
 // Permission modes, per run (docs/chat/12-review-resolutions.md T1, T6).
 //
-// The thread's stored PermMode is the mode its owner chose, as the agent last
-// confirmed it. A run executes at an EFFECTIVE mode: the thread's mode, capped
-// by the run's SenderMode, the highest mode its sender may run. Only a caller
-// for whom agent.Caller.MayApprove holds at send time may run full access, so
-// a run sent by a worker machine, an agent or an expired session has the
-// ceiling agent.ModeAuto. Sending to a thread whose stored mode is full is
-// refused for such callers; the ceiling covers a run queued before the thread
-// was raised.
+// Two modes are kept apart:
+//
+//   - The SETTING is the thread's stored PermMode: the mode its owner chose and
+//     is entitled to. It changes only when the agent confirms exactly the mode
+//     a person asked for (agent.ControlOutcome with OK and Verified, and that
+//     mode reported), or at once when nothing runs, since the next process is
+//     launched in it. What the agent reports about its mode by itself (init, a
+//     status line, an answer that names another mode, an answer that comes
+//     after Papaya stopped waiting) is never stored as the setting.
+//   - The OBSERVED mode (modeState.agent) is what the running process last
+//     confirmed, or the highest it may be at after a change that was handed
+//     over and not confirmed. It lives in memory, per process, and is rebuilt
+//     from the log after a restart.
+//
+// A run executes at an EFFECTIVE mode: the setting, capped by the run's
+// SenderMode, the highest mode its sender may run. Only a caller for whom
+// agent.Caller.MayApprove holds at send time may run full access, so a run
+// sent by a worker machine, an agent or an expired session has the ceiling
+// agent.ModeAuto. Sending to a thread whose setting is full is refused for
+// such callers; the ceiling covers a run queued before the thread was raised.
 //
 // Before a run's turn is handed to the agent, the agent is brought to the
 // run's effective mode (set_permission_mode) when it may be running higher,
-// and back to the thread's mode before a run entitled to it. While such a
-// change, or a person's change of the thread's mode, is unconfirmed, no turn
-// or steer is handed to the agent. The change counts only when the agent
-// confirms exactly the mode asked for (agent.ControlOutcome with OK and
-// Verified, and the mode it reports). A change that is refused, unverified,
-// confirms another mode or gets no answer within Config.ModeConfirmTimeout
-// fails the work waiting behind it, without sending any of it; a person's
-// raise that is not confirmed only releases it, since running lower than asked
-// gives the agent no authority. A change whose process ends first is void: the
-// work waiting behind it starts in a new process launched in its mode.
+// and back to the setting before a run entitled to it. While such a change,
+// or a person's change of the setting, is unconfirmed, no turn or steer is
+// handed to the agent. A change that is refused, unverified, confirms another
+// mode or gets no answer within Config.ModeConfirmTimeout counts as not made:
+//
+//   - When the process may now run above what it is allowed (the observed mode
+//     exceeds, by agent.ModeRank, the setting, or for a change made for a run
+//     that run's effective mode), the process is fenced like a process that
+//     broke the protocol (actor.go, the reservation): nothing more is
+//     dispatched to it and it is stopped with a stop that names it. Work
+//     waiting for a change made for a run then starts in a new process,
+//     launched in the run's effective mode.
+//   - Otherwise a person's lowering, or a change made for a run, fails the work
+//     waiting behind it, without sending any of it; a person's raise that is
+//     not confirmed only releases it, since running lower than asked gives the
+//     agent no authority.
+//
+// The same fence applies whenever the observed mode exceeds the setting with
+// no change in flight, whatever the agent reported it for. A change whose
+// process ends first is void: the work waiting behind it starts in a new
+// process launched in its mode.
+//
+// A change given up on at its deadline is withdrawn if the sender has not yet
+// reserved it (handoff.cancel): it is never written and its row is
+// undeliverable. If the sender reserved it first, it may reach the agent: its
+// row is unknown unless an acknowledgement proves it sent, and the observed
+// mode is the higher of the two. An answer that arrives later never changes
+// the setting and never lifts a fence; it only tells the observed mode.
 
 // Purposes of a permission-mode change, carried in the id of its outbox row.
 const (
@@ -44,8 +76,13 @@ const (
 const msgModeUnconfirmed = "the agent did not confirm the permission change; nothing was sent"
 
 // reasonModeUnconfirmed is the Reason of a turn or steer row that waited for
-// such a change and was never sent.
+// such a change and was never sent, and of a change withdrawn at its deadline
+// before it was handed over.
 const reasonModeUnconfirmed = "the agent did not confirm the permission change"
+
+// reasonModeGivenUp is the Reason of a permission change that was handed to
+// the transport before its deadline passed: it may have reached the agent.
+const reasonModeGivenUp = "handed to the runner before Papaya stopped waiting for the agent to confirm it"
 
 // modeRowID names the outbox row of a permission change after what it asks.
 // The row id is the agent's correlation id, so the purpose and the mode asked
@@ -139,12 +176,13 @@ type modeChange struct {
 // session replays from the running process's start record, and from the
 // outbox.
 type modeState struct {
-	// agent is the mode the running process is known to run at, or the highest
-	// it may run at after an unconfirmed change; "" when unknown.
+	// agent is the observed mode: the mode the running process is known to
+	// run at, or the highest it may run at after an unconfirmed change; ""
+	// when unknown. It is never stored as the thread's setting.
 	agent string
 	// perRun: the running process was launched at, or switched to, a mode for
-	// one run below the thread's. What it then reports about its mode
-	// describes the process, not the thread, and is not stored.
+	// one run below the setting, so a later run entitled to the setting
+	// brings it back up first (modeNeeded).
 	perRun bool
 	// launchUnknown: the process was started by someone else than this actor
 	// (a hub before a restart). The first mode it reports is its launch mode:
@@ -173,9 +211,9 @@ func (ms *modeState) processStarted(launched, threadMode string) {
 }
 
 // noteReported takes a mode the agent reported about itself (init, a status
-// line, the answer to a change) and says whether it describes the thread,
-// that is, whether it is stored as the thread's mode.
-func (ms *modeState) noteReported(mode, threadMode string, forRun bool) bool {
+// line, the answer to a change) as the observed mode. It is never the
+// setting.
+func (ms *modeState) noteReported(mode, threadMode string) {
 	if ms.launchUnknown {
 		ms.launchUnknown = false
 		if threadMode == agent.ModeFull && agent.ModeRank(mode) < agent.ModeRank(threadMode) {
@@ -183,7 +221,22 @@ func (ms *modeState) noteReported(mode, threadMode string, forRun bool) bool {
 		}
 	}
 	ms.agent = mode
-	return !ms.perRun && !forRun
+}
+
+// assumeWorst is the observed mode after a change to target that may or may
+// not have taken effect: the higher of the two. An unknown observed mode
+// counts as the setting, the highest the process may have been launched in.
+func (b *batch) assumeWorst(target string) string {
+	cur := b.mode.agent
+	if cur == "" {
+		cur = b.t.PermMode
+	}
+	return higher(cur, target)
+}
+
+// over reports whether the running process may run above limit.
+func (b *batch) over(limit string) bool {
+	return agent.ModeRank(b.mode.agent) > agent.ModeRank(limit)
 }
 
 // modeOutcome is what one runner line says about a permission change.
@@ -220,11 +273,13 @@ func (mo *modeOutcome) confirmed() bool {
 }
 
 // resolveMode applies the agent's answer to a permission change to the
-// batch's view of the agent. The change in flight, if this is its answer, is
-// over. For a change made for a run, what the agent reports is the process's
-// mode, never the thread's. It returns the change the answer settles, nil for
-// a late answer to one already given up on.
-func (b *batch) resolveMode(mo *modeOutcome) *modeChange {
+// batch's view of the agent: the observed mode. The change in flight, if this
+// is its answer, is over. The setting follows only a live, verified answer
+// that matches a person's change still awaited; a replayed answer was
+// committed with its line before, and a late one, to a change already given
+// up on, never moves it. It returns the change the answer settles, nil for a
+// late answer.
+func (b *batch) resolveMode(mo *modeOutcome, live bool) *modeChange {
 	ms := &b.mode
 	var settled *modeChange
 	if ms.wait != nil && ms.wait.id == mo.oc.ID {
@@ -233,40 +288,53 @@ func (b *batch) resolveMode(mo *modeOutcome) *modeChange {
 	switch {
 	case mo.confirmed():
 		ms.agent = mo.target
-		switch mo.purpose {
-		case modeForRun:
-			ms.perRun = true
-		default:
-			ms.perRun = false
+		ms.perRun = mo.purpose == modeForRun
+		if live && settled != nil && mo.purpose == modeBySet {
+			b.t.PermMode = mo.target
 		}
 	case mo.oc.OK && mo.reported != "":
 		ms.agent = mo.reported // confirmed something else: that is what runs
 	case mo.oc.OK:
-		ms.agent = higher(ms.agent, mo.target) // said yes without a mode: assume the worst
+		ms.agent = b.assumeWorst(mo.target) // said yes without a mode
 	}
-	b.modeForRun = mo.purpose != modeBySet
 	return settled
 }
 
 // giveUpMode ends the change in flight as not confirmed (no answer before the
-// deadline). The agent may still apply it, so the highest of its modes is
-// assumed. A row not yet handed to the runner is never sent.
+// deadline). Its row is withdrawn from the sender if the sender has not
+// reserved it yet (handoff.cancel): it is then never written and is
+// undeliverable, and the observed mode stays. A row already handed to the
+// transport (reserved, logged or acknowledged) may reach the agent: it is
+// unknown unless an acknowledgement proves it sent, and the observed mode is
+// the worse of the two.
 func (b *batch) giveUpMode() (*modeChange, []mark, error) {
 	mc := b.mode.wait
 	if mc == nil {
 		return nil, nil, nil
 	}
 	b.mode.wait = nil
-	b.mode.agent = higher(b.mode.agent, mc.target)
-	rows, err := b.a.store().PendingOutbox(b.a.ctx, b.a.id)
+	a := b.a
+	rows, err := a.store().PendingOutbox(a.ctx, a.id)
 	if err != nil {
 		return nil, nil, err
 	}
 	var marks []mark
+	reached := true // a row no longer pending was acknowledged
 	for _, r := range rows {
-		if r.ID == mc.id && !b.a.handedToRunner(r.ID) {
-			marks = append(marks, mark{row: r, state: store.OutboxUndeliverable, reason: reasonModeUnconfirmed, quiet: true})
+		if r.ID != mc.id {
+			continue
 		}
+		_, logged := a.logged[r.ID]
+		inSender := a.inflight != nil && a.inflight.ID == r.ID && a.link != nil
+		if logged || (inSender && !a.link.gate.cancel(r.ID)) {
+			marks = append(marks, mark{row: r, state: store.OutboxUnknown, reason: reasonModeGivenUp, quiet: true})
+			continue
+		}
+		reached = false
+		marks = append(marks, mark{row: r, state: store.OutboxUndeliverable, reason: reasonModeUnconfirmed, quiet: true})
+	}
+	if reached {
+		b.mode.agent = b.assumeWorst(mc.target)
 	}
 	return mc, marks, nil
 }
@@ -356,6 +424,113 @@ func (b *batch) modeFailed(mc *modeChange, why string) ([]mark, error) {
 		"Send the message again to retry, or stop the agent so that the next message starts a fresh process in the thread's stored mode."
 	b.putItem(b.notice(noticeID(a.id, "mode", mc.id), b.managerPos(), "warn", text))
 	return marks, nil
+}
+
+// modeNotConfirmed handles a change the agent did not confirm (refused,
+// unverified, another mode, or no answer in time). authorised is what the
+// active run was allowed before. A change made for a run that leaves the
+// process above that run's mode fences and stops the process, and the run
+// starts in a new one; otherwise a change the work behind it depended on
+// fails that work. A person's raise changes nothing here: the setting stays,
+// and fenceOverSetting deals with a process that may now run above it.
+func (b *batch) modeNotConfirmed(mc *modeChange, why, authorised string) ([]mark, error) {
+	if mc.purpose != modeBySet && b.over(authorised) {
+		return b.retireOver(authorised, noticeID(b.a.id, "mode", mc.id))
+	}
+	if mc.fails {
+		return b.modeFailed(mc, why)
+	}
+	return nil, nil
+}
+
+// lateModeAnswer tells the person that the agent answered a change of theirs
+// after Papaya had stopped waiting: the setting stays what it was.
+func (b *batch) lateModeAnswer(mo *modeOutcome) {
+	b.putItem(b.notice(noticeID(b.a.id, "mode-late", mo.oc.ID), b.managerPos(), "info",
+		"The agent answered a permission change after Papaya had stopped waiting for it; the thread keeps "+b.t.PermMode+"."))
+}
+
+// authorised is the highest mode the running process may be at for the work
+// in hand: the active run's effective mode, or with no run active, the
+// setting.
+func (a *actor) authorised() string {
+	if run, ok := a.runs[a.thread.ActiveRunID]; ok {
+		return effectiveMode(a.thread.PermMode, run)
+	}
+	return a.thread.PermMode
+}
+
+// retireOver fences and stops the running process, whose observed mode is
+// above limit, through the same retirement as a protocol violation: what it
+// was not yet handed is withheld, and its stop names it, so the next run
+// starts in a new process launched in the mode it is allowed.
+func (b *batch) retireOver(limit, notice string) ([]mark, error) {
+	a := b.a
+	proc, observed := a.proc, b.mode.agent
+	marks, err := a.fenceWithOutbox(proc, "it may run in "+observed+", above the "+limit+" it is allowed")
+	if err != nil {
+		return nil, err
+	}
+	b.putItem(b.notice(notice, b.managerPos(), "warn",
+		"The agent's process may be running in "+observed+", more than the "+limit+" allowed here, and did not confirm a lower mode. "+
+			"Papaya is stopping it; work waiting for it starts in a new process launched in the mode it is allowed."))
+	return marks, nil
+}
+
+// fenceOverSetting retires the running process when it may run above the
+// setting with no change in flight, whatever made it so: the agent's own
+// report, an answer naming another mode, or a change given up on.
+func (b *batch) fenceOverSetting() ([]mark, error) {
+	a := b.a
+	if a.proc == "" || a.retiredRunning() || b.mode.wait != nil || !b.over(b.t.PermMode) {
+		return nil, nil
+	}
+	return b.retireOver(b.t.PermMode, noticeID(a.id, "over", a.proc))
+}
+
+// fenceOverSettingNow is fenceOverSetting in a batch of its own, once the
+// session has caught up with the log.
+func (a *actor) fenceOverSettingNow() error {
+	if a.proc == "" || a.retiredRunning() || a.mode.wait != nil ||
+		agent.ModeRank(a.mode.agent) <= agent.ModeRank(a.thread.PermMode) {
+		return nil
+	}
+	b := a.newBatch()
+	b.keepStatus = true
+	marks, err := b.fenceOverSetting()
+	if err != nil {
+		return err
+	}
+	if err := b.settleRows(marks, nil); err != nil {
+		return err
+	}
+	if err := a.commit(b); err != nil {
+		return err
+	}
+	a.stopRetired()
+	return nil
+}
+
+// catchUpModeLine handles, while the session catches up after a restart, a
+// permission change logged for the running process. One this hub, or one
+// before it, gave up on (its notice is stored with the give-up) may still
+// have reached the agent: the observed mode is the worse of the two. Any
+// other is in flight until its answer is seen.
+func (b *batch) catchUpModeLine(id, proc string) error {
+	mc := newModeChange(id, proc, b.t.PermMode)
+	if mc == nil {
+		return nil
+	}
+	_, err := b.a.store().GetItem(b.a.ctx, noticeID(b.a.id, "mode", id))
+	switch {
+	case err == nil:
+		b.mode.agent = b.assumeWorst(mc.target)
+	case errors.Is(err, store.ErrNotFound):
+		b.mode.wait = mc
+	default:
+		return fmt.Errorf("read the notice of %s: %w", id, err)
+	}
+	return nil
 }
 
 // failSteer marks a steer that was never sent as failed.
@@ -468,23 +643,30 @@ func (a *actor) modeDeadline() {
 	if a.broken != nil || a.mode.wait == nil {
 		return
 	}
+	authorised := a.authorised()
 	b := a.newBatch()
 	mc, marks, err := b.giveUpMode()
 	if err != nil {
 		a.fail(err)
 		return
 	}
-	if mc.fails {
-		m, err := b.modeFailed(mc, "no answer in time")
-		if err != nil {
-			a.fail(err)
-			return
-		}
-		marks = append(marks, m...)
-	} else {
+	if !mc.fails {
+		// The notice is also the durable record that this change was given
+		// up on (catchUpModeLine).
 		b.putItem(b.notice(noticeID(a.id, "mode", mc.id), b.managerPos(), "warn",
 			"The agent did not confirm the permission change in time; the thread keeps its previous setting."))
 	}
+	m, err := b.modeNotConfirmed(mc, "no answer in time", authorised)
+	if err != nil {
+		a.fail(err)
+		return
+	}
+	marks = append(marks, m...)
+	if m, err = b.fenceOverSetting(); err != nil {
+		a.fail(err)
+		return
+	}
+	marks = append(marks, m...)
 	if err := b.settleRows(marks, nil); err != nil {
 		a.fail(err)
 		return
@@ -493,5 +675,6 @@ func (a *actor) modeDeadline() {
 		a.fail(err)
 		return
 	}
+	a.stopRetired()
 	a.pump()
 }

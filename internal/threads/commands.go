@@ -383,6 +383,9 @@ func (a *actor) decideRespond(c cmdMsg, b *batch) agent.Ack {
 	if req.Proc == "" || req.Proc != a.proc {
 		return nack(cmd, CodeConflict, "the agent process that asked has ended")
 	}
+	if a.retiredRunning() {
+		return nack(cmd, CodeConflict, "the agent's process is being stopped and accepts no answers; send a message to continue in a new process")
+	}
 	if agent.AuthorityBearing(req.Kind) && !c.caller.MayApprove(b.now) {
 		return nack(cmd, CodeForbidden, "only a person on an enrolled device may answer this")
 	}
