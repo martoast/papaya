@@ -17,7 +17,7 @@ QA tracking starts at `7063cc1`. States track package review progress, including
 | B5 | accepted |
 | B6 | accepted |
 | B7 | accepted |
-| B8 | changes requested |
+| B8 | accepted |
 | B9 | accepted |
 | Pilot wiring and end-to-end | changes requested |
 | U1 | accepted |
@@ -149,3 +149,5 @@ Packaging merged in `2a1ca34` at accepted SHA `26c8069`. The packaging files che
 Packaging assertion follow-up [`d748188`](chat-infra-pack2-d748188.md) is accepted. Git integration [`4a45e7f`](chat-infra-gitx-4a45e7f.md), outside the pilot, needs changes to bind revert to the approved workspace and classify disconnects that lose the mutation marker.
 
 UI [`55a12cd`](chat-ui-2-55a12cd.md) is accepted and supersedes `61da216`. It retains the session-cap behavior and cleans up hello waiters during reconnect. B9 `89d05f4` remains accepted.
+
+[B8 `78682a7`](chat-core-b8-78682a7.md) is accepted. [Wiring `e151221`](chat-wire-e151221.md) closes the live-attachment quarantine case but remains under changes requested for queued work from revoked principals or sessions on otherwise trusted machines.
