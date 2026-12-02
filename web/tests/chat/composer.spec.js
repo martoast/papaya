@@ -113,27 +113,6 @@ test('a refused send puts the text back with the reason', async ({ page }) => {
   await noMismatches(page)
 })
 
-test('an unknown outcome keeps the message, and Send again is answered by the receipt', async ({ page }) => {
-  await open(page)
-  await expect.poll(() => waitingFor(page)).toBe('message.send')
-  await mock(page, () => window.papayaChatMock.loseNextAck({ applied: true }))
-  await input(page).fill('Run the linter and tell me what it finds.')
-  await input(page).press('Enter')
-  await expect(input(page)).toHaveValue('')
-  const row = page.locator('.chat-pending')
-  await expect(row).toHaveCount(1)
-  await expect(row).toContainText('May not have been sent.', { timeout: 15_000 })
-  await expect(page.locator('.chat-banners')).toContainText('may not have been sent')
-  await row.getByRole('button', { name: 'Send again' }).click()
-  await expect(page.locator('.chat-pending')).toHaveCount(0)
-  // Applied once: one message.send reached the fixture's expectation, and the retry carried the same clientId.
-  const sends = await mock(page, () => window.papayaChatMock.received.filter((c) => c.type === 'message.send').map((c) => c.clientId))
-  expect(sends.length).toBe(2)
-  expect(sends[0]).toBe(sends[1])
-  await expect(page.locator('.chat-row[data-type="user_message"]')).toHaveCount(1)
-  await noMismatches(page)
-})
-
 test('a draft survives a reload', async ({ page }) => {
   await open(page, '01-plain-answer')
   await input(page).fill('half a thought')

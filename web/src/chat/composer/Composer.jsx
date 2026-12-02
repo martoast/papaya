@@ -38,6 +38,15 @@ export const PERM_MODES = [
   ['plan', 'Plan'],
 ]
 
+/**
+ * The permission modes the hub can serve now. Plan mode is out of the pilot
+ * (the thread manager cannot leave it yet): offered only when the socket
+ * reports "plan-mode", or when the thread is already in it.
+ */
+export function permModes(can, current) {
+  return PERM_MODES.filter(([v]) => v !== 'plan' || can('plan-mode') || current === 'plan')
+}
+
 // The contract gives the thread's current model only; until the hub reports
 // the models a login can use (11.4), the picker offers the agent's own
 // aliases. "Default" clears the choice (11.4: never sent as a model id).
@@ -105,12 +114,25 @@ function Queue({ store, threadId, runs }) {
 /**
  * @param {{store: object, threadId: string, socket: object, outbox: object, drafts: object}} props
  */
-export function Composer({ store, threadId, socket, outbox, drafts, requestsUi = null }) {
+export function Composer({ store, threadId, socket, outbox, drafts, requestsUi = null, announce = () => {} }) {
   const thread = useThreadValue(store, threadId, selectThread)
   const runs = useThreadValue(store, threadId, selectRuns)
   const socketState = useSocketState(socket)
   const pending = useOutbox(outbox, threadId)
+  // Sent, or may not have been: said once per attempt.
+  const heard = useRef(new Map())
+  useEffect(() => {
+    for (const p of pending) {
+      const was = heard.current.get(p.clientId)
+      if (was === p.status) continue
+      heard.current.set(p.clientId, p.status)
+      if (p.status === 'sent' && was) announce('Sent', 'send')
+      else if (p.status === 'unknown' || p.status === 'uncertain') announce('The message may not have been sent', 'send')
+    }
+  }, [pending])
   const closed = useThreadValue(store, threadId, selectClosed)
+  const closedRef = useRef(closed)
+  closedRef.current = closed
   const request = useThreadValue(store, threadId, selectPending)
 
   const [text, setText] = useState(() => drafts.get(threadId))
@@ -199,13 +221,14 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
       return
     }
     outbox.send(threadId, value)
+    announce(active ? 'Queued' : 'Sending', 'send')
     setText('')
     drafts.clear(threadId)
     recallAt.current = -1
   }
 
   const requestStop = (force) => {
-    if (!ACTIVE.has(store.selectThread(threadId)?.status)) return
+    if (closedRef.current || !ACTIVE.has(store.selectThread(threadId)?.status)) return
     const cur = stopRef.current
     if (cur && !(force && cur.force)) return
     const now = Date.now()
@@ -223,6 +246,7 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
   }
 
   const change = (field, value) => {
+    if (closedRef.current) return
     setPicking((p) => ({ ...p, [field]: value }))
     setError('')
     socket.send({ type: 'thread.set', threadId, [field]: value }).then(
@@ -273,7 +297,7 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
   useEffect(() => {
     const onKey = (e) => {
       const req = requestRef.current
-      if (!req || !requestsUi || e.defaultPrevented || e.isComposing) return
+      if (!req || !requestsUi || closedRef.current || e.defaultPrevented || e.isComposing) return
       if (root.current?.closest('.chat-host')?.dataset.active === 'false') return
       if (e.metaKey || e.ctrlKey || e.altKey) return
       const target = e.target
@@ -308,6 +332,7 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
   useEffect(() => {
     const onKey = (e) => {
       if (root.current?.closest('.chat-host')?.dataset.active === 'false') return
+      if (closedRef.current) return
       if (matches(e, 'stop') && ACTIVE.has(store.selectThread(threadId)?.status)) {
         e.preventDefault()
         requestStopRef.current(stopRef.current?.force === true)
@@ -325,7 +350,9 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
   const keepFocus = (e) => e.preventDefault() // buttons beside the text do not take its caret (14.6)
 
   const notConnected = useDelayed(online ? null : 'Not connected')
-  const unknownCount = pending.filter((p) => p.status === 'unknown').length
+  const unknownCount = closed ? 0 : pending.filter((p) => p.status === 'unknown' || p.status === 'checking' || p.status === 'uncertain').length
+  const can = (name) => socket.can?.(name) === true
+  const live = online && !closed // controls that send commands
   const model = picking.model ?? thread?.model ?? ''
   const permMode = picking.permMode ?? thread?.permMode ?? 'supervised'
   const stopping = stop !== null || status === 'stopping'
@@ -360,7 +387,7 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
         ) : null}
         {unknownCount ? (
           <p class="chat-banner chat-banner-warn" role="alert">
-            {unknownCount === 1 ? 'A message' : `${unknownCount} messages`} may not have been sent. Check it in the timeline before sending again.
+            {unknownCount === 1 ? 'A message' : `${unknownCount} messages`} may not have been sent. Check the thread before sending again.
           </p>
         ) : null}
         {error ? (
@@ -398,7 +425,7 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
             <select
               class="chat-pick-model"
               value={model}
-              disabled={!online || picking.model !== undefined}
+              disabled={!live || picking.model !== undefined}
               data-tip="Model"
               data-tip-key="model"
               onChange={(e) => change('model', e.currentTarget.value)}
@@ -415,11 +442,11 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
             <select
               class="chat-pick-mode"
               value={permMode}
-              disabled={!online || picking.permMode !== undefined}
+              disabled={!live || picking.permMode !== undefined}
               data-tip="Permission mode"
               onChange={(e) => change('permMode', e.currentTarget.value)}
             >
-              {PERM_MODES.map(([v, label]) => (
+              {permModes(can, thread?.permMode).map(([v, label]) => (
                 <option key={v} value={v}>
                   {label}
                 </option>
@@ -427,7 +454,7 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
             </select>
           </label>
           <span class="chat-composer-actions">
-            {active ? (
+            {active && !closed ? (
               stopping ? (
                 <button
                   type="button"
@@ -450,7 +477,7 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
               <button
                 type="submit"
                 class="chat-btn chat-btn-primary"
-                disabled={!text.trim()}
+                disabled={!text.trim() || closed !== null}
                 data-tip={request ? `${primary}, with what you typed` : active ? 'Queue: sent when the agent finishes' : 'Send'}
                 data-tip-key="send"
                 onPointerDown={keepFocus}

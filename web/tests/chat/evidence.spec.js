@@ -62,7 +62,7 @@ test.describe('narrow touch', () => {
   })
 })
 
-test('200% zoom: 640 x 400 CSS px at device scale 2, keyboard', async ({ browser }) => {
+test('narrow reflow at device scale 2: 640 x 400 CSS px (pixel density, not zoom)', async ({ browser }) => {
   const ctx = await browser.newContext({ viewport: { width: 640, height: 400 }, deviceScaleFactor: 2 })
   const page = await ctx.newPage()
   const out = {}
@@ -88,7 +88,37 @@ test('200% zoom: 640 x 400 CSS px at device scale 2, keyboard', async ({ browser
   expect(out['06-long-stream'].pageScrollsSideways).toBe(false)
   expect(out['08-composer'].pageScrollsSideways).toBe(false)
   expect(out['08-composer'].composerInView).toBe(true)
-  record({ check: '200% zoom', viewport: '640x400 CSS px, deviceScaleFactor 2 (1280x800 device px)', input: 'none', motion: 'no-preference', observed: out, files: ['zoom200-06-long-stream.png', 'zoom200-08-composer.png'] })
+  record({ check: 'reflow at 640x400 CSS px, device scale 2 (pixel density only, not browser zoom)', viewport: '640x400 CSS px, deviceScaleFactor 2 (1280x800 device px)', input: 'none', motion: 'no-preference', observed: out, files: ['zoom200-06-long-stream.png', 'zoom200-08-composer.png'] })
+})
+
+test('200% zoom, as the browser does it: CSS zoom 2 on the root at 1280 x 800', async ({ page }) => {
+  // Playwright cannot press the browser's own zoom control. Chromium's CSS
+  // zoom on the root element lays the page out at half the CSS width, the
+  // way page zoom does, and keeps device pixels unchanged (unlike the device
+  // scale check above, which only changes pixel density at a 640 px width).
+  await page.setViewportSize({ width: 1280, height: 800 })
+  const out = {}
+  for (const name of ['06-long-stream', '08-composer']) {
+    await open(page, name)
+    if (name === '06-long-stream') await finished(page)
+    await page.addStyleTag({ content: 'html { zoom: 2 }' })
+    await page.waitForTimeout(500)
+    out[name] = await page.evaluate(() => {
+      const se = document.scrollingElement
+      const composer = document.querySelector('.chat-composer')?.getBoundingClientRect()
+      const column = document.querySelector('.chat-column')?.getBoundingClientRect()
+      return {
+        layoutWidthCssPx: Math.round(document.documentElement.getBoundingClientRect().width),
+        pageScrollsSideways: se.scrollWidth > se.clientWidth,
+        composerInView: composer ? composer.bottom <= innerHeight + 1 && composer.top >= 0 : null,
+        columnInsideWindow: column ? column.right <= innerWidth + 1 : null,
+      }
+    })
+    await shot(page, `cssZoom200-${name}`)
+  }
+  record({ check: '200% zoom (CSS zoom 2 on the root)', viewport: '1280x800, CSS zoom 2', input: 'none', motion: 'no-preference', observed: out, files: ['cssZoom200-06-long-stream.png', 'cssZoom200-08-composer.png'] })
+  expect(out['06-long-stream'].pageScrollsSideways).toBe(false)
+  expect(out['08-composer'].pageScrollsSideways).toBe(false)
 })
 
 test('keyboard and focus: 1280 x 800, keyboard only', async ({ page }) => {

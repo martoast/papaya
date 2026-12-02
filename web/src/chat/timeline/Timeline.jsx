@@ -184,24 +184,39 @@ function usePending(outbox, threadId) {
   return list
 }
 
-// A message on its way: shown in the same paint that clears the composer.
-function PendingRow({ entry, outbox }) {
+// A message on its way: shown in the same paint that clears the composer. An
+// attempt whose outcome is not known stays here, marked, and is never sent
+// again from here (outbox.js).
+const PENDING_WORDS = {
+  unknown: 'May not have been sent.',
+  checking: 'May not have been sent. Checking…',
+  uncertain: 'Papaya has no record of it any more. It may have been sent: check the thread before sending it again.',
+}
+
+function PendingRow({ entry, outbox, closed }) {
   const sending = useDelayed(entry.status === 'sending' ? 'Sending…' : null)
+  const open = PENDING_WORDS[entry.status]
   return (
     <li class="chat-row chat-pending" data-row-key={`p:${entry.clientId}`} data-status={entry.status}>
       <div class="chat-user">
         <div class="chat-bubble">
           <div class="chat-bubble-body chat-md-plain">{entry.text}</div>
         </div>
-        {entry.status === 'unknown' ? (
-          <span class="chat-pending-unknown" role="alert">
-            <span class="chat-meta">May not have been sent.</span>
-            <button type="button" class="chat-link" onClick={() => outbox.retry(entry.threadId, entry.clientId)} data-tip="Asks the hub with the same id: it cannot be sent twice">
-              Send again
-            </button>
-            <button type="button" class="chat-link" onClick={() => outbox.dismiss(entry.threadId, entry.clientId)}>
-              Edit
-            </button>
+        {open ? (
+          <span class="chat-pending-unknown" role="status">
+            <span class="chat-meta">{open}</span>
+            {entry.copied ? (
+              <span class="chat-meta">Copy kept in the composer.</span>
+            ) : closed ? null : (
+              <button
+                type="button"
+                class="chat-link"
+                onClick={() => outbox.keepCopy(entry.threadId, entry.clientId)}
+                data-tip="Puts a copy in the composer. This attempt stays until Papaya can say what became of it."
+              >
+                Keep as draft copy
+              </button>
+            )}
           </span>
         ) : (
           <span class="chat-meta">{sending ?? ''}</span>
@@ -241,6 +256,8 @@ export function Timeline({ store, threadId, loadItem = null, loadHistory = null,
   const [open, setOpen] = useState(() => new Set())
   const build = useMemo(createRowBuilder, [])
   const rows = build(entries, runs, open)
+  // The jump control names what is below it (14.7): queued messages wait above the composer.
+  const queuedCount = runs.filter((r) => r.status === 'queued').length
 
   // Rows present at the first paint, and for two frames after it, do not
   // animate (14.2: nothing animates two frames after a navigation).
@@ -342,9 +359,9 @@ export function Timeline({ store, threadId, loadItem = null, loadHistory = null,
                 <MemoRow key={row.key} row={row} ctx={ctx} />
               ))}
               {/* A sent entry stays until its committed item replaces it, so it never blinks. */}
-              {pending.map((p) => (
-                <PendingRow key={`p:${p.clientId}`} entry={p} outbox={outbox} />
-              ))}
+              {closed
+                ? null
+                : pending.map((p) => <PendingRow key={`p:${p.clientId}`} entry={p} outbox={outbox} closed={closed !== null} />)}
             </ol>
           </div>
           <div class="chat-spacer" ref={spacerEl} aria-hidden="true" />
@@ -356,7 +373,7 @@ export function Timeline({ store, threadId, loadItem = null, loadHistory = null,
             onPointerDown={(e) => e.preventDefault()}
             onClick={() => scroller.current?.scrollToEnd()}
           >
-            Scroll to end
+            {queuedCount ? `Scroll to end · ${queuedCount} queued` : 'Scroll to end'}
           </button>
         ) : null}
       </div>

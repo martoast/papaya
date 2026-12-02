@@ -47,6 +47,10 @@ function attach(socket) {
     const store = createStore()
     socket.listen((frame) => {
       store.apply(frame)
+      // A closed thread (forbidden, not found) keeps nothing it could act on.
+      if (frame?.type === 'thread.closed' && (frame.code === 'forbidden' || frame.code === 'not_found')) {
+        entry.outbox.dropThread(frame.threadId)
+      }
       // A subscriber that fell behind asks again from its committed cursor.
       if (frame?.type === 'thread.closed' && frame.code === 'behind' && entry.holders.has(frame.threadId)) {
         socket.subscribeThread(frame.threadId, () => store.selectThreadState(frame.threadId)?.seq)

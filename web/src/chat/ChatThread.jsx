@@ -12,6 +12,7 @@ import { markVisibleAnimation } from './helpers/visibleAnimation.js'
 import { Timeline, useThreadValue } from './timeline/Timeline.jsx'
 import { Composer } from './composer/Composer.jsx'
 import { installTooltips } from './helpers/tooltip.js'
+import { createAnnouncer } from './helpers/announce.js'
 
 const selectThread = (store, threadId) => store.selectThread(threadId)
 
@@ -57,11 +58,59 @@ export function ChatThread({ store, threadId, loadItem, loadHistory, socket, out
   const stale = phase !== 'open'
   const root = useRef(null)
   useEffect(() => installTooltips(root.current), [])
+
+  // Screen-reader announcements for state changes (14.11).
+  const regionA = useRef(null)
+  const regionB = useRef(null)
+  const announcer = useRef(null)
+  useEffect(() => {
+    const a = createAnnouncer({ regions: [regionA.current, regionB.current] })
+    announcer.current = a
+    const moved = () => a.focusMoved()
+    document.addEventListener('focusin', moved)
+    return () => {
+      document.removeEventListener('focusin', moved)
+      a.dispose()
+    }
+  }, [])
+  const announce = useRef((text, kind) => announcer.current?.announce(text, kind)).current
+
+  // The connection, in words.
+  const lastPhase = useRef(phase)
+  useEffect(() => {
+    const before = lastPhase.current
+    lastPhase.current = phase
+    if (phase === before) return
+    if (phase === 'reconnecting') announce('Reconnecting', 'connection')
+    else if (phase === 'unreachable') announce('Papaya is not reachable', 'connection')
+    else if (phase === 'open' && before !== 'connecting') announce('Connected again', 'connection')
+  }, [phase])
+
+  // The thread's state, in words (what needs the person is an alert where it is drawn).
+  const thread = useThreadValue(store, threadId, selectThread)
+  const lastStatus = useRef(thread?.status)
+  useEffect(() => {
+    const before = lastStatus.current
+    const now = thread?.status
+    lastStatus.current = now
+    if (!before || !now || before === now) return
+    const words = {
+      running: before === 'starting' ? null : 'Working',
+      stopping: 'Stopping',
+      idle: before === 'stopping' ? 'Stopped' : 'Finished',
+      failed: 'Failed',
+      limited: 'Usage limit reached',
+    }[now]
+    if (words) announce(words, 'status')
+  }, [thread?.status])
+
   return (
     <section class="chat" data-thread-id={threadId} ref={root} data-stale={stale ? 'true' : undefined}>
+      <div class="chat-sr" aria-live="polite" ref={regionA} />
+      <div class="chat-sr" aria-live="polite" ref={regionB} />
       <Header store={store} threadId={threadId} onBack={onBack} stale={stale} />
       <Timeline key={threadId} store={store} threadId={threadId} loadItem={loadItem} loadHistory={loadHistory} outbox={outbox} requestsUi={requestsUi} drafts={drafts} phase={phase} />
-      {socket ? <Composer key={`c:${threadId}`} store={store} threadId={threadId} socket={socket} outbox={outbox} drafts={drafts} requestsUi={requestsUi} /> : null}
+      {socket ? <Composer key={`c:${threadId}`} store={store} threadId={threadId} socket={socket} outbox={outbox} drafts={drafts} requestsUi={requestsUi} announce={announce} /> : null}
     </section>
   )
 }

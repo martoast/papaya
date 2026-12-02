@@ -40,7 +40,9 @@ export async function openFixtureTab(tabs, params, { start } = {}) {
   const fixture = await load()
   window.papayaChatStats = markdownStats
 
-  const socket = createMockSocket({ fixture, realtime: params.get('chat-realtime') !== '0' })
+  // &chat-caps=command.status,plan-mode: what the fake hub says it serves.
+  const capabilities = (params.get('chat-caps') ?? '').split(',').filter((c) => /^[a-z.-]{1,40}$/.test(c))
+  const socket = createMockSocket({ fixture, realtime: params.get('chat-realtime') !== '0', capabilities })
   window.papayaChatMock = socket
   // Test hooks: re-create the view, and slow the body loader down.
   const dev = { itemDelayMs: 0, remount: () => tabs.get(`chat-fixture-${name}`)?.remount() }

@@ -88,7 +88,13 @@ export function createSocket({
   clock = systemClock,
   ackTimeoutMs = ACK_TIMEOUT_MS,
   newClientId = () => crypto.randomUUID(),
+  capabilities = [],
 }) {
+  // What the hub serves beyond the pilot's core (for example "command.status",
+  // "plan-mode"). Nothing reports them yet, so a production socket starts
+  // with none and every gated control stays off.
+  const caps = new Set(capabilities)
+  const statusWaiters = new Map() // clientId -> { resolve, reject, timer }
   let ws = null
   let state = 'closed'
   const frameListeners = new Set(onFrame ? [onFrame] : [])
@@ -150,7 +156,15 @@ export function createSocket({
       return
     }
     if (!frame || typeof frame.type !== 'string') return
-    if (frame.type === 'ack') settle(frame)
+    if (frame.type === 'ack') {
+      settle(frame)
+      const waiter = statusWaiters.get(frame.clientId)
+      if (waiter) {
+        statusWaiters.delete(frame.clientId)
+        clock.clearTimeout(waiter.timer)
+        waiter.resolve(frame)
+      }
+    }
     for (const fn of frameListeners) fn(frame)
   }
 
@@ -161,6 +175,11 @@ export function createSocket({
     old.onopen = old.onmessage = old.onclose = old.onerror = null
     old.close()
     for (const [clientId, entry] of pending) if (entry.status === 'waiting') markUnknown(clientId, entry)
+    for (const [clientId, waiter] of statusWaiters) {
+      clock.clearTimeout(waiter.timer)
+      waiter.reject(new CommandError('offline', 'The connection closed before Papaya answered.', { clientId }))
+    }
+    statusWaiters.clear()
     setState('closed')
   }
 
@@ -235,6 +254,35 @@ export function createSocket({
 
     pendingCommands() {
       return [...pending].map(([clientId, { command, status }]) => ({ clientId, command, status }))
+    },
+
+    /** Whether the hub serves a capability (see `capabilities`). */
+    can(name) {
+      return caps.has(name)
+    },
+
+    /**
+     * Asks what became of an earlier command (command.status). Resolves with
+     * the hub's stored ack, or one with ok false and code "unknown" when it
+     * holds no receipt. Rejects when the capability is absent ("unsupported"),
+     * when not connected ("offline"), or with no answer in time ("unknown").
+     */
+    status(clientId) {
+      if (!caps.has('command.status')) return Promise.reject(new CommandError('unsupported', 'Papaya cannot say yet.', { clientId }))
+      if (state !== 'open') return Promise.reject(new CommandError('offline', 'Not connected.', { clientId }))
+      if (statusWaiters.has(clientId)) return statusWaiters.get(clientId).promise
+      let resolve, reject
+      const promise = new Promise((res, rej) => {
+        resolve = res
+        reject = rej
+      })
+      const timer = clock.setTimeout(() => {
+        statusWaiters.delete(clientId)
+        reject(new CommandError('unknown', 'No answer from Papaya.', { clientId }))
+      }, ackTimeoutMs)
+      statusWaiters.set(clientId, { resolve, reject, timer, promise })
+      write({ type: 'command.status', clientId })
+      return promise
     },
 
     forgetCommand(clientId) {

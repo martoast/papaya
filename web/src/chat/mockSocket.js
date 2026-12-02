@@ -126,6 +126,7 @@ function createFixtureHub({ fixture, realtime, clock }) {
   }
 
   let mutePings = 0
+  const lost = [] // client ids whose ack was lost
   const lastSeq = new Map() // threadId -> last committed seq delivered
 
   const answer = (command, ack) => {
@@ -146,11 +147,15 @@ function createFixtureHub({ fixture, realtime, clock }) {
         answer(command, { type: 'ack', clientId: command.clientId, ok: false, ...o.ack })
         return
       }
-      // A lost ack: the receipt exists only if the hub applied it.
-      if (o.applied && waiting && commandMatches(waiting.frame.command, command)) {
+      // A lost ack. The receipt exists if the hub applied it, or if it
+      // refused it (o.refused); a command that never arrived has none.
+      if (o.refused) {
+        receipts.set(command.clientId, { command, ack: { type: 'ack', clientId: command.clientId, ok: false, ...o.refused } })
+      } else if (o.applied && waiting && commandMatches(waiting.frame.command, command)) {
         receipts.set(command.clientId, { command, ack: { type: 'ack', clientId: command.clientId, ok: true, ...ackIds(command) } })
         accept()
       }
+      lost.push(command.clientId)
       return
     }
     if (waiting && commandMatches(waiting.frame.command, command)) {
@@ -167,6 +172,11 @@ function createFixtureHub({ fixture, realtime, clock }) {
         code: 'invalid',
         error: waiting ? 'The command does not match what the fixture expects here.' : 'The fixture expects no command here.',
       })
+      return
+    }
+    if (command?.type === 'command.status') {
+      const r = receipts.get(command.clientId)
+      deliver(r ? r.ack : { type: 'ack', clientId: command.clientId, ok: false, code: 'unknown', error: 'No receipt for that command.' })
       return
     }
     if (command?.type === 'ping') {
@@ -217,10 +227,16 @@ function createFixtureHub({ fixture, realtime, clock }) {
     refuseNext: (ack) => overrides.push({ kind: 'refuse', ack }),
     hubSend: (frame) => deliver(frame),
     hubDrop: () => conn?.close(),
+    // The lost acks arrive after all (late), from the receipts.
+    releaseLostAcks: () => {
+      for (const id of lost.splice(0)) if (receipts.has(id)) deliver(receipts.get(id).ack)
+    },
+    // The hub's receipts expire (24 h in the contract).
+    expireReceipts: () => receipts.clear(),
     mutePings: (n = 1) => {
       mutePings = n
     },
-    loseNextAck: ({ applied = true } = {}) => overrides.push({ kind: 'lose', applied }),
+    loseNextAck: ({ applied = true, refused = null } = {}) => overrides.push({ kind: 'lose', applied, refused }),
     mismatches,
     received,
     done,
@@ -259,7 +275,7 @@ function createFixtureHub({ fixture, realtime, clock }) {
  *   refuseNext: (ack: object) => void, loseNextAck: (o?: {applied?: boolean}) => void,
  * }}
  */
-export function createMockSocket({ fixture, onFrame, onState, realtime = false, clock = systemClock, ackTimeoutMs, newClientId }) {
+export function createMockSocket({ fixture, onFrame, onState, realtime = false, clock = systemClock, ackTimeoutMs, newClientId, capabilities = [] }) {
   const hub = createFixtureHub({ fixture, realtime, clock })
   const socket = createSocket({
     url: 'mock://fixture',
@@ -268,6 +284,7 @@ export function createMockSocket({ fixture, onFrame, onState, realtime = false, 
     clock,
     ackTimeoutMs,
     newClientId,
+    capabilities,
     WebSocketImpl: hub.FixtureWebSocket,
   })
   return Object.defineProperties(socket, {
@@ -279,6 +296,8 @@ export function createMockSocket({ fixture, onFrame, onState, realtime = false, 
     refuseNext: { value: hub.refuseNext },
     hubSend: { value: hub.hubSend },
     hubDrop: { value: hub.hubDrop },
+    releaseLostAcks: { value: hub.releaseLostAcks },
+    expireReceipts: { value: hub.expireReceipts },
     mutePings: { value: hub.mutePings },
     loseNextAck: { value: hub.loseNextAck },
     waitingFor: { get: () => hub.waitingFor },

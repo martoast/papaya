@@ -7,28 +7,47 @@ import { createStore } from '../store.js'
 
 const tick = () => new Promise((r) => setImmediate(r))
 
-function fakeSocket() {
+function fakeSocket({ caps = [] } = {}) {
   const sent = []
+  const statuses = []
   const forgotten = []
-  return {
+  const frameFns = new Set()
+  const stateFns = new Set()
+  const s = {
     sent,
+    statuses,
     forgotten,
+    state: 'open',
     send(command) {
       return new Promise((resolve, reject) => sent.push({ command, resolve, reject }))
     },
+    status(clientId) {
+      return new Promise((resolve, reject) => statuses.push({ clientId, resolve, reject }))
+    },
+    can: (name) => caps.includes(name),
     forgetCommand: (id) => forgotten.push(id),
+    listen: (fn) => (frameFns.add(fn), () => frameFns.delete(fn)),
+    watchState: (fn) => (stateFns.add(fn), () => stateFns.delete(fn)),
+    frame: (f) => [...frameFns].forEach((fn) => fn(f)),
+    setState(v) {
+      s.state = v
+      ;[...stateFns].forEach((fn) => fn(v))
+    },
   }
+  return s
 }
 
-function setup() {
-  const socket = fakeSocket()
+function setup({ caps = [], storage = null } = {}) {
+  const socket = fakeSocket({ caps })
   const store = createStore()
   store.apply({ type: 'thread.snapshot', threadId: 't', seq: 0, thread: { id: 't' }, runs: [], items: [], requests: [] })
   const refused = []
   let n = 0
-  const outbox = createOutbox({ socket, store, onRefused: (...a) => refused.push(a), newClientId: () => `c${++n}` })
+  const outbox = createOutbox({ socket, store, storage, onRefused: (...a) => refused.push(a), newClientId: () => `c${++n}` })
   return { socket, store, outbox, refused }
 }
+const statusOf = (outbox) => outbox.list('t').map((e) => e.status)
+const unknownErr = () => new CommandError('unknown', 'no answer')
 
 test('a send shows at once, with clientId and mode auto', () => {
   const { socket, outbox } = setup()
@@ -42,17 +61,19 @@ test('ok: the entry stays until the committed item arrives, then goes', async ()
   outbox.send('t', 'hello')
   socket.sent[0].resolve({ type: 'ack', clientId: 'c1', ok: true, itemId: 'u1' })
   await tick()
-  assert.equal(outbox.list('t')[0].status, 'sent')
+  assert.deepEqual(statusOf(outbox), ['sent'])
   store.apply({ type: 'thread.event', threadId: 't', seq: 1, event: { kind: 'item', payload: { id: 'u1', pos: 1, type: 'user_message', payload: { text: 'hello' } } } })
   assert.deepEqual(outbox.list('t'), [])
 })
 
-test('ok after the item already arrived: gone at once', async () => {
+test('an ack without an item id: the entry waits for a new committed message with its text', async () => {
   const { socket, store, outbox } = setup()
+  store.apply({ type: 'thread.event', threadId: 't', seq: 1, event: { kind: 'item', payload: { id: 'old', pos: 1, type: 'user_message', payload: { text: 'hello' } } } })
   outbox.send('t', 'hello')
-  store.apply({ type: 'thread.event', threadId: 't', seq: 1, event: { kind: 'item', payload: { id: 'u1', pos: 1, type: 'user_message', payload: {} } } })
-  socket.sent[0].resolve({ type: 'ack', clientId: 'c1', ok: true, itemId: 'u1' })
+  socket.sent[0].resolve({ type: 'ack', clientId: 'c1', ok: true })
   await tick()
+  assert.equal(outbox.list('t').length, 1)
+  store.apply({ type: 'thread.event', threadId: 't', seq: 2, event: { kind: 'item', payload: { id: 'new', pos: 2, type: 'user_message', payload: { text: 'hello' } } } })
   assert.deepEqual(outbox.list('t'), [])
 })
 
@@ -73,26 +94,92 @@ test('offline gives the text back with the offline words', async () => {
   assert.equal(refused[0][2], 'Not connected: message not sent. Try again once it is connected.')
 })
 
-test('unknown keeps the entry; a retry uses the same clientId; dismiss gives the text back', async () => {
+test('without command.status: an unknown attempt stays, is never resent, and only a copy can be kept', async () => {
   const { socket, outbox, refused } = setup()
   outbox.send('t', 'hello')
-  socket.sent[0].reject(new CommandError('unknown', 'unknown'))
+  socket.sent[0].reject(unknownErr())
   await tick()
-  assert.equal(outbox.list('t')[0].status, 'unknown')
-  outbox.retry('t', 'c1')
-  assert.equal(socket.sent[1].command.clientId, 'c1')
-  assert.deepEqual(socket.forgotten, ['c1'])
-  assert.equal(outbox.list('t')[0].status, 'sending')
-  socket.sent[1].reject(new CommandError('unknown', 'unknown'))
-  await tick()
-  outbox.dismiss('t', 'c1')
-  assert.deepEqual(outbox.list('t'), [])
+  assert.deepEqual(statusOf(outbox), ['unknown'])
+  assert.equal(socket.statuses.length, 0, 'no capability: nothing asked')
+  socket.setState('closed')
+  socket.setState('open')
+  assert.equal(socket.sent.length, 1, 'never sent again')
+  outbox.keepCopy('t', 'c1')
   assert.deepEqual(refused, [['t', 'hello', '']])
+  assert.deepEqual(statusOf(outbox), ['unknown'], 'the attempt stays visible')
+  assert.equal(outbox.list('t')[0].copied, true)
+})
+
+test('a late ack settles an unknown attempt', async () => {
+  const { socket, outbox } = setup()
+  outbox.send('t', 'hello')
+  socket.sent[0].reject(unknownErr())
+  await tick()
+  socket.frame({ type: 'ack', clientId: 'c1', ok: true, itemId: 'u1' })
+  assert.deepEqual(statusOf(outbox), ['sent'])
+})
+
+test('command.status: applied, confirmed not applied, or no receipt (uncertain for good)', async () => {
+  const { socket, outbox, refused } = setup({ caps: ['command.status'] })
+  outbox.send('t', 'one')
+  outbox.send('t', 'two')
+  outbox.send('t', 'three')
+  for (const s of socket.sent) s.reject(unknownErr())
+  await tick()
+  assert.deepEqual(statusOf(outbox), ['checking', 'checking', 'checking'])
+  assert.deepEqual(socket.statuses.map((s) => s.clientId), ['c1', 'c2', 'c3'])
+  socket.statuses[0].resolve({ type: 'ack', clientId: 'c1', ok: true, itemId: 'u1' })
+  socket.statuses[1].resolve({ type: 'ack', clientId: 'c2', ok: false, code: 'busy', error: 'The machine was busy.' })
+  socket.statuses[2].resolve({ type: 'ack', clientId: 'c3', ok: false, code: 'unknown', error: 'No receipt.' })
+  await tick()
+  assert.deepEqual(statusOf(outbox), ['sent', 'uncertain'])
+  assert.deepEqual(refused, [['t', 'two', 'Not sent: The machine was busy.']])
+  assert.equal(socket.sent.length, 3, 'nothing was sent again')
+})
+
+test('command.status with no answer: still unknown, asked again on the next open', async () => {
+  const { socket, outbox } = setup({ caps: ['command.status'] })
+  outbox.send('t', 'one')
+  socket.sent[0].reject(unknownErr())
+  await tick()
+  socket.statuses[0].reject(new CommandError('offline', 'closed'))
+  await tick()
+  assert.deepEqual(statusOf(outbox), ['unknown'])
+  socket.setState('open')
+  assert.equal(socket.statuses.length, 2)
+})
+
+test('unsettled attempts survive a reload with their client ids, and are asked about', async () => {
+  const storage = memoryStorage()
+  const first = setup({ storage })
+  first.outbox.send('t', 'kept across reload')
+  first.socket.sent[0].reject(unknownErr())
+  await tick()
+  const second = setup({ storage, caps: ['command.status'] })
+  assert.deepEqual(second.outbox.list('t').map((e) => [e.clientId, e.text]), [['c1', 'kept across reload']])
+  assert.deepEqual(second.socket.statuses.map((s) => s.clientId), ['c1'])
+  second.socket.statuses[0].resolve({ type: 'ack', clientId: 'c1', ok: true, itemId: 'u1' })
+  await tick()
+  assert.deepEqual(statusOf(second.outbox), ['sent'])
+})
+
+test('a closed thread drops its attempts; a late answer cannot bring them back; no send from it', async () => {
+  const { socket, store, outbox } = setup()
+  outbox.send('t', 'hello')
+  socket.sent[0].reject(unknownErr())
+  await tick()
+  store.apply({ type: 'thread.closed', threadId: 't', code: 'forbidden' })
+  outbox.dropThread('t')
+  assert.deepEqual(outbox.list('t'), [])
+  socket.frame({ type: 'ack', clientId: 'c1', ok: true, itemId: 'u1' })
+  assert.deepEqual(outbox.list('t'), [])
+  assert.equal(outbox.send('t', 'again'), null)
+  assert.equal(socket.sent.length, 1)
 })
 
 test('error words', () => {
-  assert.match(sendErrorText({ code: 'unknown' }), /cannot be sent twice/)
   assert.equal(sendErrorText({ code: 'invalid', ack: { error: 'Too long.' } }), 'Not sent: Too long.')
+  assert.match(sendErrorText({ code: 'offline' }), /^Not connected/)
 })
 
 function memoryStorage() {
@@ -131,15 +218,4 @@ test('drafts work without storage, and with storage that throws', () => {
   const d = createDrafts({ storage: throwing, timers: instant })
   d.set('t', 'y')
   assert.equal(d.get('t'), 'y')
-})
-
-test('an ack without an item id: the entry waits for a new committed message with its text', async () => {
-  const { socket, store, outbox } = setup()
-  store.apply({ type: 'thread.event', threadId: 't', seq: 1, event: { kind: 'item', payload: { id: 'old', pos: 1, type: 'user_message', payload: { text: 'hello' } } } })
-  outbox.send('t', 'hello')
-  socket.sent[0].resolve({ type: 'ack', clientId: 'c1', ok: true })
-  await tick()
-  assert.equal(outbox.list('t').length, 1, 'an older message with the same text does not count')
-  store.apply({ type: 'thread.event', threadId: 't', seq: 2, event: { kind: 'item', payload: { id: 'new', pos: 2, type: 'user_message', payload: { text: 'hello' } } } })
-  assert.deepEqual(outbox.list('t'), [])
 })
