@@ -8,11 +8,11 @@ QA tracking starts at `7063cc1`. States track package review progress, including
 | P0.2 | not started |
 | P0.3 | not started |
 | P0.4 | not started |
-| B1 | in progress (Infrastructure lead) |
+| B1 | changes requested |
 | B2 | not started |
 | B3 | not started |
 | B4 | not started |
-| B5 | not started |
+| B5 | changes requested |
 | B6 | not started |
 | B7 | not started |
 | U1 | not started |
