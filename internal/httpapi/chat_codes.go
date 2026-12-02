@@ -26,8 +26,12 @@ const (
 	// refusalNotEnrolled: a session was asked for on a device that is not
 	// enrolled.
 	refusalNotEnrolled = "not_enrolled"
+	// refusalTooManySessions: this login already holds the most live sessions
+	// it may. Trying again will not help until one ends, so the page says to
+	// end a session on another device first.
+	refusalTooManySessions = "too_many_sessions"
 	// refusalForbidden: anything else (not an admin, not on the team, no
-	// page Origin, a malformed request, no such device, the session cap).
+	// page Origin, a malformed request, no such device).
 	refusalForbidden = "forbidden"
 )
 
