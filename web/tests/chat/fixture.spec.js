@@ -11,15 +11,15 @@ test('01-plain-answer: the header and the final assistant text are rendered', as
   await open(page, '01-plain-answer')
   const chat = page.locator('.chat')
 
-  await expect(chat.locator('.chat-title')).toHaveText('Henry')
+  await expect(chat.locator('.chat-title')).toHaveText('Robin')
   await expect(chat.locator('.chat-machine')).toHaveText('hub')
   await expect(chat.locator('.chat-status-text')).toHaveText('Idle')
 
-  const answer = chat.locator('.chat-row[data-type="assistant_message"] .chat-row-text')
+  const answer = chat.locator('.chat-row[data-type="assistant_message"] .chat-md')
   await expect(answer).toHaveCount(1)
   await expect(answer).toContainText('To force a deploy, delete the state file.')
   await expect(chat.locator('.chat-row[data-type="assistant_message"]')).toHaveAttribute('data-status', 'completed')
-  await expect(chat.locator('.chat-row[data-type="user_message"] .chat-row-text')).toHaveText(
+  await expect(chat.locator('.chat-row[data-type="user_message"] .chat-bubble-body')).toHaveText(
     'How does the deploy script decide whether to rebuild?',
   )
   // The tab bar shows the chat tab next to (here: instead of) terminal tabs.
@@ -42,7 +42,8 @@ test('05-attachments-xss-agent-message: HTML from the agent is text, never marku
   await expect(chat).toContainText('<img src=x onerror=alert(2)>')
   expect(await page.evaluate(() => document.querySelectorAll('.chat script, .chat img[onerror]').length)).toBe(0)
   expect(await page.evaluate(() => document.querySelectorAll('.chat img, .chat a[href^="javascript:"]').length)).toBe(0)
-  await expect(chat.locator('.chat-row-type', { hasText: 'From Atlas' })).toHaveCount(1)
+  // A message from another agent is one folded line naming the sender.
+  await expect(chat.locator('.chat-row[data-sender="agent"] .chat-mail-who')).toHaveText('Atlas → Robin')
   expect(await page.evaluate(() => window.papayaChatMock.mismatches.length)).toBe(0)
   expect(dialogs).toEqual([])
 })
@@ -52,7 +53,7 @@ test('02-tools-approval: the fixture waits for the allow command and then comple
   const chat = page.locator('.chat')
   await expect(chat.locator('.chat-status-text')).toHaveText('Needs approval')
 
-  // U1 has no approval card yet (U5); the command is sent through the mock.
+  // The approval card has no buttons until U5; the command is sent through the mock.
   const ack = await page.evaluate(() =>
     window.papayaChatMock.send({ type: 'request.respond', requestId: 'q_1', decision: 'allow' }),
   )
