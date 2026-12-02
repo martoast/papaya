@@ -250,3 +250,149 @@ not touch (`internal/runner`
 timing-sensitive under the host's load; both packages passed when run again
 alone. `test/chatflow` 10 times under `-race` (`-count=10`):
 `ok test/chatflow 264.013s`.
+
+## Third revision, answering reviews/chat-wire-e151221.md
+
+### Blocking 1: a queued approval outlived the session that gave it
+
+The dispatch gate was asked about the machine only. An outbox row now
+carries the authorisation it was decided under (12 T7: every queued runner
+write carries the policy version it was authorised under and the principal
+it is for), and the gate checks it at the dequeue, after a restart too.
+
+**Store contract** (`internal/store/store.go`), `OutboxEntry` gains:
+
+```go
+Authority string // AuthorityUnknown "" | AuthorityNone "none" | AuthorityPerson "person"
+Policy    int64  // policy version the deciding caller was authorised under; 0: no caller
+Login     string // the deciding caller's login
+Node      string // the deciding caller's tailnet node
+NotAfter  int64  // end of the deciding person session, unix ms, last allowed moment; 0: none
+```
+
+Written with the row and never changed (a state change keeps them).
+SQLite schema v2 (`currentSchemaVersion = 2`, forward only): `ALTER TABLE
+outbox ADD COLUMN authority TEXT NOT NULL DEFAULT ''`, `policy INTEGER NOT
+NULL DEFAULT 0`, `login TEXT NOT NULL DEFAULT ''`, `node TEXT NOT NULL
+DEFAULT ''`, `not_after INTEGER NOT NULL DEFAULT 0`; a fresh database runs
+v1 then v2; a row stored at v1 reads as authority unknown. memstore keeps
+the fields as given.
+
+**Who fills it.** The batch writer (`actor.go`, `batchWriter.Write`)
+stamps every row with its batch's caller: a command's batch carries the
+caller's login, node and policy version, and its session deadline when the
+caller may approve (`notAfterOf`, the notion that already set the commit's
+`NotAfter`). A row is authority-bearing (`AuthorityPerson`) exactly when its
+batch carries that deadline: an answer, a raised mode, a message that may
+run with full access, and, the stricter reading, every other row of such a
+batch (a stop, a model change, a message). A batch the manager makes on its
+own (no caller) writes `AuthorityNone` with no version.
+
+**Gate.** `threads.Config.DispatchGate` is now
+`func(ctx, threads.DispatchInfo) (release func(), ok bool, reason string)`;
+`DispatchInfo` is the machine plus the row's thread, id, kind and stored
+authorisation, built from the row the sender took from its queue, which is
+the stored row (`PendingOutbox`) after a restart. A refusal records the row
+`undeliverable` with the gate's reason (the machine reason when empty), a
+notice says it in those words, a refused answer leaves its request
+`undeliverable`, a refused turn ends its run cancelled, as before. Never
+reserved, never written, not resurrected.
+
+**The rule** (`httpapi.Chat.DispatchGate`, `rowAuthority`), decided under
+the read side of the policy gate, after the machine checks of the second
+revision (latch, start-up verification, closing, `targetRecord`): an
+authority-bearing row is admitted only if the current policy version equals
+the row's and the hub clock has not passed its `NotAfter`; a row a caller
+decided without person authority (a worker machine, a device without a
+session) only if the version is unchanged too, because the change may have
+removed its sender and the gate cannot tell which change it was; a row the
+manager wrote on its own (the initialize line, a queued message started
+when the run before it ended, a mode change for a run) keeps the machine
+checks only, since no caller's authority can end under it; a row with
+unknown authority (stored before v2) or any other value is refused. A
+failed policy read refuses. Reasons: `the approval was withdrawn before it
+was sent` for an answer, `the access it was sent with changed before it
+was sent` for any other row, `the machine is not trusted right now` for the
+machine.
+
+**What moves the version** (checked in code): ending a session
+(`DELETE /api/chat/session`, `policyChange`), removing a device
+(`policyChangeLocked`, which also ends its sessions), saving the team or the
+machines (`chatPolicyBarrier`), a quarantine and an operator's acceptance or
+removal (`chat_nodes.go`, `chat_restart.go`); a quarantine whose bump fails
+sets the fail-closed latch, which the machine checks refuse. One path did
+not: a hub restart ends every person session (they live in memory) without
+a bump, so a row decided before the restart would have read as current.
+`chatwire.Start` now raises the version first (`Chat.StartPolicyEpoch`,
+audited `session.end.restart`; a failure fails the start). A session that
+expires by the clock moves no version; `NotAfter` covers it.
+
+Lock order is unchanged: policy gate, then the identity records' locks, the
+store's policy read, the manager's handoff lock.
+
+### Tests
+
+- `internal/store`: `TestOutboxAuthorityRoundTrip` (all fields through a
+  reopen and a state change; a row written without them reads unknown),
+  `TestOutboxAuthorityMigrationFromV1` (a database built from the v1 schema
+  with a pending row opens at v2, the row reads unknown with zero fields,
+  a new row keeps its own). memstore: `TestOutboxAuthorityRoundTrip`.
+- `internal/threads/dispatch_test.go`:
+  `TestDispatchGateGetsTheRowsStoredAuthorisation` (every question equals
+  the stored row; alice's message, answer and stop carry person, policy 1,
+  her login and phone node and her session deadline; a message from her
+  worker machine carries none with policy 1 and the desk node; the
+  initialize line carries none with no version);
+  `TestDispatchGateRefusalByReason` (a refused answer: zero writes, nothing
+  logged, undeliverable with the reason, request undeliverable, the notice
+  gives the reason; a later steer is delivered);
+  `TestDispatchGateAfterARestartGetsThePersistedAuthorisation` (the answer
+  committed, the first manager closed while its sender is inside the gate,
+  nothing written; the second manager offers the same row with the same
+  principal, policy and deadline, and its refusal ends it undeliverable).
+  The two tests of the second revision changed only in the fake gate's
+  signature.
+- `internal/httpapi/chat_dispatch_internal_test.go`: `TestRowAuthority`
+  (the rule case by case), `TestStartPolicyEpochRefusesRowsFromBeforeTheStart`.
+- `test/chatflow/hub_revoke_test.go`
+  `TestHubRevokedApprovalIsNotSentOnALiveAttachment`, through the real hub
+  wiring, three subtests: session ended (the real `DELETE
+  /api/chat/session`), approving device removed (`DELETE
+  /api/chat/devices/{node}`), session expired by the hub clock alone (the
+  hub env's clock moved past the 12 h lifetime). Each: an approval answered
+  on a live attachment, the sender held just before the gate, the authority
+  ended with no machine quarantined and the SSH dial count unchanged,
+  release. Asserted: the respond row is durably `undeliverable` with `the
+  approval was withdrawn before it was sent`, stored as `person` for the
+  phone's login and node; the real runner's own log has no hub line with
+  that row id and no `control_response`; the request is `undeliverable`.
+  Then a fresh session: its stop is `sent` and in the runner's log, the run
+  ends, a new message runs to completion, and the withdrawn answer stays
+  undeliverable. The second revision's quarantine tests are unchanged.
+- Undo check: with `rowAuthority` bypassed in the hub's gate, all three
+  subtests fail (the answer row goes `sent`); restored.
+
+### Limits
+
+- A message queued behind a running turn sits in the run queue, not in the
+  outbox; its line is written when it starts, by the manager, with no caller
+  (machine checks only), and a mode raise for that run likewise. A session
+  that ends meanwhile does not cancel it. Closing that needs the run to keep
+  its decider's authorisation; not done here.
+- Any policy change cancels every pending caller row, including ordinary
+  messages waiting for an offline machine, and a hub restart is such a
+  change: the person sends again. Stricter by choice.
+- Real browser enrolment and approval against the wired hub remain pilot
+  gates.
+
+### Commands and results
+
+The required command with `./internal/... ./cmd/... ./test/chatflow/...`:
+two clean full runs in a row (`gofmt:[]`, build and vet clean, every
+package ok, `internal/threads` ~3.5-4.5 s, `internal/store` ~17 s,
+`test/chatflow` ~37 s, `test/arch` ok); no runner flake this time.
+`test/chatflow` 10 times under `-race` (`-count=10`):
+`ok test/chatflow 337.018s`. Undo check (gate ignores the row's
+authorisation): `TestHubRevokedApprovalIsNotSentOnALiveAttachment` fails in
+all three subtests ("timed out ... waiting for the answer recorded
+undeliverable (last: sent)").
