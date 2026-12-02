@@ -86,8 +86,9 @@ easier, safer or clearer?
 11. [Accounts, settings and switching models](11-accounts-models.md): several logins per machine, the model catalog and picker, where settings live, and starting in the autonomous mode by default.
 12. [Review resolutions](12-review-resolutions.md): decisions on the reviewer's blocking findings. **Overrides the other documents where they differ.**
 13. [Agents that start agents](13-orchestration.md): helpers, teams proposed by an agent and approved by a person, templates. Draft for review.
-14. [T3 Code study](t3-study.md): what was read, with file references.
-15. `reviews/`: Neon's review of the first draft and its contract draft.
+14. [How the interface should feel](14-interface-feel.md): the principles, the numbers, and a 25-point checklist every interface change is reviewed against.
+15. [T3 Code study](t3-study.md): what was read, with file references.
+16. `reviews/`: Neon's review of the first draft and its contract draft.
 
 ## Decisions taken in this plan
 
