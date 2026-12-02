@@ -208,7 +208,9 @@ sidebar and can all reach each other as allowed.
 
 ### Phase 6: accounts, settings and model switching
 
-See `11-accounts-models.md` (being written). Owner Henry (hub), Henry2 (UI).
+See [11](11-accounts-models.md). Owner Henry (hub), Henry2 (UI). The parts the
+pilot needs (default instance, a model picker fed by what the CLI reports,
+starting in the autonomous mode) are part of Phase 1.
 
 ### Later, not scheduled
 
