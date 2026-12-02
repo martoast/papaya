@@ -98,6 +98,8 @@ type batch struct {
 	// notAfter is the last moment the batch may commit (store.Batch.NotAfter):
 	// the end of the person session whose authority decided it; 0: none.
 	notAfter int64
+	// gated: the commit passes Config.CommitGate (a command's batch).
+	gated bool
 
 	advance *int64
 	streams []agent.StreamUpdate
@@ -817,7 +819,13 @@ func (a *actor) commit(b *batch) error {
 	if advance > a.thread.RunnerSeq {
 		sb.AdvanceRunnerSeq = &advance
 	}
-	evs, err := a.store().CommitBatch(a.ctx, a.id, sb)
+	var evs []agent.Event
+	var err error
+	if b.gated {
+		evs, err = a.m.gatedCommit(a.ctx, a.id, sb)
+	} else {
+		evs, err = a.store().CommitBatch(a.ctx, a.id, sb)
+	}
 	if err != nil {
 		return err
 	}

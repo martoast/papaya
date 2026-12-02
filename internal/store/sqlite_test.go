@@ -1129,3 +1129,128 @@ func TestNotAfterIsCheckedInsideTheTransaction(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, before.LastSeq, after.LastSeq, "an event was appended")
 }
+
+// The deadline crossed INSIDE the transaction (reviews/chat-core-b7-974546e.md
+// finding 3): the store's clock reads before the deadline at the first check
+// and after it at the second, just before the commit, once every query and
+// write of the batch was done. The batch is refused with ErrExpired and none
+// of its effects are visible. With both reads before the deadline the same
+// batch commits.
+func TestNotAfterIsCheckedAgainJustBeforeTheCommit(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		second  int64 // what the clock reads from its second read on
+		expired bool
+	}{
+		{"crossed between the checks", 5_001, true},
+		{"both before the deadline", 5_000, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "db")
+			require.NoError(t, os.MkdirAll(dir, 0o700))
+			require.NoError(t, os.Chmod(dir, 0o700))
+			var mu sync.Mutex
+			reads := 0
+			s, err := store.OpenSQLiteWithOptions(filepath.Join(dir, "papaya.db"), store.SQLiteOptions{
+				TrustedRoot: filepath.Dir(dir),
+				Now: func() time.Time {
+					mu.Lock()
+					defer mu.Unlock()
+					reads++
+					if reads == 1 {
+						return time.UnixMilli(4_999)
+					}
+					return time.UnixMilli(c.second)
+				},
+			})
+			require.NoError(t, err)
+			t.Cleanup(func() { s.Close() })
+			require.NoError(t, s.CreateThread(ctx, agent.Thread{ID: "t1", Owner: "alice", Machine: "m1", Status: agent.ThreadIdle}))
+			// What the batch changes: a pending request it answers and an
+			// outbox row it marks sent. Committed with no deadline, so the
+			// clock is not read.
+			_, err = s.CommitBatch(ctx, "t1", store.Batch{
+				Requests: []agent.Request{{ID: "q0", Kind: agent.ReqCommand, Status: agent.ReqPending, Proc: "p1", Payload: json.RawMessage(`{}`)}},
+				Outbox:   []store.OutboxEntry{{ID: "o0", Kind: "turn"}},
+				Events:   []agent.Event{{Kind: agent.EventRequest, Payload: json.RawMessage(`{}`)}},
+			})
+			require.NoError(t, err)
+			before, err := s.GetThread(ctx, "t1")
+			require.NoError(t, err)
+			policy, err := s.PolicyVersion(ctx)
+			require.NoError(t, err)
+
+			answered := agent.Request{ID: "q0", Kind: agent.ReqCommand, Status: agent.ReqPending, Proc: "p1", Payload: json.RawMessage(`{}`),
+				Answer: json.RawMessage(`{"decision":"allow"}`), AnsweredBy: "alice"}
+			_, err = s.CommitBatch(ctx, "t1", store.Batch{
+				NotAfter:         5_000,
+				ExpectPending:    []string{"q0"},
+				ExpectProc:       "p1",
+				Items:            []agent.Item{{ID: "i1", Pos: 1, Type: agent.ItemUserMessage, Payload: json.RawMessage(`{}`)}},
+				Requests:         []agent.Request{answered, {ID: "q1", Kind: agent.ReqCommand, Status: agent.ReqPending, Proc: "p1", Payload: json.RawMessage(`{}`)}},
+				Runs:             []agent.Run{{ID: "r1", Ordinal: 1, Status: agent.RunRunning}},
+				Events:           []agent.Event{{Kind: agent.EventItem, Payload: json.RawMessage(`{}`)}, {Kind: agent.EventRun, Payload: json.RawMessage(`{}`)}},
+				Outbox:           []store.OutboxEntry{{ID: "o1", Kind: "respond"}},
+				OutboxStates:     []store.OutboxState{{ID: "o0", State: store.OutboxSent, SentSeq: 3}},
+				Receipt:          &store.Receipt{Principal: "alice", ClientID: "c1", PayloadHash: "h", ResultJSON: json.RawMessage(`{"ok":true}`)},
+				Audit:            []store.AuditEntry{{Action: "request.allow", ThreadID: "t1", Actor: "alice"}},
+				ThreadPatch:      &store.ThreadPatch{Title: ptr("patched"), ActiveRunID: ptr("r1"), UpdatedAt: 77},
+				AdvanceRunnerSeq: ptr(int64(9)),
+			})
+			if !c.expired {
+				require.NoError(t, err)
+				_, err = s.GetItem(ctx, "i1")
+				require.NoError(t, err)
+				_, found, err := s.GetReceipt(ctx, "alice", "c1")
+				require.NoError(t, err)
+				require.True(t, found)
+				after, err := s.GetThread(ctx, "t1")
+				require.NoError(t, err)
+				require.Equal(t, "patched", after.Title)
+				require.Equal(t, int64(9), after.RunnerSeq)
+				return
+			}
+			require.ErrorIs(t, err, store.ErrExpired)
+			require.NotErrorIs(t, err, store.ErrConflict)
+			mu.Lock()
+			require.Equal(t, 2, reads, "refused at the second check, after the batch's writes")
+			mu.Unlock()
+
+			_, err = s.GetItem(ctx, "i1")
+			require.ErrorIs(t, err, store.ErrNotFound, "the item")
+			q0, err := s.GetRequest(ctx, "q0")
+			require.NoError(t, err)
+			require.Empty(t, q0.AnsweredBy, "the answer")
+			require.Empty(t, q0.Answer)
+			_, err = s.GetRequest(ctx, "q1")
+			require.ErrorIs(t, err, store.ErrNotFound, "the new request")
+			_, err = s.GetRun(ctx, "r1")
+			require.ErrorIs(t, err, store.ErrNotFound, "the run")
+			evs, _, err := s.ListEventsAfter(ctx, "t1", before.LastSeq, 100, 1<<20)
+			require.NoError(t, err)
+			require.Empty(t, evs, "the events")
+			rows, err := s.ListOutbox(ctx, "t1")
+			require.NoError(t, err)
+			require.Len(t, rows, 1, "the new outbox row")
+			require.Equal(t, "o0", rows[0].ID)
+			require.Equal(t, store.OutboxPending, rows[0].State, "the outbox state change")
+			_, found, err := s.GetReceipt(ctx, "alice", "c1")
+			require.NoError(t, err)
+			require.False(t, found, "the receipt")
+			audit, err := s.ListAudit(ctx, store.AuditFilter{ThreadID: "t1"})
+			require.NoError(t, err)
+			require.Empty(t, audit, "the audit entry")
+			after, err := s.GetThread(ctx, "t1")
+			require.NoError(t, err)
+			require.Equal(t, before, after, "the thread patch, the runner seq and the event seq")
+			p, err := s.PolicyVersion(ctx)
+			require.NoError(t, err)
+			require.Equal(t, policy, p)
+
+			// Nothing was consumed: the event sequence continues where it was.
+			ev, err := s.AppendEvent(ctx, agent.Event{ThreadID: "t1", Kind: agent.EventThread})
+			require.NoError(t, err)
+			require.Equal(t, before.LastSeq+1, ev.Seq)
+		})
+	}
+}

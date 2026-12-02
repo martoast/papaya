@@ -239,3 +239,94 @@ func TestADecisionCannotCommitAfterItsSessionExpires(t *testing.T) {
 	h.mustDo(fresh, cmd)
 	h.waitIdle(th.ID, 1)
 }
+
+// The commit fence (Config.CommitGate; reviews/chat-core-b7-974546e.md
+// finding 1). A gate that refuses stops a decided command from writing
+// anything: forbidden, no receipt, the request still pending, no line for
+// the agent. A gate that admits is held until the store's commit returned.
+// Batches that carry no caller's authority (the agent's own progress) never
+// ask it.
+func TestTheCommitGateFencesEveryCommandCommit(t *testing.T) {
+	h := newHarness(t)
+	var mu sync.Mutex
+	refuse := false
+	inCommit, released := false, false
+	var heldAcrossCommit []bool
+	asked := 0
+	h.commitGate = func(context.Context) (func(), bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		asked++
+		if refuse {
+			return nil, false
+		}
+		inCommit = true
+		return func() {
+			mu.Lock()
+			defer mu.Unlock()
+			inCommit, released = false, true
+		}, true
+	}
+	h.useStore(&observedStore{Store: h.mem, saw: func(b store.Batch) {
+		if b.Receipt == nil {
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		heldAcrossCommit = append(heldAcrossCommit, inCommit)
+	}})
+	p := newPlayer(t, "02-approve")
+	th := h.create(p)
+	h.send(th.ID, "touch d.txt")
+	req := h.pendingRequest(th.ID)
+	rows := len(h.outbox(th.ID))
+	mu.Lock()
+	for i, held := range heldAcrossCommit {
+		if !held {
+			t.Fatalf("command commit %d ran without the gate held", i)
+		}
+	}
+	if !released {
+		t.Fatal("the gate was never released")
+	}
+	if asked != 2 {
+		t.Fatalf("the gate was asked %d times, want 2 (the creation and the send; never for the agent's progress)", asked)
+	}
+	refuse = true
+	mu.Unlock()
+
+	cmd := respond(req, agent.DecideAllow)
+	cmd.ClientID = "c-paused"
+	ack := h.do(alice, cmd)
+	if ack.OK || ack.Code != CodeForbidden || ack.Error != msgPaused {
+		t.Fatalf("a refused commit: %+v", ack)
+	}
+	if _, found, err := h.st.GetReceipt(bg, "alice", "c-paused"); err != nil || found {
+		t.Fatalf("a refused commit left a receipt (found %v, %v)", found, err)
+	}
+	stored, err := h.st.GetRequest(bg, req.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Status != agent.ReqPending || stored.AnsweredBy != "" || len(stored.Answer) != 0 || len(h.outbox(th.ID)) != rows {
+		t.Fatalf("a refused commit wrote something: %+v", stored)
+	}
+
+	// The gate admits again: the same command is decided afresh and commits.
+	mu.Lock()
+	refuse = false
+	mu.Unlock()
+	h.mustDo(alice, cmd)
+	h.waitIdle(th.ID, 1)
+}
+
+// observedStore calls saw with every batch before committing it.
+type observedStore struct {
+	store.Store
+	saw func(store.Batch)
+}
+
+func (s *observedStore) CommitBatch(ctx context.Context, threadID string, b store.Batch) ([]agent.Event, error) {
+	s.saw(b)
+	return s.Store.CommitBatch(ctx, threadID, b)
+}

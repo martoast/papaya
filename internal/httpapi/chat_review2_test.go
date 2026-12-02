@@ -89,17 +89,16 @@ func TestADecisionHeldBeforeItsCommitDiesWithTheAuthority(t *testing.T) {
 	for _, rv := range revocations {
 		t.Run(rv.name, func(t *testing.T) {
 			f := newChatFix(t, fixOpts{script: askingAgent()})
+			// Held after the decision and before the commit gate: the last
+			// point a revocation can still land before the commit (inside
+			// the gate a revocation waits for the commit to return).
+			held := newGateOnce()
+			httpapi.SetCommitGateWait(f.chat, held.pass)
 			phone, aliceSession := f.aliceApprover()
 			th := f.createThread(alicePhone, aliceSession, map[string]string{"machine": "spare"})
 			w := f.dial(alicePhone, dialOpts{cookie: aliceSession})
 			req := w.pendingRequest(th.ID)
 
-			held := newGateOnce()
-			f.db.setHooks(func(_ string, b store.Batch) {
-				if len(b.ExpectPending) > 0 {
-					held.pass()
-				}
-			}, nil, nil)
 			held.armed.Store(true)
 			w.send(map[string]any{"type": agent.CmdRequestRespond, "clientId": "c-held", "requestId": req.ID, "decision": agent.DecideAllow})
 			<-held.entered // decided, about to commit

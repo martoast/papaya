@@ -115,6 +115,8 @@ type chatFix struct {
 	// capsTickers receives the tick channel of every socket's approval
 	// re-check (the hello frame's approveHere).
 	capsTickers chan chan time.Time
+	// verifyTicks ticks the chat's periodic re-verification of the machines.
+	verifyTicks chan time.Time
 
 	mu      sync.Mutex
 	servers map[ident]*httptest.Server
@@ -324,6 +326,7 @@ func newChatFix(t *testing.T, o fixOpts) *chatFix {
 		clock:       &testClock{t: time.UnixMilli(1_800_000_000_000)},
 		tickers:     make(chan chan time.Time, 64),
 		capsTickers: make(chan chan time.Time, 64),
+		verifyTicks: make(chan time.Time),
 		servers:     map[ident]*httptest.Server{},
 		admins:      admins,
 	}
@@ -338,6 +341,8 @@ func newChatFix(t *testing.T, o fixOpts) *chatFix {
 		Backoff: func(int) time.Duration { return time.Millisecond },
 		// The hub's visibility rule, as OpenChat gives it.
 		Visible: func(c agent.Caller, t agent.Thread) bool { return f.chat.Visible(c, t) },
+		// And its commit fence.
+		CommitGate: func(ctx context.Context) (func(), bool) { return f.chat.CommitGate(ctx) },
 	})
 	var svc httpapi.ThreadService = httpapi.NewThreadService(f.mgr)
 	if o.threads != nil {
@@ -350,7 +355,7 @@ func newChatFix(t *testing.T, o fixOpts) *chatFix {
 	f.chat = httpapi.NewChat(httpapi.ChatOptions{
 		Store: f.db, Manager: f.mgr, Threads: svc, Now: f.clock.Now, Identify: f.ident, Accounts: accounts,
 		Targets: f.targets, Terminals: f.terminals, StateDir: f.stateDir, SocketWriteTimeout: o.writeTimeout,
-		NewVerifyTicker: func(time.Duration) httpapi.Ticker { return manualTicker{make(chan time.Time)} },
+		NewVerifyTicker: func(time.Duration) httpapi.Ticker { return manualTicker{f.verifyTicks} },
 		NewTicker: func(time.Duration) httpapi.Ticker {
 			c := make(chan time.Time)
 			select {

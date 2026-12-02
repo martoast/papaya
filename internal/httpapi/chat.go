@@ -67,6 +67,12 @@ type Chat struct {
 	afterBump     func()
 	lockWait      func()
 	saveIDErr     atomic.Pointer[func(setup.MachineID) error]
+	// commitGateWait runs in the thread manager's commit, after the decision
+	// and just before the commit gate takes the read side (CommitGate);
+	// beforeIDSave in a verification after its remote lookup, just before it
+	// takes the write side to save what it found (chat_nodes.go).
+	commitGateWait func()
+	beforeIDSave   func(host string)
 
 	// sessionCap is the most live person sessions one login may hold; a
 	// mint past it is refused (mintSession). Never an eviction.
@@ -79,6 +85,13 @@ type Chat struct {
 	// for readers that hold the read side or no side.
 	latchMu sync.Mutex
 	latch   map[string]bool
+
+	// recGen is the generation of each machine identity record, raised by
+	// every write and every transition of it; recMu orders the record
+	// writers and guards recGen (chat_nodes.go, "Writers of identity
+	// records"). It is taken after the gate, never before it.
+	recMu  sync.Mutex
+	recGen map[string]uint64
 
 	// vis is the visibility rule of the Server the Chat is enabled on, for
 	// the thread manager (Visible); srv is that Server (DialTarget).
@@ -305,7 +318,7 @@ func NewChat(o ChatOptions) *Chat {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &Chat{opts: o, ctx: ctx, cancel: cancel, onePerson: pilotOnePerson, kick: make(chan struct{}, 1),
-		sessionCap: maxSessionsPerLogin, latch: map[string]bool{}, open: map[*chatSocket]struct{}{}}
+		sessionCap: maxSessionsPerLogin, latch: map[string]bool{}, recGen: map[string]uint64{}, open: map[*chatSocket]struct{}{}}
 	c.ids.src = o.Identify
 	c.ids.mem = map[string]setup.MachineID{}
 	c.ids.retry = map[string]time.Time{}
@@ -345,6 +358,8 @@ func OpenChat(stateDir string) (*Chat, error) {
 		Runners:  unavailableRunners{},
 		// c is set below, before any thread can be reached.
 		Visible: func(caller agent.Caller, t agent.Thread) bool { return c.Visible(caller, t) },
+		// Until then (Resume commits no command batch) it refuses.
+		CommitGate: func(ctx context.Context) (func(), bool) { return c.CommitGate(ctx) },
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -440,6 +455,61 @@ func (c *Chat) writeGate() {
 		h()
 	}
 	c.gate.Lock()
+}
+
+// CommitGate is the commit fence of the thread manager this Chat runs
+// (threads.Config.CommitGate; reviews/chat-core-b7-974546e.md finding 1). It
+// takes the gate's read side for the commit of a batch that carries a
+// caller's authority and keeps it until the store's commit returned. Every
+// policy transition, the quarantine included, takes the write side, so a
+// transition is entirely before the commit's gate or entirely after the
+// commit returned. While the fail-closed latch holds (a quarantine that
+// could not be recorded, so the policy version may not have moved), or the
+// chat has closed, it refuses: the read side is released and ok is false,
+// and the manager writes nothing.
+//
+// The linearisation point of a decision's commit against the policy is the
+// acquisition of the read side here. A transition waits at most for the
+// commits holding it, each bounded by the store's commit time.
+//
+// The one caller that already holds the read side, a thread creation (held
+// across its claim and its creation), marks its context (withReadSideHeld):
+// the gate then checks without locking again, since sync.RWMutex is not
+// reentrant and a waiting writer would block a second read lock forever.
+func (c *Chat) CommitGate(ctx context.Context) (release func(), ok bool) {
+	if c == nil {
+		return nil, false
+	}
+	if readSideHeld(ctx) {
+		// The latch cannot change while the read side is held.
+		if c.latched() || c.ctx.Err() != nil {
+			return nil, false
+		}
+		return func() {}, true
+	}
+	if h := c.commitGateWait; h != nil {
+		h()
+	}
+	c.gate.RLock()
+	if c.latched() || c.ctx.Err() != nil {
+		c.gate.RUnlock()
+		return nil, false
+	}
+	return c.gate.RUnlock, true
+}
+
+// readSideKey marks a context whose goroutine holds the gate's read side.
+type readSideKey struct{}
+
+// withReadSideHeld marks ctx: the goroutine using it holds the gate's read
+// side for as long as it uses ctx.
+func withReadSideHeld(ctx context.Context) context.Context {
+	return context.WithValue(ctx, readSideKey{}, true)
+}
+
+func readSideHeld(ctx context.Context) bool {
+	held, _ := ctx.Value(readSideKey{}).(bool)
+	return held
 }
 
 // EnableChat turns on the chat routes and socket for this server. A Chat
