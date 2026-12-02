@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -107,4 +108,65 @@ func TestTheByteBudgetAloneDropsAClient(t *testing.T) {
 	require.False(t, s.Send(map[string]string{"pad": strings.Repeat("y", 128<<10)}))
 	<-s.Done()
 	s.Wait()
+}
+
+// A guarded frame is authorised again when the writer takes it: frames queued
+// while the writer was stalled, whose guard says no by the time it is
+// released, are never written, and what the guard queues instead is.
+func TestAGuardIsAskedAtDequeueAndDropsTheFrame(t *testing.T) {
+	stall := make(chan struct{})
+	entered := make(chan struct{}, 1)
+	var armed atomic.Bool
+	srv, got := socketServer(t, SocketOptions{BeforeWrite: func() {
+		if armed.CompareAndSwap(true, false) {
+			entered <- struct{}{}
+			<-stall
+		}
+	}})
+	c := dialSocket(t, srv, "")
+	s := <-got
+
+	var allowed atomic.Bool
+	allowed.Store(true)
+	asked := make(chan string, 4)
+	guard := func(name string) func() bool {
+		return func() bool {
+			asked <- name
+			if allowed.Load() {
+				return true
+			}
+			// What a revocation sends in place of the frame: unguarded.
+			s.Send(map[string]string{"type": "closed", "for": name})
+			return false
+		}
+	}
+
+	armed.Store(true)
+	require.True(t, s.SendGuarded(map[string]string{"type": "snapshot", "secret": "s1"}, guard("snapshot")))
+	<-entered // the writer holds the snapshot, not yet examined
+	require.True(t, s.SendGuarded(map[string]string{"type": "event", "secret": "s2"}, guard("event")))
+	allowed.Store(false) // the revocation, while both wait
+	close(stall)
+
+	var frames []string
+	c.SetReadDeadline(time.Now().Add(10 * time.Second))
+	for len(frames) < 2 {
+		_, data, err := c.ReadMessage()
+		require.NoError(t, err)
+		frames = append(frames, string(data))
+	}
+	for _, f := range frames {
+		require.NotContains(t, f, "secret", "a dropped frame's bytes were written")
+	}
+	require.JSONEq(t, `{"type":"closed","for":"snapshot"}`, frames[0])
+	require.JSONEq(t, `{"type":"closed","for":"event"}`, frames[1])
+	require.Equal(t, "snapshot", <-asked)
+	require.Equal(t, "event", <-asked)
+
+	// An unguarded frame, and a guarded one still allowed, go through.
+	allowed.Store(true)
+	require.True(t, s.SendGuarded(map[string]string{"type": "ok"}, guard("ok")))
+	_, data, err := c.ReadMessage()
+	require.NoError(t, err)
+	require.JSONEq(t, `{"type":"ok"}`, string(data))
 }

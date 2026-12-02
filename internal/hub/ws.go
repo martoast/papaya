@@ -32,6 +32,10 @@ var pongEvent = []byte(`{"type":"pong"}`)
 type wsMessage struct {
 	binary bool
 	data   []byte
+	// guard, when set, is asked by the writer immediately before the frame
+	// is written: false drops the frame unwritten. Terminal frames carry
+	// none, so their path is exactly what it was.
+	guard func() bool
 }
 
 // wsConn wraps a WebSocket with the single-writer discipline gorilla requires.
@@ -50,6 +54,11 @@ type wsConn struct {
 	// at zero: its frames are bounded by count alone, as they always were.
 	maxBytes int64
 	queued   atomic.Int64
+
+	// beforeWrite, when set, runs in the writer as each queued frame is taken,
+	// before its guard is asked. Tests stall the writer with it; the terminal
+	// socket never sets it.
+	beforeWrite func()
 }
 
 func newWSConn(c *websocket.Conn) *wsConn {
@@ -128,6 +137,19 @@ func (c *wsConn) writePump() {
 			return
 
 		case m := <-c.send:
+			if c.beforeWrite != nil {
+				c.beforeWrite()
+			}
+			// The last cancellable point (docs/chat/12-review-resolutions.md
+			// T7): a frame authorised when it was queued is authorised again
+			// as it is taken, so nothing queued before a revocation is
+			// written after it.
+			if m.guard != nil && !m.guard() {
+				if c.maxBytes > 0 {
+					c.queued.Add(-int64(len(m.data)))
+				}
+				continue
+			}
 			c.conn.SetWriteDeadline(time.Now().Add(writeWait))
 			typ := websocket.TextMessage
 			if m.binary {
@@ -302,6 +324,10 @@ type SocketOptions struct {
 	// MaxMessageBytes is the largest frame accepted from the client. Default
 	// 1 MB, as for the terminal socket.
 	MaxMessageBytes int64
+	// BeforeWrite, when set, runs in the socket's writer each time it takes a
+	// frame from the queue, before the frame's guard is asked. It exists for
+	// tests, which stall the writer with it; leave it nil.
+	BeforeWrite func()
 }
 
 // UpgradeSocket upgrades the request with up (whose Origin check applies) and
@@ -322,6 +348,7 @@ func UpgradeSocket(up *websocket.Upgrader, w http.ResponseWriter, r *http.Reques
 		return nil, err
 	}
 	s := &Socket{c: newWSConnSized(conn, o.QueueFrames, o.QueueBytes), in: make(chan []byte)}
+	s.c.beforeWrite = o.BeforeWrite
 	s.wg.Add(2)
 	go func() {
 		defer s.wg.Done()
@@ -374,6 +401,20 @@ func (s *Socket) Send(v any) bool {
 		return false
 	}
 	return s.c.tryEnqueue(wsMessage{data: data})
+}
+
+// SendGuarded queues v like Send, with a guard the writer asks immediately
+// before writing it: if the guard answers false the frame is dropped and
+// never reaches the client. The guard runs on the writer goroutine; it must
+// not block for long, and it may call Send (to queue a frame explaining the
+// drop) but must not wait for the writer.
+func (s *Socket) SendGuarded(v any, guard func() bool) bool {
+	data, err := json.Marshal(v)
+	if err != nil {
+		log.Printf("ws: encode frame: %v", err)
+		return false
+	}
+	return s.c.tryEnqueue(wsMessage{data: data, guard: guard})
 }
 
 // Incoming delivers the client's text frames, in order. It is closed when the
