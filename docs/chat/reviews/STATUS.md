@@ -9,10 +9,10 @@ QA tracking starts at `7063cc1`. States track package review progress, including
 | P0.3 | not started |
 | P0.4 | not started |
 | B1 | accepted |
-| B2 | not started |
+| B2 | changes requested |
 | B3 | not started |
 | B4 | not started |
-| B5 | in review |
+| B5 | accepted |
 | B6 | in progress |
 | B7 | not started |
 | U1 | not started |
@@ -46,4 +46,4 @@ QA tracking starts at `7063cc1`. States track package review progress, including
 | R1 | not started |
 | R2 | not started |
 
-B5 adapter findings are closed at `e8275f6`. The merge candidate is in review pending an adapter-only SHA and integration evidence. The in-memory store is separate B6 review work.
+B1 was merged in `37cb459` with passing SSH, hub and architecture checks reported. B5 is accepted at adapter-only `19290aa`. The in-memory store remains separate B6 review work. B2 first slice `f3a2704` needs changes.
