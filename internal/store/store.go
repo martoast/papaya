@@ -10,9 +10,23 @@ import (
 )
 
 var (
+	// ErrNotFound: the thread, run, item, request or row does not exist.
 	ErrNotFound = errors.New("store: not found")
+	// ErrConflict: the change contradicts what is stored (a duplicate id or
+	// name, a row for another thread, a cursor for another thread, a receipt
+	// with a different payload).
 	ErrConflict = errors.New("store: conflict")
 )
+
+// Snapshot is a thread at one sequence number.
+type Snapshot struct {
+	Seq           int64
+	Thread        agent.Thread
+	Runs          []agent.Run
+	Items         []agent.Item
+	Requests      []agent.Request
+	HistoryCursor string
+}
 
 // ThreadFilter scopes ListThreads queries.
 type ThreadFilter struct {
@@ -40,6 +54,7 @@ type ThreadPatch struct {
 	LimitResetAt     *int64
 	ContextTokens    *int
 	ContextWindow    *int
+	QueuedCount      *int
 	PinnedAt         *int64
 	SettledAt        *int64
 	ArchivedAt       *int64
@@ -115,16 +130,6 @@ type AuditFilter struct {
 	Limit    int
 }
 
-// QueueOp edits a queued run.
-type QueueOp string
-
-const (
-	QueueCancel  QueueOp = "cancel"
-	QueueEdit    QueueOp = "edit"
-	QueueReorder QueueOp = "reorder"
-	QueuePromote QueueOp = "promote"
-)
-
 // Store is the persistence contract used by internal/threads and internal/mcp.
 // All methods are safe for concurrent use.
 type Store interface {
@@ -136,24 +141,35 @@ type Store interface {
 	// GetThreadByName resolves a named agent for an owner (case-insensitive).
 	GetThreadByName(ctx context.Context, owner, name string) (agent.Thread, error)
 	ListThreads(ctx context.Context, f ThreadFilter) ([]agent.Thread, error)
-	UpdateThread(ctx context.Context, id string, p ThreadPatch) (agent.Thread, error)
 	DeleteThread(ctx context.Context, id string) error
 
 	// --- Per-user read state (multiplayer / teams) ---
 	MarkRead(ctx context.Context, threadID, user string, seq int64) error
 	GetReadSeqs(ctx context.Context, user string) (map[string]int64, error)
 
-	// --- Atomic runner/adapter commit ---
+	// --- The one write path for anything a browser can see ---
+	// Every change to a thread, its runs, items and requests goes through
+	// CommitBatch, together with the events that announce it and the outbox
+	// rows it causes. A change made any other way would have no sequence
+	// number and no committed thread.event, and a reconnecting browser could
+	// never learn of it (docs/chat/12-review-resolutions.md R1, R2). That is
+	// why there is no separate "create run", "edit queue" or "update thread":
+	// the thread manager builds those as batches.
 	// CommitBatch persists all mutations in one transaction, assigns Event.Seq,
 	// updates threads.last_seq, and advances runner_seq if requested.
 	CommitBatch(ctx context.Context, threadID string, b Batch) ([]agent.Event, error)
 
+	// Snapshot reads a thread as it is at one sequence number, in a single
+	// read view: the thread, its runs, its pending requests, the newest
+	// itemLimit items in (pos, id) order, the watermark Seq (the thread's last
+	// committed sequence) and the cursor for older items. A subscriber is sent
+	// exactly this, then events with a higher sequence (12 R2).
+	Snapshot(ctx context.Context, threadID string, itemLimit int) (Snapshot, error)
+
 	// --- Runs & Queue ---
-	CreateRun(ctx context.Context, r agent.Run, userItem agent.Item) (agent.Event, error)
 	GetRun(ctx context.Context, id string) (agent.Run, error)
 	ListRuns(ctx context.Context, threadID string) ([]agent.Run, error)
 	NextQueuedRun(ctx context.Context, threadID string) (agent.Run, bool, error)
-	EditQueue(ctx context.Context, threadID, runID string, op QueueOp, newText string, newPos int) error
 
 	// --- Items ---
 	// ListItems returns up to limit items in the total order (pos, id), newest
@@ -183,6 +199,9 @@ type Store interface {
 	PendingOutbox(ctx context.Context, threadID string) ([]OutboxEntry, error)
 	MarkOutboxSent(ctx context.Context, id string, runnerSeq int64) error
 	MarkOutboxUndeliverable(ctx context.Context, id, reason string) error
+	// MarkOutboxUnknown records that the runner logged the line but never
+	// confirmed it written before the process ended. Never re-sent.
+	MarkOutboxUnknown(ctx context.Context, id string) error
 
 	// --- Command receipts: safe retry of browser commands (12 R1) ---
 	// PutReceipt stores the result of a command. If a receipt exists for
