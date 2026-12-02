@@ -145,3 +145,5 @@ Packaging [`26c8069`](chat-infra-pack-26c8069.md) is accepted. The default and r
 List follow-up [`be342d9`](chat-infra-b2fix3-be342d9.md) is accepted. Focused List race evidence covers the change. Run the full runner suite on the merge result.
 
 Packaging merged in `2a1ca34` at accepted SHA `26c8069`. The packaging files checked match the accepted candidate. Build, vet, config, runner-binary lookup, both command packages and architecture checks pass as reported. B8 and production wiring are under revision.
+
+Packaging assertion follow-up [`d748188`](chat-infra-pack2-d748188.md) is accepted. Git integration [`4a45e7f`](chat-infra-gitx-4a45e7f.md), outside the pilot, needs changes to bind revert to the approved workspace and classify disconnects that lose the mutation marker.
