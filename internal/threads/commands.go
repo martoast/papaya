@@ -1,0 +1,485 @@
+package threads
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/martoast/papaya/internal/agent"
+	"github.com/martoast/papaya/internal/store"
+)
+
+// needsSession reports whether deciding the command depends on the session
+// having replayed the runner log: an answer goes to a request the session
+// must know, and a model or mode change goes to the agent only if a process
+// is running. Such commands wait until the actor has caught up.
+func needsSession(cmd agent.ClientCommand) bool {
+	return cmd.Type == agent.CmdRequestRespond ||
+		(cmd.Type == agent.CmdThreadSet && (cmd.Model != nil || cmd.PermMode != nil))
+}
+
+func (a *actor) handleCmd(c cmdMsg) {
+	if a.broken != nil {
+		a.recordFailure()
+		c.reply <- nack(c.cmd, CodeBusy, "the thread stopped after a storage error; retry with the same clientId")
+		return
+	}
+	if !a.warm && needsSession(c.cmd) {
+		if len(a.parked) >= maxParked {
+			c.reply <- nack(c.cmd, CodeBusy, "the thread is catching up with its agent; retry")
+			return
+		}
+		a.parked = append(a.parked, c)
+		return
+	}
+	c.reply <- a.execute(c)
+	a.pump()
+}
+
+// execute decides a command and records its receipt (12 R1). A repeat is
+// found first and answered from its receipt, so it does nothing else even
+// when deciding it again would now give another answer (a second "allow"
+// finds the request already answered). A command that changes state commits
+// its receipt in the same batch as its effects, so the record that it was
+// handled exists exactly when its effects do; a refused command has no batch
+// and stores its receipt alone.
+func (a *actor) execute(c cmdMsg) agent.Ack {
+	cmd := c.cmd
+	if !visible(c.caller, a.thread) {
+		return nack(cmd, CodeNotFound, "no such thread")
+	}
+	hash, err := payloadHash(cmd)
+	if err != nil {
+		return nack(cmd, CodeInvalid, err.Error())
+	}
+	stored, found, err := a.store().GetReceipt(a.ctx, c.caller.Login, cmd.ClientID)
+	if err != nil {
+		return nack(cmd, CodeBusy, "could not read the command's receipt: "+err.Error())
+	}
+	if found {
+		return fromReceipt(cmd, stored, hash)
+	}
+	b := a.newBatch()
+	ack := a.decide(c, b)
+	ack.Type, ack.ClientID = agent.FrameAck, cmd.ClientID
+	if ack.Code == CodeBusy {
+		return ack // nothing was decided: a retry must be carried out, not answered from a receipt
+	}
+	rc, err := receiptOf(c, hash, ack, b.now)
+	if err != nil {
+		return nack(cmd, CodeInvalid, err.Error())
+	}
+	if !ack.OK {
+		return a.refuse(c, rc, ack)
+	}
+	b.receipt = &rc
+	if err := a.commit(b); err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			return a.afterConflict(c, hash, b.now)
+		}
+		// Nothing was stored, the receipt included: a retry with the same
+		// clientId is carried out normally.
+		return nack(cmd, CodeBusy, "the change could not be saved: "+err.Error())
+	}
+	return ack
+}
+
+// payloadHash identifies what a command asks, so a reused clientId with a
+// different command is told apart from a retry.
+func payloadHash(cmd agent.ClientCommand) (string, error) {
+	payload, err := json.Marshal(cmd)
+	if err != nil {
+		return "", fmt.Errorf("threads: hash command: %w", err)
+	}
+	sum := sha256.Sum256(payload)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func receiptOf(c cmdMsg, hash string, ack agent.Ack, now int64) (store.Receipt, error) {
+	result, err := json.Marshal(ack)
+	if err != nil {
+		return store.Receipt{}, fmt.Errorf("threads: encode the result: %w", err)
+	}
+	return store.Receipt{Principal: c.caller.Login, ClientID: c.cmd.ClientID, PayloadHash: hash, ResultJSON: result, CreatedAt: now}, nil
+}
+
+// fromReceipt answers a repeat: the first result for the same command, a
+// conflict for a different one under the same clientId.
+func fromReceipt(cmd agent.ClientCommand, r store.Receipt, hash string) agent.Ack {
+	if r.PayloadHash != hash {
+		return nack(cmd, CodeConflict, "this clientId was already used for a different command")
+	}
+	var first agent.Ack
+	if err := json.Unmarshal(r.ResultJSON, &first); err != nil {
+		return nack(cmd, CodeBusy, "the stored result of this command is unreadable: "+err.Error())
+	}
+	return first
+}
+
+// refuse stores the receipt of a command that was decided but not carried out.
+// If the same command was stored meanwhile (another hub), its answer wins.
+func (a *actor) refuse(c cmdMsg, rc store.Receipt, ack agent.Ack) agent.Ack {
+	stored, existed, err := a.store().PutReceipt(a.ctx, rc)
+	switch {
+	case errors.Is(err, store.ErrConflict):
+		return nack(c.cmd, CodeConflict, "this clientId was already used for a different command")
+	case err != nil:
+		return nack(c.cmd, CodeBusy, "could not record the command: "+err.Error())
+	case existed:
+		return fromReceipt(c.cmd, stored, rc.PayloadHash)
+	}
+	return ack
+}
+
+// afterConflict explains a batch the store refused as contradicting what it
+// holds. A receipt stored meanwhile means the same command won a race: its
+// answer is returned. A request answered meanwhile makes this answer
+// already_answered (12 T6), which is a refusal and gets its own receipt.
+func (a *actor) afterConflict(c cmdMsg, hash string, now int64) agent.Ack {
+	cmd := c.cmd
+	stored, found, err := a.store().GetReceipt(a.ctx, c.caller.Login, cmd.ClientID)
+	if err != nil {
+		return nack(cmd, CodeBusy, "could not read the command's receipt: "+err.Error())
+	}
+	if found {
+		return fromReceipt(cmd, stored, hash)
+	}
+	if cmd.Type == agent.CmdRequestRespond {
+		req, err := a.store().GetRequest(a.ctx, cmd.RequestID)
+		if err != nil {
+			return nack(cmd, CodeBusy, "could not read the request: "+err.Error())
+		}
+		if req.AnsweredBy != "" || len(req.Answer) > 0 || req.Status != agent.ReqPending {
+			ack := alreadyAnswered(cmd, req)
+			rc, err := receiptOf(c, hash, ack, now)
+			if err != nil {
+				return nack(cmd, CodeInvalid, err.Error())
+			}
+			return a.refuse(c, rc, ack)
+		}
+	}
+	return nack(cmd, CodeConflict, "the change contradicts what is stored; retry")
+}
+
+func alreadyAnswered(cmd agent.ClientCommand, req agent.Request) agent.Ack {
+	ack := nack(cmd, CodeAlreadyAnswered, "this request has already been answered")
+	ack.By = req.AnsweredBy
+	return ack
+}
+
+func (a *actor) decide(c cmdMsg, b *batch) agent.Ack {
+	if a.foreignLog && c.cmd.Type != agent.CmdThreadSet {
+		return nack(c.cmd, CodeConflict, msgLogReplaced)
+	}
+	switch c.cmd.Type {
+	case agent.CmdMessageSend:
+		return a.decideSend(c, b)
+	case agent.CmdRunInterrupt:
+		return a.decideInterrupt(c, b)
+	case agent.CmdRequestRespond:
+		return a.decideRespond(c, b)
+	case agent.CmdThreadSet:
+		return a.decideSet(c, b)
+	}
+	return nack(c.cmd, CodeInvalid, c.cmd.Type+" is not a command for Do")
+}
+
+// decideSend starts a run, queues one, or steers the active run (03 section
+// 3.5). The run, its message and the line for the agent are one batch.
+func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
+	cmd := c.cmd
+	if len(cmd.Attachments) > 0 {
+		return nack(cmd, CodeInvalid, "attachments are not available yet")
+	}
+	sender := agent.Sender{Kind: agent.OriginHuman, Login: c.caller.Login}
+	active := b.t.ActiveRunID
+	ack := agent.Ack{OK: true}
+	switch {
+	// A retired process gets nothing more: a steer for it becomes the next run.
+	case active != "" && cmd.Mode == agent.SendSteer && !a.retiredRunning():
+		msgID := a.m.cfg.NewID("m")
+		payload, err := marshal(agent.UserMessage{Text: cmd.Text, Intent: agent.IntentSteer, Steer: agent.SteerPending, Sender: sender})
+		if err != nil {
+			return nack(cmd, CodeInvalid, err.Error())
+		}
+		it := agent.Item{
+			ID: userItemID(a.id, msgID), RunID: active, Pos: b.managerPos(), Type: agent.ItemUserMessage,
+			Status: agent.ItemPending, Payload: payload, StartedAt: b.now, UpdatedAt: b.now,
+		}
+		b.putItem(it)
+		err = b.write(kindSteer, "", func() error {
+			return a.sess.Steer(agent.TurnInput{RunID: active, MessageID: msgID, Text: cmd.Text})
+		})
+		if err != nil {
+			return nack(cmd, CodeInvalid, err.Error())
+		}
+		b.steers = append(b.steers, steerRef{msgID: msgID, itemID: it.ID, runID: active})
+		ack.RunID, ack.ItemID = active, it.ID
+	case active != "":
+		runID, itemID, err := b.addRun(agent.RunQueued, len(b.queued())+1, cmd.Text, sender, agent.IntentQueued)
+		if err != nil {
+			return nack(cmd, CodeInvalid, err.Error())
+		}
+		ack.RunID, ack.ItemID = runID, itemID
+	default:
+		runID, itemID, err := b.addRun(agent.RunQueued, 0, cmd.Text, sender, agent.IntentTurn)
+		if err != nil {
+			return nack(cmd, CodeInvalid, err.Error())
+		}
+		if err := b.startRun(b.runs[runID]); err != nil {
+			return nack(cmd, CodeBusy, err.Error())
+		}
+		if r := b.runs[runID]; r.Status == agent.RunFailed {
+			return nack(cmd, CodeInvalid, r.Failure.Message)
+		}
+		ack.RunID, ack.ItemID = runID, itemID
+	}
+	b.audit = append(b.audit, auditOf(c.caller, a.thread, b.now, cmd.Type, ack.RunID))
+	return ack
+}
+
+// decideInterrupt asks the agent to stop the active run. The run ends when
+// the agent reports the turn over; with no run active there is nothing to do.
+func (a *actor) decideInterrupt(c cmdMsg, b *batch) agent.Ack {
+	cmd := c.cmd
+	if cmd.Force {
+		return nack(cmd, CodeInvalid, "force stop is not available yet; use a normal stop")
+	}
+	active := b.t.ActiveRunID
+	if active == "" {
+		return agent.Ack{OK: true}
+	}
+	reqID := a.m.cfg.NewID("o")
+	payload, err := marshal(agent.Interrupt{By: c.caller.Login})
+	if err != nil {
+		return nack(cmd, CodeInvalid, err.Error())
+	}
+	it := agent.Item{
+		ID: interruptItemID(a.id, reqID), RunID: active, Pos: b.managerPos(), Type: agent.ItemInterrupt,
+		Status: agent.ItemCompleted, Payload: payload, StartedAt: b.now, CompletedAt: b.now, UpdatedAt: b.now,
+	}
+	b.putItem(it)
+	if err := b.write(kindInterrupt, "", func() error { return a.sess.Interrupt(reqID) }); err != nil {
+		return nack(cmd, CodeInvalid, err.Error())
+	}
+	b.t.Status = agent.ThreadStopping
+	b.audit = append(b.audit, auditOf(c.caller, a.thread, b.now, cmd.Type, active))
+	return agent.Ack{OK: true, RunID: active, ItemID: it.ID}
+}
+
+// raisesMode reports whether going from cur to next gives the agent more
+// authority (12 T6). Plan has rank 0, so leaving plan mode is a raise.
+func raisesMode(cur, next string) bool {
+	return agent.ModeRank(next) > agent.ModeRank(cur)
+}
+
+// decideSet changes thread settings. A model or mode change for a running
+// agent is sent to it, and the stored value follows only what the agent
+// confirms; with no agent running, the next launch uses the stored value.
+func (a *actor) decideSet(c cmdMsg, b *batch) agent.Ack {
+	cmd := c.cmd
+	if cmd.Effort != nil {
+		return nack(cmd, CodeInvalid, "the effort cannot be changed yet")
+	}
+	// A retired process is being stopped: the next one is launched with the
+	// stored value.
+	live := a.proc != "" && !a.retiredRunning()
+	if cmd.PermMode != nil && *cmd.PermMode != b.t.PermMode {
+		mode := *cmd.PermMode
+		if raisesMode(b.t.PermMode, mode) && !c.caller.MayApprove(b.now) {
+			return nack(cmd, CodeForbidden, "raising the permission mode needs a person on an enrolled device")
+		}
+		if live {
+			id := a.m.cfg.NewID("o")
+			if err := b.write(kindSet, "", func() error { return a.sess.SetPermissionMode(id, mode) }); err != nil {
+				return nack(cmd, CodeInvalid, err.Error())
+			}
+		} else {
+			b.t.PermMode = mode
+		}
+	}
+	if cmd.Model != nil && *cmd.Model != b.t.Model {
+		model := *cmd.Model
+		if live {
+			id := a.m.cfg.NewID("o")
+			if err := b.write(kindSet, "", func() error { return a.sess.SetModel(id, model) }); err != nil {
+				return nack(cmd, CodeInvalid, err.Error())
+			}
+		} else {
+			b.t.Model = model
+		}
+	}
+	if cmd.Title != nil {
+		b.t.Title = *cmd.Title
+	}
+	if cmd.Name != nil && *cmd.Name != b.t.Name {
+		if *cmd.Name != "" {
+			other, err := a.store().GetThreadByName(a.ctx, b.t.Owner, *cmd.Name)
+			switch {
+			case err == nil && other.ID != a.id:
+				return nack(cmd, CodeConflict, fmt.Sprintf("there is already an agent named %q", *cmd.Name))
+			case err != nil && !errors.Is(err, store.ErrNotFound):
+				return nack(cmd, CodeBusy, "could not check the name: "+err.Error())
+			}
+		}
+		b.t.Name = *cmd.Name
+	}
+	if cmd.Pinned != nil {
+		switch {
+		case *cmd.Pinned && b.t.PinnedAt == 0:
+			b.t.PinnedAt = b.now
+		case !*cmd.Pinned:
+			b.t.PinnedAt = 0
+		}
+	}
+	b.audit = append(b.audit, auditOf(c.caller, a.thread, b.now, cmd.Type, a.id))
+	return agent.Ack{OK: true}
+}
+
+// decideRespond is the decision transaction of 12 T6: the stored request, the
+// running process and the caller are checked, then one batch holds the record
+// of who answered and what, the check that the request is still undecided and
+// belongs to the process it was decided for (ExpectPending, ExpectProc), the
+// audit entry, the answer line for the agent and the command's receipt. The
+// request written is the stored one with only Answer and AnsweredBy added, so
+// what it asks is unchanged. It stays pending until the agent's side of the
+// log shows the answer delivered.
+func (a *actor) decideRespond(c cmdMsg, b *batch) agent.Ack {
+	cmd := c.cmd
+	req, err := b.getRequest(cmd.RequestID)
+	if errors.Is(err, store.ErrNotFound) || (err == nil && req.ThreadID != a.id) || (cmd.ThreadID != "" && cmd.ThreadID != a.id) {
+		return nack(cmd, CodeNotFound, "no such request")
+	}
+	if err != nil {
+		return nack(cmd, CodeBusy, err.Error())
+	}
+	if req.AnsweredBy != "" || len(req.Answer) > 0 || req.Status == agent.ReqResolved {
+		return alreadyAnswered(cmd, req)
+	}
+	if req.Status != agent.ReqPending {
+		return nack(cmd, CodeConflict, "this request is no longer open ("+req.Status+")")
+	}
+	if req.Proc == "" || req.Proc != a.proc {
+		return nack(cmd, CodeConflict, "the agent process that asked has ended")
+	}
+	if agent.AuthorityBearing(req.Kind) && !c.caller.MayApprove(b.now) {
+		return nack(cmd, CodeForbidden, "only a person on an enrolled device may answer this")
+	}
+	if err := cmd.FitsRequest(req.Kind); err != nil {
+		return nack(cmd, CodeInvalid, err.Error())
+	}
+	resp := agent.Response{Decision: cmd.Decision, Feedback: cmd.Feedback, Answers: cmd.Answers, By: c.caller.Login}
+	if err := b.write(kindRespond, req.ID, func() error { return a.sess.Respond(req.ID, req.Proc, resp) }); err != nil {
+		return respondRefusal(cmd, req, err)
+	}
+	if req.Answer, err = marshal(resp); err != nil {
+		return nack(cmd, CodeInvalid, err.Error())
+	}
+	req.AnsweredBy = c.caller.Login
+	b.putRequest(req)
+	b.expect, b.expProc = append(b.expect, req.ID), req.Proc
+	action := "request.answer"
+	if cmd.Decision != "" {
+		action = "request." + cmd.Decision
+	}
+	b.audit = append(b.audit, auditOf(c.caller, a.thread, b.now, action, req.ID))
+	return agent.Ack{OK: true, RunID: req.RunID, ItemID: req.ItemID}
+}
+
+// respondRefusal maps what the session's Respond refused with to the answer
+// the person gets. req is the stored request the decision was about.
+func respondRefusal(cmd agent.ClientCommand, req agent.Request, err error) agent.Ack {
+	switch {
+	case errors.Is(err, agent.ErrProcessRetired):
+		return nack(cmd, CodeConflict, "the agent broke the approval protocol and its process is being stopped; "+
+			"it accepts no answers. Send a message to continue in a new process.")
+	case errors.Is(err, agent.ErrRequestClosed) && req.AnsweredBy != "":
+		return alreadyAnswered(cmd, req)
+	case errors.Is(err, agent.ErrRequestClosed):
+		return nack(cmd, CodeConflict, "this request is no longer open")
+	}
+	return nack(cmd, CodeInvalid, err.Error())
+}
+
+// ---- subscriptions ----
+
+// handleSub registers a subscriber at watermark W, the thread's last
+// committed sequence (12 R2). The actor is the thread's only writer, so
+// nothing can commit between reading W and registering.
+func (a *actor) handleSub(r subReq) error {
+	if !r.resnap && !visible(r.caller, a.thread) {
+		return ErrNotFound
+	}
+	if a.broken != nil {
+		return fmt.Errorf("threads: the thread stopped after a storage error")
+	}
+	w := a.thread.LastSeq
+	var initial []any
+	if r.afterSeq != nil && *r.afterSeq <= w && !r.resnap {
+		// Only a complete replay may stand in for a snapshot: a cursor older
+		// than what is still kept (pruned) or a gap too large (overflow) gets
+		// a snapshot; an empty complete replay means the cursor is current.
+		evs, outcome, err := a.store().ListEventsAfter(a.ctx, a.id, *r.afterSeq, 128, 1<<20)
+		if err != nil {
+			return fmt.Errorf("threads: read events: %w", err)
+		}
+		if outcome == store.ReplayOK {
+			initial = make([]any, 0, len(evs))
+			for _, ev := range evs {
+				initial = append(initial, eventFrame(ev))
+			}
+		}
+	}
+	if initial == nil {
+		snap, err := a.store().Snapshot(a.ctx, a.id, 200)
+		if err != nil {
+			return fmt.Errorf("threads: snapshot: %w", err)
+		}
+		w = snap.Seq
+		initial = []any{agent.SnapshotFrame{
+			Type: agent.FrameThreadSnapshot, ThreadID: a.id, Seq: snap.Seq, Thread: snap.Thread,
+			Runs: snap.Runs, Items: snap.Items, Requests: snap.Requests, HistoryCursor: snap.HistoryCursor,
+		}}
+	}
+	r.sub.reset(initial, w)
+	a.subs[r.sub] = struct{}{}
+	return nil
+}
+
+func eventFrame(ev agent.Event) agent.EventFrame {
+	f := agent.EventFrame{Type: agent.FrameThreadEvent, ThreadID: ev.ThreadID, Seq: ev.Seq}
+	f.Event.Kind, f.Event.Payload = ev.Kind, ev.Payload
+	return f
+}
+
+// publish hands committed events to every subscriber, in commit order.
+func (a *actor) publish(evs []agent.Event) {
+	for _, ev := range evs {
+		f := eventFrame(ev)
+		size := len(ev.Payload) + frameOverhead
+		for s := range a.subs {
+			if !s.push(f, size, false) {
+				delete(a.subs, s)
+			}
+		}
+	}
+}
+
+// publishStreams sends text still streaming. It is never stored; Rev rises
+// per item so a browser can drop a stale frame (12 R2).
+func (a *actor) publishStreams(streams []agent.StreamUpdate) {
+	for _, st := range streams {
+		a.streamRev[st.ItemID]++
+		f := agent.StreamFrame{
+			Type: agent.FrameThreadStream, ThreadID: a.id, ItemID: st.ItemID, ItemType: st.Type,
+			RunID: a.thread.ActiveRunID, Pos: st.Pos, Rev: a.streamRev[st.ItemID], Text: st.Text,
+		}
+		for s := range a.subs {
+			if !s.push(f, len(st.Text)+frameOverhead, true) {
+				delete(a.subs, s)
+			}
+		}
+	}
+}
