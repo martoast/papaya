@@ -12,11 +12,12 @@ import (
 // connection that PRAGMA synchronous is FULL (2) and PRAGMA user_version is
 // set to currentSchemaVersion.
 func TestWriterSynchronousFullAndUserVersion(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "db")
+	root := t.TempDir() // trusted state root: 0700, owned by this user
+	dir := filepath.Join(root, "db")
 	require.NoError(t, os.MkdirAll(dir, 0o700))
 	require.NoError(t, os.Chmod(dir, 0o700))
 
-	s, err := OpenSQLite(filepath.Join(dir, "papaya.db"))
+	s, err := OpenSQLiteWithOptions(filepath.Join(dir, "papaya.db"), SQLiteOptions{TrustedRoot: root})
 	require.NoError(t, err)
 	defer s.Close()
 

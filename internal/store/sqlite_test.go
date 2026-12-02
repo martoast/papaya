@@ -21,13 +21,21 @@ var ctx = context.Background()
 
 func ptr[T any](v T) *T { return &v }
 
+// openTrusted opens a test database whose directory sits two levels below a
+// t.TempDir() root: <root>/<dir>/<file>. That root (created 0700 by the
+// testing package) is passed as the trusted state root, because t.TempDir()
+// lies outside the home directory and OpenSQLite alone would refuse it.
+func openTrusted(path string) (*store.SQLite, error) {
+	return store.OpenSQLiteWithOptions(path, store.SQLiteOptions{TrustedRoot: filepath.Dir(filepath.Dir(path))})
+}
+
 func openTestDB(t *testing.T, ids ...string) (*store.SQLite, string) {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "db")
 	require.NoError(t, os.MkdirAll(dir, 0o700))
 	require.NoError(t, os.Chmod(dir, 0o700))
 	path := filepath.Join(dir, "papaya.db")
-	s, err := store.OpenSQLite(path)
+	s, err := openTrusted(path)
 	require.NoError(t, err)
 	t.Cleanup(func() { s.Close() })
 	for _, id := range ids {
@@ -459,7 +467,7 @@ func TestEventsOutboxReceiptsAuditPolicyClaimsAttachmentsMessages(t *testing.T) 
 
 	// Persistence across Close + OpenSQLite.
 	require.NoError(t, s.Close())
-	s2, err := store.OpenSQLite(dbPath)
+	s2, err := openTrusted(dbPath)
 	require.NoError(t, err)
 	defer s2.Close()
 
@@ -512,7 +520,7 @@ func TestRequestProcExpectProcPolicyAndReopen(t *testing.T) {
 
 	// Close & reopen before decision: Proc must still be present.
 	require.NoError(t, s.Close())
-	s, err = store.OpenSQLite(dbPath)
+	s, err = openTrusted(dbPath)
 	require.NoError(t, err)
 	defer s.Close()
 
@@ -565,7 +573,7 @@ func TestRequestProcExpectProcPolicyAndReopen(t *testing.T) {
 
 	// Close and reopen: committed decision, outbox, and audit survive.
 	require.NoError(t, s.Close())
-	s2, err := store.OpenSQLite(dbPath)
+	s2, err := openTrusted(dbPath)
 	require.NoError(t, err)
 	defer s2.Close()
 
@@ -709,7 +717,7 @@ func TestAtomicReceiptInCommitBatchAndReopen(t *testing.T) {
 
 	// Close + reopen: exactly one effect and the original receipt survive.
 	require.NoError(t, s.Close())
-	s2, err := store.OpenSQLite(dbPath)
+	s2, err := openTrusted(dbPath)
 	require.NoError(t, err)
 	defer s2.Close()
 
@@ -825,7 +833,7 @@ func TestPrivateStoragePreconditionAndSchemaVersion(t *testing.T) {
 	looseDir := filepath.Join(t.TempDir(), "loose")
 	require.NoError(t, os.MkdirAll(looseDir, 0o755))
 	require.NoError(t, os.Chmod(looseDir, 0o755))
-	_, err := store.OpenSQLite(filepath.Join(looseDir, "papaya.db"))
+	_, err := openTrusted(filepath.Join(looseDir, "papaya.db"))
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "0700")
 
@@ -834,7 +842,7 @@ func TestPrivateStoragePreconditionAndSchemaVersion(t *testing.T) {
 	require.NoError(t, os.MkdirAll(privDir, 0o700))
 	require.NoError(t, os.Chmod(privDir, 0o700))
 	dbPath := filepath.Join(privDir, "papaya.db")
-	s, err := store.OpenSQLite(dbPath)
+	s, err := openTrusted(dbPath)
 	require.NoError(t, err)
 	require.NoError(t, s.CreateThread(ctx, agent.Thread{ID: "t1", Owner: "alice", Machine: "m1"}))
 
@@ -849,7 +857,7 @@ func TestPrivateStoragePreconditionAndSchemaVersion(t *testing.T) {
 	require.NoError(t, s.Close())
 
 	// Open-after-upgrade: reopening baseline v1 DB succeeds and keeps data.
-	s2, err := store.OpenSQLite(dbPath)
+	s2, err := openTrusted(dbPath)
 	require.NoError(t, err)
 	th, err := s2.GetThread(ctx, "t1")
 	require.NoError(t, err)
@@ -863,7 +871,7 @@ func TestPrivateStoragePreconditionAndSchemaVersion(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, rawDB.Close())
 
-	_, err = store.OpenSQLite(dbPath)
+	_, err = openTrusted(dbPath)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "unsupported schema version 99")
 }
@@ -1029,7 +1037,7 @@ func TestPreflightRejectsSymlinkLeavesSentinelUntouchedAndEscapedURI(t *testing.
 	dbLink := filepath.Join(privDir, "papaya.db")
 	require.NoError(t, os.Symlink(sentinel, dbLink))
 
-	_, err := store.OpenSQLite(dbLink)
+	_, err := openTrusted(dbLink)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "symlink")
 	gotSentinel, err := os.ReadFile(sentinel)
@@ -1039,7 +1047,7 @@ func TestPreflightRejectsSymlinkLeavesSentinelUntouchedAndEscapedURI(t *testing.
 	// 2) Pre-existing symlink at -wal sidecar path -> rejected, sentinel untouched.
 	db2 := filepath.Join(privDir, "papaya2.db")
 	require.NoError(t, os.Symlink(sentinel, db2+"-wal"))
-	_, err = store.OpenSQLite(db2)
+	_, err = openTrusted(db2)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "symlink")
 	gotSentinel, err = os.ReadFile(sentinel)
@@ -1052,7 +1060,7 @@ func TestPreflightRejectsSymlinkLeavesSentinelUntouchedAndEscapedURI(t *testing.
 	require.NoError(t, os.Chmod(uriDir, 0o700))
 	weirdPath := filepath.Join(uriDir, "papaya #1?x=1%20z.db")
 
-	s, err := store.OpenSQLite(weirdPath)
+	s, err := openTrusted(weirdPath)
 	require.NoError(t, err)
 	require.NoError(t, s.CreateThread(ctx, agent.Thread{ID: "t-uri", Owner: "alice", Machine: "m1"}))
 	require.NoError(t, s.Close())
@@ -1060,7 +1068,7 @@ func TestPreflightRejectsSymlinkLeavesSentinelUntouchedAndEscapedURI(t *testing.
 	_, err = os.Stat(weirdPath)
 	require.NoError(t, err, "exact filename with URI delimiters must exist on disk")
 
-	s2, err := store.OpenSQLite(weirdPath)
+	s2, err := openTrusted(weirdPath)
 	require.NoError(t, err)
 	defer s2.Close()
 	th, err := s2.GetThread(ctx, "t-uri")

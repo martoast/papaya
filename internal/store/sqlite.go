@@ -36,66 +36,146 @@ type SQLite struct {
 
 var _ Store = (*SQLite)(nil)
 
-// ensurePrivateStoreDir verifies that dir exists (creating it 0700 if absent),
-// is a real directory owned by the effective user with mode 0700, and that
-// ancestors up to $HOME are not group- or world-writable (12 T3).
-func ensurePrivateStoreDir(dir string) error {
-	info, err := os.Lstat(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		if mkErr := os.MkdirAll(dir, 0o700); mkErr != nil {
-			return fmt.Errorf("store: create db dir: %w", mkErr)
+// SQLiteOptions configures OpenSQLiteWithOptions.
+type SQLiteOptions struct {
+	// TrustedRoot is the deployment's private state root, for a database kept
+	// outside the user's home directory (for example /var/lib/papaya). It
+	// must be an absolute path to an existing real directory owned by the
+	// effective user or by root and not writable by group or others; the
+	// database must lie in it or beneath it. Every directory from the
+	// database's directory up to (excluding) the root is then validated. When
+	// empty, the database must be inside the home directory, which becomes the
+	// boundary. Ancestors above the boundary are not inspected: naming the
+	// boundary is the deployment's statement that the path to it is trusted.
+	TrustedRoot string
+}
+
+// trustedBoundary returns the directory up to which dbDir's ancestors are
+// validated, or an error naming what to configure (12 T3 private storage).
+func trustedBoundary(dbPath, dbDir string, opts SQLiteOptions) (string, error) {
+	if opts.TrustedRoot != "" {
+		if !filepath.IsAbs(opts.TrustedRoot) {
+			return "", fmt.Errorf("store: trusted root %q must be an absolute path", opts.TrustedRoot)
 		}
-		info, err = os.Lstat(dir)
+		root := filepath.Clean(opts.TrustedRoot)
+		if !pathWithin(root, dbDir) {
+			return "", fmt.Errorf("store: database %s is not beneath the trusted root %s; set SQLiteOptions.TrustedRoot to the private state directory that contains it", dbPath, root)
+		}
+		return root, nil
 	}
+	if home, err := os.UserHomeDir(); err == nil && filepath.IsAbs(home) {
+		home = filepath.Clean(home)
+		if pathWithin(home, dbDir) {
+			return home, nil
+		}
+	}
+	return "", fmt.Errorf("store: database %s is outside the home directory; set SQLiteOptions.TrustedRoot to the deployment's private state root that contains it (a directory owned by this user or root, not writable by group or others)", dbPath)
+}
+
+// pathWithin reports whether p is root or lies beneath it, comparing path
+// components so /x/state-evil is not taken to be inside /x/state. Both paths
+// must be absolute and clean.
+func pathWithin(root, p string) bool {
+	rel, err := filepath.Rel(root, p)
+	if err != nil || filepath.IsAbs(rel) {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// ensurePrivateStoreDir validates the trusted boundary, then walks from it
+// down to dir one component at a time. Each component must be a real
+// directory (never a symlink) owned by the effective user and not writable by
+// group or others; dir itself must have mode 0700. Missing components are
+// created 0700, but only beneath a component that has already passed, so
+// nothing is ever created under an untrusted parent (12 T3).
+func ensurePrivateStoreDir(dir, boundary string) error {
+	if err := checkTrustedBoundary(boundary); err != nil {
+		return err
+	}
+	rel, err := filepath.Rel(boundary, dir)
+	if err != nil {
+		return fmt.Errorf("store: relate %s to %s: %w", dir, boundary, err)
+	}
+	cur := boundary
+	if rel != "." {
+		for _, comp := range strings.Split(rel, string(filepath.Separator)) {
+			cur = filepath.Join(cur, comp)
+			info, err := os.Lstat(cur)
+			if errors.Is(err, os.ErrNotExist) {
+				if mkErr := os.Mkdir(cur, 0o700); mkErr != nil && !errors.Is(mkErr, os.ErrExist) {
+					return fmt.Errorf("store: create db dir %s: %w", cur, mkErr)
+				}
+				info, err = os.Lstat(cur)
+			}
+			if err != nil {
+				return fmt.Errorf("store: stat %s: %w", cur, err)
+			}
+			if err := checkOwnedPrivateComponent(cur, info); err != nil {
+				return err
+			}
+		}
+	}
+	info, err := os.Lstat(dir)
 	if err != nil {
 		return fmt.Errorf("store: stat db dir %s: %w", dir, err)
 	}
-	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("store: %s is not a directory", dir)
-	}
-	if info.Mode().Perm()&0o077 != 0 || info.Mode().Perm() != 0o700 {
-		return fmt.Errorf("store: db dir %s has mode %04o; must be 0700", dir, info.Mode().Perm())
-	}
-	if st, ok := info.Sys().(*syscall.Stat_t); ok {
-		if int(st.Uid) != os.Geteuid() {
-			return fmt.Errorf("store: db dir %s owned by uid %d; expected %d", dir, st.Uid, os.Geteuid())
-		}
-	}
-	home, _ := os.UserHomeDir()
-	return checkAncestorsNotWritable(dir, home)
-}
-
-func checkAncestorsNotWritable(dir, stopAt string) error {
-	absDir, err := filepath.Abs(dir)
-	if err != nil {
+	if err := checkOwnedPrivateComponent(dir, info); err != nil {
 		return err
 	}
-	var absStop string
-	if stopAt != "" {
-		if s, err := filepath.Abs(stopAt); err == nil {
-			absStop = filepath.Clean(s)
-		}
+	if info.Mode().Perm() != 0o700 {
+		return fmt.Errorf("store: db dir %s has mode %04o; must be 0700", dir, info.Mode().Perm())
 	}
-	cur := filepath.Dir(absDir)
-	for {
-		if absStop != "" && !strings.HasPrefix(cur, absStop) && cur != absStop {
-			break
-		}
-		info, err := os.Lstat(cur)
-		if err != nil {
-			return fmt.Errorf("store: ancestor %s: %w", cur, err)
-		}
-		if info.Mode().Perm()&0o022 != 0 {
-			return fmt.Errorf("store: ancestor %s has mode %04o (group/world writable)", cur, info.Mode().Perm())
-		}
-		if cur == absStop {
-			break
-		}
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			break
-		}
-		cur = parent
+	return nil
+}
+
+// checkOwnedPrivateComponent requires a real directory owned by the
+// effective user that group and others cannot write.
+func checkOwnedPrivateComponent(p string, info os.FileInfo) error {
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("store: %s must not be a symlink", p)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("store: %s is not a directory", p)
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return fmt.Errorf("store: cannot verify owner of %s", p)
+	}
+	if int(st.Uid) != os.Geteuid() {
+		return fmt.Errorf("store: %s owned by uid %d; expected %d", p, st.Uid, os.Geteuid())
+	}
+	if info.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("store: %s has mode %04o (group/world writable)", p, info.Mode().Perm())
+	}
+	return nil
+}
+
+// checkTrustedBoundary requires the boundary to be a real directory owned by
+// the effective user or root and not writable by group or others. A
+// root-owned 0755 parent such as /var/lib qualifies; a world-writable one
+// such as /tmp does not, sticky bit or not, because any user could have
+// created the next component.
+func checkTrustedBoundary(boundary string) error {
+	info, err := os.Lstat(boundary)
+	if err != nil {
+		return fmt.Errorf("store: trusted root %s: %w", boundary, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("store: trusted root %s must not be a symlink; name the directory it resolves to", boundary)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("store: trusted root %s is not a directory", boundary)
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return fmt.Errorf("store: cannot verify owner of trusted root %s", boundary)
+	}
+	if int(st.Uid) != os.Geteuid() && st.Uid != 0 {
+		return fmt.Errorf("store: trusted root %s owned by uid %d; expected %d or root", boundary, st.Uid, os.Geteuid())
+	}
+	if info.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("store: trusted root %s has mode %04o (group/world writable)", boundary, info.Mode().Perm())
 	}
 	return nil
 }
@@ -163,11 +243,20 @@ func sqliteFileURI(absPath string) string {
 	return u.String()
 }
 
-// OpenSQLite opens (or creates) the SQLite database at path, enforces private
-// storage preconditions BEFORE any SQLite operation, configures durable WAL
-// mode (synchronous=FULL on the writer connection), and runs versioned schema
-// migrations in a transaction.
+// OpenSQLite opens (or creates) the SQLite database at path inside the
+// user's home directory. It is OpenSQLiteWithOptions with no trusted root, so
+// a path outside the home directory is refused.
 func OpenSQLite(path string) (*SQLite, error) {
+	return OpenSQLiteWithOptions(path, SQLiteOptions{})
+}
+
+// OpenSQLiteWithOptions opens (or creates) the SQLite database at path,
+// enforces private storage preconditions BEFORE any SQLite operation (every
+// directory from the database's up to the trusted boundary, then the
+// database file and its sidecars), configures durable WAL mode
+// (synchronous=FULL on the writer connection), and runs versioned schema
+// migrations in a transaction. See SQLiteOptions for the boundary.
+func OpenSQLiteWithOptions(path string, opts SQLiteOptions) (*SQLite, error) {
 	if path == "" {
 		return nil, errors.New("store: sqlite path is empty")
 	}
@@ -175,7 +264,12 @@ func OpenSQLite(path string) (*SQLite, error) {
 	if err != nil {
 		return nil, fmt.Errorf("store: resolve db path: %w", err)
 	}
-	if err := ensurePrivateStoreDir(filepath.Dir(absPath)); err != nil {
+	dbDir := filepath.Dir(absPath)
+	boundary, err := trustedBoundary(absPath, dbDir, opts)
+	if err != nil {
+		return nil, err
+	}
+	if err := ensurePrivateStoreDir(dbDir, boundary); err != nil {
 		return nil, err
 	}
 	// Validate existing DB and sidecar paths BEFORE opening or touching SQLite.
