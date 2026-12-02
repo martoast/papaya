@@ -1,0 +1,323 @@
+// The chat client's state: the sidebar's thread list and, per subscribed
+// thread, its thread row, runs, items, requests, last applied sequence and the
+// overlays of text still streaming. Framework-free; the views read it through
+// the selectors at the bottom.
+//
+// Rules (docs/chat/12-review-resolutions.md R2):
+// - a thread.event applies only if its seq is above the last applied one;
+// - a thread.snapshot replaces the thread's state and drops every overlay;
+// - a thread.stream frame is an overlay, applied only while no committed item
+//   with that id exists and only if its rev is above the overlay's last rev;
+// - a committed item removes the overlay for its id for good.
+// Updates are immutable: a changed item is a new object, unchanged items keep
+// their identity, and any change replaces the items array.
+
+import { deepEqual } from './helpers/equal.js'
+
+const EMPTY = Object.freeze([])
+const NO_OVERLAYS = Object.freeze({})
+const EMPTY_SHELL = Object.freeze({ seq: null, threads: EMPTY, machines: EMPTY })
+const SHELL = Symbol('shell')
+
+/**
+ * Orders items by (pos, id), the total order the hub pages by (12 R2).
+ * @param {{pos: number, id: string}} a
+ * @param {{pos: number, id: string}} b
+ * @returns {number}
+ */
+export function compareItems(a, b) {
+  if (a.pos !== b.pos) return a.pos < b.pos ? -1 : 1
+  if (a.id === b.id) return 0
+  return a.id < b.id ? -1 : 1
+}
+
+// Index of the first element of a sorted array that sorts after `item`.
+function insertionPoint(sorted, item, compare) {
+  let lo = 0
+  let hi = sorted.length
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    if (compare(sorted[mid], item) <= 0) lo = mid + 1
+    else hi = mid
+  }
+  return lo
+}
+
+const compareRuns = (a, b) => (a.ordinal ?? 0) - (b.ordinal ?? 0) || (a.id === b.id ? 0 : a.id < b.id ? -1 : 1)
+const keepOrder = () => 0
+
+// Returns `list` with `value` put in place of the element with the same id, or
+// inserted where `compare` sorts it. The same array comes back when an equal
+// element is already there, so nothing downstream sees a change.
+function upsert(list, value, compare) {
+  const at = list.findIndex((x) => x.id === value.id)
+  if (at >= 0 && deepEqual(list[at], value)) return list
+  const next = at >= 0 ? [...list.slice(0, at), ...list.slice(at + 1)] : [...list]
+  if (at >= 0 && compare(list[at], value) === 0) {
+    next.splice(at, 0, value)
+    return next
+  }
+  next.splice(insertionPoint(next, value, compare), 0, value)
+  return next
+}
+
+function sorted(list, compare) {
+  return Array.isArray(list) ? [...list].sort(compare) : []
+}
+
+function withoutKey(obj, key) {
+  if (!(key in obj)) return obj
+  const next = { ...obj }
+  delete next[key]
+  return Object.keys(next).length ? next : NO_OVERLAYS
+}
+
+function snapshotState(frame) {
+  return {
+    threadId: frame.threadId,
+    seq: frame.seq,
+    synced: false,
+    thread: frame.thread ?? null,
+    runs: sorted(frame.runs, compareRuns),
+    items: sorted(frame.items, compareItems),
+    requests: Array.isArray(frame.requests) ? frame.requests : [],
+    overlays: NO_OVERLAYS,
+    historyCursor: frame.historyCursor ?? null,
+  }
+}
+
+// Applies one committed event; returns the next state (seq set by the caller).
+function applyEvent(state, event) {
+  const payload = event?.payload
+  if (!payload || typeof payload !== 'object') return state
+  switch (event.kind) {
+    case 'item': {
+      if (typeof payload.id !== 'string') return state
+      const items = upsert(state.items, payload, compareItems)
+      const overlays = withoutKey(state.overlays, payload.id)
+      return items === state.items && overlays === state.overlays ? state : { ...state, items, overlays }
+    }
+    case 'run': {
+      const runs = upsert(state.runs, payload, compareRuns)
+      return runs === state.runs ? state : { ...state, runs }
+    }
+    case 'request': {
+      const requests = upsert(state.requests, payload, keepOrder)
+      return requests === state.requests ? state : { ...state, requests }
+    }
+    case 'thread':
+      return deepEqual(state.thread, payload) ? state : { ...state, thread: payload }
+    default:
+      // A kind this client does not know yet: the sequence still advances.
+      return state
+  }
+}
+
+function applyStream(state, frame) {
+  const id = frame.itemId
+  if (typeof id !== 'string' || !Number.isFinite(frame.rev)) return state
+  if (state.items.some((item) => item.id === id)) return state
+  const last = state.overlays[id]
+  if (last && frame.rev <= last.rev) return state
+  const overlay = {
+    itemId: id,
+    itemType: frame.itemType,
+    runId: frame.runId,
+    pos: frame.pos,
+    rev: frame.rev,
+    text: typeof frame.text === 'string' ? frame.text : '',
+  }
+  return { ...state, overlays: { ...state.overlays, [id]: overlay } }
+}
+
+// An overlay shown as an item, so a view needs one shape only.
+function overlayEntry(threadId, overlay) {
+  return {
+    id: overlay.itemId,
+    threadId,
+    runId: overlay.runId,
+    pos: overlay.pos,
+    type: overlay.itemType,
+    status: 'running',
+    streaming: true,
+    overlay: true,
+    rev: overlay.rev,
+    payload: { text: overlay.text },
+  }
+}
+
+/**
+ * @typedef {object} ThreadState
+ * @property {string} threadId
+ * @property {number} seq  Last applied committed sequence.
+ * @property {boolean} synced  thread.synced has arrived since the last snapshot.
+ * @property {object|null} thread
+ * @property {object[]} runs  Sorted by ordinal.
+ * @property {object[]} items  Committed items, sorted by (pos, id).
+ * @property {object[]} requests
+ * @property {Record<string, object>} overlays  Streaming text by item id.
+ * @property {string|null} historyCursor
+ */
+
+/**
+ * Creates an empty chat store.
+ * @returns {{
+ *   apply: (frame: object) => boolean,
+ *   forget: (threadId: string) => void,
+ *   subscribe: (threadId: string, fn: () => void) => () => void,
+ *   subscribeShell: (fn: () => void) => () => void,
+ *   selectShell: () => {seq: number|null, threads: object[], machines: object[]},
+ *   selectThreadState: (threadId: string) => ThreadState|null,
+ *   selectThread: (threadId: string) => object|null,
+ *   selectTimeline: (threadId: string) => object[],
+ *   selectTimelineIds: (threadId: string) => string[],
+ *   selectEntry: (threadId: string, itemId: string) => object|null,
+ * }}
+ */
+export function createStore() {
+  let shell = null
+  const threads = new Map()
+  const listeners = new Map()
+  const timelines = new Map() // threadId -> { items, overlays, entries, ids, byId }
+  const overlayEntries = new WeakMap() // overlay -> entry, so an unchanged overlay keeps its entry
+
+  const notify = (key) => {
+    const set = listeners.get(key)
+    if (set) for (const fn of [...set]) fn()
+  }
+
+  const listen = (key, fn) => {
+    if (!listeners.has(key)) listeners.set(key, new Set())
+    listeners.get(key).add(fn)
+    return () => {
+      const set = listeners.get(key)
+      set?.delete(fn)
+      if (set && !set.size) listeners.delete(key)
+    }
+  }
+
+  const setThread = (threadId, next) => {
+    if (threads.get(threadId) === next) return false
+    threads.set(threadId, next)
+    notify(threadId)
+    return true
+  }
+
+  const applyShell = (frame) => {
+    if (frame.type === 'shell.snapshot') {
+      shell = {
+        seq: frame.seq,
+        threads: Array.isArray(frame.threads) ? frame.threads : EMPTY,
+        machines: Array.isArray(frame.machines) ? frame.machines : EMPTY,
+      }
+    } else {
+      // Updates before the first snapshot, or already applied, are dropped.
+      if (!shell || !(frame.seq > shell.seq)) return false
+      let list = shell.threads
+      if (frame.type === 'shell.thread' && frame.thread?.id) list = upsert(list, frame.thread, keepOrder)
+      if (frame.type === 'shell.removed') list = list.filter((t) => t.id !== frame.threadId)
+      shell = { ...shell, seq: frame.seq, threads: list }
+    }
+    notify(SHELL)
+    return true
+  }
+
+  const applyThreadFrame = (frame) => {
+    const id = frame.threadId
+    if (typeof id !== 'string') return false
+    if (frame.type === 'thread.snapshot') return setThread(id, snapshotState(frame))
+    const state = threads.get(id)
+    // Without a snapshot there is nothing to apply a change to.
+    if (!state) return false
+    if (frame.type === 'thread.synced') return setThread(id, state.synced ? state : { ...state, synced: true })
+    if (frame.type === 'thread.stream') return setThread(id, applyStream(state, frame))
+    if (!(frame.seq > state.seq)) return false
+    return setThread(id, { ...applyEvent(state, frame.event), seq: frame.seq })
+  }
+
+  const timeline = (threadId) => {
+    const state = threads.get(threadId)
+    if (!state) return null
+    const cached = timelines.get(threadId)
+    if (cached && cached.items === state.items && cached.overlays === state.overlays) return cached
+
+    const extra = Object.values(state.overlays).map((overlay) => {
+      let entry = overlayEntries.get(overlay)
+      if (!entry) {
+        entry = overlayEntry(threadId, overlay)
+        overlayEntries.set(overlay, entry)
+      }
+      return entry
+    })
+    const entries = extra.length ? [...state.items, ...extra].sort(compareItems) : state.items
+    let ids = entries.map((e) => e.id)
+    if (cached && cached.ids.length === ids.length && cached.ids.every((x, i) => x === ids[i])) ids = cached.ids
+    const next = { items: state.items, overlays: state.overlays, entries, ids, byId: new Map(entries.map((e) => [e.id, e])) }
+    timelines.set(threadId, next)
+    return next
+  }
+
+  return {
+    /** Applies one frame from the socket. Returns whether anything changed. */
+    apply(frame) {
+      if (!frame || typeof frame.type !== 'string') return false
+      switch (frame.type) {
+        case 'shell.snapshot':
+        case 'shell.thread':
+        case 'shell.removed':
+          return applyShell(frame)
+        case 'thread.snapshot':
+        case 'thread.event':
+        case 'thread.stream':
+        case 'thread.synced':
+          return applyThreadFrame(frame)
+        default:
+          return false
+      }
+    },
+
+    /** Drops a thread's state, after its last view unsubscribed. */
+    forget(threadId) {
+      if (!threads.delete(threadId)) return
+      timelines.delete(threadId)
+      notify(threadId)
+    },
+
+    /** Calls fn after every change to one thread. Returns the unsubscribe function. */
+    subscribe(threadId, fn) {
+      return listen(threadId, fn)
+    },
+
+    /** Calls fn after every change to the thread list. Returns the unsubscribe function. */
+    subscribeShell(fn) {
+      return listen(SHELL, fn)
+    },
+
+    selectShell() {
+      return shell ?? EMPTY_SHELL
+    },
+
+    selectThreadState(threadId) {
+      return threads.get(threadId) ?? null
+    },
+
+    selectThread(threadId) {
+      return threads.get(threadId)?.thread ?? null
+    },
+
+    /** Committed items and streaming overlays in (pos, id) order; the same array until one changes. */
+    selectTimeline(threadId) {
+      return timeline(threadId)?.entries ?? EMPTY
+    },
+
+    /** The ids of selectTimeline; the same array until the order or membership changes. */
+    selectTimelineIds(threadId) {
+      return timeline(threadId)?.ids ?? EMPTY
+    },
+
+    /** One timeline entry; the same object until that item or overlay changes. */
+    selectEntry(threadId, itemId) {
+      return timeline(threadId)?.byId.get(itemId) ?? null
+    },
+  }
+}
