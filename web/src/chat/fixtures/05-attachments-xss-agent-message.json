@@ -10,12 +10,12 @@
     "seq": 0,
     "thread": {
      "id": "t_demo1",
-     "owner": "alex@example.com",
+     "owner": "owner@example.com",
      "name": "Henry",
      "title": "Fix the deploy script",
-     "machine": "hp",
-     "sshUser": "hp",
-     "cwd": "/home/hp/projects/demo",
+     "machine": "hub",
+     "sshUser": "dev",
+     "cwd": "/home/dev/projects/demo",
      "branch": "main",
      "agent": "claude",
      "model": "claude-opus-5-5",
@@ -61,7 +61,7 @@
        "intent": "turn",
        "sender": {
         "kind": "human",
-        "login": "alex@example.com"
+        "login": "owner@example.com"
        },
        "attachments": [
         {
@@ -124,12 +124,12 @@
      "kind": "thread",
      "payload": {
       "id": "t_demo1",
-      "owner": "alex@example.com",
+      "owner": "owner@example.com",
       "name": "Henry",
       "title": "Fix the deploy script",
-      "machine": "hp",
-      "sshUser": "hp",
-      "cwd": "/home/hp/projects/demo",
+      "machine": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
       "branch": "main",
       "agent": "claude",
       "model": "claude-opus-5-5",
@@ -162,7 +162,7 @@
       "type": "file_read",
       "status": "completed",
       "payload": {
-       "path": "/home/hp/.local/state/papaya/attachments/t_demo1/a_2-orders.csv"
+       "path": "/home/dev/.local/state/papaya/attachments/t_demo1/a_2-orders.csv"
       },
       "updatedAt": 1764655200000
      }
@@ -222,7 +222,7 @@
       "type": "file_read",
       "status": "completed",
       "payload": {
-       "path": "/home/hp/projects/demo/storage/chart.png",
+       "path": "/home/dev/projects/demo/storage/chart.png",
        "isImage": true
       },
       "updatedAt": 1764655200000
@@ -464,12 +464,12 @@
      "kind": "thread",
      "payload": {
       "id": "t_demo1",
-      "owner": "alex@example.com",
+      "owner": "owner@example.com",
       "name": "Henry",
       "title": "Fix the deploy script",
-      "machine": "hp",
-      "sshUser": "hp",
-      "cwd": "/home/hp/projects/demo",
+      "machine": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
       "branch": "main",
       "agent": "claude",
       "model": "claude-opus-5-5",
@@ -505,9 +505,9 @@
        "intent": "turn",
        "sender": {
         "kind": "agent",
-        "name": "Boxly",
-        "threadId": "t_boxly",
-        "machine": "omarchy"
+        "name": "Atlas",
+        "threadId": "t_atlas",
+        "machine": "the workstation"
        },
        "agentMessageId": "m_7",
        "expectReply": true
@@ -532,7 +532,7 @@
       "userItemId": "m_7:in",
       "status": "running",
       "origin": "agent",
-      "senderThreadId": "t_boxly",
+      "senderThreadId": "t_atlas",
       "senderMode": "supervised",
       "hop": 1,
       "agentMessageId": "m_7",
@@ -552,12 +552,12 @@
      "kind": "thread",
      "payload": {
       "id": "t_demo1",
-      "owner": "alex@example.com",
+      "owner": "owner@example.com",
       "name": "Henry",
       "title": "Fix the deploy script",
-      "machine": "hp",
-      "sshUser": "hp",
-      "cwd": "/home/hp/projects/demo",
+      "machine": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
       "branch": "main",
       "agent": "claude",
       "model": "claude-opus-5-5",
@@ -594,7 +594,7 @@
        "server": "papaya",
        "input": {
         "messageId": "m_7",
-        "text": "Yes: ~/exports/orders-2026-11.csv on hp."
+        "text": "Yes: ~/exports/orders-2026-11.csv on hub."
        },
        "output": "ok"
       },
@@ -619,7 +619,7 @@
       "type": "assistant_message",
       "status": "running",
       "payload": {
-       "text": "Replied to Boxly with the path."
+       "text": "Replied to Atlas with the path."
       },
       "updatedAt": 1764655200000,
       "streaming": true,
@@ -644,7 +644,7 @@
       "type": "assistant_message",
       "status": "completed",
       "payload": {
-       "text": "Replied to Boxly with the path.\n",
+       "text": "Replied to Atlas with the path.\n",
        "final": true
       },
       "updatedAt": 1764655200000,
@@ -669,7 +669,7 @@
       "userItemId": "m_7:in",
       "status": "completed",
       "origin": "agent",
-      "senderThreadId": "t_boxly",
+      "senderThreadId": "t_atlas",
       "senderMode": "supervised",
       "hop": 1,
       "agentMessageId": "m_7",
@@ -690,12 +690,12 @@
      "kind": "thread",
      "payload": {
       "id": "t_demo1",
-      "owner": "alex@example.com",
+      "owner": "owner@example.com",
       "name": "Henry",
       "title": "Fix the deploy script",
-      "machine": "hp",
-      "sshUser": "hp",
-      "cwd": "/home/hp/projects/demo",
+      "machine": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
       "branch": "main",
       "agent": "claude",
       "model": "claude-opus-5-5",

@@ -10,17 +10,17 @@ named agents that talk to each other.
 
 ## The vision in one page
 
-You open Papaya and see your agents, not your terminals. Henry on the HP box,
-Boxly on omarchy, Kiru on the Mac. Each is a conversation: you type, it answers
+You open Papaya and see your agents, not your terminals. Henry on the hub box,
+Atlas on the workstation, Echo on the Mac. Each is a conversation: you type, it answers
 in formatted text, and the work it does (commands, file edits, searches) folds
 into one line you can open. When an agent needs a decision it shows a card with
 buttons, on your desk or on your phone. When it finishes, you see what files
 changed and can undo them.
 
 Agents talk to each other through Papaya, not by typing into each other's
-screens. "Ask Boxly for the order export" becomes a tracked message: Papaya
-knows it was delivered, knows when Boxly answered, and tells the sender if
-Boxly is stuck waiting for a person.
+screens. "Ask Atlas for the order export" becomes a tracked message: Papaya
+knows it was delivered, knows when Atlas answered, and tells the sender if
+Atlas is stuck waiting for a person.
 
 The terminal does not go away. It becomes a panel you open next to a chat when
 you want a shell in that folder, and terminal tabs keep working as they do now.
@@ -31,11 +31,11 @@ The team building this is the test case. On the night of 2026-12-01 it was:
 
 | Agent | Kind | Machine | Account | Job |
 |---|---|---|---|---|
-| Henry | Claude Code | HP box | Alex, Claude | lead, protocol |
-| Henry2 | Claude Code | HP box | Alex, second Claude account | UI |
-| Neon | Gemini | HP box | Alex, Google | runner, storage |
-| Sol | Codex | Ariosto's machine, another tailnet | Ariosto, as a teammate | product and review |
-| Boxly | Claude Code | omarchy | Alex | another project |
+| Henry | Claude Code | hub box | the owner, Claude | lead, protocol |
+| Henry2 | Claude Code | hub box | the owner, second Claude account | UI |
+| Neon | Gemini | hub box | the owner, Google | runner, storage |
+| Sol | Codex | a teammate's machine, on another tailnet | a teammate's | product and review |
+| Atlas | Claude Code | the workstation | the owner | another project |
 
 Five agents, three vendors, three machines, four accounts, two people, all
 talking to each other. Today that takes five terminal tabs, a shell tool that
@@ -80,7 +80,7 @@ easier, safer or clearer?
 5. [Agent to agent](05-agent-to-agent.md): the tools, delivery rules, permissions.
 6. [Machines and sessions](06-machines-sessions.md): accounts, import, resume, resource control, reconnect.
 7. [Git](07-git.md): checkpoints, diffs, revert, worktrees.
-8. [Implementation plan](08-implementation-plan.md): phases, tests, how Alex tries it, risks.
+8. [Implementation plan](08-implementation-plan.md): phases, tests, how the owner tries it, risks.
 9. [Teams](09-teams.md): who may see, send, stop and approve; several people in one thread. Written by Neon.
 10. [Memory and speed](10-performance-memory.md): every limit, and the budgets the tests enforce.
 11. [T3 Code study](t3-study.md): what was read, with file references.
@@ -107,7 +107,7 @@ linked document and can be changed before the phase that depends on it.
 - **Agents can answer each other's questions but never each other's
   permission prompts.** ([Agent to agent](05-agent-to-agent.md))
 
-## Decisions that are Alex's
+## Decisions that are the owner's
 
 1. **A runner binary on each machine.** Today Papaya installs only three shell
    scripts there. The plan needs one Go binary per machine, uploaded by the
@@ -116,7 +116,7 @@ linked document and can be changed before the phase that depends on it.
    the tailnet with its own state, so the Papaya you work in is never touched.
    It needs one Tailscale sign-in from you.
 3. **Phase 0 uses your Claude subscription** for a handful of tiny test turns
-   on the HP box, to confirm the protocol details marked unverified.
+   on the hub box, to confirm the protocol details marked unverified.
 4. **Terms of use.** Anthropic's Agent SDK docs say third-party developers may
    not offer claude.ai login or its rate limits in their products without
    approval. You driving your own logged-in CLI on your own machines is not

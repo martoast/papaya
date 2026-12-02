@@ -235,4 +235,4 @@ The hub also logs any stall of its main loops over 2 s, with what was running.
 - U1 to U7: live only while visible, the 5-minute resume cache, IndexedDB
   cache, prefetch on intent, capped caches, the handler rule.
 - New package **Q1** (owner Sol specifies, Henry and Henry2 build): the budget
-  tests in 10.7, run on omarchy2, required before Milestone 2.
+  tests in 10.7, run on the test workstation, required before Milestone 2.

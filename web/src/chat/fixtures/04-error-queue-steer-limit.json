@@ -10,12 +10,12 @@
     "seq": 0,
     "thread": {
      "id": "t_demo1",
-     "owner": "alex@example.com",
+     "owner": "owner@example.com",
      "name": "Henry",
      "title": "Fix the deploy script",
-     "machine": "hp",
-     "sshUser": "hp",
-     "cwd": "/home/hp/projects/demo",
+     "machine": "hub",
+     "sshUser": "dev",
+     "cwd": "/home/dev/projects/demo",
      "branch": "main",
      "agent": "claude",
      "model": "claude-opus-5-5",
@@ -61,7 +61,7 @@
        "intent": "turn",
        "sender": {
         "kind": "human",
-        "login": "alex@example.com"
+        "login": "owner@example.com"
        }
       },
       "updatedAt": 1764655200000
@@ -101,12 +101,12 @@
      "kind": "thread",
      "payload": {
       "id": "t_demo1",
-      "owner": "alex@example.com",
+      "owner": "owner@example.com",
       "name": "Henry",
       "title": "Fix the deploy script",
-      "machine": "hp",
-      "sshUser": "hp",
-      "cwd": "/home/hp/projects/demo",
+      "machine": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
       "branch": "main",
       "agent": "claude",
       "model": "claude-opus-5-5",
@@ -201,7 +201,7 @@
        "intent": "queued",
        "sender": {
         "kind": "human",
-        "login": "alex@example.com"
+        "login": "owner@example.com"
        }
       },
       "updatedAt": 1764655200000
@@ -252,7 +252,7 @@
        "steer": "pending",
        "sender": {
         "kind": "human",
-        "login": "alex@example.com"
+        "login": "owner@example.com"
        }
       },
       "updatedAt": 1764655200000
@@ -281,7 +281,7 @@
        "steer": "delivered",
        "sender": {
         "kind": "human",
-        "login": "alex@example.com"
+        "login": "owner@example.com"
        }
       },
       "updatedAt": 1764655200000
@@ -330,7 +330,7 @@
       "type": "interrupt",
       "status": "running",
       "payload": {
-       "by": "alex@example.com"
+       "by": "owner@example.com"
       },
       "updatedAt": 1764655200000
      }
@@ -347,12 +347,12 @@
      "kind": "thread",
      "payload": {
       "id": "t_demo1",
-      "owner": "alex@example.com",
+      "owner": "owner@example.com",
       "name": "Henry",
       "title": "Fix the deploy script",
-      "machine": "hp",
-      "sshUser": "hp",
-      "cwd": "/home/hp/projects/demo",
+      "machine": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
       "branch": "main",
       "agent": "claude",
       "model": "claude-opus-5-5",
@@ -385,7 +385,7 @@
       "type": "interrupt",
       "status": "completed",
       "payload": {
-       "by": "alex@example.com",
+       "by": "owner@example.com",
        "done": true
       },
       "updatedAt": 1764655200000
@@ -426,12 +426,12 @@
      "kind": "thread",
      "payload": {
       "id": "t_demo1",
-      "owner": "alex@example.com",
+      "owner": "owner@example.com",
       "name": "Henry",
       "title": "Fix the deploy script",
-      "machine": "hp",
-      "sshUser": "hp",
-      "cwd": "/home/hp/projects/demo",
+      "machine": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
       "branch": "main",
       "agent": "claude",
       "model": "claude-opus-5-5",
@@ -481,12 +481,12 @@
      "kind": "thread",
      "payload": {
       "id": "t_demo1",
-      "owner": "alex@example.com",
+      "owner": "owner@example.com",
       "name": "Henry",
       "title": "Fix the deploy script",
-      "machine": "hp",
-      "sshUser": "hp",
-      "cwd": "/home/hp/projects/demo",
+      "machine": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
       "branch": "main",
       "agent": "claude",
       "model": "claude-opus-5-5",
@@ -564,12 +564,12 @@
      "kind": "thread",
      "payload": {
       "id": "t_demo1",
-      "owner": "alex@example.com",
+      "owner": "owner@example.com",
       "name": "Henry",
       "title": "Fix the deploy script",
-      "machine": "hp",
-      "sshUser": "hp",
-      "cwd": "/home/hp/projects/demo",
+      "machine": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
       "branch": "main",
       "agent": "claude",
       "model": "claude-opus-5-5",

@@ -41,7 +41,7 @@ machines     -- stays in settings.json for now; referenced by name
 threads(
   id TEXT PRIMARY KEY,          -- t_<uuid>; Papaya's id
   owner TEXT NOT NULL,          -- tailnet login, as terminal sessions have today
-  name TEXT,                    -- "Henry", "Boxly": the agent's name, unique per owner when set
+  name TEXT,                    -- "Henry", "Atlas": the agent's name, unique per owner when set
   title TEXT,                   -- generated from the first message
   machine TEXT NOT NULL, ssh_user TEXT NOT NULL,
   cwd TEXT NOT NULL, worktree_path TEXT, branch TEXT,

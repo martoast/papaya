@@ -11,14 +11,14 @@ says what T3 Code does (with the numbers it uses) and what Papaya does.
 │ Sidebar      │ Thread header: name · machine · branch ·  │ Right panel      │
 │              │ model · mode · context · limits           │ (opens on demand)│
 │ AGENTS       ├───────────────────────────────────────────┤                  │
-│ ● Henry  hp  │                                           │ Diff             │
-│ ◐ Boxly  om  │ Timeline                                  │ Terminal         │
-│ ○ Kiru   mac │                                           │ File preview     │
+│ ● Henry  hub │                                           │ Diff             │
+│ ◐ Atlas  om  │ Timeline                                  │ Terminal         │
+│ ○ Echo   mac │                                           │ File preview     │
 │              │                                           │ Command output   │
 │ TASKS        │                                           │                  │
-│ hp           │                                           │                  │
+│ hub          │                                           │                  │
 │  fix deploy  ├───────────────────────────────────────────┤                  │
-│ omarchy2     │ Banners (approval, limit, queue)          │                  │
+│ the test workstation     │ Banners (approval, limit, queue)          │                  │
 │  …           │ Composer                                  │                  │
 │ + New        │                                           │                  │
 └──────────────┴───────────────────────────────────────────┴──────────────────┘
@@ -28,7 +28,7 @@ says what T3 Code does (with the numbers it uses) and what Papaya does.
 with the machine as a small badge. Papaya's order is different because of how
 it is used:
 
-- **Agents** first: named, pinned threads (Henry, Boxly, Kiru), each with its
+- **Agents** first: named, pinned threads (Henry, Atlas, Echo), each with its
   machine. These are the tabs of today.
 - **Tasks** below, grouped by machine, newest activity first. Settled tasks
   are hidden behind a "show settled" row.
@@ -59,7 +59,7 @@ The browser turns them into rows.
 | Row | Built from | Looks like |
 |---|---|---|
 | User message | `user_message` | Right-aligned bubble; Markdown; attachments grid; folds past about 11 rem with "show more" |
-| Agent message | `user_message` with a sender, or `agent_message` | One folded line "Henry → Boxly: first words…", opens to the text and a link to the sender |
+| Agent message | `user_message` with a sender, or `agent_message` | One folded line "Henry → Atlas: first words…", opens to the text and a link to the sender |
 | Assistant text | `assistant_message` | Full-width Markdown, no bubble |
 | Work row | `command`, `file_change`, `file_read`, `search`, `web`, `tool` | One line: icon, verb, target, duration, result mark. Opens to the detail |
 | Work group | consecutive finished work rows | "Ran 3 commands, edited 2 files", opens to its rows |

@@ -4,7 +4,7 @@ Three wire formats matter: the agent's own (Claude Code first), the one between
 hub and runner, and the one between hub and browser.
 
 Source labels used below: **help** = seen in `claude --help` (CLI 2.1.334 on
-the HP box); **sdk** = read in the source of `@anthropic-ai/claude-agent-sdk`
+the hub box); **sdk** = read in the source of `@anthropic-ai/claude-agent-sdk`
 0.3.334; **doc** = official documentation; **t3** = read in T3 Code;
 **unverified** = to be confirmed in Phase 0.
 
@@ -203,7 +203,7 @@ change is one place.
 
 ## 2.1b Verified against the real CLI (Phase 0, 2026-12-01)
 
-Run by Henry on the HP box with `claude` 2.1.334, model haiku, eight
+Run by Henry on the hub box with `claude` 2.1.334, model haiku, eight
 scenarios, about $0.02 in all. Raw recordings (scrubbed) are the fixtures in
 `internal/agent/claude/testdata/`. Everything in 2.1 marked unverified is
 settled here; where this section and 2.1 differ, this section is right.
@@ -222,7 +222,7 @@ settled here; where this section and 2.1 differ, this section is right.
 - The process must not inherit the parent's `CLAUDE*` variables. The spike
   removed all of them.
 - Boot to the `initialize` answer took about 11 s cold and 1.4 s warm on the
-  HP box.
+  hub box.
 
 **Order of lines**
 
@@ -368,7 +368,7 @@ The launch spec given to `start`:
 
 ```json
 {"thread":"t_...","agent":"claude","argv":["claude","--output-format","stream-json", "..."],
- "cwd":"/home/hp/projects/x","env":{"CLAUDE_CONFIG_DIR":"...","CLAUDE_CODE_ENTRYPOINT":"papaya"},
+ "cwd":"/home/dev/projects/x","env":{"CLAUDE_CONFIG_DIR":"...","CLAUDE_CODE_ENTRYPOINT":"papaya"},
  "unsetEnv":["CLAUDECODE","CLAUDE_CODE_SESSION_ID","TMUX","TMUX_PANE"],
  "idleCloseSec":600,"scope":{"cpuWeight":10,"memoryMax":"auto"}}
 ```
@@ -451,7 +451,7 @@ For Papaya the difference is the process model: one runner per Codex account
 on a machine instead of one per thread. The runner protocol already allows
 this because the runner only forwards lines.
 
-Codex is not installed on the HP box, so none of this was checked against a
+Codex is not installed on the hub box, so none of this was checked against a
 real binary.
 
 ## 2.5 Other agents
