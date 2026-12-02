@@ -222,6 +222,8 @@ Hub to runner:
 {"k":"attach","gen":7}                                    // first frame; newest generation is the writer
 {"k":"write","id":"w1","line":{...},"redact":["/request/servers/papaya/headers/Authorization"]}
 {"k":"idle_ok","v":true}                                  // the hub's view of whether closing is safe
+{"k":"tail","id":"o1","path":"/tmp/…","from":0}             // follow a file on the machine (live command output); answers with "tail" frames, never logged
+{"k":"untail","id":"o1"}
 {"k":"stop","force":false}
 {"k":"ping"}
 ```
