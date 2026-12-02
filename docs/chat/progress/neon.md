@@ -32,7 +32,27 @@ Addressed every finding in `origin/chat-qa:docs/chat/reviews/chat-infra-7871ce3.
    - Exit status: `0`
 
 ## In progress
-- **B2 (`cmd/papaya-runner`):** updating WIP runner to Part 4–6 of `12-review-resolutions.md` (string `Proc`, single append lock across stdin write + `written`, 30 s non-blocking write deadline, `stop` never waiting on append lock, `O_PATH|O_NOFOLLOW` pinned-root `fetch` on Linux / refused on macOS, `papaya-runner mcp` via `runner.sock` + per-process token, ancestor dir ownership preflight).
+- **B2 (`cmd/papaya-runner`) — runner-only candidate on `chat-infra-b2` (code commit `6338f35`, based on `origin/chat` `df71914`, supersedes `f3a2704`):**
+  - Addressed all 6 BLOCKING and 2 SHOULD findings from `origin/chat-qa:docs/chat/reviews/chat-infra-f3a2704.md` plus `873988b` (`hello.LogID`, `hello.ProcSeq`):
+    - **BLOCKING 1 (`daemon.go`):** sequence-ordered live publisher (`pubMu`, `publishedSeq`, `pendingLines`) guarantees contiguous `Seq` order without holding `EventLog.mu` over network I/O. Covered by `TestLiveStreamOrderWithImmediateReplyAndPublishPause`.
+    - **BLOCKING 2 (`log.go`, `daemon.go`):** dedupe ACKs ONLY durable `"written"` state with matching `Proc` and canonical SHA-256 `PayloadHash`; `"logged"`-only retries are rejected; disk failures on intent, `written`/`write_failed`, or agent stdout fail closed and retire the process. Covered by `TestWriteFailClosedAndDedupeSemantics` (4 subtests).
+    - **BLOCKING 3 (`daemon.go`, `log.go`):** writer authority bound to exact `(writerSub, writerGen)`, linearized under `EventLog.mu` before intent and stdin dispatch; equal-gen attaches cannot both write; `mcp_result` replies bound to owning writer and pending calls fail cleanly on takeover. Covered by `TestWriterOwnershipEqualGenAndBlockedWriteAcrossTakeover` and `TestMCPCLIHandshakeStaleAndSupersededReplies`.
+    - **BLOCKING 4 (`main.go`, `daemon.go`, `meta.go`):** exclusive non-blocking `flock` on `<threadDir>/runner.lock` serializes one-runner-per-thread launch before socket unlink/listen; `cmdStop` requires positive `StateStopped` confirmation or verified process exit (treating Linux zombie/dead states as exited) and returns `errStopUnconfirmed` on timeout, disconnected socket, missing identity, or failed signal. Covered by `TestConfirmedStopFailuresAndSingleInstanceLaunch`.
+    - **BLOCKING 5 (`log.go`, `daemon.go`):** `ReplayUpTo` replays a bounded watermark from stable files without holding `EventLog.mu`; subscribers are bounded by both frames (`256`) and bytes (`4MB`) with non-blocking `emit` that disconnects stalled readers without blocking appends or healthy readers. Covered by `TestStalledSubscriberDoesNotBlockAppendOrHealthyReader`.
+    - **BLOCKING 6 (`test/arch`):** based on `origin/chat` `df71914` with exact `cmd/papaya-runner` unix-socket exemption; all 7 arch tests pass.
+    - **SHOULD 1 (`daemon.go`):** `readsPending` + `writesInFlight` guards reject `idle_ok(true)` while a write is in flight or an agent line is read and waiting to append. Covered by `TestIdleEligibilityDuringInFlightWriteAndPendingRead`.
+    - **SHOULD 2 (`main.go`, `daemon.go`, `runner_test.go`):** documented OS-account vs process-token boundaries; tested actual `cmdMCP` CLI handshake over `runner.sock` with stale and superseded writer replies.
+    - **`873988b` (`meta.go`, `daemon.go`, `main.go`):** `hello` frame carries persistent `LogID` and running `ProcSeq` (`0` when stopped).
+  - Verification evidence (tested on `6338f35`, uncached `-count=1`, behind `/tmp/papaya-chat-build.lock`):
+    1. **`go vet` + Runner `-race` (19 suites / 25 cases) + Architecture (7 tests) + Terminal regression (`internal/hub` + `test`):**
+       - Command: `docker run --rm --cpus 1.5 -e GOFLAGS=-buildvcs=false -e GOCACHE=/cache/build -e GOMODCACHE=/cache/mod -v papaya-chat-gocache:/cache -v "$PWD":/src -w /src golang:1.26 sh -c 'go vet ./cmd/papaya-runner/... && go test -race -count=1 -timeout 60s -v ./cmd/papaya-runner/... && go test -count=1 -timeout 60s -v ./test/arch/... && go test -race -count=1 -timeout 60s -v ./internal/hub -run TestClientDeathSparesSessionsOnAReplacement && go test -race -count=1 -timeout 60s -v ./test -run "^(TestEchoRoundTrip|TestSessionReachesConnectedState|TestPTYCreatedWithRealDimensions|TestResizePropagates|TestReattachReplaysRing|TestProcessSurvivesDisconnect|TestClientDeathClosesAllSessions)$"'`
+       - Results:
+         - `go vet ./cmd/papaya-runner/...`: clean
+         - `cmd/papaya-runner`: `PASS` (19 suites / 25 cases, `ok 3.958s`)
+         - `test/arch`: `PASS` (all 7 arch tests, `ok 0.220s`)
+         - `internal/hub`: `PASS` (`TestClientDeathSparesSessionsOnAReplacement`, `ok 1.021s`)
+         - `test`: `PASS` (all 7 terminal session/reconnect tests, `ok 3.608s`)
+       - Exit status: `0`
 
 ## Blocked
 - None.
