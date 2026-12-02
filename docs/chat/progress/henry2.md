@@ -454,6 +454,19 @@ The contract: the Ack of a forced `run.interrupt` means only "accepted for that 
 
 New fixture `12-force-stop.json` (generated in the hub's shapes and item ids) holds three runs: accepted, then the exit; accepted, then "that process already ended"; accepted, then the unconfirmed notice at 15 s and the exit at 25 s. `force-stop.spec.js` walks all three with Playwright's clock, and `replay.test.js` checks the final state.
 
+## chat-ui-4: not sent (a queued message or an answer whose session ended first)
+
+From the hub's wiring revision: a queued message whose sender's session ends (or device is removed, rights change, hub restarts) before it starts has its run end `cancelled`, with a notice. An approval answer in the same spot ends its request `undeliverable`, with a notice.
+
+| Found | Change | Proof |
+|---|---|---|
+| A queued run is hidden from the timeline only while `queued`. Cancelled, its message came back into the timeline still labelled "Queued", with no way to send it again. | A user message whose run is cancelled says "Not sent." and offers **Edit and send again**, which puts its text in the composer in front of what was typed and focuses it. The queue strip drops it, as before. | `not-sent.spec.js` |
+| An undeliverable answer said "Your answer did not reach the agent. It will ask again.", which is a promise the withdrawn case does not keep, and it hid what was answered. | "Your answer “Denied” · “the words” was not sent. If the agent still needs it, it asks again." With words, **Put the words back in the composer**. The hub's notice sits beside it. | `not-sent.spec.js`, `requests.spec.js` |
+
+New fixture `13-not-sent.json`: a run, a queued message, an approval declined with words, then the session ends. The answer is undeliverable and the queued run cancelled, each with its notice, and the first run ends. `replay.test.js` checks the final state.
+
+A queued message that the person removes from the queue also ends `cancelled`, so it would show the same "Not sent / Edit and send again". The page has no Remove yet. If one comes, the hub could mark a removed run so the page can hide it.
+
 ## Next
 
 Sol's review of U1 to U4 (df28b53), then U5 to U7.

@@ -3,13 +3,14 @@
 // nodes only. Approval, question and plan cards show their state here; their
 // buttons and keys come in U5.
 
-import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { Markdown } from '../markdown/Markdown.jsx'
 import { formatElapsed } from '../helpers/tick.js'
 import { Elapsed, Spinner, Toggle, WithBody } from './bits.jsx'
 import { TimelineCtx } from './context.js'
 import { RequestCard } from '../requests/RequestCard.jsx'
 import { interruptText } from '../rowText.js'
+import { useThreadValue } from './Timeline.jsx'
 
 const str = (v) => (typeof v === 'string' ? v : '')
 const num = (v) => (Number.isFinite(v) ? v : 0)
@@ -47,8 +48,22 @@ function Attachments({ list }) {
   )
 }
 
+// A queued message whose run was cancelled before it started (its sender's
+// session ended, its device was removed, its rights changed, or it was taken
+// off the queue): never sent. It says so, and its words go back into the
+// composer on request, so it can be sent again.
+const NOT_SENT = new Set(['cancelled'])
+
+function useRunStatus(runId) {
+  const ctx = useContext(TimelineCtx)
+  const select = useCallback((s, t) => (runId ? (s.selectThreadState(t)?.runs ?? []).find((r) => r.id === runId)?.status ?? null : null), [runId])
+  return useThreadValue(ctx?.store, ctx?.threadId, select)
+}
+
 function UserBubble({ entry }) {
   const p = entry.payload ?? {}
+  const ctx = useContext(TimelineCtx)
+  const notSent = NOT_SENT.has(useRunStatus(entry.runId))
   const body = useRef(null)
   const [long, setLong] = useState(false)
   const [open, setOpen] = useState(false)
@@ -71,7 +86,18 @@ function UserBubble({ entry }) {
         ) : null}
       </div>
       <Attachments list={p.attachments} />
-      {p.intent === 'steer' || p.intent === 'queued' ? <span class="chat-meta">{p.intent === 'steer' ? 'Steer' : 'Queued'}</span> : null}
+      {notSent ? (
+        <p class="chat-meta chat-not-sent" role="status">
+          Not sent.{' '}
+          {ctx?.putBack && str(p.text) ? (
+            <button type="button" class="chat-link" onClick={(e) => ctx.putBack(str(p.text), e.currentTarget)}>
+              Edit and send again
+            </button>
+          ) : null}
+        </p>
+      ) : p.intent === 'steer' || p.intent === 'queued' ? (
+        <span class="chat-meta">{p.intent === 'steer' ? 'Steer' : 'Queued'}</span>
+      ) : null}
     </div>
   )
 }
