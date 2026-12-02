@@ -86,6 +86,32 @@ type Line struct {
 	Time int64           `json:"t"` // unix milliseconds
 	Src  LineSource      `json:"src"`
 	Line json.RawMessage `json:"line"`
+	// ID is the write id, on hub lines. A hub line is the hub's intent, durably
+	// logged; it has reached the agent only once an EventWritten with the same
+	// ID follows (docs/chat/12-review-resolutions.md R1).
+	ID string `json:"id,omitempty"`
+	// Proc is the agent process instance the line belongs to: the one a hub
+	// line was addressed to, or the one an agent line came from.
+	Proc string `json:"proc,omitempty"`
+}
+
+// Runner events: the Line of a SrcRunner record decodes into Event.
+const (
+	EventStart       = "start"        // an agent process started: Proc
+	EventExit        = "exit"         // it ended: Proc, Reason, Code, Stderr
+	EventWritten     = "written"      // hub line ID was fully written to Proc's stdin; flushed before the ack
+	EventWriteFailed = "write_failed" // the write of hub line ID failed or was partial; the process is then stopped
+)
+
+// Event is the payload of a runner-sourced line.
+type Event struct {
+	Event  string `json:"event"`
+	Proc   string `json:"proc,omitempty"`
+	ID     string `json:"id,omitempty"`
+	Reason string `json:"reason,omitempty"` // exit: "idle" | "exit" | "killed" | "write_failed"
+	Code   int    `json:"code,omitempty"`
+	Stderr string `json:"stderr,omitempty"` // tail, capped
+	Error  string `json:"error,omitempty"`
 }
 
 // RunnerFrame is a message sent from papaya-runner to the hub over attach stdout.
@@ -98,7 +124,9 @@ type RunnerFrame struct {
 	State    State  `json:"state,omitempty"`
 	LastSeq  int64  `json:"lastSeq,omitempty"`
 	AgentPID int    `json:"agentPid,omitempty"`
-	Proc     int64  `json:"proc,omitempty"` // agent process instance; rises on every agent start
+	// Proc is the agent process instance: "<runner start id>.<n>". The runner
+	// start id is random per runner start, so it never repeats (12 R1).
+	Proc string `json:"proc,omitempty"`
 
 	// line / synced / ack
 	Seq  int64           `json:"seq,omitempty"`
@@ -136,13 +164,16 @@ type HubFrame struct {
 
 	// write. Proc names the agent process instance this line is for (12 R1);
 	// the runner refuses a write for any other instance.
-	Proc   int64           `json:"proc,omitempty"`
+	Proc   string          `json:"proc,omitempty"`
 	ID     string          `json:"id,omitempty"`
 	Line   json.RawMessage `json:"line,omitempty"`
 	Redact []string        `json:"redact,omitempty"` // JSON Pointer paths replaced with "[redacted]" in log
 
-	// idle_ok
-	V *bool `json:"v,omitempty"`
+	// idle_ok: V is the hint; Proc and Seq say what the hub had seen when it
+	// decided. The runner honours true only for the running process and only if
+	// Seq is still its last sequence (12 R6).
+	V   *bool `json:"v,omitempty"`
+	Seq int64 `json:"seq,omitempty"`
 
 	// tail (ID names the subscription; untail carries only ID)
 	Path string `json:"path,omitempty"`
@@ -184,10 +215,10 @@ type Conn interface {
 	// proc is the agent process instance the line is for; ErrStaleProcess if
 	// the runner is on another one. An ack means durably logged and fully
 	// written to that process's stdin, nothing more (12 R1).
-	Write(ctx context.Context, proc int64, id string, line json.RawMessage, redact []string) (int64, error)
+	Write(ctx context.Context, proc string, id string, line json.RawMessage, redact []string) (int64, error)
 
 	// SetIdleOK updates the hub's hint on whether idle-closing the agent is safe.
-	SetIdleOK(ctx context.Context, ok bool) error
+	SetIdleOK(ctx context.Context, ok bool, proc string, seq int64) error
 
 	// Tail follows a file on the machine from an offset; frames arrive from Next
 	// with Kind "tail" and this id. Untail ends it.
