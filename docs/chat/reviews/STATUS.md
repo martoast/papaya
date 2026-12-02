@@ -79,3 +79,5 @@ B2 merged in `f972bba` with runner files identical to accepted `a3821e4`. The in
 B3 `47f75c9` needs changes to strict approval replay and hang-on-stop behavior when stdin closes.
 
 Runner startup fix `f73ea3d` is accepted. B7 still needs a bounded startup deadline when wiring the real runner.
+
+Runner startup fix merged in `670a583`. B3 [`7c031da`](chat-infra-b3-7c031da.md) remains under changes requested. Hang-on-stop passes review. Scripted replay can still emit recorded success for incorrect approval arguments or an invalid answer.
