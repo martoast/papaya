@@ -67,3 +67,10 @@ test('a network failure is temporary; relabel, remove and the session use their 
     ['POST', '/api/chat/session', undefined],
   ])
 })
+
+test('the session cap is not temporary and says what to do; any other 429 may be tried again', async () => {
+  const f = fakeFetch([{ status: 429, body: { error: 'too many sessions', code: 'too_many_sessions' } }, { status: 429, body: { error: 'slow down' } }])
+  const api = createDevicesApi(f.fetch)
+  await assert.rejects(api.mintSession(), (e) => e.code === 'too_many_sessions' && !e.temporary && /^End a session on another device first/.test(e.message))
+  await assert.rejects(api.mintSession(), (e) => e.status === 429 && e.temporary)
+})

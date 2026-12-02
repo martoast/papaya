@@ -26,6 +26,7 @@ const WORDS = {
   paused: 'Approvals are paused until an admin verifies a machine.',
   not_enrolled: 'This device is not enrolled.',
   forbidden: 'Only an admin can do this.',
+  too_many_sessions: 'End a session on another device first: Papaya allows only so many at once.',
 }
 
 /** The page's words for a refusal code, or the hub's own words for anything else. */
@@ -58,7 +59,8 @@ export class DeviceError extends Error {
     this.status = status
     this.code = code
     // A server error or too many requests may pass; a 4xx is the hub's answer.
-    this.temporary = status === 0 || status >= 500 || status === 408 || status === 429
+    // The session cap (429, too_many_sessions) does not pass by waiting.
+    this.temporary = code !== 'too_many_sessions' && (status === 0 || status >= 500 || status === 408 || status === 429)
   }
 }
 

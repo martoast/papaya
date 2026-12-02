@@ -165,6 +165,20 @@ test('the panel is a modal boundary: Tab and Shift+Tab stay inside, the chat und
   await expect(opener).toBeFocused()
 })
 
+test('at the session cap, Confirm it is you says what to do and offers no Try again', async ({ page }) => {
+  await fakeHub(page, {
+    devices: [{ nodeId: SELF, label: 'Work laptop', role: 'person', enrolledBy: 'owner@example.com', enrolledAt: 1 }],
+    sessionAnswer: { status: 429, body: { error: 'too many sessions', code: 'too_many_sessions' } },
+  })
+  await page.goto('/')
+  await openFromMenu(page)
+  const panel = page.locator('[data-modal="devices"]')
+  await panel.getByRole('button', { name: 'Confirm it is you' }).click()
+  await expect(panel.locator('.dev-confirm .dev-error')).toContainText('End a session on another device first')
+  await expect(panel.getByRole('button', { name: 'Try again' })).toHaveCount(0)
+  await expect(panel.getByRole('button', { name: 'Confirm it is you' })).toBeDisabled()
+})
+
 test.describe('touch', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
   test('the panel controls are 44 px and the sheet fits the screen', async ({ page }) => {
