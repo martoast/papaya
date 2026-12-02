@@ -67,3 +67,5 @@ B6 revision `50bf3d0` remains under changes requested. Direct full-access Send a
 B4 `e0dc1fc` is accepted. B2 `555f13c` remains under changes requested because mixed or changing process inspection can still authorize a group signal or confirm Stop.
 
 B6 `368de05` remains under changes requested. One blocker remains: Fatal and mode timeout consult storage before installing the sender fence.
+
+B4 merged in `53f965e`. Integration evidence reports passing build, vet, store, agent, SSH, hub and architecture checks. The database trusted root must come from deployment settings. B2 is pending a revised SHA. B6 `368de05` remains [changes requested](chat-core-b6-368de05.md).
