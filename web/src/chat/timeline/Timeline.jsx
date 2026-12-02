@@ -18,6 +18,13 @@ const selectEntries = (store, id) => store.selectTimeline(id)
 const selectRuns = (store, id) => store.selectThreadState(id)?.runs ?? EMPTY
 const selectCursor = (store, id) => store.selectThreadState(id)?.historyCursor ?? null
 const selectLoaded = (store, id) => store.selectThreadState(id) !== null
+const selectClosed = (store, id) => store.selectThreadState(id)?.closed ?? null
+const selectGen = (store, id) => store.selectThreadState(id)?.gen ?? 0
+
+const CLOSED_WORDS = {
+  forbidden: 'You no longer have access to this thread.',
+  not_found: 'This thread no longer exists.',
+}
 
 /** Reads one value from the store; re-renders only when it changes. */
 export function useThreadValue(store, threadId, select) {
@@ -141,7 +148,7 @@ class MemoRow extends Component {
   }
 }
 
-function EarlierTurns({ store, threadId, cursor, loadHistory, scroller }) {
+function EarlierTurns({ store, threadId, cursor, gen, loadHistory, scroller }) {
   const [phase, setPhase] = useState('idle')
   const loading = useDelayed(phase === 'loading' ? 'Loading…' : null)
   if (!cursor || !loadHistory) return null
@@ -150,7 +157,7 @@ function EarlierTurns({ store, threadId, cursor, loadHistory, scroller }) {
     loadHistory(threadId, cursor).then(
       (page) => {
         scroller.current?.holdPosition()
-        store.applyHistory(threadId, page, cursor)
+        store.applyHistory(threadId, page, cursor, gen)
         setPhase('idle')
       },
       () => setPhase('failed'),
@@ -215,6 +222,8 @@ export function Timeline({ store, threadId, loadItem = null, loadHistory = null,
   const runs = useThreadValue(store, threadId, selectRuns)
   const cursor = useThreadValue(store, threadId, selectCursor)
   const loaded = useThreadValue(store, threadId, selectLoaded)
+  const closed = useThreadValue(store, threadId, selectClosed)
+  const gen = useThreadValue(store, threadId, selectGen)
   const loading = useDelayed(loaded ? null : 'Loading…')
 
   const [open, setOpen] = useState(() => new Set())
@@ -305,8 +314,14 @@ export function Timeline({ store, threadId, loadItem = null, loadHistory = null,
                 {loading}
               </div>
             ) : null}
-            <EarlierTurns store={store} threadId={threadId} cursor={cursor} loadHistory={loadHistory} scroller={scroller} />
-            {loaded && !rows.length ? <p class="chat-empty">What should we work on?</p> : null}
+            <EarlierTurns store={store} threadId={threadId} cursor={cursor} gen={gen} loadHistory={loadHistory} scroller={scroller} />
+            {closed ? (
+              <p class="chat-closed" role="status">
+                {CLOSED_WORDS[closed]}
+              </p>
+            ) : loaded && !rows.length ? (
+              <p class="chat-empty">What should we work on?</p>
+            ) : null}
             <ol class="chat-timeline">
               {rows.map((row) => (
                 <MemoRow key={row.key} row={row} ctx={ctx} />

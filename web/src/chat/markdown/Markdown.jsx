@@ -9,23 +9,20 @@ import { useMemo } from 'preact/hooks'
 import { splitMarkdownBlocks } from './split.js'
 import { endsInOpenFence, parse, render } from './render.js'
 import { CodeBlock } from './code.jsx'
+import { createFadeMemory } from './fadeMemory.js'
 
 /** Counts block renders, for the streaming test (U3 acceptance). */
 export const markdownStats = { blockRenders: 0 }
 
 // Blocks already shown, by message id and index: a re-created row does not fade again.
-const shown = new Set()
-const remember = (key) => {
-  if (shown.size > 20000) shown.clear()
-  shown.add(key)
-}
+const shown = createFadeMemory()
 
 class Block extends Component {
   constructor(props) {
     super(props)
     const key = props.seenKey
-    this.fresh = props.streaming && key !== null && !shown.has(key)
-    if (key !== null) remember(key)
+    const first = key !== null && shown.firstTime(key)
+    this.fresh = props.streaming && first
   }
 
   shouldComponentUpdate(p) {

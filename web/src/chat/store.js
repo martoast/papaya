@@ -72,9 +72,13 @@ function withoutKey(obj, key) {
   return Object.keys(next).length ? next : NO_OVERLAYS
 }
 
-function snapshotState(frame) {
+function snapshotState(frame, prev) {
   return {
     threadId: frame.threadId,
+    // Rises with every snapshot or closure: a history page asked for under an
+    // older generation is dropped (it could reinsert closed or replaced data).
+    gen: (prev?.gen ?? 0) + 1,
+    closed: null,
     seq: frame.seq,
     synced: false,
     thread: frame.thread ?? null,
@@ -83,6 +87,30 @@ function snapshotState(frame) {
     requests: Array.isArray(frame.requests) ? frame.requests : [],
     overlays: NO_OVERLAYS,
     historyCursor: frame.historyCursor ?? null,
+  }
+}
+
+/**
+ * A refused or ended subscription (wire.go ThreadClosedFrame):
+ * - forbidden: the transcript is dropped from memory at once;
+ * - not_found: the thread is gone; nothing is kept;
+ * - behind: the subscriber fell behind; committed state and cursor stay,
+ *   streaming overlays go, and the view waits for the resubscribe.
+ */
+function closedState(threadId, prev, code) {
+  if (code === 'behind' && prev) return { ...prev, synced: false, overlays: NO_OVERLAYS, gen: prev.gen + 1 }
+  return {
+    threadId,
+    gen: (prev?.gen ?? 0) + 1,
+    closed: code === 'forbidden' ? 'forbidden' : 'not_found',
+    seq: prev?.seq ?? null,
+    synced: false,
+    thread: code === 'forbidden' ? null : (prev?.thread ?? null),
+    runs: EMPTY,
+    items: EMPTY,
+    requests: EMPTY,
+    overlays: NO_OVERLAYS,
+    historyCursor: null,
   }
 }
 
@@ -157,6 +185,8 @@ function overlayEntry(threadId, overlay) {
  * @property {object[]} requests
  * @property {Record<string, object>} overlays  Streaming text by item id.
  * @property {string|null} historyCursor
+ * @property {number} gen  Rises with each snapshot and closure.
+ * @property {'forbidden'|'not_found'|null} closed  Set by thread.closed until the next snapshot.
  */
 
 /**
@@ -225,10 +255,11 @@ export function createStore() {
   const applyThreadFrame = (frame) => {
     const id = frame.threadId
     if (typeof id !== 'string') return false
-    if (frame.type === 'thread.snapshot') return setThread(id, snapshotState(frame))
+    if (frame.type === 'thread.snapshot') return setThread(id, snapshotState(frame, threads.get(id)))
+    if (frame.type === 'thread.closed') return setThread(id, closedState(id, threads.get(id), frame.code))
     const state = threads.get(id)
-    // Without a snapshot there is nothing to apply a change to.
-    if (!state) return false
+    // Without a snapshot, or after a closure, there is nothing to apply a change to.
+    if (!state || state.closed) return false
     if (frame.type === 'thread.synced') return setThread(id, state.synced ? state : { ...state, synced: true })
     if (frame.type === 'thread.stream') return setThread(id, applyStream(state, frame))
     if (!(frame.seq > state.seq)) return false
@@ -270,6 +301,7 @@ export function createStore() {
         case 'thread.event':
         case 'thread.stream':
         case 'thread.synced':
+        case 'thread.closed':
           return applyThreadFrame(frame)
         default:
           return false
@@ -282,14 +314,28 @@ export function createStore() {
      * @param {string} threadId
      * @param {{items?: object[], nextCursor?: string|null}} page
      * @param {string} cursor  the cursor the page was asked with; a stale page is dropped
+     * @param {number} [gen]   the state's generation when it was asked; a page from before a snapshot or closure is dropped
      */
-    applyHistory(threadId, page, cursor) {
+    applyHistory(threadId, page, cursor, gen = undefined) {
       const state = threads.get(threadId)
-      if (!state || state.historyCursor !== cursor) return false
+      if (!state || state.closed || state.historyCursor !== cursor) return false
+      if (gen !== undefined && gen !== state.gen) return false
       const known = new Set(state.items.map((i) => i.id))
       const older = (Array.isArray(page?.items) ? page.items : []).filter((i) => i && typeof i.id === 'string' && !known.has(i.id))
       const items = older.length ? [...state.items, ...older].sort(compareItems) : state.items
       return setThread(threadId, { ...state, items, historyCursor: page?.nextCursor ?? null })
+    },
+
+    /**
+     * The socket closed or is reopening (12 R2): every streaming overlay goes
+     * and every thread waits for its replay again. Committed items and the
+     * cursor stay, so the resubscribe asks only for what is missing.
+     */
+    disconnected() {
+      for (const [id, state] of threads) {
+        if (state.overlays === NO_OVERLAYS && !state.synced) continue
+        setThread(id, { ...state, overlays: NO_OVERLAYS, synced: false })
+      }
     },
 
     /** Drops a thread's state, after its last view unsubscribed. */

@@ -15,9 +15,10 @@ const DOT = { connecting: 'connecting', open: 'connected', closed: 'closed' }
 export class ChatTab {
   /**
    * @param {{id: string, kind: 'chat', threadId: string, name?: string, host?: string}} session
-   * @param {{socket: import('./socket.js').ChatSocket, onStateChange?: (tab: ChatTab, state: string) => void}} options
+   * @param {{socket: import('./socket.js').ChatSocket, onStateChange?: (tab: ChatTab, state: string) => void,
+   *   loadItem?: Function, loadHistory?: Function}} options  loaders default to the hub's API
    */
-  constructor(session, { socket, onStateChange }) {
+  constructor(session, { socket, onStateChange, loadItem, loadHistory }) {
     this.session = session
     this.kind = 'chat'
     this.active = false
@@ -36,7 +37,12 @@ export class ChatTab {
       this.state = DOT[s] ?? 'connecting'
       onStateChange?.(this, this.state)
     })
-    this.unmount = mountChat(this.el, { socket, threadId: session.threadId })
+    this.unmount = mountChat(this.el, {
+      socket,
+      threadId: session.threadId,
+      ...(loadItem ? { loadItem } : {}),
+      ...(loadHistory ? { loadHistory } : {}),
+    })
   }
 
   get id() {
@@ -77,6 +83,11 @@ export class ChatTab {
     area.focus({ preventScroll: true })
     area.setRangeText(text, area.selectionStart, area.selectionEnd, 'end')
     area.dispatchEvent(new Event('input', { bubbles: true }))
+  }
+
+  /** Re-creates the view (tests: what a navigation back to it does). */
+  remount() {
+    this.unmount.remount?.()
   }
 
   dispose() {

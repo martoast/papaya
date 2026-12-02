@@ -304,3 +304,72 @@ test('a history page adds earlier items once, and a stale page is dropped', () =
   store.applyHistory('t', { items: [], nextCursor: null }, 'c2')
   assert.equal(store.selectThreadState('t').historyCursor, null)
 })
+
+const snap = (extra = {}) => ({ type: 'thread.snapshot', threadId: 't', seq: 5, thread: { id: 't', name: 'A' }, runs: [], items: [{ id: 'i1', pos: 1, type: 'assistant_message', payload: { text: 'secret' } }], requests: [], historyCursor: 'c1', ...extra })
+
+test('thread.closed during the initial load stops the loading: the state says closed', () => {
+  const store = createStore()
+  assert.equal(store.selectThreadState('t'), null)
+  store.apply({ type: 'thread.closed', threadId: 't', code: 'not_found' })
+  const s = store.selectThreadState('t')
+  assert.equal(s.closed, 'not_found')
+  assert.deepEqual(s.items, [])
+  // Events for a closed thread are not applied.
+  assert.equal(store.apply({ type: 'thread.event', threadId: 't', seq: 1, event: { kind: 'item', payload: { id: 'x', pos: 1 } } }), false)
+})
+
+test('forbidden on a populated thread drops the transcript and blocks stale history', () => {
+  const store = createStore()
+  store.apply(snap())
+  const gen = store.selectThreadState('t').gen
+  store.apply({ type: 'thread.closed', threadId: 't', code: 'forbidden' })
+  const s = store.selectThreadState('t')
+  assert.equal(s.closed, 'forbidden')
+  assert.equal(s.thread, null)
+  assert.deepEqual(store.selectTimeline('t'), [])
+  assert.equal(JSON.stringify(s).includes('secret'), false)
+  // A history page asked for before the closure cannot bring anything back.
+  assert.equal(store.applyHistory('t', { items: [{ id: 'old', pos: 0 }] }, 'c1', gen), false)
+  assert.deepEqual(store.selectTimeline('t'), [])
+  // A new snapshot (access given back) opens it again.
+  store.apply(snap({ seq: 9 }))
+  assert.equal(store.selectThreadState('t').closed, null)
+})
+
+test('a history page from before a new snapshot is dropped', () => {
+  const store = createStore()
+  store.apply(snap())
+  const gen = store.selectThreadState('t').gen
+  store.apply(snap({ seq: 7 }))
+  assert.equal(store.applyHistory('t', { items: [{ id: 'old', pos: 0 }] }, 'c1', gen), false)
+  assert.equal(store.applyHistory('t', { items: [{ id: 'old', pos: 0 }] }, 'c1', store.selectThreadState('t').gen), true)
+})
+
+test('behind keeps the committed state and cursor, drops overlays', () => {
+  const store = createStore()
+  store.apply(snap())
+  store.apply({ type: 'thread.synced', threadId: 't', seq: 5 })
+  store.apply({ type: 'thread.stream', threadId: 't', itemId: 's1', itemType: 'assistant_message', pos: 2, rev: 4, text: 'part' })
+  store.apply({ type: 'thread.closed', threadId: 't', code: 'behind' })
+  const s = store.selectThreadState('t')
+  assert.equal(s.closed, null)
+  assert.equal(s.seq, 5)
+  assert.equal(s.synced, false)
+  assert.deepEqual(s.overlays, {})
+  assert.equal(store.selectTimeline('t').length, 1)
+})
+
+test('after a socket reopen, a stream that restarted at rev 1 shows (overlays were discarded, cursor kept)', () => {
+  const store = createStore()
+  store.apply(snap())
+  store.apply({ type: 'thread.synced', threadId: 't', seq: 5 })
+  store.apply({ type: 'thread.stream', threadId: 't', itemId: 's1', itemType: 'assistant_message', pos: 2, rev: 9, text: 'old text from before' })
+  store.disconnected()
+  let s = store.selectThreadState('t')
+  assert.deepEqual(s.overlays, {})
+  assert.equal(s.synced, false)
+  assert.equal(s.seq, 5)
+  // Without the discard, rev 1 would be ignored as older than rev 9.
+  store.apply({ type: 'thread.stream', threadId: 't', itemId: 's1', itemType: 'assistant_message', pos: 2, rev: 1, text: 'new' })
+  assert.equal(store.selectEntry('t', 's1').payload.text, 'new')
+})

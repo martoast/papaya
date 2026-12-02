@@ -1,7 +1,14 @@
 import { defineConfig } from 'vite'
 import tailwindcss from '@tailwindcss/vite'
 
-export default defineConfig({
+// The chat's fixture mode (?chat-fixture=…, src/chat/devFixture.js) exists
+// only in a test build (`npm run build:test`, mode chat-test) and in the dev
+// server. In a production build the flag is false, the branch in main.js is
+// removed, and no fixture or mock code is emitted (scripts/check-dist.mjs).
+export default defineConfig(({ mode }) => ({
+  define: {
+    __PAPAYA_CHAT_FIXTURES__: JSON.stringify(mode === 'chat-test' || mode === 'development'),
+  },
   plugins: [tailwindcss()],
   // The chat views (src/chat/**/*.jsx) are Preact components. esbuild compiles
   // their JSX to calls into preact/jsx-runtime; no plugin and no eval needed.
@@ -23,4 +30,4 @@ export default defineConfig({
       '/ws': { target: 'ws://localhost:8080', ws: true },
     },
   },
-})
+}))

@@ -48,7 +48,7 @@ export function createScroller({ el, content, spacer, onJump, rowSelector = '[da
   let anchor = null // { key, offset } while released
   let jumpTimer = null
   let jumpShown = false
-  let writing = false // ignore the scroll event our own write causes
+  let lastWrite = null // the scrollTop our last write set, until its event arrives
 
   const top = (row) => row.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop
   const maxTop = () => Math.max(0, el.scrollHeight - el.clientHeight)
@@ -56,8 +56,8 @@ export function createScroller({ el, content, spacer, onJump, rowSelector = '[da
   const setTop = (value) => {
     const v = Math.max(0, Math.min(value, maxTop()))
     if (Math.abs(el.scrollTop - v) < 1) return
-    writing = true
     el.scrollTop = v
+    lastWrite = el.scrollTop
   }
 
   const showJump = (show) => {
@@ -127,17 +127,25 @@ export function createScroller({ el, content, spacer, onJump, rowSelector = '[da
     }
   }
 
+  // The event of our own write is recognised by its value, never by a flag: it
+  // must not re-capture the anchor, because rows above may already have laid
+  // out at their real size and moved the reading line (the next resize
+  // correction would then keep the wrong line). A flag skipping "the next
+  // event" could instead swallow the person's own scroll when a write fired
+  // no event. Both were seen in review; any other position is the person's.
   const onScroll = () => {
-    if (writing) {
-      writing = false
+    if (lastWrite !== null && Math.abs(el.scrollTop - lastWrite) < 1) {
+      lastWrite = null
       return
     }
+    lastWrite = null
     const end = atEnd(el)
     if (!end) {
       pinned = null
       setSpacer(0)
     }
     following = end
+    el.dataset.following = String(end)
     showJump(!end)
     if (!end) captureAnchor()
   }
@@ -164,6 +172,7 @@ export function createScroller({ el, content, spacer, onJump, rowSelector = '[da
     /** Back to the end; the jump button hides at once. */
     scrollToEnd() {
       following = true
+      el.dataset.following = 'true'
       pinned = null
       anchor = null
       showJump(false)

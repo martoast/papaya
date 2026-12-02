@@ -123,6 +123,9 @@
   color: var(--chat-text-muted);
 }
 
+.chat-closed {
+  color: var(--chat-text-muted);
+}
 .chat-empty {
   color: var(--chat-text-muted);
 }
@@ -207,7 +210,10 @@
 .chat-toggle:focus-visible,
 .chat-link:focus-visible,
 .chat-jump:focus-visible,
-.chat-retry:focus-visible {
+.chat-retry:focus-visible,
+.chat-path:focus-visible,
+.chat-banner-close:focus-visible,
+.chat-md a:focus-visible {
   outline: 2px solid var(--chat-status-answer);
   outline-offset: 1px;
 }
@@ -238,18 +244,49 @@
 .chat-retry {
   color: var(--chat-text-muted);
 }
+.chat-body-slot {
+  position: relative;
+  min-height: 1.75rem; /* the same in every phase: loading, failed, ready */
+}
 .chat-loading {
-  min-height: 1rem;
+  position: absolute;
+  top: 0.25rem;
+  left: 1.25rem;
+  height: 0;
+  overflow: visible;
   font-size: 11px;
   color: var(--chat-text-muted);
 }
 
-/* Touch: hit areas of at least 44 px (14.10). */
+/* Touch: every control is at least 44 x 44 CSS px (14.10, checklist 24).
+   Controls grow rather than reaching out with invisible margins, so no two
+   hit areas overlap; inline ones (file chips, links that are buttons) become
+   inline boxes in their line. Links inside running text are the inline
+   exception (WCAG 2.5.8) and keep the text's line height. */
 @media (pointer: coarse) {
-  .chat-toggle,
-  .chat-link,
-  .chat-jump {
+  .chat-toggle {
     min-height: 44px;
+  }
+  .chat-link,
+  .chat-retry,
+  .chat-jump,
+  .chat-code-btn,
+  .chat-path,
+  .chat-banner-close,
+  .chat-fold-more {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 44px;
+    min-height: 44px;
+    vertical-align: middle;
+  }
+  .chat-path {
+    padding: 0 0.25rem;
+  }
+  .chat-code-head {
+    padding-top: 0;
+    padding-bottom: 0;
   }
 }
 
@@ -892,6 +929,7 @@
   }
   .chat-btn,
   .chat-pick select {
+    min-width: 44px;
     min-height: 44px;
   }
 }
@@ -968,6 +1006,14 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  /* style.css shortens every transition to 0.01 ms under reduced motion,
+     which still makes one for any property change of any element (the
+     timeline's spacer height, for example). In the chat, nothing transitions. */
+  .chat *,
+  .chat *::before,
+  .chat *::after {
+    transition-property: none !important;
+  }
   .chat-block-new,
   .chat-row-new,
   .chat-jump,

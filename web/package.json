@@ -6,6 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "build:test": "vite build --mode chat-test",
+    "check:dist": "node scripts/check-dist.mjs dist",
     "preview": "vite preview",
     "test": "playwright test",
     "test:headed": "playwright test --headed",

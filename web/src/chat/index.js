@@ -41,7 +41,17 @@ function attach(socket) {
   let entry = attached.get(socket)
   if (!entry) {
     const store = createStore()
-    socket.listen(store.apply)
+    socket.listen((frame) => {
+      store.apply(frame)
+      // A subscriber that fell behind asks again from its committed cursor.
+      if (frame?.type === 'thread.closed' && frame.code === 'behind' && entry.holders.has(frame.threadId)) {
+        socket.subscribeThread(frame.threadId, () => store.selectThreadState(frame.threadId)?.seq)
+      }
+    })
+    // Streaming overlays never survive a closed or reopening socket (12 R2).
+    socket.watchState((state) => {
+      if (state !== 'open') store.disconnected()
+    })
     const drafts = sharedDrafts()
     const outbox = createOutbox({ socket, store, onRefused: (threadId, text, reason) => drafts.restore(threadId, text, reason) })
     entry = { store, holders: new Map(), outbox, drafts }
@@ -76,7 +86,7 @@ export function mountChat(container, { socket, threadId, loadItem = fetchItem, l
   render(h(ChatThread, { store, threadId, loadItem, loadHistory, socket, outbox, drafts }), container)
 
   let mounted = true
-  return () => {
+  const unmount = () => {
     if (!mounted) return
     mounted = false
     render(null, container)
@@ -89,4 +99,11 @@ export function mountChat(container, { socket, threadId, loadItem = fetchItem, l
     socket.unsubscribeThread(threadId)
     store.forget(threadId)
   }
+  /** Re-creates the view only (subscription and store kept), as a navigation would. */
+  unmount.remount = () => {
+    if (!mounted) return
+    render(null, container)
+    render(h(ChatThread, { store, threadId, loadItem, loadHistory, socket, outbox, drafts }), container)
+  }
+  return unmount
 }

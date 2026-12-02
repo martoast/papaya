@@ -49,24 +49,35 @@ export function WithBody({ entry, children }) {
     }
     let live = true
     setState({ phase: 'loading' })
+    const gen = ctx.store.selectThreadState(ctx.threadId)?.gen
+    // A body that arrives after the thread was closed or replaced is dropped.
+    const current = () => live && ctx.store.selectThreadState(ctx.threadId)?.gen === gen
     ctx.loadItem(entry.id).then(
-      (item) => live && setState({ phase: 'ready', item: { ...entry, ...item, bodyOmitted: false } }),
-      () => live && setState({ phase: 'failed' }),
+      (item) => current() && setState({ phase: 'ready', item: { ...entry, ...item, bodyOmitted: false } }),
+      () => current() && setState({ phase: 'failed' }),
     )
     return () => {
       live = false
     }
   }, [entry, attempt])
   const loading = useDelayed(state.phase === 'loading' ? 'Loading…' : null)
-  if (state.phase === 'ready') return children(state.item)
-  if (state.phase === 'failed') {
-    return (
-      <button type="button" class="chat-retry" onClick={() => setAttempt((n) => n + 1)}>
-        Couldn't load. Click to retry.
-      </button>
-    )
-  }
-  return <div class="chat-loading">{loading ?? ''}</div>
+  // The slot reserves the same height whatever its phase, and "Loading…" is
+  // an overlay inside it: the status appearing or going never moves anything (14.3).
+  return (
+    <div class="chat-body-slot" data-phase={state.phase}>
+      {state.phase === 'ready' ? children(state.item) : null}
+      {state.phase === 'failed' ? (
+        <button type="button" class="chat-retry" onClick={() => setAttempt((n) => n + 1)}>
+          Couldn't load. Click to retry.
+        </button>
+      ) : null}
+      {state.phase === 'loading' && loading ? (
+        <div class="chat-loading" role="status">
+          {loading}
+        </div>
+      ) : null}
+    </div>
+  )
 }
 
 /** The button that opens and closes a fold, group or detail. */

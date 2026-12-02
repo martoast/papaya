@@ -56,6 +56,7 @@ export function modelOptions(current) {
 
 const selectThread = (store, id) => store.selectThread(id)
 const selectRuns = (store, id) => store.selectThreadState(id)?.runs ?? EMPTY
+const selectClosed = (store, id) => store.selectThreadState(id)?.closed ?? null
 
 const coarse = () => globalThis.matchMedia?.('(pointer: coarse)').matches === true
 const clockTime = (ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
@@ -105,6 +106,7 @@ export function Composer({ store, threadId, socket, outbox, drafts }) {
   const runs = useThreadValue(store, threadId, selectRuns)
   const socketState = useSocketState(socket)
   const pending = useOutbox(outbox, threadId)
+  const closed = useThreadValue(store, threadId, selectClosed)
 
   const [text, setText] = useState(() => drafts.get(threadId))
   const [error, setError] = useState('')
@@ -174,7 +176,7 @@ export function Composer({ store, threadId, socket, outbox, drafts }) {
   }
 
   const send = () => {
-    if (Date.now() < guardUntil.current) return
+    if (closed || Date.now() < guardUntil.current) return
     const value = text.replace(/\s+$/, '')
     if (!value.trim()) return
     setError('')
@@ -323,6 +325,7 @@ export function Composer({ store, threadId, socket, outbox, drafts }) {
           value={text}
           placeholder={placeholder}
           aria-label={`Message ${name}`}
+          disabled={closed !== null}
           onInput={onInput}
           onKeyDown={onKeyDown}
           data-composer=""

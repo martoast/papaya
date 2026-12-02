@@ -1060,13 +1060,16 @@ el('settings').addEventListener('click', async () => {
   if (first && tabs.size === 0) openOn(first)
 })
 
-// Development only: ?chat-fixture=<name> opens one chat tab playing a recorded
-// fixture instead of the normal start (src/chat/devFixture.js). The chat code
-// is loaded only then.
-const chatParams = new URLSearchParams(location.search)
-if (chatParams.has('chat-fixture')) {
+// Test builds only: ?chat-fixture=<name> opens a chat tab playing a recorded
+// fixture (src/chat/devFixture.js), instead of the normal start or, with
+// &chat-shell=1, beside it. __PAPAYA_CHAT_FIXTURES__ is a build-time constant
+// (vite.config.js): false in a production build, where this branch and the
+// fixture code are not emitted at all.
+// eslint-disable-next-line no-undef
+if (__PAPAYA_CHAT_FIXTURES__ && new URLSearchParams(location.search).has('chat-fixture')) {
+  const chatParams = new URLSearchParams(location.search)
   import('./chat/devFixture.js')
-    .then((m) => m.openFixtureTab(tabs, chatParams))
+    .then((m) => m.openFixtureTab(tabs, chatParams, { start }))
     .catch((err) => notice(err.message, 'error'))
 } else {
   start()

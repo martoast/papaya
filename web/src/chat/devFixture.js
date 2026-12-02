@@ -7,12 +7,16 @@
 // The mock is exposed as window.papayaChatMock so a test can answer an
 // `_expect` point (mock.send(...)) and read mock.mismatches; the Markdown
 // render counter as window.papayaChatStats. `?chat-fixture=big-2000` opens a
-// synthetic thread of about 2,000 rows.
+// synthetic thread of about 2,000 rows (at most 5,000), `&chat-history=<turns>`
+// keeps only the newest turns in its snapshot, and window.papayaChatDev has
+// remount() and itemDelayMs for the lifecycle and loading tests.
 
 import { createMockSocket } from './mockSocket.js'
 import { ChatTab } from './tab.js'
 import { markdownStats } from './markdown/Markdown.jsx'
 import { bigThread } from './devBigThread.js'
+
+const MAX_BIG_ROWS = 5000
 
 const fixtures = import.meta.glob('./fixtures/*.json', { import: 'default' })
 
@@ -22,18 +26,31 @@ const fixtures = import.meta.glob('./fixtures/*.json', { import: 'default' })
  * @param {URLSearchParams} params  The page's query.
  * @returns {Promise<void>} rejects with a message when the fixture does not exist
  */
-export async function openFixtureTab(tabs, params) {
+export async function openFixtureTab(tabs, params, { start } = {}) {
+  // &chat-shell=1: the normal start too, so terminal tabs and the chat tab coexist.
+  if (params.get('chat-shell') === '1') start?.()
   const name = params.get('chat-fixture') ?? ''
-  // big-<rows>: the synthetic long thread for the scrolling test.
-  const big = name.match(/^big-(\d{1,5})$/)
-  const load = big ? async () => bigThread(Number(big[1])) : /^[a-z0-9-]+$/.test(name) ? fixtures[`./fixtures/${name}.json`] : undefined
+  // big-<rows>: the synthetic long thread for the scrolling test, at most 5,000 rows.
+  const big = name.match(/^big-(\d{1,4})$/)
+  if (big && Number(big[1]) > MAX_BIG_ROWS) throw new Error(`big-<rows> is at most ${MAX_BIG_ROWS}`)
+  const history = Number(params.get('chat-history') ?? 0)
+  const synthetic = big ? bigThread(Number(big[1]), { snapshotTurns: Number.isFinite(history) ? Math.min(history, MAX_BIG_ROWS) : 0 }) : null
+  const load = synthetic ? async () => synthetic.fixture : /^[a-z0-9-]+$/.test(name) ? fixtures[`./fixtures/${name}.json`] : undefined
   if (!load) throw new Error(`no chat fixture named "${name}"`)
   const fixture = await load()
   window.papayaChatStats = markdownStats
 
   const socket = createMockSocket({ fixture, realtime: params.get('chat-realtime') !== '0' })
   window.papayaChatMock = socket
-  tabs.registerKind('chat', (session, callbacks) => new ChatTab(session, { ...callbacks, socket }))
+  // Test hooks: re-create the view, and slow the body loader down.
+  const dev = { itemDelayMs: 0, remount: () => tabs.get(`chat-fixture-${name}`)?.remount() }
+  window.papayaChatDev = dev
+  const delayed = (fn) => async (...args) => {
+    if (dev.itemDelayMs) await new Promise((r) => setTimeout(r, dev.itemDelayMs))
+    return fn(...args)
+  }
+  const loaders = synthetic ? { loadItem: delayed(synthetic.loadItem), loadHistory: synthetic.loadHistory } : {}
+  tabs.registerKind('chat', (session, callbacks) => new ChatTab(session, { ...callbacks, socket, ...loaders }))
 
   // A thread fixture starts with its snapshot. The shell fixture has none: its
   // tab shows the first listed thread, which never loads (the sidebar that
