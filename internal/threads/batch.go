@@ -93,6 +93,14 @@ type batch struct {
 	expect  []string       // requests that must still be undecided (12 T6)
 	expProc string         // the process every expected request must belong to
 	receipt *store.Receipt // the browser command this batch carries out (12 R1)
+	policy  int64          // the policy version its caller was authorised under; 0: none
+
+	// notAfter is the last moment the batch may commit (store.Batch.NotAfter):
+	// the end of the person session whose authority decided it; 0: none.
+	notAfter int64
+	// gated: the commit passes Config.CommitGate (a command's batch).
+	gated bool
+
 	advance *int64
 	streams []agent.StreamUpdate
 	maxPos  int64
@@ -755,8 +763,7 @@ func (a *actor) commit(b *batch) error {
 	sb := store.Batch{
 		ThreadPatch: patch, Outbox: b.outbox, Audit: b.audit,
 		ExpectPending: b.expect, ExpectProc: b.expProc, Receipt: b.receipt, OutboxStates: b.states,
-		// ExpectPolicy stays 0: this slice does not authorise callers against
-		// a policy version. The policy gate is a later package.
+		ExpectPolicy: b.policy, NotAfter: b.notAfter,
 	}
 	for _, e := range b.order {
 		var payload any
@@ -812,7 +819,13 @@ func (a *actor) commit(b *batch) error {
 	if advance > a.thread.RunnerSeq {
 		sb.AdvanceRunnerSeq = &advance
 	}
-	evs, err := a.store().CommitBatch(a.ctx, a.id, sb)
+	var evs []agent.Event
+	var err error
+	if b.gated {
+		evs, err = a.m.gatedCommit(a.ctx, a.id, sb)
+	} else {
+		evs, err = a.store().CommitBatch(a.ctx, a.id, sb)
+	}
 	if err != nil {
 		return err
 	}

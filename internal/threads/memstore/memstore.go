@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/store"
@@ -48,6 +49,9 @@ type Store struct {
 	// pruned is, per thread, the highest event sequence PruneEventsBefore has
 	// removed. A replay from below it may have lost events (12 R2).
 	pruned map[string]int64
+	// now is the store's clock, unix milliseconds, for Batch.NotAfter; nil
+	// uses the system clock (SetNow).
+	now func() int64
 }
 
 type receiptKey struct{ principal, clientID string }
@@ -69,6 +73,23 @@ func New() *Store {
 		reads:       map[string]map[string]int64{},
 		pruned:      map[string]int64{},
 	}
+}
+
+// SetNow sets the store's clock (unix milliseconds), read inside CommitBatch
+// for Batch.NotAfter. Nil restores the system clock. Give it the clock the
+// thread manager uses.
+func (s *Store) SetNow(now func() int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.now = now
+}
+
+// clockLocked reads the store's clock. The caller holds s.mu.
+func (s *Store) clockLocked() int64 {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now().UnixMilli()
 }
 
 // Close implements store.Store. There is nothing to release.
@@ -304,7 +325,10 @@ func moved(kind, id, have, want string) error {
 //   - a non-zero ExpectPolicy must equal the current policy version;
 //   - a Receipt whose (principal, client id) is already stored fails.
 //
-// Each of these fails with store.ErrConflict.
+// Each of these fails with store.ErrConflict. Last, a non-zero NotAfter
+// earlier than the store's clock (SetNow) fails the batch with
+// store.ErrExpired; equal is allowed. The clock is read with the checks and
+// once more just before the batch is applied.
 //
 // Outbox: new rows are stored in state pending (an empty State means
 // pending; any other initial state fails with store.ErrConflict). An
@@ -455,6 +479,16 @@ func (s *Store) CommitBatch(_ context.Context, threadID string, b store.Batch) (
 		}
 	}
 
+	// The deadline again, after every check of the batch and immediately
+	// before it is applied, as the SQLite store does before its commit: the
+	// last point at which the batch can still be refused whole. The apply
+	// below is memory writes under s.mu, with no clock read between.
+	if b.NotAfter != 0 {
+		if now := s.clockLocked(); now > b.NotAfter {
+			return nil, fmt.Errorf("%w: now %d is after %d at the commit", store.ErrExpired, now, b.NotAfter)
+		}
+	}
+
 	// Everything is valid: apply.
 	for _, it := range items {
 		s.items[it.ID] = it
@@ -498,6 +532,11 @@ func (s *Store) checkExpectations(threadID string, b store.Batch) error {
 		}
 		if b.ExpectProc != "" && r.Proc != b.ExpectProc {
 			return fmt.Errorf("%w: request %q belongs to agent process %q, not %q", store.ErrConflict, id, r.Proc, b.ExpectProc)
+		}
+	}
+	if b.NotAfter != 0 {
+		if now := s.clockLocked(); now > b.NotAfter {
+			return fmt.Errorf("%w: now %d is after %d", store.ErrExpired, now, b.NotAfter)
 		}
 	}
 	return nil

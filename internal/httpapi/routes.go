@@ -74,6 +74,9 @@ type Server struct {
 	// sceneStatus is what browsers last reported about each scene they ran.
 	statusMu    sync.Mutex
 	sceneStatus map[string]sceneStatus
+	// chat is the chat interface. It is nil when chat is switched off, and
+	// then none of its routes exist.
+	chat *Chat
 }
 
 func New(h *hub.Hub, auth *tsnode.Auth, status Statuser, static fs.FS, opts Options) *Server {
@@ -129,6 +132,12 @@ func (s *Server) Handler() http.Handler {
 	protected.HandleFunc("DELETE /api/voice/key", s.adminOnly(s.deleteVoiceKey))
 	s.setupRoutes(protected)
 	s.themeRoutes(protected)
+	var app http.Handler = protected
+	if s.chat != nil {
+		s.chatRoutes(protected)
+		// Saving the team or the machines is a policy change for chat.
+		app = s.chatPolicyBarrier(protected)
+	}
 	protected.Handle("/", s.staticHandler())
 
 	root := http.NewServeMux()
@@ -136,7 +145,7 @@ func (s *Server) Handler() http.Handler {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Write([]byte("ok"))
 	})
-	root.Handle("/", s.auth.Middleware(protected))
+	root.Handle("/", s.auth.Middleware(app))
 
 	// Order matters. The CSRF guard sits outside the identity check so a
 	// cross-origin request is refused before it can act on the caller's ambient
