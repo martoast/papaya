@@ -15,7 +15,8 @@ the server is exactly what it was.
 | `internal/httpapi/chat_caller.go` | `agent.Caller` construction (T1), person sessions, `/api/chat/session`, `/api/chat/devices`. |
 | `internal/httpapi/chat_nodes.go` | Worker detection by tailnet node id, canonical machine names. |
 | `internal/httpapi/chat_http.go` | Visibility (T2), `POST/GET /api/threads`, history, items. |
-| `internal/httpapi/chat_ws.go` | `/ws/chat`: per-frame caller, subscriptions, the sidebar poller. |
+| `internal/httpapi/chat_ws.go` | `/ws/chat`: per-frame caller, subscriptions, the sidebar poller, `command.status`, the hello frame's `approveHere`. |
+| `internal/httpapi/chat_caps.go` | `HelloFrame`, `ChatCapabilities`, the pilot switches (`pilotPlanMode`, `pilotSteer`, `pilotModels`) and `unavailable`, the hub's refusal of what they switch off. |
 | `internal/httpapi/routes.go` | Registers the chat routes only when a `Chat` is enabled. |
 | `cmd/papaya/main.go` | `enableChat`: nothing at all unless `cfg.Chat`. |
 | tests | `internal/hub/socket_test.go`, `internal/setup/devices_test.go`, `internal/tsnode/auth_test.go` (one test), `internal/config/config_test.go` (one test), `internal/httpapi/chat_*_test.go`, `cmd/papaya/main_test.go`. |
@@ -161,6 +162,91 @@ again with it restored).
    TestASessionCookieFromAnotherNodeIsRefused. Undo (no Origin check on
    threads; unbound `endSession`): fail.
 
+## Third pass: command status, no plan mode, capabilities
+
+Merged `origin/chat-core-b6` (thread manager: mode transitions, fences,
+`command.status` in `internal/agent/wire.go`). No conflicts, and nothing in
+this package had to change for it.
+
+Tests in `internal/httpapi/chat_caps_test.go`. The fixture now gives the chat
+and the manager a store that counts every write call (`countingStore`), and
+`dial` requires the first frame of a connection to be a strictly decoded
+hello.
+
+1. **`command.status`.** Answered by the read loop with one ack: the
+   receipt's ack as the manager stored it (`threads.receiptOf` stores the
+   whole `agent.Ack` as JSON, so decoding gives every field back), looked up
+   with `GetReceipt(caller.Login, clientId)`; otherwise `{ok:false,
+   code:"unknown", error:"no record of this command"}`. Another login's id
+   answers the same. A store read error answers `busy`. Tests:
+   TestCommandStatusGivesBackTheFirstAck (a send that started a run, a
+   carried-out answer, an `already_answered` refusal with `by`, all compared
+   whole, also from a second socket),
+   TestCommandStatusIsUnknownForOthersAndWritesNothing (a rename and a
+   manager-refused send compared whole; a never-sent id twice and two of
+   another login's ids answer unknown; write calls and events counted before
+   and after; no receipt for the asked ids).
+2. **No plan mode in the pilot.** `planModeAvailable()` (chat_caps.go) is
+   the one check: `POST /api/threads` with `permMode: plan` answers 422
+   `{"error":"plan mode is not available yet"}` before the caller, the
+   account or the manager are touched; `thread.set` with `permMode: plan`
+   answers `{ok:false, code:"invalid", error:"plan mode is not available
+   yet"}` before the thread is looked up. Test: TestThePilotRefusesPlanMode
+   (both entry points; no write call, no event, no receipt, threads
+   unchanged; hello says `planMode: false`).
+3. **Capabilities.** The first frame of every connection is `{"type":
+   "hello", "capabilities": {...}}`, sent before any other goroutine of the
+   socket starts. `commandStatus` true; `planMode` from
+   `planModeAvailable()`; `steer` = Claude adapter `Capabilities().Steer`
+   AND `pilotSteer` (false); `queueEdit` false (the manager refuses
+   queue.edit); `attachments` false (no upload route, the manager refuses
+   them); `approveHere` = `caller.MayApprove(now)`; `models` from
+   `pilotModels`, the one list, until the catalog of document 11. Every
+   caller rebuild of the socket (each frame, each queued command, each
+   resubscription) and a 30 s ticker (`ChatOptions.NewCapsTicker`)
+   recompute `approveHere`; a change sends a new hello. Rebuilds are
+   numbered so a slow one cannot overwrite a newer answer. The hub refuses
+   what the hello switches off, as `invalid`, before the manager and
+   without a receipt: steer sends, `queue.edit`, sends with attachments, and
+   plan mode. Tests: TestEveryConnectionStartsWithHello (five callers, whole
+   frame compared, no second hello without a change),
+   TestApproveHereFollowsTheCallerOnAnOpenSocket (an enrolled device made a
+   machine and back, then its session expiring: each a new hello on the
+   ticker; an unticked socket learns the expiry on its next frame, before
+   the answer; a tick with no change sends nothing),
+   TestUnavailableCommandsAreRefusedAsInvalid (steer, queue.edit,
+   attachments: exact acks, no write, no event, no receipt; a plain send
+   still works).
+
+**Proposed addition to `internal/agent/wire.go`** (the contract owner's
+file; the hub defines it locally as `httpapi.HelloFrame` until then):
+
+```go
+// FrameHello is the first frame of every /ws/chat connection, and is sent
+// again when its content changes.
+FrameHello = "hello"
+
+// HelloFrame says what the hub supports for this caller on this connection.
+type HelloFrame struct {
+	Type         string       `json:"type"` // FrameHello
+	Capabilities Capabilities `json:"capabilities"`
+}
+
+// Capabilities: the browser offers only what is true here.
+type Capabilities struct {
+	CommandStatus bool     `json:"commandStatus"`
+	PlanMode      bool     `json:"planMode"`
+	Steer         bool     `json:"steer"`
+	QueueEdit     bool     `json:"queueEdit"`
+	Attachments   bool     `json:"attachments"`
+	ApproveHere   bool     `json:"approveHere"`
+	Models        []string `json:"models"`
+}
+```
+
+and `"unknown"` added to the `Ack.Code` comment (the answer of
+`command.status` with no receipt).
+
 ## Commands and results
 
 The required command, three times in a row after the last commit, all exit
@@ -187,6 +273,23 @@ The undo checks used the same container form with `go test -race -run
 real tailnet) and were not run.
 
 ## Known limits
+
+- **A session minted after a socket opened does not reach that socket.**
+  The socket's credential is the cookie of its upgrade request; taking any
+  live session of the same login and node instead would let any program on
+  the device (which can set any Origin) approve. `approveHere` therefore
+  turns true on an open socket only when its own session becomes usable
+  again (its device stops being a worker); after minting, the page must
+  reconnect, and the new connection's hello says true.
+- **`command.status` knows only what the manager decided.** A command the
+  hub refused before the manager (missing or hidden thread, an unavailable
+  feature, a busy socket), a `busy` answer, and a receipt older than the
+  store keeps (24 h) all answer `unknown`. The hub's own refusals are
+  deterministic (the same command is refused the same way again), but the
+  browser cannot tell them from a lost command by status alone.
+- **`command.status` does not wait** for a command still running on the
+  same socket: asked too early, it answers `unknown` and the command's own
+  ack follows.
 
 - **Commands can still commit just after a revocation.** The manager leaves
   `Batch.ExpectPolicy` at 0 (`internal/threads/batch.go`), so a command whose
