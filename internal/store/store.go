@@ -18,6 +18,15 @@ var (
 	ErrConflict = errors.New("store: conflict")
 )
 
+// ReplayOutcome says whether a replay from a cursor is complete.
+type ReplayOutcome int
+
+const (
+	ReplayOK ReplayOutcome = iota
+	ReplayOverflow
+	ReplayPruned
+)
+
 // Snapshot is a thread at one sequence number.
 type Snapshot struct {
 	Seq           int64
@@ -73,6 +82,13 @@ type Batch struct {
 	AdvanceRunnerSeq *int64        // if non-nil, sets threads.runner_seq = max(runner_seq, *AdvanceRunnerSeq)
 	Outbox           []OutboxEntry // lines for the agent caused by this change
 	Audit            []AuditEntry
+	// ExpectPending lists stored request ids that must still be pending for
+	// this batch to apply. If any is not, nothing is applied and the error
+	// wraps ErrConflict. A decision on a request is committed with this set,
+	// in the same batch as its audit row and its outbox row, so the check and
+	// the change are one transaction and two answers can never both be
+	// recorded (docs/chat/12-review-resolutions.md T6).
+	ExpectPending []string
 }
 
 // Outbox states.
@@ -181,16 +197,20 @@ type Store interface {
 	// --- Requests ---
 	GetRequest(ctx context.Context, id string) (agent.Request, error)
 	ListPendingRequests(ctx context.Context, threadID string) ([]agent.Request, error)
-	// ResolveRequest atomically transitions a pending request to resolved/cancelled/expired.
-	// Returns resolved=false (and nil err) if another user or cancellation already won.
-	ResolveRequest(ctx context.Context, id, status, answerJSON, answeredBy string, resolvedAt int64) (resolved bool, err error)
 
 	// --- Events (replay buffer) ---
 	AppendEvent(ctx context.Context, ev agent.Event) (agent.Event, error)
-	// ListEventsAfter returns events for threadID (or all threads if threadID == "")
-	// with seq > afterSeq. overflow is true if count > maxCount or payload > maxBytes,
-	// signaling the caller to send a snapshot instead.
-	ListEventsAfter(ctx context.Context, threadID string, afterSeq int64, maxCount, maxBytes int) (events []agent.Event, overflow bool, err error)
+	// ListEventsAfter returns the events of threadID ("" = all threads) with
+	// seq > afterSeq, in order. Replay has three outcomes, and a caller must
+	// tell them apart:
+	//   - ReplayOK: events is everything after the cursor (possibly empty: the
+	//     cursor is current);
+	//   - ReplayOverflow: there are more than maxCount events or maxBytes of
+	//     payload; send a snapshot;
+	//   - ReplayPruned: the cursor is older than what is still kept, so events
+	//     after it may be missing; send a snapshot. An empty result must never
+	//     be mistaken for this.
+	ListEventsAfter(ctx context.Context, threadID string, afterSeq int64, maxCount, maxBytes int) (events []agent.Event, outcome ReplayOutcome, err error)
 	PruneEventsBefore(ctx context.Context, cutoffMs int64) (int64, error)
 
 	// --- Outbox: everything the hub sends to an agent (12 R1) ---

@@ -24,6 +24,9 @@ type callSite struct {
 	File string
 	Line int
 	Expr string
+	// FirstArg is the call's first argument when it is a string literal, with
+	// its quotes; empty otherwise.
+	FirstArg string
 }
 
 // findCalls walks the production source and reports every selector call whose
@@ -78,11 +81,17 @@ func findCalls(t *testing.T, names ...string) []callSite {
 
 				pos := fset.Position(call.Pos())
 				rel, _ := filepath.Rel(repo, pos.Filename)
-				found = append(found, callSite{
+				site := callSite{
 					File: filepath.ToSlash(rel),
 					Line: pos.Line,
 					Expr: exprString(sel),
-				})
+				}
+				if len(call.Args) > 0 {
+					if lit, ok := call.Args[0].(*ast.BasicLit); ok && lit.Kind == token.STRING {
+						site.FirstArg = lit.Value
+					}
+				}
+				found = append(found, site)
 				return true
 			})
 			return nil
@@ -145,6 +154,9 @@ func TestArchNoParseMultipartForm(t *testing.T) {
 // code would expose the terminal to the LAN.
 func TestArchNoNetListen(t *testing.T) {
 	for _, c := range findCalls(t, "Listen", "ListenAndServe", "ListenAndServeTLS", "ListenPacket") {
+		if runnerUnixSocket(c) {
+			continue
+		}
 		require.NotContainsf(t, c.Expr, "net.",
 			"%s:%d calls %s; the listener must come from the tsnet node so the "+
 				"server is unreachable from the host LAN",
@@ -152,6 +164,32 @@ func TestArchNoNetListen(t *testing.T) {
 		require.NotContainsf(t, c.Expr, "http.",
 			"%s:%d calls %s; serve on the tsnet listener instead",
 			c.File, c.Line, c.Expr)
+	}
+}
+
+// runnerUnixSocket is the one listener allowed outside the tsnet node: the
+// runner, a separate program that lives on a target machine and never serves
+// the network, listens on a unix socket in its own private directory so the
+// hub's attach command can reach it. The exemption is exact: that program
+// only, net.Listen only, and only when the network is the literal "unix". A
+// TCP listener there, or a network chosen at run time, still fails.
+func runnerUnixSocket(c callSite) bool {
+	return strings.HasPrefix(c.File, "cmd/papaya-runner/") && c.Expr == "net.Listen" && c.FirstArg == `"unix"`
+}
+
+func TestArchRunnerUnixSocketExemptionIsExact(t *testing.T) {
+	allowed := callSite{File: "cmd/papaya-runner/daemon.go", Expr: "net.Listen", FirstArg: `"unix"`}
+	require.True(t, runnerUnixSocket(allowed))
+	for name, c := range map[string]callSite{
+		"a TCP listener in the runner":    {File: "cmd/papaya-runner/daemon.go", Expr: "net.Listen", FirstArg: `"tcp"`},
+		"a network chosen at run time":    {File: "cmd/papaya-runner/daemon.go", Expr: "net.Listen"},
+		"a unix socket in the hub":        {File: "cmd/papaya/main.go", Expr: "net.Listen", FirstArg: `"unix"`},
+		"a unix socket in a library":      {File: "internal/runner/client.go", Expr: "net.Listen", FirstArg: `"unix"`},
+		"a packet listener in the runner": {File: "cmd/papaya-runner/daemon.go", Expr: "net.ListenPacket", FirstArg: `"unix"`},
+		"an http server in the runner":    {File: "cmd/papaya-runner/daemon.go", Expr: "http.ListenAndServe", FirstArg: `"unix"`},
+		"a look-alike directory":          {File: "cmd/papaya-runner-extra/x.go", Expr: "net.Listen", FirstArg: `"unix"`},
+	} {
+		require.Falsef(t, runnerUnixSocket(c), "%s must not be exempt", name)
 	}
 }
 
