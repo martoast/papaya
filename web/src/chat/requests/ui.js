@@ -9,11 +9,27 @@ import { initQuestion, pick, type, next, isLast, answers } from './question.js'
 /** How long a single-choice pick stays visible before the next question (04 4.7). */
 export const ADVANCE_AFTER_MS = 250
 
-/** @param {{socket: object, newClientId?: () => string, timers?: {setTimeout: Function, clearTimeout: Function}}} o */
-export function createRequestsUi({ socket, newClientId, timers = globalThis }) {
+/**
+ * @param {{socket: object, store?: object, newClientId?: () => string, timers?: {setTimeout: Function, clearTimeout: Function}}} o
+ *   store: read at the final send boundary, so nothing is answered for a
+ *   request no longer pending or a thread that was closed.
+ */
+export function createRequestsUi({ socket, store = null, newClientId, timers = globalThis }) {
   const responder = createResponder({ socket, ...(newClientId ? { newClientId } : {}) })
   const questions = new Map() // requestId -> question state
   const advance = new Map() // requestId -> timer
+  const threadOf = new Map() // requestId -> threadId, for dropping a closed thread's work
+
+  // The final send boundary: the request must still be pending in a thread
+  // that is still open, as the store says now (not as a timer remembered it).
+  const live = (request) => {
+    if (!store) return true
+    const threadId = request.threadId ?? threadOf.get(request.id)
+    const state = threadId ? store.selectThreadState(threadId) : null
+    if (!state || state.closed) return false
+    return store.selectRequest(threadId, request.id)?.status === 'pending'
+  }
+  const respond = (request, body, kind) => (live(request) ? responder.respond(request.id, body, kind) : Promise.resolve(false))
   const listeners = new Set()
   const notify = () => {
     for (const fn of [...listeners]) fn()
@@ -21,6 +37,7 @@ export function createRequestsUi({ socket, newClientId, timers = globalThis }) {
   responder.subscribe(notify)
 
   const question = (request) => {
+    if (request.threadId) threadOf.set(request.id, request.threadId)
     let s = questions.get(request.id)
     if (!s) {
       s = initQuestion(request.payload?.questions)
@@ -34,7 +51,7 @@ export function createRequestsUi({ socket, newClientId, timers = globalThis }) {
   }
   const submit = (request) => {
     const a = answers(question(request))
-    if (a) return responder.respond(request.id, { answers: a }, 'question')
+    if (a) return respond(request, { answers: a }, 'question')
     return Promise.resolve(false)
   }
   const forward = (request) => {
@@ -51,7 +68,7 @@ export function createRequestsUi({ socket, newClientId, timers = globalThis }) {
     /** Allow, allow for the session, or deny (with the person's words as feedback). */
     decide(request, decision, feedback = '') {
       const body = { decision, ...(feedback ? { feedback } : {}) }
-      return responder.respond(request.id, body, request.kind === 'question' ? 'question' : 'approval')
+      return respond(request, body, request.kind === 'question' ? 'question' : 'approval')
     },
 
     /** Keys 1 to 9 and the option buttons. A single-choice pick moves on after a short pause. */
@@ -83,6 +100,19 @@ export function createRequestsUi({ socket, newClientId, timers = globalThis }) {
     back(request) {
       const s = question(request)
       if (s.step > 0) setQuestion(request.id, { ...s, step: s.step - 1 })
+    },
+
+    /** A closed thread (forbidden, not found): every timer and state of its requests goes. */
+    dropThread(threadId) {
+      for (const [id, t] of [...threadOf]) {
+        if (t !== threadId) continue
+        timers.clearTimeout(advance.get(id))
+        advance.delete(id)
+        questions.delete(id)
+        responder.settle(id)
+        threadOf.delete(id)
+      }
+      notify()
     },
 
     /** The request left pending: its local state goes. */

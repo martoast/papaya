@@ -35,6 +35,17 @@ export function createResponder({ socket, newClientId = () => crypto.randomUUID(
   const notify = () => {
     for (const fn of [...listeners]) fn()
   }
+  // A late ack for an answer whose outcome was unknown settles it: an ack is
+  // always the outcome of the command itself.
+  socket.listen?.((frame) => {
+    if (frame?.type !== 'ack') return
+    for (const [id, st] of states) {
+      if (!st.unknown || st.clientId !== frame.clientId) continue
+      if (frame.ok) set(id, { phase: 'sent', error: '', clientId: st.clientId, command: st.command, unknown: false })
+      else set(id, { phase: 'error', error: respondErrorText({ code: frame.code, ack: frame }), clientId: st.clientId, command: st.command, unknown: false, code: frame.code })
+    }
+  })
+
   const set = (id, next) => {
     if (next) states.set(id, next)
     else states.delete(id)
@@ -65,6 +76,12 @@ export function createResponder({ socket, newClientId = () => crypto.randomUUID(
           return false
         },
       )
+    },
+
+    /** Words for an answer whose outcome is not known yet, and which decision it was. */
+    pendingAnswer(requestId) {
+      const st = states.get(requestId)
+      return st?.unknown ? st.command : null
     },
 
     /** The request's answer state, or null. */

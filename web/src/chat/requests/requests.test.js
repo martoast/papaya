@@ -120,3 +120,55 @@ test('decide sends a decision, with feedback only when there is some', () => {
     { type: 'request.respond', requestId: 'b', decision: 'deny', feedback: 'Use npm ci.', clientId: 'k' },
   ])
 })
+
+import { createStore } from '../store.js'
+
+test('a pick whose timer fires after the thread closed sends nothing', () => {
+  const socket = fake()
+  const timers = manualTimers()
+  const store = createStore()
+  const req = { id: 'q_1', threadId: 't', kind: 'question', status: 'pending', payload: { questions: [Q[0]] } }
+  store.apply({ type: 'thread.snapshot', threadId: 't', seq: 1, thread: { id: 't' }, runs: [], items: [], requests: [req] })
+  const ui = createRequestsUi({ socket, store, timers, newClientId: () => 'k' })
+  ui.pick(req, 1) // the final answer: would submit after the pause
+  store.apply({ type: 'thread.closed', threadId: 't', code: 'forbidden' })
+  timers.run()
+  assert.equal(socket.sent.length, 0, 'closed before the timer: the boundary refuses')
+  // And the close path drops the work outright.
+  ui.pick(req, 0)
+  ui.dropThread('t')
+  timers.run()
+  assert.equal(socket.sent.length, 0)
+})
+
+test('nothing is answered for a request no longer pending', async () => {
+  const socket = fake()
+  const store = createStore()
+  const req = { id: 'a_1', threadId: 't', kind: 'command', status: 'resolved', payload: {} }
+  store.apply({ type: 'thread.snapshot', threadId: 't', seq: 1, thread: { id: 't' }, runs: [], items: [], requests: [req] })
+  const ui = createRequestsUi({ socket, store, newClientId: () => 'k' })
+  assert.equal(await ui.decide(req, 'allow'), false)
+  assert.equal(socket.sent.length, 0)
+})
+
+import { createSessionConfirm } from './session.js'
+
+test('confirm it is you: mint, reconnect, back to idle on the new hello; a refusal stays with its reason', async () => {
+  const capFns = new Set()
+  const socket = { watchCapabilities: (fn) => (capFns.add(fn), () => capFns.delete(fn)) }
+  let refreshed = 0
+  const calls = []
+  const ok = createSessionConfirm({ connection: { refresh: () => refreshed++ }, socket, fetchImpl: async (url, init) => (calls.push([url, init.method, init.body]), { ok: true, status: 204 }) })
+  assert.equal(await ok.confirm(), true)
+  assert.deepEqual(calls, [['/api/chat/session', 'POST', undefined]])
+  assert.equal(refreshed, 1)
+  assert.equal(ok.state.phase, 'reconnecting')
+  for (const fn of capFns) fn({ approval: 'here' })
+  assert.equal(ok.state.phase, 'idle')
+
+  const refused = createSessionConfirm({ connection: { refresh: () => refreshed++ }, socket, fetchImpl: async () => ({ ok: false, status: 403, json: async () => ({ error: 'This device is not enrolled.' }) }) })
+  assert.equal(await refused.confirm(), false)
+  assert.deepEqual(refused.state, { phase: 'refused', reason: 'This device is not enrolled.' })
+  assert.equal(await refused.confirm(), false, 'stays refused: no second request')
+  assert.equal(refreshed, 1)
+})

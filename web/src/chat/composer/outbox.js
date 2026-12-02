@@ -132,16 +132,21 @@ export function createOutbox({ socket, store, onRefused, storage = safeStorage()
       prune(threadId)
       return
     }
-    if (ack.code === 'unknown') {
-      // The hub holds no receipt: never arrived, or the receipt expired. It
-      // answered, so the person may now decide (send again, or edit).
-      update(threadId, clientId, { status: 'uncertain', answered: true })
-      return
-    }
-    // A stored refusal: it was not applied. The words go back.
+    // A refusal of the command itself (on time, late, or stored and found):
+    // it was not applied. The words go back.
     remove(threadId, clientId)
     socket.forgetCommand?.(clientId)
     onRefused(threadId, entry.text, sendErrorText({ code: ack.code, ack }))
+  }
+
+  // After a failed lookup: unknown again, asked again after a pause (and on
+  // every reconnect meanwhile).
+  const RETRY_MS = 5000
+  const retryLater = (entry) => {
+    update(entry.threadId, entry.clientId, { status: 'unknown' })
+    setTimeout(() => {
+      if (find(entry.clientId)?.status === 'unknown') reconcile(entry)
+    }, RETRY_MS)
   }
 
   // Ask the hub, when it can answer and the socket is open.
@@ -150,11 +155,19 @@ export function createOutbox({ socket, store, onRefused, storage = safeStorage()
     const cur = find(entry.clientId)
     if (!cur || (cur.status !== 'unknown' && cur.status !== 'checking')) return
     update(entry.threadId, entry.clientId, { status: 'checking' })
+    // A real ack that arrived meanwhile has settled the attempt: a lookup's
+    // answer then changes nothing (the real ack always wins, either order).
+    const stillAsking = () => find(entry.clientId)?.status === 'checking'
     socket.status(entry.clientId).then(
-      (ack) => settleWith(cur, ack),
+      (answer) => {
+        if (!stillAsking()) return
+        if (answer.state === 'found' && answer.ack) settleWith(cur, answer.ack)
+        else if (answer.state === 'none') update(entry.threadId, entry.clientId, { status: 'uncertain', answered: true })
+        else retryLater(entry) // "error": nothing is known; ask again later
+      },
       () => {
-        // No answer this time: still unknown; asked again on the next open.
-        if (find(entry.clientId)?.status === 'checking') update(entry.threadId, entry.clientId, { status: 'unknown' })
+        // No answer this time: still unknown; asked again later.
+        if (stillAsking()) retryLater(entry)
       },
     )
   }

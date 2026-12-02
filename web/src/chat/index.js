@@ -13,6 +13,7 @@ import { createOutbox } from './composer/outbox.js'
 import { createDrafts } from './composer/drafts.js'
 import { createRequestsUi } from './requests/ui.js'
 import { createConnection } from './connection.js'
+import { createSessionConfirm } from './requests/session.js'
 import { reachability } from '../connectivity.js'
 import './chat.css'
 
@@ -50,6 +51,7 @@ function attach(socket) {
       // A closed thread (forbidden, not found) keeps nothing it could act on.
       if (frame?.type === 'thread.closed' && (frame.code === 'forbidden' || frame.code === 'not_found')) {
         entry.outbox.dropThread(frame.threadId)
+        entry.requestsUi.dropThread(frame.threadId)
       }
       // A subscriber that fell behind asks again from its committed cursor.
       if (frame?.type === 'thread.closed' && frame.code === 'behind' && entry.holders.has(frame.threadId)) {
@@ -67,10 +69,12 @@ function attach(socket) {
       holders: new Map(),
       outbox,
       drafts,
-      requestsUi: createRequestsUi({ socket }),
+      requestsUi: createRequestsUi({ socket, store }),
       // One reconnect owner per socket, on the page's shared policy (connection.js).
       connection: createConnection({ socket, reachability }),
     }
+    // "Confirm it is you": mint a person session, then reconnect for a new hello.
+    entry.session = createSessionConfirm({ connection: entry.connection, socket })
     attached.set(socket, entry)
   }
   return entry
@@ -144,6 +148,7 @@ export function mountChat(container, { socket, threadId, loadItem = fetchItem, l
     requestsUi,
     unread: entry.unread,
     connection,
+    session: entry.session,
     loadItem,
     loadHistory,
     initialThreadId: threadId,

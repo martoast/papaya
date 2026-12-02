@@ -251,7 +251,7 @@ function connectionWords(phase, loaded, synced) {
   return null
 }
 
-export function Timeline({ store, threadId, loadItem = null, loadHistory = null, outbox = null, requestsUi = null, drafts = null, phase = 'open', caps = null }) {
+export function Timeline({ store, threadId, loadItem = null, loadHistory = null, outbox = null, requestsUi = null, drafts = null, phase = 'open', caps = null, session = null }) {
   // Send again and Edit on an uncertain attempt need the hub to answer command.status.
   const canDecide = caps?.commandStatus === true
   const pending = usePending(outbox, threadId)
@@ -303,11 +303,12 @@ export function Timeline({ store, threadId, loadItem = null, loadHistory = null,
       },
       loadItem,
       requestsUi,
-      approveHere: caps?.approveHere === true,
+      approval: caps?.approval ?? null,
+      session,
       // Keep planning and Deny take what the person typed as feedback.
       takeDraft: drafts ? () => drafts.take(threadId) : null,
     }),
-    [store, threadId, toggle, loadItem, requestsUi, drafts, caps?.approveHere],
+    [store, threadId, toggle, loadItem, requestsUi, drafts, caps?.approval, session],
   )
 
   const scrollEl = useRef(null)

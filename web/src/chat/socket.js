@@ -166,13 +166,15 @@ export function createSocket({
       const c = frame.capabilities && typeof frame.capabilities === 'object' ? frame.capabilities : {}
       setCaps(Object.freeze({ ...c, models: Object.freeze(Array.isArray(c.models) ? c.models.filter((m) => typeof m === 'string') : []) }))
     }
-    if (frame.type === 'ack') {
-      settle(frame)
+    // An ack with a client id is always the outcome of that command itself.
+    if (frame.type === 'ack') settle(frame)
+    // A lookup's answer is its own frame (wire.go CommandStatusFrame).
+    if (frame.type === 'command.status') {
       const waiter = statusWaiters.get(frame.clientId)
       if (waiter) {
         statusWaiters.delete(frame.clientId)
         clock.clearTimeout(waiter.timer)
-        waiter.resolve(frame)
+        waiter.resolve({ state: frame.state, ack: frame.state === 'found' ? (frame.ack ?? null) : null, error: frame.error ?? '' })
       }
     }
     for (const fn of frameListeners) fn(frame)
@@ -273,6 +275,11 @@ export function createSocket({
       return caps[name] === true
     },
 
+    /** This connection's capabilities as the hello gave them (frozen). */
+    capabilities() {
+      return caps
+    },
+
     /** The model aliases the hub offers on this connection. */
     models() {
       return caps.models
@@ -286,9 +293,11 @@ export function createSocket({
 
     /**
      * Asks what became of an earlier command (command.status). Resolves with
-     * the hub's stored ack, or one with ok false and code "unknown" when it
-     * holds no receipt. Rejects when the capability is absent ("unsupported"),
-     * when not connected ("offline"), or with no answer in time ("unknown").
+     * {state: "found", ack} (the stored outcome), {state: "none"} (no
+     * receipt: uncertain), or {state: "error", error} (the lookup failed:
+     * nothing is known). Rejects when the capability is absent
+     * ("unsupported"), when not connected ("offline"), or with no answer in
+     * time ("unknown").
      */
     status(clientId) {
       if (caps.commandStatus !== true) return Promise.reject(new CommandError('unsupported', 'Papaya cannot say yet.', { clientId }))

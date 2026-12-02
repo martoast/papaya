@@ -13,17 +13,25 @@ import { Timeline, useThreadValue } from './timeline/Timeline.jsx'
 import { Composer } from './composer/Composer.jsx'
 import { installTooltips } from './helpers/tooltip.js'
 import { createAnnouncer } from './helpers/announce.js'
+import { ApprovalGate } from './requests/ApprovalGate.jsx'
 
 const selectThread = (store, threadId) => store.selectThread(threadId)
 
 /** This connection's capabilities from the hub's hello (all false until it arrives). */
 export function useCapabilities(socket) {
-  const read = () => ({
-    commandStatus: socket?.can?.('commandStatus') === true,
-    planMode: socket?.can?.('planMode') === true,
-    approveHere: socket?.can?.('approveHere') === true,
-    models: socket?.models?.() ?? [],
-  })
+  const APPROVAL = new Set(['here', 'confirm', 'other_device', 'paused'])
+  const read = () => {
+    const raw = socket?.capabilities?.() ?? {}
+    const approval = APPROVAL.has(raw.approval) ? raw.approval : raw.approveHere === true ? 'here' : null
+    return {
+      commandStatus: socket?.can?.('commandStatus') === true,
+      planMode: socket?.can?.('planMode') === true,
+      // Where this device stands on approving; null until a hello says.
+      approval,
+      approveHere: approval === 'here',
+      models: socket?.models?.() ?? [],
+    }
+  }
   const [caps, setCaps] = useState(read)
   useEffect(() => {
     if (!socket?.watchCapabilities) return
@@ -44,7 +52,7 @@ export function useConnectionPhase(connection) {
   return phase
 }
 
-function Header({ store, threadId, onBack, stale }) {
+function Header({ store, threadId, onBack, stale, approval, session }) {
   const thread = useThreadValue(store, threadId, selectThread)
   const dot = useRef(null)
   useEffect(() => markVisibleAnimation(dot.current), [])
@@ -62,6 +70,7 @@ function Header({ store, threadId, onBack, stale }) {
         <span class="chat-status-text">{statusLabel(thread)}</span>
         {stale ? <span class="chat-stale-mark">· not live</span> : null}
       </span>
+      {approval === 'confirm' ? <ApprovalGate approval={approval} session={session} compact /> : null}
     </header>
   )
 }
@@ -70,7 +79,7 @@ function Header({ store, threadId, onBack, stale }) {
  * One chat thread: header and timeline, read from the store by id.
  * @param {{store: ReturnType<import('./store.js').createStore>, threadId: string}} props
  */
-export function ChatThread({ store, threadId, loadItem, loadHistory, socket, outbox, drafts, requestsUi, connection = null, onBack = null }) {
+export function ChatThread({ store, threadId, loadItem, loadHistory, socket, outbox, drafts, requestsUi, connection = null, session = null, onBack = null }) {
   const phase = useConnectionPhase(connection)
   const caps = useCapabilities(socket)
   const stale = phase !== 'open'
@@ -126,9 +135,9 @@ export function ChatThread({ store, threadId, loadItem, loadHistory, socket, out
     <section class="chat" data-thread-id={threadId} ref={root} data-stale={stale ? 'true' : undefined}>
       <div class="chat-sr" aria-live="polite" ref={regionA} />
       <div class="chat-sr" aria-live="polite" ref={regionB} />
-      <Header store={store} threadId={threadId} onBack={onBack} stale={stale} />
-      <Timeline key={threadId} store={store} threadId={threadId} loadItem={loadItem} loadHistory={loadHistory} outbox={outbox} requestsUi={requestsUi} drafts={drafts} phase={phase} caps={caps} />
-      {socket ? <Composer key={`c:${threadId}`} store={store} threadId={threadId} socket={socket} outbox={outbox} drafts={drafts} requestsUi={requestsUi} announce={announce} caps={caps} /> : null}
+      <Header store={store} threadId={threadId} onBack={onBack} stale={stale} approval={caps.approval} session={session} />
+      <Timeline key={threadId} store={store} threadId={threadId} loadItem={loadItem} loadHistory={loadHistory} outbox={outbox} requestsUi={requestsUi} drafts={drafts} phase={phase} caps={caps} session={session} />
+      {socket ? <Composer key={`c:${threadId}`} store={store} threadId={threadId} socket={socket} outbox={outbox} drafts={drafts} requestsUi={requestsUi} announce={announce} caps={caps} session={session} /> : null}
     </section>
   )
 }

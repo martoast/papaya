@@ -127,6 +127,7 @@ function createFixtureHub({ fixture, realtime, clock, hello = null }) {
   }
 
   let mutePings = 0
+  let statusErrors = 0 // the next n lookups fail
   const lost = [] // client ids whose ack was lost
   const lastSeq = new Map() // threadId -> last committed seq delivered
 
@@ -176,8 +177,14 @@ function createFixtureHub({ fixture, realtime, clock, hello = null }) {
       return
     }
     if (command?.type === 'command.status') {
-      const r = receipts.get(command.clientId)
-      deliver(r ? r.ack : { type: 'ack', clientId: command.clientId, ok: false, code: 'unknown', error: 'No receipt for that command.' })
+      const id = command.clientId
+      if (statusErrors > 0) {
+        statusErrors--
+        deliver({ type: 'command.status', clientId: id, state: 'error', error: 'The receipt store could not be read.' })
+        return
+      }
+      const r = receipts.get(id)
+      deliver(r ? { type: 'command.status', clientId: id, state: 'found', ack: r.ack } : { type: 'command.status', clientId: id, state: 'none' })
       return
     }
     if (command?.type === 'ping') {
@@ -238,6 +245,10 @@ function createFixtureHub({ fixture, realtime, clock, hello = null }) {
     // The lost acks arrive after all (late), from the receipts.
     releaseLostAcks: () => {
       for (const id of lost.splice(0)) if (receipts.has(id)) deliver(receipts.get(id).ack)
+    },
+    // The next n command.status lookups answer state "error".
+    failLookups: (n = 1) => {
+      statusErrors = n
     },
     // The hub's receipts expire (24 h in the contract).
     expireReceipts: () => receipts.clear(),
@@ -306,6 +317,7 @@ export function createMockSocket({ fixture, onFrame, onState, realtime = false, 
     setHello: { value: hub.setHello },
     releaseLostAcks: { value: hub.releaseLostAcks },
     expireReceipts: { value: hub.expireReceipts },
+    failLookups: { value: hub.failLookups },
     mutePings: { value: hub.mutePings },
     loseNextAck: { value: hub.loseNextAck },
     waitingFor: { get: () => hub.waitingFor },

@@ -18,15 +18,21 @@ import { bigThread } from './devBigThread.js'
 
 const MAX_BIG_ROWS = 5000
 
-const CAPS = ['commandStatus', 'planMode', 'steer', 'queueEdit', 'attachments', 'approveHere']
-const PILOT = { commandStatus: true, planMode: false, steer: false, queueEdit: false, attachments: false, approveHere: true }
+const CAPS = ['commandStatus', 'planMode', 'steer', 'queueEdit', 'attachments']
+const APPROVAL = ['here', 'confirm', 'other_device', 'paused']
+const PILOT = { commandStatus: true, planMode: false, steer: false, queueEdit: false, attachments: false, approveHere: true, approval: 'here' }
 const MODELS = ['opus', 'sonnet', 'haiku']
 
+// &chat-caps=commandStatus,approval=confirm: those granted, the rest off
+// (approval defaults to other_device; approveHere follows approval).
 function helloFor(spec) {
   if (spec === 'none') return null
   if (!spec) return { ...PILOT, models: MODELS }
-  const on = new Set(spec.split(','))
-  return { ...Object.fromEntries(CAPS.map((c) => [c, on.has(c)])), models: MODELS }
+  const tokens = spec.split(',')
+  const on = new Set(tokens)
+  const asked = tokens.find((t) => t.startsWith('approval='))?.slice(9)
+  const approval = APPROVAL.includes(asked) ? asked : on.has('approveHere') ? 'here' : 'other_device'
+  return { ...Object.fromEntries(CAPS.map((c) => [c, on.has(c)])), approveHere: approval === 'here', approval, models: MODELS }
 }
 
 const fixtures = import.meta.glob('./fixtures/*.json', { import: 'default' })

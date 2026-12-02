@@ -48,8 +48,11 @@ function AnswerState({ ui, request }) {
   const st = ui?.responder.state(request.id)
   const busy = useDelayed(st && (st.phase === 'sending' || st.phase === 'sent') ? 'Answering…' : null)
   if (st?.phase === 'error') {
+    const earlier = st.unknown ? st.command : null
+    const said = earlier ? (earlier.answers ? 'your answers' : `“${DECIDED[earlier.decision] ?? earlier.decision}”`) : ''
     return (
       <p class="chat-req-error" role="alert">
+        {earlier ? `You answered ${said}. ` : ''}
         {st.error}
       </p>
     )
@@ -80,49 +83,53 @@ export function endedText(request, item) {
 
 const keepFocus = (e) => e.preventDefault()
 
-/** Shown on an approval or plan where this device may not approve (12 T1). */
-export const APPROVE_ELSEWHERE = 'Approve from your phone or another enrolled device'
+import { ApprovalGate } from './ApprovalGate.jsx'
 
-function ApprovalButtons({ ui, request, takeDraft, approveHere }) {
+function ApprovalButtons({ ui, request, takeDraft, approval, session }) {
+  const approveHere = approval === 'here'
   const options = Array.isArray(request.payload?.options) ? request.payload.options : []
   const has = (id) => options.length === 0 || options.some((o) => o.id === id)
+  // An answer whose outcome is unknown: only that same answer may go again
+  // (same id, applied at most once); a different decision could race it.
+  const earlier = ui.responder.pendingAnswer(request.id)
+  const blocked = (decision) => Boolean(earlier && earlier.decision !== decision)
   const busy = ui.responder.state(request.id)?.phase === 'sending' || !approveHere
   const label = (id, fallback) => options.find((o) => o.id === id)?.label || fallback
   if (request.kind === 'plan') {
     const copy = () => navigator.clipboard?.writeText(str(request.payload?.markdown)).catch(() => {})
     return (
       <div class="chat-req-actions">
-        <button type="button" class="chat-btn chat-btn-primary" disabled={busy} data-tip="Approve and build" data-tip-key="allow" onPointerDown={keepFocus} onClick={() => ui.decide(request, 'allow')}>
+        <button type="button" class="chat-btn chat-btn-primary" disabled={busy || blocked('allow')} data-tip="Approve and build" data-tip-key="allow" onPointerDown={keepFocus} onClick={() => ui.decide(request, 'allow')}>
           Approve and build
         </button>
-        <button type="button" class="chat-btn" disabled={busy} data-tip="Keep planning, with what you typed as feedback" onPointerDown={keepFocus} onClick={() => ui.decide(request, 'deny', takeDraft?.() ?? '')}>
+        <button type="button" class="chat-btn" disabled={busy || blocked('deny')} data-tip="Keep planning, with what you typed as feedback" onPointerDown={keepFocus} onClick={() => ui.decide(request, 'deny', takeDraft?.() ?? '')}>
           Keep planning
         </button>
         <button type="button" class="chat-btn" onPointerDown={keepFocus} onClick={copy}>
           Copy
         </button>
-        {approveHere ? null : <p class="chat-meta chat-req-elsewhere">{APPROVE_ELSEWHERE}</p>}
+        <ApprovalGate approval={approval} session={session} />
       </div>
     )
   }
   return (
     <div class="chat-req-actions">
       {has('allow') ? (
-        <button type="button" class="chat-btn chat-btn-primary" disabled={busy} data-tip="Allow" data-tip-key="allow" onPointerDown={keepFocus} onClick={() => ui.decide(request, 'allow')}>
+        <button type="button" class="chat-btn chat-btn-primary" disabled={busy || blocked('allow')} data-tip="Allow" data-tip-key="allow" onPointerDown={keepFocus} onClick={() => ui.decide(request, 'allow')}>
           {label('allow', 'Allow')}
         </button>
       ) : null}
       {options.some((o) => o.id === 'allow_session') ? (
-        <button type="button" class="chat-btn" disabled={busy} onPointerDown={keepFocus} onClick={() => ui.decide(request, 'allow_session')}>
+        <button type="button" class="chat-btn" disabled={busy || blocked('allow_session')} onPointerDown={keepFocus} onClick={() => ui.decide(request, 'allow_session')}>
           {label('allow_session', 'Always allow this session')}
         </button>
       ) : null}
       {has('deny') ? (
-        <button type="button" class="chat-btn" disabled={busy} data-tip="Deny" data-tip-key="deny" onPointerDown={keepFocus} onClick={() => ui.decide(request, 'deny', takeDraft?.() ?? '')}>
+        <button type="button" class="chat-btn" disabled={busy || blocked('deny')} data-tip="Deny" data-tip-key="deny" onPointerDown={keepFocus} onClick={() => ui.decide(request, 'deny', takeDraft?.() ?? '')}>
           {label('deny', 'Deny')}
         </button>
       ) : null}
-      {approveHere ? null : <p class="chat-meta chat-req-elsewhere">{APPROVE_ELSEWHERE}</p>}
+      <ApprovalGate approval={approval} session={session} />
     </div>
   )
 }
@@ -134,6 +141,9 @@ export function QuestionControls({ ui, request }) {
   if (!q) return null
   const picked = s.picks[q.question] ?? []
   const busy = ui.responder.state(request.id)?.phase === 'sending'
+  // Answers whose outcome is unknown: the picks stay as sent, so only the same
+  // answers can go again (same id, applied at most once).
+  const locked = Boolean(ui.responder.pendingAnswer(request.id))
   const total = s.questions.length
   return (
     <div class="chat-question-live">
@@ -150,7 +160,7 @@ export function QuestionControls({ ui, request }) {
               type="button"
               class="chat-option"
               aria-pressed={picked.includes(o.label) ? 'true' : 'false'}
-              disabled={busy}
+              disabled={busy || locked}
               onPointerDown={keepFocus}
               onClick={() => ui.pick(request, i)}
             >
@@ -179,9 +189,9 @@ export function QuestionControls({ ui, request }) {
 }
 
 /** The answering controls of a pending request (no surrounding card). */
-export function RequestControls({ ui, request, takeDraft, approveHere = false }) {
+export function RequestControls({ ui, request, takeDraft, approval = null, session = null }) {
   if (request.kind === 'question') return <QuestionControls ui={ui} request={request} />
-  return <ApprovalButtons ui={ui} request={request} takeDraft={takeDraft} approveHere={approveHere} />
+  return <ApprovalButtons ui={ui} request={request} takeDraft={takeDraft} approval={approval} session={session} />
 }
 
 /** The card in the timeline for an approval, plan or question item. */
@@ -213,7 +223,7 @@ export function RequestCard({ entry, ctx }) {
       )}
       {pending && request && ui ? (
         <>
-          <RequestControls ui={ui} request={request} takeDraft={ctx.takeDraft} approveHere={ctx.approveHere} />
+          <RequestControls ui={ui} request={request} takeDraft={ctx.takeDraft} approval={ctx.approval} session={ctx.session} />
           <AnswerState ui={ui} request={request} />
         </>
       ) : (
@@ -241,7 +251,7 @@ function QuestionSummary({ entry, request }) {
 }
 
 /** The banner above the composer for the request that needs the person now. */
-export function RequestBanner({ store, threadId, ui, takeDraft, approveHere = false }) {
+export function RequestBanner({ store, threadId, ui, takeDraft, approval = null, session = null }) {
   const select = useCallback((s, t) => s.selectPendingRequest(t), [])
   const request = useThreadValue(store, threadId, select)
   useRequestsUi(ui)
@@ -254,7 +264,7 @@ export function RequestBanner({ store, threadId, ui, takeDraft, approveHere = fa
       <div class="chat-banner-request-body">
         <p class="chat-card-title">{title}</p>
         {request.kind !== 'question' && request.kind !== 'plan' && p.detail ? <p class="chat-banner-detail chat-inline-code">{str(p.detail).split('\n')[0]}</p> : null}
-        <RequestControls ui={ui} request={request} takeDraft={takeDraft} approveHere={approveHere} />
+        <RequestControls ui={ui} request={request} takeDraft={takeDraft} approval={approval} session={session} />
         <AnswerState ui={ui} request={request} />
       </div>
     </div>

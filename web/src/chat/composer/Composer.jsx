@@ -108,7 +108,7 @@ function Queue({ store, threadId, runs }) {
 /**
  * @param {{store: object, threadId: string, socket: object, outbox: object, drafts: object}} props
  */
-export function Composer({ store, threadId, socket, outbox, drafts, requestsUi = null, announce = () => {}, caps = null }) {
+export function Composer({ store, threadId, socket, outbox, drafts, requestsUi = null, announce = () => {}, caps = null, session = null }) {
   const thread = useThreadValue(store, threadId, selectThread)
   const runs = useThreadValue(store, threadId, selectRuns)
   const socketState = useSocketState(socket)
@@ -130,7 +130,7 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
   const request = useThreadValue(store, threadId, selectPending)
   // A question can be answered from any device; an approval or plan only where
   // the hub says this caller may approve (12 T1). Elsewhere typing is a message.
-  const answerable = request && (request.kind === 'question' || caps?.approveHere === true) ? request : null
+  const answerable = request && (request.kind === 'question' || caps?.approval === 'here') ? request : null
   const capsRef = useRef(caps)
   capsRef.current = caps
 
@@ -306,7 +306,7 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
       if (inComposer && area.current.value !== '') return
       const st = requestsUi.responder.state(req.id)
       if (st?.phase === 'sending') return
-      if (req.kind !== 'question' && capsRef.current?.approveHere !== true) return
+      if (req.kind !== 'question' && capsRef.current?.approval !== 'here') return
       if (req.kind === 'question') {
         if (DIGIT.test(e.key)) {
           e.preventDefault()
@@ -380,7 +380,7 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
           </p>
         ) : null}
         {/* Then what needs the person: the waiting request. */}
-        <RequestBanner store={store} threadId={threadId} ui={requestsUi} takeDraft={() => drafts.take(threadId)} approveHere={caps?.approveHere === true} />
+        <RequestBanner store={store} threadId={threadId} ui={requestsUi} takeDraft={() => drafts.take(threadId)} approval={caps?.approval ?? null} session={session} />
         {status === 'limited' ? (
           <p class="chat-banner chat-banner-warn" role="status">
             Usage limit reached{thread?.limitResetAt ? ` · resets at ${clockTime(thread.limitResetAt)}` : ''}
