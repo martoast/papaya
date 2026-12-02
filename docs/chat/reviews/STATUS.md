@@ -1,44 +1,47 @@
 # Chat review status
 
-Baseline `5722a0d`. States reflect evidence available to QA. The draft contract is under changes requested in [the plan review](plan-review.md). No implementation branch was visible at baseline.
+QA tracking starts at `7063cc1`. States track package review progress, including packages whose plan describes earlier exploratory work.
 
-| Work package | Owner | State |
-|---|---|---|
-| P0.1 | Core lead | not started |
-| P0.2 | Core lead | not started |
-| P0.3 | Core lead | not started |
-| P0.4 | Core lead | changes requested |
-| B1 | Infrastructure lead | not started |
-| B2 | Infrastructure lead | not started |
-| B3 | Infrastructure lead | not started |
-| B4 | Infrastructure lead | not started |
-| B5 | Core lead | not started |
-| B6 | Core lead | not started |
-| B7 | Infrastructure lead | not started |
-| U1 | UI lead | not started |
-| U2 | UI lead | not started |
-| U3 | UI lead | not started |
-| U4 | UI lead | not started |
-| U5 | UI lead | not started |
-| U6 | UI lead | not started |
-| U7 | UI lead | not started |
-| S1 | Core lead | not started |
-| S2 | Core lead | not started |
-| S3 | Infrastructure lead (hub), UI lead (UI) | not started |
-| S4 | Core lead | not started |
-| S5 | UI lead | not started |
-| S6 | UI lead | not started |
-| S7 | UI lead | not started |
-| S8 | UI lead | not started |
-| A1 | Core lead | not started |
-| A2 | Core lead | not started |
-| A3 | Core lead | not started |
-| A4 | UI lead | not started |
-| A5 | Core lead | not started |
-| G1 | Infrastructure lead | not started |
-| G2 | UI lead | not started |
-| G3 | Infrastructure lead, UI lead | not started |
-| G4 | Infrastructure lead, UI lead | not started |
-| R1 | Infrastructure lead | not started |
-| R2 | Infrastructure lead, UI lead | not started |
-| Phase 6 | Core lead, Infrastructure lead | not started |
+| Work package | State |
+|---|---|
+| P0.1 | not started |
+| P0.2 | not started |
+| P0.3 | not started |
+| P0.4 | not started |
+| B1 | in progress (Infrastructure lead) |
+| B2 | not started |
+| B3 | not started |
+| B4 | not started |
+| B5 | not started |
+| B6 | not started |
+| B7 | not started |
+| U1 | not started |
+| U2 | not started |
+| U3 | not started |
+| U4 | not started |
+| U5 | not started |
+| U6 | not started |
+| U7 | not started |
+| S1 | not started |
+| S2 | not started |
+| S3 | not started |
+| S4 | not started |
+| S5 | not started |
+| S6 | not started |
+| S7 | not started |
+| S8 | not started |
+| A1 | not started |
+| A2 | not started |
+| A3 | not started |
+| A4 | not started |
+| A5 | not started |
+| M1 | not started |
+| M2 | not started |
+| M3 | not started |
+| M4 | not started |
+| G1 | not started |
+| G2 | not started |
+| G3 | not started |
+| G4 | not started |
+| R1 | not started |
+| R2 | not started |
