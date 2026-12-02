@@ -33,6 +33,8 @@ const (
 	maxPatchBytes            = 8 << 20 // 8 MiB cap on diff patch output
 	exitNotGitRepo           = 42
 	exitBadRef               = 43
+	exitWorkspaceMismatch    = 44
+	exitCheckpointFailed     = 45
 )
 
 var (
@@ -43,13 +45,17 @@ var (
 	// ErrRevertUnsafe is returned when revert is refused (e.g., another live
 	// thread shares the same canonical checkout).
 	ErrRevertUnsafe = errors.New("gitx: revert refused")
+	// ErrWorkspaceChanged is returned when cwd resolves to a different canonical
+	// repository or git directory than the one approved at preview time.
+	ErrWorkspaceChanged = errors.New("gitx: workspace identity changed since preview")
 	// ErrRevertInProgress is returned when a revert currently holds exclusive
 	// access to the canonical workspace.
 	ErrRevertInProgress = errors.New("gitx: revert in progress for workspace")
 	// ErrRevertOutcomeUnknown is returned when the connection drops or the
-	// command fails after worktree mutation has started; the pre-revert safety
-	// checkpoint is preserved and returned alongside this error.
-	ErrRevertOutcomeUnknown = errors.New("gitx: revert outcome unknown after mutation started")
+	// command fails after handing off the mutation-capable revert script without
+	// positive proof of pre-mutation failure; the safety ref is preserved and
+	// returned alongside this error for reconciliation.
+	ErrRevertOutcomeUnknown = errors.New("gitx: revert outcome unknown; reconcile from safety checkpoint")
 	// ErrRefNotFound is returned when a target ref/commit does not exist in the repo.
 	ErrRefNotFound = errors.New("gitx: ref not found")
 
@@ -200,6 +206,7 @@ type Client struct {
 	acquirer          TransportAcquirer
 	guard             *WorkspaceGuard
 	onRevertLocked    func() // test hook called while exclusive revert lock is held
+	beforeMarkersHook string // test-only shell snippet injected before __PAPAYA_SAFETY_OID__
 	afterMutatingHook string // test-only shell snippet injected after __PAPAYA_MUTATING__
 }
 
@@ -295,19 +302,36 @@ func openExecContext(ctx context.Context, client *ssh.Client, cmd string) (*sshx
 	}
 }
 
+type execResult struct {
+	stdout        []byte
+	stderr        []byte
+	exitCode      int
+	hasExitStatus bool
+	handedOff     bool
+	err           error
+}
+
 func (c *Client) execScript(ctx context.Context, t Target, timeout time.Duration, script string, maxOut int64) (stdout, stderr []byte, exitCode int, err error) {
+	res := c.execScriptDetail(ctx, t, timeout, script, maxOut)
+	return res.stdout, res.stderr, res.exitCode, res.err
+}
+
+func (c *Client) execScriptDetail(ctx context.Context, t Target, timeout time.Duration, script string, maxOut int64) execResult {
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	sshClient, release, err := c.acquirer.Acquire(runCtx, t)
 	if err != nil {
-		return nil, nil, -1, err
+		return execResult{exitCode: -1, err: err}
 	}
 	defer release()
 
 	ex, err := openExecContext(runCtx, sshClient, script)
 	if err != nil {
-		return nil, nil, -1, err
+		// If ctx cancelled while OpenExec was already in flight, the remote side
+		// may have accepted the exec request; treat as handedOff.
+		handedOff := runCtx.Err() != nil
+		return execResult{exitCode: -1, handedOff: handedOff, err: err}
 	}
 	defer ex.Close()
 
@@ -345,28 +369,48 @@ func (c *Client) execScript(ctx context.Context, t Target, timeout time.Duration
 	wg.Wait()
 
 	if runCtx.Err() != nil {
-		return outBuf.Bytes(), errBuf.Bytes(), -1, runCtx.Err()
+		return execResult{
+			stdout:    outBuf.Bytes(),
+			stderr:    errBuf.Bytes(),
+			exitCode:  -1,
+			handedOff: true,
+			err:       runCtx.Err(),
+		}
 	}
 	if waitErr != nil {
-		code := extractExitCode(waitErr)
-		return outBuf.Bytes(), errBuf.Bytes(), code, waitErr
+		code, hasStatus := extractExitStatus(waitErr)
+		return execResult{
+			stdout:        outBuf.Bytes(),
+			stderr:        errBuf.Bytes(),
+			exitCode:      code,
+			hasExitStatus: hasStatus,
+			handedOff:     true,
+			err:           waitErr,
+		}
 	}
-	return outBuf.Bytes(), errBuf.Bytes(), 0, nil
+	return execResult{
+		stdout:        outBuf.Bytes(),
+		stderr:        errBuf.Bytes(),
+		exitCode:      0,
+		hasExitStatus: true,
+		handedOff:     true,
+	}
 }
 
-func extractExitCode(err error) int {
+func extractExitStatus(err error) (int, bool) {
 	if err == nil {
-		return 0
+		return 0, true
 	}
 	// golang.org/x/crypto/ssh.ExitError exposes ExitStatus() int.
+	// ssh.ExitMissingError (connection dropped before exit status) does NOT.
 	type exitStatuser interface {
 		ExitStatus() int
 	}
 	var es exitStatuser
 	if errors.As(err, &es) {
-		return es.ExitStatus()
+		return es.ExitStatus(), true
 	}
-	return 1
+	return -1, false
 }
 
 // Checkpoint snapshots the working tree in cwd into a hidden ref under
@@ -561,12 +605,23 @@ git diff --no-color %s %s --%s`,
 	return string(stdout), nil
 }
 
-// RevertPreview is the immutable target commit and file-change preview returned
-// by PreviewRevert. Callers pass TargetOID (never the mutable ref) to Revert so
-// a ref move after preview cannot change what is restored.
-type RevertPreview struct {
+// RevertApproval binds a user's revert approval to both the immutable target
+// commit and the exact physical workspace identity (canonical top-level root
+// and git directory) observed during PreviewRevert.
+type RevertApproval struct {
 	TargetOID     string
 	CanonicalRoot string
+	GitDir        string
+}
+
+// RevertPreview is the bound approval and file-change preview returned by
+// PreviewRevert. Callers pass Approval (never the mutable ref or an unbound
+// commit) to Revert so neither a ref move nor a symlink/directory retarget
+// after preview can mutate another repository or commit.
+type RevertPreview struct {
+	Approval      RevertApproval
+	TargetOID     string // convenience mirror of Approval.TargetOID
+	CanonicalRoot string // convenience mirror of Approval.CanonicalRoot
 	Files         []agent.CheckpointFile
 }
 
@@ -597,9 +652,10 @@ cd "$top" && pwd -P`,
 	return root, nil
 }
 
-// PreviewRevert resolves targetRef to an immutable commit OID and returns the
-// files that would change if the working tree in cwd were reverted to that
-// commit, without modifying the working tree or real index (07-git.md §7.3).
+// PreviewRevert resolves targetRef to an immutable commit OID and physical
+// workspace identity (CanonicalRoot + GitDir), returning the files that would
+// change if the working tree in cwd were reverted to that commit, without
+// modifying the working tree or real index (07-git.md §7.3).
 func (c *Client) PreviewRevert(ctx context.Context, t Target, cwd, targetRef string) (RevertPreview, error) {
 	if cwd == "" {
 		return RevertPreview{}, fmt.Errorf("%w: cwd is empty", ErrInvalidArg)
@@ -615,6 +671,8 @@ git rev-parse --is-inside-work-tree >/dev/null 2>&1 || exit %d
 target_oid=$(git rev-parse --verify --quiet %s^{commit}) || exit %d
 top=$(git rev-parse --show-toplevel) || exit 1
 canon_root=$(cd "$top" && pwd -P) || exit 1
+git_dir_raw=$(git rev-parse --git-dir) || exit 1
+git_dir=$(cd "$git_dir_raw" && pwd -P) || exit 1
 tmp_dir=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp_dir"' EXIT
 export GIT_INDEX_FILE="$tmp_dir/index"
@@ -625,6 +683,7 @@ git add -A || exit 1
 cur_tree=$(git write-tree) || exit 1
 printf '__PAPAYA_TARGET_OID__:%%s\n' "$target_oid"
 printf '__PAPAYA_CANON_ROOT__:%%s\n' "$canon_root"
+printf '__PAPAYA_GIT_DIR__:%%s\n' "$git_dir"
 printf '__PAPAYA_NUMSTAT__\n'
 git diff --no-renames --numstat "$cur_tree" "$target_oid" -- || exit 1
 printf '__PAPAYA_STATUS__\n'
@@ -656,33 +715,41 @@ func parseRevertPreview(out string) (RevertPreview, error) {
 	body := out[idx+len(numstatMarker):]
 	for _, line := range strings.Split(strings.TrimSpace(header), "\n") {
 		if v, ok := strings.CutPrefix(line, "__PAPAYA_TARGET_OID__:"); ok {
-			p.TargetOID = strings.TrimSpace(v)
+			p.Approval.TargetOID = strings.TrimSpace(v)
 		} else if v, ok := strings.CutPrefix(line, "__PAPAYA_CANON_ROOT__:"); ok {
-			p.CanonicalRoot = strings.TrimSpace(v)
+			p.Approval.CanonicalRoot = strings.TrimSpace(v)
+		} else if v, ok := strings.CutPrefix(line, "__PAPAYA_GIT_DIR__:"); ok {
+			p.Approval.GitDir = strings.TrimSpace(v)
 		}
 	}
-	if err := validateOID(p.TargetOID); err != nil {
+	if err := validateOID(p.Approval.TargetOID); err != nil {
 		return RevertPreview{}, fmt.Errorf("gitx: preview revert: %w", err)
 	}
+	if p.Approval.CanonicalRoot == "" || p.Approval.GitDir == "" {
+		return RevertPreview{}, fmt.Errorf("gitx: preview revert: missing canonical workspace identity")
+	}
+	p.TargetOID = p.Approval.TargetOID
+	p.CanonicalRoot = p.Approval.CanonicalRoot
 	p.Files = parseDiffSummary(body)
 	return p, nil
 }
 
-// Revert restores the working tree in cwd to the immutable approved commit
-// targetOID (from PreviewRevert.TargetOID) while preserving the user's real
-// staging index untouched (07-git.md §7.3):
-//   - Resolves the canonical repository root and acquires exclusive workspace
-//     access via c.guard (shared with thread start), holding it through both
-//     safety checkpoint creation and worktree restoration.
-//   - Runs target verification, pre-revert safety checkpoint (using a private
-//     GIT_INDEX_FILE), and worktree-only restoration in a single SSH exec.
+// Revert restores the working tree in cwd to the immutable approved commit and
+// workspace identity in approval (from PreviewRevert.Approval) while preserving
+// the user's real staging index untouched (07-git.md §7.3):
+//   - Acquires exclusive workspace access on approval.CanonicalRoot via c.guard
+//     (shared with thread start), holding it through the entire single-exec
+//     verification, safety checkpoint, and worktree restore.
+//   - Inside the mutation exec, before creating any checkpoint or modifying any
+//     file, verifies that cwd still resolves to the exact approved physical
+//     CanonicalRoot and GitDir (failing with ErrWorkspaceChanged on retarget).
 //   - Never modifies the real .git/index, so staged changes are preserved on
-//     both success and failure and the pre-revert safety checkpoint captures
-//     the complete pre-revert worktree state.
-//   - If the connection drops or the command fails after worktree mutation has
-//     started, the safety checkpoint is preserved and ErrRevertOutcomeUnknown
-//     is returned alongside (safetyOID, safetyRef).
-func (c *Client) Revert(ctx context.Context, t Target, cwd, threadID string, runOrdinal int, targetOID string) (safetyOID, safetyRef string, err error) {
+//     both success and failure.
+//   - Once the mutation-capable exec has been handed off, any failure without
+//     positive proof of pre-mutation exit (including SSH disconnect before any
+//     stdout marker arrives) is classified as ErrRevertOutcomeUnknown with
+//     safetyRef preserved and returned for reconciliation.
+func (c *Client) Revert(ctx context.Context, t Target, cwd string, approval RevertApproval, threadID string, runOrdinal int) (safetyOID, safetyRef string, err error) {
 	if cwd == "" {
 		return "", "", fmt.Errorf("%w: cwd is empty", ErrInvalidArg)
 	}
@@ -692,16 +759,14 @@ func (c *Client) Revert(ctx context.Context, t Target, cwd, threadID string, run
 	if runOrdinal <= 0 {
 		return "", "", fmt.Errorf("%w: runOrdinal must be positive", ErrInvalidArg)
 	}
-	if err := validateOID(targetOID); err != nil {
+	if err := validateOID(approval.TargetOID); err != nil {
 		return "", "", err
 	}
-
-	canonRoot, err := c.CanonicalRoot(ctx, t, cwd)
-	if err != nil {
-		return "", "", err
+	if approval.CanonicalRoot == "" || approval.GitDir == "" {
+		return "", "", fmt.Errorf("%w: approval must include CanonicalRoot and GitDir from PreviewRevert", ErrInvalidArg)
 	}
 
-	releaseGuard, err := c.guard.AcquireExclusiveRevert(t.Host, canonRoot, threadID)
+	releaseGuard, err := c.guard.AcquireExclusiveRevert(t.Host, approval.CanonicalRoot, threadID)
 	if err != nil {
 		return "", "", err
 	}
@@ -715,24 +780,32 @@ func (c *Client) Revert(ctx context.Context, t Target, cwd, threadID string, run
 	msg := fmt.Sprintf("papaya checkpoint thread=%s run=%d at=%s", threadID, runOrdinal, PhasePreRevert)
 
 	// Single SSH exec:
-	//  1. Verify work tree and immutable targetOID^{commit}.
-	//  2. Create pre-revert safety checkpoint using a private GIT_INDEX_FILE
+	//  1. Verify work tree and exact physical workspace identity (CanonicalRoot
+	//     and GitDir) BEFORE touching any ref or file.
+	//  2. Verify immutable targetOID^{commit}.
+	//  3. Create pre-revert safety checkpoint using a private GIT_INDEX_FILE
 	//     (real .git/index is never read or written).
-	//  3. Emit __PAPAYA_SAFETY_OID__ and __PAPAYA_MUTATING__ BEFORE touching
+	//  4. Emit __PAPAYA_SAFETY_OID__ and __PAPAYA_MUTATING__ BEFORE touching
 	//     the worktree.
-	//  4. Restore worktree only (`git restore --source <targetOID> --worktree`,
+	//  5. Restore worktree only (`git restore --source <targetOID> --worktree`,
 	//     never `--staged` and never `git reset`) and remove files present in
 	//     the pre-revert worktree that do not exist in targetOID.
-	//  5. Emit __PAPAYA_REVERT_OK__.
+	//  6. Emit __PAPAYA_REVERT_OK__.
 	script := fmt.Sprintf(
 		`umask 077
-cd %s || exit 1
+cd %s || exit %d
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 || exit %d
+top=$(git rev-parse --show-toplevel) || exit %d
+actual_root=$(cd "$top" && pwd -P) || exit %d
+git_dir_raw=$(git rev-parse --git-dir) || exit %d
+actual_git_dir=$(cd "$git_dir_raw" && pwd -P) || exit %d
+if [ "$actual_root" != %s ] || [ "$actual_git_dir" != %s ]; then
+  exit %d
+fi
 git rev-parse --verify --quiet %s^{commit} >/dev/null 2>&1 || exit %d
-top=$(git rev-parse --show-toplevel) || exit 1
-rel=$(git rev-parse --show-prefix) || exit 1
+rel=$(git rev-parse --show-prefix) || exit %d
 if [ -z "$rel" ]; then rel="."; fi
-tmp_dir=$(mktemp -d) || exit 1
+tmp_dir=$(mktemp -d) || exit %d
 trap 'rm -rf "$tmp_dir"' EXIT
 
 export GIT_AUTHOR_NAME="${GIT_AUTHOR_NAME:-papaya}"
@@ -752,9 +825,9 @@ safety_oid=$(
     tree=$(git write-tree) || exit 1
     git commit-tree "$tree" -m %s || exit 1
   fi
-) || exit 1
-git update-ref %s "$safety_oid" || exit 1
-
+) || exit %d
+git update-ref %s "$safety_oid" || exit %d
+%s
 printf '__PAPAYA_SAFETY_OID__:%%s\n' "$safety_oid"
 printf '__PAPAYA_MUTATING__\n'
 %s
@@ -762,23 +835,32 @@ if git ls-tree --name-only %s -- . | grep -q .; then
   git restore --source %s --worktree -- . || exit 1
 fi
 del_list="$tmp_dir/del.z"
-(cd "$top" && git diff --no-renames --name-only --diff-filter=D -z "$safety_oid" %s -- "$rel" > "$del_list") || exit 1
+(cd "$actual_root" && git diff --no-renames --name-only --diff-filter=D -z "$safety_oid" %s -- "$rel" > "$del_list") || exit 1
 if [ -s "$del_list" ]; then
-  (cd "$top" && xargs -0 rm -f -- < "$del_list") || exit 1
+  (cd "$actual_root" && xargs -0 rm -f -- < "$del_list") || exit 1
 fi
 find . -mindepth 1 -path './.git' -prune -o -type d -exec rmdir {} + 2>/dev/null || true
 
 printf '__PAPAYA_REVERT_OK__\n'`,
-		shellQuote(cwd), exitNotGitRepo, shellQuote(targetOID), exitBadRef,
-		shellQuote(msg), shellQuote(msg), shellQuote(safetyRef),
+		shellQuote(cwd), exitNotGitRepo,
+		exitNotGitRepo,
+		exitNotGitRepo, exitNotGitRepo,
+		exitNotGitRepo, exitNotGitRepo,
+		shellQuote(approval.CanonicalRoot), shellQuote(approval.GitDir), exitWorkspaceMismatch,
+		shellQuote(approval.TargetOID), exitBadRef,
+		exitCheckpointFailed,
+		exitCheckpointFailed,
+		shellQuote(msg), shellQuote(msg), exitCheckpointFailed,
+		shellQuote(safetyRef), exitCheckpointFailed,
+		c.beforeMarkersHook,
 		c.afterMutatingHook,
-		shellQuote(targetOID), shellQuote(targetOID), shellQuote(targetOID),
+		shellQuote(approval.TargetOID), shellQuote(approval.TargetOID), shellQuote(approval.TargetOID),
 	)
 
-	stdout, stderr, code, execErr := c.execScript(ctx, t, c.cfg.OpTimeout, script, 64<<10)
+	res := c.execScriptDetail(ctx, t, c.cfg.OpTimeout, script, 64<<10)
 
 	var mutating, revertedOK bool
-	for _, line := range strings.Split(string(stdout), "\n") {
+	for _, line := range strings.Split(string(res.stdout), "\n") {
 		line = strings.TrimSpace(line)
 		if v, ok := strings.CutPrefix(line, "__PAPAYA_SAFETY_OID__:"); ok {
 			safetyOID = strings.TrimSpace(v)
@@ -789,19 +871,32 @@ printf '__PAPAYA_REVERT_OK__\n'`,
 		}
 	}
 
-	if code == exitNotGitRepo && !mutating {
-		return "", "", ErrNotGitRepo
+	if !res.handedOff {
+		return "", "", fmt.Errorf("gitx: revert handoff failed: %w", res.err)
 	}
-	if code == exitBadRef && !mutating {
-		return "", "", fmt.Errorf("%w: %s", ErrRefNotFound, targetOID)
+	if res.err == nil && revertedOK {
+		return safetyOID, safetyRef, nil
 	}
-	if execErr != nil || !revertedOK {
-		if mutating {
-			return safetyOID, safetyRef, fmt.Errorf("%w: %v (%s)", ErrRevertOutcomeUnknown, execErr, strings.TrimSpace(string(stderr)))
+
+	// Only a clean remote exit status with an explicit pre-mutation exit code
+	// (and no mutation marker) proves the worktree was not touched.
+	if res.hasExitStatus && !mutating {
+		switch res.exitCode {
+		case exitNotGitRepo:
+			return "", "", ErrNotGitRepo
+		case exitBadRef:
+			return "", "", fmt.Errorf("%w: %s", ErrRefNotFound, approval.TargetOID)
+		case exitWorkspaceMismatch:
+			return "", "", fmt.Errorf("%w: expected %s (%s)", ErrWorkspaceChanged, approval.CanonicalRoot, approval.GitDir)
+		case exitCheckpointFailed:
+			return "", "", fmt.Errorf("gitx: pre-revert safety checkpoint failed before mutation: %s", strings.TrimSpace(string(res.stderr)))
 		}
-		return safetyOID, safetyRef, fmt.Errorf("gitx: revert to %s: %w (%s)", targetOID, execErr, strings.TrimSpace(string(stderr)))
 	}
-	return safetyOID, safetyRef, nil
+
+	// Transport loss, timeout, cancellation, or any failure without positive
+	// pre-mutation proof after handoff MUST be classified as unknown, preserving
+	// safetyRef (and safetyOID if received) for reconciliation.
+	return safetyOID, safetyRef, fmt.Errorf("%w: %v (%s)", ErrRevertOutcomeUnknown, res.err, strings.TrimSpace(string(res.stderr)))
 }
 
 // DeleteThreadCheckpoints removes all hidden checkpoint refs for threadID
