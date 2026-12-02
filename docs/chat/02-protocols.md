@@ -314,8 +314,33 @@ installed commands and skills), `system/init` (`memory_paths`,
 `messaging_socket_path`, `plugins`, `skills`, `mcp_servers`), and
 `mcp_status` (server configs with headers).
 
-**Still unverified:** `control_cancel_request` from the agent, image and PDF
-blocks in a user message, `pending_permission_requests` after a resume with a
+**Phase 0b (same day): a tool server over stdio, and an inline image.**
+
+- `mcp_set_servers` with `{"papaya": {"type": "stdio", "command": …, "args":
+  […], "env": {…}}}` answers `{added: ["papaya"], errors: {}}`. The agent
+  starts the command as its own child; the `env` values reach it and the
+  arguments are passed as given. No extra file descriptors are inherited by
+  that child, which is why the tool channel cannot be an inherited descriptor
+  ([12 T4](12-review-resolutions.md)).
+- The agent first sends the server a `server/discover` request, then
+  `initialize`, `notifications/initialized`, `tools/list`. A tool server must
+  answer methods it does not know with an empty result or a proper error, not
+  silence.
+- **Calling such a tool asks permission**: `can_use_tool` with
+  `tool_name: "mcp__papaya__papaya_agents"`, `mcp_server: {name, source:
+  "dynamic"}`, and `server_policy_ask_only: true`. So Papaya's own tools would
+  interrupt the person on every call unless the hub answers these itself: the
+  adapter recognises a request for a tool of Papaya's own server and the hub
+  allows it at once, after its own policy check for that call. They are never
+  shown as approval cards.
+- An image sent as a base64 `image` block ahead of the text was read
+  correctly (a red square: "Red"). The model also tried to `Read` the path
+  given in the "[Attached image … is saved at: …]" line, which asks
+  permission when the path is outside its folder: the attachments directory
+  must be passed with `--add-dir`, as planned.
+
+**Still unverified:** `control_cancel_request` from the agent, PDF blocks in a
+user message, `pending_permission_requests` after a resume with a
 request open, subagent lines, compaction lines, what a crash mid-turn leaves
 behind.
 

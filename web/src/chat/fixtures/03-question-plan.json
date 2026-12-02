@@ -267,6 +267,7 @@
     "type": "_expect",
     "command": {
      "type": "request.respond",
+     "clientId": "c1",
      "requestId": "q_2",
      "answers": {
       "Which columns should the export include?": "Same as the table",
