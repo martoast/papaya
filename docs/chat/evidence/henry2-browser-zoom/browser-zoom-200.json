@@ -1,0 +1,48 @@
+{
+  "check": "200% browser zoom (chrome.tabs.setZoom 2)",
+  "window": "1280x800",
+  "input": "none",
+  "motion": "no-preference",
+  "results": [
+    {
+      "fixture": "06-long-stream",
+      "browserZoom": 2,
+      "cssViewport": "640x400",
+      "devicePixelRatio": 2,
+      "pageScrollsSideways": false,
+      "composerInView": true,
+      "composerButtonInView": true,
+      "sidebarShown": false
+    },
+    {
+      "fixture": "08-composer",
+      "browserZoom": 2,
+      "cssViewport": "640x400",
+      "devicePixelRatio": 2,
+      "pageScrollsSideways": false,
+      "composerInView": true,
+      "composerButtonInView": true,
+      "sidebarShown": false
+    },
+    {
+      "fixture": "10-requests",
+      "browserZoom": 2,
+      "cssViewport": "640x400",
+      "devicePixelRatio": 2,
+      "pageScrollsSideways": false,
+      "composerInView": true,
+      "composerButtonInView": true,
+      "sidebarShown": false
+    },
+    {
+      "fixture": "11-sidebar",
+      "browserZoom": 2,
+      "cssViewport": "640x400",
+      "devicePixelRatio": 2,
+      "pageScrollsSideways": false,
+      "composerInView": true,
+      "composerButtonInView": true,
+      "sidebarShown": false
+    }
+  ]
+}

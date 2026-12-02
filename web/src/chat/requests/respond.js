@@ -60,9 +60,13 @@ export function createResponder({ socket, newClientId = () => crypto.randomUUID(
     respond(requestId, body, kind = 'approval') {
       const cur = states.get(requestId)
       if (cur?.phase === 'sending') return Promise.resolve(false)
-      // After an unknown outcome the same answer goes with the same clientId.
+      // While an earlier answer's outcome is unknown, only that same answer
+      // may go, with the same clientId (applied at most once). A different
+      // decision, feedback or set of answers would race it: refused here, at
+      // the send boundary, whatever the view allows.
       const command = { type: 'request.respond', requestId, ...body }
       const same = cur?.unknown && JSON.stringify(cur.command) === JSON.stringify(command)
+      if (cur?.unknown && !same) return Promise.resolve(false)
       const clientId = same ? cur.clientId : newClientId()
       if (same) socket.forgetCommand?.(clientId)
       set(requestId, { phase: 'sending', error: '', clientId, command, unknown: false })
