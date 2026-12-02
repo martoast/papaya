@@ -109,3 +109,5 @@ U1–U7 merged in `5505a1b` at accepted SHA `655f69e`, with an identical web tre
 B7 [`974546e`](chat-core-b7-974546e.md) remains under changes requested. The outstanding issues are already-authorized decisions after a failed quarantine bump, stale identity refresh overwriting quarantine, and expiry after SQLite's early transaction check.
 
 Runner stop and read-only List fix [`a30b8a1`](chat-infra-b2fix2-a30b8a1.md) is accepted. Runner client [`24c7502`](chat-infra-runner-client-24c7502.md) needs changes to response correlation, checked SSH acquisition, and missing-runner classification.
+
+Runner stop and List fix merged in `5969512` at accepted SHA `a30b8a1`. Runner and architecture tests pass as reported. Runner client [`22d157f`](chat-infra-runner-client-22d157f.md) remains under changes requested because an unresolved stop ID can be reused by a write on the same attachment.
