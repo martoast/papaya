@@ -11,7 +11,7 @@ QA tracking starts at `7063cc1`. States track package review progress, including
 | B1 | accepted |
 | B2 | accepted |
 | Runner client | changes requested |
-| B3 | changes requested |
+| B3 | accepted |
 | B4 | accepted |
 | B5 | accepted |
 | B6 | accepted |
@@ -86,3 +86,5 @@ Runner startup fix merged in `670a583`. B3 [`7c031da`](chat-infra-b3-7c031da.md)
 Runner client [`56cfee2`](chat-infra-runner-client-56cfee2.md) needs changes to send cancellation, detach under backpressure, startup evidence and deadlines, fresh account identity, and acknowledgement ownership.
 
 B6 [`926e8d1`](chat-core-b6-926e8d1.md) is accepted for the thread manager and reference store. The pilot must refuse plan mode and real-runner wiring still requires its separate integration review.
+
+B3 [`770429c`](chat-infra-b3-770429c.md) is accepted. Scripted approval, denial, and question replay now reject incorrect outcome fields before emitting a recorded result.
