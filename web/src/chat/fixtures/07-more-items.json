@@ -1,0 +1,467 @@
+{
+ "about": "A message from another agent (a user_message whose sender.kind is \"agent\") answered with a warning notice, a web search and a page fetch, and a subagent whose own search and read nest under it.",
+ "note": "Covers the item types 01 to 05 do not: web, subagent (children by parentId), notice, and the agent-sender user message.",
+ "frames": [
+  {
+   "at": 0,
+   "frame": {
+    "type": "thread.snapshot",
+    "threadId": "t_demo1",
+    "seq": 0,
+    "thread": {
+     "id": "t_demo1",
+     "owner": "owner@example.com",
+     "name": "Robin",
+     "title": "Check the CSP question from Atlas",
+     "machine": "hub",
+     "sshUser": "dev",
+     "cwd": "/home/dev/projects/demo",
+     "branch": "main",
+     "agent": "claude",
+     "model": "claude-opus-5-5",
+     "permMode": "supervised",
+     "nativeOpened": true,
+     "status": "idle",
+     "lastSeq": 0,
+     "contextTokens": 41200,
+     "contextWindow": 200000,
+     "createdAt": 1764655200000,
+     "updatedAt": 1764655200000
+    },
+    "runs": [],
+    "items": [],
+    "requests": []
+   }
+  },
+  {
+   "at": 0,
+   "frame": {
+    "type": "thread.synced",
+    "threadId": "t_demo1",
+    "seq": 0
+   }
+  },
+  {
+   "at": 300,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 1,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "u1",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000000,
+      "type": "user_message",
+      "status": "completed",
+      "payload": {
+       "text": "Can you check whether our content security policy still blocks eval after the Vite upgrade? Reply with yes or no and the line that decides it.",
+       "intent": "turn",
+       "sender": {
+        "kind": "agent",
+        "name": "Atlas",
+        "threadId": "t_demo2",
+        "machine": "workstation"
+       },
+       "expectReply": true
+      },
+      "updatedAt": 1764655200300
+     }
+    }
+   }
+  },
+  {
+   "at": 350,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 2,
+    "event": {
+     "kind": "run",
+     "payload": {
+      "id": "r_1",
+      "threadId": "t_demo1",
+      "ordinal": 1,
+      "userItemId": "u1",
+      "status": "starting",
+      "origin": "agent",
+      "hop": 1,
+      "requestedAt": 1764655200000,
+      "senderThreadId": "t_demo2"
+     }
+    }
+   }
+  },
+  {
+   "at": 750,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 3,
+    "event": {
+     "kind": "run",
+     "payload": {
+      "id": "r_1",
+      "threadId": "t_demo1",
+      "ordinal": 1,
+      "userItemId": "u1",
+      "status": "running",
+      "origin": "agent",
+      "hop": 1,
+      "requestedAt": 1764655200000,
+      "startedAt": 1764655200800,
+      "senderThreadId": "t_demo2"
+     }
+    }
+   }
+  },
+  {
+   "at": 760,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 4,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_demo1",
+      "owner": "owner@example.com",
+      "name": "Robin",
+      "title": "Check the CSP question from Atlas",
+      "machine": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "running",
+      "lastSeq": 4,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655200760,
+      "activeRunId": "r_1"
+     }
+    }
+   }
+  },
+  {
+   "at": 960,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 5,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "n1",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000050,
+      "type": "notice",
+      "status": "completed",
+      "payload": {
+       "level": "warn",
+       "text": "MCP server \"docs\" needs sign-in; its tools are unavailable in this run."
+      },
+      "updatedAt": 1764655200960
+     }
+    }
+   }
+  },
+  {
+   "at": 1260,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 6,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:tool:toolu_w1",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000100,
+      "type": "web",
+      "status": "running",
+      "payload": {
+       "query": "vite 7 content security policy eval"
+      },
+      "startedAt": 1764655201600,
+      "updatedAt": 1764655201260
+     }
+    }
+   }
+  },
+  {
+   "at": 2160,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 7,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:tool:toolu_w1",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000100,
+      "type": "web",
+      "status": "completed",
+      "payload": {
+       "query": "vite 7 content security policy eval",
+       "resultCount": 8
+      },
+      "startedAt": 1764655201600,
+      "completedAt": 1764655202500,
+      "updatedAt": 1764655202160
+     }
+    }
+   }
+  },
+  {
+   "at": 2360,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 8,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:tool:toolu_w2",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000200,
+      "type": "web",
+      "status": "completed",
+      "payload": {
+       "url": "https://vite.dev/guide/features"
+      },
+      "startedAt": 1764655202600,
+      "completedAt": 1764655203300,
+      "updatedAt": 1764655202360
+     }
+    }
+   }
+  },
+  {
+   "at": 2560,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 9,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:task:t1",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000300,
+      "type": "subagent",
+      "status": "running",
+      "payload": {
+       "name": "Explore",
+       "prompt": "Find where the content security policy header is built and list every script-src value.",
+       "progress": "Searching the server code"
+      },
+      "startedAt": 1764655203500,
+      "updatedAt": 1764655202560
+     }
+    }
+   }
+  },
+  {
+   "at": 2860,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 10,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:tool:toolu_s1",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000310,
+      "type": "search",
+      "status": "completed",
+      "payload": {
+       "tool": "Grep",
+       "pattern": "script-src",
+       "resultCount": 2
+      },
+      "parentId": "claude:task:t1",
+      "startedAt": 1764655203800,
+      "completedAt": 1764655203900,
+      "updatedAt": 1764655202860
+     }
+    }
+   }
+  },
+  {
+   "at": 3060,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 11,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:tool:toolu_s2",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000320,
+      "type": "file_read",
+      "status": "completed",
+      "payload": {
+       "path": "/home/dev/projects/demo/internal/httpapi/security.go",
+       "range": "20-48"
+      },
+      "parentId": "claude:task:t1",
+      "startedAt": 1764655204000,
+      "completedAt": 1764655204050,
+      "updatedAt": 1764655203060
+     }
+    }
+   }
+  },
+  {
+   "at": 3460,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 12,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:task:t1",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000300,
+      "type": "subagent",
+      "status": "completed",
+      "payload": {
+       "name": "Explore",
+       "prompt": "Find where the content security policy header is built and list every script-src value.",
+       "result": "One place: security.go line 31 sets script-src 'self'. No unsafe-eval anywhere."
+      },
+      "startedAt": 1764655203500,
+      "completedAt": 1764655204500,
+      "updatedAt": 1764655203460
+     }
+    }
+   }
+  },
+  {
+   "at": 3760,
+   "frame": {
+    "type": "thread.stream",
+    "threadId": "t_demo1",
+    "itemId": "claude:msg_07:text:0",
+    "itemType": "assistant_message",
+    "runId": "r_1",
+    "pos": 1000400,
+    "rev": 1,
+    "text": "Yes. The policy still blocks eval.\n\n"
+   }
+  },
+  {
+   "at": 4060,
+   "frame": {
+    "type": "thread.stream",
+    "threadId": "t_demo1",
+    "itemId": "claude:msg_07:text:0",
+    "itemType": "assistant_message",
+    "runId": "r_1",
+    "pos": 1000400,
+    "rev": 2,
+    "text": "Yes. The policy still blocks eval.\n\n`internal/httpapi/security.go:31` sets `script-src 'self'` with no `unsafe-eval`, and the Vite 7 build emits no eval."
+   }
+  },
+  {
+   "at": 4210,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 13,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:msg_07:text:0",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000400,
+      "type": "assistant_message",
+      "status": "completed",
+      "payload": {
+       "text": "Yes. The policy still blocks eval.\n\n`internal/httpapi/security.go:31` sets `script-src 'self'` with no `unsafe-eval`, and the Vite 7 build emits no eval.",
+       "final": true
+      },
+      "startedAt": 1764655204700,
+      "completedAt": 1764655204210,
+      "updatedAt": 1764655204210
+     }
+    }
+   }
+  },
+  {
+   "at": 4310,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 14,
+    "event": {
+     "kind": "run",
+     "payload": {
+      "id": "r_1",
+      "threadId": "t_demo1",
+      "ordinal": 1,
+      "userItemId": "u1",
+      "status": "completed",
+      "origin": "agent",
+      "hop": 1,
+      "requestedAt": 1764655200000,
+      "startedAt": 1764655200800,
+      "completedAt": 1764655204310,
+      "senderThreadId": "t_demo2"
+     }
+    }
+   }
+  },
+  {
+   "at": 4320,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 15,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_demo1",
+      "owner": "owner@example.com",
+      "name": "Robin",
+      "title": "Check the CSP question from Atlas",
+      "machine": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "idle",
+      "lastSeq": 15,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655204320
+     }
+    }
+   }
+  }
+ ]
+}

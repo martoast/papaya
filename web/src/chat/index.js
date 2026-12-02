@@ -1,0 +1,185 @@
+// The chat module's entry: mounts a thread view into any element. A grid cell
+// or tab calls mountChat with the page's chat socket (socket.js, or
+// mockSocket.js for a fixture) and a thread id.
+//
+// One store per socket: every view on the same socket shares it, and the
+// thread is subscribed while at least one view shows it.
+
+import { h, render } from 'preact'
+import { ChatShell } from './ChatShell.jsx'
+import { createUnread } from './sidebar/unread.js'
+import { createStore } from './store.js'
+import { createOutbox } from './composer/outbox.js'
+import { createDrafts } from './composer/drafts.js'
+import { createRequestsUi } from './requests/ui.js'
+import { createConnection } from './connection.js'
+import { createSessionConfirm } from './requests/session.js'
+import { reachability } from '../connectivity.js'
+import './chat.css'
+
+async function getJSON(url) {
+  const res = await fetch(url, { credentials: 'same-origin', headers: { Accept: 'application/json' } })
+  if (!res.ok) throw new Error(`${res.status}`)
+  return res.json()
+}
+
+/** A body left out of the snapshot (04 4.2 History). */
+export const fetchItem = (id) => getJSON(`/api/items/${encodeURIComponent(id)}`)
+
+/** A page of earlier items (12 R2 completed). */
+export const fetchHistory = (threadId, cursor) =>
+  getJSON(`/api/threads/${encodeURIComponent(threadId)}/history?cursor=${encodeURIComponent(cursor)}&limit=100`)
+
+let drafts = null
+// One drafts store per page; pending saves are written when the page hides.
+function sharedDrafts() {
+  if (!drafts) {
+    drafts = createDrafts()
+    globalThis.addEventListener?.('pagehide', () => drafts.flush())
+  }
+  return drafts
+}
+
+const attached = new WeakMap() // socket -> { store, holders: Map<threadId, count> }
+
+function attach(socket) {
+  let entry = attached.get(socket)
+  if (!entry) {
+    const store = createStore()
+    socket.listen((frame) => {
+      store.apply(frame)
+      // A closed thread (forbidden, not found) keeps nothing it could act on.
+      if (frame?.type === 'thread.closed' && (frame.code === 'forbidden' || frame.code === 'not_found')) {
+        entry.outbox.dropThread(frame.threadId)
+        entry.requestsUi.dropThread(frame.threadId)
+      }
+      // A subscriber that fell behind asks again from its committed cursor.
+      if (frame?.type === 'thread.closed' && frame.code === 'behind' && entry.holders.has(frame.threadId)) {
+        socket.subscribeThread(frame.threadId, () => store.selectThreadState(frame.threadId)?.seq)
+      }
+    })
+    // Streaming overlays never survive a closed or reopening socket (12 R2).
+    socket.watchState((state) => {
+      if (state !== 'open') store.disconnected()
+    })
+    const drafts = sharedDrafts()
+    const outbox = createOutbox({ socket, store, onRefused: (threadId, text, reason) => drafts.restore(threadId, text, reason) })
+    entry = {
+      store,
+      holders: new Map(),
+      outbox,
+      drafts,
+      requestsUi: createRequestsUi({ socket, store }),
+      // One reconnect owner per socket, on the page's shared policy (connection.js).
+      connection: createConnection({ socket, reachability }),
+    }
+    // "Confirm it is you": mint a person session, then reconnect for a new hello.
+    entry.session = createSessionConfirm({ connection: entry.connection, socket })
+    attached.set(socket, entry)
+  }
+  return entry
+}
+
+/**
+ * The store fed by a socket, created on first use.
+ * @param {import('./socket.js').ChatSocket} socket
+ * @returns {ReturnType<typeof createStore>}
+ */
+export function storeFor(socket) {
+  return attach(socket).store
+}
+
+/** How many threads left behind keep their state for a quick way back. */
+export const KEEP_RECENT = 8
+
+// Subscriptions by holder count. A thread nobody shows is unsubscribed but
+// its state is kept for the last KEEP_RECENT of them (coming back shows it at
+// once and resumes from its cursor); older ones are dropped.
+function holdings(entry, socket) {
+  if (entry.hold) return entry
+  const { store, holders } = entry
+  const recent = [] // released thread ids, oldest first
+  entry.hold = (threadId) => {
+    const count = holders.get(threadId) ?? 0
+    holders.set(threadId, count + 1)
+    const at = recent.indexOf(threadId)
+    if (at >= 0) recent.splice(at, 1)
+    // The cursor is read each time a socket opens, so a reopen resumes.
+    if (count === 0) socket.subscribeThread(threadId, () => store.selectThreadState(threadId)?.seq)
+  }
+  entry.release = (threadId) => {
+    const left = (holders.get(threadId) ?? 0) - 1
+    if (left > 0) {
+      holders.set(threadId, left)
+      return
+    }
+    holders.delete(threadId)
+    socket.unsubscribeThread(threadId)
+    recent.push(threadId)
+    while (recent.length > KEEP_RECENT) store.forget(recent.shift())
+  }
+  return entry
+}
+
+/**
+ * Mounts a chat window into a container: the sidebar and one thread at a
+ * time, starting with `threadId`.
+ * @param {HTMLElement} container
+ * @param {{socket: import('./socket.js').ChatSocket, threadId: string, loadItem?: Function|null, loadHistory?: Function|null}} options
+ * @returns {(() => void) & {remount: () => void}} unmount: removes the view and lets go of its thread
+ */
+export function mountChat(container, { socket, threadId, loadItem = fetchItem, loadHistory = fetchHistory }) {
+  const entry = holdings(attach(socket), socket)
+  const { store, outbox, drafts, requestsUi, connection } = entry
+  if (!entry.shell) {
+    entry.shell = true
+    socket.subscribeShell(() => store.selectShell().seq ?? undefined)
+  }
+  entry.unread ??= createUnread()
+
+  let current = null
+  const hold = (id) => entry.hold(id)
+  const release = (id) => entry.release(id)
+  const props = {
+    store,
+    socket,
+    outbox,
+    drafts,
+    requestsUi,
+    unread: entry.unread,
+    connection,
+    session: entry.session,
+    loadItem,
+    loadHistory,
+    initialThreadId: threadId,
+    // The shell tells which thread is shown; holding follows it.
+    onShow: (id) => {
+      if (id === current) return
+      if (id) hold(id)
+      if (current) release(current)
+      current = id
+    },
+    hold,
+    release,
+  }
+  render(h(ChatShell, props), container)
+
+  let mounted = true
+  const unmount = () => {
+    if (!mounted) return
+    mounted = false
+    render(null, container)
+    if (current) release(current)
+    current = null
+  }
+  /** Re-creates the view (subscriptions and store kept), as a navigation would. */
+  unmount.remount = () => {
+    if (!mounted) return
+    // The re-created shell shows the same thread: onShow sees it is current
+    // and holding does not change.
+    render(null, container)
+    render(h(ChatShell, { ...props, initialThreadId: current ?? threadId }), container)
+  }
+  unmount.connection = connection
+  return unmount
+}

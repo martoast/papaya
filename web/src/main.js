@@ -108,6 +108,9 @@ const workspaceFor = (id) => tabs.get(id)?.session?.workspace || ''
 
 function updateStatusLeft() {
   const tab = tabs.active
+  // The keypad sends terminal keys; under a chat tab it would do nothing, so it
+  // is not shown there (the mic stays: it says what it can do).
+  el('keypad').dataset.chat = tab?.kind === 'chat' ? 'true' : 'false'
   if (!tab) {
     statusLeft.textContent = `0/${MAX_TABS} sessions`
     return
@@ -132,8 +135,8 @@ async function newSession() {
   // Size the PTY correctly from the start rather than opening at 80x24 and
   // immediately resizing.
   const active = tabs.active
-  const cols = active?.term.cols ?? 80
-  const rows = active?.term.rows ?? 24
+  const cols = active?.term?.cols ?? 80
+  const rows = active?.term?.rows ?? 24
 
   try {
     adoptSession(await api.createSession({ ...choice, cols, rows }))
@@ -197,8 +200,8 @@ async function refreshResumable() {
 
 async function resume(w) {
   const active = tabs.active
-  const cols = active?.term.cols ?? 80
-  const rows = active?.term.rows ?? 24
+  const cols = active?.term?.cols ?? 80
+  const rows = active?.term?.rows ?? 24
 
   try {
     adoptSession(
@@ -310,7 +313,7 @@ document.addEventListener('keydown', (e) => {
     case 'f': {
       e.preventDefault()
       const tab = tabs.active
-      if (tab) searchOverlay(el('overlays'), tab)
+      if (tab?.term) searchOverlay(el('overlays'), tab)
       break
     }
 
@@ -517,6 +520,12 @@ function setMicState(state) {
 
 async function startVoice() {
   if (!voiceEnabled || voice.isRecording) return
+  // Transcription types into a terminal session on the server; a chat
+  // composer needs the hub to return the text instead (not there yet).
+  if (tabs.active?.kind === 'chat') {
+    notice('Voice input in chat is not available yet', 'error')
+    return
+  }
   if (!tabs.active) {
     notice('open a session before recording', 'error')
     return
@@ -697,7 +706,8 @@ async function resync() {
     // Sessions the server still has only need their socket back — and need it
     // now, not at the end of a backoff interval that may be most of a minute.
     for (const tab of tabs.all()) {
-      if (live.has(tab.id)) tab.reconnectNow()
+      // A chat tab is not a server session: its socket reconnects regardless.
+      if (live.has(tab.id) || tab.kind === 'chat') tab.reconnectNow()
     }
 
     // Sessions it has forgotten cannot be reconnected at all; the id is gone.
@@ -705,8 +715,9 @@ async function resync() {
     // the remote workspace. If this list were ever wrong about a session being
     // gone — a truncated response, a proxy hiccup — closing would destroy the
     // very work this is trying to recover. Forgetting costs a reattach.
+    // A chat tab (tab.kind set) is not a server session: never forgotten here.
     for (const tab of tabs.all()) {
-      if (!live.has(tab.id)) tabs.forget(tab.id)
+      if (!live.has(tab.id) && !tab.kind) tabs.forget(tab.id)
     }
 
     // Sessions opened on another device show up in the shared list; show any
@@ -873,8 +884,8 @@ async function reattachRemembered(live, remembered = recallTabs()) {
   const runningKeys = new Set(running.map((w) => key(w.host, w.user, w.name)))
 
   const active = tabs.active
-  const cols = active?.term.cols ?? 80
-  const rows = active?.term.rows ?? 24
+  const cols = active?.term?.cols ?? 80
+  const rows = active?.term?.rows ?? 24
 
   let restored = 0
   for (const e of missing) {
@@ -1053,7 +1064,20 @@ el('settings').addEventListener('click', async () => {
   if (first && tabs.size === 0) openOn(first)
 })
 
-start()
+// Test builds only: ?chat-fixture=<name> opens a chat tab playing a recorded
+// fixture (src/chat/devFixture.js), instead of the normal start or, with
+// &chat-shell=1, beside it. __PAPAYA_CHAT_FIXTURES__ is a build-time constant
+// (vite.config.js): false in a production build, where this branch and the
+// fixture code are not emitted at all.
+// eslint-disable-next-line no-undef
+if (__PAPAYA_CHAT_FIXTURES__ && new URLSearchParams(location.search).has('chat-fixture')) {
+  const chatParams = new URLSearchParams(location.search)
+  import('./chat/devFixture.js')
+    .then((m) => m.openFixtureTab(tabs, chatParams, { start }))
+    .catch((err) => notice(err.message, 'error'))
+} else {
+  start()
+}
 initVoice()
 initRole()
 

@@ -436,12 +436,31 @@ func TestFixtureCheckerRejects(t *testing.T) {
 // The hello frame is read by the browser field by field: its JSON names are
 // part of the contract, and an empty model list is a list, never null.
 func TestHelloFrameShape(t *testing.T) {
-	b, err := json.Marshal(HelloFrame{Type: FrameHello, Capabilities: Capabilities{CommandStatus: true, Models: []string{}}})
+	b, err := json.Marshal(HelloFrame{Type: FrameHello, Capabilities: Capabilities{CommandStatus: true, Approval: ApprovalOtherDevice, Models: []string{}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = `{"type":"hello","capabilities":{"commandStatus":true,"planMode":false,"steer":false,"queueEdit":false,"attachments":false,"approveHere":false,"models":[]}}`
+	const want = `{"type":"hello","capabilities":{"commandStatus":true,"planMode":false,"steer":false,"queueEdit":false,"attachments":false,"approveHere":false,"approval":"other_device","models":[]}}`
 	if string(b) != want {
 		t.Fatalf("hello frame:\n got %s\nwant %s", b, want)
+	}
+}
+
+// A status answer is its own frame: a lookup that found nothing, or failed,
+// carries no ack at all.
+func TestCommandStatusFrameShape(t *testing.T) {
+	cases := map[string]CommandStatusFrame{
+		`{"type":"command.status","clientId":"c","state":"found","ack":{"type":"ack","clientId":"c","ok":true}}`: {Type: FrameCommandStatus, ClientID: "c", State: StatusFound, Ack: &Ack{Type: FrameAck, ClientID: "c", OK: true}},
+		`{"type":"command.status","clientId":"c","state":"none"}`:                                                {Type: FrameCommandStatus, ClientID: "c", State: StatusNone},
+		`{"type":"command.status","clientId":"c","state":"error","error":"try again"}`:                           {Type: FrameCommandStatus, ClientID: "c", State: StatusError, Error: "try again"},
+	}
+	for want, f := range cases {
+		b, err := json.Marshal(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(b) != want {
+			t.Errorf("status frame:\n got %s\nwant %s", b, want)
+		}
 	}
 }

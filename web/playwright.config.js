@@ -18,8 +18,14 @@ export default defineConfig({
   },
 
   projects: [
+    // A production build (npm run build) served separately, at PAPAYA_PROD_URL:
+    // only prodbuild.spec.js runs against it. Skipped when the variable is unset.
+    ...(process.env.PAPAYA_PROD_URL
+      ? [{ name: 'production-build', testMatch: /prodbuild\.spec\.js/, use: { ...devices['Desktop Chrome'], baseURL: process.env.PAPAYA_PROD_URL } }]
+      : []),
     {
       name: 'chromium',
+      testIgnore: /prodbuild\.spec\.js/,
       use: {
         ...devices['Desktop Chrome'],
         // http://127.0.0.1 is a secure context, so getUserMedia is available.
@@ -38,9 +44,11 @@ export default defineConfig({
 
   // Serves the real built frontend against the real Go server, with the tailnet
   // identity faked. Building first is required: the binary embeds web/dist.
+  // It is the test build (mode chat-test): the production build with the chat
+  // fixture entry added, same CSS, same server and content security policy.
   webServer: {
     command:
-      'npm run build && GOTOOLCHAIN=auto go run ../test/devserver ' +
+      'npm run build:test && GOTOOLCHAIN=auto go run ../test/devserver ' +
       `-addr 127.0.0.1:${PORT}`,
     url: `http://127.0.0.1:${PORT}/healthz`,
     reuseExistingServer: !process.env.CI,
