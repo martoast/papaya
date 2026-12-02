@@ -160,5 +160,10 @@ Addressed every finding in `origin/chat-qa:docs/chat/reviews/chat-infra-7871ce3.
       - Results: `gofmt -l internal/runner` empty; `go vet` clean; `PASS` (`ok github.com/martoast/papaya/internal/runner 7.725s`, all 12 suites); `PASS` (`ok github.com/martoast/papaya/test/arch 0.322s`, all 7 arch tests)
       - Exit status: `0`
 
+- **B3 should-fix (`test/fakeagent`) — reject unexpected top-level keys in `updatedInput` on `chat-infra-b3fix` (based on `origin/chat` `77de0f7`):**
+  - `validateControlResponse` (`test/fakeagent/main.go`): rejects any top-level key in `updatedInput` not present in the recorded `updatedInput` and not in `optionalUpdatedInputMetadata`.
+  - Test (`test/fakeagent/fakeagent_test.go`): `TestApprovalOraclePositiveAndNegativeCases/allow_unexpected_top_level_key_rejected` keeps every required field (`command: "touch d.txt"`) and adds `"extra_unlisted_key": "unexpected"`, asserting failure at step 3 with no subsequent result.
+  - Verification evidence (uncached `-count=1`, behind `/tmp/papaya-chat-build.lock`): `gofmt -l test/fakeagent` empty; `go vet ./test/fakeagent/...` clean; `PASS` (`ok github.com/martoast/papaya/test/fakeagent 1.955s`); `PASS` (`ok github.com/martoast/papaya/test/arch 0.506s`); exit `0`.
+
 ## Blocked
 - None.
