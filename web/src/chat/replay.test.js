@@ -39,12 +39,10 @@ const THREAD_FIXTURES = {
   },
   '03-question-plan.json': {
     status: 'waiting',
-    seq: 11,
+    seq: 12,
     types: { plan: 1, question: 1, user_message: 1 },
     runs: { r_1: 'running' },
-    // q_2 stays pending: the fixture has no request event resolving it
-    // (reported in docs/chat/progress/ui-u1.md).
-    requests: { q_2: 'pending', q_3: 'pending' },
+    requests: { q_2: 'resolved', q_3: 'pending' },
   },
   '04-error-queue-steer-limit.json': {
     status: 'limited',
@@ -110,9 +108,9 @@ test('00-shell: the thread list ends with the live update applied', async () => 
   assert.equal(shell.seq, 11)
   assert.equal(shell.threads.length, 5)
   assert.equal(shell.machines.length, 3)
-  const henry = shell.threads.find((t) => t.id === 't_demo1')
-  assert.equal(henry.status, 'idle')
-  assert.equal(henry.lastLine, 'All 42 tests pass.')
+  const first = shell.threads.find((t) => t.id === 't_demo1')
+  assert.equal(first.status, 'idle')
+  assert.equal(first.lastLine, 'All 42 tests pass.')
   assert.deepEqual(
     shell.threads.map((t) => t.status),
     ['idle', 'waiting', 'idle', 'limited', 'failed'],
