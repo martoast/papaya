@@ -1,0 +1,872 @@
+{
+ "about": "Search, read, a command that needs approval (the fixture waits for the allow command), a failing run, a todo list, a file edit with diff, a passing run, the final answer and the checkpoint.",
+ "note": "Hand-written from the documented shapes on 2026-12-01; to be replaced by recordings from Phase 0. \"at\" is milliseconds from the start.",
+ "frames": [
+  {
+   "at": 0,
+   "frame": {
+    "type": "thread.snapshot",
+    "threadId": "t_demo1",
+    "seq": 0,
+    "thread": {
+     "id": "t_demo1",
+     "owner": "alex@example.com",
+     "name": "Henry",
+     "title": "Fix the deploy script",
+     "machine": "hp",
+     "sshUser": "hp",
+     "cwd": "/home/hp/projects/demo",
+     "branch": "main",
+     "agent": "claude",
+     "model": "claude-opus-5-5",
+     "permMode": "supervised",
+     "nativeOpened": true,
+     "status": "idle",
+     "lastSeq": 0,
+     "contextTokens": 41200,
+     "contextWindow": 200000,
+     "createdAt": 1764655200000,
+     "updatedAt": 1764655200000
+    },
+    "runs": [],
+    "items": [],
+    "requests": []
+   }
+  },
+  {
+   "at": 0,
+   "frame": {
+    "type": "thread.synced",
+    "threadId": "t_demo1",
+    "seq": 0
+   }
+  },
+  {
+   "at": 300,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 1,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "u1",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000000,
+      "type": "user_message",
+      "status": "completed",
+      "payload": {
+       "text": "Run the tests and fix what fails.",
+       "intent": "turn",
+       "sender": {
+        "kind": "human",
+        "login": "alex@example.com"
+       }
+      },
+      "updatedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 350,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 2,
+    "event": {
+     "kind": "run",
+     "payload": {
+      "id": "r_1",
+      "threadId": "t_demo1",
+      "ordinal": 1,
+      "userItemId": "u1",
+      "status": "running",
+      "origin": "human",
+      "hop": 0,
+      "requestedAt": 1764655200000,
+      "startedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 400,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 3,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_demo1",
+      "owner": "alex@example.com",
+      "name": "Henry",
+      "title": "Fix the deploy script",
+      "machine": "hp",
+      "sshUser": "hp",
+      "cwd": "/home/hp/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "running",
+      "lastSeq": 0,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655200000,
+      "activeRunId": "r_1"
+     }
+    }
+   }
+  },
+  {
+   "at": 600,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 4,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:msg_02:text:0",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000100,
+      "type": "assistant_message",
+      "status": "running",
+      "payload": {
+       "text": "I'll run the suite first."
+      },
+      "updatedAt": 1764655200000,
+      "streaming": true,
+      "startedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 700,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 5,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:msg_02:text:0",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000100,
+      "type": "assistant_message",
+      "status": "completed",
+      "payload": {
+       "text": "I'll run the suite first."
+      },
+      "updatedAt": 1764655200000,
+      "startedAt": 1764655200000,
+      "completedAt": 1764655200600
+     }
+    }
+   }
+  },
+  {
+   "at": 1000,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 6,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:tool:toolu_01",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000200,
+      "type": "search",
+      "status": "completed",
+      "payload": {
+       "tool": "Glob",
+       "pattern": "tests/**/*.php",
+       "resultCount": 18
+      },
+      "updatedAt": 1764655200000,
+      "startedAt": 1764655200000,
+      "completedAt": 1764655200200
+     }
+    }
+   }
+  },
+  {
+   "at": 1300,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 7,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:tool:toolu_02",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000300,
+      "type": "file_read",
+      "status": "completed",
+      "payload": {
+       "path": "/home/hp/projects/demo/phpunit.xml"
+      },
+      "updatedAt": 1764655200000,
+      "startedAt": 1764655200000,
+      "completedAt": 1764655200150
+     }
+    }
+   }
+  },
+  {
+   "at": 1700,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 8,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:tool:toolu_03",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000400,
+      "type": "command",
+      "status": "waiting",
+      "payload": {
+       "input": "php artisan test",
+       "description": "Run the test suite"
+      },
+      "updatedAt": 1764655200000,
+      "startedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 1750,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 9,
+    "event": {
+     "kind": "request",
+     "payload": {
+      "id": "q_1",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "itemId": "claude:approval:c7",
+      "kind": "command",
+      "status": "pending",
+      "payload": {
+       "toolName": "Bash",
+       "input": {
+        "command": "php artisan test"
+       }
+      },
+      "createdAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 1760,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 10,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:approval:c7",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000350,
+      "type": "approval",
+      "status": "waiting",
+      "payload": {
+       "requestId": "q_1",
+       "kind": "command",
+       "title": "Run a command",
+       "detail": "php artisan test",
+       "reason": "This command is not in the allow list.",
+       "toolName": "Bash",
+       "input": {
+        "command": "php artisan test"
+       },
+       "options": [
+        {
+         "id": "allow",
+         "label": "Allow"
+        },
+        {
+         "id": "allow_session",
+         "label": "Always allow this session"
+        },
+        {
+         "id": "deny",
+         "label": "Deny"
+        }
+       ]
+      },
+      "updatedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 1770,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 11,
+    "event": {
+     "kind": "run",
+     "payload": {
+      "id": "r_1",
+      "threadId": "t_demo1",
+      "ordinal": 1,
+      "userItemId": "u1",
+      "status": "waiting",
+      "origin": "human",
+      "hop": 0,
+      "requestedAt": 1764655200000,
+      "startedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 1780,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 12,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_demo1",
+      "owner": "alex@example.com",
+      "name": "Henry",
+      "title": "Fix the deploy script",
+      "machine": "hp",
+      "sshUser": "hp",
+      "cwd": "/home/hp/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "waiting",
+      "lastSeq": 0,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655200000,
+      "activeRunId": "r_1",
+      "pendingRequestId": "q_1",
+      "pendingKind": "approval",
+      "lastLine": "Wants to run: php artisan test"
+     }
+    }
+   }
+  },
+  {
+   "at": 5780,
+   "frame": {
+    "type": "_expect",
+    "command": {
+     "type": "request.respond",
+     "requestId": "q_1",
+     "decision": "allow"
+    }
+   }
+  },
+  {
+   "at": 5880,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 13,
+    "event": {
+     "kind": "request",
+     "payload": {
+      "id": "q_1",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "itemId": "claude:approval:c7",
+      "kind": "command",
+      "status": "resolved",
+      "payload": {
+       "toolName": "Bash",
+       "input": {
+        "command": "php artisan test"
+       }
+      },
+      "createdAt": 1764655200000,
+      "answer": {
+       "decision": "allow"
+      },
+      "answeredBy": "alex@example.com",
+      "resolvedAt": 1764655205780
+     }
+    }
+   }
+  },
+  {
+   "at": 5890,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 14,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:approval:c7",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000350,
+      "type": "approval",
+      "status": "completed",
+      "payload": {
+       "requestId": "q_1",
+       "kind": "command",
+       "title": "Run a command",
+       "detail": "php artisan test",
+       "reason": "This command is not in the allow list.",
+       "toolName": "Bash",
+       "input": {
+        "command": "php artisan test"
+       },
+       "options": [
+        {
+         "id": "allow",
+         "label": "Allow"
+        },
+        {
+         "id": "allow_session",
+         "label": "Always allow this session"
+        },
+        {
+         "id": "deny",
+         "label": "Deny"
+        }
+       ],
+       "decision": "allow",
+       "by": "alex@example.com"
+      },
+      "updatedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 5900,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 15,
+    "event": {
+     "kind": "run",
+     "payload": {
+      "id": "r_1",
+      "threadId": "t_demo1",
+      "ordinal": 1,
+      "userItemId": "u1",
+      "status": "running",
+      "origin": "human",
+      "hop": 0,
+      "requestedAt": 1764655200000,
+      "startedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 5910,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 16,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_demo1",
+      "owner": "alex@example.com",
+      "name": "Henry",
+      "title": "Fix the deploy script",
+      "machine": "hp",
+      "sshUser": "hp",
+      "cwd": "/home/hp/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "running",
+      "lastSeq": 0,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655200000,
+      "activeRunId": "r_1"
+     }
+    }
+   }
+  },
+  {
+   "at": 5920,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 17,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:tool:toolu_03",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000400,
+      "type": "command",
+      "status": "running",
+      "payload": {
+       "input": "php artisan test",
+       "description": "Run the test suite"
+      },
+      "updatedAt": 1764655200000,
+      "startedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 12120,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 18,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:tool:toolu_03",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000400,
+      "type": "command",
+      "status": "failed",
+      "payload": {
+       "input": "php artisan test",
+       "description": "Run the test suite",
+       "output": "   PASS  Tests\\Unit\\MoneyTest\n   FAIL  Tests\\Feature\\InvoiceTest\n  ⨯ it rounds totals  0.03s\n  Failed asserting that 10.01 matches expected 10.0.\n\n  Tests:    1 failed, 41 passed (118 assertions)\n  Duration: 6.21s\n",
+       "outputBytes": 214,
+       "exitCode": 1
+      },
+      "updatedAt": 1764655200000,
+      "startedAt": 1764655200000,
+      "completedAt": 1764655212120
+     }
+    }
+   }
+  },
+  {
+   "at": 12420,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 19,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:todo:1",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000450,
+      "type": "todo_list",
+      "status": "running",
+      "payload": {
+       "steps": [
+        {
+         "text": "Run the tests",
+         "status": "completed"
+        },
+        {
+         "text": "Fix the rounding in Invoice::total",
+         "status": "in_progress"
+        },
+        {
+         "text": "Run the tests again",
+         "status": "pending"
+        }
+       ]
+      },
+      "updatedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 13920,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 20,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:tool:toolu_04",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000500,
+      "type": "file_change",
+      "status": "completed",
+      "payload": {
+       "path": "app/Models/Invoice.php",
+       "kind": "edit",
+       "additions": 1,
+       "deletions": 1,
+       "diff": "--- a/app/Models/Invoice.php\n+++ b/app/Models/Invoice.php\n@@ -40,7 +40,7 @@ class Invoice extends Model\n     public function total(): float\n     {\n-        return $this->lines->sum('amount');\n+        return round($this->lines->sum('amount'), 2);\n     }\n"
+      },
+      "updatedAt": 1764655200000,
+      "startedAt": 1764655200000,
+      "completedAt": 1764655212420
+     }
+    }
+   }
+  },
+  {
+   "at": 19920,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 21,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:tool:toolu_05",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000600,
+      "type": "command",
+      "status": "completed",
+      "payload": {
+       "input": "php artisan test",
+       "description": "Run the test suite",
+       "output": "  Tests:    42 passed (118 assertions)\n  Duration: 6.02s\n",
+       "outputBytes": 58,
+       "exitCode": 0
+      },
+      "updatedAt": 1764655200000,
+      "startedAt": 1764655200000,
+      "completedAt": 1764655219920
+     }
+    }
+   }
+  },
+  {
+   "at": 20020,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 22,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:todo:1",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000450,
+      "type": "todo_list",
+      "status": "completed",
+      "payload": {
+       "steps": [
+        {
+         "text": "Run the tests",
+         "status": "completed"
+        },
+        {
+         "text": "Fix the rounding in Invoice::total",
+         "status": "completed"
+        },
+        {
+         "text": "Run the tests again",
+         "status": "completed"
+        }
+       ]
+      },
+      "updatedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 20320,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 23,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:msg_05:text:0",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000700,
+      "type": "assistant_message",
+      "status": "running",
+      "payload": {
+       "text": "All 42 tests pass. The failure was a rounding error in `Invoice::total` (`app/Models/Invoice.php:43`): the sum was not rounded to cents."
+      },
+      "updatedAt": 1764655200000,
+      "streaming": true,
+      "startedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 20620,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 24,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:msg_05:text:0",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000700,
+      "type": "assistant_message",
+      "status": "running",
+      "payload": {
+       "text": "All 42 tests pass. The failure was a rounding error in `Invoice::total` (`app/Models/Invoice.php:43`): the sum was not rounded to cents."
+      },
+      "updatedAt": 1764655200000,
+      "streaming": true,
+      "startedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 20720,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 25,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:msg_05:text:0",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000700,
+      "type": "assistant_message",
+      "status": "completed",
+      "payload": {
+       "text": "All 42 tests pass. The failure was a rounding error in `Invoice::total` (`app/Models/Invoice.php:43`): the sum was not rounded to cents.\n",
+       "final": true
+      },
+      "updatedAt": 1764655200000,
+      "startedAt": 1764655200000,
+      "completedAt": 1764655220620
+     }
+    }
+   }
+  },
+  {
+   "at": 20770,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 26,
+    "event": {
+     "kind": "run",
+     "payload": {
+      "id": "r_1",
+      "threadId": "t_demo1",
+      "ordinal": 1,
+      "userItemId": "u1",
+      "status": "completed",
+      "origin": "human",
+      "hop": 0,
+      "requestedAt": 1764655200000,
+      "startedAt": 1764655200000,
+      "completedAt": 1764655220720
+     }
+    }
+   }
+  },
+  {
+   "at": 21170,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 27,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "papaya:checkpoint:r_1",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000800,
+      "type": "checkpoint",
+      "status": "completed",
+      "payload": {
+       "ref": "refs/papaya/checkpoints/t_demo1/1-after",
+       "before": "refs/papaya/checkpoints/t_demo1/1-before",
+       "files": [
+        {
+         "path": "app/Models/Invoice.php",
+         "kind": "edit",
+         "additions": 1,
+         "deletions": 1
+        }
+       ]
+      },
+      "updatedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 21220,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 28,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_demo1",
+      "owner": "alex@example.com",
+      "name": "Henry",
+      "title": "Fix the deploy script",
+      "machine": "hp",
+      "sshUser": "hp",
+      "cwd": "/home/hp/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "idle",
+      "lastSeq": 0,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655200000,
+      "lastLine": "All 42 tests pass."
+     }
+    }
+   }
+  }
+ ]
+}

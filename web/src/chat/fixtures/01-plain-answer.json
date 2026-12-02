@@ -1,0 +1,653 @@
+{
+ "about": "A question, startup phases, thinking, then a streamed Markdown answer with a code block and a table.",
+ "note": "Hand-written from the documented shapes on 2026-12-01; to be replaced by recordings from Phase 0. \"at\" is milliseconds from the start.",
+ "frames": [
+  {
+   "at": 0,
+   "frame": {
+    "type": "thread.snapshot",
+    "threadId": "t_demo1",
+    "seq": 0,
+    "thread": {
+     "id": "t_demo1",
+     "owner": "alex@example.com",
+     "name": "Henry",
+     "title": "Fix the deploy script",
+     "machine": "hp",
+     "sshUser": "hp",
+     "cwd": "/home/hp/projects/demo",
+     "branch": "main",
+     "agent": "claude",
+     "model": "claude-opus-5-5",
+     "permMode": "supervised",
+     "nativeOpened": true,
+     "status": "idle",
+     "lastSeq": 0,
+     "contextTokens": 41200,
+     "contextWindow": 200000,
+     "createdAt": 1764655200000,
+     "updatedAt": 1764655200000
+    },
+    "runs": [],
+    "items": [],
+    "requests": []
+   }
+  },
+  {
+   "at": 0,
+   "frame": {
+    "type": "thread.synced",
+    "threadId": "t_demo1",
+    "seq": 0
+   }
+  },
+  {
+   "at": 500,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 1,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "u1",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000000,
+      "type": "user_message",
+      "status": "completed",
+      "payload": {
+       "text": "How does the deploy script decide whether to rebuild?",
+       "intent": "turn",
+       "sender": {
+        "kind": "human",
+        "login": "alex@example.com"
+       }
+      },
+      "updatedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 550,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 2,
+    "event": {
+     "kind": "run",
+     "payload": {
+      "id": "r_1",
+      "threadId": "t_demo1",
+      "ordinal": 1,
+      "userItemId": "u1",
+      "status": "starting",
+      "origin": "human",
+      "hop": 0,
+      "requestedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 600,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 3,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_demo1",
+      "owner": "alex@example.com",
+      "name": "Henry",
+      "title": "Fix the deploy script",
+      "machine": "hp",
+      "sshUser": "hp",
+      "cwd": "/home/hp/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "starting",
+      "lastSeq": 0,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655200000,
+      "phase": "launching",
+      "activeRunId": "r_1"
+     }
+    }
+   }
+  },
+  {
+   "at": 1500,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 4,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_demo1",
+      "owner": "alex@example.com",
+      "name": "Henry",
+      "title": "Fix the deploy script",
+      "machine": "hp",
+      "sshUser": "hp",
+      "cwd": "/home/hp/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "starting",
+      "lastSeq": 0,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655200000,
+      "phase": "tools",
+      "activeRunId": "r_1"
+     }
+    }
+   }
+  },
+  {
+   "at": 2100,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 5,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_demo1",
+      "owner": "alex@example.com",
+      "name": "Henry",
+      "title": "Fix the deploy script",
+      "machine": "hp",
+      "sshUser": "hp",
+      "cwd": "/home/hp/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "starting",
+      "lastSeq": 0,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655200000,
+      "phase": "connecting",
+      "activeRunId": "r_1"
+     }
+    }
+   }
+  },
+  {
+   "at": 2400,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 6,
+    "event": {
+     "kind": "run",
+     "payload": {
+      "id": "r_1",
+      "threadId": "t_demo1",
+      "ordinal": 1,
+      "userItemId": "u1",
+      "status": "running",
+      "origin": "human",
+      "hop": 0,
+      "requestedAt": 1764655200000,
+      "startedAt": 1764655202000
+     }
+    }
+   }
+  },
+  {
+   "at": 2450,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 7,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_demo1",
+      "owner": "alex@example.com",
+      "name": "Henry",
+      "title": "Fix the deploy script",
+      "machine": "hp",
+      "sshUser": "hp",
+      "cwd": "/home/hp/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "running",
+      "lastSeq": 0,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655200000,
+      "activeRunId": "r_1"
+     }
+    }
+   }
+  },
+  {
+   "at": 2750,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 8,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:msg_01:thinking:0",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000100,
+      "type": "reasoning",
+      "status": "running",
+      "payload": {
+       "text": "The user wants the rebuild rule. I should read deploy.sh rather than guess."
+      },
+      "updatedAt": 1764655200000,
+      "streaming": true,
+      "startedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 2850,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 9,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:msg_01:thinking:0",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000100,
+      "type": "reasoning",
+      "status": "completed",
+      "payload": {
+       "text": "The user wants the rebuild rule. I should read deploy.sh rather than guess."
+      },
+      "updatedAt": 1764655200000,
+      "startedAt": 1764655200000,
+      "completedAt": 1764655202750
+     }
+    }
+   }
+  },
+  {
+   "at": 3250,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 10,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:msg_01:text:1",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000200,
+      "type": "assistant_message",
+      "status": "running",
+      "payload": {
+       "text": "## How `deploy.sh` decides"
+      },
+      "updatedAt": 1764655200000,
+      "streaming": true,
+      "startedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 3650,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 11,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:msg_01:text:1",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000200,
+      "type": "assistant_message",
+      "status": "running",
+      "payload": {
+       "text": "## How `deploy.sh` decides\n\nIt compares the commit it last deployed with the one it just fetched."
+      },
+      "updatedAt": 1764655200000,
+      "streaming": true,
+      "startedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 4050,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 12,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:msg_01:text:1",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000200,
+      "type": "assistant_message",
+      "status": "running",
+      "payload": {
+       "text": "## How `deploy.sh` decides\n\nIt compares the commit it last deployed with the one it just fetched."
+      },
+      "updatedAt": 1764655200000,
+      "streaming": true,
+      "startedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 4450,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 13,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:msg_01:text:1",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000200,
+      "type": "assistant_message",
+      "status": "running",
+      "payload": {
+       "text": "## How `deploy.sh` decides\n\nIt compares the commit it last deployed with the one it just fetched.\n\n1. It reads `~/deploy/.last-deploy-<project>`.\n2. It runs `git rev-parse HEAD` after the reset."
+      },
+      "updatedAt": 1764655200000,
+      "streaming": true,
+      "startedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 4850,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 14,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:msg_01:text:1",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000200,
+      "type": "assistant_message",
+      "status": "running",
+      "payload": {
+       "text": "## How `deploy.sh` decides\n\nIt compares the commit it last deployed with the one it just fetched.\n\n1. It reads `~/deploy/.last-deploy-<project>`.\n2. It runs `git rev-parse HEAD` after the reset.\n3. If the two match, it **skips the build**."
+      },
+      "updatedAt": 1764655200000,
+      "streaming": true,
+      "startedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 5250,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 15,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:msg_01:text:1",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000200,
+      "type": "assistant_message",
+      "status": "running",
+      "payload": {
+       "text": "## How `deploy.sh` decides\n\nIt compares the commit it last deployed with the one it just fetched.\n\n1. It reads `~/deploy/.last-deploy-<project>`.\n2. It runs `git rev-parse HEAD` after the reset.\n3. If the two match, it **skips the build**.\n\n```bash\nif [ \"$(cat \"$STATE\" 2>/dev/null)\" = \"$HEAD\" ]; then"
+      },
+      "updatedAt": 1764655200000,
+      "streaming": true,
+      "startedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 5650,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 16,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:msg_01:text:1",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000200,
+      "type": "assistant_message",
+      "status": "running",
+      "payload": {
+       "text": "## How `deploy.sh` decides\n\nIt compares the commit it last deployed with the one it just fetched.\n\n1. It reads `~/deploy/.last-deploy-<project>`.\n2. It runs `git rev-parse HEAD` after the reset.\n3. If the two match, it **skips the build**.\n\n```bash\nif [ \"$(cat \"$STATE\" 2>/dev/null)\" = \"$HEAD\" ]; then\n  echo \"unchanged, skipping\"\n  exit 0\nfi\n```"
+      },
+      "updatedAt": 1764655200000,
+      "streaming": true,
+      "startedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 6050,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 17,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:msg_01:text:1",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000200,
+      "type": "assistant_message",
+      "status": "running",
+      "payload": {
+       "text": "## How `deploy.sh` decides\n\nIt compares the commit it last deployed with the one it just fetched.\n\n1. It reads `~/deploy/.last-deploy-<project>`.\n2. It runs `git rev-parse HEAD` after the reset.\n3. If the two match, it **skips the build**.\n\n```bash\nif [ \"$(cat \"$STATE\" 2>/dev/null)\" = \"$HEAD\" ]; then\n  echo \"unchanged, skipping\"\n  exit 0\nfi\n```\n\n| Case | Result |\n|---|---|\n| Same commit | skipped |\n| New commit | build and swap |"
+      },
+      "updatedAt": 1764655200000,
+      "streaming": true,
+      "startedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 6450,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 18,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:msg_01:text:1",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000200,
+      "type": "assistant_message",
+      "status": "running",
+      "payload": {
+       "text": "## How `deploy.sh` decides\n\nIt compares the commit it last deployed with the one it just fetched.\n\n1. It reads `~/deploy/.last-deploy-<project>`.\n2. It runs `git rev-parse HEAD` after the reset.\n3. If the two match, it **skips the build**.\n\n```bash\nif [ \"$(cat \"$STATE\" 2>/dev/null)\" = \"$HEAD\" ]; then\n  echo \"unchanged, skipping\"\n  exit 0\nfi\n```\n\n| Case | Result |\n|---|---|\n| Same commit | skipped |\n| New commit | build and swap |\n| State file deleted | forced build |"
+      },
+      "updatedAt": 1764655200000,
+      "streaming": true,
+      "startedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 6850,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 19,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:msg_01:text:1",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000200,
+      "type": "assistant_message",
+      "status": "running",
+      "payload": {
+       "text": "## How `deploy.sh` decides\n\nIt compares the commit it last deployed with the one it just fetched.\n\n1. It reads `~/deploy/.last-deploy-<project>`.\n2. It runs `git rev-parse HEAD` after the reset.\n3. If the two match, it **skips the build**.\n\n```bash\nif [ \"$(cat \"$STATE\" 2>/dev/null)\" = \"$HEAD\" ]; then\n  echo \"unchanged, skipping\"\n  exit 0\nfi\n```\n\n| Case | Result |\n|---|---|\n| Same commit | skipped |\n| New commit | build and swap |\n| State file deleted | forced build |\n\nTo force a deploy, delete the state file. See `deploy/deploy.sh:41`."
+      },
+      "updatedAt": 1764655200000,
+      "streaming": true,
+      "startedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 7250,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 20,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:msg_01:text:1",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000200,
+      "type": "assistant_message",
+      "status": "running",
+      "payload": {
+       "text": "## How `deploy.sh` decides\n\nIt compares the commit it last deployed with the one it just fetched.\n\n1. It reads `~/deploy/.last-deploy-<project>`.\n2. It runs `git rev-parse HEAD` after the reset.\n3. If the two match, it **skips the build**.\n\n```bash\nif [ \"$(cat \"$STATE\" 2>/dev/null)\" = \"$HEAD\" ]; then\n  echo \"unchanged, skipping\"\n  exit 0\nfi\n```\n\n| Case | Result |\n|---|---|\n| Same commit | skipped |\n| New commit | build and swap |\n| State file deleted | forced build |\n\nTo force a deploy, delete the state file. See `deploy/deploy.sh:41`."
+      },
+      "updatedAt": 1764655200000,
+      "streaming": true,
+      "startedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 7350,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 21,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:msg_01:text:1",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000200,
+      "type": "assistant_message",
+      "status": "completed",
+      "payload": {
+       "text": "## How `deploy.sh` decides\n\nIt compares the commit it last deployed with the one it just fetched.\n\n1. It reads `~/deploy/.last-deploy-<project>`.\n2. It runs `git rev-parse HEAD` after the reset.\n3. If the two match, it **skips the build**.\n\n```bash\nif [ \"$(cat \"$STATE\" 2>/dev/null)\" = \"$HEAD\" ]; then\n  echo \"unchanged, skipping\"\n  exit 0\nfi\n```\n\n| Case | Result |\n|---|---|\n| Same commit | skipped |\n| New commit | build and swap |\n| State file deleted | forced build |\n\nTo force a deploy, delete the state file. See `deploy/deploy.sh:41`.\n",
+       "final": true
+      },
+      "updatedAt": 1764655200000,
+      "startedAt": 1764655200000,
+      "completedAt": 1764655207250
+     }
+    }
+   }
+  },
+  {
+   "at": 7450,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 22,
+    "event": {
+     "kind": "run",
+     "payload": {
+      "id": "r_1",
+      "threadId": "t_demo1",
+      "ordinal": 1,
+      "userItemId": "u1",
+      "status": "completed",
+      "origin": "human",
+      "hop": 0,
+      "requestedAt": 1764655200000,
+      "startedAt": 1764655202000,
+      "completedAt": 1764655207350
+     }
+    }
+   }
+  },
+  {
+   "at": 7500,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 23,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_demo1",
+      "owner": "alex@example.com",
+      "name": "Henry",
+      "title": "Fix the deploy script",
+      "machine": "hp",
+      "sshUser": "hp",
+      "cwd": "/home/hp/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "idle",
+      "lastSeq": 22,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655200000,
+      "lastLine": "To force a deploy, delete the state file."
+     }
+    }
+   }
+  }
+ ]
+}

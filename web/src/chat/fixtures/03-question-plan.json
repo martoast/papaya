@@ -1,0 +1,463 @@
+{
+ "about": "A two-part question (single and multi select), then a plan card waiting for approval. Ends waiting.",
+ "note": "Hand-written from the documented shapes on 2026-12-01; to be replaced by recordings from Phase 0. \"at\" is milliseconds from the start.",
+ "frames": [
+  {
+   "at": 0,
+   "frame": {
+    "type": "thread.snapshot",
+    "threadId": "t_demo1",
+    "seq": 0,
+    "thread": {
+     "id": "t_demo1",
+     "owner": "alex@example.com",
+     "name": "Henry",
+     "title": "Fix the deploy script",
+     "machine": "hp",
+     "sshUser": "hp",
+     "cwd": "/home/hp/projects/demo",
+     "branch": "main",
+     "agent": "claude",
+     "model": "claude-opus-5-5",
+     "permMode": "plan",
+     "nativeOpened": true,
+     "status": "idle",
+     "lastSeq": 0,
+     "contextTokens": 41200,
+     "contextWindow": 200000,
+     "createdAt": 1764655200000,
+     "updatedAt": 1764655200000
+    },
+    "runs": [],
+    "items": [],
+    "requests": []
+   }
+  },
+  {
+   "at": 0,
+   "frame": {
+    "type": "thread.synced",
+    "threadId": "t_demo1",
+    "seq": 0
+   }
+  },
+  {
+   "at": 300,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 1,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "u1",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000000,
+      "type": "user_message",
+      "status": "completed",
+      "payload": {
+       "text": "Add CSV export to the orders page.",
+       "intent": "turn",
+       "sender": {
+        "kind": "human",
+        "login": "alex@example.com"
+       }
+      },
+      "updatedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 350,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 2,
+    "event": {
+     "kind": "run",
+     "payload": {
+      "id": "r_1",
+      "threadId": "t_demo1",
+      "ordinal": 1,
+      "userItemId": "u1",
+      "status": "running",
+      "origin": "human",
+      "hop": 0,
+      "requestedAt": 1764655200000,
+      "startedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 400,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 3,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_demo1",
+      "owner": "alex@example.com",
+      "name": "Henry",
+      "title": "Fix the deploy script",
+      "machine": "hp",
+      "sshUser": "hp",
+      "cwd": "/home/hp/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "plan",
+      "nativeOpened": true,
+      "status": "running",
+      "lastSeq": 0,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655200000,
+      "activeRunId": "r_1"
+     }
+    }
+   }
+  },
+  {
+   "at": 1200,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 4,
+    "event": {
+     "kind": "request",
+     "payload": {
+      "id": "q_2",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "itemId": "claude:question:c2",
+      "kind": "question",
+      "status": "pending",
+      "payload": {
+       "requestId": "q_2",
+       "questions": [
+        {
+         "header": "Columns",
+         "question": "Which columns should the export include?",
+         "options": [
+          {
+           "label": "Same as the table",
+           "description": "Order, customer, total, status"
+          },
+          {
+           "label": "Everything",
+           "description": "All order fields"
+          }
+         ]
+        },
+        {
+         "header": "Delivery",
+         "question": "How should large exports be delivered?",
+         "multiSelect": true,
+         "options": [
+          {
+           "label": "Download"
+          },
+          {
+           "label": "Email link"
+          }
+         ]
+        }
+       ]
+      },
+      "createdAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 1210,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 5,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:question:c2",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000100,
+      "type": "question",
+      "status": "waiting",
+      "payload": {
+       "requestId": "q_2",
+       "questions": [
+        {
+         "header": "Columns",
+         "question": "Which columns should the export include?",
+         "options": [
+          {
+           "label": "Same as the table",
+           "description": "Order, customer, total, status"
+          },
+          {
+           "label": "Everything",
+           "description": "All order fields"
+          }
+         ]
+        },
+        {
+         "header": "Delivery",
+         "question": "How should large exports be delivered?",
+         "multiSelect": true,
+         "options": [
+          {
+           "label": "Download"
+          },
+          {
+           "label": "Email link"
+          }
+         ]
+        }
+       ]
+      },
+      "updatedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 1220,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 6,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_demo1",
+      "owner": "alex@example.com",
+      "name": "Henry",
+      "title": "Fix the deploy script",
+      "machine": "hp",
+      "sshUser": "hp",
+      "cwd": "/home/hp/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "plan",
+      "nativeOpened": true,
+      "status": "waiting",
+      "lastSeq": 0,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655200000,
+      "activeRunId": "r_1",
+      "pendingRequestId": "q_2",
+      "pendingKind": "question"
+     }
+    }
+   }
+  },
+  {
+   "at": 6220,
+   "frame": {
+    "type": "_expect",
+    "command": {
+     "type": "request.respond",
+     "requestId": "q_2",
+     "answers": {
+      "Which columns should the export include?": "Same as the table",
+      "How should large exports be delivered?": "Download, Email link"
+     }
+    }
+   }
+  },
+  {
+   "at": 6320,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 7,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:question:c2",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000100,
+      "type": "question",
+      "status": "completed",
+      "payload": {
+       "requestId": "q_2",
+       "questions": [
+        {
+         "header": "Columns",
+         "question": "Which columns should the export include?",
+         "options": [
+          {
+           "label": "Same as the table",
+           "description": "Order, customer, total, status"
+          },
+          {
+           "label": "Everything",
+           "description": "All order fields"
+          }
+         ]
+        },
+        {
+         "header": "Delivery",
+         "question": "How should large exports be delivered?",
+         "multiSelect": true,
+         "options": [
+          {
+           "label": "Download"
+          },
+          {
+           "label": "Email link"
+          }
+         ]
+        }
+       ],
+       "answers": {
+        "Which columns should the export include?": "Same as the table",
+        "How should large exports be delivered?": "Download, Email link"
+       },
+       "by": "alex@example.com"
+      },
+      "updatedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 6330,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 8,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_demo1",
+      "owner": "alex@example.com",
+      "name": "Henry",
+      "title": "Fix the deploy script",
+      "machine": "hp",
+      "sshUser": "hp",
+      "cwd": "/home/hp/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "plan",
+      "nativeOpened": true,
+      "status": "running",
+      "lastSeq": 0,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655200000,
+      "activeRunId": "r_1"
+     }
+    }
+   }
+  },
+  {
+   "at": 8830,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 9,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:plan:toolu_09",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000200,
+      "type": "plan",
+      "status": "waiting",
+      "payload": {
+       "markdown": "## Plan: CSV export\n\n1. Add `OrdersExport` with the four table columns.\n2. Add a **Export CSV** button to the orders page.\n3. Queue exports over 5,000 rows and email a link.\n4. Tests for both paths.\n",
+       "requestId": "q_3"
+      },
+      "updatedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 8840,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 10,
+    "event": {
+     "kind": "request",
+     "payload": {
+      "id": "q_3",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "itemId": "claude:plan:toolu_09",
+      "kind": "plan",
+      "status": "pending",
+      "payload": {
+       "requestId": "q_3",
+       "kind": "plan",
+       "title": "Plan ready",
+       "detail": "## Plan: CSV export\n\n1. Add `OrdersExport` with the four table columns.\n2. Add a **Export CSV** button to the orders page.\n3. Queue exports over 5,000 rows and email a link.\n4. Tests for both paths.\n",
+       "toolName": "ExitPlanMode",
+       "options": [
+        {
+         "id": "allow",
+         "label": "Approve and build"
+        },
+        {
+         "id": "deny",
+         "label": "Keep planning"
+        }
+       ]
+      },
+      "createdAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 8850,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 11,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_demo1",
+      "owner": "alex@example.com",
+      "name": "Henry",
+      "title": "Fix the deploy script",
+      "machine": "hp",
+      "sshUser": "hp",
+      "cwd": "/home/hp/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "plan",
+      "nativeOpened": true,
+      "status": "waiting",
+      "lastSeq": 0,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655200000,
+      "activeRunId": "r_1",
+      "pendingRequestId": "q_3",
+      "pendingKind": "approval"
+     }
+    }
+   }
+  }
+ ]
+}

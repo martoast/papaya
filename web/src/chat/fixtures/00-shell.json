@@ -1,0 +1,179 @@
+{
+ "about": "The sidebar: snapshot with agents and tasks in every status, then one live update.",
+ "note": "Hand-written from the documented shapes on 2026-12-01; to be replaced by recordings from Phase 0. \"at\" is milliseconds from the start.",
+ "frames": [
+  {
+   "at": 0,
+   "frame": {
+    "type": "shell.snapshot",
+    "seq": 10,
+    "machines": [
+     {
+      "name": "hp",
+      "online": true,
+      "agents": {
+       "claude": "2.1.334"
+      }
+     },
+     {
+      "name": "omarchy",
+      "online": false,
+      "lastSeen": 1764637200000
+     },
+     {
+      "name": "alexs-mac-mini",
+      "online": true,
+      "agents": {
+       "claude": "2.1.334"
+      }
+     }
+    ],
+    "threads": [
+     {
+      "id": "t_demo1",
+      "owner": "alex@example.com",
+      "name": "Henry",
+      "title": "Fix the deploy script",
+      "machine": "hp",
+      "sshUser": "hp",
+      "cwd": "/home/hp/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "running",
+      "lastSeq": 0,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655200000,
+      "activeRunId": "r_1",
+      "lastLine": "Running the test suite…",
+      "pinnedAt": 1764655200000
+     },
+     {
+      "id": "t_boxly",
+      "owner": "alex@example.com",
+      "name": "Boxly",
+      "title": "Order export",
+      "machine": "omarchy",
+      "sshUser": "alex",
+      "cwd": "/home/alex/boxly",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "waiting",
+      "lastSeq": 0,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655200000,
+      "pendingKind": "approval",
+      "pendingRequestId": "q_9",
+      "offline": true,
+      "lastLine": "Wants to run: php artisan migrate",
+      "pinnedAt": 1764655200000
+     },
+     {
+      "id": "t_kiru",
+      "owner": "alex@example.com",
+      "name": "Kiru",
+      "title": "Timeline scrubbing",
+      "machine": "alexs-mac-mini",
+      "sshUser": "alex",
+      "cwd": "/Users/alex/kiru",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "idle",
+      "lastSeq": 0,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655200000,
+      "lastLine": "Done. The scrubber no longer drops frames.",
+      "pinnedAt": 1764655200000
+     },
+     {
+      "id": "t_task1",
+      "owner": "alex@example.com",
+      "name": "",
+      "title": "Why is the queue slow",
+      "machine": "hp",
+      "sshUser": "hp",
+      "cwd": "/home/hp/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "limited",
+      "lastSeq": 0,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655200000,
+      "limitResetAt": 1764660600000,
+      "lastLine": "Usage limit reached"
+     },
+     {
+      "id": "t_task2",
+      "owner": "alex@example.com",
+      "name": "",
+      "title": "Bump PHP to 8.4",
+      "machine": "hp",
+      "sshUser": "hp",
+      "cwd": "/home/hp/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "failed",
+      "lastSeq": 0,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655200000,
+      "lastError": "claude exited with code 1",
+      "lastErrorClass": "agent_exit"
+     }
+    ]
+   }
+  },
+  {
+   "at": 3000,
+   "frame": {
+    "type": "shell.thread",
+    "seq": 11,
+    "thread": {
+     "id": "t_demo1",
+     "owner": "alex@example.com",
+     "name": "Henry",
+     "title": "Fix the deploy script",
+     "machine": "hp",
+     "sshUser": "hp",
+     "cwd": "/home/hp/projects/demo",
+     "branch": "main",
+     "agent": "claude",
+     "model": "claude-opus-5-5",
+     "permMode": "supervised",
+     "nativeOpened": true,
+     "status": "idle",
+     "lastSeq": 0,
+     "contextTokens": 41200,
+     "contextWindow": 200000,
+     "createdAt": 1764655200000,
+     "updatedAt": 1764655200000,
+     "lastLine": "All 42 tests pass.",
+     "pinnedAt": 1764655200000
+    }
+   }
+  }
+ ]
+}
