@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"net/http"
+	"sort"
 	"strings"
 
 	"tailscale.com/client/tailscale/apitype"
@@ -67,6 +68,24 @@ func (a *Auth) IsAdmin(login string) bool {
 		}
 	}
 	return false
+}
+
+// Principals lists every admin identity: the logins and the tags papaya was
+// configured for, sorted.
+func (a *Auth) Principals() []string {
+	out := make([]string, 0, len(a.allowedUsers)+len(a.allowedTags))
+	for u, ok := range a.allowedUsers {
+		if ok {
+			out = append(out, u)
+		}
+	}
+	for t, ok := range a.allowedTags {
+		if ok {
+			out = append(out, t)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // NewAuth builds the middleware. Both maps being empty is rejected in config
