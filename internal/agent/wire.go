@@ -22,7 +22,13 @@ const (
 	CmdQueueEdit         = "queue.edit"
 	CmdOutputSubscribe   = "output.subscribe"
 	CmdOutputUnsubscribe = "output.unsubscribe"
-	CmdPing              = "ping"
+	// CmdCommandStatus asks what became of an earlier command, by its client
+	// id. It changes nothing. The hub answers with the stored Ack of that
+	// command, or with ok false and code "unknown" when it holds no receipt
+	// for it (never sent, or the receipt expired): the browser must then keep
+	// the outcome uncertain rather than send again.
+	CmdCommandStatus = "command.status"
+	CmdPing          = "ping"
 )
 
 // Send modes.
@@ -114,6 +120,11 @@ func (c ClientCommand) Validate() error {
 	}
 	switch c.Type {
 	case CmdShellSubscribe, CmdPing:
+		return nil
+	case CmdCommandStatus:
+		if c.ClientID == "" {
+			return invalid("command.status needs the clientId of the command it asks about")
+		}
 		return nil
 	case CmdThreadSubscribe, CmdThreadUnsubscribe:
 		return needThread()
