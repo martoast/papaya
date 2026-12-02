@@ -56,11 +56,19 @@ type Settings struct {
 	// chat: only a request from one of them can ever approve what an agent
 	// asks (docs/chat/12-review-resolutions.md T1). Empty means none is.
 	Devices []Device `json:"devices,omitempty"`
+	// Bootstrap records how the first device may be, or was, enrolled
+	// (bootstrap.go). Nil on an install that never enrolled one.
+	Bootstrap *Bootstrap `json:"bootstrap,omitempty"`
+	// MachineIDs are the verified identities of the machines Papaya runs work
+	// on, by the host as Papaya dials it (machineid.go).
+	MachineIDs []MachineID `json:"machineIds,omitempty"`
 }
 
-// settingsVersion is written with every save. 2 added Devices; a file
-// written by version 1 reads the same, with no device enrolled.
-const settingsVersion = 2
+// settingsVersion is written with every save. 2 added Devices; 3 added
+// Bootstrap and MachineIDs. A file written by an earlier version reads the
+// same, with nothing enrolled or verified; one with devices counts as having
+// used its bootstrap.
+const settingsVersion = 3
 
 // Device roles. Only a person's device is ever enrolled: a worker is what
 // every node is until then, so it needs no entry.
@@ -228,6 +236,11 @@ func clone(s Settings) Settings {
 		out.Team = nil
 	}
 	out.Devices = append([]Device(nil), s.Devices...)
+	if s.Bootstrap != nil {
+		b := *s.Bootstrap
+		out.Bootstrap = &b
+	}
+	out.MachineIDs = append([]MachineID(nil), s.MachineIDs...)
 	return out
 }
 
@@ -254,6 +267,13 @@ func AccountResolver(explicit, chosen func(string) string, fallback string) func
 
 // ErrInvalidTeam is returned by SetTeam for a team that cannot be saved.
 var ErrInvalidTeam = errors.New("invalid team")
+
+// TeamSize is the number of team members, without copying the settings.
+func (st *Store) TeamSize() int {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return len(st.s.Team)
+}
 
 // Team returns a copy of the team.
 func (st *Store) Team() []Member {
@@ -484,6 +504,7 @@ func (st *Store) EnrollDevice(d Device, firstOnly bool) error {
 			return fmt.Errorf("%w: at most %d devices", ErrInvalidDevice, MaxDevices)
 		}
 		s.Devices = append(s.Devices, d)
+		markConsumed(s, d.EnrolledBy, d.EnrolledAt)
 		return nil
 	})
 }
@@ -504,6 +525,11 @@ func (st *Store) RemoveDevice(nodeID string) (bool, error) {
 		s.Devices = keep
 		if len(s.Devices) == 0 {
 			s.Devices = nil
+		}
+		if removed {
+			// A device existed, so the bootstrap was used: removing the last
+			// one must not reopen it.
+			markConsumed(s, "", 0)
 		}
 		return nil
 	})

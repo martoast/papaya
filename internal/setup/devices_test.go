@@ -32,7 +32,7 @@ func TestDevicesSurviveARestartAndBumpTheVersion(t *testing.T) {
 		Version int `json:"version"`
 	}
 	require.NoError(t, json.Unmarshal(raw, &onDisk))
-	require.Equal(t, 2, onDisk.Version)
+	require.Equal(t, 3, onDisk.Version)
 }
 
 func TestAVersionOneFileReadsWithNoDevices(t *testing.T) {
