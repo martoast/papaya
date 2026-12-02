@@ -428,10 +428,7 @@ func cmdList(stateDir string, args []string, stdout io.Writer) error {
 				info.AgentPID = m.AgentPID
 			}
 		}
-		if evLog, err := OpenEventLog(dir, 0); err == nil {
-			info.LastSeq = evLog.LastSeq()
-			evLog.Close()
-		}
+		info.LastSeq = ReadLastSeqReadOnly(dir)
 		out = append(out, info)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Thread < out[j].Thread })
