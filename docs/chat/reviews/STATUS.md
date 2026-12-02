@@ -16,13 +16,13 @@ QA tracking starts at `7063cc1`. States track package review progress, including
 | B5 | accepted |
 | B6 | accepted |
 | B7 | changes requested |
-| U1 | changes requested |
-| U2 | changes requested |
-| U3 | changes requested |
-| U4 | changes requested |
-| U5 | changes requested |
-| U6 | in review |
-| U7 | changes requested |
+| U1 | accepted |
+| U2 | accepted |
+| U3 | accepted |
+| U4 | accepted |
+| U5 | accepted |
+| U6 | accepted |
+| U7 | accepted |
 | S1 | not started |
 | S2 | not started |
 | S3 | not started |
@@ -100,3 +100,5 @@ B3 merged in `ded6064` at accepted SHA `770429c`, followed by formatting commit 
 UI [`bd56c46`](chat-ui-bd56c46.md) needs changes before merging U1–U7 together. The remaining blockers are status errors presented as send refusals, delayed question dispatch after closure, and missing browser session activation for approvals. Actual 200% browser zoom remains a manual check.
 
 B7 [`452bf5b`](chat-core-b7-452bf5b.md) remains under changes requested. Remaining blockers are authority snapshots spanning policy transitions, expiry at decision commit, the socket handoff gap, and binding execution to the verified endpoint.
+
+UI [`655f69e`](chat-ui-655f69e.md) is accepted for U1–U7 against the wire contract at `f8b458b`. Real B7 session and status integration and the manual 200% browser zoom check remain pilot gates.
