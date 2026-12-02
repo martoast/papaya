@@ -1,0 +1,145 @@
+// Every fixture, played through the mock socket into the store. The expected
+// end states are written out by hand, so a broken fixture or a broken store
+// shows up here. A new fixture must be added to the table.
+
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync, readdirSync } from 'node:fs'
+import { createMockSocket } from './mockSocket.js'
+import { createStore } from './store.js'
+import { createManualClock } from './fakes/manualClock.js'
+
+const dir = new URL('./fixtures/', import.meta.url)
+const fixtureNames = readdirSync(dir).filter((f) => f.endsWith('.json')).sort()
+
+const THREAD_FIXTURES = {
+  '01-plain-answer.json': {
+    status: 'idle',
+    seq: 23,
+    types: { assistant_message: 1, reasoning: 1, user_message: 1 },
+    runs: { r_1: 'completed' },
+    requests: {},
+  },
+  '02-tools-approval.json': {
+    status: 'idle',
+    seq: 28,
+    types: {
+      approval: 1,
+      assistant_message: 2,
+      checkpoint: 1,
+      command: 2,
+      file_change: 1,
+      file_read: 1,
+      search: 1,
+      todo_list: 1,
+      user_message: 1,
+    },
+    runs: { r_1: 'completed' },
+    requests: { q_1: 'resolved' },
+  },
+  '03-question-plan.json': {
+    status: 'waiting',
+    seq: 11,
+    types: { plan: 1, question: 1, user_message: 1 },
+    runs: { r_1: 'running' },
+    // q_2 stays pending: the fixture has no request event resolving it
+    // (reported in docs/chat/progress/ui-u1.md).
+    requests: { q_2: 'pending', q_3: 'pending' },
+  },
+  '04-error-queue-steer-limit.json': {
+    status: 'limited',
+    seq: 20,
+    types: { compaction: 1, error: 2, interrupt: 1, user_message: 3 },
+    runs: { r_1: 'interrupted', r_2: 'failed' },
+    requests: {},
+  },
+  '05-attachments-xss-agent-message.json': {
+    status: 'idle',
+    seq: 24,
+    types: { assistant_message: 2, file_read: 2, tool: 2, user_message: 2 },
+    runs: { r_1: 'completed', r_2: 'completed' },
+    requests: {},
+  },
+}
+
+const flush = () => new Promise((resolve) => setImmediate(resolve))
+
+async function replay(name) {
+  const fixture = JSON.parse(readFileSync(new URL(name, dir), 'utf8'))
+  const clock = createManualClock()
+  const store = createStore()
+  const mock = createMockSocket({ fixture, clock, onFrame: store.apply })
+  const threadId = fixture.frames.find((f) => f.frame.threadId)?.frame.threadId
+  if (threadId) mock.subscribeThread(threadId)
+  else mock.subscribeShell()
+
+  for (let guard = 0; !mock.finished && guard < 50; guard++) {
+    clock.runAll()
+    if (mock.waitingFor) {
+      const { clientId, ...command } = mock.waitingFor
+      const ack = mock.send(command)
+      clock.runAll()
+      await ack
+    }
+    await flush()
+  }
+  clock.runAll()
+  assert.equal(mock.finished, true, `${name} played to the end`)
+  assert.deepEqual(mock.mismatches, [], `${name} had no mismatches`)
+  return { store, threadId }
+}
+
+const countByType = (entries) => {
+  const out = {}
+  for (const e of entries) out[e.type] = (out[e.type] ?? 0) + 1
+  return Object.fromEntries(Object.entries(out).sort(([a], [b]) => (a < b ? -1 : 1)))
+}
+
+test('every fixture has an expected end state here', () => {
+  const covered = ['00-shell.json', ...Object.keys(THREAD_FIXTURES)].sort()
+  assert.deepEqual(fixtureNames, covered)
+})
+
+test('00-shell: the thread list ends with the live update applied', async () => {
+  const { store } = await replay('00-shell.json')
+  const shell = store.selectShell()
+  assert.equal(shell.seq, 11)
+  assert.equal(shell.threads.length, 5)
+  assert.equal(shell.machines.length, 3)
+  const henry = shell.threads.find((t) => t.id === 't_demo1')
+  assert.equal(henry.status, 'idle')
+  assert.equal(henry.lastLine, 'All 42 tests pass.')
+  assert.deepEqual(
+    shell.threads.map((t) => t.status),
+    ['idle', 'waiting', 'idle', 'limited', 'failed'],
+  )
+})
+
+for (const [name, want] of Object.entries(THREAD_FIXTURES)) {
+  test(`${name}: final status, seq, items by type, runs and requests`, async () => {
+    const { store, threadId } = await replay(name)
+    const state = store.selectThreadState(threadId)
+    assert.equal(state.thread.status, want.status)
+    assert.equal(state.seq, want.seq)
+    assert.equal(state.synced, true)
+    assert.deepEqual(state.overlays, {})
+    assert.deepEqual(countByType(store.selectTimeline(threadId)), want.types)
+    assert.deepEqual(Object.fromEntries(state.runs.map((r) => [r.id, r.status])), want.runs)
+    assert.deepEqual(Object.fromEntries(state.requests.map((r) => [r.id, r.status])), want.requests)
+    // Order holds: (pos, id) ascending.
+    const items = state.items
+    for (let i = 1; i < items.length; i++) {
+      const a = items[i - 1]
+      const b = items[i]
+      assert.ok(a.pos < b.pos || (a.pos === b.pos && a.id < b.id), `${name}: ${a.id} before ${b.id}`)
+    }
+  })
+}
+
+test('01-plain-answer: the final assistant text is the committed one', async () => {
+  const { store, threadId } = await replay('01-plain-answer.json')
+  const answer = store.selectTimeline(threadId).find((e) => e.type === 'assistant_message')
+  assert.equal(answer.status, 'completed')
+  assert.equal(answer.payload.final, true)
+  assert.ok(answer.payload.text.endsWith('See `deploy/deploy.sh:41`.\n'))
+})
