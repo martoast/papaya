@@ -1156,6 +1156,12 @@ func TestSSHConnCloseWakesSaturatedReaderAndSettlesWaiters(t *testing.T) {
 	})
 	require.NoError(t, err)
 
+	queueFull := make(chan struct{})
+	var queueFullOnce sync.Once
+	runner.SetFrameQueueFullHookForTest(client, func() {
+		queueFullOnce.Do(func() { close(queueFull) })
+	})
+
 	ctx := context.Background()
 	target := runner.Target{Host: "devbox-1", User: "tester"}
 	conn, err := client.Attach(ctx, target, "t_sat", 0, 1)
@@ -1165,6 +1171,15 @@ func TestSSHConnCloseWakesSaturatedReaderAndSettlesWaiters(t *testing.T) {
 	case <-framesSent:
 	case <-time.After(5 * time.Second):
 		t.Fatal("server did not finish writing saturation frames")
+	}
+
+	// Wait on the client-side queue-full barrier so we know the client's 256-slot
+	// inbound frame queue is actually saturated and readLoop is blocked on enqueue
+	// (not merely buffered inside SSH).
+	select {
+	case <-queueFull:
+	case <-time.After(5 * time.Second):
+		t.Fatal("client frame queue did not saturate in time")
 	}
 
 	writeErrCh := make(chan error, 1)
