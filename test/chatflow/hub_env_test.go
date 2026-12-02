@@ -204,6 +204,10 @@ type hubEnv struct {
 	// beforeDispatch, when set, runs on the manager's sender just before it
 	// asks the dispatch gate about a runner write (chatwire.Options).
 	beforeDispatch atomic.Pointer[func(machine string)]
+	// skew is added to the system clock to give the hub's clock (chatwire
+	// Options.Now): a test moves it forward to expire a session by the clock
+	// alone.
+	skew atomic.Int64 // nanoseconds
 
 	mu      sync.Mutex
 	threads []string
@@ -308,6 +312,7 @@ func (h *hubEnv) start() {
 		RemoteStateDir: h.runnerDir,
 		Backoff:        func(int) time.Duration { return 50 * time.Millisecond },
 		NewID:          h.ids.next,
+		Now:            func() time.Time { return time.Now().Add(time.Duration(h.skew.Load())) },
 		BeforeDispatch: func(m string) {
 			if f := h.beforeDispatch.Load(); f != nil {
 				(*f)(m)
