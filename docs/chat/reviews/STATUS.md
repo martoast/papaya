@@ -11,7 +11,7 @@ QA tracking starts at `7063cc1`. States track package review progress, including
 | B1 | accepted |
 | B2 | changes requested |
 | B3 | not started |
-| B4 | not started |
+| B4 | changes requested |
 | B5 | accepted |
 | B6 | in progress |
 | B7 | not started |
@@ -47,3 +47,5 @@ QA tracking starts at `7063cc1`. States track package review progress, including
 | R2 | not started |
 
 B1 was merged in `37cb459` with passing SSH, hub and architecture checks reported. B5 is accepted at adapter-only `19290aa`. The in-memory store remains separate B6 review work. B2 first slice `f3a2704` needs changes.
+
+B5 merged in `f7f2ad0`. Build, vet, agent, SSH, hub and architecture checks passed according to integration evidence. The narrow runner Unix socket exemption is in `2cbed82`. B2 still needs its revised implementation candidate. B4 `c0bd079` needs changes and a store-only candidate.
