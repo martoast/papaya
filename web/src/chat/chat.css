@@ -1,0 +1,199 @@
+/* The minimal chat view (U1). Rules from docs/chat/14-interface-feel.md:
+   14 px text in a column at most 46 rem wide, 11 px metadata, nothing that
+   changes layout animates, arrivals fade 150 ms on opacity only, every
+   animation has a reduced-motion fallback, and the one loop (the working
+   pulse) is stepped and runs only while seen (visibleAnimation.js). Colours
+   reuse the app's tokens (style.css @theme) where they exist. */
+
+.chat {
+  --chat-text: var(--color-text-hi, #f2f2f7);
+  --chat-text-muted: var(--color-text-lo, #9a9aa6);
+  --chat-hairline: rgb(255 255 255 / 0.08);
+  /* One meaning per colour (14.5). */
+  --chat-status-approval: var(--color-state-warn, #d29922);
+  --chat-status-answer: var(--color-ansi-blue, #58a6ff);
+  --chat-status-working: var(--color-state-ok, #3fb950);
+  --chat-status-failed: var(--color-state-err, #f85149);
+  --chat-status-muted: var(--color-text-lo, #9a9aa6);
+
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  color: var(--chat-text);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+/* A chat tab: positioned like a terminal tab and hidden the same way when it
+   is not the tab in front (style.css .term-host). */
+.chat-host {
+  position: absolute;
+  inset: 0;
+  background-color: var(--color-term-bg, #0b0c10);
+}
+#stack > .chat-host[data-active='false'] {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.chat-header {
+  display: flex;
+  align-items: baseline;
+  gap: 0.75rem;
+  min-width: 0;
+  padding: 0.5rem 1rem;
+  border-bottom: 1px solid var(--chat-hairline);
+}
+.chat-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 600;
+}
+.chat-machine,
+.chat-status {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--chat-text-muted);
+}
+.chat-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  margin-left: auto;
+}
+.chat-status-dot {
+  width: 0.4rem;
+  height: 0.4rem;
+  border-radius: 9999px;
+  background-color: var(--chat-status-muted);
+}
+.chat-status[data-status='running'] .chat-status-dot,
+.chat-status[data-status='starting'] .chat-status-dot {
+  background-color: var(--chat-status-working);
+  /* Stepped, opacity only, paused unless seen (14.2). */
+  animation: chat-pulse 2s steps(6) infinite;
+  animation-play-state: var(--visible-animation-state, paused);
+}
+.chat-status[data-status='waiting'] .chat-status-dot {
+  background-color: var(--chat-status-approval);
+}
+.chat-status[data-status='waiting'] {
+  color: var(--chat-text);
+}
+.chat-status[data-status='failed'] .chat-status-dot,
+.chat-status[data-status='limited'] .chat-status-dot {
+  background-color: var(--chat-status-failed);
+}
+.chat-status[data-offline='true'] .chat-status-dot {
+  background-color: var(--chat-status-muted);
+  animation: none;
+}
+
+.chat-scroll {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.chat-scroll:focus {
+  outline: none;
+}
+.chat-column {
+  position: relative;
+  max-width: 46rem;
+  margin: 0 auto;
+  padding: 1rem;
+}
+
+/* Transient status takes no height (14.3). */
+.chat-transient {
+  position: absolute;
+  top: 0.5rem;
+  left: 0;
+  right: 0;
+  height: 0;
+  overflow: visible;
+  text-align: center;
+  font-size: 11px;
+  color: var(--chat-text-muted);
+}
+
+.chat-empty {
+  color: var(--chat-text-muted);
+}
+
+.chat-timeline {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.chat-row {
+  padding: 0.375rem 0;
+  /* Most of virtualization's benefit with none of its scroll bugs (04 4.12). */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 2.5rem;
+  animation: chat-arrive 150ms ease-out both;
+}
+.chat-row-meta {
+  display: flex;
+  gap: 0.5rem;
+  font-size: 11px;
+  color: var(--chat-text-muted);
+}
+.chat-row-type {
+  font-weight: 600;
+}
+.chat-row[data-status='failed'] .chat-row-status,
+.chat-row[data-type='error'] .chat-row-status {
+  color: var(--chat-status-failed);
+}
+.chat-row[data-status='waiting'] .chat-row-status {
+  color: var(--chat-status-approval);
+}
+.chat-row-text {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-row-text-full {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.chat-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes chat-arrive {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes chat-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-row,
+  .chat-status-dot,
+  .chat-status[data-status] .chat-status-dot {
+    animation: none;
+  }
+}
