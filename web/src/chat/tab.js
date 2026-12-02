@@ -1,0 +1,81 @@
+// A tab that hosts a chat thread instead of a terminal. It has the parts of
+// TerminalTab's interface that the tab bar, the grid and main.js use, so a
+// cell can hold either; the terminal-only calls are no-ops here.
+//
+// The session object of a chat tab is { id, kind: 'chat', threadId, name,
+// host }. TabManager builds this class through registerKind('chat', ...), so
+// the terminal code never imports the chat module.
+
+import { mountChat } from './index.js'
+
+// Socket state as the tab dot names it (tabs.js DOT_CLASS).
+const DOT = { connecting: 'connecting', open: 'connected', closed: 'closed' }
+
+/** A tab whose cell shows one chat thread. */
+export class ChatTab {
+  /**
+   * @param {{id: string, kind: 'chat', threadId: string, name?: string, host?: string}} session
+   * @param {{socket: import('./socket.js').ChatSocket, onStateChange?: (tab: ChatTab, state: string) => void}} options
+   */
+  constructor(session, { socket, onStateChange }) {
+    this.session = session
+    this.kind = 'chat'
+    this.active = false
+    this.attention = false
+    this.activity = 'idle'
+    this.agentMsg = ''
+    this.syncAlways = false
+
+    this.el = document.createElement('div')
+    this.el.className = 'chat-host'
+    this.el.dataset.active = 'false'
+    this.el.dataset.chatTabId = session.id
+
+    this.state = DOT[socket.state] ?? 'connecting'
+    this.unwatch = socket.watchState((s) => {
+      this.state = DOT[s] ?? 'connecting'
+      onStateChange?.(this, this.state)
+    })
+    this.unmount = mountChat(this.el, { socket, threadId: session.threadId })
+  }
+
+  get id() {
+    return this.session.id
+  }
+
+  get focused() {
+    return this.active
+  }
+
+  activate() {
+    this.active = true
+    this.el.dataset.active = 'true'
+  }
+
+  deactivate() {
+    this.active = false
+    this.el.dataset.active = 'false'
+  }
+
+  /** Focuses the timeline, which lets keys through to the composer (U4). */
+  focus() {
+    this.el.querySelector('.chat-scroll')?.focus({ preventScroll: true })
+  }
+
+  dispose() {
+    this.unwatch()
+    this.unmount()
+    this.el.remove()
+  }
+
+  // Terminal-only parts of the tab interface: nothing to do for a chat.
+  onLayoutChange() {}
+  tick() {}
+  clearAttention() {}
+  focusIfDesktop() {}
+  wake() {}
+  reconnectNow() {}
+  claim() {}
+  sendPresence() {}
+  markUserNamed() {}
+}
