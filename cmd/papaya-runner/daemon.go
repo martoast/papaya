@@ -394,12 +394,19 @@ func runDaemon(cfg daemonConfig) error {
 	if cfg.spec.Cwd != "" {
 		cmd.Dir = cfg.spec.Cwd
 	}
-	envMap := make(map[string]string, len(cfg.spec.Env)+2)
+	envMap := make(map[string]string, len(cfg.spec.Env)+3)
 	for k, v := range cfg.spec.Env {
 		envMap[k] = v
 	}
 	envMap["PAPAYA_MCP_TOKEN"] = mcpToken
 	envMap["PAPAYA_MCP_PROC"] = procID
+	runToken, err := randomHex(16)
+	if err != nil {
+		stdinRead.Close()
+		stdinWrite.Close()
+		return fmt.Errorf("run token: %w", err)
+	}
+	envMap[runTokenEnv] = runToken
 	cmd.Env = buildAgentEnv(envMap, cfg.spec.UnsetEnv)
 	cmd.Stdin = stdinRead
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -429,6 +436,7 @@ func runDaemon(cfg daemonConfig) error {
 		AgentPID:    agentPID,
 		AgentStart:  procStartTime(agentPID),
 		BootID:      currentBootID(),
+		RunToken:    runToken,
 		Agent:       cfg.spec.Agent,
 		Cwd:         cfg.spec.Cwd,
 		UpdatedAt:   cfg.clk.Now().UnixMilli(),

@@ -13,9 +13,9 @@ import (
 )
 
 const (
-	sysOpenat2     = 437       // __NR_openat2 on Linux amd64 and arm64
-	oPath          = 0x200000  // O_PATH on Linux amd64 and arm64
-	resolveBeneath = 0x08      // RESOLVE_BENEATH
+	sysOpenat2     = 437      // __NR_openat2 on Linux amd64 and arm64
+	oPath          = 0x200000 // O_PATH on Linux amd64 and arm64
+	resolveBeneath = 0x08     // RESOLVE_BENEATH
 )
 
 type openHow struct {

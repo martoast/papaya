@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -32,9 +31,14 @@ type Meta struct {
 	AgentPID    int    `json:"agentPid"`
 	AgentStart  string `json:"agentStart,omitempty"`
 	BootID      string `json:"bootId,omitempty"`
-	Agent       string `json:"agent,omitempty"`
-	Cwd         string `json:"cwd,omitempty"`
-	UpdatedAt   int64  `json:"updatedAt"`
+	// RunToken is the per-launch random value given to the agent as
+	// PAPAYA_RUN_TOKEN. Its descendants inherit it, so the stop fallback can
+	// prove a surviving member of the group is ours after the leader exits.
+	// meta.json is written with mode 0600 because of it.
+	RunToken  string `json:"runToken,omitempty"`
+	Agent     string `json:"agent,omitempty"`
+	Cwd       string `json:"cwd,omitempty"`
+	UpdatedAt int64  `json:"updatedAt"`
 }
 
 func randomHex(nBytes int) (string, error) {
@@ -141,6 +145,11 @@ func writeMeta(dir string, m Meta) error {
 	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
 		return err
 	}
+	// WriteFile keeps the mode of a pre-existing file; the run token must not
+	// be readable by anyone else.
+	if err := os.Chmod(tmp, 0o600); err != nil {
+		return err
+	}
 	return os.Rename(tmp, filepath.Join(dir, "meta.json"))
 }
 
@@ -209,55 +218,6 @@ func processMatches(pid int, startTime, bootID string) bool {
 		}
 	}
 	return true
-}
-
-// pgidAlive reports whether any non-zombie process still belongs to process
-// group pgid. Fails safe (returns true) if membership cannot be ruled out.
-func pgidAlive(pgid int) bool {
-	if pgid <= 0 {
-		return false
-	}
-	err := syscall.Kill(-pgid, 0)
-	if errors.Is(err, syscall.ESRCH) {
-		return false
-	}
-	if err != nil {
-		// EPERM or other error: cannot confirm group is gone.
-		return true
-	}
-	if runtime.GOOS != "linux" {
-		return true
-	}
-	entries, rerr := os.ReadDir("/proc")
-	if rerr != nil {
-		return true
-	}
-	pgidStr := strconv.Itoa(pgid)
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		name := e.Name()
-		if len(name) == 0 || name[0] < '0' || name[0] > '9' {
-			continue
-		}
-		raw, err := os.ReadFile("/proc/" + name + "/stat")
-		if err != nil {
-			continue
-		}
-		idx := strings.LastIndexByte(string(raw), ')')
-		if idx < 0 || idx+2 >= len(raw) {
-			continue
-		}
-		fields := strings.Fields(string(raw[idx+2:]))
-		if len(fields) <= 2 {
-			continue
-		}
-		if fields[2] == pgidStr && fields[0] != "Z" && fields[0] != "X" {
-			return true
-		}
-	}
-	return false
 }
 
 // cappedFileWriter appends to stderr.log up to maxBytes and retains the last

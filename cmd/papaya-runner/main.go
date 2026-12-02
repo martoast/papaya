@@ -521,13 +521,21 @@ func cmdStop(stateDir string, args []string, stdout io.Writer) error {
 	}
 	// If we cannot verify process identity (missing start time) and the PID
 	// still exists, refuse to signal or claim stopped.
-	if m.AgentStart == "" {
+	earlierBoot := m.BootID != "" && procFS.bootID() != "" && m.BootID != procFS.bootID()
+	if m.AgentStart == "" && !earlierBoot {
 		if kerr := syscall.Kill(m.AgentPID, 0); kerr == nil || errors.Is(kerr, syscall.EPERM) {
 			return fmt.Errorf("%w: cannot verify agent process identity", errStopUnconfirmed)
 		}
 	}
 
-	if processMatches(m.AgentPID, m.AgentStart, m.BootID) || pgidAlive(m.AgentPID) {
+	// Signal only a group whose ownership is verified (run token, start time,
+	// group id, boot id). Existence of a group at the stored numeric id is
+	// not ownership: after pid reuse or a reboot it can be someone else's.
+	verdict, why := verifyAgentGroup(procFS, m)
+	switch verdict {
+	case verdictUnverified:
+		return fmt.Errorf("%w: %s", errStopUnconfirmed, why)
+	case verdictOwned:
 		sig := syscall.SIGTERM
 		if *force {
 			sig = syscall.SIGKILL
@@ -535,14 +543,17 @@ func cmdStop(stateDir string, args []string, stdout io.Writer) error {
 		if kerr := killPGIDFn(m.AgentPID, sig); kerr != nil && !errors.Is(kerr, syscall.ESRCH) {
 			return fmt.Errorf("%w: signal agent process group: %v", errStopUnconfirmed, kerr)
 		}
+	case verdictGone, verdictEarlierBoot:
+		// Nothing of this launch is alive: no signal.
 	}
 
 	for {
+		verdict, why = verifyAgentGroup(procFS, m)
+		groupDone := verdict == verdictGone || verdict == verdictEarlierBoot
 		agentAlive := processMatches(m.AgentPID, m.AgentStart, m.BootID)
-		groupAlive := pgidAlive(m.AgentPID)
 		runnerAlive := m.RunnerPID > 0 && processMatches(m.RunnerPID, m.RunnerStart, m.BootID)
 		lockHeld := isRunnerLockHeld(dir)
-		if !agentAlive && !groupAlive && !runnerAlive && !lockHeld {
+		if groupDone && !agentAlive && !runnerAlive && !lockHeld {
 			return writeFrame(stdout, runner.RunnerFrame{
 				Kind:  "state",
 				State: runner.StateStopped,
@@ -550,6 +561,9 @@ func cmdStop(stateDir string, args []string, stdout io.Writer) error {
 			})
 		}
 		if time.Now().After(deadline) {
+			if verdict == verdictUnverified {
+				return fmt.Errorf("%w: timed out waiting for verified exit: %s", errStopUnconfirmed, why)
+			}
 			if sockErr != nil {
 				return fmt.Errorf("%w: timed out waiting for verified exit (%v)", errStopUnconfirmed, sockErr)
 			}

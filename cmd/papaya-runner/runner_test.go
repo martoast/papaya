@@ -1359,6 +1359,7 @@ func TestConfirmedStopFailuresAndSingleInstanceLaunch(t *testing.T) {
 		// Start a real child process in its own process group that traps SIGTERM.
 		cmd := exec.Command("/bin/sh", "-c", `trap '' TERM INT; sleep 30`)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Env = append(os.Environ(), runTokenEnv+"=tok-stop-cases")
 		require.NoError(t, cmd.Start())
 		t.Cleanup(func() {
 			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
@@ -1371,6 +1372,7 @@ func TestConfirmedStopFailuresAndSingleInstanceLaunch(t *testing.T) {
 			AgentPID:   cmd.Process.Pid,
 			AgentStart: procStartTime(cmd.Process.Pid),
 			BootID:     currentBootID(),
+			RunToken:   "tok-stop-cases",
 		}
 		require.NoError(t, writeMeta(dir, m))
 
@@ -1574,11 +1576,11 @@ func TestIdleEligibilityDuringInFlightWriteAndPendingRead(t *testing.T) {
 		defer evLog.Close()
 
 		d := &daemon{
-			cfg:          daemonConfig{idleCloseDur: 5 * time.Second},
-			clk:          clk,
-			log:          evLog,
-			state:        runner.StateRunning,
-			proc:         "p.1",
+			cfg:            daemonConfig{idleCloseDur: 5 * time.Second},
+			clk:            clk,
+			log:            evLog,
+			state:          runner.StateRunning,
+			proc:           "p.1",
 			writesInFlight: 1,
 		}
 		d.setIdleOK(true, "p.1", evLog.LastSeq())
@@ -1881,11 +1883,17 @@ func TestStopWaitsForProcessGroupDescendantsDaemonAndFallback(t *testing.T) {
 		require.NoError(t, os.MkdirAll(dir, 0o700))
 
 		// Leader starts descendant that traps SIGTERM, then leader exits immediately.
+		// The descendant inherits the launch's run token, which is what lets the
+		// fallback prove it is ours after the leader has gone.
 		cmd := exec.Command("/bin/sh", "-c", `(trap '' TERM INT; sleep 30 </dev/null >/dev/null 2>&1) & exit 0`)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Env = append(os.Environ(), runTokenEnv+"=tok-pg-fb")
 		require.NoError(t, cmd.Start())
 		pgid := cmd.Process.Pid
 		t.Cleanup(func() { _ = syscall.Kill(-pgid, syscall.SIGKILL) })
+		// The leader is not reaped until Wait, so its stat record (perhaps a
+		// zombie's) still holds the start time the runner would have recorded.
+		leaderStart := rawStartTime(t, pgid)
 		require.NoError(t, cmd.Wait()) // Leader is now completely exited and reaped!
 		require.True(t, pgidAlive(pgid), "descendant in pgid must still be alive")
 
@@ -1893,8 +1901,9 @@ func TestStopWaitsForProcessGroupDescendantsDaemonAndFallback(t *testing.T) {
 			Thread:     "t_pg_fb",
 			Proc:       "p.1",
 			AgentPID:   pgid,
-			AgentStart: "exited-leader",
+			AgentStart: leaderStart,
 			BootID:     currentBootID(),
+			RunToken:   "tok-pg-fb",
 		}
 		require.NoError(t, writeMeta(dir, m))
 
