@@ -185,6 +185,10 @@ Addressed every finding in `origin/chat-qa:docs/chat/reviews/chat-infra-7871ce3.
     - **Image-build verification evidence (load 4.62, `nice -n 10`, behind `/tmp/papaya-chat-build.lock`, untagged `--iidfile`, scratch images removed afterward, nothing pushed or tagged):**
       - Default build (`docker build --build-arg PAPAYA_VERSION=0.1.0-verify`): succeeded, `Size=16160417` bytes. `ls -la /usr/local/bin/papaya /usr/local/share/papaya/runners`: `/usr/local/bin/papaya` (`30118050` bytes), `/usr/local/share/papaya/runners` empty (0 bytes added).
       - Runner-enabled build (`docker build --build-arg INCLUDE_RUNNER=1 --build-arg PAPAYA_VERSION=0.1.0-verify`): succeeded, `Size=21642451` bytes (+5.48 MB compressed / +12.69 MB uncompressed). `ls -la /usr/local/bin/papaya /usr/local/share/papaya/runners`: `/usr/local/bin/papaya` (`30118050` bytes), `papaya-runner-darwin-arm64` (`4177906` bytes, `-rwxr-xr-x`), `papaya-runner-linux-amd64` (`4378786` bytes, `-rwxr-xr-x`), `papaya-runner-linux-arm64` (`4128930` bytes, `-rwxr-xr-x`).
+- **B2 fix 3 (`cmd/papaya-runner`) — ignore unterminated final record in read-only `list` on `chat-infra-b2fix3` (based on `origin/chat` `77de0f7`):**
+  - `ReadLastSeqReadOnly` (`cmd/papaya-runner/log.go`): uses `r.ReadBytes('\n')` so any unterminated final record (missing trailing `\n`) is ignored even if its bytes parse as valid JSON.
+  - Test (`cmd/papaya-runner/runner_test.go`): extended `TestListIsReadOnlyAndDoesNotTruncateTornTail` with a valid-JSON final record missing its trailing `\n`, asserting `info.LastSeq` ignores it and exact bytes on disk remain untouched.
+  - Verification evidence (uncached `-count=1`, behind `/tmp/papaya-chat-build.lock`): `gofmt -l cmd/papaya-runner` empty; `go vet ./cmd/papaya-runner/...` clean; `PASS` (`ok github.com/martoast/papaya/cmd/papaya-runner 6.659s`); `PASS` (`ok github.com/martoast/papaya/test/arch 0.362s`); exit `0`.
 
 ## Blocked
 - None.
