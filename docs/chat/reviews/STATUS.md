@@ -11,7 +11,7 @@ QA tracking starts at `7063cc1`. States track package review progress, including
 | B1 | accepted |
 | B2 | accepted |
 | Runner stop and List fix | accepted |
-| Runner client | changes requested |
+| Runner client | accepted |
 | B3 | accepted |
 | B4 | accepted |
 | B5 | accepted |
@@ -111,3 +111,5 @@ B7 [`974546e`](chat-core-b7-974546e.md) remains under changes requested. The out
 Runner stop and read-only List fix [`a30b8a1`](chat-infra-b2fix2-a30b8a1.md) is accepted. Runner client [`24c7502`](chat-infra-runner-client-24c7502.md) needs changes to response correlation, checked SSH acquisition, and missing-runner classification.
 
 Runner stop and List fix merged in `5969512` at accepted SHA `a30b8a1`. Runner and architecture tests pass as reported. Runner client [`22d157f`](chat-infra-runner-client-22d157f.md) remains under changes requested because an unresolved stop ID can be reused by a write on the same attachment.
+
+Runner client [`fa2620e`](chat-infra-runner-client-fa2620e.md) is accepted. Timed-out Stop IDs cannot be reused by a Write on the same attachment. Verified production acquisition and the separate end-to-end candidate remain pilot gates.
