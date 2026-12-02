@@ -669,13 +669,13 @@ func (s *synthState) turn(userRaw json.RawMessage, userUUID string) []json.RawMe
 	if !s.initEmitted {
 		s.initEmitted = true
 		out = append(out, mustMarshal(map[string]any{
-			"type":            "system",
-			"subtype":         "init",
-			"session_id":      s.sessionID,
-			"model":           s.currentModel,
-			"permissionMode":  s.currentMode,
-			"tools":           []string{"Bash"},
-			"uuid":            "sys-init-1",
+			"type":           "system",
+			"subtype":        "init",
+			"session_id":     s.sessionID,
+			"model":          s.currentModel,
+			"permissionMode": s.currentMode,
+			"tools":          []string{"Bash"},
+			"uuid":           "sys-init-1",
 		}))
 	}
 	out = append(out,
