@@ -165,12 +165,52 @@ function EarlierTurns({ store, threadId, cursor, loadHistory, scroller }) {
   )
 }
 
+const NO_PENDING = Object.freeze([])
+
+function usePending(outbox, threadId) {
+  const [list, setList] = useState(() => outbox?.list(threadId) ?? NO_PENDING)
+  useEffect(() => {
+    if (!outbox) return
+    setList(outbox.list(threadId))
+    return outbox.subscribe(threadId, () => setList(outbox.list(threadId)))
+  }, [outbox, threadId])
+  return list
+}
+
+// A message on its way: shown in the same paint that clears the composer.
+function PendingRow({ entry, outbox }) {
+  const sending = useDelayed(entry.status === 'sending' ? 'Sending…' : null)
+  return (
+    <li class="chat-row chat-pending" data-row-key={`p:${entry.clientId}`} data-status={entry.status}>
+      <div class="chat-user">
+        <div class="chat-bubble">
+          <div class="chat-bubble-body chat-md-plain">{entry.text}</div>
+        </div>
+        {entry.status === 'unknown' ? (
+          <span class="chat-pending-unknown" role="alert">
+            <span class="chat-meta">May not have been sent.</span>
+            <button type="button" class="chat-link" onClick={() => outbox.retry(entry.threadId, entry.clientId)} data-tip="Asks the hub with the same id: it cannot be sent twice">
+              Send again
+            </button>
+            <button type="button" class="chat-link" onClick={() => outbox.dismiss(entry.threadId, entry.clientId)}>
+              Edit
+            </button>
+          </span>
+        ) : (
+          <span class="chat-meta">{sending ?? ''}</span>
+        )}
+      </div>
+    </li>
+  )
+}
+
 const isHumanTurn = (e) => e.type === 'user_message' && (!e.payload?.sender || e.payload.sender.kind === 'human') && e.payload?.intent !== 'steer'
 
 /**
  * @param {{store: object, threadId: string, loadItem?: Function, loadHistory?: Function}} props
  */
-export function Timeline({ store, threadId, loadItem = null, loadHistory = null }) {
+export function Timeline({ store, threadId, loadItem = null, loadHistory = null, outbox = null }) {
+  const pending = usePending(outbox, threadId)
   const entries = useThreadValue(store, threadId, selectEntries)
   const runs = useThreadValue(store, threadId, selectRuns)
   const cursor = useThreadValue(store, threadId, selectCursor)
@@ -245,6 +285,16 @@ export function Timeline({ store, threadId, loadItem = null, loadHistory = null 
     if (!loaded) lastTurn.current = undefined
   }, [rows, loaded])
 
+  // A message just sent goes 24 px from the top at once, before the hub answers.
+  const lastPending = useRef(null)
+  useLayoutEffect(() => {
+    const newest = pending.length ? pending[pending.length - 1].clientId : null
+    if (newest && newest !== lastPending.current && pending[pending.length - 1].status === 'sending') {
+      scroller.current?.placeTurn(contentEl.current.querySelector(`[data-row-key="${CSS.escape(`p:${newest}`)}"]`))
+    } else scroller.current?.settle()
+    lastPending.current = newest
+  }, [pending])
+
   return (
     <TimelineCtx.Provider value={ctx}>
       <div class="chat-scroll-wrap">
@@ -260,6 +310,10 @@ export function Timeline({ store, threadId, loadItem = null, loadHistory = null 
             <ol class="chat-timeline">
               {rows.map((row) => (
                 <MemoRow key={row.key} row={row} ctx={ctx} />
+              ))}
+              {/* A sent entry stays until its committed item replaces it, so it never blinks. */}
+              {pending.map((p) => (
+                <PendingRow key={`p:${p.clientId}`} entry={p} outbox={outbox} />
               ))}
             </ol>
           </div>

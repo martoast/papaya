@@ -1,0 +1,401 @@
+// The composer (package U4), pilot scope from 12: send, queue (a message
+// sent while the agent works waits behind it), stop and force stop, drafts,
+// the model and permission pickers. Steering, the effort picker and
+// attachments come after the pilot (attachments wait for the hub side).
+//
+// Rules held here (14 as amended by 12 Part 5):
+// - A valid Send clears the composer and shows the message in the same
+//   paint (outbox.js); a refusal puts the text back in front of anything
+//   typed since, with the reason; an unknown outcome keeps the message on
+//   screen with "Send again", which cannot send twice.
+// - Stop shows "Stopping…" with a timer; after 10 s it offers Force stop.
+//   When the stop lands, the button in its place ignores clicks for 500 ms.
+// - Stop, and the pickers' neighbours, do not take focus from the text.
+// - Enter sends on a desktop keyboard; on a touch screen Enter is a new line
+//   and the button sends. Arrow up in an empty composer recalls the last prompt.
+// - Keys typed anywhere in the active chat land here (composerFocus.js).
+// - Banners above the composer keep a fixed order and never trade places.
+
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
+import { useThreadValue } from '../timeline/Timeline.jsx'
+import { Elapsed, useDelayed } from '../timeline/bits.jsx'
+import { installComposerFocus } from '../helpers/composerFocus.js'
+import { matches } from '../shortcuts.js'
+import { threadTitle } from '../rowText.js'
+
+export const FORCE_AFTER_MS = 10_000
+export const STOP_GUARD_MS = 500
+
+const ACTIVE = new Set(['starting', 'running', 'waiting', 'stopping'])
+const EMPTY = Object.freeze([])
+
+export const PERM_MODES = [
+  ['supervised', 'Supervised'],
+  ['accept-edits', 'Accept edits'],
+  ['auto', 'Auto'],
+  ['full', 'Full access'],
+  ['plan', 'Plan'],
+]
+
+// The contract gives the thread's current model only; until the hub reports
+// the models a login can use (11.4), the picker offers the agent's own
+// aliases. "Default" clears the choice (11.4: never sent as a model id).
+const MODEL_ALIASES = [
+  ['', 'Default'],
+  ['opus', 'Opus'],
+  ['sonnet', 'Sonnet'],
+  ['haiku', 'Haiku'],
+]
+
+/** The model picker's options: the aliases, plus the thread's own model if it is not one of them. */
+export function modelOptions(current) {
+  const list = [...MODEL_ALIASES]
+  if (current && !list.some(([v]) => v === current)) list.splice(1, 0, [current, current])
+  return list
+}
+
+const selectThread = (store, id) => store.selectThread(id)
+const selectRuns = (store, id) => store.selectThreadState(id)?.runs ?? EMPTY
+
+const coarse = () => globalThis.matchMedia?.('(pointer: coarse)').matches === true
+const clockTime = (ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+
+function useSocketState(socket) {
+  const [state, setState] = useState(socket.state)
+  useEffect(() => {
+    const off = socket.watchState(setState)
+    setState(socket.state) // it may have changed between the render and now
+    return off
+  }, [socket])
+  return state
+}
+
+function useOutbox(outbox, threadId) {
+  const [list, setList] = useState(() => outbox.list(threadId))
+  useEffect(() => {
+    setList(outbox.list(threadId))
+    return outbox.subscribe(threadId, () => setList(outbox.list(threadId)))
+  }, [outbox, threadId])
+  return list
+}
+
+function Queue({ store, threadId, runs }) {
+  const queued = runs.filter((r) => r.status === 'queued').sort((a, b) => (a.queuePos ?? 0) - (b.queuePos ?? 0))
+  if (!queued.length) return null
+  return (
+    <ol class="chat-queue" aria-label="Queued messages">
+      {queued.map((r) => {
+        const text = store.selectEntry(threadId, r.userItemId)?.payload?.text ?? ''
+        return (
+          <li key={r.id} class="chat-queue-item">
+            <span class="chat-meta">Queued</span>
+            <span class="chat-queue-text">{text.split('\n')[0]}</span>
+          </li>
+        )
+      })}
+    </ol>
+  )
+}
+
+/**
+ * @param {{store: object, threadId: string, socket: object, outbox: object, drafts: object}} props
+ */
+export function Composer({ store, threadId, socket, outbox, drafts }) {
+  const thread = useThreadValue(store, threadId, selectThread)
+  const runs = useThreadValue(store, threadId, selectRuns)
+  const socketState = useSocketState(socket)
+  const pending = useOutbox(outbox, threadId)
+
+  const [text, setText] = useState(() => drafts.get(threadId))
+  const [error, setError] = useState('')
+  const [stop, setStop] = useState(null) // { at, force, sent } while a stop is under way
+  const [picking, setPicking] = useState({}) // field -> value waiting for its ack
+  const area = useRef(null)
+  const root = useRef(null)
+  const guardUntil = useRef(0)
+  const recallAt = useRef(-1)
+  const stopRef = useRef(null)
+  stopRef.current = stop
+
+  const status = thread?.status ?? ''
+  const active = ACTIVE.has(status)
+  const online = socketState === 'open'
+  const offline = thread?.offline === true
+
+  // Text put back from outside (a refused send) arrives through the drafts.
+  useEffect(
+    () =>
+      drafts.subscribe(threadId, (next, reason) => {
+        setText(next)
+        if (reason) setError(reason)
+      }),
+    [drafts, threadId],
+  )
+
+  // The text area grows with its content, up to 40% of the view.
+  useLayoutEffect(() => {
+    const el = area.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(el.scrollHeight, Math.round(window.innerHeight * 0.4))}px`
+  }, [text])
+
+  useEffect(
+    () =>
+      installComposerFocus({
+        getComposer: () => area.current,
+        isActive: () => root.current?.closest('.chat-host')?.dataset.active !== 'false',
+      }),
+    [],
+  )
+
+  // The stop lands when the thread stops being active.
+  useEffect(() => {
+    if (!active && stop) {
+      setStop(null)
+      guardUntil.current = Date.now() + STOP_GUARD_MS
+    }
+  }, [active])
+  // A stop someone else started (another device, an agent) shows the same stages.
+  useEffect(() => {
+    if (status === 'stopping' && !stop) setStop({ at: Date.now(), next: Date.now() + FORCE_AFTER_MS, force: false })
+  }, [status])
+  useEffect(() => {
+    if (!stop || stop.force) return
+    const t = setTimeout(() => setStop((s) => (s ? { ...s, force: true } : s)), Math.max(0, stop.next - Date.now()))
+    return () => clearTimeout(t)
+  }, [stop])
+
+  const onInput = (e) => {
+    const v = e.currentTarget.value
+    setText(v)
+    drafts.set(threadId, v)
+    recallAt.current = -1
+  }
+
+  const send = () => {
+    if (Date.now() < guardUntil.current) return
+    const value = text.replace(/\s+$/, '')
+    if (!value.trim()) return
+    setError('')
+    outbox.send(threadId, value)
+    setText('')
+    drafts.clear(threadId)
+    recallAt.current = -1
+  }
+
+  const requestStop = (force) => {
+    if (!ACTIVE.has(store.selectThread(threadId)?.status)) return
+    const cur = stopRef.current
+    if (cur && !(force && cur.force)) return
+    const now = Date.now()
+    setStop({ at: cur?.at ?? now, next: now + FORCE_AFTER_MS, force: false })
+    setError('')
+    socket.send({ type: 'run.interrupt', threadId, ...(force ? { force: true } : {}) }).catch((err) => {
+      if (err?.code === 'unknown') {
+        setError('The stop may not have arrived. Use Force stop if the agent keeps working.')
+        setStop((s) => (s ? { ...s, force: true } : s))
+        return
+      }
+      setStop(null)
+      setError(`Could not stop: ${err?.ack?.error || err?.message || err?.code}`)
+    })
+  }
+
+  const change = (field, value) => {
+    setPicking((p) => ({ ...p, [field]: value }))
+    setError('')
+    socket.send({ type: 'thread.set', threadId, [field]: value }).then(
+      () => setPicking((p) => ({ ...p, [field]: undefined })),
+      (err) => {
+        setPicking((p) => ({ ...p, [field]: undefined }))
+        setError(
+          err?.code === 'unknown'
+            ? 'The change may not have arrived. Check the picker once it is connected.'
+            : `Could not change it: ${err?.ack?.error || err?.message || err?.code}`,
+        )
+      },
+    )
+  }
+
+  const recall = () => {
+    const mine = store
+      .selectTimeline(threadId)
+      .filter((e) => e.type === 'user_message' && (!e.payload?.sender || e.payload.sender.kind === 'human'))
+    if (!mine.length) return false
+    const next = recallAt.current < 0 ? mine.length - 1 : Math.max(0, recallAt.current - 1)
+    recallAt.current = next
+    const value = String(mine[next].payload?.text ?? '')
+    setText(value)
+    drafts.set(threadId, value)
+    requestAnimationFrame(() => area.current?.setSelectionRange(value.length, value.length))
+    return true
+  }
+
+  const onKeyDown = (e) => {
+    if (e.isComposing || e.keyCode === 229) return
+    if (matches(e, 'send') && !coarse()) {
+      e.preventDefault()
+      send()
+      return
+    }
+    if (matches(e, 'recall') && (text === '' || recallAt.current >= 0) && area.current?.selectionStart === 0) {
+      if (recall()) e.preventDefault()
+    }
+  }
+
+  // Shortcuts that work anywhere in this chat.
+  useEffect(() => {
+    const onKey = (e) => {
+      if (root.current?.closest('.chat-host')?.dataset.active === 'false') return
+      if (matches(e, 'stop') && ACTIVE.has(store.selectThread(threadId)?.status)) {
+        e.preventDefault()
+        requestStopRef.current(stopRef.current?.force === true)
+      } else if (matches(e, 'model')) {
+        e.preventDefault()
+        root.current?.querySelector('.chat-pick-model')?.focus()
+      }
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [threadId])
+  const requestStopRef = useRef(requestStop)
+  requestStopRef.current = requestStop
+
+  const keepFocus = (e) => e.preventDefault() // buttons beside the text do not take its caret (14.6)
+
+  const notConnected = useDelayed(online ? null : 'Not connected')
+  const unknownCount = pending.filter((p) => p.status === 'unknown').length
+  const model = picking.model ?? thread?.model ?? ''
+  const permMode = picking.permMode ?? thread?.permMode ?? 'supervised'
+  const stopping = stop !== null || status === 'stopping'
+  const name = threadTitle(thread)
+
+  let placeholder = 'Ask anything'
+  if (thread?.pendingKind === 'approval') placeholder = 'Send a message to decline and redirect the agent'
+  else if (thread?.pendingKind === 'question') placeholder = 'Type your own answer, or leave this blank to use the selected option'
+
+  return (
+    <div class="chat-composer-area" ref={root}>
+      {/* Banners in a fixed order: the machine, the connection, the limit, then errors. */}
+      <div class="chat-banners">
+        {offline ? (
+          <p class="chat-banner chat-banner-muted" role="status">
+            {thread?.machine || 'The machine'} is offline. Messages wait until it is back.
+          </p>
+        ) : null}
+        {notConnected ? (
+          <p class="chat-banner chat-banner-muted" role="status">
+            Not connected. Sending works again once it is.
+          </p>
+        ) : null}
+        {status === 'limited' ? (
+          <p class="chat-banner chat-banner-warn" role="status">
+            Usage limit reached{thread?.limitResetAt ? ` · resets at ${clockTime(thread.limitResetAt)}` : ''}
+          </p>
+        ) : null}
+        {unknownCount ? (
+          <p class="chat-banner chat-banner-warn" role="alert">
+            {unknownCount === 1 ? 'A message' : `${unknownCount} messages`} may not have been sent. Check it in the timeline before sending again.
+          </p>
+        ) : null}
+        {error ? (
+          <p class="chat-banner chat-banner-error" role="alert">
+            <span>{error}</span>
+            <button type="button" class="chat-banner-close" aria-label="Dismiss" onPointerDown={keepFocus} onClick={() => setError('')}>
+              ×
+            </button>
+          </p>
+        ) : null}
+      </div>
+      <Queue store={store} threadId={threadId} runs={runs} />
+      <form
+        class="chat-composer"
+        onSubmit={(e) => {
+          e.preventDefault()
+          send()
+        }}
+      >
+        <textarea
+          ref={area}
+          class="chat-input"
+          rows={1}
+          value={text}
+          placeholder={placeholder}
+          aria-label={`Message ${name}`}
+          onInput={onInput}
+          onKeyDown={onKeyDown}
+          data-composer=""
+        />
+        <div class="chat-composer-bar">
+          <label class="chat-pick">
+            <span class="chat-sr">Model</span>
+            <select
+              class="chat-pick-model"
+              value={model}
+              disabled={!online || picking.model !== undefined}
+              data-tip="Model"
+              data-tip-key="model"
+              onChange={(e) => change('model', e.currentTarget.value)}
+            >
+              {modelOptions(thread?.model).map(([v, label]) => (
+                <option key={v} value={v}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label class="chat-pick">
+            <span class="chat-sr">Permission mode</span>
+            <select
+              class="chat-pick-mode"
+              value={permMode}
+              disabled={!online || picking.permMode !== undefined}
+              data-tip="Permission mode"
+              onChange={(e) => change('permMode', e.currentTarget.value)}
+            >
+              {PERM_MODES.map(([v, label]) => (
+                <option key={v} value={v}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <span class="chat-composer-actions">
+            {active ? (
+              stopping ? (
+                <button
+                  type="button"
+                  class={stop?.force ? 'chat-btn chat-btn-danger' : 'chat-btn'}
+                  disabled={!stop?.force}
+                  data-tip={stop?.force ? 'Force stop' : 'Stopping'}
+                  data-tip-key="stop"
+                  onPointerDown={keepFocus}
+                  onClick={() => requestStop(true)}
+                >
+                  {stop?.force ? 'Force stop' : <>Stopping… {stop ? <Elapsed since={stop.at} /> : null}</>}
+                </button>
+              ) : (
+                <button type="button" class="chat-btn" data-tip="Stop" data-tip-key="stop" onPointerDown={keepFocus} onClick={() => requestStop(false)}>
+                  Stop
+                </button>
+              )
+            ) : null}
+            {!active || text.trim() ? (
+              <button
+                type="submit"
+                class="chat-btn chat-btn-primary"
+                disabled={!text.trim()}
+                data-tip={active ? 'Queue: sent when the agent finishes' : 'Send'}
+                data-tip-key="send"
+                onPointerDown={keepFocus}
+              >
+                {active ? 'Queue' : 'Send'}
+              </button>
+            ) : null}
+          </span>
+        </div>
+      </form>
+    </div>
+  )
+}

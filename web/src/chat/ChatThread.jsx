@@ -1,5 +1,5 @@
-// One chat thread: the header and the timeline (timeline/Timeline.jsx). The
-// composer comes in U4.
+// One chat thread: the header, the timeline (timeline/Timeline.jsx) and the
+// composer (composer/Composer.jsx).
 //
 // Components take ids and read from the store. A row subscribes to its own
 // entry and re-renders only when that entry's object changes; no handler kept
@@ -10,6 +10,8 @@ import { useEffect, useRef } from 'preact/hooks'
 import { threadTitle, statusLabel } from './rowText.js'
 import { markVisibleAnimation } from './helpers/visibleAnimation.js'
 import { Timeline, useThreadValue } from './timeline/Timeline.jsx'
+import { Composer } from './composer/Composer.jsx'
+import { installTooltips } from './helpers/tooltip.js'
 
 const selectThread = (store, threadId) => store.selectThread(threadId)
 
@@ -33,11 +35,14 @@ function Header({ store, threadId }) {
  * One chat thread: header and timeline, read from the store by id.
  * @param {{store: ReturnType<import('./store.js').createStore>, threadId: string}} props
  */
-export function ChatThread({ store, threadId, loadItem, loadHistory }) {
+export function ChatThread({ store, threadId, loadItem, loadHistory, socket, outbox, drafts }) {
+  const root = useRef(null)
+  useEffect(() => installTooltips(root.current), [])
   return (
-    <section class="chat" data-thread-id={threadId}>
+    <section class="chat" data-thread-id={threadId} ref={root}>
       <Header store={store} threadId={threadId} />
-      <Timeline key={threadId} store={store} threadId={threadId} loadItem={loadItem} loadHistory={loadHistory} />
+      <Timeline key={threadId} store={store} threadId={threadId} loadItem={loadItem} loadHistory={loadHistory} outbox={outbox} />
+      {socket ? <Composer key={`c:${threadId}`} store={store} threadId={threadId} socket={socket} outbox={outbox} drafts={drafts} /> : null}
     </section>
   )
 }

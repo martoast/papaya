@@ -152,3 +152,9 @@ test("a subagent's work nests under it and shows when it is open", () => {
   assert.deepEqual(kinds(buildRows(entries, r)), ['item:u', 'item:sa'])
   assert.deepEqual(kinds(buildRows(entries, r, new Set(['s:sa']))), ['item:u', 'item:sa', '  group:Ran 1 command, read 1 file'])
 })
+
+test('a queued run is left out of the timeline (it shows above the composer)', () => {
+  const entries = [item('u', 'user_message'), item('q', 'user_message', { runId: 'r_2', payload: { intent: 'queued' } })]
+  const rows = buildRows(entries, [run('running', { completedAt: 0 }), { id: 'r_2', status: 'queued', queuePos: 1 }])
+  assert.deepEqual(kinds(rows), ['item:u', 'working:undefined'])
+})

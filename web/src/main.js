@@ -517,6 +517,12 @@ function setMicState(state) {
 
 async function startVoice() {
   if (!voiceEnabled || voice.isRecording) return
+  // Transcription types into a terminal session on the server; a chat
+  // composer needs the hub to return the text instead (not there yet).
+  if (tabs.active?.kind === 'chat') {
+    notice('Voice input in chat is not available yet', 'error')
+    return
+  }
   if (!tabs.active) {
     notice('open a session before recording', 'error')
     return

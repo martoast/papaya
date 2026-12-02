@@ -109,6 +109,64 @@ zoom (the column reflows; tables and code scroll inside themselves) are manual
 checks for this package. The screen-reader pass covers send, approve, deny
 and stop, so it starts with U4/U5.
 
+### U4: composer (pilot scope from 12)
+
+Send, queue, stop and force stop, drafts, the model and permission pickers.
+Steering and the effort picker are out of the pilot (12); attachments wait
+for the hub side (S3).
+
+| File (under `web/src/chat/`) | What it is |
+|---|---|
+| `composer/outbox.js` | Sends waiting for an answer. A valid Send adds the entry in the same handler that clears the composer, so both paint together. On `ok`, the entry stays until the committed `user_message` (the ack's `itemId`) is in the store, so it never blinks. If an ack has no `itemId`, a new committed message with the same text stands in. On a confirmed refusal (`offline`, or `ok:false`), the entry goes and the text returns in front of anything typed since, with the reason. On `unknown` (no ack in 10 s, or the socket closed), the entry stays, marked "May not have been sent", and "Send again" re-sends with the same `clientId`: the hub's receipt answers with the first result, so the message cannot be sent twice. "Edit" drops it and puts the text back. |
+| `composer/drafts.js` | Per-thread drafts in localStorage, saved 300 ms after typing and at once on a send or a restore. Without storage, or when it throws, drafts live in memory. |
+| `composer/Composer.jsx` | Enter sends (on a touch screen Enter is a new line); Arrow up in an empty composer recalls earlier prompts. The button says Queue while the agent works, and a queued message is listed above the composer (not in the timeline). Stop shows "Stopping…" with a timer and offers Force stop after 10 s, also when someone else started the stop. When the stop lands, Send ignores clicks for 500 ms. Stop and the other buttons beside the text do not take its focus. The pickers send `thread.set` and show the new value until the ack, then the thread's. Banners in a fixed order: machine offline, not connected (after 400 ms), usage limit, may-not-have-been-sent, error. Placeholders follow 14.9, but the default is "Ask anything" because @ and / do not exist yet. The composer is labelled "Message <thread>". |
+| `shortcuts.js` | The binding table (key, command, when). Labels per platform (⌘. / Ctrl+.) and the key matching both read it. |
+| `helpers/tooltip.js` | `data-tip` tooltips: 600 ms; at once within 400 ms of another closing; keyboard focus too; the shortcut comes from the table. |
+| `rows.js` | A queued run's message is left out of the timeline. |
+| `timeline/Timeline.jsx` | Pending rows; a just-sent message goes 24 px from the top while following. |
+| `mockSocket.js` | Test controls: `refuseNext(ack)`, `loseNextAck({applied})`, plus receipts (the same `clientId` returns the first result). Like the hub, a send's ack names the `user_message` it created. |
+| `tab.js`, `upload.js`, `main.js` | A chat tab focuses its composer. The keypad's paste goes into the composer and its key sequences do nothing in a chat. Dropped or pasted files and voice input on a chat tab show "not available yet" instead of reaching a terminal. |
+
+Fixture `08-composer.json` (the Go check passes): send while idle; a second
+message that queues; stop, then force stop; the queued run starting on its
+own; then permission mode and model from the pickers. Every `_expect` is
+exactly what the composer sends.
+
+Contract gaps found (sent to Henry):
+1. **Models**: the contract gives the thread's current model only. Until the
+   hub reports what a login can use (11.4), the picker offers Default, Opus,
+   Sonnet and Haiku (the CLI's aliases) plus the current model.
+2. **Voice**: `/api/transcribe` types into a terminal session. A chat needs
+   the text returned instead (no session, no injection).
+3. **Removing or editing a queued message** (`queue.edit`) is left out: the
+   run status a cancelled queued run ends in is not defined.
+
+## Verification for U4
+
+| What | Result |
+|---|---|
+| `npm run test:unit` (hub box, behind the lock) | 166 pass |
+| Go fixture check | ok (9 fixtures) |
+| Playwright `tests/chat/` (test workstation) | 25 pass, 9 of them composer: the full 08 flow with zero mismatches; Send → message on screen in the next frame, under 150 ms; the 500 ms guard after a stop; a refusal restores the draft with the reason; an unknown outcome and Send again with the same clientId; a draft survives a reload; typing outside a control; Arrow up recall; tooltip timing and label; 24 px placement |
+
+Checklist items this package now covers (the U2/U3 table above still holds
+for the rest):
+
+| # | How |
+|---|---|
+| 7 | `.chat-btn:active` 0.97 and `:disabled` 0.64 (also the pickers) |
+| 10 | Banners rendered in one fixed order in `Composer.jsx` (machine, connection, limit, unknown sends, error); the approval and question banners join between connection and limit in U5 |
+| 13 | Playwright "the whole composer flow": composer empty and message shown in the first frame after Enter |
+| 14 | Playwright "a refused send puts the text back"; `composer.test.js` (in front of what was typed since) |
+| 15 | Playwright "after a stop lands, … ignores clicks for 500 ms" |
+| 16 | not this package: uploads (S3) |
+| 17 | Playwright "typing outside any control lands in the composer" |
+| 18 | Playwright: focus stays in the text after clicking Stop; Scroll to end from U2. No Cancel button exists yet |
+| 20 | Esc closes a tooltip; Esc layers come with dialogs (U5) |
+| 21 | `shortcuts.test.js`; Playwright: the tooltip reads "Send · Enter" from the table |
+| 22 | `tooltip.test.js` (600 ms, 400 ms window, switching); Playwright: hidden at 300 ms, shown by 900 ms |
+| 23 | Playwright "a sent message goes 24 px from the top"; the jump button's "· 2 queued" is not done: queued messages show above the composer instead |
+
 ## Next
 
-U4 (composer) after Sol's review of U2 and U3.
+U5 (approval and question cards) after review.

@@ -203,3 +203,41 @@ test('every fixture plays to the end when the expected commands are sent', async
     await mock.done
   }
 })
+
+test('test controls: a refused command, a lost ack, and the receipt answering a retry', async () => {
+  const fixture = {
+    frames: [
+      { at: 0, frame: { type: 'thread.snapshot', threadId: 't', seq: 0, thread: { id: 't' }, runs: [], items: [], requests: [] } },
+      { at: 0, frame: { type: '_expect', command: { type: 'message.send', clientId: 'c1', threadId: 't', text: 'hi', mode: 'auto' } } },
+      { at: 10, frame: { type: 'thread.synced', threadId: 't', seq: 0 } },
+    ],
+  }
+  const clock = createManualClock()
+  const mock = createMockSocket({ fixture, clock, ackTimeoutMs: 1000 })
+  mock.subscribeThread('t')
+  clock.runAll()
+  const cmd = { type: 'message.send', threadId: 't', text: 'hi', mode: 'auto' }
+
+  const settle = async (p) => {
+    p?.catch(() => {}) // rejections are asserted below, after the clock runs
+    for (let i = 0; i < 5; i++) {
+      clock.runAll()
+      await new Promise((r) => setImmediate(r))
+    }
+    return p
+  }
+  mock.refuseNext({ code: 'busy', error: 'Try again.' })
+  await assert.rejects(settle(mock.send({ ...cmd })), (e) => e.code === 'busy')
+  assert.ok(mock.waitingFor, 'a refused command does not advance playback')
+
+  mock.loseNextAck({ applied: true })
+  const lost = mock.send({ ...cmd, clientId: 'k1' })
+  await assert.rejects(settle(lost), (e) => e.code === 'unknown')
+  assert.equal(mock.waitingFor, null, 'applied: playback went on')
+
+  // The manual retry with the same clientId gets the first result.
+  mock.forgetCommand('k1')
+  const ack = await settle(mock.send({ ...cmd, clientId: 'k1' }))
+  assert.equal(ack.ok, true)
+  assert.deepEqual(mock.mismatches, [])
+})

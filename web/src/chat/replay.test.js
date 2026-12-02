@@ -65,6 +65,13 @@ const THREAD_FIXTURES = {
     runs: { r_1: 'completed' },
     requests: {},
   },
+  '08-composer.json': {
+    status: 'idle',
+    seq: 23,
+    types: { assistant_message: 2, command: 1, interrupt: 1, user_message: 2 },
+    runs: { r_1: 'interrupted', r_2: 'completed' },
+    requests: {},
+  },
   '07-more-items.json': {
     status: 'idle',
     seq: 15,

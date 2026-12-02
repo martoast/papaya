@@ -104,10 +104,53 @@ function createFixtureHub({ fixture, realtime, clock }) {
     schedule()
   }
 
+  // Test controls for outcomes a fixture cannot record (12 R1): the next
+  // state-changing command is refused, or its ack is lost (applied or not).
+  const overrides = []
+  // Receipts, as the hub keeps them: the same clientId and payload returns the
+  // first result and is not applied twice.
+  const receipts = new Map() // clientId -> { command, ack }
+
+  // As the hub does, a send's ack names the user message it created: the
+  // first user_message item the fixture commits after this point.
+  const ackIds = (command) => {
+    if (command.type !== 'message.send') return {}
+    for (let i = index + 1; i < frames.length; i++) {
+      const f = frames[i].frame
+      if (f?.type === '_expect') break
+      const p = f?.type === 'thread.event' && f.event?.kind === 'item' ? f.event.payload : null
+      if (p?.type === 'user_message') return { itemId: p.id, ...(p.runId ? { runId: p.runId } : {}) }
+    }
+    return {}
+  }
+
+  const answer = (command, ack) => {
+    receipts.set(command.clientId, { command, ack })
+    deliver(ack)
+  }
+
   const receive = (command) => {
     received.push(command)
+    if (isMutating(command) && receipts.has(command.clientId)) {
+      const first = receipts.get(command.clientId)
+      deliver(deepEqual(first.command, command) ? first.ack : { type: 'ack', clientId: command.clientId, ok: false, code: 'conflict', error: 'That clientId was used for another command.' })
+      return
+    }
+    if (isMutating(command) && overrides.length) {
+      const o = overrides.shift()
+      if (o.kind === 'refuse') {
+        answer(command, { type: 'ack', clientId: command.clientId, ok: false, ...o.ack })
+        return
+      }
+      // A lost ack: the receipt exists only if the hub applied it.
+      if (o.applied && waiting && commandMatches(waiting.frame.command, command)) {
+        receipts.set(command.clientId, { command, ack: { type: 'ack', clientId: command.clientId, ok: true, ...ackIds(command) } })
+        accept()
+      }
+      return
+    }
     if (waiting && commandMatches(waiting.frame.command, command)) {
-      if (isMutating(command)) deliver({ type: 'ack', clientId: command.clientId, ok: true })
+      if (isMutating(command)) answer(command, { type: 'ack', clientId: command.clientId, ok: true, ...ackIds(command) })
       accept()
       return
     }
@@ -159,6 +202,8 @@ function createFixtureHub({ fixture, realtime, clock }) {
     FixtureWebSocket,
     start,
     receive,
+    refuseNext: (ack) => overrides.push({ kind: 'refuse', ack }),
+    loseNextAck: ({ applied = true } = {}) => overrides.push({ kind: 'lose', applied }),
     mismatches,
     received,
     done,
@@ -194,6 +239,7 @@ function createFixtureHub({ fixture, realtime, clock }) {
  *   mismatches: object[], received: object[], waitingFor: object|null,
  *   finished: boolean, done: Promise<void>, start: () => void,
  *   hubReceive: (command: object) => void,
+ *   refuseNext: (ack: object) => void, loseNextAck: (o?: {applied?: boolean}) => void,
  * }}
  */
 export function createMockSocket({ fixture, onFrame, onState, realtime = false, clock = systemClock, ackTimeoutMs, newClientId }) {
@@ -213,6 +259,8 @@ export function createMockSocket({ fixture, onFrame, onState, realtime = false, 
     done: { value: hub.done },
     start: { value: hub.start },
     hubReceive: { value: hub.receive },
+    refuseNext: { value: hub.refuseNext },
+    loseNextAck: { value: hub.loseNextAck },
     waitingFor: { get: () => hub.waitingFor },
     finished: { get: () => hub.finished },
   })

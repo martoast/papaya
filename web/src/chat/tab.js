@@ -57,9 +57,26 @@ export class ChatTab {
     this.el.dataset.active = 'false'
   }
 
-  /** Focuses the timeline, which lets keys through to the composer (U4). */
+  /** Focuses the composer (the timeline when there is none). */
   focus() {
-    this.el.querySelector('.chat-scroll')?.focus({ preventScroll: true })
+    const target = this.el.querySelector('[data-composer]') ?? this.el.querySelector('.chat-scroll')
+    target?.focus({ preventScroll: true })
+  }
+
+  /** The keypad's clipboard button: pastes text into the composer. */
+  async pasteFromClipboard() {
+    const area = this.el.querySelector('[data-composer]')
+    if (!area) return
+    let text = ''
+    try {
+      text = await navigator.clipboard.readText()
+    } catch {
+      return
+    }
+    if (!text) return
+    area.focus({ preventScroll: true })
+    area.setRangeText(text, area.selectionStart, area.selectionEnd, 'end')
+    area.dispatchEvent(new Event('input', { bubbles: true }))
   }
 
   dispose() {
@@ -72,7 +89,11 @@ export class ChatTab {
   onLayoutChange() {}
   tick() {}
   clearAttention() {}
-  focusIfDesktop() {}
+  focusIfDesktop() {
+    if (!globalThis.matchMedia?.('(pointer: coarse)').matches) this.focus()
+  }
+  // Terminal key sequences from the touch keypad mean nothing to a chat.
+  send() {}
   wake() {}
   reconnectNow() {}
   claim() {}

@@ -8,6 +8,8 @@
 import { h, render } from 'preact'
 import { ChatThread } from './ChatThread.jsx'
 import { createStore } from './store.js'
+import { createOutbox } from './composer/outbox.js'
+import { createDrafts } from './composer/drafts.js'
 import './chat.css'
 
 async function getJSON(url) {
@@ -23,6 +25,16 @@ export const fetchItem = (id) => getJSON(`/api/items/${encodeURIComponent(id)}`)
 export const fetchHistory = (threadId, cursor) =>
   getJSON(`/api/threads/${encodeURIComponent(threadId)}/history?cursor=${encodeURIComponent(cursor)}&limit=100`)
 
+let drafts = null
+// One drafts store per page; pending saves are written when the page hides.
+function sharedDrafts() {
+  if (!drafts) {
+    drafts = createDrafts()
+    globalThis.addEventListener?.('pagehide', () => drafts.flush())
+  }
+  return drafts
+}
+
 const attached = new WeakMap() // socket -> { store, holders: Map<threadId, count> }
 
 function attach(socket) {
@@ -30,7 +42,9 @@ function attach(socket) {
   if (!entry) {
     const store = createStore()
     socket.listen(store.apply)
-    entry = { store, holders: new Map() }
+    const drafts = sharedDrafts()
+    const outbox = createOutbox({ socket, store, onRefused: (threadId, text, reason) => drafts.restore(threadId, text, reason) })
+    entry = { store, holders: new Map(), outbox, drafts }
     attached.set(socket, entry)
   }
   return entry
@@ -53,13 +67,13 @@ export function storeFor(socket) {
  *   showing that thread, unsubscribes and drops the thread's state.
  */
 export function mountChat(container, { socket, threadId, loadItem = fetchItem, loadHistory = fetchHistory }) {
-  const { store, holders } = attach(socket)
+  const { store, holders, outbox, drafts } = attach(socket)
   const count = holders.get(threadId) ?? 0
   holders.set(threadId, count + 1)
   // The cursor is read each time a socket opens, so a reopen resumes.
   if (count === 0) socket.subscribeThread(threadId, () => store.selectThreadState(threadId)?.seq)
 
-  render(h(ChatThread, { store, threadId, loadItem, loadHistory }), container)
+  render(h(ChatThread, { store, threadId, loadItem, loadHistory, socket, outbox, drafts }), container)
 
   let mounted = true
   return () => {

@@ -230,6 +230,11 @@ export function buildRows(all, runs, open = new Set()) {
     let j = i + 1
     while (j < entries.length && entries[j].runId === runId) j++
     const block = entries.slice(i, j)
+    // A queued message waits above the composer, not in the timeline (4.8).
+    if (runId && byId.get(runId)?.status === 'queued') {
+      i = j
+      continue
+    }
     if (runId) runRows(byId.get(runId), block, ctx, out)
     else withGroups(block, ctx, 0, out)
     i = j

@@ -711,6 +711,205 @@
   padding: 0.5rem 0;
 }
 
+/* The composer (U4). */
+.chat-composer-area {
+  flex-shrink: 0;
+  width: 100%;
+  max-width: 48rem;
+  margin: 0 auto;
+  padding: 0 1rem 0.75rem;
+}
+.chat-banners {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+.chat-banners:not(:empty) {
+  margin-bottom: 0.375rem;
+}
+.chat-banner {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0.375rem 0.625rem;
+  border: 1px solid var(--chat-hairline);
+  border-radius: 0.5rem;
+  font-size: 13px;
+}
+.chat-banner > span {
+  flex: 1;
+}
+.chat-banner-muted {
+  color: var(--chat-text-muted);
+}
+.chat-banner-warn {
+  border-color: var(--chat-status-approval);
+}
+.chat-banner-error {
+  border-color: var(--chat-status-failed);
+}
+.chat-banner-close {
+  border: 0;
+  background: none;
+  color: var(--chat-text-muted);
+  font: inherit;
+  cursor: pointer;
+}
+.chat-queue {
+  margin: 0 0 0.375rem;
+  padding: 0;
+  list-style: none;
+}
+.chat-queue-item {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  padding: 0.25rem 0.625rem;
+  border: 1px dashed var(--chat-hairline);
+  border-radius: 0.5rem;
+  font-size: 13px;
+}
+.chat-queue-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-composer {
+  border: 1px solid var(--chat-hairline);
+  border-radius: 0.75rem;
+  background-color: rgb(255 255 255 / 0.04);
+}
+.chat-composer:focus-within {
+  border-color: rgb(255 255 255 / 0.2);
+}
+.chat-input {
+  display: block;
+  width: 100%;
+  min-height: 2.75rem;
+  max-height: 40vh;
+  padding: 0.625rem 0.75rem 0.25rem;
+  border: 0;
+  outline: none;
+  resize: none;
+  background: none;
+  color: var(--chat-text);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.chat-input::placeholder {
+  color: var(--chat-text-muted);
+}
+.chat-composer-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.25rem 0.375rem 0.375rem;
+}
+.chat-pick select {
+  max-width: 9rem;
+  padding: 0.125rem 0.25rem;
+  border: 1px solid transparent;
+  border-radius: 0.375rem;
+  background: none;
+  color: var(--chat-text-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.chat-pick select:hover {
+  border-color: var(--chat-hairline);
+  color: var(--chat-text);
+}
+.chat-pick select:focus-visible {
+  outline: 2px solid var(--chat-status-answer);
+}
+.chat-pick select:disabled {
+  opacity: 0.64;
+  cursor: default;
+}
+.chat-pick option {
+  background-color: var(--color-term-bg, #0b0c10);
+  color: var(--chat-text);
+}
+.chat-composer-actions {
+  display: inline-flex;
+  gap: 0.375rem;
+  margin-left: auto;
+}
+.chat-btn {
+  min-height: 2rem;
+  padding: 0.25rem 0.75rem;
+  border: 1px solid var(--chat-hairline);
+  border-radius: 0.5rem;
+  background: none;
+  color: var(--chat-text);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  transition: background-color 200ms;
+}
+.chat-btn:hover:not(:disabled) {
+  background-color: rgb(255 255 255 / 0.06);
+}
+.chat-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+.chat-btn:disabled {
+  opacity: 0.64;
+  cursor: default;
+}
+.chat-btn:focus-visible {
+  outline: 2px solid var(--chat-status-answer);
+  outline-offset: 1px;
+}
+.chat-btn-primary {
+  border-color: transparent;
+  background-color: var(--chat-text);
+  color: var(--color-term-bg, #0b0c10);
+}
+.chat-btn-primary:hover:not(:disabled) {
+  background-color: var(--chat-text);
+  opacity: 0.9;
+}
+.chat-btn-danger {
+  border-color: var(--chat-status-failed);
+  color: var(--chat-status-failed);
+}
+.chat-pending .chat-bubble {
+  opacity: 0.8;
+}
+.chat-pending-unknown {
+  display: inline-flex;
+  gap: 0.75rem;
+  align-items: baseline;
+}
+@media (pointer: coarse) {
+  .chat-input {
+    font-size: 16px; /* iOS does not zoom (14.10) */
+  }
+  .chat-btn,
+  .chat-pick select {
+    min-height: 44px;
+  }
+}
+
+/* Tooltips: one element, shown after 600 ms (helpers/tooltip.js). */
+.chat-tip {
+  position: fixed;
+  z-index: 60;
+  max-width: 20rem;
+  padding: 0.25rem 0.5rem;
+  border: 1px solid var(--chat-hairline, rgb(255 255 255 / 0.08));
+  border-radius: 0.375rem;
+  background-color: var(--color-term-bg, #0b0c10);
+  color: var(--color-text-hi, #f2f2f7);
+  font-size: 12px;
+  pointer-events: none;
+}
+
 /* Jump to the end: floats over the timeline, takes no layout (14.3). */
 .chat-jump {
   position: absolute;
