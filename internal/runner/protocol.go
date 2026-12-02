@@ -125,8 +125,24 @@ type RunnerFrame struct {
 	LastSeq  int64  `json:"lastSeq,omitempty"`
 	AgentPID int    `json:"agentPid,omitempty"`
 	// Proc is the agent process instance: "<runner start id>.<n>". The runner
-	// start id is random per runner start, so it never repeats (12 R1).
+	// start id is random per runner start, so it never repeats (12 R1). On a
+	// "line" frame, ID and Proc are the logged line's own (runner.Line.ID and
+	// Line.Proc).
 	Proc string `json:"proc,omitempty"`
+	// hello only. LogID is a random id made when the thread's log was created:
+	// a different one means the log was lost or replaced and its sequence
+	// numbers cannot be compared with stored ones. ProcSeq is the sequence of
+	// the running process's start record (0 when no process runs): a consumer
+	// that keeps no state of its own can rebuild it by replaying from there.
+	LogID   string `json:"logId,omitempty"`
+	ProcSeq int64  `json:"procSeq,omitempty"`
+	// ResumeSeq is the sequence of the start record of the process that the
+	// first line after the requested cursor belongs to (0 when there is no
+	// such line, or it belongs to no process). A consumer that keeps no state
+	// of its own must replay from ResumeSeq - 1 to interpret that line: the
+	// adapter ignores lines of a process whose start it never saw, so resuming
+	// in the middle of an ended process would lose its result or its exit.
+	ResumeSeq int64 `json:"resumeSeq,omitempty"`
 
 	// line / synced / ack
 	Seq  int64           `json:"seq,omitempty"`
@@ -229,7 +245,11 @@ type Conn interface {
 	MCPResult(ctx context.Context, id string, payload json.RawMessage) error
 
 	// Stop asks the runner to stop the agent (graceful, or immediate kill if force).
-	Stop(ctx context.Context, force bool) error
+	// proc names the process to stop, as Write does: a stop meant for a
+	// retired process must never reach the one that replaced it
+	// (ErrStaleProcess). An empty proc stops whatever is running and is for
+	// the person's own force stop only.
+	Stop(ctx context.Context, proc string, force bool) error
 
 	// Close detaches from the runner without stopping the agent.
 	Close() error
@@ -245,6 +265,9 @@ type Target struct {
 // Threads codes against this interface so unit tests can substitute a fake.
 type Client interface {
 	EnsureBinary(ctx context.Context, t Target) (version string, err error)
+	// Start starts the thread's runner and agent. If a runner for the thread
+	// is already running with an agent process, Start changes nothing and
+	// returns nil: the caller attaches and reads the process from hello.
 	Start(ctx context.Context, t Target, spec Spec) error
 	Attach(ctx context.Context, t Target, threadID string, afterSeq int64, gen int64) (Conn, error)
 	List(ctx context.Context, t Target) ([]ThreadInfo, error)

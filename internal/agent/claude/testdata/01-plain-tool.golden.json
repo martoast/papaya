@@ -1,0 +1,43 @@
+{
+ "items": [
+  {
+   "id": "t_test/tool:toolu_01ADbCv4TFBdUHat9Xh25pNk",
+   "threadId": "t_test",
+   "pos": 1900,
+   "type": "command",
+   "status": "completed",
+   "payload": {
+    "input": "ls",
+    "description": "List entries in the current directory",
+    "output": "a.txt\nb.txt\nc.md",
+    "outputBytes": 16
+   },
+   "startedAt": 1700000000190,
+   "completedAt": 1700000000230,
+   "updatedAt": 1700000000230
+  },
+  {
+   "id": "t_test/msg:msg_011ChcPZ4eAyzJ7KQpF3JfHK:0",
+   "threadId": "t_test",
+   "pos": 2600,
+   "type": "assistant_message",
+   "status": "completed",
+   "payload": {
+    "text": "It printed 3 entries: `a.txt`, `b.txt`, and `c.md`.",
+    "final": true
+   },
+   "startedAt": 1700000000320,
+   "completedAt": 1700000000320,
+   "updatedAt": 1700000000360
+  }
+ ],
+ "requests": null,
+ "trace": [
+  "control initialize ok=true verified=true",
+  "phase tools",
+  "run running",
+  "init",
+  "phase connecting",
+  "turn end completed idle=true"
+ ]
+}
