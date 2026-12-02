@@ -15,14 +15,14 @@ const fixtureNames = readdirSync(dir).filter((f) => f.endsWith('.json')).sort()
 const THREAD_FIXTURES = {
   '01-plain-answer.json': {
     status: 'idle',
-    seq: 23,
+    seq: 11,
     types: { assistant_message: 1, reasoning: 1, user_message: 1 },
     runs: { r_1: 'completed' },
     requests: {},
   },
   '02-tools-approval.json': {
     status: 'idle',
-    seq: 28,
+    seq: 25,
     types: {
       approval: 1,
       assistant_message: 2,
@@ -55,7 +55,7 @@ const THREAD_FIXTURES = {
   },
   '05-attachments-xss-agent-message.json': {
     status: 'idle',
-    seq: 24,
+    seq: 16,
     types: { assistant_message: 2, file_read: 2, tool: 2, user_message: 2 },
     runs: { r_1: 'completed', r_2: 'completed' },
     requests: {},
@@ -64,11 +64,15 @@ const THREAD_FIXTURES = {
 
 const flush = () => new Promise((resolve) => setImmediate(resolve))
 
-async function replay(name) {
+async function replay(name, onApplied = () => {}) {
   const fixture = JSON.parse(readFileSync(new URL(name, dir), 'utf8'))
   const clock = createManualClock()
   const store = createStore()
-  const mock = createMockSocket({ fixture, clock, onFrame: store.apply })
+  const apply = (frame) => {
+    store.apply(frame)
+    onApplied(frame, store)
+  }
+  const mock = createMockSocket({ fixture, clock, onFrame: apply })
   const threadId = fixture.frames.find((f) => f.frame.threadId)?.frame.threadId
   if (threadId) mock.subscribeThread(threadId)
   else mock.subscribeShell()
@@ -143,3 +147,19 @@ test('01-plain-answer: the final assistant text is the committed one', async () 
   assert.equal(answer.payload.final, true)
   assert.ok(answer.payload.text.endsWith('See `deploy/deploy.sh:41`.\n'))
 })
+
+// Streaming text travels as thread.stream frames (no seq) and shows as an
+// overlay entry until the committed item replaces it (12 R2).
+for (const name of ['01-plain-answer.json', '02-tools-approval.json', '05-attachments-xss-agent-message.json']) {
+  test(`${name}: thread.stream frames show as overlays, then the committed item replaces them`, async () => {
+    const seen = []
+    const { store, threadId } = await replay(name, (frame, s) => {
+      if (frame.type !== 'thread.stream') return
+      const entry = s.selectTimeline(frame.threadId).find((e) => e.id === frame.itemId)
+      seen.push({ overlay: entry?.overlay === true, text: entry?.payload.text === frame.text, seq: 'seq' in frame })
+    })
+    assert.ok(seen.length > 0, `${name} has stream frames`)
+    for (const s of seen) assert.deepEqual(s, { overlay: true, text: true, seq: false })
+    assert.ok(store.selectTimeline(threadId).every((e) => !e.overlay))
+  })
+}
