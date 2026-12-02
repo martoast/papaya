@@ -132,6 +132,9 @@ const (
 	RunCompleted   RunStatus = "completed"
 	RunInterrupted RunStatus = "interrupted"
 	RunFailed      RunStatus = "failed"
+	// RunCancelled: a queued run the person removed before it started. It never
+	// reached the agent.
+	RunCancelled RunStatus = "cancelled"
 )
 
 // Active reports whether the run occupies the agent.
