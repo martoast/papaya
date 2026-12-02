@@ -1,0 +1,410 @@
+{
+ "about": "A long user message (folds at 11 rem) and a long answer streamed block by block: heading, paragraph, an ordered list in two releases, a code fence that streams open line by line and then closes, a table, a bullet list, a closing line.",
+ "note": "For U3: while it streams only the last Markdown block changes; earlier blocks keep their DOM. Every stream frame carries the whole text so far with rev rising from 1; the committed item ends it.",
+ "frames": [
+  {
+   "at": 0,
+   "frame": {
+    "type": "thread.snapshot",
+    "threadId": "t_demo1",
+    "seq": 0,
+    "thread": {
+     "id": "t_demo1",
+     "owner": "owner@example.com",
+     "name": "Robin",
+     "title": "Explain the release flow",
+     "machine": "hub",
+     "sshUser": "dev",
+     "cwd": "/home/dev/projects/demo",
+     "branch": "main",
+     "agent": "claude",
+     "model": "claude-opus-5-5",
+     "permMode": "supervised",
+     "nativeOpened": true,
+     "status": "idle",
+     "lastSeq": 0,
+     "contextTokens": 41200,
+     "contextWindow": 200000,
+     "createdAt": 1764655200000,
+     "updatedAt": 1764655200000
+    },
+    "runs": [],
+    "items": [],
+    "requests": []
+   }
+  },
+  {
+   "at": 0,
+   "frame": {
+    "type": "thread.synced",
+    "threadId": "t_demo1",
+    "seq": 0
+   }
+  },
+  {
+   "at": 300,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 1,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "u1",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000000,
+      "type": "user_message",
+      "status": "completed",
+      "payload": {
+       "text": "Walk me through the release flow, with the script and a table of the stages.\n\nHere is the log from the last failed release, so you can see where it stopped:\n\nstep 1: build ok\nstep 2: test ok\nstep 3: sign ok\nstep 4: publish ok\nstep 5: build ok\nstep 6: test ok\nstep 7: sign ok\nstep 8: publish ok\nstep 9: build ok\nstep 10: test ok\nstep 11: sign ok\nstep 12: publish ok\nstep 13: build ok\nstep 14: test ok\nstep 15: sign ok\nstep 16: publish ok\nstep 17: build ok\nstep 18: test FAILED: registry refused the push",
+       "intent": "turn",
+       "sender": {
+        "kind": "human",
+        "login": "owner@example.com"
+       }
+      },
+      "updatedAt": 1764655200300
+     }
+    }
+   }
+  },
+  {
+   "at": 350,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 2,
+    "event": {
+     "kind": "run",
+     "payload": {
+      "id": "r_1",
+      "threadId": "t_demo1",
+      "ordinal": 1,
+      "userItemId": "u1",
+      "status": "starting",
+      "origin": "human",
+      "hop": 0,
+      "requestedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 750,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 3,
+    "event": {
+     "kind": "run",
+     "payload": {
+      "id": "r_1",
+      "threadId": "t_demo1",
+      "ordinal": 1,
+      "userItemId": "u1",
+      "status": "running",
+      "origin": "human",
+      "hop": 0,
+      "requestedAt": 1764655200000,
+      "startedAt": 1764655200800
+     }
+    }
+   }
+  },
+  {
+   "at": 760,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 4,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_demo1",
+      "owner": "owner@example.com",
+      "name": "Robin",
+      "title": "Explain the release flow",
+      "machine": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "running",
+      "lastSeq": 4,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655200760,
+      "activeRunId": "r_1"
+     }
+    }
+   }
+  },
+  {
+   "at": 1360,
+   "frame": {
+    "type": "thread.stream",
+    "threadId": "t_demo1",
+    "itemId": "claude:msg_06:text:0",
+    "itemType": "assistant_message",
+    "runId": "r_1",
+    "pos": 1000100,
+    "rev": 1,
+    "text": "## Release flow\n\n"
+   }
+  },
+  {
+   "at": 1610,
+   "frame": {
+    "type": "thread.stream",
+    "threadId": "t_demo1",
+    "itemId": "claude:msg_06:text:0",
+    "itemType": "assistant_message",
+    "runId": "r_1",
+    "pos": 1000100,
+    "rev": 2,
+    "text": "## Release flow\n\nA release goes through four stages. Each one can stop the release, and nothing is published until the last one passes.\n\n"
+   }
+  },
+  {
+   "at": 1860,
+   "frame": {
+    "type": "thread.stream",
+    "threadId": "t_demo1",
+    "itemId": "claude:msg_06:text:0",
+    "itemType": "assistant_message",
+    "runId": "r_1",
+    "pos": 1000100,
+    "rev": 3,
+    "text": "## Release flow\n\nA release goes through four stages. Each one can stop the release, and nothing is published until the last one passes.\n\n1. **Build** the image from the tagged commit.\n2. **Test** it against the staging database.\n"
+   }
+  },
+  {
+   "at": 2110,
+   "frame": {
+    "type": "thread.stream",
+    "threadId": "t_demo1",
+    "itemId": "claude:msg_06:text:0",
+    "itemType": "assistant_message",
+    "runId": "r_1",
+    "pos": 1000100,
+    "rev": 4,
+    "text": "## Release flow\n\nA release goes through four stages. Each one can stop the release, and nothing is published until the last one passes.\n\n1. **Build** the image from the tagged commit.\n2. **Test** it against the staging database.\n3. **Sign** the artifacts.\n4. **Publish** and announce.\n\n"
+   }
+  },
+  {
+   "at": 2360,
+   "frame": {
+    "type": "thread.stream",
+    "threadId": "t_demo1",
+    "itemId": "claude:msg_06:text:0",
+    "itemType": "assistant_message",
+    "runId": "r_1",
+    "pos": 1000100,
+    "rev": 5,
+    "text": "## Release flow\n\nA release goes through four stages. Each one can stop the release, and nothing is published until the last one passes.\n\n1. **Build** the image from the tagged commit.\n2. **Test** it against the staging database.\n3. **Sign** the artifacts.\n4. **Publish** and announce.\n\n```bash title=release.sh\n"
+   }
+  },
+  {
+   "at": 2610,
+   "frame": {
+    "type": "thread.stream",
+    "threadId": "t_demo1",
+    "itemId": "claude:msg_06:text:0",
+    "itemType": "assistant_message",
+    "runId": "r_1",
+    "pos": 1000100,
+    "rev": 6,
+    "text": "## Release flow\n\nA release goes through four stages. Each one can stop the release, and nothing is published until the last one passes.\n\n1. **Build** the image from the tagged commit.\n2. **Test** it against the staging database.\n3. **Sign** the artifacts.\n4. **Publish** and announce.\n\n```bash title=release.sh\nset -euo pipefail\n"
+   }
+  },
+  {
+   "at": 2860,
+   "frame": {
+    "type": "thread.stream",
+    "threadId": "t_demo1",
+    "itemId": "claude:msg_06:text:0",
+    "itemType": "assistant_message",
+    "runId": "r_1",
+    "pos": 1000100,
+    "rev": 7,
+    "text": "## Release flow\n\nA release goes through four stages. Each one can stop the release, and nothing is published until the last one passes.\n\n1. **Build** the image from the tagged commit.\n2. **Test** it against the staging database.\n3. **Sign** the artifacts.\n4. **Publish** and announce.\n\n```bash title=release.sh\nset -euo pipefail\ntag=\"$(git describe --tags --exact-match)\"\n"
+   }
+  },
+  {
+   "at": 3110,
+   "frame": {
+    "type": "thread.stream",
+    "threadId": "t_demo1",
+    "itemId": "claude:msg_06:text:0",
+    "itemType": "assistant_message",
+    "runId": "r_1",
+    "pos": 1000100,
+    "rev": 8,
+    "text": "## Release flow\n\nA release goes through four stages. Each one can stop the release, and nothing is published until the last one passes.\n\n1. **Build** the image from the tagged commit.\n2. **Test** it against the staging database.\n3. **Sign** the artifacts.\n4. **Publish** and announce.\n\n```bash title=release.sh\nset -euo pipefail\ntag=\"$(git describe --tags --exact-match)\"\ndocker build -t \"app:$tag\" .\n"
+   }
+  },
+  {
+   "at": 3360,
+   "frame": {
+    "type": "thread.stream",
+    "threadId": "t_demo1",
+    "itemId": "claude:msg_06:text:0",
+    "itemType": "assistant_message",
+    "runId": "r_1",
+    "pos": 1000100,
+    "rev": 9,
+    "text": "## Release flow\n\nA release goes through four stages. Each one can stop the release, and nothing is published until the last one passes.\n\n1. **Build** the image from the tagged commit.\n2. **Test** it against the staging database.\n3. **Sign** the artifacts.\n4. **Publish** and announce.\n\n```bash title=release.sh\nset -euo pipefail\ntag=\"$(git describe --tags --exact-match)\"\ndocker build -t \"app:$tag\" .\ndocker run --rm \"app:$tag\" npm test\n"
+   }
+  },
+  {
+   "at": 3610,
+   "frame": {
+    "type": "thread.stream",
+    "threadId": "t_demo1",
+    "itemId": "claude:msg_06:text:0",
+    "itemType": "assistant_message",
+    "runId": "r_1",
+    "pos": 1000100,
+    "rev": 10,
+    "text": "## Release flow\n\nA release goes through four stages. Each one can stop the release, and nothing is published until the last one passes.\n\n1. **Build** the image from the tagged commit.\n2. **Test** it against the staging database.\n3. **Sign** the artifacts.\n4. **Publish** and announce.\n\n```bash title=release.sh\nset -euo pipefail\ntag=\"$(git describe --tags --exact-match)\"\ndocker build -t \"app:$tag\" .\ndocker run --rm \"app:$tag\" npm test\n```\n\n"
+   }
+  },
+  {
+   "at": 3860,
+   "frame": {
+    "type": "thread.stream",
+    "threadId": "t_demo1",
+    "itemId": "claude:msg_06:text:0",
+    "itemType": "assistant_message",
+    "runId": "r_1",
+    "pos": 1000100,
+    "rev": 11,
+    "text": "## Release flow\n\nA release goes through four stages. Each one can stop the release, and nothing is published until the last one passes.\n\n1. **Build** the image from the tagged commit.\n2. **Test** it against the staging database.\n3. **Sign** the artifacts.\n4. **Publish** and announce.\n\n```bash title=release.sh\nset -euo pipefail\ntag=\"$(git describe --tags --exact-match)\"\ndocker build -t \"app:$tag\" .\ndocker run --rm \"app:$tag\" npm test\n```\n\n| Stage | Takes | Stops the release when |\n|---|---|---|\n| Build | 3 min | the image does not build |\n"
+   }
+  },
+  {
+   "at": 4110,
+   "frame": {
+    "type": "thread.stream",
+    "threadId": "t_demo1",
+    "itemId": "claude:msg_06:text:0",
+    "itemType": "assistant_message",
+    "runId": "r_1",
+    "pos": 1000100,
+    "rev": 12,
+    "text": "## Release flow\n\nA release goes through four stages. Each one can stop the release, and nothing is published until the last one passes.\n\n1. **Build** the image from the tagged commit.\n2. **Test** it against the staging database.\n3. **Sign** the artifacts.\n4. **Publish** and announce.\n\n```bash title=release.sh\nset -euo pipefail\ntag=\"$(git describe --tags --exact-match)\"\ndocker build -t \"app:$tag\" .\ndocker run --rm \"app:$tag\" npm test\n```\n\n| Stage | Takes | Stops the release when |\n|---|---|---|\n| Build | 3 min | the image does not build |\n| Test | 6 min | any test fails |\n| Sign | 10 s | the key is missing |\n| Publish | 1 min | the registry refuses the push |\n\n"
+   }
+  },
+  {
+   "at": 4360,
+   "frame": {
+    "type": "thread.stream",
+    "threadId": "t_demo1",
+    "itemId": "claude:msg_06:text:0",
+    "itemType": "assistant_message",
+    "runId": "r_1",
+    "pos": 1000100,
+    "rev": 13,
+    "text": "## Release flow\n\nA release goes through four stages. Each one can stop the release, and nothing is published until the last one passes.\n\n1. **Build** the image from the tagged commit.\n2. **Test** it against the staging database.\n3. **Sign** the artifacts.\n4. **Publish** and announce.\n\n```bash title=release.sh\nset -euo pipefail\ntag=\"$(git describe --tags --exact-match)\"\ndocker build -t \"app:$tag\" .\ndocker run --rm \"app:$tag\" npm test\n```\n\n| Stage | Takes | Stops the release when |\n|---|---|---|\n| Build | 3 min | the image does not build |\n| Test | 6 min | any test fails |\n| Sign | 10 s | the key is missing |\n| Publish | 1 min | the registry refuses the push |\n\nNotes:\n\n- A failed stage leaves the previous release live.\n- `release.sh` exits at the first error (`set -e`).\n\n"
+   }
+  },
+  {
+   "at": 4610,
+   "frame": {
+    "type": "thread.stream",
+    "threadId": "t_demo1",
+    "itemId": "claude:msg_06:text:0",
+    "itemType": "assistant_message",
+    "runId": "r_1",
+    "pos": 1000100,
+    "rev": 14,
+    "text": "## Release flow\n\nA release goes through four stages. Each one can stop the release, and nothing is published until the last one passes.\n\n1. **Build** the image from the tagged commit.\n2. **Test** it against the staging database.\n3. **Sign** the artifacts.\n4. **Publish** and announce.\n\n```bash title=release.sh\nset -euo pipefail\ntag=\"$(git describe --tags --exact-match)\"\ndocker build -t \"app:$tag\" .\ndocker run --rm \"app:$tag\" npm test\n```\n\n| Stage | Takes | Stops the release when |\n|---|---|---|\n| Build | 3 min | the image does not build |\n| Test | 6 min | any test fails |\n| Sign | 10 s | the key is missing |\n| Publish | 1 min | the registry refuses the push |\n\nNotes:\n\n- A failed stage leaves the previous release live.\n- `release.sh` exits at the first error (`set -e`).\n\nTo try it without publishing, run `DRY_RUN=1 ./release.sh` from the repository root."
+   }
+  },
+  {
+   "at": 4760,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 5,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:msg_06:text:0",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000100,
+      "type": "assistant_message",
+      "status": "completed",
+      "payload": {
+       "text": "## Release flow\n\nA release goes through four stages. Each one can stop the release, and nothing is published until the last one passes.\n\n1. **Build** the image from the tagged commit.\n2. **Test** it against the staging database.\n3. **Sign** the artifacts.\n4. **Publish** and announce.\n\n```bash title=release.sh\nset -euo pipefail\ntag=\"$(git describe --tags --exact-match)\"\ndocker build -t \"app:$tag\" .\ndocker run --rm \"app:$tag\" npm test\n```\n\n| Stage | Takes | Stops the release when |\n|---|---|---|\n| Build | 3 min | the image does not build |\n| Test | 6 min | any test fails |\n| Sign | 10 s | the key is missing |\n| Publish | 1 min | the registry refuses the push |\n\nNotes:\n\n- A failed stage leaves the previous release live.\n- `release.sh` exits at the first error (`set -e`).\n\nTo try it without publishing, run `DRY_RUN=1 ./release.sh` from the repository root.",
+       "final": true
+      },
+      "startedAt": 1764655201400,
+      "completedAt": 1764655204760,
+      "updatedAt": 1764655204760
+     }
+    }
+   }
+  },
+  {
+   "at": 4860,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 6,
+    "event": {
+     "kind": "run",
+     "payload": {
+      "id": "r_1",
+      "threadId": "t_demo1",
+      "ordinal": 1,
+      "userItemId": "u1",
+      "status": "completed",
+      "origin": "human",
+      "hop": 0,
+      "requestedAt": 1764655200000,
+      "startedAt": 1764655200800,
+      "completedAt": 1764655204860
+     }
+    }
+   }
+  },
+  {
+   "at": 4870,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 7,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_demo1",
+      "owner": "owner@example.com",
+      "name": "Robin",
+      "title": "Explain the release flow",
+      "machine": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "idle",
+      "lastSeq": 7,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655204870
+     }
+    }
+   }
+  }
+ ]
+}

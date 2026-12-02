@@ -45,6 +45,8 @@ export class TabManager {
     this.onClipboardPending = onClipboardPending
 
     this.tabs = new Map() // id -> { tab, el, nameEl, dotEl }
+    // Tab kinds other than the terminal, by session.kind. See registerKind.
+    this.kinds = new Map()
     this.activeId = null
     // True while another view (the grid) holds the terminal elements.
     this.suspended = false
@@ -119,6 +121,13 @@ export class TabManager {
     }
   }
 
+  // registerKind adds a tab kind: a session with `kind` set is built by
+  // `make(session, callbacks)` instead of as a terminal. The chat module
+  // registers 'chat' this way, so this file never imports it.
+  registerKind(kind, make) {
+    this.kinds.set(kind, make)
+  }
+
   get atLimit() {
     return this.tabs.size >= MAX_TABS
   }
@@ -127,15 +136,19 @@ export class TabManager {
   add(session, { activate = true } = {}) {
     if (this.tabs.has(session.id)) return this.tabs.get(session.id).tab
 
+    const make = session.kind ? this.kinds.get(session.kind) : null
+    if (session.kind && !make) throw new Error(`no tab kind "${session.kind}"`)
+
     registerTab(session.id, session.theme)
-    const tab = new TerminalTab(session, {
+    const callbacks = {
       onStateChange: (t, state) => this.updateState(t.id, state),
       onRename: (t, name) => this.updateName(t.id, name),
       onNotice: this.onNotice,
       onAttention: (t, on) => this.setAttention(t.id, on),
       onActivity: (t, state) => this.setActivity(t.id, state),
       onClipboardPending: this.onClipboardPending,
-    })
+    }
+    const tab = make ? make(session, callbacks) : new TerminalTab(session, callbacks)
 
     if (!this.suspended) this.stackEl.appendChild(tab.el)
     sceneEvent({ type: 'tab-open', id: session.id, tab: session.name || session.host, host: session.host })
@@ -149,7 +162,7 @@ export class TabManager {
 
     const dot = document.createElement('span')
     dot.className = DOT_CLASS + ' tab-dot' 
-    dot.dataset.state = session.state || 'connecting'
+    dot.dataset.state = tab.state || 'connecting'
 
     const name = document.createElement('span')
     name.className = 'tab-name flex-1 truncate text-sm max-sm:group-data-[active=false]:hidden'
@@ -245,7 +258,9 @@ export class TabManager {
   }
 
   async close(id) {
-    if (!this.forget(id)) return
+    // Only a terminal has a server session to delete.
+    const terminal = !this.tabs.get(id)?.tab.kind
+    if (!this.forget(id) || !terminal) return
 
     try {
       await api.deleteSession(id)
@@ -351,7 +366,9 @@ export class TabManager {
     if (!entry) return
 
     const { tab, nameEl } = entry
-    if (!nameEl.isConnected) return
+    // Renaming saves to the terminal session; a chat thread is renamed by
+    // thread.set (package U4), not here.
+    if (!nameEl.isConnected || tab.kind) return
 
     const input = document.createElement('input')
     input.value = tab.session.name || tab.session.host
