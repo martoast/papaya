@@ -105,5 +105,13 @@ Addressed every finding in `origin/chat-qa:docs/chat/reviews/chat-infra-7871ce3.
     - Results: `go vet` clean; `PASS` (`ok github.com/martoast/papaya/test/fakeagent 2.079s`, all 5 suites / 15 cases); `PASS` (`ok github.com/martoast/papaya/test/arch 0.440s`, all 7 arch tests)
     - Exit status: `0`
 
+- **B2 fix 2 (`cmd/papaya-runner`) — correlated `stop` ack/stale-err & strictly read-only `list` on `chat-infra-b2fix2` (code commit `769be0b`, merged latest `origin/chat`):**
+  - **Correlated `stop` (`cmd/papaya-runner/daemon.go`):** `requestStopFrom` returns `(currentProc string, err error)`; `case "stop"` answers with `{Kind: "ack", ID: hf.ID, Proc: currentProc}` on acceptance or `{Kind: "err", ID: hf.ID, Proc: currentProc, Msg: err.Error()}` on refusal (stale process or read-only), and never emits an uncorrelated `err` frame when `hf.ID == ""`. Uses existing `protocol.go` fields (zero contract changes needed). Tested in `TestCorrelatedStopAckAndStaleRefusal`.
+  - **Strictly read-only `list` (`cmd/papaya-runner/log.go`, `cmd/papaya-runner/main.go`):** replaced `OpenEventLog(dir, 0)` in `cmdList` with `ReadLastSeqReadOnly(dir)`, which reads the latest segment strictly read-only without creating `log.id` or truncating a torn live append. Tested in `TestListIsReadOnlyAndDoesNotTruncateTornTail`.
+  - Verification evidence (tested on `769be0b`, uncached `-count=1`, behind `/tmp/papaya-chat-build.lock`):
+    - Command: `flock /tmp/papaya-chat-build.lock nice -n 15 docker run --rm --cpus 1.5 -e GOFLAGS=-buildvcs=false -e GOCACHE=/cache/build -e GOMODCACHE=/cache/mod -v papaya-chat-gocache:/cache -v "$PWD":/src -w /src golang:1.26 sh -c 'gofmt -l cmd/papaya-runner && test -z "$(gofmt -l cmd/papaya-runner)" && go vet ./cmd/papaya-runner/... && go test -race -count=1 -timeout 90s -v ./cmd/papaya-runner/... && go test -count=1 -timeout 60s -v ./test/arch/...'`
+    - Results: `gofmt -l cmd/papaya-runner` empty; `go vet` clean; `PASS` (`ok github.com/martoast/papaya/cmd/papaya-runner 7.503s`, incl. `TestCorrelatedStopAckAndStaleRefusal` and `TestListIsReadOnlyAndDoesNotTruncateTornTail`); `PASS` (`ok github.com/martoast/papaya/test/arch 0.306s`, all 7 arch tests)
+    - Exit status: `0`
+
 ## Blocked
 - None.
