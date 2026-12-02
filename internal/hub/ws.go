@@ -20,6 +20,11 @@ const (
 	maxMessageSize = 1 << 20 // generous for paste; images go through /upload
 	sendQueueDepth = 256
 
+	// handoffWriteWait bounds the write of a guarded frame: its guard's hold
+	// (the read side of a policy gate) is kept until the write returns, so
+	// this is the longest a slow client can delay a revocation.
+	handoffWriteWait = 5 * time.Second
+
 	// compressMinBytes is the smallest frame worth deflating.
 	compressMinBytes = 512
 )
@@ -33,10 +38,26 @@ type wsMessage struct {
 	binary bool
 	data   []byte
 	// guard, when set, is asked by the writer immediately before the frame
-	// is written: false drops the frame unwritten. Terminal frames carry
-	// none, so their path is exactly what it was.
-	guard func() bool
+	// is written (see Guard). Terminal frames carry none, so their path is
+	// exactly what it was.
+	guard Guard
 }
+
+// Guard authorises a frame at its handoff to the network. The socket's
+// writer calls it when it takes the frame from the queue. ok false drops the
+// frame unwritten. ok true hands the frame over: the writer writes it, with
+// a bounded deadline, and calls release (when not nil) only after the write
+// has returned, successfully or not.
+//
+// So whatever the guard acquires and keeps until release (the read side of a
+// policy gate) is held from the check through the handoff: anything that
+// takes the other side happens entirely before the check (the frame is
+// dropped) or entirely after the handoff (the frame was already written).
+// The write is bounded by the socket's handoff deadline (5 s by default); a
+// write that misses it closes the socket, and release runs all the same.
+// A guard must not block for long; it may call Send (to queue a frame
+// explaining a drop) but must not wait for the writer.
+type Guard func() (ok bool, release func())
 
 // wsConn wraps a WebSocket with the single-writer discipline gorilla requires.
 //
@@ -56,9 +77,13 @@ type wsConn struct {
 	queued   atomic.Int64
 
 	// beforeWrite, when set, runs in the writer as each queued frame is taken,
-	// before its guard is asked. Tests stall the writer with it; the terminal
-	// socket never sets it.
-	beforeWrite func()
+	// before its guard is asked; beforeHandoff after a guard said yes, while
+	// what it holds is held, just before the write. Tests stall the writer
+	// with them; the terminal socket never sets them.
+	beforeWrite   func()
+	beforeHandoff func()
+	// handoffWait bounds the write of a guarded frame (handoffWriteWait).
+	handoffWait time.Duration
 }
 
 func newWSConn(c *websocket.Conn) *wsConn {
@@ -143,14 +168,29 @@ func (c *wsConn) writePump() {
 			// The last cancellable point (docs/chat/12-review-resolutions.md
 			// T7): a frame authorised when it was queued is authorised again
 			// as it is taken, so nothing queued before a revocation is
-			// written after it.
-			if m.guard != nil && !m.guard() {
-				if c.maxBytes > 0 {
-					c.queued.Add(-int64(len(m.data)))
+			// written after it. The guard's hold is kept until the write
+			// below returns, so the check and the handoff are one step for a
+			// revocation: the linearisation point of a guarded frame is the
+			// guard's acquisition of that hold.
+			wait := writeWait
+			var release func()
+			if m.guard != nil {
+				ok, rel := m.guard()
+				if !ok {
+					if c.maxBytes > 0 {
+						c.queued.Add(-int64(len(m.data)))
+					}
+					continue
 				}
-				continue
+				release, wait = rel, c.handoffWait
+				if wait <= 0 {
+					wait = handoffWriteWait
+				}
+				if c.beforeHandoff != nil {
+					c.beforeHandoff()
+				}
 			}
-			c.conn.SetWriteDeadline(time.Now().Add(writeWait))
+			c.conn.SetWriteDeadline(time.Now().Add(wait))
 			typ := websocket.TextMessage
 			if m.binary {
 				typ = websocket.BinaryMessage
@@ -163,6 +203,9 @@ func (c *wsConn) writePump() {
 			// negotiate permessage-deflate.
 			c.conn.EnableWriteCompression(len(m.data) >= compressMinBytes)
 			err := c.conn.WriteMessage(typ, m.data)
+			if release != nil {
+				release()
+			}
 			if c.maxBytes > 0 {
 				c.queued.Add(-int64(len(m.data)))
 			}
@@ -325,9 +368,17 @@ type SocketOptions struct {
 	// 1 MB, as for the terminal socket.
 	MaxMessageBytes int64
 	// BeforeWrite, when set, runs in the socket's writer each time it takes a
-	// frame from the queue, before the frame's guard is asked. It exists for
-	// tests, which stall the writer with it; leave it nil.
-	BeforeWrite func()
+	// frame from the queue, before the frame's guard is asked; BeforeHandoff
+	// after a guard said yes, while the guard's hold is held, just before the
+	// write. They exist for tests, which stall the writer with them; leave
+	// them nil.
+	BeforeWrite   func()
+	BeforeHandoff func()
+	// HandoffWriteTimeout bounds the write of a guarded frame, and so how
+	// long a slow client can hold what its guard holds (Guard). Past it the
+	// socket is closed. Default 5 s. Unguarded frames keep the terminal
+	// socket's deadline.
+	HandoffWriteTimeout time.Duration
 }
 
 // UpgradeSocket upgrades the request with up (whose Origin check applies) and
@@ -348,7 +399,8 @@ func UpgradeSocket(up *websocket.Upgrader, w http.ResponseWriter, r *http.Reques
 		return nil, err
 	}
 	s := &Socket{c: newWSConnSized(conn, o.QueueFrames, o.QueueBytes), in: make(chan []byte)}
-	s.c.beforeWrite = o.BeforeWrite
+	s.c.beforeWrite, s.c.beforeHandoff = o.BeforeWrite, o.BeforeHandoff
+	s.c.handoffWait = o.HandoffWriteTimeout
 	s.wg.Add(2)
 	go func() {
 		defer s.wg.Done()
@@ -404,11 +456,10 @@ func (s *Socket) Send(v any) bool {
 }
 
 // SendGuarded queues v like Send, with a guard the writer asks immediately
-// before writing it: if the guard answers false the frame is dropped and
-// never reaches the client. The guard runs on the writer goroutine; it must
-// not block for long, and it may call Send (to queue a frame explaining the
-// drop) but must not wait for the writer.
-func (s *Socket) SendGuarded(v any, guard func() bool) bool {
+// before writing it (see Guard): if the guard answers false the frame is
+// dropped and never reaches the client; if true, what the guard holds is
+// released after the write returned. The guard runs on the writer goroutine.
+func (s *Socket) SendGuarded(v any, guard Guard) bool {
 	data, err := json.Marshal(v)
 	if err != nil {
 		log.Printf("ws: encode frame: %v", err)

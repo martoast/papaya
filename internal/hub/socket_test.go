@@ -1,9 +1,12 @@
 package hub
 
 import (
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -129,15 +132,15 @@ func TestAGuardIsAskedAtDequeueAndDropsTheFrame(t *testing.T) {
 	var allowed atomic.Bool
 	allowed.Store(true)
 	asked := make(chan string, 4)
-	guard := func(name string) func() bool {
-		return func() bool {
+	guard := func(name string) Guard {
+		return func() (bool, func()) {
 			asked <- name
 			if allowed.Load() {
-				return true
+				return true, nil
 			}
 			// What a revocation sends in place of the frame: unguarded.
 			s.Send(map[string]string{"type": "closed", "for": name})
-			return false
+			return false, nil
 		}
 	}
 
@@ -169,4 +172,165 @@ func TestAGuardIsAskedAtDequeueAndDropsTheFrame(t *testing.T) {
 	_, data, err := c.ReadMessage()
 	require.NoError(t, err)
 	require.JSONEq(t, `{"type":"ok"}`, string(data))
+}
+
+// gatedGuard is a guard that holds the read side of gate from its check
+// until the writer releases it, as the chat's dequeue check does; while
+// revoked is set it drops the frame and queues an unguarded notice instead.
+func gatedGuard(s *Socket, gate *sync.RWMutex, revoked *atomic.Bool, name string) Guard {
+	return func() (bool, func()) {
+		gate.RLock()
+		if revoked.Load() {
+			gate.RUnlock()
+			s.Send(map[string]string{"type": "dropped", "for": name})
+			return false, nil
+		}
+		return true, gate.RUnlock
+	}
+}
+
+// A guard's hold spans the check and the write: a revocation that takes the
+// other side while a frame is between its check and its write waits until
+// the frame is written, and the next queued frame, checked after it, is
+// dropped.
+func TestAGuardHoldsItsGateFromTheCheckThroughTheWrite(t *testing.T) {
+	stall := make(chan struct{})
+	entered := make(chan struct{}, 1)
+	var armed atomic.Bool
+	srv, got := socketServer(t, SocketOptions{BeforeHandoff: func() {
+		if armed.CompareAndSwap(true, false) {
+			entered <- struct{}{}
+			<-stall
+		}
+	}})
+	c := dialSocket(t, srv, "")
+	s := <-got
+
+	var gate sync.RWMutex
+	var revoked atomic.Bool
+	armed.Store(true)
+	require.True(t, s.SendGuarded(map[string]string{"type": "first", "secret": "s1"}, gatedGuard(s, &gate, &revoked, "first")))
+	<-entered // checked and authorised; not yet written
+	require.True(t, s.SendGuarded(map[string]string{"type": "second", "secret": "s2"}, gatedGuard(s, &gate, &revoked, "second")))
+
+	// The revocation: it cannot take the gate while the first frame is
+	// between its check and its write.
+	require.False(t, gate.TryLock(), "the gate was free between the check and the write")
+	locked := make(chan struct{})
+	go func() {
+		gate.Lock()
+		revoked.Store(true)
+		gate.Unlock()
+		close(locked)
+	}()
+	close(stall)
+	<-locked
+
+	c.SetReadDeadline(time.Now().Add(10 * time.Second))
+	_, data, err := c.ReadMessage()
+	require.NoError(t, err)
+	require.JSONEq(t, `{"type":"first","secret":"s1"}`, string(data), "the frame that crossed the handoff before the revocation")
+	_, data, err = c.ReadMessage()
+	require.NoError(t, err)
+	require.JSONEq(t, `{"type":"dropped","for":"second"}`, string(data), "the frame checked after the revocation")
+}
+
+// stallListener hands out connections whose writes, while stalled is set,
+// block until the write deadline the writer set and then fail as a deadline
+// does: a client that stopped reading, without filling real buffers.
+type stallListener struct {
+	net.Listener
+	stalled *atomic.Bool
+}
+
+func (l stallListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return &stallConn{Conn: c, stalled: l.stalled}, nil
+}
+
+type stallConn struct {
+	net.Conn
+	stalled  *atomic.Bool
+	mu       sync.Mutex
+	deadline time.Time
+}
+
+func (c *stallConn) SetWriteDeadline(t time.Time) error {
+	c.mu.Lock()
+	c.deadline = t
+	c.mu.Unlock()
+	return c.Conn.SetWriteDeadline(t)
+}
+
+func (c *stallConn) SetDeadline(t time.Time) error {
+	c.mu.Lock()
+	c.deadline = t
+	c.mu.Unlock()
+	return c.Conn.SetDeadline(t)
+}
+
+func (c *stallConn) Write(p []byte) (int, error) {
+	if !c.stalled.Load() {
+		return c.Conn.Write(p)
+	}
+	c.mu.Lock()
+	d := c.deadline
+	c.mu.Unlock()
+	if d.IsZero() {
+		return 0, os.ErrDeadlineExceeded // never unbounded in a test
+	}
+	timer := time.NewTimer(time.Until(d))
+	defer timer.Stop()
+	<-timer.C
+	return 0, os.ErrDeadlineExceeded
+}
+
+// A write that stalls holds its guard's gate for at most the handoff
+// deadline: then the socket is closed, the hold is released, and the
+// revocation waiting on the gate proceeds.
+func TestAStalledHandoffHitsItsDeadlineAndFreesTheGate(t *testing.T) {
+	var stalled atomic.Bool
+	entered := make(chan struct{}, 1)
+	got := make(chan *Socket, 1)
+	up := Upgrader(nil)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s, err := UpgradeSocket(up, w, r, SocketOptions{HandoffWriteTimeout: 50 * time.Millisecond, BeforeHandoff: func() {
+			select {
+			case entered <- struct{}{}:
+			default:
+			}
+		}})
+		if err != nil {
+			return
+		}
+		got <- s
+		<-s.Done()
+		s.Wait()
+	}))
+	srv.Listener = stallListener{Listener: srv.Listener, stalled: &stalled}
+	srv.Start()
+	t.Cleanup(srv.Close)
+	dialSocket(t, srv, "")
+	s := <-got
+
+	var gate sync.RWMutex
+	var revoked atomic.Bool
+	stalled.Store(true)
+	require.True(t, s.SendGuarded(map[string]string{"type": "stuck"}, gatedGuard(s, &gate, &revoked, "stuck")))
+	<-entered // authorised, the gate held, the write about to stall
+	locked := make(chan struct{})
+	go func() {
+		gate.Lock()
+		revoked.Store(true)
+		gate.Unlock()
+		close(locked)
+	}()
+	// The deadline released the gate, and the socket was closed.
+	<-locked
+	<-s.Done()
+	s.Wait()
+	require.False(t, s.Send(map[string]string{"type": "late"}), "nothing is queued on a closed socket")
 }
