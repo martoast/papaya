@@ -55,7 +55,8 @@ RUN --mount=type=cache,target=/go/pkg/mod \
         /runners/papaya-runner-linux-amd64 \
         /runners/papaya-runner-linux-arm64 \
         /runners/papaya-runner-darwin-arm64; do \
-        test -f "$bin" && test -x "$bin"; \
+        test -f "$bin"; \
+        test -x "$bin"; \
         size=$(wc -c < "$bin"); \
         test "$size" -gt 1000000; \
       done; \
