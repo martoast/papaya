@@ -19,7 +19,7 @@ import { bigThread } from './devBigThread.js'
 const MAX_BIG_ROWS = 5000
 
 const CAPS = ['commandStatus', 'planMode', 'steer', 'queueEdit', 'attachments']
-const APPROVAL = ['here', 'confirm', 'other_device', 'paused']
+const APPROVAL = ['here', 'confirm', 'enrol', 'other_device', 'paused']
 const PILOT = { commandStatus: true, planMode: false, steer: false, queueEdit: false, attachments: false, approveHere: true, approval: 'here' }
 const MODELS = ['opus', 'sonnet', 'haiku']
 

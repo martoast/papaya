@@ -314,6 +314,12 @@ func validateControlResponse(expectedRaw, actualRaw json.RawMessage) error {
 				return fmt.Errorf("control_response updatedInput[%q] = %v, want %v", k, actVal, expVal)
 			}
 		}
+		for k := range actUpd {
+			if _, inExp := expUpd[k]; inExp || optionalUpdatedInputMetadata[k] {
+				continue
+			}
+			return fmt.Errorf("control_response updatedInput has unexpected key %q", k)
+		}
 	}
 	return nil
 }
