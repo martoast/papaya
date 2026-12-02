@@ -52,17 +52,19 @@ func TestReplayPlainToolAndPatchIDs(t *testing.T) {
 	require.Contains(t, lines[len(lines)-1], `"completed"`)
 }
 
-// TestApprovalOraclePositiveAndNegativeCases verifies B3 BLOCKING 1:
-//   - Correct request_id + allow releases the scripted success path.
-//   - Wrong request_id fails without emitting a scripted result.
-//   - Wrong decision (deny when fixture expects allow) fails without result.
-//   - Sending a next user message before answering the approval fails without
-//     synthesizing a turn or emitting a scripted result.
+// TestApprovalOraclePositiveAndNegativeCases verifies B3 BLOCKING 1 across
+// 02-approve, 03-deny, and 07-question:
+//   - Positive replay succeeds with the recorded outcome-relevant fields (even
+//     when optional metadata like description/questions/toolUseID is omitted).
+//   - Wrong-content negatives with the CORRECT request_id and decision fail at
+//     the answer step and emit NO subsequent recorded result.
+//   - Wrong request_id, wrong decision, and next user message before answer
+//     all fail without emitting a result.
 func TestApprovalOraclePositiveAndNegativeCases(t *testing.T) {
-	runApproveCase := func(t *testing.T, replyFn func(reqID string) string) (code int, err error, out string) {
+	runFixtureCase := func(t *testing.T, fixtureName string, replyFn func(reqID string) string) (code int, err error, out string) {
 		t.Helper()
 		cfg := config{
-			fixture: testdataPath("02-approve.ndjson"),
+			fixture: testdataPath(fixtureName),
 			fast:    true,
 		}
 		inR, inW := io.Pipe()
@@ -88,7 +90,7 @@ func TestApprovalOraclePositiveAndNegativeCases(t *testing.T) {
 		require.True(t, sc.Scan())
 		collected.WriteString(sc.Text() + "\n")
 
-		_, werr = io.WriteString(inW, `{"type":"user","message":{"role":"user","content":"touch d.txt"},"uuid":"u1"}`+"\n")
+		_, werr = io.WriteString(inW, `{"type":"user","message":{"role":"user","content":"run fixture"},"uuid":"u1"}`+"\n")
 		require.NoError(t, werr)
 
 		var reqID string
@@ -121,8 +123,9 @@ func TestApprovalOraclePositiveAndNegativeCases(t *testing.T) {
 		return r.code, r.err, collected.String()
 	}
 
-	t.Run("valid_allow_succeeds", func(t *testing.T) {
-		code, err, out := runApproveCase(t, func(reqID string) string {
+	// --- 02-approve.ndjson ---
+	t.Run("02_approve_valid_allow_succeeds", func(t *testing.T) {
+		code, err, out := runFixtureCase(t, "02-approve.ndjson", func(reqID string) string {
 			return `{"type":"control_response","response":{"subtype":"success","request_id":"` + reqID + `","response":{"behavior":"allow","updatedInput":{"command":"touch d.txt"}}}}`
 		})
 		require.NoError(t, err)
@@ -130,8 +133,19 @@ func TestApprovalOraclePositiveAndNegativeCases(t *testing.T) {
 		require.Contains(t, out, `"type":"result"`)
 	})
 
-	t.Run("allow_missing_updatedInput_rejected_no_result", func(t *testing.T) {
-		code, err, out := runApproveCase(t, func(reqID string) string {
+	t.Run("02_approve_wrong_command_with_correct_id_and_decision_rejected", func(t *testing.T) {
+		code, err, out := runFixtureCase(t, "02-approve.ndjson", func(reqID string) string {
+			return `{"type":"control_response","response":{"subtype":"success","request_id":"` + reqID + `","response":{"behavior":"allow","updatedInput":{"command":"rm -rf /"}}}}`
+		})
+		require.Error(t, err)
+		require.NotEqual(t, 0, code)
+		require.Contains(t, err.Error(), `step 3`)
+		require.Contains(t, err.Error(), `updatedInput["command"]`)
+		require.NotContains(t, out, `"type":"result"`)
+	})
+
+	t.Run("02_approve_missing_updatedInput_rejected", func(t *testing.T) {
+		code, err, out := runFixtureCase(t, "02-approve.ndjson", func(reqID string) string {
 			return `{"type":"control_response","response":{"subtype":"success","request_id":"` + reqID + `","response":{"behavior":"allow"}}}`
 		})
 		require.Error(t, err)
@@ -140,9 +154,9 @@ func TestApprovalOraclePositiveAndNegativeCases(t *testing.T) {
 		require.NotContains(t, out, `"type":"result"`)
 	})
 
-	t.Run("wrong_request_id_rejected_no_result", func(t *testing.T) {
-		code, err, out := runApproveCase(t, func(_ string) string {
-			return `{"type":"control_response","response":{"subtype":"success","request_id":"wrong-id-999","response":{"behavior":"allow"}}}`
+	t.Run("02_approve_wrong_request_id_rejected", func(t *testing.T) {
+		code, err, out := runFixtureCase(t, "02-approve.ndjson", func(_ string) string {
+			return `{"type":"control_response","response":{"subtype":"success","request_id":"wrong-id-999","response":{"behavior":"allow","updatedInput":{"command":"touch d.txt"}}}}`
 		})
 		require.Error(t, err)
 		require.NotEqual(t, 0, code)
@@ -150,8 +164,8 @@ func TestApprovalOraclePositiveAndNegativeCases(t *testing.T) {
 		require.NotContains(t, out, `"type":"result"`)
 	})
 
-	t.Run("wrong_decision_deny_rejected_no_result", func(t *testing.T) {
-		code, err, out := runApproveCase(t, func(reqID string) string {
+	t.Run("02_approve_wrong_decision_deny_rejected", func(t *testing.T) {
+		code, err, out := runFixtureCase(t, "02-approve.ndjson", func(reqID string) string {
 			return `{"type":"control_response","response":{"subtype":"success","request_id":"` + reqID + `","response":{"behavior":"deny","message":"no"}}}`
 		})
 		require.Error(t, err)
@@ -160,14 +174,66 @@ func TestApprovalOraclePositiveAndNegativeCases(t *testing.T) {
 		require.NotContains(t, out, `"type":"result"`)
 	})
 
-	t.Run("next_user_message_before_answer_rejected_no_result", func(t *testing.T) {
-		code, err, out := runApproveCase(t, func(_ string) string {
+	t.Run("02_approve_next_user_message_before_answer_rejected", func(t *testing.T) {
+		code, err, out := runFixtureCase(t, "02-approve.ndjson", func(_ string) string {
 			return `{"type":"user","message":{"role":"user","content":"skip approval"},"uuid":"u2"}`
 		})
 		require.Error(t, err)
 		require.NotEqual(t, 0, code)
 		require.NotContains(t, out, `"type":"result"`)
 		require.NotContains(t, out, `"fakeagent:"`)
+	})
+
+	// --- 03-deny.ndjson ---
+	t.Run("03_deny_valid_deny_succeeds", func(t *testing.T) {
+		code, err, out := runFixtureCase(t, "03-deny.ndjson", func(reqID string) string {
+			return `{"type":"control_response","response":{"subtype":"success","request_id":"` + reqID + `","response":{"behavior":"deny","message":"user denied command"}}}`
+		})
+		require.NoError(t, err)
+		require.Equal(t, 0, code)
+		require.Contains(t, out, `"type":"result"`)
+	})
+
+	t.Run("03_deny_empty_message_with_correct_id_and_decision_rejected", func(t *testing.T) {
+		code, err, out := runFixtureCase(t, "03-deny.ndjson", func(reqID string) string {
+			return `{"type":"control_response","response":{"subtype":"success","request_id":"` + reqID + `","response":{"behavior":"deny","message":""}}}`
+		})
+		require.Error(t, err)
+		require.NotEqual(t, 0, code)
+		require.Contains(t, err.Error(), "step 3")
+		require.Contains(t, err.Error(), "message")
+		require.NotContains(t, out, `"type":"result"`)
+	})
+
+	// --- 07-question.ndjson ---
+	t.Run("07_question_valid_answer_succeeds", func(t *testing.T) {
+		code, err, out := runFixtureCase(t, "07-question.ndjson", func(reqID string) string {
+			return `{"type":"control_response","response":{"subtype":"success","request_id":"` + reqID + `","response":{"behavior":"allow","updatedInput":{"answers":{"Which colour do you choose?":"Red"}}}}}`
+		})
+		require.NoError(t, err)
+		require.Equal(t, 0, code)
+		require.Contains(t, out, `"type":"result"`)
+	})
+
+	t.Run("07_question_wrong_choice_with_correct_id_and_decision_rejected", func(t *testing.T) {
+		code, err, out := runFixtureCase(t, "07-question.ndjson", func(reqID string) string {
+			return `{"type":"control_response","response":{"subtype":"success","request_id":"` + reqID + `","response":{"behavior":"allow","updatedInput":{"answers":{"Which colour do you choose?":"Blue"}}}}}`
+		})
+		require.Error(t, err)
+		require.NotEqual(t, 0, code)
+		require.Contains(t, err.Error(), "step 3")
+		require.Contains(t, err.Error(), `updatedInput["answers"]`)
+		require.NotContains(t, out, `"type":"result"`)
+	})
+
+	t.Run("07_question_wrong_question_key_rejected", func(t *testing.T) {
+		code, err, out := runFixtureCase(t, "07-question.ndjson", func(reqID string) string {
+			return `{"type":"control_response","response":{"subtype":"success","request_id":"` + reqID + `","response":{"behavior":"allow","updatedInput":{"answers":{"Unrelated question?":"Red"}}}}}`
+		})
+		require.Error(t, err)
+		require.NotEqual(t, 0, code)
+		require.Contains(t, err.Error(), "step 3")
+		require.NotContains(t, out, `"type":"result"`)
 	})
 }
 

@@ -14,6 +14,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"reflect"
 	"strconv"
 	"strings"
 	"syscall"
@@ -245,10 +246,26 @@ func isAllowedOutOfBandControl(subtype string) bool {
 	}
 }
 
+// optionalUpdatedInputMetadata lists updatedInput keys that carry display or
+// prompt-echo metadata rather than the user's decision or approved arguments,
+// and therefore may differ or be omitted in live adapter replies.
+// Top-level response.toolUseID is also treated as optional metadata.
+var optionalUpdatedInputMetadata = map[string]bool{
+	"description": true, // human-readable command description on Bash approvals
+	"questions":   true, // echoed question definitions on AskUserQuestion
+}
+
 // validateControlResponse enforces strict oracle matching for a scripted
-// control_response step: valid JSON, matching request_id, matching subtype,
-// matching behavior ("allow"/"deny") when present, and updatedInput shape when
-// expected by the recording.
+// control_response step:
+//   - Always required: valid JSON, type=="control_response", exact request_id,
+//     exact response.subtype, and exact response.behavior when recorded.
+//   - For behavior=="deny": when the recording includes a non-empty message,
+//     the live reply must also include a non-empty message string.
+//   - For updatedInput: every outcome-relevant field recorded in updatedInput
+//     (e.g. "command" for Bash, "file_path"/"path" for file tools, "answers"
+//     keyed by exact question text and choice for AskUserQuestion) must match
+//     the recorded value. Only keys in optionalUpdatedInputMetadata (plus
+//     top-level toolUseID) may differ or be omitted.
 func validateControlResponse(expectedRaw, actualRaw json.RawMessage) error {
 	var exp, act controlRespEnv
 	if err := json.Unmarshal(expectedRaw, &exp); err != nil {
@@ -271,11 +288,31 @@ func validateControlResponse(expectedRaw, actualRaw json.RawMessage) error {
 		if actBeh != expBeh {
 			return fmt.Errorf("control_response behavior %q != expected %q", actBeh, expBeh)
 		}
+		if expBeh == "deny" {
+			if expMsg, ok := exp.Response.Response["message"].(string); ok && strings.TrimSpace(expMsg) != "" {
+				actMsg, _ := act.Response.Response["message"].(string)
+				if strings.TrimSpace(actMsg) == "" {
+					return errors.New("control_response deny missing required non-empty message")
+				}
+			}
+		}
 	}
 	if expUpd, ok := exp.Response.Response["updatedInput"].(map[string]any); ok && len(expUpd) > 0 {
 		actUpd, ok := act.Response.Response["updatedInput"].(map[string]any)
 		if !ok || len(actUpd) == 0 {
 			return errors.New("control_response missing required updatedInput object")
+		}
+		for k, expVal := range expUpd {
+			if optionalUpdatedInputMetadata[k] {
+				continue
+			}
+			actVal, exists := actUpd[k]
+			if !exists {
+				return fmt.Errorf("control_response updatedInput missing required field %q", k)
+			}
+			if !reflect.DeepEqual(expVal, actVal) {
+				return fmt.Errorf("control_response updatedInput[%q] = %v, want %v", k, actVal, expVal)
+			}
 		}
 	}
 	return nil
