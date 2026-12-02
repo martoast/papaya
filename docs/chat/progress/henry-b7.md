@@ -803,3 +803,101 @@ closes:
 - An acceptance of several machines whose saves fail partway leaves the
   ones already saved accepted (the version has moved; the answer is 503).
 - Contract requests unchanged from the third revision.
+
+## Fifth revision, answering reviews/chat-core-b7-d3111be.md
+
+The finding: a quarantine that could not be persisted lived only in the
+in-memory latch; a restarted hub trusted the unchanged record on disk, and
+its verifier waited for a tick or a kick, so a new session could authorise
+work first. Both parts asked for are in `internal/httpapi/chat_restart.go`
+(new), with small changes in `chat.go`, `chat_nodes.go`, `chat_policy.go`,
+`chat_target.go`, and a new operator command in `cmd/papaya`.
+
+| Part | Change |
+|---|---|
+| A. Start-up is fail closed | A record read from disk is trusted only once its host was verified in THIS process (`Chat.runVerified`, under `recMu`, set only by a verification of the actual endpoint that matched, a first identification, or an acceptance; cleared by every quarantine). Trusted = recorded, not Changed, not latched, verified this run (`Chat.trusted`). In `EnableChat`, before the verifier starts and before the hub serves, every configured machine with a record goes into `Chat.startPending` under the gate's write side (`seedStartup`). While it holds any host, approvals are paused install-wide like the latch: `machineStanding` says `paused` (hello `paused`, mint 409 `paused`), `CommitGate` refuses (`approvalsHeld` = latch or pending), and `DialTarget`/`canonicalTarget` refuse the host. The verifier's first act is a start-up pass over those hosts and every latched one (`startupVerify`), not the first tick. A host leaves the pending state only when its verification matches (the refresh, under the write side), when it is accepted, or when it is no longer configured. A failed verification leaves it pending; a mismatch quarantines it (Changed, or the latch if that cannot be recorded). A record that becomes relevant later in the run (a stale alias that is configured again) is not trusted either: `identityOf` kicks the verifier, at most once per `verifyRetry` while the host does not answer. A machine with no record is identified inline on first need, as before: it was never trusted without a verification in this process. When a pass makes a host trusted that was not, every open socket is nudged and gets a new hello (`nudgeAll`). |
+| B. Quarantine markers | When `quarantine` cannot record (the save or the bump fails), it also writes `<chat state>/quarantine/<host, path-escaped>.marker`: a temporary file, mode 600, fsync, rename, fsync of the directory (`writeFileSynced`). `NewChat` loads every marker into the latch before anything can hold the gate, whatever the settings say. The verifier then records the quarantine (the latched case comes first in `verifyHost`, also for a host with no record, recorded quarantined as it answers now); only acceptance clears that. The marker is removed after the quarantine is durably recorded, or when the host is accepted (route or operator), or removed (operator, or a machine save that drops it). If the marker write also fails, the live hub keeps its latch and part A covers the restart. A marker directory that cannot be read latches a special key: approvals stay paused until a restart reads it. A marker that cannot be removed errs on the safe side (quarantined again at the next start). |
+| The way out | While approvals are paused no session can be confirmed, so nothing over HTTP that needs an approving session works: not saving the machines (403, tested), not the acceptance route. That held before this revision for a Changed record after any restart, since sessions are in memory. New operator command on the hub host, in the `chat-enrol-code` family: `papaya chat-machine remove NAME...` takes a setup machine out of use (it is removed from the settings and from the team's machine lists; its latch, marker and pending state go too); `papaya chat-machine accept NAME...` records what answers for the machine now as its identity (looked up outside the gate; under the write side the snapshot is re-checked, the version bumped first, saved as verified this run, latch, pending and marker cleared). Each queues a request file (`<state>/chat/operator/<time>-<nonce>.json`, written like a marker). The hub applies the requests, oldest first, as policy transitions audited with actor and role `operator` (`machine.remove`, `machine.identity.accept`, outcome `ok` or `not_found`), at the start of every verification pass: at start, on the periodic tick, after the machines are saved, and on `POST /api/chat/machines/verify` (admin only, allowed while paused). A request that cannot be applied yet (an acceptance whose machine does not answer, a record that moved, a failed bump) stays queued. A name that is not a setup machine (`PAPAYA_HOSTS`, an open terminal's host) is audited `not_found` and removed there instead. |
+
+Gate discipline and lock order are unchanged. The pending seed is taken under
+the write side. Every widening, meaning a host leaving pending or being
+accepted, happens under the write side: the refresh, `prunePending`,
+`forgetRemovedLocked` (called from the machines barrier, which holds it),
+and the operator transitions. `latchMu` stays a leaf; `startPending` shares
+it. `runVerified` is under `recMu`, after the gate and before `ids.mu`. No
+new path requests the write side while holding the read side: the request
+pass and the start-up pass run in the verifier goroutine or the verify
+route, never under the gate.
+
+**Operator-facing consequences.**
+- Every hub restart pauses approvals until each configured machine that had
+  a recorded identity answers its start-up verification. With every machine
+  online this takes one identification each, done at once. Open pages get a
+  new hello (`paused`, then `confirm`) without doing anything, and the person
+  confirms again (sessions never survived a restart).
+- A machine that does not answer at start keeps approvals paused for the
+  whole install until it answers. Any later verification lifts the pause:
+  the periodic check (10 min), a machine save, or an admin's
+  `POST /api/chat/machines/verify`. To get out without it: on the hub host
+  run `papaya chat-machine remove NAME`, then restart Papaya (or wait for the
+  next check). A machine that answers as a different identity is recovered
+  with `papaya chat-machine accept NAME` (or, during the same run, through
+  the acceptance route by an admin who still holds a session).
+- A quarantine marker means the machine stays quarantined across restarts
+  until it is accepted.
+
+**Tests** (`internal/httpapi/chat_review5_test.go`; the fixture gained
+`restart()`, which keeps the same settings file, store and state directory
+and builds a new manager and Chat that read the settings from disk again,
+plus `fakeIdentify.hold`, which holds one host's next identification):
+- TestAnUnrecordedQuarantineDoesNotDisappearOnRestart (the reviewer's
+  sequence: the settings save and the marker both fail; restart; a mint is
+  refused `paused` before the start-up pass reaches spare and while spare's
+  identification is held, and `DialTarget` refuses; released, spare answers
+  as another node: recorded Changed, still paused (mint `paused`, hello
+  `paused`, commit gate shut), and a later verification changes nothing; the
+  operator's acceptance resumes approvals, audited.)
+- TestAQuarantineMarkerHoldsAcrossARestart (the save fails, the marker is
+  written, mode 600; spare answers as recorded again; first restart with the
+  save still failing: the marker stays, paused; second restart: the
+  quarantine is recorded although verification matches, and only then is
+  the marker removed; matching verifications leave it; acceptance clears it.)
+- TestACleanRestartPausesUntilEveryMachineIsVerified (a socket opened during
+  start-up says `paused`; with spare's identification held, every face is
+  paused; released, the same socket receives `confirm` with nothing sent,
+  so the sequence is paused then confirm; then the gate is open and a mint
+  gives `here`.)
+- TestAMachineUnreachableAtStartKeepsApprovalsPaused: "it answers again"
+  (a later verification resumes approvals); "the operator removes it" (the
+  page's machine save is refused 403 while paused; `chat-machine remove
+  spare` is applied on the next pass: spare out of the settings and of the
+  team's lists, version raised, audited, request file gone, approvals back.)
+- cmd/papaya TestTheOperatorCommandQueuesMachineRequests (one request file
+  per machine, mode 600, names normalised, bad names and actions refused.)
+- Chat off: no terminal or setup path changed; every existing test passes
+  unchanged. The fixture now keeps the chat state in `<hub>/chat`, as
+  OpenChat does.
+
+### Commands and results (fifth revision)
+
+Only the shared container form, one run at a time. I checked the load
+before runs and waited while it was above 5, but three narrow runs started
+with the 1-minute load at 5.15 to 6.33 because I did not wait.
+
+Undo checks (narrow `-run`, each fix removed alone, then restored):
+- Part A removed (`verifiedRun` always true, pending not counted in
+  `approvalsHeld`): TestAnUnrecordedQuarantineDoesNotDisappearOnRestart
+  fails at the first mint, which returns a session ("before start-up
+  verification completes: {"expiresAt":...}"). TestAQuarantineMarker... and
+  TestACleanRestart... also fail.
+- Part B removed (`loadMarkers` a no-op):
+  TestAQuarantineMarkerHoldsAcrossARestart fails (the mint after the first
+  restart succeeds). Test 1 still passes, as it should: part A covers it.
+- An earlier version of test 1 waited without a bound for the held
+  identification. Under the part-A undo the hub never verifies, so the test
+  hung to the 10-minute timeout. It now waits with a 10 s failure guard and
+  checks the mint first.
+
+The four new httpapi tests 100 times under `-race`, and the cmd test 100
+times: ok (26.5 s, 1.6 s). Then the full command twice in a row; the results
+are below.
