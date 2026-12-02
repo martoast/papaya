@@ -70,7 +70,7 @@ func TestCommitBatchAppliesAndAtomicRollback(t *testing.T) {
 			{ThreadID: "t1", Kind: agent.EventRun, Payload: json.RawMessage(`{}`)},
 		},
 		AdvanceRunnerSeq: ptr(int64(7)),
-		Outbox:           []store.OutboxEntry{{ID: "o1", Kind: "turn"}, {ID: "o2", Kind: "set", State: store.OutboxSent}},
+		Outbox:           []store.OutboxEntry{{ID: "o1", Kind: "turn"}, {ID: "o2", Kind: "set"}},
 		Audit:            []store.AuditEntry{{Action: "message.send", ThreadID: "t1"}},
 	})
 	require.NoError(t, err)
@@ -630,7 +630,7 @@ func TestRequestImmutabilityAndKeptAttribution(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "alice", q.AnsweredBy)
 	require.JSONEq(t, `{"decision":"allow"}`, string(q.Answer))
-	require.Equal(t, int64(160), q.ResolvedAt)
+	require.Equal(t, int64(150), q.ResolvedAt)
 
 	replaceAttempt := base
 	replaceAttempt.Status = agent.ReqResolved
@@ -865,4 +865,204 @@ func TestPrivateStoragePreconditionAndSchemaVersion(t *testing.T) {
 	_, err = store.OpenSQLite(dbPath)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "unsupported schema version 99")
+}
+
+// TestRequestForwardOnlyStatusAndStalePendingRejection verifies B4 BLOCKING 1:
+//   - ExpectPending rejects a request that already has an answer/answerer even
+//     if its status is still pending.
+//   - A stale pending upsert cannot reopen a decided/resolved request.
+//   - A second decision attempt after a stale pending upsert is rejected with
+//     ErrConflict, leaving exactly one outbox response, one audit decision, and
+//     unchanged attribution.
+func TestRequestForwardOnlyStatusAndStalePendingRejection(t *testing.T) {
+	s, _ := openTestDB(t, "t1")
+	base := agent.Request{
+		ID:        "q-fwd",
+		ThreadID:  "t1",
+		Kind:      agent.ReqCommand,
+		Status:    agent.ReqPending,
+		NativeID:  "nat-fwd",
+		Proc:      "p.1",
+		Payload:   json.RawMessage(`{"cmd":"make test"}`),
+		CreatedAt: 100,
+	}
+	_, err := s.CommitBatch(ctx, "t1", store.Batch{Requests: []agent.Request{base}})
+	require.NoError(t, err)
+
+	// Decision 1: records Answer + AnsweredBy while status stays pending (until
+	// delivery is confirmed) OR moves to resolved. First test undecided -> decided-pending:
+	decidedPending := base
+	decidedPending.Answer = json.RawMessage(`{"decision":"allow"}`)
+	decidedPending.AnsweredBy = "alice"
+	_, err = s.CommitBatch(ctx, "t1", store.Batch{
+		ExpectPending: []string{"q-fwd"},
+		ExpectProc:    "p.1",
+		Requests:      []agent.Request{decidedPending},
+		Outbox:        []store.OutboxEntry{{ID: "ob-resp-1", Kind: "respond", RequestID: "q-fwd"}},
+		Audit:         []store.AuditEntry{{At: 110, Actor: "alice", Action: "request.allow", ThreadID: "t1"}},
+	})
+	require.NoError(t, err)
+
+	// Even while status is still pending, ExpectPending must reject a second decision
+	// because Answer/AnsweredBy are already recorded.
+	_, err = s.CommitBatch(ctx, "t1", store.Batch{
+		ExpectPending: []string{"q-fwd"},
+		ExpectProc:    "p.1",
+		Outbox:        []store.OutboxEntry{{ID: "ob-resp-dup-pending"}},
+		Audit:         []store.AuditEntry{{At: 115, Actor: "bob", Action: "request.deny", ThreadID: "t1"}},
+	})
+	require.ErrorIs(t, err, store.ErrConflict)
+
+	// Move to resolved.
+	resolved := base
+	resolved.Status = agent.ReqResolved
+	resolved.ResolvedAt = 120
+	_, err = s.CommitBatch(ctx, "t1", store.Batch{Requests: []agent.Request{resolved}})
+	require.NoError(t, err)
+
+	// Stale projection tries to set status back to pending -> keeps resolved!
+	stalePending := base
+	stalePending.Status = agent.ReqPending
+	_, err = s.CommitBatch(ctx, "t1", store.Batch{Requests: []agent.Request{stalePending}})
+	require.NoError(t, err)
+
+	q, err := s.GetRequest(ctx, "q-fwd")
+	require.NoError(t, err)
+	require.Equal(t, agent.ReqResolved, q.Status)
+	require.Equal(t, "alice", q.AnsweredBy)
+	require.JSONEq(t, `{"decision":"allow"}`, string(q.Answer))
+
+	// Attempted second decision after stale pending upsert -> ErrConflict.
+	_, err = s.CommitBatch(ctx, "t1", store.Batch{
+		ExpectPending: []string{"q-fwd"},
+		ExpectProc:    "p.1",
+		Outbox:        []store.OutboxEntry{{ID: "ob-resp-2", Kind: "respond", RequestID: "q-fwd"}},
+		Audit:         []store.AuditEntry{{At: 130, Actor: "bob", Action: "request.deny", ThreadID: "t1"}},
+	})
+	require.ErrorIs(t, err, store.ErrConflict)
+
+	// Verify one outbox response, one audit decision, unchanged attribution.
+	outs, err := s.ListOutbox(ctx, "t1")
+	require.NoError(t, err)
+	require.Len(t, outs, 1)
+	require.Equal(t, "ob-resp-1", outs[0].ID)
+
+	auds, err := s.ListAudit(ctx, store.AuditFilter{ThreadID: "t1"})
+	require.NoError(t, err)
+	require.Len(t, auds, 1)
+	require.Equal(t, "alice", auds[0].Actor)
+}
+
+// TestOutboxInsertPendingOnlyAndSentRequiresPositiveSeq verifies B4 BLOCKING 2:
+//   - Inserting an outbox row with non-pending state fails the batch.
+//   - Transitioning to sent with SentSeq <= 0 fails the batch and rolls back
+//     the receipt and request state in that same batch.
+func TestOutboxInsertPendingOnlyAndSentRequiresPositiveSeq(t *testing.T) {
+	s, _ := openTestDB(t, "t1")
+
+	// Pre-sent insert must be rejected.
+	_, err := s.CommitBatch(ctx, "t1", store.Batch{
+		Outbox: []store.OutboxEntry{{ID: "ob-bad-init", State: store.OutboxSent, SentSeq: 5}},
+	})
+	require.ErrorIs(t, err, store.ErrConflict)
+
+	// Insert pending outbox row + pending request.
+	req := agent.Request{
+		ID: "q-ob", ThreadID: "t1", Kind: agent.ReqCommand, Status: agent.ReqPending,
+		Proc: "p.1", Payload: json.RawMessage(`{"cmd":"pwd"}`), CreatedAt: 10,
+	}
+	_, err = s.CommitBatch(ctx, "t1", store.Batch{
+		Requests: []agent.Request{req},
+		Outbox:   []store.OutboxEntry{{ID: "ob-1", Kind: "respond", RequestID: "q-ob"}},
+	})
+	require.NoError(t, err)
+
+	// Attempt transition to sent WITHOUT SentSeq > 0 in a batch that also carries
+	// a Receipt and a Request update -> whole batch must roll back!
+	reqResolved := req
+	reqResolved.Status = agent.ReqResolved
+	reqResolved.ResolvedAt = 20
+	_, err = s.CommitBatch(ctx, "t1", store.Batch{
+		Receipt:      &store.Receipt{Principal: "alice", ClientID: "c-rollback", PayloadHash: "h1", ResultJSON: []byte(`{}`)},
+		Requests:     []agent.Request{reqResolved},
+		OutboxStates: []store.OutboxState{{ID: "ob-1", State: store.OutboxSent, SentSeq: 0}},
+	})
+	require.ErrorIs(t, err, store.ErrConflict)
+
+	// Receipt must NOT exist and request must still be pending.
+	_, found, err := s.GetReceipt(ctx, "alice", "c-rollback")
+	require.NoError(t, err)
+	require.False(t, found, "rolled-back batch must not persist receipt")
+
+	gotReq, err := s.GetRequest(ctx, "q-ob")
+	require.NoError(t, err)
+	require.Equal(t, agent.ReqPending, gotReq.Status, "rolled-back batch must not update request")
+
+	// Move to unknown, then attempt unknown -> sent with SentSeq == 0 -> also rejected.
+	_, err = s.CommitBatch(ctx, "t1", store.Batch{
+		OutboxStates: []store.OutboxState{{ID: "ob-1", State: store.OutboxUnknown}},
+	})
+	require.NoError(t, err)
+	_, err = s.CommitBatch(ctx, "t1", store.Batch{
+		OutboxStates: []store.OutboxState{{ID: "ob-1", State: store.OutboxSent, SentSeq: 0}},
+	})
+	require.ErrorIs(t, err, store.ErrConflict)
+}
+
+// TestPreflightRejectsSymlinkLeavesSentinelUntouchedAndEscapedURI verifies B4
+// BLOCKING 3 and SHOULD 1:
+//   - Pre-existing symlinks at the DB path or sidecar (-wal) path are rejected
+//     BEFORE SQLite opens or writes anything, leaving the sentinel target untouched.
+//   - A DB path containing URI delimiters ('#', '?', '%', space) round-trips cleanly.
+func TestPreflightRejectsSymlinkLeavesSentinelUntouchedAndEscapedURI(t *testing.T) {
+	// 1) Pre-existing symlink at DB path -> rejected, sentinel untouched.
+	baseDir := t.TempDir()
+	privDir := filepath.Join(baseDir, "priv")
+	require.NoError(t, os.MkdirAll(privDir, 0o700))
+	require.NoError(t, os.Chmod(privDir, 0o700))
+
+	sentinel := filepath.Join(baseDir, "sentinel.txt")
+	const sentinelBody = "DO-NOT-TOUCH-SENTINEL"
+	require.NoError(t, os.WriteFile(sentinel, []byte(sentinelBody), 0o600))
+
+	dbLink := filepath.Join(privDir, "papaya.db")
+	require.NoError(t, os.Symlink(sentinel, dbLink))
+
+	_, err := store.OpenSQLite(dbLink)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "symlink")
+	gotSentinel, err := os.ReadFile(sentinel)
+	require.NoError(t, err)
+	require.Equal(t, sentinelBody, string(gotSentinel), "sentinel target must be completely untouched")
+
+	// 2) Pre-existing symlink at -wal sidecar path -> rejected, sentinel untouched.
+	db2 := filepath.Join(privDir, "papaya2.db")
+	require.NoError(t, os.Symlink(sentinel, db2+"-wal"))
+	_, err = store.OpenSQLite(db2)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "symlink")
+	gotSentinel, err = os.ReadFile(sentinel)
+	require.NoError(t, err)
+	require.Equal(t, sentinelBody, string(gotSentinel), "sidecar sentinel target must be completely untouched")
+
+	// 3) URI delimiter path round-trip ('#', '?', '%', space).
+	uriDir := filepath.Join(baseDir, "uri priv")
+	require.NoError(t, os.MkdirAll(uriDir, 0o700))
+	require.NoError(t, os.Chmod(uriDir, 0o700))
+	weirdPath := filepath.Join(uriDir, "papaya #1?x=1%20z.db")
+
+	s, err := store.OpenSQLite(weirdPath)
+	require.NoError(t, err)
+	require.NoError(t, s.CreateThread(ctx, agent.Thread{ID: "t-uri", Owner: "alice", Machine: "m1"}))
+	require.NoError(t, s.Close())
+
+	_, err = os.Stat(weirdPath)
+	require.NoError(t, err, "exact filename with URI delimiters must exist on disk")
+
+	s2, err := store.OpenSQLite(weirdPath)
+	require.NoError(t, err)
+	defer s2.Close()
+	th, err := s2.GetThread(ctx, "t-uri")
+	require.NoError(t, err)
+	require.Equal(t, "t-uri", th.ID)
 }

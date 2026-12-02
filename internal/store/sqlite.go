@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -36,9 +37,8 @@ type SQLite struct {
 var _ Store = (*SQLite)(nil)
 
 // ensurePrivateStoreDir verifies that dir exists (creating it 0700 if absent),
-// is a real directory owned by the effective user, and has mode 0700 (no group
-// or other permission bits). Existing directories with looser permissions are
-// rejected (docs/chat/12-review-resolutions.md T3).
+// is a real directory owned by the effective user with mode 0700, and that
+// ancestors up to $HOME are not group- or world-writable (12 T3).
 func ensurePrivateStoreDir(dir string) error {
 	info, err := os.Lstat(dir)
 	if errors.Is(err, os.ErrNotExist) {
@@ -61,12 +61,50 @@ func ensurePrivateStoreDir(dir string) error {
 			return fmt.Errorf("store: db dir %s owned by uid %d; expected %d", dir, st.Uid, os.Geteuid())
 		}
 	}
+	home, _ := os.UserHomeDir()
+	return checkAncestorsNotWritable(dir, home)
+}
+
+func checkAncestorsNotWritable(dir, stopAt string) error {
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	var absStop string
+	if stopAt != "" {
+		if s, err := filepath.Abs(stopAt); err == nil {
+			absStop = filepath.Clean(s)
+		}
+	}
+	cur := filepath.Dir(absDir)
+	for {
+		if absStop != "" && !strings.HasPrefix(cur, absStop) && cur != absStop {
+			break
+		}
+		info, err := os.Lstat(cur)
+		if err != nil {
+			return fmt.Errorf("store: ancestor %s: %w", cur, err)
+		}
+		if info.Mode().Perm()&0o022 != 0 {
+			return fmt.Errorf("store: ancestor %s has mode %04o (group/world writable)", cur, info.Mode().Perm())
+		}
+		if cur == absStop {
+			break
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
 	return nil
 }
 
-// hardenStoreFiles restricts the SQLite database file and any WAL/SHM sidecar
-// files to mode 0600 so they are unreadable by other OS accounts.
-func hardenStoreFiles(path string) error {
+// preflightStorePaths validates the database file and its WAL/SHM sidecar paths
+// BEFORE the first SQLite operation: any pre-existing path must be a regular
+// file (never a symlink, FIFO, or device), owned by euid, and not accessible
+// to group or others.
+func preflightStorePaths(path string) error {
 	for _, p := range []string{path, path + "-wal", path + "-shm"} {
 		info, err := os.Lstat(p)
 		if errors.Is(err, os.ErrNotExist) {
@@ -78,6 +116,35 @@ func hardenStoreFiles(path string) error {
 		if info.Mode()&os.ModeSymlink != 0 {
 			return fmt.Errorf("store: %s must not be a symlink", p)
 		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("store: %s must be a regular file", p)
+		}
+		if st, ok := info.Sys().(*syscall.Stat_t); ok {
+			if int(st.Uid) != os.Geteuid() {
+				return fmt.Errorf("store: %s owned by uid %d; expected %d", p, st.Uid, os.Geteuid())
+			}
+		}
+		if info.Mode().Perm()&0o077 != 0 {
+			return fmt.Errorf("store: %s has mode %04o; must have no group/other bits", p, info.Mode().Perm())
+		}
+	}
+	return nil
+}
+
+// hardenStoreFiles restricts newly created SQLite DB and WAL/SHM sidecar files
+// to mode 0600 so they are unreadable by other OS accounts.
+func hardenStoreFiles(path string) error {
+	for _, p := range []string{path, path + "-wal", path + "-shm"} {
+		info, err := os.Lstat(p)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("store: stat %s: %w", p, err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return fmt.Errorf("store: %s must be a regular file", p)
+		}
 		if info.Mode().Perm()&0o077 != 0 {
 			if err := os.Chmod(p, 0o600); err != nil {
 				return fmt.Errorf("store: chmod 0600 %s: %w", p, err)
@@ -87,31 +154,48 @@ func hardenStoreFiles(path string) error {
 	return nil
 }
 
+func sqliteFileURI(absPath string) string {
+	u := url.URL{
+		Scheme:   "file",
+		Path:     absPath,
+		RawQuery: "_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)&_pragma=temp_store(MEMORY)&_pragma=synchronous(FULL)",
+	}
+	return u.String()
+}
+
 // OpenSQLite opens (or creates) the SQLite database at path, enforces private
-// storage preconditions, configures durable WAL mode (synchronous=FULL on the
-// writer connection), and runs versioned schema migrations in a transaction.
+// storage preconditions BEFORE any SQLite operation, configures durable WAL
+// mode (synchronous=FULL on the writer connection), and runs versioned schema
+// migrations in a transaction.
 func OpenSQLite(path string) (*SQLite, error) {
 	if path == "" {
 		return nil, errors.New("store: sqlite path is empty")
 	}
-	if err := ensurePrivateStoreDir(filepath.Dir(path)); err != nil {
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("store: resolve db path: %w", err)
+	}
+	if err := ensurePrivateStoreDir(filepath.Dir(absPath)); err != nil {
+		return nil, err
+	}
+	// Validate existing DB and sidecar paths BEFORE opening or touching SQLite.
+	if err := preflightStorePaths(absPath); err != nil {
 		return nil, err
 	}
 
 	// Pre-create the DB file with 0600 if absent so it is never created world/group readable.
-	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+	if _, err := os.Lstat(absPath); errors.Is(err, os.ErrNotExist) {
+		f, err := os.OpenFile(absPath, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
 		if err == nil {
 			_ = f.Close()
 		}
 	}
 
-	// Writer DSN enforces synchronous(FULL) so every acknowledged CommitBatch
-	// survives both hub and host failure before its outbox rows hit a runner.
-	writerDSN := "file:" + path + "?_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)&_pragma=temp_store(MEMORY)&_pragma=synchronous(FULL)"
-	readerDSN := "file:" + path + "?_pragma=busy_timeout(5000)&_pragma=foreign_keys(ON)&_pragma=temp_store(MEMORY)&_pragma=synchronous(FULL)"
+	// Properly escaped file: URI so paths containing '?', '#', '%', or spaces
+	// refer to the exact intended file.
+	dsn := sqliteFileURI(absPath)
 
-	writer, err := sql.Open("sqlite", writerDSN)
+	writer, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("store: open writer: %w", err)
 	}
@@ -150,7 +234,7 @@ func OpenSQLite(path string) (*SQLite, error) {
 		return nil, fmt.Errorf("store: migrate: %w", err)
 	}
 
-	reader, err := sql.Open("sqlite", readerDSN)
+	reader, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		writer.Close()
 		return nil, fmt.Errorf("store: open reader: %w", err)
@@ -158,13 +242,13 @@ func OpenSQLite(path string) (*SQLite, error) {
 	reader.SetMaxOpenConns(4)
 	reader.SetMaxIdleConns(4)
 
-	if err := hardenStoreFiles(path); err != nil {
+	if err := hardenStoreFiles(absPath); err != nil {
 		reader.Close()
 		writer.Close()
 		return nil, err
 	}
 
-	return &SQLite{path: path, writer: writer, reader: reader}, nil
+	return &SQLite{path: absPath, writer: writer, reader: reader}, nil
 }
 
 // Close closes both the reader and writer database pools.
@@ -743,10 +827,14 @@ func (s *SQLite) CommitBatch(ctx context.Context, threadID string, b Batch) ([]a
 	}
 
 	// T6: ExpectPending + ExpectProc compare-and-commit inside this transaction.
-	// A request whose process is unknown (empty) can never be answered.
+	// ExpectPending requires status == pending AND no answer or answerer
+	// recorded yet, AND a non-empty Proc matching ExpectProc (if set).
 	for _, reqID := range b.ExpectPending {
-		var reqThread, reqStatus, reqProc string
-		err := tx.QueryRowContext(ctx, `SELECT thread_id, status, proc FROM requests WHERE id = ?`, reqID).Scan(&reqThread, &reqStatus, &reqProc)
+		var reqThread, reqStatus, reqProc, reqAnsweredBy string
+		var reqAnswer []byte
+		err := tx.QueryRowContext(ctx,
+			`SELECT thread_id, status, proc, answer_json, answered_by FROM requests WHERE id = ?`, reqID,
+		).Scan(&reqThread, &reqStatus, &reqProc, &reqAnswer, &reqAnsweredBy)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, fmt.Errorf("%w: request %s not found", ErrConflict, reqID)
 		}
@@ -755,6 +843,9 @@ func (s *SQLite) CommitBatch(ctx context.Context, threadID string, b Batch) ([]a
 		}
 		if reqThread != threadID || reqStatus != agent.ReqPending {
 			return nil, fmt.Errorf("%w: request %s not pending", ErrConflict, reqID)
+		}
+		if len(reqAnswer) > 0 || reqAnsweredBy != "" {
+			return nil, fmt.Errorf("%w: request %s already decided", ErrConflict, reqID)
 		}
 		if reqProc == "" {
 			return nil, fmt.Errorf("%w: request %s has empty process identity", ErrConflict, reqID)
@@ -774,8 +865,11 @@ func (s *SQLite) CommitBatch(ctx context.Context, threadID string, b Batch) ([]a
 			return nil, ErrConflict
 		}
 		b.Outbox[i].ThreadID = threadID
+		// Outbox rows are inserted in state pending only.
 		if b.Outbox[i].State == "" {
 			b.Outbox[i].State = OutboxPending
+		} else if b.Outbox[i].State != OutboxPending {
+			return nil, fmt.Errorf("%w: outbox %s must be inserted in pending state, got %q", ErrConflict, b.Outbox[i].ID, b.Outbox[i].State)
 		}
 	}
 
@@ -896,13 +990,19 @@ func (s *SQLite) CommitBatch(ctx context.Context, threadID string, b Batch) ([]a
 			return nil, fmt.Errorf("%w: immutable request field changed for %s", ErrConflict, q.ID)
 		}
 
-		newStatus := q.Status
-		if newStatus == "" {
-			newStatus = existing.Status
+		// Request status moves only forward: pending -> final (resolved,
+		// cancelled, expired, undeliverable). An upsert that would return a
+		// final request to pending or change one final status into another
+		// keeps the stored status.
+		newStatus := existing.Status
+		if existing.Status == agent.ReqPending && q.Status != "" {
+			newStatus = q.Status
 		}
-		newResolvedAt := q.ResolvedAt
-		if newResolvedAt == 0 {
-			newResolvedAt = existing.ResolvedAt
+		newResolvedAt := existing.ResolvedAt
+		if newResolvedAt == 0 && q.ResolvedAt != 0 {
+			newResolvedAt = q.ResolvedAt
+		} else if existing.Status == agent.ReqPending && q.ResolvedAt != 0 {
+			newResolvedAt = q.ResolvedAt
 		}
 		newAnswer := existing.Answer
 		if len(newAnswer) == 0 && len(q.Answer) > 0 {
@@ -966,6 +1066,9 @@ func (s *SQLite) CommitBatch(ctx context.Context, threadID string, b Batch) ([]a
 		}
 		if !validOutboxTransition(curState, st.State) {
 			return nil, fmt.Errorf("%w: invalid outbox transition %q -> %q for %s", ErrConflict, curState, st.State, st.ID)
+		}
+		if st.State == OutboxSent && st.SentSeq <= 0 {
+			return nil, fmt.Errorf("%w: outbox %s transition to sent requires SentSeq > 0", ErrConflict, st.ID)
 		}
 		nextSentSeq := curSentSeq
 		if st.SentSeq > 0 {
