@@ -143,3 +143,5 @@ Integration head `b53d2e2` contains the accepted UI follow-up `95b28fa` and fake
 Packaging [`26c8069`](chat-infra-pack-26c8069.md) is accepted. The default and runner-enabled image builds are evidenced. Verified production wiring and real browser checks remain pilot prerequisites.
 
 List follow-up [`be342d9`](chat-infra-b2fix3-be342d9.md) is accepted. Focused List race evidence covers the change. Run the full runner suite on the merge result.
+
+Packaging merged in `2a1ca34` at accepted SHA `26c8069`. The packaging files checked match the accepted candidate. Build, vet, config, runner-binary lookup, both command packages and architecture checks pass as reported. B8 and production wiring are under revision.
