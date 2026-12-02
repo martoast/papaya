@@ -3,6 +3,12 @@ import tailwindcss from '@tailwindcss/vite'
 
 export default defineConfig({
   plugins: [tailwindcss()],
+  // The chat views (src/chat/**/*.jsx) are Preact components. esbuild compiles
+  // their JSX to calls into preact/jsx-runtime; no plugin and no eval needed.
+  esbuild: {
+    jsx: 'automatic',
+    jsxImportSource: 'preact',
+  },
   build: {
     outDir: 'dist',
     emptyOutDir: true,
