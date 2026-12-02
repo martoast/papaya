@@ -2130,3 +2130,109 @@ func TestStartReturnsPromptlyAndAgentInheritsOnlyStdioFDs(t *testing.T) {
 	require.NoError(t, err, "stop failed: %s", string(stopOut))
 	require.Contains(t, string(stopOut), `"stopped"`)
 }
+
+// TestCorrelatedStopAckAndStaleRefusal verifies that:
+//   - a stop request with an ID naming a stale process returns a correlated
+//     err frame carrying the same ID and current Proc (leaving the agent alive);
+//   - a refused stop request without an ID never emits an uncorrelated err frame;
+//   - a stop request with an ID naming the current process returns a correlated
+//     ack frame carrying the same ID and Proc, then stops the agent.
+func TestCorrelatedStopAckAndStaleRefusal(t *testing.T) {
+	parent, dir := makePrivateThreadDir(t)
+	ready := make(chan Meta, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- runDaemon(daemonConfig{
+			threadDir:       dir,
+			ancestorStopDir: parent,
+			spec: runner.Spec{
+				Thread: "t_corr_stop",
+				Agent:  "claude",
+				Argv:   []string{"/bin/sh", "-c", `while IFS= read -r line; do printf '%s\n' "$line"; done`},
+				Cwd:    dir,
+			},
+			intWait:     200 * time.Millisecond,
+			termWait:    200 * time.Millisecond,
+			readyNotify: func(m Meta) { ready <- m },
+		})
+	}()
+	m := <-ready
+
+	c := dialRunnerSock(t, dir)
+	r := bufio.NewReader(c)
+	require.NoError(t, writeFrame(c, sockHello{Kind: "attach", Gen: 1, After: 0}))
+	for readFrame(t, r).Kind != "synced" {
+	}
+
+	// 1. Correlated stale stop -> correlated err frame with ID and current Proc; agent stays alive.
+	require.NoError(t, writeFrame(c, runner.HubFrame{
+		Kind: "stop", ID: "s-stale", Proc: "old.99", Force: false,
+	}))
+	f := readFrame(t, r)
+	require.Equal(t, "err", f.Kind)
+	require.Equal(t, "s-stale", f.ID)
+	require.Equal(t, m.Proc, f.Proc)
+	require.Contains(t, f.Msg, runner.ErrStaleProcess.Error())
+
+	// 2. Uncorrelated stale stop (no ID) -> zero err frames emitted (ping immediately returns pong).
+	require.NoError(t, writeFrame(c, runner.HubFrame{
+		Kind: "stop", Proc: "old.99", Force: false,
+	}))
+	require.NoError(t, writeFrame(c, runner.HubFrame{Kind: "ping"}))
+	f = readFrame(t, r)
+	require.Equal(t, "pong", f.Kind, "refused stop without ID must never emit an uncorrelated err frame")
+
+	// 3. Correlated stop for current proc -> correlated ack with ID and Proc, then StateStopped.
+	require.NoError(t, writeFrame(c, runner.HubFrame{
+		Kind: "stop", ID: "s-ok", Proc: m.Proc, Force: true,
+	}))
+	gotAck := false
+	gotStopped := false
+	for !gotAck || !gotStopped {
+		f = readFrame(t, r)
+		if f.Kind == "ack" && f.ID == "s-ok" {
+			require.Equal(t, m.Proc, f.Proc)
+			gotAck = true
+		}
+		if f.Kind == "state" && f.State == runner.StateStopped {
+			gotStopped = true
+		}
+	}
+	require.NoError(t, <-done)
+}
+
+// TestListIsReadOnlyAndDoesNotTruncateTornTail proves that `papaya-runner list`
+// inspects event logs strictly read-only without truncating a torn trailing
+// append or creating log.id on any thread (including unrelated threads).
+func TestListIsReadOnlyAndDoesNotTruncateTornTail(t *testing.T) {
+	stateDir, err := os.MkdirTemp("/tmp", "pr-list-ro-")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(stateDir) })
+	require.NoError(t, os.Chmod(stateDir, 0o700))
+
+	unrelatedDir := filepath.Join(stateDir, "threads", "t_other_live")
+	require.NoError(t, os.MkdirAll(unrelatedDir, 0o700))
+
+	segPath := filepath.Join(unrelatedDir, "events.00000001.ndjson")
+	rawBefore := []byte(`{"seq":1,"t":1000,"src":"runner","line":{"event":"start","proc":"r1.1"}}` + "\n" +
+		`{"seq":2,"t":1001,"src":"agent","line":{"partial":`) // torn in-progress append (no newline)
+	require.NoError(t, os.WriteFile(segPath, rawBefore, 0o600))
+
+	var out bytes.Buffer
+	require.NoError(t, cmdList(stateDir, nil, &out))
+
+	var infos []runner.ThreadInfo
+	require.NoError(t, json.Unmarshal(bytes.TrimSpace(out.Bytes()), &infos))
+	require.Len(t, infos, 1)
+	require.Equal(t, "t_other_live", infos[0].Thread)
+	require.Equal(t, int64(1), infos[0].LastSeq)
+
+	// Exact bytes on disk (including the torn tail) must be 100% untouched.
+	rawAfter, err := os.ReadFile(segPath)
+	require.NoError(t, err)
+	require.Equal(t, rawBefore, rawAfter, "list must never truncate or modify a live event log segment")
+
+	// log.id must not have been created by list.
+	_, statErr := os.Stat(filepath.Join(unrelatedDir, "log.id"))
+	require.True(t, os.IsNotExist(statErr), "list must not create log.id")
+}

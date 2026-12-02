@@ -1083,10 +1083,17 @@ func (d *daemon) handleAttach(conn net.Conn, r *bufio.Reader, hello sockHello) {
 			}
 			d.resolveMCPFrom(sub, hf.ID, hf.Payload)
 		case "stop":
-			if err := d.requestStopFrom(sub, hf.Force, hf.Proc, ""); err != nil {
-				_ = sendNow(runner.RunnerFrame{Kind: "err", ID: hf.ID, Msg: err.Error()})
+			currentProc, err := d.requestStopFrom(sub, hf.Force, hf.Proc, "")
+			if hf.ID == "" {
+				// Never emit an uncorrelated err frame for a refused stop
+				// command; callers expecting correlated outcomes send hf.ID.
 				continue
 			}
+			if err != nil {
+				_ = sendNow(runner.RunnerFrame{Kind: "err", ID: hf.ID, Proc: currentProc, Msg: err.Error()})
+				continue
+			}
+			_ = sendNow(runner.RunnerFrame{Kind: "ack", ID: hf.ID, Proc: currentProc})
 		case "ping":
 			_ = sendNow(runner.RunnerFrame{Kind: "pong"})
 		case "tail", "untail":
@@ -1393,20 +1400,21 @@ func (d *daemon) publishLine(l runner.Line) {
 //   - Non-writer -> runner.ErrReadOnly
 //   - Non-empty proc != d.proc -> runner.ErrStaleProcess
 //   - Empty proc -> unconditional stop (person's own force stop)
-func (d *daemon) requestStopFrom(sub *subscriber, force bool, proc, reason string) error {
+func (d *daemon) requestStopFrom(sub *subscriber, force bool, proc, reason string) (string, error) {
 	d.mu.Lock()
+	currentProc := d.proc
 	if d.writerSub != sub || sub.gen != d.writerGen {
 		d.mu.Unlock()
-		return runner.ErrReadOnly
+		return currentProc, runner.ErrReadOnly
 	}
-	if proc != "" && proc != d.proc {
+	if proc != "" && proc != currentProc {
 		d.mu.Unlock()
-		return runner.ErrStaleProcess
+		return currentProc, runner.ErrStaleProcess
 	}
 	pgid := d.markStoppingLocked(force, reason)
 	d.mu.Unlock()
 	d.signalStop(pgid, force)
-	return nil
+	return currentProc, nil
 }
 
 // requestStop NEVER waits for the append lock (12 Part 6 R1): it signals the
