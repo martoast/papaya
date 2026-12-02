@@ -95,6 +95,14 @@ type Batch struct {
 	// the change are one transaction and two answers can never both be
 	// recorded (docs/chat/12-review-resolutions.md T6).
 	ExpectPending []string
+	// ExpectProc, when set, must equal the stored Proc of every request in
+	// ExpectPending: a decision is for a request of one agent process, and a
+	// request whose process is unknown (empty) can never be answered.
+	ExpectProc string
+	// ExpectPolicy, when non-zero, must equal the current policy version: the
+	// caller was authorised under that version, and a revocation committed
+	// since makes the batch fail with ErrConflict rather than apply.
+	ExpectPolicy int64
 	// Receipt, when set, is stored with the batch: the record that a browser
 	// command was handled, and its result, exist exactly when its effects do.
 	// If a receipt with the same principal and client id is already stored the
@@ -107,6 +115,29 @@ type Batch struct {
 	// can no longer be delivered).
 	OutboxStates []OutboxState
 }
+
+// Rules every implementation enforces inside CommitBatch.
+//
+// Requests. A request is created once and what it asks never changes. An
+// upsert of an existing request may change Status and ResolvedAt, and may set
+// Answer and AnsweredBy when they are still empty. Kind, NativeID, Proc,
+// ThreadID, RunID, ItemID, Payload and CreatedAt are immutable: an upsert that
+// differs in any of them fails the batch with ErrConflict. An Answer or
+// AnsweredBy already stored is never cleared or replaced: an upsert carrying an
+// empty or different one keeps the stored value (the adapter's later "resolved"
+// update knows nothing of who decided). Proc is persisted and returned by
+// GetRequest, ListPendingRequests and Snapshot.
+//
+// Outbox rows move only forward: pending -> sent | undeliverable | unknown,
+// and unknown -> sent (a late acknowledgement is a fact). Sent is final.
+// Undeliverable is final unless a later acknowledgement proves the line was
+// written after all, in which case it becomes sent. Any other transition, and
+// any state change for a row that does not exist, fails the batch.
+//
+// Durability. A batch that has returned without error survives a crash of the
+// hub and of the host: its outbox rows may already be on their way to a
+// runner. An implementation on SQLite therefore commits with
+// synchronous=FULL on its writer connection.
 
 // OutboxState is a change to one outbox row.
 type OutboxState struct {
@@ -265,7 +296,10 @@ type Store interface {
 	// PolicyVersion rises on every change to team, machine grants or roles.
 	PolicyVersion(ctx context.Context) (int64, error)
 	BumpPolicyVersion(ctx context.Context) (int64, error)
-	// ClaimMachineAccount binds (machine, sshUser) to owner for chat. It
+	// ClaimMachineAccount binds a machine account to owner. The key is the
+	// canonical machine id and the EFFECTIVE OS identity there (resolved on
+	// the machine), passed as sshUser: two names for one account are one
+	// claim (docs/chat/12-review-resolutions.md T3). It
 	// returns the current owner; claimed is false when someone else holds it.
 	ClaimMachineAccount(ctx context.Context, machine, sshUser, owner string) (current string, claimed bool, err error)
 
