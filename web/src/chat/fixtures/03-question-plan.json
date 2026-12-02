@@ -11,7 +11,7 @@
     "thread": {
      "id": "t_demo1",
      "owner": "owner@example.com",
-     "name": "Henry",
+     "name": "Robin",
      "title": "Fix the deploy script",
      "machine": "hub",
      "sshUser": "dev",
@@ -102,7 +102,7 @@
      "payload": {
       "id": "t_demo1",
       "owner": "owner@example.com",
-      "name": "Henry",
+      "name": "Robin",
       "title": "Fix the deploy script",
       "machine": "hub",
       "sshUser": "dev",
@@ -238,7 +238,7 @@
      "payload": {
       "id": "t_demo1",
       "owner": "owner@example.com",
-      "name": "Henry",
+      "name": "Robin",
       "title": "Fix the deploy script",
       "machine": "hub",
       "sshUser": "dev",
@@ -282,6 +282,66 @@
     "type": "thread.event",
     "threadId": "t_demo1",
     "seq": 7,
+    "event": {
+     "kind": "request",
+     "payload": {
+      "id": "q_2",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "itemId": "claude:question:c2",
+      "kind": "question",
+      "status": "resolved",
+      "payload": {
+       "requestId": "q_2",
+       "questions": [
+        {
+         "header": "Columns",
+         "question": "Which columns should the export include?",
+         "options": [
+          {
+           "label": "Same as the table",
+           "description": "Order, customer, total, status"
+          },
+          {
+           "label": "Everything",
+           "description": "All order fields"
+          }
+         ]
+        },
+        {
+         "header": "Delivery",
+         "question": "How should large exports be delivered?",
+         "multiSelect": true,
+         "options": [
+          {
+           "label": "Download"
+          },
+          {
+           "label": "Email link"
+          }
+         ]
+        }
+       ]
+      },
+      "createdAt": 1764655200000,
+      "answer": {
+       "answers": {
+        "Which columns should the export include?": "Same as the table",
+        "How should large exports be delivered?": "Download, Email link"
+       }
+      },
+      "answeredBy": "owner@example.com",
+      "resolvedAt": 1764655206320
+     }
+    }
+   }
+  },
+  {
+   "at": 6320,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 8,
     "event": {
      "kind": "item",
      "payload": {
@@ -338,13 +398,13 @@
    "frame": {
     "type": "thread.event",
     "threadId": "t_demo1",
-    "seq": 8,
+    "seq": 9,
     "event": {
      "kind": "thread",
      "payload": {
       "id": "t_demo1",
       "owner": "owner@example.com",
-      "name": "Henry",
+      "name": "Robin",
       "title": "Fix the deploy script",
       "machine": "hub",
       "sshUser": "dev",
@@ -370,7 +430,7 @@
    "frame": {
     "type": "thread.event",
     "threadId": "t_demo1",
-    "seq": 9,
+    "seq": 10,
     "event": {
      "kind": "item",
      "payload": {
@@ -394,7 +454,7 @@
    "frame": {
     "type": "thread.event",
     "threadId": "t_demo1",
-    "seq": 10,
+    "seq": 11,
     "event": {
      "kind": "request",
      "payload": {
@@ -418,13 +478,13 @@
    "frame": {
     "type": "thread.event",
     "threadId": "t_demo1",
-    "seq": 11,
+    "seq": 12,
     "event": {
      "kind": "thread",
      "payload": {
       "id": "t_demo1",
       "owner": "owner@example.com",
-      "name": "Henry",
+      "name": "Robin",
       "title": "Fix the deploy script",
       "machine": "hub",
       "sshUser": "dev",
