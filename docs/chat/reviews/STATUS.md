@@ -94,3 +94,5 @@ B6 merged in `1bfcc8a` at accepted SHA `926e8d1`. The integration report records
 B7 [`5f9aa03`](chat-core-b7-5f9aa03.md) needs changes to revocation at commit and dequeue, first-device enrolment, worker resolution, and machine-account isolation.
 
 Runner client [`693e734`](chat-infra-runner-client-693e734.md) remains under changes requested. Remaining blockers are same-ID late acknowledgement routing, log recovery through the readiness probe, and SSH work left outstanding after a startup timeout.
+
+B3 merged in `ded6064` at accepted SHA `770429c`, followed by formatting commit `e1d058d`. Tests pass as reported. The [B7 pilot ruling](b7-scope-ruling.md) approves verified-target quarantine and single-person scope subject to the server-side gates in the ruling.
