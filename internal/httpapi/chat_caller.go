@@ -259,14 +259,17 @@ func (c *Chat) sessionExpiry(token []byte, login, node string, now time.Time) in
 	return found.expires.UnixMilli()
 }
 
-// endSession forgets the session behind token.
-func (c *Chat) endSession(token []byte) {
+// endSession forgets the session behind token, only if it was minted for
+// this login on this node: a cookie carried to another node cannot end (or
+// learn anything about) the session it belongs to.
+func (c *Chat) endSession(token []byte, login, node string) {
 	h := sha256.Sum256(token)
 	c.sessMu.Lock()
 	defer c.sessMu.Unlock()
 	keep := c.sessions[:0]
 	for _, ps := range c.sessions {
-		if subtle.ConstantTimeCompare(ps.hash[:], h[:]) != 1 {
+		mine := subtle.ConstantTimeCompare(ps.hash[:], h[:]) == 1 && ps.login == login && ps.node == node
+		if !mine {
 			keep = append(keep, ps)
 		}
 	}
@@ -359,7 +362,9 @@ func (s *Server) mintSession(w http.ResponseWriter, r *http.Request) {
 // endSession is DELETE /api/chat/session.
 func (s *Server) endSession(w http.ResponseWriter, r *http.Request) {
 	if token := sessionToken(r); token != nil {
-		s.chat.endSession(token)
+		if f, ok := factsOf(r); ok && f.node != "" {
+			s.chat.endSession(token, f.login, f.node)
+		}
 	}
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode})
 	w.WriteHeader(http.StatusNoContent)
