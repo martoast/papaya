@@ -136,6 +136,9 @@ func (s *Server) chatPolicyBarrier(next http.Handler) http.Handler {
 			return
 		}
 		if key == "PUT /api/setup/machines" && sw.status >= 200 && sw.status < 300 {
+			// A machine taken out of use takes its unrecorded quarantine
+			// (latch, marker) and its start-up check with it.
+			s.forgetRemovedLocked()
 			c.kickVerifier()
 		}
 	})
@@ -315,7 +318,7 @@ func (s *Server) acceptIdentities(w http.ResponseWriter, r *http.Request, hosts 
 	}
 	err := c.policyChangeLocked(r.Context(), func(version int64) error {
 		for _, t := range todo {
-			saved, err := s.saveRecordIf(t.host, &t.snap, t.fresh)
+			saved, err := s.saveRecordIf(t.host, &t.snap, t.fresh, true)
 			if err != nil {
 				return err
 			}
@@ -323,6 +326,8 @@ func (s *Server) acceptIdentities(w http.ResponseWriter, r *http.Request, hosts 
 				return errors.New("the record moved during the acceptance")
 			}
 			c.setLatch(t.host, false)
+			c.clearPending(t.host)
+			c.dropMarker(t.host)
 		}
 		if f, ok := factsOf(r); ok {
 			c.audit(r.Context(), f, "machine.identity.accept", strings.Join(hosts, ","), version)
