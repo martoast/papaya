@@ -532,10 +532,21 @@ func cmdStop(stateDir string, args []string, stdout io.Writer) error {
 	// group id, boot id). Existence of a group at the stored numeric id is
 	// not ownership: after pid reuse or a reboot it can be someone else's.
 	verdict, why := verifyAgentGroup(procFS, m)
+	// A membership change seen during inspection is not evidence either way;
+	// re-check within the deadline rather than fail a stop because some
+	// unrelated process exited mid-scan. It never becomes "gone" by itself.
+	for verdict == verdictChanging && time.Now().Before(deadline) {
+		time.Sleep(25 * time.Millisecond)
+		verdict, why = verifyAgentGroup(procFS, m)
+	}
 	switch verdict {
-	case verdictUnverified:
+	case verdictUnverified, verdictChanging:
 		return fmt.Errorf("%w: %s", errStopUnconfirmed, why)
 	case verdictOwned:
+		// Residual race (documented on verifyAgentGroup): the group could
+		// drain and its id be reallocated between the check above and this
+		// signal. That needs a full pid wraparound in this interval; only a
+		// kernel-managed scope or verified process handles would close it.
 		sig := syscall.SIGTERM
 		if *force {
 			sig = syscall.SIGKILL
@@ -561,7 +572,7 @@ func cmdStop(stateDir string, args []string, stdout io.Writer) error {
 			})
 		}
 		if time.Now().After(deadline) {
-			if verdict == verdictUnverified {
+			if verdict == verdictUnverified || verdict == verdictChanging {
 				return fmt.Errorf("%w: timed out waiting for verified exit: %s", errStopUnconfirmed, why)
 			}
 			if sockErr != nil {

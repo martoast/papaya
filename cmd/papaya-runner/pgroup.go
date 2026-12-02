@@ -114,17 +114,23 @@ func parseProcStat(raw []byte) (procStat, error) {
 	return procStat{state: fields[0], pgid: pgid, start: start}, nil
 }
 
-// groupScanState is the outcome of scanning a process group.
+// groupScanState is the outcome of scanning a process group, as used by the
+// daemon's drain check.
 type groupScanState int
 
 const (
-	// groupEmpty: the kernel reports no such group, or every member seen is
-	// a zombie and every record that could have been a member was read.
+	// groupEmpty is concluded only from conclusive evidence: the kernel
+	// reports no such group (ESRCH) before or after the listing, or the
+	// group exists, the listing was complete and every member seen is a
+	// zombie. Zombies hold no resources and cannot run; they only wait to be
+	// reaped, so a zombie-only group has drained.
 	groupEmpty groupScanState = iota
-	// groupAlive: at least one non-zombie member was positively observed.
+	// groupAlive: the listing was complete and at least one non-zombie
+	// member was positively observed.
 	groupAlive
-	// groupUnknown: the group exists but the evidence is incomplete
-	// (inspection denied, malformed records, or no /proc). Never "empty".
+	// groupUnknown: the group exists but the evidence cannot settle it
+	// (records denied, malformed or vanished during the listing, no /proc,
+	// or no member visible at all). Never "empty".
 	groupUnknown
 )
 
@@ -133,68 +139,129 @@ type groupMember struct {
 	start uint64
 }
 
+// groupScan keeps liveness and completeness as separate facts, so no caller
+// can derive "owned" or "drained" from a partial view of the group.
 type groupScan struct {
-	state   groupScanState
-	members []groupMember // live members, when state == groupAlive
-	reason  string        // why the result is unknown
+	// exists is false only when the kernel reported ESRCH for the group,
+	// before or after the listing: that is the one conclusive "no group".
+	exists bool
+	// members are the non-zombie members observed.
+	members []groupMember
+	// zombies counts members observed in state Z or X.
+	zombies int
+	// gap explains why the view is incomplete in a way a retry is unlikely
+	// to cure (denied or malformed records, no process table, probe error).
+	gap string
+	// changed is set when a listed record vanished before it could be read.
+	// That pid might have been a member that forked a child the listing
+	// missed, so the view is incomplete, but a re-scan may settle it.
+	changed bool
 }
 
-// scanGroup inspects process group pgid. Incomplete evidence is reported as
-// groupUnknown so no caller can turn a restricted process view into a
-// confirmation that the group has drained.
+// complete reports whether every listed record was read and parsed.
+func (s groupScan) complete() bool { return s.gap == "" && !s.changed }
+
+// state reduces the scan to the drain-check outcome.
+func (s groupScan) state() groupScanState {
+	switch {
+	case !s.exists:
+		return groupEmpty
+	case !s.complete():
+		return groupUnknown
+	case len(s.members) > 0:
+		return groupAlive
+	case s.zombies > 0:
+		// Zombies hold no resources and cannot act; the group has drained.
+		return groupEmpty
+	default:
+		// The kernel says the group exists yet no member is visible (for
+		// example processes hidden from this view): nothing is proven.
+		return groupUnknown
+	}
+}
+
+// reason explains a groupUnknown outcome.
+func (s groupScan) reason() string {
+	switch {
+	case s.gap != "":
+		return s.gap
+	case s.changed:
+		return "process table changed during inspection and the group still exists"
+	default:
+		return "group exists but none of its members is visible"
+	}
+}
+
+// probeGone reports whether the kernel says group pgid does not exist. Any
+// answer other than ESRCH (nil, EPERM, or an unexpected error) leaves the
+// group possibly present.
+func probeGone(src procSource, pgid int) bool {
+	return errors.Is(src.probeGroup(pgid), syscall.ESRCH)
+}
+
+// scanGroup inspects process group pgid: probe, list, probe again. The second
+// probe is what lets a group that drained during the listing be reported
+// gone; a positive second probe never turns an incomplete or empty listing
+// into "empty".
 func scanGroup(src procSource, pgid int) groupScan {
 	if pgid <= 0 {
-		return groupScan{state: groupEmpty}
+		return groupScan{}
 	}
+	scan := groupScan{exists: true}
 	if err := src.probeGroup(pgid); err != nil {
 		if errors.Is(err, syscall.ESRCH) {
-			return groupScan{state: groupEmpty}
+			return groupScan{}
 		}
 		if !errors.Is(err, syscall.EPERM) {
-			return groupScan{state: groupUnknown, reason: fmt.Sprintf("probe group: %v", err)}
+			scan.gap = fmt.Sprintf("probe group: %v", err)
 		}
 	}
+	if scan.gap == "" {
+		scan.listMembers(src, pgid)
+	}
+	if probeGone(src, pgid) {
+		return groupScan{}
+	}
+	return scan
+}
+
+// listMembers fills members, zombies, gap and changed from the process table.
+func (scan *groupScan) listMembers(src procSource, pgid int) {
 	pids, err := src.listPIDs()
 	if err != nil {
-		return groupScan{state: groupUnknown, reason: fmt.Sprintf("list processes: %v", err)}
+		scan.gap = fmt.Sprintf("list processes: %v", err)
+		return
 	}
-	var (
-		members    []groupMember
-		incomplete string
-	)
 	for _, pid := range pids {
 		raw, err := src.readStat(pid)
 		if err != nil {
-			// A record that disappeared between listing and reading belongs
-			// to a process that has exited: that is evidence, not a gap.
 			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ESRCH) {
+				scan.changed = true
 				continue
 			}
-			incomplete = fmt.Sprintf("read stat of pid %d: %v", pid, err)
+			scan.gap = fmt.Sprintf("read stat of pid %d: %v", pid, err)
 			continue
 		}
 		st, err := parseProcStat(raw)
 		if err != nil {
-			incomplete = fmt.Sprintf("pid %d: %v", pid, err)
+			scan.gap = fmt.Sprintf("pid %d: %v", pid, err)
 			continue
 		}
-		if st.pgid == pgid && !st.dead() {
-			members = append(members, groupMember{pid: pid, start: st.start})
+		if st.pgid != pgid {
+			continue
+		}
+		if st.dead() {
+			scan.zombies++
+		} else {
+			scan.members = append(scan.members, groupMember{pid: pid, start: st.start})
 		}
 	}
-	if len(members) > 0 {
-		return groupScan{state: groupAlive, members: members}
-	}
-	if incomplete != "" {
-		return groupScan{state: groupUnknown, reason: incomplete}
-	}
-	return groupScan{state: groupEmpty}
 }
 
 // pgidAlive reports whether process group pgid may still have live members.
-// It fails safe: an inconclusive scan counts as alive.
+// It fails safe: only conclusive evidence (see groupEmpty) counts as drained.
 func pgidAlive(pgid int) bool {
-	return scanGroup(procFS, pgid).state != groupEmpty
+	return scanGroup(procFS, pgid).state() != groupEmpty
 }
 
 // groupVerdict is the outcome of verifying that the recorded agent's process
@@ -202,23 +269,30 @@ func pgidAlive(pgid int) bool {
 type groupVerdict int
 
 const (
-	// verdictGone: no live member remains at the recorded group id.
+	// verdictGone: the group has conclusively drained (see groupEmpty).
 	verdictGone groupVerdict = iota
 	// verdictEarlierBoot: meta was written in an earlier boot; nothing of
 	// ours survives a reboot, so the group id now names someone else's
 	// processes, if anyone's. Never signal; the old agent is gone.
 	verdictEarlierBoot
-	// verdictOwned: live members exist and every one was proven ours.
+	// verdictOwned: the scan was complete, live members exist and every one
+	// was proven ours.
 	verdictOwned
 	// verdictUnverified: a group exists that cannot be proven ours. Never
 	// signal it and never report stopped.
 	verdictUnverified
+	// verdictChanging: membership changed during inspection (a record or a
+	// member vanished) and a fresh probe still finds the group. Treated as
+	// unverified for signalling and confirmation; a caller may re-check
+	// within its own deadline, but must never read it as "gone".
+	verdictChanging
 )
 
 // verifyAgentGroup decides whether the process group recorded in m still
-// belongs to that launch. Every live member must, in the recorded boot,
-// carry the recorded group id, have started no earlier than the recorded
-// leader, and carry the launch's run token in its initial environment.
+// belongs to that launch. The scan must be complete, and every live member
+// must, in the recorded boot, carry the recorded group id, have started no
+// earlier than the recorded leader, and carry the launch's run token in its
+// initial environment.
 //
 // Why this is sufficient on Linux: the kernel does not hand out a pid while
 // a process group with that id still exists, so as long as one of our
@@ -227,9 +301,14 @@ const (
 // (impossible for our descendants) or lack the token (randomly generated per
 // launch, stored only in a 0600 meta.json). A process that cleared its
 // environment fails the token check and makes the group unverified, which is
-// the safe direction. The remaining window is between this check and the
-// signal: the group would have to drain and its id be reallocated in that
-// interval, which needs a full pid wraparound.
+// the safe direction.
+//
+// Residual race, not closed here: between this check and the caller's
+// kill(-pgid) the group could drain and its id be reallocated to another
+// group, or a verified member could fork a child that execs with a cleared
+// environment. The first needs a full pid wraparound inside that interval.
+// Only a kernel-managed scope (a cgroup) or verified process handles would
+// remove it; see the stop fallback in main.go.
 func verifyAgentGroup(src procSource, m Meta) (groupVerdict, string) {
 	if m.AgentPID <= 0 {
 		return verdictUnverified, "invalid agent pid in meta"
@@ -239,11 +318,24 @@ func verifyAgentGroup(src procSource, m Meta) (groupVerdict, string) {
 		return verdictEarlierBoot, ""
 	}
 	scan := scanGroup(src, m.AgentPID)
-	switch scan.state {
-	case groupEmpty:
+	if !scan.exists {
 		return verdictGone, ""
-	case groupUnknown:
-		return verdictUnverified, scan.reason
+	}
+	// Incompleteness is decided before any member is considered: a valid
+	// visible member says nothing about a record that could not be read.
+	if scan.gap != "" {
+		return verdictUnverified, scan.gap
+	}
+	if len(scan.members) == 0 {
+		switch {
+		case scan.changed:
+			return verdictChanging, scan.reason()
+		case scan.zombies > 0:
+			// Zombies hold no resources and cannot act; the group has drained.
+			return verdictGone, ""
+		default:
+			return verdictUnverified, scan.reason()
+		}
 	}
 	if m.BootID == "" || cur == "" {
 		return verdictUnverified, "boot id unavailable; group ownership cannot be verified"
@@ -255,7 +347,7 @@ func verifyAgentGroup(src procSource, m Meta) (groupVerdict, string) {
 	if err != nil {
 		return verdictUnverified, "recorded agent start time is not usable"
 	}
-	verified := 0
+	changed := scan.changed
 	for _, mem := range scan.members {
 		if mem.start < leaderStart {
 			return verdictUnverified, fmt.Sprintf("pid %d in group started before the recorded agent", mem.pid)
@@ -265,17 +357,24 @@ func verifyAgentGroup(src procSource, m Meta) (groupVerdict, string) {
 			return verdictUnverified, fmt.Sprintf("read environment of pid %d: %v", mem.pid, err)
 		}
 		if err == nil && hasRunToken(env, m.RunToken) {
-			verified++
 			continue
 		}
 		// No token: either the member exited after the scan (its environ is
-		// gone or empty) or it is not ours. Only the first is acceptable.
+		// gone or empty) or it is not ours. Only the first is acceptable, and
+		// even then membership has changed under us.
 		if !memberExited(src, mem, m.AgentPID) {
 			return verdictUnverified, fmt.Sprintf("pid %d in group does not carry this launch's run token", mem.pid)
 		}
+		changed = true
 	}
-	if verified == 0 {
-		return verdictGone, ""
+	if changed {
+		// A vanished pid may have forked a member this scan never saw, so
+		// disappearance alone proves nothing: only a fresh probe that finds
+		// no group does.
+		if probeGone(src, m.AgentPID) {
+			return verdictGone, ""
+		}
+		return verdictChanging, "group membership changed during inspection and the group still exists"
 	}
 	return verdictOwned, ""
 }

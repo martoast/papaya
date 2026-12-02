@@ -150,11 +150,22 @@ type fakeProcs struct {
 	listErr error
 	stats   map[int]func() ([]byte, error)
 	envs    map[int][]byte
+	// probes, when non-empty, scripts successive existence probe results;
+	// once drained, exists and probe answer.
+	probes []error
+	// onEnv runs before a member's environment is read, so a test can make
+	// the process table change mid-inspection.
+	onEnv func(pid int)
 }
 
 func (f *fakeProcs) source() procSource {
 	return procSource{
 		probeGroup: func(int) error {
+			if len(f.probes) > 0 {
+				err := f.probes[0]
+				f.probes = f.probes[1:]
+				return err
+			}
 			if !f.exists {
 				return syscall.ESRCH
 			}
@@ -177,6 +188,9 @@ func (f *fakeProcs) source() procSource {
 			return nil, fs.ErrNotExist
 		},
 		readEnviron: func(pid int) ([]byte, error) {
+			if f.onEnv != nil {
+				f.onEnv(pid)
+			}
 			if env, ok := f.envs[pid]; ok {
 				return env, nil
 			}
@@ -269,6 +283,132 @@ func TestStopFallbackVerifiedGroupIsSignalledOnce(t *testing.T) {
 	require.Equal(t, []syscall.Signal{syscall.SIGTERM}, sigs)
 }
 
+// runFakeStop runs the stop fallback against f with signals recorded, not
+// sent, and returns the output, the recorded signals and the error.
+func runFakeStop(t *testing.T, f *fakeProcs) (string, []int, error) {
+	t.Helper()
+	useProcSource(t, f.source())
+	calls := countKills(t)
+	stateDir := newStopStateDir(t, "t_fake", fakeMeta())
+	var out bytes.Buffer
+	err := cmdStop(stateDir, []string{"--thread", "t_fake", "--force", "--timeout", "250ms"}, &out)
+	return out.String(), *calls, err
+}
+
+// TestStopFallbackIncompleteScanWithVerifiedMemberSendsNoSignal is the
+// reviewer's first case: one visible member carries this launch's token and
+// is otherwise valid, but another record in the table could not be read or
+// parsed. That record could be a live member that is not ours, so ownership
+// of EVERY member is unproven: zero signals, no stopped frame, unconfirmed.
+func TestStopFallbackIncompleteScanWithVerifiedMemberSendsNoSignal(t *testing.T) {
+	member, other := fakeLeader+5, fakeLeader+6
+	for _, tc := range []struct {
+		name string
+		rec  func() ([]byte, error)
+	}{
+		{"unreadable_record", func() ([]byte, error) { return nil, fs.ErrPermission }},
+		{"malformed_record", func() ([]byte, error) { return []byte("4190006 (x no close paren"), nil }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeProcs{
+				exists: true,
+				stats:  map[int]func() ([]byte, error){member: statLine(member, "S", fakeLeader, 120), other: tc.rec},
+				envs:   map[int][]byte{member: tokenEnv("tok")},
+			}
+			out, calls, err := runFakeStop(t, f)
+			require.ErrorIs(t, err, errStopUnconfirmed)
+			require.Empty(t, out, "an incomplete scan must not produce a stopped frame")
+			require.Empty(t, calls, "an incomplete scan must not authorise a signal")
+		})
+	}
+}
+
+// TestStopFallbackDrainNeedsConclusiveEvidence is the reviewer's second
+// case: "gone" is concluded only from ESRCH (before or after the listing) or
+// from a complete zombie-only listing, never from an empty or changing view
+// of a group the kernel still reports.
+func TestStopFallbackDrainNeedsConclusiveEvidence(t *testing.T) {
+	member := fakeLeader + 5
+	t.Run("positive_probe_no_visible_member", func(t *testing.T) {
+		f := &fakeProcs{exists: true, stats: map[int]func() ([]byte, error){
+			fakeLeader + 7: statLine(fakeLeader+7, "S", 1, 50),
+		}}
+		out, calls, err := runFakeStop(t, f)
+		require.ErrorIs(t, err, errStopUnconfirmed)
+		require.Empty(t, out)
+		require.Empty(t, calls)
+	})
+	t.Run("last_member_vanishes_group_still_present", func(t *testing.T) {
+		f := &fakeProcs{
+			exists: true,
+			stats:  map[int]func() ([]byte, error){member: statLine(member, "S", fakeLeader, 120)},
+		}
+		// The only observed member disappears while its environment is
+		// read; the kernel keeps reporting the group.
+		f.onEnv = func(pid int) { delete(f.stats, pid) }
+		out, calls, err := runFakeStop(t, f)
+		require.ErrorIs(t, err, errStopUnconfirmed)
+		require.Empty(t, out)
+		require.Empty(t, calls)
+	})
+	t.Run("complete_zombie_only_listing_is_stopped", func(t *testing.T) {
+		// Zombies hold no resources and cannot act; with a complete listing
+		// a positive probe over only zombies is a drained group.
+		f := &fakeProcs{exists: true, stats: map[int]func() ([]byte, error){
+			member: statLine(member, "Z", fakeLeader, 120),
+		}}
+		out, calls, err := runFakeStop(t, f)
+		require.NoError(t, err)
+		require.Contains(t, out, `"stopped"`)
+		require.Empty(t, calls)
+	})
+	t.Run("esrch_after_scan_is_stopped", func(t *testing.T) {
+		// The group exists when probed and a live member is listed, but the
+		// group has drained by the probe that follows the listing.
+		f := &fakeProcs{
+			probes: []error{nil, syscall.ESRCH},
+			stats:  map[int]func() ([]byte, error){member: statLine(member, "S", fakeLeader, 120)},
+			envs:   map[int][]byte{member: tokenEnv("tok")},
+		}
+		out, calls, err := runFakeStop(t, f)
+		require.NoError(t, err)
+		require.Contains(t, out, `"stopped"`)
+		require.Empty(t, calls, "a group that is gone needs no signal")
+	})
+}
+
+// TestDaemonDrainCheckNeedsConclusiveEvidence applies the same rule to the
+// daemon's drain check (pgidAlive).
+func TestDaemonDrainCheckNeedsConclusiveEvidence(t *testing.T) {
+	m := fakeLeader + 5
+	for _, tc := range []struct {
+		name  string
+		f     *fakeProcs
+		alive bool
+	}{
+		{"no_group", &fakeProcs{}, false},
+		{"positive_probe_empty_listing", &fakeProcs{exists: true}, true},
+		{"vanished_record", &fakeProcs{exists: true, stats: map[int]func() ([]byte, error){
+			m: func() ([]byte, error) { return nil, fs.ErrNotExist },
+		}}, true},
+		{"zombies_only", &fakeProcs{exists: true, stats: map[int]func() ([]byte, error){
+			m: statLine(m, "Z", fakeLeader, 120),
+		}}, false},
+		{"live_member_then_esrch", &fakeProcs{probes: []error{nil, syscall.ESRCH}, stats: map[int]func() ([]byte, error){
+			m: statLine(m, "S", fakeLeader, 120),
+		}}, false},
+		{"live_member_plus_denied_record", &fakeProcs{exists: true, stats: map[int]func() ([]byte, error){
+			m:     statLine(m, "S", fakeLeader, 120),
+			m + 1: func() ([]byte, error) { return nil, fs.ErrPermission },
+		}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			useProcSource(t, tc.f.source())
+			require.Equal(t, tc.alive, pgidAlive(fakeLeader))
+		})
+	}
+}
+
 // TestScanAndVerifyGroupOutcomes pins each outcome of the scan and of the
 // ownership check.
 func TestScanAndVerifyGroupOutcomes(t *testing.T) {
@@ -284,9 +424,24 @@ func TestScanAndVerifyGroupOutcomes(t *testing.T) {
 		{"only_zombies_all_read", &fakeProcs{exists: true, stats: map[int]func() ([]byte, error){
 			a: statLine(a, "Z", fakeLeader, 120),
 		}}, groupEmpty, verdictGone},
-		{"vanished_record_is_not_a_gap", &fakeProcs{exists: true, stats: map[int]func() ([]byte, error){
+		// A record that vanished could have been a member that forked a
+		// child the listing missed; with the group still present that is
+		// not proof of drain.
+		{"vanished_record_group_still_present", &fakeProcs{exists: true, stats: map[int]func() ([]byte, error){
 			a: func() ([]byte, error) { return nil, fs.ErrNotExist },
-		}}, groupEmpty, verdictGone},
+		}}, groupUnknown, verdictChanging},
+		{"positive_probe_no_visible_member", &fakeProcs{exists: true, stats: map[int]func() ([]byte, error){
+			b: statLine(b, "S", 1, 50),
+		}}, groupUnknown, verdictUnverified},
+		{"positive_probe_empty_listing", &fakeProcs{exists: true}, groupUnknown, verdictUnverified},
+		{"zombies_and_a_vanished_record", &fakeProcs{exists: true, stats: map[int]func() ([]byte, error){
+			a: statLine(a, "Z", fakeLeader, 120),
+			b: func() ([]byte, error) { return nil, fs.ErrNotExist },
+		}}, groupUnknown, verdictChanging},
+		{"valid_member_plus_denied_record", &fakeProcs{exists: true,
+			stats: map[int]func() ([]byte, error){a: statLine(a, "S", fakeLeader, 100), b: func() ([]byte, error) { return nil, fs.ErrPermission }},
+			envs:  map[int][]byte{a: tokenEnv("tok")},
+		}, groupUnknown, verdictUnverified},
 		{"denied_record", &fakeProcs{exists: true, stats: map[int]func() ([]byte, error){
 			a: func() ([]byte, error) { return nil, fs.ErrPermission },
 		}}, groupUnknown, verdictUnverified},
@@ -309,7 +464,7 @@ func TestScanAndVerifyGroupOutcomes(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			src := tc.f.source()
-			require.Equal(t, tc.scan, scanGroup(src, fakeLeader).state)
+			require.Equal(t, tc.scan, scanGroup(src, fakeLeader).state())
 			v, _ := verifyAgentGroup(src, m)
 			require.Equal(t, tc.verdict, v)
 		})
