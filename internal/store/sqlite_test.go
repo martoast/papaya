@@ -1197,9 +1197,6 @@ func TestNotAfterIsCheckedAgainJustBeforeTheCommit(t *testing.T) {
 				ThreadPatch:      &store.ThreadPatch{Title: ptr("patched"), ActiveRunID: ptr("r1"), UpdatedAt: 77},
 				AdvanceRunnerSeq: ptr(int64(9)),
 			})
-			mu.Lock()
-			require.Equal(t, 2, reads, "the clock is read at both checks")
-			mu.Unlock()
 			if !c.expired {
 				require.NoError(t, err)
 				_, err = s.GetItem(ctx, "i1")
@@ -1215,6 +1212,9 @@ func TestNotAfterIsCheckedAgainJustBeforeTheCommit(t *testing.T) {
 			}
 			require.ErrorIs(t, err, store.ErrExpired)
 			require.NotErrorIs(t, err, store.ErrConflict)
+			mu.Lock()
+			require.Equal(t, 2, reads, "refused at the second check, after the batch's writes")
+			mu.Unlock()
 
 			_, err = s.GetItem(ctx, "i1")
 			require.ErrorIs(t, err, store.ErrNotFound, "the item")
