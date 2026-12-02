@@ -104,3 +104,5 @@ B7 [`452bf5b`](chat-core-b7-452bf5b.md) remains under changes requested. Remaini
 UI [`655f69e`](chat-ui-655f69e.md) is accepted for U1–U7 against the wire contract at `f8b458b`. Real B7 session and status integration and the manual 200% browser zoom check remain pilot gates.
 
 U1–U7 merged in `5505a1b` at accepted SHA `655f69e`, with an identical web tree. The merged Go build, fixture validation and architecture checks pass as reported. Merged-branch unit and browser results are pending. The real B7 session cookie, reconnect, approval and status-frame flows, and manual 200% browser zoom remain pilot checks. B7 and the runner client are under revision. B8 awaits submission after B7.
+
+B7 [`974546e`](chat-core-b7-974546e.md) remains under changes requested. The outstanding issues are already-authorized decisions after a failed quarantine bump, stale identity refresh overwriting quarantine, and expiry after SQLite's early transaction check.
