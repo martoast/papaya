@@ -1,13 +1,13 @@
 {
  "items": [
   {
-   "id": "t_test/question:28:68847d82-1c65-4ee8-9d03-85e4d4953f7e",
+   "id": "t_test/question:31:68847d82-1c65-4ee8-9d03-85e4d4953f7e",
    "threadId": "t_test",
-   "pos": 2800,
+   "pos": 3100,
    "type": "question",
    "status": "completed",
    "payload": {
-    "requestId": "t_test/req:28:68847d82-1c65-4ee8-9d03-85e4d4953f7e",
+    "requestId": "t_test/req:31:68847d82-1c65-4ee8-9d03-85e4d4953f7e",
     "questions": [
      {
       "header": "Colour",
@@ -28,34 +28,34 @@
      "Which colour do you choose?": "Red"
     }
    },
-   "startedAt": 1700000000280,
-   "completedAt": 1700000000290,
-   "updatedAt": 1700000000290
+   "startedAt": 1700000000310,
+   "completedAt": 1700000000330,
+   "updatedAt": 1700000000330
   },
   {
    "id": "t_test/msg:msg_011ChcPtQgDtDLjqgck4bes4:0",
    "threadId": "t_test",
-   "pos": 3600,
+   "pos": 4000,
    "type": "assistant_message",
    "status": "completed",
    "payload": {
     "text": "Red",
     "final": true
    },
-   "startedAt": 1700000000380,
-   "completedAt": 1700000000380,
-   "updatedAt": 1700000000420
+   "startedAt": 1700000000420,
+   "completedAt": 1700000000420,
+   "updatedAt": 1700000000460
   }
  ],
  "requests": [
   {
-   "id": "t_test/req:28:68847d82-1c65-4ee8-9d03-85e4d4953f7e",
+   "id": "t_test/req:31:68847d82-1c65-4ee8-9d03-85e4d4953f7e",
    "threadId": "t_test",
-   "itemId": "t_test/question:28:68847d82-1c65-4ee8-9d03-85e4d4953f7e",
+   "itemId": "t_test/question:31:68847d82-1c65-4ee8-9d03-85e4d4953f7e",
    "kind": "question",
    "status": "resolved",
    "payload": {
-    "requestId": "t_test/req:28:68847d82-1c65-4ee8-9d03-85e4d4953f7e",
+    "requestId": "t_test/req:31:68847d82-1c65-4ee8-9d03-85e4d4953f7e",
     "questions": [
      {
       "header": "Colour",
@@ -78,12 +78,12 @@
      "Which colour do you choose?": "Red"
     }
    },
-   "createdAt": 1700000000280,
-   "resolvedAt": 1700000000290
+   "createdAt": 1700000000310,
+   "resolvedAt": 1700000000330
   }
  ],
  "trace": [
-  "control initialize ok=true",
+  "control initialize ok=true verified=true",
   "phase tools",
   "run running",
   "init",

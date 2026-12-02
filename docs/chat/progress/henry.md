@@ -33,6 +33,33 @@ shapes (bearer strings, provider key prefixes) over
 internal/agent/claude/testdata finds 0 matches. The one bearer header
 in the recordings is the literal placeholder "[redacted]".
 
+## B5, second revision (answers reviews/chat-core-8bb77b4.md)
+
+The four findings share one root: the adapter treated "the hub logged a line"
+as "the agent received it". The contract now tells them apart
+(12-review-resolutions.md, Part 4, R1) and the adapter follows it.
+
+| Finding | Change | Test |
+|---|---|---|
+| 1. An old decision could answer a replacement request | Respond takes the **stored** request id and the process instance; a request belongs to the process that asked; every process exit (idle included) closes its requests and clears its state; cancellations carry stored ids | TestOldDecisionCannotAnswerReplacement (same process; replacement process; a decision naming the old process), zero writes asserted |
+| 2. Replay conflated intent with delivery | A hub line registers intent only; its effect is applied at the runner's `written` record; an interrupt marks the turn only when the agent confirms one issued during that same, still open turn; a mode or model success that names no value is reported unverified | TestLoggedOnlyResponseIsNotDelivered, TestInterruptOutcomes (5 orders, including result before refusal and logged-only), TestControlOutcomes |
+| 3. The id counter only saw logged commands | No counter: every command takes its id from the caller (the outbox row); it is the write id and the correlation id | TestCommandIdentityIsTheCallers (a committed-but-not-logged id, then the next) |
+| 4. A malformed question response could become an allow | Answers with deny, cancel or allow are refused; refusing a question sends deny; cancelling a plan is deny with interrupt; all refusals write nothing | TestRespondRejectsWrongShape |
+
+Should-fix: a message whose text alone exceeds the line budget is refused
+before any write (TestInlineBudget).
+
+### Evidence
+
+`go vet ./internal/agent/... && go test -race -count=1 -v ./internal/agent/...`
+in the Go 1.26 container on the hub box: exit 0. Package agent: 5 tests pass
+(command validation, request fit, authority, mode rank, fixtures against the
+contract). Package agent/claude: 14 tests pass, all eight recordings
+replayed as a runner log with start and written records.
+
+Contract and architecture checks on a merge candidate: run when this SHA is
+accepted.
+
 ### Not done in this slice
 
 Recordings for images, compaction, API retry, subagents, an agent-side

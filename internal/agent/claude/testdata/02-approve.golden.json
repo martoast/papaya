@@ -3,7 +3,7 @@
   {
    "id": "t_test/tool:toolu_01QMp9FF3nCVM5DyLHCGz5yw",
    "threadId": "t_test",
-   "pos": 1600,
+   "pos": 1900,
    "type": "command",
    "status": "completed",
    "payload": {
@@ -12,18 +12,18 @@
     "output": "(Bash completed with no output)",
     "outputBytes": 31
    },
-   "startedAt": 1700000000160,
-   "completedAt": 1700000000230,
-   "updatedAt": 1700000000230
+   "startedAt": 1700000000190,
+   "completedAt": 1700000000270,
+   "updatedAt": 1700000000270
   },
   {
-   "id": "t_test/approval:18:2e5bd055-ca79-4c94-a5ba-ec7caa8971ee",
+   "id": "t_test/approval:21:2e5bd055-ca79-4c94-a5ba-ec7caa8971ee",
    "threadId": "t_test",
-   "pos": 1800,
+   "pos": 2100,
    "type": "approval",
    "status": "completed",
    "payload": {
-    "requestId": "t_test/req:18:2e5bd055-ca79-4c94-a5ba-ec7caa8971ee",
+    "requestId": "t_test/req:21:2e5bd055-ca79-4c94-a5ba-ec7caa8971ee",
     "kind": "command",
     "title": "Run a command",
     "detail": "touch d.txt",
@@ -48,14 +48,14 @@
     ],
     "decision": "allow"
    },
-   "startedAt": 1700000000180,
-   "completedAt": 1700000000220,
-   "updatedAt": 1700000000220
+   "startedAt": 1700000000210,
+   "completedAt": 1700000000260,
+   "updatedAt": 1700000000260
   },
   {
    "id": "t_test/tool:toolu_01W9nst5yB5dPGdDnoySWj2b",
    "threadId": "t_test",
-   "pos": 3300,
+   "pos": 3700,
    "type": "command",
    "status": "completed",
    "payload": {
@@ -64,34 +64,34 @@
     "output": "d.txt",
     "outputBytes": 5
    },
-   "startedAt": 1700000000330,
-   "completedAt": 1700000000370,
-   "updatedAt": 1700000000370
+   "startedAt": 1700000000370,
+   "completedAt": 1700000000410,
+   "updatedAt": 1700000000410
   },
   {
    "id": "t_test/msg:msg_011ChcPehkF5vcCCJAn2yqzg:0",
    "threadId": "t_test",
-   "pos": 4000,
+   "pos": 4400,
    "type": "assistant_message",
    "status": "completed",
    "payload": {
     "text": "done",
     "final": true
    },
-   "startedAt": 1700000000420,
-   "completedAt": 1700000000420,
-   "updatedAt": 1700000000460
+   "startedAt": 1700000000460,
+   "completedAt": 1700000000460,
+   "updatedAt": 1700000000500
   }
  ],
  "requests": [
   {
-   "id": "t_test/req:18:2e5bd055-ca79-4c94-a5ba-ec7caa8971ee",
+   "id": "t_test/req:21:2e5bd055-ca79-4c94-a5ba-ec7caa8971ee",
    "threadId": "t_test",
-   "itemId": "t_test/approval:18:2e5bd055-ca79-4c94-a5ba-ec7caa8971ee",
+   "itemId": "t_test/approval:21:2e5bd055-ca79-4c94-a5ba-ec7caa8971ee",
    "kind": "command",
    "status": "resolved",
    "payload": {
-    "requestId": "t_test/req:18:2e5bd055-ca79-4c94-a5ba-ec7caa8971ee",
+    "requestId": "t_test/req:21:2e5bd055-ca79-4c94-a5ba-ec7caa8971ee",
     "kind": "command",
     "title": "Run a command",
     "detail": "touch d.txt",
@@ -118,12 +118,12 @@
    "answer": {
     "decision": "allow"
    },
-   "createdAt": 1700000000180,
-   "resolvedAt": 1700000000220
+   "createdAt": 1700000000210,
+   "resolvedAt": 1700000000260
   }
  ],
  "trace": [
-  "control initialize ok=true",
+  "control initialize ok=true verified=true",
   "phase tools",
   "run running",
   "init",

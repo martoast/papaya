@@ -19,14 +19,19 @@ import (
 type session struct {
 	thread agent.Thread
 	w      agent.Writer
-	nextID int
+	proc   string // the running agent process instance, from the runner's start event
+
+	// hub lines logged but not yet reported written, by write id: the hub's
+	// intent. Effects are applied at the runner's "written" event (12 R1).
+	intents map[string]wireLine
 
 	// the turn in progress
-	turnUUID     string          // uuid of the user message that opened it
-	turnOpen     bool            // a turn is running
-	interrupting bool            // an interrupt was sent for this turn
-	steers       map[string]bool // steer uuids sent and not yet started
-	lastText     *agent.Item     // newest assistant text item of the turn
+	turnUUID     string            // uuid of the user message that opened it
+	turnOpen     bool              // a turn is running
+	interrupting bool              // the agent confirmed an interrupt issued during this turn
+	interruptFor map[string]string // our interrupt request id -> the turn it was issued in
+	steers       map[string]bool   // steer uuids sent and not yet started
+	lastText     *agent.Item       // newest assistant text item of the turn
 	phaseSent    bool
 
 	// streaming blocks of the message being streamed, by block index
@@ -36,7 +41,8 @@ type session struct {
 	doneN    map[string]int // message id -> text/thinking blocks finalized
 
 	tools    map[string]*agent.Item    // tool_use id -> its item
-	requests map[string]*agent.Request // agent request id -> request
+	requests map[string]*agent.Request // agent request id -> request (this process only)
+	byID     map[string]*agent.Request // stored request id -> request
 	reqItem  map[string]*agent.Item    // agent request id -> approval/question/plan item
 	pending  map[string]string         // our control request id -> subtype
 	bg       map[string]bool           // background task ids still running
@@ -58,7 +64,8 @@ func newSession(t agent.Thread, w agent.Writer) *session {
 		textN: map[string]int{}, doneN: map[string]int{},
 		tools: map[string]*agent.Item{}, requests: map[string]*agent.Request{},
 		reqItem: map[string]*agent.Item{}, pending: map[string]string{}, bg: map[string]bool{},
-		reqInput: map[string]canUseTool{},
+		reqInput: map[string]canUseTool{}, byID: map[string]*agent.Request{},
+		intents: map[string]wireLine{}, interruptFor: map[string]string{},
 	}
 }
 
@@ -212,33 +219,75 @@ func (s *session) Apply(line runner.Line) ([]agent.Update, error) {
 	return nil, nil // unknown types are ignored, never an error
 }
 
-// applyRunner handles the runner's own lifecycle lines. An agent that exits
-// mid-turn ends the turn as failed and settles everything left open.
+// applyRunner handles the runner's own records: process start and exit, and
+// the delivery of hub lines.
 func (s *session) applyRunner(line runner.Line) ([]agent.Update, error) {
-	var r struct {
-		Event  string `json:"event"`
-		Reason string `json:"reason"`
-		Code   int    `json:"code"`
-		Stderr string `json:"stderr"`
-	}
-	if err := json.Unmarshal(line.Line, &r); err != nil || r.Event != "exit" {
+	var ev runner.Event
+	if err := json.Unmarshal(line.Line, &ev); err != nil {
 		return nil, nil
 	}
-	if !s.turnOpen {
-		return nil, nil
+	switch ev.Event {
+	case runner.EventStart:
+		s.proc = ev.Proc
+	case runner.EventWritten:
+		m, ok := s.intents[ev.ID]
+		if !ok {
+			return nil, nil
+		}
+		delete(s.intents, ev.ID)
+		return s.applyWritten(line, m), nil
+	case runner.EventWriteFailed:
+		delete(s.intents, ev.ID) // never reached the agent; the exit that follows settles the rest
+	case runner.EventExit:
+		return s.applyExit(line, ev), nil
 	}
-	f := &agent.Failure{Class: agent.FailAgentExit, Message: fmt.Sprintf("the agent exited (%s, code %d)", r.Reason, r.Code), Stderr: r.Stderr}
-	out := s.settleOpen(line, agent.ItemFailed)
-	out = append(out, agent.Update{TurnEnd: &agent.TurnEnd{Status: agent.RunFailed, Failure: f}})
-	s.endTurn()
-	return out, nil
+	return nil, nil
 }
 
-// applyHub reads what the hub wrote to the agent. The hub's own state (the
-// user message item, the run) is the thread manager's; here we only keep what
-// later agent lines must be matched against, and rebuild request outcomes so a
-// replay of the log reproduces them.
+// applyExit closes everything that belonged to the process that ended, whether
+// or not a turn was running: its requests can never be answered, and hub lines
+// it never received will not be delivered to anyone.
+func (s *session) applyExit(line runner.Line, ev runner.Event) []agent.Update {
+	out := s.settleOpen(line, agent.ItemFailed)
+	if s.turnOpen {
+		f := &agent.Failure{Class: agent.FailAgentExit, Message: fmt.Sprintf("the agent exited (%s, code %d)", ev.Reason, ev.Code), Stderr: ev.Stderr}
+		out = append(out, agent.Update{TurnEnd: &agent.TurnEnd{Status: agent.RunFailed, Failure: f}})
+	}
+	s.endTurn()
+	s.intents = map[string]wireLine{}
+	s.pending = map[string]string{}
+	s.interruptFor = map[string]string{}
+	s.bg = map[string]bool{}
+	s.proc = ""
+	return out
+}
+
+// applyHub records what the hub asked the runner to send. A hub line is intent
+// only: it is durably logged, but may never reach the agent. So nothing an
+// agent would have seen is changed here. Two things are registered at once,
+// because the agent can answer before the runner's "written" record is logged:
+// the correlation of our control requests, and which turn an interrupt was
+// issued in.
 func (s *session) applyHub(line runner.Line, m wireLine) []agent.Update {
+	if line.ID != "" {
+		s.intents[line.ID] = m
+	}
+	if m.Type == "control_request" {
+		var r struct {
+			Subtype string `json:"subtype"`
+		}
+		_ = json.Unmarshal(m.Request, &r)
+		s.pending[m.RequestID] = r.Subtype
+		if r.Subtype == "interrupt" && s.turnOpen {
+			s.interruptFor[m.RequestID] = s.turnUUID
+		}
+	}
+	return nil
+}
+
+// applyWritten applies a hub line's effect, now that the runner has reported
+// it fully written to the agent's stdin.
+func (s *session) applyWritten(line runner.Line, m wireLine) []agent.Update {
 	switch m.Type {
 	case "user":
 		if m.Priority == "next" && s.turnOpen {
@@ -247,22 +296,6 @@ func (s *session) applyHub(line runner.Line, m wireLine) []agent.Update {
 		}
 		if !s.turnOpen {
 			s.turnUUID, s.turnOpen, s.interrupting, s.lastText = m.UUID, true, false, nil
-		}
-	case "control_request":
-		var r struct {
-			Subtype string `json:"subtype"`
-		}
-		_ = json.Unmarshal(m.Request, &r)
-		s.pending[m.RequestID] = r.Subtype
-		// Rebuild the id counter from the log, so a session that replays a log
-		// and then sends new commands never reuses an id (the runner would
-		// drop the duplicate, and an answer could match the wrong request).
-		var n int
-		if _, err := fmt.Sscanf(m.RequestID, "h%d", &n); err == nil && n > s.nextID {
-			s.nextID = n
-		}
-		if r.Subtype == "interrupt" {
-			s.interrupting = true // provisional: cleared if the agent refuses it
 		}
 	case "control_response":
 		var env struct {
@@ -683,7 +716,7 @@ func (s *session) applyControlRequest(line runner.Line, m wireLine) []agent.Upda
 		// the line's sequence makes the id unique even when a later process of
 		// this thread reuses the same native request id
 		ID: s.id("req", fmt.Sprint(line.Seq), m.RequestID), ThreadID: s.thread.ID, NativeID: m.RequestID,
-		Status: agent.ReqPending, CreatedAt: line.Time,
+		Status: agent.ReqPending, CreatedAt: line.Time, Proc: s.proc,
 	}
 	var it *agent.Item
 	p := pos(line.Seq, 0)
@@ -720,6 +753,7 @@ func (s *session) applyControlRequest(line runner.Line, m wireLine) []agent.Upda
 	req.ItemID = it.ID
 	s.requests[m.RequestID], s.reqItem[m.RequestID] = req, it
 	s.reqInput[m.RequestID] = r
+	s.byID[req.ID] = req
 	rc := *req
 	out := []agent.Update{{Request: &rc}, itemUpdate(it)}
 	if tool, ok := s.tools[r.ToolUseID]; ok {
@@ -839,6 +873,7 @@ func (s *session) resolve(line runner.Line, req *agent.Request, behavior, messag
 	delete(s.requests, req.NativeID)
 	delete(s.reqItem, req.NativeID)
 	delete(s.reqInput, req.NativeID)
+	delete(s.byID, req.ID)
 	return append(out, agent.Update{Run: &agent.RunUpdate{Status: agent.RunRunning}})
 }
 
@@ -848,7 +883,9 @@ func (s *session) applyCancel(line runner.Line, m wireLine) []agent.Update {
 	if !ok {
 		return nil
 	}
-	out := []agent.Update{{RequestCancelled: req.NativeID}}
+	req.Status = agent.ReqCancelled
+	out := []agent.Update{{RequestCancelled: req.ID}}
+	delete(s.byID, req.ID)
 	if it := s.reqItem[m.RequestID]; it != nil {
 		it.Status, it.CompletedAt, it.UpdatedAt = agent.ItemCancelled, line.Time, line.Time
 		out = append(out, itemUpdate(it))
@@ -881,29 +918,43 @@ func (s *session) applyControlResponse(m wireLine) []agent.Update {
 		return nil // not ours, or already answered: a late or foreign response changes nothing
 	}
 	delete(s.pending, env.RequestID)
-	oc := &agent.ControlOutcome{ID: env.RequestID, Subtype: sub, OK: env.Subtype == "success", Error: env.Error}
+	oc := &agent.ControlOutcome{ID: env.RequestID, Subtype: sub, OK: env.Subtype == "success", Error: env.Error, Verified: env.Subtype == "success"}
 	out := []agent.Update{{Control: oc}}
+	issuedIn, wasInterrupt := s.interruptFor[env.RequestID]
+	delete(s.interruptFor, env.RequestID)
+	// An answer proves the line arrived, whatever the runner has logged so far.
+	delete(s.intents, env.RequestID)
 	if !oc.OK {
 		if oc.Error == "" {
 			oc.Error = "the agent refused the request"
 		}
-		if sub == "interrupt" {
-			s.interrupting = false // the turn goes on; its own result decides how it ends
-		}
 		return out
 	}
 	switch sub {
+	case "interrupt":
+		// The turn ends as interrupted only if the agent confirmed an
+		// interrupt issued during this same turn, while it is still open. A
+		// result that arrives first, or a refusal, leaves the turn to end by
+		// its own result.
+		if wasInterrupt && s.turnOpen && issuedIn == s.turnUUID {
+			s.interrupting = true
+		}
 	case "initialize":
 		ph := agent.PhaseTools
 		out = append(out, agent.Update{Thread: &agent.ThreadDelta{Phase: &ph}})
-	case "set_model":
-		if env.Response.Model != "" {
-			out = append(out, agent.Update{Thread: &agent.ThreadDelta{Model: &env.Response.Model}})
-		}
 	case "set_permission_mode":
 		if pm := papayaMode(env.Response.Mode); pm != "" {
 			out = append(out, agent.Update{Thread: &agent.ThreadDelta{PermMode: &pm}})
+		} else {
+			oc.Verified = false // said yes, but did not say which mode is now in force
 		}
+	case "set_model":
+		if env.Response.Model != "" {
+			out = append(out, agent.Update{Thread: &agent.ThreadDelta{Model: &env.Response.Model}})
+		} else {
+			oc.Verified = false
+		}
+		return out
 	}
 	return out
 }
@@ -920,7 +971,9 @@ func (s *session) settleOpen(line runner.Line, status agent.ItemStatus) []agent.
 		delete(s.tools, id)
 	}
 	for id, req := range s.requests {
-		out = append(out, agent.Update{RequestCancelled: req.NativeID})
+		req.Status = agent.ReqCancelled
+		out = append(out, agent.Update{RequestCancelled: req.ID})
+		delete(s.byID, req.ID)
 		if it := s.reqItem[id]; it != nil {
 			it.Status, it.CompletedAt, it.UpdatedAt = agent.ItemCancelled, line.Time, line.Time
 			out = append(out, itemUpdate(it))

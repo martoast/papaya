@@ -80,14 +80,24 @@ type Session interface {
 	// filter that is now due. The thread manager calls it on a timer.
 	Flush(nowMs int64) []Update
 
-	Initialize(opt LaunchOptions) error
-	StartTurn(in TurnInput) error
+	// Every command takes the id of its outbox row. That id is the runner
+	// write id and the correlation id the agent answers with, so identity is
+	// owned by the durable outbox, never by a counter in memory
+	// (docs/chat/12-review-resolutions.md R1). A command writes one line and
+	// changes no state: state changes when the line comes back through Apply,
+	// and its effect only when the runner reports it written.
+	Initialize(id string, opt LaunchOptions) error
+	StartTurn(in TurnInput) error // the write id is in.MessageID
 	Steer(in TurnInput) error
-	Interrupt() error
-	Respond(nativeRequestID string, r Response) error
-	SetModel(model string) error
-	SetPermissionMode(mode string) error
-	SetMCPServers(servers map[string]MCPServer) error
+	Interrupt(id string) error
+	SetModel(id, model string) error
+	SetPermissionMode(id, mode string) error
+	SetMCPServers(id string, servers map[string]MCPServer) error
+	// Respond answers the request with this stored id, asked by this agent
+	// process. A request that is not pending, or that belongs to another
+	// process, is refused without a write: the agent's own request ids repeat,
+	// so they are never accepted as identity here.
+	Respond(requestID, proc string, r Response) error
 
 	// IdleOK reports whether closing the agent now would lose nothing: no
 	// open turn, request, background task or wakeup.
@@ -97,8 +107,8 @@ type Session interface {
 // Update is one change produced by Session.Apply. Exactly one field is set.
 type Update struct {
 	Item             *Item        // upsert by ID; whole item
-	Request          *Request     // upsert by NativeID
-	RequestCancelled string       // native request id withdrawn by the agent
+	Request          *Request     // upsert by ID
+	RequestCancelled string       // stored id of a request withdrawn by the agent or closed with its process
 	Run              *RunUpdate   // the active run changed
 	Thread           *ThreadDelta // session id, model, context, limits, phase
 	Steer            *SteerUpdate
@@ -141,6 +151,10 @@ type ControlOutcome struct {
 	Subtype string
 	OK      bool
 	Error   string
+	// Verified is false when the agent said yes without confirming the value
+	// it now uses (a mode change answered without a recognised mode). The
+	// thread manager must not rely on an unverified change.
+	Verified bool
 }
 
 // StreamUpdate is the whole text so far of a block that is still streaming.

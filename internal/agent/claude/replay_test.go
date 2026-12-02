@@ -20,8 +20,44 @@ type recorded struct {
 	Line json.RawMessage `json:"line"`
 }
 
-// load reads a recording as runner lines: sequence = line number, time = a
-// fixed clock, so output is the same on every run.
+const testProc = "run1.1"
+
+// writeID is the outbox id a recorded host line would have carried: the
+// message uuid, the control request id, or a name for an answer.
+func writeID(t *testing.T, raw json.RawMessage) string {
+	t.Helper()
+	var m struct {
+		Type      string `json:"type"`
+		UUID      string `json:"uuid"`
+		RequestID string `json:"request_id"`
+		Response  struct {
+			RequestID string `json:"request_id"`
+		} `json:"response"`
+	}
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	switch m.Type {
+	case "user":
+		return m.UUID
+	case "control_request":
+		return m.RequestID
+	case "control_response":
+		return "resp:" + m.Response.RequestID
+	}
+	t.Fatalf("host line of unknown type %q", m.Type)
+	return ""
+}
+
+func runnerEvent(seq int64, ev runner.Event) runner.Line {
+	b, _ := json.Marshal(ev)
+	return runner.Line{Seq: seq, Time: 1_700_000_000_000 + seq*10, Src: runner.SrcRunner, Line: b, Proc: ev.Proc}
+}
+
+// load reads a recording as the runner would have logged it: a start event,
+// then every recorded line in order, each host line followed by the runner's
+// "written" record. Sequence and time are a fixed function of position, so
+// output is the same on every run.
 func load(t *testing.T, path string) []runner.Line {
 	t.Helper()
 	f, err := os.Open(path)
@@ -29,32 +65,40 @@ func load(t *testing.T, path string) []runner.Line {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	var out []runner.Line
+	var seq int64 = 1
+	out := []runner.Line{runnerEvent(seq, runner.Event{Event: runner.EventStart, Proc: testProc})}
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 1<<20), 32<<20)
-	var seq int64
+	n := 0
 	for sc.Scan() {
+		n++
 		var r recorded
 		if err := json.Unmarshal(sc.Bytes(), &r); err != nil {
-			t.Fatalf("%s: %v", path, err)
-		}
-		seq++
-		var src runner.LineSource
-		switch r.Dir {
-		case "in":
-			src = runner.SrcHub
-		case "out":
-			src = runner.SrcAgent
-		default:
-			t.Fatalf("%s line %d: unknown direction %q", path, seq, r.Dir)
+			t.Fatalf("%s line %d: %v", path, n, err)
 		}
 		if len(r.Line) == 0 {
-			t.Fatalf("%s line %d: no line", path, seq)
+			t.Fatalf("%s line %d: no line", path, n)
 		}
-		out = append(out, runner.Line{Seq: seq, Time: 1_700_000_000_000 + seq*10, Src: src, Line: r.Line})
+		seq++
+		l := runner.Line{Seq: seq, Time: 1_700_000_000_000 + seq*10, Line: r.Line, Proc: testProc}
+		switch r.Dir {
+		case "in":
+			l.Src, l.ID = runner.SrcHub, writeID(t, r.Line)
+			out = append(out, l)
+			seq++
+			out = append(out, runnerEvent(seq, runner.Event{Event: runner.EventWritten, ID: l.ID, Proc: testProc}))
+		case "out":
+			l.Src = runner.SrcAgent
+			out = append(out, l)
+		default:
+			t.Fatalf("%s line %d: unknown direction %q", path, n, r.Dir)
+		}
 	}
 	if err := sc.Err(); err != nil {
 		t.Fatalf("%s: %v", path, err) // a truncated or oversized recording must not pass as a short one
+	}
+	if n == 0 {
+		t.Fatalf("%s: empty recording", path)
 	}
 	return out
 }
@@ -82,12 +126,12 @@ func replay(t *testing.T, lines []runner.Line) summary {
 			case u.Item != nil:
 				items[u.Item.ID] = *u.Item
 			case u.Request != nil:
-				reqs[u.Request.NativeID] = *u.Request
+				reqs[u.Request.ID] = *u.Request
 				sum.Trace = append(sum.Trace, "request "+u.Request.Kind+" "+u.Request.Status)
 			case u.RequestCancelled != "":
 				sum.Trace = append(sum.Trace, "request cancelled "+u.RequestCancelled)
 			case u.Control != nil:
-				sum.Trace = append(sum.Trace, "control "+u.Control.Subtype+" ok="+boolStr(u.Control.OK))
+				sum.Trace = append(sum.Trace, "control "+u.Control.Subtype+" ok="+boolStr(u.Control.OK)+" verified="+boolStr(u.Control.Verified))
 			case u.Run != nil:
 				sum.Trace = append(sum.Trace, "run "+string(u.Run.Status))
 			case u.Steer != nil:

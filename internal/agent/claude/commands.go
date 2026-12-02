@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/martoast/papaya/internal/agent"
@@ -14,9 +15,12 @@ import (
 // changes: these methods change nothing themselves, so a replayed log and a
 // live session end in the same state.
 
-func (s *session) control(subtype string, fields map[string]any, redact []string) error {
-	s.nextID++
-	id := fmt.Sprintf("h%d", s.nextID)
+// control writes one control request. id is the outbox row's id: it is the
+// runner write id and the request id the agent answers with.
+func (s *session) control(id, subtype string, fields map[string]any, redact []string) error {
+	if id == "" {
+		return fmt.Errorf("claude: %s needs an id", subtype)
+	}
 	req := map[string]any{"subtype": subtype}
 	for k, v := range fields {
 		req[k] = v
@@ -26,12 +30,12 @@ func (s *session) control(subtype string, fields map[string]any, redact []string
 }
 
 // Initialize is the first line of every process.
-func (s *session) Initialize(opt agent.LaunchOptions) error {
+func (s *session) Initialize(id string, opt agent.LaunchOptions) error {
 	f := map[string]any{}
 	if opt.AppendSystemPrompt != "" {
 		f["appendSystemPrompt"] = opt.AppendSystemPrompt
 	}
-	return s.control("initialize", f, nil)
+	return s.control(id, "initialize", f, nil)
 }
 
 func (s *session) userLine(in agent.TurnInput, priority string) (json.RawMessage, error) {
@@ -85,6 +89,11 @@ func (s *session) userLine(in agent.TurnInput, priority string) (json.RawMessage
 		}
 		line = mustJSON(m)
 	}
+	if len(line) > agent.MaxInlineEncodedSize {
+		// the text and the path lines alone are over the budget: refuse, so the
+		// caller rejects the message before anything is written
+		return nil, fmt.Errorf("claude: the message is %d bytes, over the %d limit", len(line), agent.MaxInlineEncodedSize)
+	}
 	return line, nil
 }
 
@@ -107,30 +116,34 @@ func (s *session) Steer(in agent.TurnInput) error {
 	return s.w.Write(in.MessageID, line, nil)
 }
 
-func (s *session) Interrupt() error { return s.control("interrupt", nil, nil) }
+func (s *session) Interrupt(id string) error { return s.control(id, "interrupt", nil, nil) }
 
-func (s *session) SetModel(model string) error {
-	return s.control("set_model", map[string]any{"model": model}, nil)
+func (s *session) SetModel(id, model string) error {
+	if model == "" || model == "default" {
+		return fmt.Errorf("claude: %q is not a model id", model) // "default" is a sentinel, never sent
+	}
+	return s.control(id, "set_model", map[string]any{"model": model}, nil)
 }
 
-func (s *session) SetPermissionMode(mode string) error {
+func (s *session) SetPermissionMode(id, mode string) error {
 	native, err := nativeMode(mode)
 	if err != nil {
 		return err
 	}
-	return s.control("set_permission_mode", map[string]any{"mode": native}, nil)
+	return s.control(id, "set_permission_mode", map[string]any{"mode": native}, nil)
 }
 
 // SetMCPServers registers servers after boot. Header values never reach the
 // runner's log.
-func (s *session) SetMCPServers(servers map[string]agent.MCPServer) error {
+func (s *session) SetMCPServers(id string, servers map[string]agent.MCPServer) error {
 	var redact []string
 	for name, srv := range servers {
 		for h := range srv.Headers {
 			redact = append(redact, "/request/servers/"+pointerEscape(name)+"/headers/"+pointerEscape(h))
 		}
 	}
-	return s.control("mcp_set_servers", map[string]any{"servers": servers}, redact)
+	sort.Strings(redact)
+	return s.control(id, "mcp_set_servers", map[string]any{"servers": servers}, redact)
 }
 
 func pointerEscape(sv string) string {
@@ -138,26 +151,39 @@ func pointerEscape(sv string) string {
 }
 
 // ErrNoOpenRequest is returned by Respond when the request is not pending any
-// more: answered, withdrawn by the agent, or closed with its turn or process.
+// more (answered, withdrawn by the agent, closed with its turn or process) or
+// belongs to an agent process other than the one named.
 var ErrNoOpenRequest = fmt.Errorf("claude: the request is no longer open")
 
-// Respond answers a permission request, a question or a plan. It refuses,
-// without writing anything, a request that is not pending and a decision that
-// does not fit the kind of request.
-func (s *session) Respond(nativeRequestID string, r agent.Response) error {
-	req, pending := s.requests[nativeRequestID]
-	asked, ok := s.reqInput[nativeRequestID]
-	if !pending || !ok || req.Status != agent.ReqPending {
+// Respond answers a permission request, a question or a plan. requestID is the
+// stored id and proc the agent process the caller believes asked. It refuses,
+// without writing anything: a request that is not pending, one from another
+// process (the agent reuses its own request ids, so an old decision must never
+// answer a newer request), and a decision that does not fit the request.
+func (s *session) Respond(requestID, proc string, r agent.Response) error {
+	req, ok := s.byID[requestID]
+	if !ok || req.Status != agent.ReqPending || req.Proc != proc || proc != s.proc {
 		return ErrNoOpenRequest
 	}
+	asked, ok := s.reqInput[req.NativeID]
+	if !ok || s.requests[req.NativeID] != req {
+		return ErrNoOpenRequest
+	}
+	nativeRequestID := req.NativeID
 	session := sessionSuggestions(asked.Suggestions)
 	switch req.Kind {
 	case agent.ReqQuestion:
-		if r.Decision != "" && r.Decision != agent.DecideCancel && r.Decision != agent.DecideDeny {
+		switch r.Decision {
+		case "":
+			if len(r.Answers) == 0 {
+				return fmt.Errorf("claude: a question needs answers")
+			}
+		case agent.DecideDeny, agent.DecideCancel:
+			if len(r.Answers) > 0 {
+				return fmt.Errorf("claude: a question cannot be answered and refused at once")
+			}
+		default:
 			return fmt.Errorf("claude: a question takes answers, not %q", r.Decision)
-		}
-		if r.Decision == "" && len(r.Answers) == 0 {
-			return fmt.Errorf("claude: a question needs answers")
 		}
 	default:
 		if len(r.Answers) > 0 {
@@ -188,6 +214,9 @@ func (s *session) Respond(nativeRequestID string, r agent.Response) error {
 			msg = "Stop here and wait for the user to approve the plan."
 		}
 		resp["behavior"], resp["message"] = "deny", msg
+		if r.Decision == agent.DecideCancel {
+			resp["interrupt"] = true // refuse the plan and stop the turn
+		}
 	case r.Decision == agent.DecideAllow, r.Decision == agent.DecideAllowSession:
 		resp["behavior"] = "allow"
 		resp["updatedInput"] = asked.Input

@@ -3,7 +3,7 @@
   {
    "id": "t_test/tool:toolu_01MzEwgQvqZs4RBugfYECY9e",
    "threadId": "t_test",
-   "pos": 1600,
+   "pos": 1900,
    "type": "command",
    "status": "failed",
    "payload": {
@@ -12,33 +12,33 @@
     "output": "\u003ctool_use_error\u003eBlocked: standalone sleep 40. To wait for a condition, use Monitor with an until-loop (e.g. `until \u003ccheck\u003e; do sleep 2; done`). To wait for a command you started, use run_in_background: true. Do not chain shorter sleeps to work around this block.\u003c/tool_use_error\u003e",
     "outputBytes": 279
    },
-   "startedAt": 1700000000160,
-   "completedAt": 1700000000180,
-   "updatedAt": 1700000000180
+   "startedAt": 1700000000190,
+   "completedAt": 1700000000210,
+   "updatedAt": 1700000000210
   },
   {
    "id": "t_test/msg:msg_011ChcPooFdpVrpChT73f4fq:0",
    "threadId": "t_test",
-   "pos": 3400,
+   "pos": 3900,
    "type": "assistant_message",
    "status": "completed",
    "payload": {
     "text": "alive",
     "final": true
    },
-   "startedAt": 1700000000360,
-   "completedAt": 1700000000360,
-   "updatedAt": 1700000000400
+   "startedAt": 1700000000410,
+   "completedAt": 1700000000410,
+   "updatedAt": 1700000000450
   }
  ],
  "requests": null,
  "trace": [
-  "control initialize ok=true",
+  "control initialize ok=true verified=true",
   "phase tools",
   "run running",
   "init",
   "phase connecting",
-  "control interrupt ok=true",
+  "control interrupt ok=true verified=true",
   "turn end interrupted idle=true",
   "run running",
   "init",

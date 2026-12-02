@@ -3,7 +3,7 @@
   {
    "id": "t_test/tool:toolu_01JE7kgqHsLLpY6wGNZRbjWe",
    "threadId": "t_test",
-   "pos": 1600,
+   "pos": 1900,
    "type": "command",
    "status": "completed",
    "payload": {
@@ -12,28 +12,28 @@
     "output": "(Bash completed with no output)",
     "outputBytes": 31
    },
-   "startedAt": 1700000000160,
-   "completedAt": 1700000000250,
-   "updatedAt": 1700000000250
+   "startedAt": 1700000000190,
+   "completedAt": 1700000000290,
+   "updatedAt": 1700000000290
   },
   {
    "id": "t_test/msg:msg_011ChcPqFTzVMZuH4TrLRjmT:1",
    "threadId": "t_test",
-   "pos": 3400,
+   "pos": 3800,
    "type": "assistant_message",
    "status": "completed",
    "payload": {
     "text": "PURPLE",
     "final": true
    },
-   "startedAt": 1700000000370,
-   "completedAt": 1700000000370,
-   "updatedAt": 1700000000420
+   "startedAt": 1700000000410,
+   "completedAt": 1700000000410,
+   "updatedAt": 1700000000460
   }
  ],
  "requests": null,
  "trace": [
-  "control initialize ok=true",
+  "control initialize ok=true verified=true",
   "phase tools",
   "run running",
   "init",

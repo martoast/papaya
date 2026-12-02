@@ -3,7 +3,7 @@
   {
    "id": "t_test/tool:toolu_01FnbWpWhG9Rx3T6SRhkiqLD",
    "threadId": "t_test",
-   "pos": 1700,
+   "pos": 2000,
    "type": "command",
    "status": "failed",
    "payload": {
@@ -12,18 +12,18 @@
     "output": "Denied by the test: do not retry, just say it was denied.",
     "outputBytes": 57
    },
-   "startedAt": 1700000000170,
-   "completedAt": 1700000000240,
-   "updatedAt": 1700000000240
+   "startedAt": 1700000000200,
+   "completedAt": 1700000000280,
+   "updatedAt": 1700000000280
   },
   {
-   "id": "t_test/approval:22:fa4bbe12-03da-47ab-81e2-7ee37d98308c",
+   "id": "t_test/approval:25:fa4bbe12-03da-47ab-81e2-7ee37d98308c",
    "threadId": "t_test",
-   "pos": 2200,
+   "pos": 2500,
    "type": "approval",
    "status": "completed",
    "payload": {
-    "requestId": "t_test/req:22:fa4bbe12-03da-47ab-81e2-7ee37d98308c",
+    "requestId": "t_test/req:25:fa4bbe12-03da-47ab-81e2-7ee37d98308c",
     "kind": "command",
     "title": "Run a command",
     "detail": "touch d.txt",
@@ -49,34 +49,34 @@
     "decision": "deny",
     "feedback": "Denied by the test: do not retry, just say it was denied."
    },
-   "startedAt": 1700000000220,
-   "completedAt": 1700000000230,
-   "updatedAt": 1700000000230
+   "startedAt": 1700000000250,
+   "completedAt": 1700000000270,
+   "updatedAt": 1700000000270
   },
   {
    "id": "t_test/msg:msg_011ChcPitMKurYvZr9t8LvMp:1",
    "threadId": "t_test",
-   "pos": 3500,
+   "pos": 3900,
    "type": "assistant_message",
    "status": "completed",
    "payload": {
     "text": "Denied. The Bash call to `touch d.txt` was refused, so I didn't retry it and the file was not created.",
     "final": true
    },
-   "startedAt": 1700000000450,
-   "completedAt": 1700000000450,
-   "updatedAt": 1700000000490
+   "startedAt": 1700000000490,
+   "completedAt": 1700000000490,
+   "updatedAt": 1700000000530
   }
  ],
  "requests": [
   {
-   "id": "t_test/req:22:fa4bbe12-03da-47ab-81e2-7ee37d98308c",
+   "id": "t_test/req:25:fa4bbe12-03da-47ab-81e2-7ee37d98308c",
    "threadId": "t_test",
-   "itemId": "t_test/approval:22:fa4bbe12-03da-47ab-81e2-7ee37d98308c",
+   "itemId": "t_test/approval:25:fa4bbe12-03da-47ab-81e2-7ee37d98308c",
    "kind": "command",
    "status": "resolved",
    "payload": {
-    "requestId": "t_test/req:22:fa4bbe12-03da-47ab-81e2-7ee37d98308c",
+    "requestId": "t_test/req:25:fa4bbe12-03da-47ab-81e2-7ee37d98308c",
     "kind": "command",
     "title": "Run a command",
     "detail": "touch d.txt",
@@ -104,12 +104,12 @@
     "decision": "deny",
     "feedback": "Denied by the test: do not retry, just say it was denied."
    },
-   "createdAt": 1700000000220,
-   "resolvedAt": 1700000000230
+   "createdAt": 1700000000250,
+   "resolvedAt": 1700000000270
   }
  ],
  "trace": [
-  "control initialize ok=true",
+  "control initialize ok=true verified=true",
   "phase tools",
   "run running",
   "init",

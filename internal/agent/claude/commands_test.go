@@ -78,6 +78,7 @@ func TestCommandsReproduceRecordings(t *testing.T) {
 	for _, f := range files {
 		c := &capture{}
 		s := newSession(agent.Thread{ID: "t_cmd"}, c)
+		stored := map[string]string{} // agent request id -> stored request id
 		for _, l := range load(t, f) {
 			if l.Src == runner.SrcHub {
 				rec := asMap(t, l.Line)
@@ -109,34 +110,29 @@ func TestCommandsReproduceRecordings(t *testing.T) {
 				case "control_request":
 					sub := dig(rec, "request", "subtype").(string)
 					var err error
+					id := l.ID
 					switch sub {
 					case "initialize":
-						err = s.Initialize(agent.LaunchOptions{AppendSystemPrompt: dig(rec, "request", "appendSystemPrompt").(string)})
+						err = s.Initialize(id, agent.LaunchOptions{AppendSystemPrompt: dig(rec, "request", "appendSystemPrompt").(string)})
 					case "interrupt":
-						err = s.Interrupt()
+						err = s.Interrupt(id)
 					case "set_model":
-						err = s.SetModel(dig(rec, "request", "model").(string))
+						err = s.SetModel(id, dig(rec, "request", "model").(string))
 					case "set_permission_mode":
-						err = s.SetPermissionMode(papayaMode(dig(rec, "request", "mode").(string)))
+						err = s.SetPermissionMode(id, papayaMode(dig(rec, "request", "mode").(string)))
 					case "mcp_set_servers":
-						err = s.SetMCPServers(map[string]agent.MCPServer{"papaya": {Type: "http", URL: "http://127.0.0.1:9/mcp", Headers: map[string]string{"Authorization": "Bearer [redacted]"}}})
+						err = s.SetMCPServers(id, map[string]agent.MCPServer{"papaya": {Type: "http", URL: "http://127.0.0.1:9/mcp", Headers: map[string]string{"Authorization": "Bearer [redacted]"}}})
 					default:
-						s.nextID++ // a request this adapter does not send (get_context_usage, mcp_status)
-						goto apply
+						goto apply // a request this adapter does not send (get_context_usage, mcp_status)
 					}
 					if err != nil {
 						t.Fatalf("%s seq %d %s: %v", f, l.Seq, sub, err)
 					}
 					{
 						w := c.take(t)
-						// the first recording was made by an earlier script that
-						// numbered its requests "r1"; the id is compared wherever
-						// the recording uses this adapter's own scheme
-						recID, _ := rec["request_id"].(string)
-						if w.ID != w.Line["request_id"] {
-							t.Errorf("%s seq %d %s: write id %q differs from the request id %v", f, l.Seq, sub, w.ID, w.Line["request_id"])
-						}
-						if strings.HasPrefix(recID, "h") && w.ID != recID {
+						// the write id and the request id are both the id the caller
+						// supplied (the outbox row's), here the recorded one
+						if w.ID != id || w.Line["request_id"] != rec["request_id"] {
 							t.Errorf("%s seq %d %s: id %q / %v, recorded %v", f, l.Seq, sub, w.ID, w.Line["request_id"], rec["request_id"])
 						}
 						if !reflect.DeepEqual(w.Line["request"], rec["request"]) {
@@ -159,10 +155,16 @@ func TestCommandsReproduceRecordings(t *testing.T) {
 							r.Answers[k] = v.(string)
 						}
 					}
-					if err := s.Respond(native, r); err != nil {
+					if stored[native] == "" {
+						t.Fatalf("%s seq %d: no stored id for agent request %s", f, l.Seq, native)
+					}
+					if err := s.Respond(stored[native], testProc, r); err != nil {
 						t.Fatalf("%s seq %d respond: %v", f, l.Seq, err)
 					}
 					w := c.take(t)
+					if w.ID != "resp:"+stored[native] {
+						t.Errorf("%s seq %d: response write id %q is not derived from the stored request id", f, l.Seq, w.ID)
+					}
 					if !reflect.DeepEqual(w.Line, rec) {
 						t.Errorf("%s seq %d: response\n got %v\nwant %v", f, l.Seq, w.Line, rec)
 					}
@@ -170,8 +172,14 @@ func TestCommandsReproduceRecordings(t *testing.T) {
 				}
 			}
 		apply:
-			if _, err := s.Apply(l); err != nil {
+			ups, err := s.Apply(l)
+			if err != nil {
 				t.Fatal(err)
+			}
+			for _, u := range ups {
+				if u.Request != nil && u.Request.Status == agent.ReqPending {
+					stored[u.Request.NativeID] = u.Request.ID
+				}
 			}
 			if len(c.writes) != 0 {
 				t.Fatalf("%s seq %d: Apply wrote %d lines; reading must never write", f, l.Seq, len(c.writes))
@@ -194,8 +202,14 @@ func feedUntil(t *testing.T, file, thread string, stop func(runner.Line, map[str
 	s := newSession(agent.Thread{ID: thread}, c)
 	var seq int64
 	for _, l := range load(t, file) {
-		if _, err := s.Apply(l); err != nil {
+		ups, err := s.Apply(l)
+		if err != nil {
 			t.Fatal(err)
+		}
+		for _, u := range ups {
+			if u.Request != nil && u.Request.Status == agent.ReqPending {
+				lastPending = u.Request.ID
+			}
 		}
 		seq = l.Seq
 		if stop != nil && stop(l, asMap(t, l.Line)) {
@@ -208,13 +222,27 @@ func feedUntil(t *testing.T, file, thread string, stop func(runner.Line, map[str
 	return s, c, seq
 }
 
+// lastPending is the stored id of the newest pending request seen by feedUntil.
+var lastPending string
+
 func isPermissionRequest(l runner.Line, m map[string]any) bool {
 	return l.Src == runner.SrcAgent && m["type"] == "control_request" && dig(m, "request", "subtype") == "can_use_tool"
 }
 
 func agentLine(seq int64, v any) runner.Line {
 	b, _ := json.Marshal(v)
-	return runner.Line{Seq: seq, Time: 1_700_000_100_000 + seq, Src: runner.SrcAgent, Line: b}
+	return runner.Line{Seq: seq, Time: 1_700_000_100_000 + seq, Src: runner.SrcAgent, Line: b, Proc: testProc}
+}
+
+// hubLine is a logged host line; written is the runner's record that it
+// reached the agent.
+func hubLine(seq int64, id string, v any) runner.Line {
+	b, _ := json.Marshal(v)
+	return runner.Line{Seq: seq, Time: 1_700_000_100_000 + seq, Src: runner.SrcHub, Line: b, ID: id, Proc: testProc}
+}
+
+func written(seq int64, id string) runner.Line {
+	return runnerEvent(seq, runner.Event{Event: runner.EventWritten, ID: id, Proc: testProc})
 }
 
 // A request that was withdrawn, or whose turn or process ended, must not be
@@ -229,8 +257,7 @@ func TestRespondRefusesClosedRequests(t *testing.T) {
 			return agentLine(seq, map[string]any{"type": "result", "subtype": "success", "is_error": false, "result": "x"})
 		},
 		"agent process exited": func(seq int64, native string) runner.Line {
-			b, _ := json.Marshal(map[string]any{"event": "exit", "reason": "exit", "code": 1})
-			return runner.Line{Seq: seq, Time: 1, Src: runner.SrcRunner, Line: b}
+			return runnerEvent(seq, runner.Event{Event: runner.EventExit, Proc: testProc, Reason: "exit", Code: 1})
 		},
 	}
 	for name, closer := range cases {
@@ -243,13 +270,14 @@ func TestRespondRefusesClosedRequests(t *testing.T) {
 				}
 				return false
 			})
+			storedID := lastPending
 			ups, err := s.Apply(closer(seq+1, native))
 			if err != nil {
 				t.Fatal(err)
 			}
 			cancelled := false
 			for _, u := range ups {
-				if u.RequestCancelled == native {
+				if u.RequestCancelled == storedID {
 					cancelled = true
 				}
 				if u.Item != nil && (u.Item.Status == agent.ItemWaiting || u.Item.Status == agent.ItemRunning) {
@@ -259,7 +287,7 @@ func TestRespondRefusesClosedRequests(t *testing.T) {
 			if !cancelled {
 				t.Errorf("the request was not reported cancelled: %+v", ups)
 			}
-			if err := s.Respond(native, agent.Response{Decision: agent.DecideAllow}); !errors.Is(err, ErrNoOpenRequest) {
+			if err := s.Respond(storedID, testProc, agent.Response{Decision: agent.DecideAllow}); !errors.Is(err, ErrNoOpenRequest) {
 				t.Errorf("Respond = %v, want ErrNoOpenRequest", err)
 			}
 			if len(c.writes) != 0 {
@@ -283,21 +311,27 @@ func TestRespondRejectsWrongShape(t *testing.T) {
 		}
 		return false
 	})
+	id := lastPending
+	_ = native
 	for _, bad := range []agent.Response{
 		{Answers: map[string]string{"q": "a"}},
 		{Decision: "approve"},
 		{},
 	} {
-		if err := s.Respond(native, bad); err == nil {
+		if err := s.Respond(id, testProc, bad); err == nil {
 			t.Errorf("Respond(%+v) was accepted", bad)
 		}
+	}
+	// the right request, named for another process: refused
+	if err := s.Respond(id, "run0.9", agent.Response{Decision: agent.DecideAllow}); !errors.Is(err, ErrNoOpenRequest) {
+		t.Errorf("a response for another process was accepted: %v", err)
 	}
 	if len(c.writes) != 0 {
 		t.Fatalf("refused responses wrote %d lines", len(c.writes))
 	}
 	// This recording's suggestions include session-scoped ones: allowed, and
 	// only those are sent back.
-	if err := s.Respond(native, agent.Response{Decision: agent.DecideAllowSession}); err != nil {
+	if err := s.Respond(id, testProc, agent.Response{Decision: agent.DecideAllowSession}); err != nil {
 		t.Fatalf("allow_session: %v", err)
 	}
 	w := c.take(t)
@@ -319,8 +353,25 @@ func TestRespondRejectsWrongShape(t *testing.T) {
 		}
 		return false
 	})
-	if err := s2.Respond(q, agent.Response{Decision: agent.DecideAllow}); err == nil {
-		t.Error("a question accepted a bare allow")
+	_ = q
+	qid := lastPending
+	for name, bad := range map[string]agent.Response{
+		"a bare allow":        {Decision: agent.DecideAllow},
+		"answers with deny":   {Decision: agent.DecideDeny, Answers: map[string]string{"Which colour do you choose?": "Red"}},
+		"answers with cancel": {Decision: agent.DecideCancel, Answers: map[string]string{"Which colour do you choose?": "Red"}},
+		"answers with allow":  {Decision: agent.DecideAllow, Answers: map[string]string{"Which colour do you choose?": "Red"}},
+		"nothing":             {},
+	} {
+		if err := s2.Respond(qid, testProc, bad); err == nil {
+			t.Errorf("a question accepted %s", name)
+		}
+	}
+	// refusing a question is a deny, never an allow
+	if err := s2.Respond(qid, testProc, agent.Response{Decision: agent.DecideDeny}); err != nil {
+		t.Fatalf("refusing a question: %v", err)
+	}
+	if got := dig(c2.take(t).Line, "response", "response", "behavior"); got != "deny" {
+		t.Errorf("a refused question was sent as %v", got)
 	}
 	var p string
 	s3, c3, _ := feedUntil(t, "testdata/08-plan.ndjson", "t_shape", func(l runner.Line, m map[string]any) bool {
@@ -330,85 +381,308 @@ func TestRespondRejectsWrongShape(t *testing.T) {
 		}
 		return false
 	})
-	if err := s3.Respond(p, agent.Response{Decision: agent.DecideAllowSession}); err == nil {
+	_ = p
+	pid := lastPending
+	if err := s3.Respond(pid, testProc, agent.Response{Decision: agent.DecideAllowSession}); err == nil {
 		t.Error("a plan accepted allow_session")
+	}
+	if len(c3.writes) != 0 {
+		t.Error("a refused plan response wrote a line")
+	}
+	// cancelling a plan refuses it and stops the turn
+	if err := s3.Respond(pid, testProc, agent.Response{Decision: agent.DecideCancel}); err != nil {
+		t.Fatalf("cancelling a plan: %v", err)
+	}
+	pw := c3.take(t)
+	if dig(pw.Line, "response", "response", "behavior") != "deny" || dig(pw.Line, "response", "response", "interrupt") != true {
+		t.Errorf("a cancelled plan must be deny with interrupt, got %v", dig(pw.Line, "response", "response"))
 	}
 	if len(c2.writes)+len(c3.writes) != 0 {
 		t.Error("refused responses wrote lines")
 	}
 }
 
-// A control request the agent refuses is reported as a failure and changes
-// nothing; a refused interrupt does not turn the turn's own ending into
-// "interrupted".
-func TestControlFailuresAreVisible(t *testing.T) {
+// newLive returns a session with a running process.
+func newLive(t *testing.T, thread string) (*session, *capture, func(runner.Line) []agent.Update) {
+	t.Helper()
 	c := &capture{}
-	s := newSession(agent.Thread{ID: "t_ctl"}, c)
-	hub := func(seq int64, v any) runner.Line {
-		b, _ := json.Marshal(v)
-		return runner.Line{Seq: seq, Time: seq, Src: runner.SrcHub, Line: b}
-	}
-	mustApply := func(l runner.Line) []agent.Update {
+	s := newSession(agent.Thread{ID: thread}, c)
+	apply := func(l runner.Line) []agent.Update {
 		u, err := s.Apply(l)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return u
 	}
-	if err := s.SetPermissionMode(agent.ModeSupervised); err != nil {
+	apply(runnerEvent(1, runner.Event{Event: runner.EventStart, Proc: testProc}))
+	return s, c, apply
+}
+
+// logAndWrite feeds the line the session just wrote back as a logged host
+// line, and, when delivered is true, the runner's "written" record.
+func logAndWrite(t *testing.T, c *capture, apply func(runner.Line) []agent.Update, seq int64, delivered bool) (write, []agent.Update) {
+	t.Helper()
+	w := c.take(t)
+	ups := apply(hubLine(seq, w.ID, w.Line))
+	if delivered {
+		ups = append(ups, apply(written(seq+1, w.ID))...)
+	}
+	return w, ups
+}
+
+func turnEnd(ups []agent.Update) *agent.TurnEnd {
+	for _, u := range ups {
+		if u.TurnEnd != nil {
+			return u.TurnEnd
+		}
+	}
+	return nil
+}
+
+// A control request the agent refuses is reported as a failure and changes
+// nothing; a success that does not name the mode is reported unverified.
+func TestControlOutcomes(t *testing.T) {
+	s, c, apply := newLive(t, "t_ctl")
+	if err := s.SetPermissionMode("o_1", agent.ModeSupervised); err != nil {
 		t.Fatal(err)
 	}
-	w := c.take(t)
-	b, _ := json.Marshal(w.Line)
-	mustApply(runner.Line{Seq: 1, Time: 1, Src: runner.SrcHub, Line: b})
-	ups := mustApply(agentLine(2, map[string]any{"type": "control_response", "response": map[string]any{"subtype": "error", "request_id": w.ID, "error": "mode is locked by policy"}}))
-	if len(ups) != 1 || ups[0].Control == nil || ups[0].Control.OK || ups[0].Control.Subtype != "set_permission_mode" || !strings.Contains(ups[0].Control.Error, "locked") {
+	w, _ := logAndWrite(t, c, apply, 2, true)
+	if w.ID != "o_1" || w.Line["request_id"] != "o_1" {
+		t.Fatalf("the caller's id must be the write id and the request id, got %q / %v", w.ID, w.Line["request_id"])
+	}
+	ups := apply(agentLine(4, map[string]any{"type": "control_response", "response": map[string]any{"subtype": "error", "request_id": "o_1", "error": "mode is locked by policy"}}))
+	if len(ups) != 1 || ups[0].Control == nil || ups[0].Control.OK || ups[0].Control.Verified || ups[0].Control.Subtype != "set_permission_mode" || !strings.Contains(ups[0].Control.Error, "locked") {
 		t.Fatalf("a refused mode change must be one failed ControlOutcome and nothing else, got %+v", ups)
 	}
-	// a second response for the same id changes nothing
-	if ups := mustApply(agentLine(3, map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success", "request_id": w.ID, "response": map[string]any{"mode": "default"}}})); len(ups) != 0 {
+	if ups := apply(agentLine(5, map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success", "request_id": "o_1", "response": map[string]any{"mode": "default"}}})); len(ups) != 0 {
 		t.Errorf("a late duplicate response produced %+v", ups)
 	}
 
-	mustApply(hub(4, map[string]any{"type": "user", "uuid": "u-1", "message": map[string]any{"role": "user", "content": "go"}}))
-	if err := s.Interrupt(); err != nil {
+	// success without a recognised mode: OK, but not verified, and no mode change
+	if err := s.SetPermissionMode("o_2", agent.ModeAuto); err != nil {
 		t.Fatal(err)
 	}
-	wi := c.take(t)
-	bi, _ := json.Marshal(wi.Line)
-	mustApply(runner.Line{Seq: 5, Time: 5, Src: runner.SrcHub, Line: bi})
-	mustApply(agentLine(6, map[string]any{"type": "control_response", "response": map[string]any{"subtype": "error", "request_id": wi.ID, "error": "nothing to interrupt"}}))
-	end := mustApply(agentLine(7, map[string]any{"type": "result", "subtype": "success", "is_error": false, "result": "done"}))
-	last := end[len(end)-1]
-	if last.TurnEnd == nil || last.TurnEnd.Status != agent.RunCompleted {
-		t.Errorf("after a refused interrupt a successful turn must end completed, got %+v", last.TurnEnd)
+	logAndWrite(t, c, apply, 6, true)
+	ups = apply(agentLine(8, map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success", "request_id": "o_2", "response": map[string]any{}}}))
+	if len(ups) != 1 || ups[0].Control == nil || !ups[0].Control.OK || ups[0].Control.Verified {
+		t.Fatalf("a success that names no mode must be OK and unverified with no mode update, got %+v", ups)
+	}
+	// success naming the mode: verified, and the mode is reported
+	if err := s.SetPermissionMode("o_3", agent.ModeAuto); err != nil {
+		t.Fatal(err)
+	}
+	logAndWrite(t, c, apply, 9, true)
+	ups = apply(agentLine(11, map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success", "request_id": "o_3", "response": map[string]any{"mode": "auto"}}}))
+	if len(ups) != 2 || !ups[0].Control.Verified || ups[1].Thread == nil || *ups[1].Thread.PermMode != agent.ModeAuto {
+		t.Fatalf("a confirmed mode change: %+v", ups)
+	}
+	if err := s.SetModel("o_4", "default"); err == nil || len(c.writes) != 0 {
+		t.Error("\"default\" was sent as a model id")
 	}
 }
 
-// After replaying a log, new commands continue the id sequence instead of
-// reusing ids the runner has already seen.
-func TestCommandIDsContinueAfterReplay(t *testing.T) {
-	s, c, _ := feedUntil(t, "testdata/06-live-settings.ndjson", "t_ids", nil)
-	if err := s.SetModel("opus"); err != nil {
+// How a turn ends is decided by what the agent confirmed, in order.
+func TestInterruptOutcomes(t *testing.T) {
+	user := func(id string) map[string]any {
+		return map[string]any{"type": "user", "uuid": id, "message": map[string]any{"role": "user", "content": "go"}}
+	}
+	ok := func(id string) runner.Line {
+		return agentLine(50, map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success", "request_id": id, "response": map[string]any{"still_queued": []any{}}}})
+	}
+	refused := func(id string) runner.Line {
+		return agentLine(51, map[string]any{"type": "control_response", "response": map[string]any{"subtype": "error", "request_id": id, "error": "nothing to interrupt"}})
+	}
+	result := func(subtype string, isErr bool) runner.Line {
+		return agentLine(60, map[string]any{"type": "result", "subtype": subtype, "is_error": isErr, "result": "done"})
+	}
+	open := func(t *testing.T) (*session, *capture, func(runner.Line) []agent.Update) {
+		s, c, apply := newLive(t, "t_int")
+		apply(hubLine(2, "u-1", user("u-1")))
+		apply(written(3, "u-1"))
+		if err := s.Interrupt("o_i"); err != nil {
+			t.Fatal(err)
+		}
+		logAndWrite(t, c, apply, 4, true)
+		return s, c, apply
+	}
+	t.Run("confirmed, then the result", func(t *testing.T) {
+		_, _, apply := open(t)
+		apply(ok("o_i"))
+		if e := turnEnd(apply(result("error_during_execution", true))); e == nil || e.Status != agent.RunInterrupted {
+			t.Errorf("got %+v, want interrupted", e)
+		}
+	})
+	t.Run("refused, then a successful result", func(t *testing.T) {
+		_, _, apply := open(t)
+		apply(refused("o_i"))
+		if e := turnEnd(apply(result("success", false))); e == nil || e.Status != agent.RunCompleted {
+			t.Errorf("got %+v, want completed", e)
+		}
+	})
+	t.Run("a successful result arrives before the refusal", func(t *testing.T) {
+		_, _, apply := open(t)
+		if e := turnEnd(apply(result("success", false))); e == nil || e.Status != agent.RunCompleted {
+			t.Errorf("got %+v, want completed: an unanswered interrupt must not relabel the turn", e)
+		}
+		if ups := apply(refused("o_i")); len(ups) != 1 || ups[0].Control == nil || ups[0].Control.OK {
+			t.Errorf("the late refusal must still be reported: %+v", ups)
+		}
+	})
+	t.Run("a late confirmation does not mark the next turn", func(t *testing.T) {
+		_, _, apply := open(t)
+		apply(result("success", false))
+		apply(hubLine(70, "u-2", user("u-2")))
+		apply(written(71, "u-2"))
+		apply(ok("o_i")) // confirms the interrupt of the previous turn
+		if e := turnEnd(apply(result("success", false))); e == nil || e.Status != agent.RunCompleted {
+			t.Errorf("got %+v: an interrupt issued in one turn marked the next", e)
+		}
+	})
+	t.Run("logged but never written", func(t *testing.T) {
+		s, c, apply := newLive(t, "t_int2")
+		apply(hubLine(2, "u-1", user("u-1")))
+		apply(written(3, "u-1"))
+		if err := s.Interrupt("o_i"); err != nil {
+			t.Fatal(err)
+		}
+		logAndWrite(t, c, apply, 4, false) // logged only
+		if e := turnEnd(apply(result("success", false))); e == nil || e.Status != agent.RunCompleted {
+			t.Errorf("got %+v: an interrupt that never reached the agent ended the turn as interrupted", e)
+		}
+	})
+}
+
+// A response the hub logged is not a response the agent received. Until the
+// runner reports it written the request stays pending; if the process ends
+// first, the request is closed as cancelled, never as resolved.
+func TestLoggedOnlyResponseIsNotDelivered(t *testing.T) {
+	var native string
+	s, c, seq := feedUntil(t, "testdata/02-approve.ndjson", "t_logged", func(l runner.Line, m map[string]any) bool {
+		if isPermissionRequest(l, m) {
+			native = m["request_id"].(string)
+			return true
+		}
+		return false
+	})
+	id := lastPending
+	if err := s.Respond(id, testProc, agent.Response{Decision: agent.DecideAllow}); err != nil {
 		t.Fatal(err)
 	}
 	w := c.take(t)
-	seen := map[string]bool{}
-	for _, l := range load(t, "testdata/06-live-settings.ndjson") {
-		if l.Src == runner.SrcHub {
-			if id, ok := asMap(t, l.Line)["request_id"].(string); ok {
-				seen[id] = true
-			}
+	ups, _ := s.Apply(hubLine(seq+1, w.ID, w.Line))
+	for _, u := range ups {
+		if u.Request != nil || u.Item != nil || u.Run != nil {
+			t.Fatalf("a logged-only response changed state: %+v", u)
 		}
 	}
-	if len(seen) < 5 {
-		t.Fatalf("recording has only %d host requests", len(seen))
+	if s.byID[id] == nil || s.byID[id].Status != agent.ReqPending || s.requests[native] == nil {
+		t.Fatal("the request is no longer pending after a logged-only response")
 	}
-	if seen[w.ID] {
-		t.Errorf("new command reused id %s from the replayed log", w.ID)
+	ups, _ = s.Apply(runnerEvent(seq+2, runner.Event{Event: runner.EventWriteFailed, ID: w.ID, Proc: testProc, Error: "broken pipe"}))
+	if len(ups) != 0 {
+		t.Errorf("write_failed alone produced %+v", ups)
 	}
-	if w.ID != fmt.Sprintf("h%d", len(seen)+1) {
-		t.Errorf("new id %s, want h%d", w.ID, len(seen)+1)
+	ups, _ = s.Apply(runnerEvent(seq+3, runner.Event{Event: runner.EventExit, Proc: testProc, Reason: "write_failed", Code: -1}))
+	cancelled, resolved := false, false
+	for _, u := range ups {
+		if u.RequestCancelled == id {
+			cancelled = true
+		}
+		if u.Request != nil && u.Request.Status == agent.ReqResolved {
+			resolved = true
+		}
+	}
+	if !cancelled || resolved {
+		t.Errorf("after the process ended the request must be cancelled and never resolved (cancelled=%v resolved=%v)", cancelled, resolved)
+	}
+	if e := turnEnd(ups); e == nil || e.Status != agent.RunFailed {
+		t.Errorf("the open turn must end failed, got %+v", e)
+	}
+}
+
+// The agent reuses its request ids. A decision made for an earlier request
+// must never answer a later one that carries the same native id, in the same
+// process or in a replacement process.
+func TestOldDecisionCannotAnswerReplacement(t *testing.T) {
+	req := func(tool string) map[string]any {
+		return map[string]any{"type": "control_request", "request_id": "same", "request": map[string]any{"subtype": "can_use_tool", "tool_name": "Bash", "input": map[string]any{"command": tool}, "tool_use_id": "toolu_" + tool}}
+	}
+	pending := func(ups []agent.Update) string {
+		for _, u := range ups {
+			if u.Request != nil && u.Request.Status == agent.ReqPending {
+				return u.Request.ID
+			}
+		}
+		t.Fatal("no pending request")
+		return ""
+	}
+	t.Run("same process", func(t *testing.T) {
+		s, c, apply := newLive(t, "t_old")
+		first := pending(apply(agentLine(10, req("one"))))
+		apply(agentLine(11, map[string]any{"type": "control_cancel_request", "request_id": "same"}))
+		second := pending(apply(agentLine(12, req("two"))))
+		if first == second {
+			t.Fatal("two requests share a stored id")
+		}
+		if err := s.Respond(first, testProc, agent.Response{Decision: agent.DecideAllow}); !errors.Is(err, ErrNoOpenRequest) {
+			t.Errorf("the old decision was accepted: %v", err)
+		}
+		if len(c.writes) != 0 {
+			t.Fatalf("the old decision wrote %d lines", len(c.writes))
+		}
+		if err := s.Respond(second, testProc, agent.Response{Decision: agent.DecideDeny}); err != nil {
+			t.Fatal(err)
+		}
+		w := c.take(t)
+		if w.ID != "resp:"+second || dig(w.Line, "response", "response", "toolUseID") != "toolu_two" {
+			t.Errorf("the new decision did not answer the new request: %q %v", w.ID, w.Line)
+		}
+	})
+	t.Run("replacement process", func(t *testing.T) {
+		s, c, apply := newLive(t, "t_old2")
+		first := pending(apply(agentLine(10, req("one"))))
+		apply(runnerEvent(11, runner.Event{Event: runner.EventExit, Proc: testProc, Reason: "idle"}))
+		if !s.IdleOK() {
+			t.Error("not idle after the process ended")
+		}
+		apply(runnerEvent(12, runner.Event{Event: runner.EventStart, Proc: "run2.1"}))
+		l := agentLine(13, req("two"))
+		l.Proc = "run2.1"
+		second := pending(apply(l))
+		for _, proc := range []string{testProc, "run2.1"} {
+			if err := s.Respond(first, proc, agent.Response{Decision: agent.DecideAllow}); !errors.Is(err, ErrNoOpenRequest) {
+				t.Errorf("the old decision was accepted for process %s: %v", proc, err)
+			}
+		}
+		if err := s.Respond(second, testProc, agent.Response{Decision: agent.DecideAllow}); !errors.Is(err, ErrNoOpenRequest) {
+			t.Errorf("a decision naming the old process answered the new request: %v", err)
+		}
+		if len(c.writes) != 0 {
+			t.Fatalf("refused decisions wrote %d lines", len(c.writes))
+		}
+		if err := s.Respond(second, "run2.1", agent.Response{Decision: agent.DecideAllow}); err != nil {
+			t.Fatal(err)
+		}
+		c.take(t)
+	})
+}
+
+// Command identity belongs to the caller (the outbox), never to a counter in
+// the session: a command committed but not yet logged cannot collide with one
+// issued after a replay.
+func TestCommandIdentityIsTheCallers(t *testing.T) {
+	s, c, _ := feedUntil(t, "testdata/06-live-settings.ndjson", "t_ids", nil)
+	for _, id := range []string{"o_committed_not_logged", "o_next"} {
+		if err := s.SetModel(id, "opus"); err != nil {
+			t.Fatal(err)
+		}
+		w := c.take(t)
+		if w.ID != id || w.Line["request_id"] != id {
+			t.Errorf("id %q became write %q / request %v", id, w.ID, w.Line["request_id"])
+		}
+	}
+	if err := s.Interrupt(""); err == nil || len(c.writes) != 0 {
+		t.Error("a command without an id was written")
 	}
 }
 
@@ -446,6 +720,7 @@ func TestIDsAreScopedToThread(t *testing.T) {
 	// the same native request id on two different lines of one thread
 	s := newSession(agent.Thread{ID: "t_c"}, nopWriter{})
 	req := map[string]any{"type": "control_request", "request_id": "same", "request": map[string]any{"subtype": "can_use_tool", "tool_name": "Bash", "input": map[string]any{"command": "x"}, "tool_use_id": "toolu_1"}}
+	s.Apply(runnerEvent(1, runner.Event{Event: runner.EventStart, Proc: testProc}))
 	u1, _ := s.Apply(agentLine(10, req))
 	s.Apply(agentLine(11, map[string]any{"type": "control_cancel_request", "request_id": "same"}))
 	u2, _ := s.Apply(agentLine(12, req))
@@ -514,12 +789,12 @@ func TestWriterFailureIsReturned(t *testing.T) {
 	boom := errors.New("runner gone")
 	s := newSession(agent.Thread{ID: "t"}, &capture{fail: boom})
 	for name, err := range map[string]error{
-		"initialize": s.Initialize(agent.LaunchOptions{}),
+		"initialize": s.Initialize("o1", agent.LaunchOptions{}),
 		"start":      s.StartTurn(agent.TurnInput{MessageID: "u", Text: "x"}),
 		"steer":      s.Steer(agent.TurnInput{MessageID: "u2", Text: "x"}),
-		"interrupt":  s.Interrupt(),
-		"model":      s.SetModel("opus"),
-		"mode":       s.SetPermissionMode(agent.ModeAuto),
+		"interrupt":  s.Interrupt("o2"),
+		"model":      s.SetModel("o3", "opus"),
+		"mode":       s.SetPermissionMode("o4", agent.ModeAuto),
 	} {
 		if !errors.Is(err, boom) {
 			t.Errorf("%s: %v, want the writer's error", name, err)
@@ -564,5 +839,12 @@ func TestInlineBudget(t *testing.T) {
 		if !strings.Contains(text, "/home/dev/att/"+n+".png") {
 			t.Errorf("attachment %s lost its path line", n)
 		}
+	}
+	// text alone over the budget: refused, nothing written
+	if err := s.StartTurn(agent.TurnInput{MessageID: "u2", Text: strings.Repeat("x", agent.MaxInlineEncodedSize+1)}); err == nil {
+		t.Error("an over-budget text message was accepted")
+	}
+	if len(c.writes) != 0 {
+		t.Error("an over-budget message was written")
 	}
 }
