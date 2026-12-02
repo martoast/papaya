@@ -10,6 +10,7 @@ QA tracking starts at `7063cc1`. States track package review progress, including
 | P0.4 | not started |
 | B1 | accepted |
 | B2 | accepted |
+| Runner stop and List fix | accepted |
 | Runner client | changes requested |
 | B3 | accepted |
 | B4 | accepted |
@@ -106,3 +107,5 @@ UI [`655f69e`](chat-ui-655f69e.md) is accepted for U1–U7 against the wire cont
 U1–U7 merged in `5505a1b` at accepted SHA `655f69e`, with an identical web tree. The merged Go build, fixture validation and architecture checks pass as reported. Merged-branch unit and browser results are pending. The real B7 session cookie, reconnect, approval and status-frame flows, and manual 200% browser zoom remain pilot checks. B7 and the runner client are under revision. B8 awaits submission after B7.
 
 B7 [`974546e`](chat-core-b7-974546e.md) remains under changes requested. The outstanding issues are already-authorized decisions after a failed quarantine bump, stale identity refresh overwriting quarantine, and expiry after SQLite's early transaction check.
+
+Runner stop and read-only List fix [`a30b8a1`](chat-infra-b2fix2-a30b8a1.md) is accepted. Runner client [`24c7502`](chat-infra-runner-client-24c7502.md) needs changes to response correlation, checked SSH acquisition, and missing-runner classification.
