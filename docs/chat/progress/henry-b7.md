@@ -649,9 +649,9 @@ gofmt and vet clean each time.
   until that is proven end to end.
 - Terminal tabs still dial without the verifier (unchanged by design); a
   changed endpoint is noticed for them only by re-verification.
-- A decision whose caller was built before a quarantine whose bump failed can
-  still commit (the version did not move); every authority built after the
-  write side was taken sees the latch.
+- (Closed by the fourth revision, finding 1: a decision whose caller was
+  built before a quarantine whose bump failed can no longer commit; the
+  commit gate refuses it.)
 - A quarantine on mismatch marks the dialled host; other aliases of the same
   node stay trusted (their names still reach the verified node).
 - Sessions are still in memory (a restart ends them all).
@@ -660,3 +660,135 @@ gofmt and vet clean each time.
   the runner client must accept a `*TargetConn` (or dial through
   `Chat.DialTarget`) rather than a `runner.Target{Host}`, since
   `Thread.Machine` is now an identity key.
+
+## Fourth revision, answering reviews/chat-core-b7-974546e.md
+
+Every interleaving the review names is a test that holds the system at that
+point with hooks and channels (no sleeps). Each fix was undone alone and its
+tests failed (see "Commands and results").
+
+| Finding | Change | Tests |
+|---|---|---|
+| 1. A failed quarantine bump leaves decisions already authorised able to commit | `threads.Config.CommitGate func(ctx) (release func(), ok bool)`. The manager calls it immediately before `Store.CommitBatch` for every batch that carries ExpectPolicy (a mutating command's batch; a creation's announcement) and holds it until CommitBatch returns (release in a defer). `ok == false`: nothing written, no receipt, Ack `forbidden` "approvals are paused; try again" (a creation fails as forbidden); the request stays pending. Nil gate: as before. The hub supplies `Chat.CommitGate`: the policy gate's READ side; latch set or chat closed: released, not ok. Every transition (quarantine included) takes the WRITE side. A creation already holds the read side across its claim and creation; it marks its context (`withReadSideHeld`) so the gate checks the latch without locking again (RWMutex is not reentrant; a waiting writer would deadlock a second read lock). | httpapi: TestAnApprovalHeldBeforeTheGateDiesWithAFailedQuarantine (approval held after its decision check and before the gate; quarantine with an injected bump failure, version unchanged; released: pending, no receipt, no respond row), TestACommitHoldingTheGateFinishesBeforeAQuarantine (approval held inside CommitBatch with the gate held; the quarantine queues on the write side and has done nothing; released: the commit succeeds, and at the quarantine's bump the answer is already stored), TestALatchClearedAfterRecoveryLetsANewCallerCommit (persistence restored: the quarantine is recorded, the admin accepts, a new caller commits); threads: TestTheCommitGateFencesEveryCommandCommit (the gate is held across every command commit, never asked for the agent's progress, a refusal writes nothing) |
+| 2. An in-flight refresh can silently clear quarantine | Each identity record has an in-memory generation (`Chat.recGen`, guarded by `recMu`), raised by every write and every transition of it (a quarantine raises it even when nothing could be persisted). A verification snapshots record and generation, does its remote lookup outside the gate, then saves only if both are unchanged (`saveRecordIf`); otherwise its answer is discarded. A refresh saves under the write side. `Changed` is left only by the acceptance route: no verification result (periodic, on demand, after the machines are saved, matching or not) writes over it. A latched host (quarantine not recorded) is never lifted by a matching verification any more: a verification records the quarantine again, then the admin accepts. The acceptance looks up outside the gate, then under the write side authorises (coded refusals: 403 `needs_session`, 403 `worker`, 403 `forbidden`), re-checks every snapshot (409 `forbidden` when one moved), bumps the version first (503 when it cannot: nothing changed), saves, lifts the latch, audits. | httpapi: TestAStaleVerificationCannotClearAQuarantine (a healthy periodic verification held after its lookup and before its save; a dial mismatch quarantines the same host; released: the record is still Changed, approvals paused, no mint), TestOnlyAnAcceptanceClearsAQuarantine (matching verifications on demand and periodic leave Changed; acceptance refused without a session (`needs_session`), from a node among the new identities (`worker`), with the bump failing (503); then accepted: Changed cleared, version raised, approvals back) |
+| 3. SQLite can cross the session deadline inside the transaction | The first check stays; a second check of `NotAfter` against the store clock runs immediately before `tx.Commit()`, after every query and write of the batch; on expiry the deferred Rollback undoes everything and the batch is `ErrExpired`. It is documented as the last cancellable point before the database commit itself. memstore: the same second check after all validation, immediately before the apply. | store: TestNotAfterIsCheckedAgainJustBeforeTheCommit (a clock before the deadline on its first read and after it on its second: ErrExpired; no item, no new request, no answer, no run, no events, no new outbox row, no outbox state change, no receipt, no audit, thread row unchanged (patch, runner seq, last seq), policy unchanged, event sequence not consumed; both reads before the deadline: it commits); memstore: TestNotAfterIsCheckedAgainJustBeforeTheApply |
+
+**The commit gate.** Linearisation point of a decision's commit against the
+policy: the acquisition of the gate's read side in `Chat.CommitGate`. A
+transition holds the write side across its latch, bump and change, so it is
+entirely before the commit's gate (the commit is refused by the latch, or by
+ExpectPolicy when the bump succeeded) or entirely after the commit returned.
+
+**Lock order.** Unchanged at the top: the policy gate before any
+per-socket, per-subscription, session, latch, identity or claim-journal
+lock; the write side never requested while the read side is held. Added:
+- The manager calls the gate holding none of its own locks: an actor's
+  goroutine holds no mutex at its commit (the handoff mutex is taken only
+  briefly elsewhere), and `Manager.mu` is never held across a commit.
+  No transition waits on the manager or on an actor, and no holder of the
+  read side waits on an actor (Do and Subscribe are always called without
+  the gate), so an actor waiting for the gate blocks nobody who holds it.
+- `recMu` comes after the gate (either side, or none) and before `ids.mu`
+  and the settings store's own lock; it is never held while the gate is
+  requested.
+
+**Bound.** The gate is held across a database commit. A transition waits at
+most for the commits that already hold the read side when it asks, each
+bounded by the store's commit time (SQLite: its writer lock and an fsync);
+readers that arrive after it wait for it (sync.RWMutex). An actor waiting
+for the gate waits at most for one transition.
+
+**Writers of identity records, audited** (all in `internal/httpapi`, all
+through `saveRecordIf`, which raises the generation):
+- First identification of a host with no record (`verifyHost`, verifyNew;
+  inline, possibly under the read side): create-only, under `recMu`, against
+  its snapshot; discarded if a record appeared.
+- Refresh of a record that still answers the same (`verifyHost`,
+  verifyAgain: the periodic ticker, the kick after `PUT /api/setup/machines`,
+  `POST /api/chat/machines/verify`): under the write side, against its
+  snapshot; never over a Changed or latched record.
+- Quarantine on a verification mismatch (`verifyHost`) and on a dial
+  mismatch (`dialTarget`): `quarantine` under the write side re-reads the
+  record; if it was meanwhile accepted as another identity the stale
+  evidence is discarded, if already Changed nothing is done, otherwise the
+  latch and the generation go up first and the CURRENT record is saved
+  Changed after the bump.
+- Acceptance (`acceptIdentities`): lookup outside the gate, then the write
+  side, snapshot re-check, bump first, save.
+- No other writer: settings updates are read-modify-write under the
+  settings store's lock, so other setup routes never rewrite the records.
+
+**Existing tests changed.** One encoded an interleaving the fence now
+forbids: TestADecisionHeldBeforeItsCommitDiesWithTheAuthority (second
+revision) held the decision INSIDE `CommitBatch` and ran a revocation
+there; with the commit gate that point is inside the fence, where the
+revocation waits for the commit to return (the test deadlocked). It now
+holds the decision just before the gate, the last point a revocation can
+land before the commit; its assertions are unchanged. Fixture additions:
+the manager gets the hub's `CommitGate` (as `OpenChat` wires it), and the
+periodic verifier's ticker is reachable (`verifyTicks`); the threads harness
+can carry a `commitGate`.
+
+**Changes outside the B7 packages.** `internal/store/sqlite.go` (the second
+NotAfter check), `internal/threads/memstore/memstore.go` (the same),
+`internal/threads/{manager,commands,batch}.go` (`CommitGate`,
+`gatedCommit`, `msgPaused`). The spec named `CommitGate func() (release,
+ok)`; it takes a context so a creation, which already holds the read side,
+can say so.
+
+### Commands and results (fourth revision)
+
+Only the shared container form (`flock ... golang:1.26 ...`), load checked
+before each run. Narrow `-run` while iterating.
+
+The first full httpapi run with the gate deadlocked in
+TestADecisionHeldBeforeItsCommitDiesWithTheAuthority (see "Existing tests
+changed"); after moving its hold point, every package passed.
+
+Undo checks, each fix removed alone, narrow `-run` of its tests, every one
+exit 1, and passing again once restored:
+- the latch check in `Chat.CommitGate`: TestAnApprovalHeldBeforeTheGateDiesWithAFailedQuarantine (the approval committed);
+- the read side in `Chat.CommitGate`: TestACommitHoldingTheGateFinishesBeforeAQuarantine;
+- the gate call in `gatedCommit`: TestTheCommitGateFencesEveryCommandCommit;
+- the snapshot check in `saveRecordIf`: TestAStaleVerificationCannotClearAQuarantine (the stale verification wrote over the quarantine);
+- the "Changed is left only by acceptance" branch of `verifyHost`: TestOnlyAnAcceptanceClearsAQuarantine;
+- the second NotAfter check in SQLite: TestNotAfterIsCheckedAgainJustBeforeTheCommit;
+- the same in memstore: TestNotAfterIsCheckedAgainJustBeforeTheApply.
+
+200 runs under `-race` of every new interleaving test (and the moved
+second-revision test): httpapi, threads, store, memstore all ok. Then the
+full command three times in a row, gofmt and vet clean each time:
+
+```
+ok  github.com/martoast/papaya/internal/httpapi
+ok  github.com/martoast/papaya/internal/hub
+ok  github.com/martoast/papaya/internal/setup
+ok  github.com/martoast/papaya/internal/tsnode
+ok  github.com/martoast/papaya/internal/threads
+ok  github.com/martoast/papaya/internal/threads/memstore
+ok  github.com/martoast/papaya/internal/store
+ok  github.com/martoast/papaya/internal/sshx
+ok  github.com/martoast/papaya/internal/agent
+ok  github.com/martoast/papaya/internal/agent/claude
+ok  github.com/martoast/papaya/internal/config
+ok  github.com/martoast/papaya/cmd/papaya
+ok  github.com/martoast/papaya/test/arch
+ok  github.com/martoast/papaya/test
+ok  github.com/martoast/papaya/test/fakeagent
+```
+
+**Limits that remain.** As in the third revision, less the one finding 1
+closes:
+- No `TargetDialer` is wired in `cmd/papaya`: `DialTarget` refuses on a
+  real hub, as does the built-in account resolver.
+- Terminal tabs still dial without the verifier.
+- A quarantine on mismatch marks the dialled host; other aliases of the
+  same node stay trusted.
+- Sessions are in memory (a restart ends them all); record generations are
+  in memory too, which is enough because no verification survives a restart.
+- While the latch holds, every mutating chat command is refused, not only
+  approvals (the gate cannot tell them apart); it lifts once the quarantine
+  is recorded.
+- An acceptance of several machines whose saves fail partway leaves the
+  ones already saved accepted (the version has moved; the answer is 503).
+- Contract requests unchanged from the third revision.
