@@ -2,6 +2,7 @@ package httpapi_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"runtime"
@@ -156,4 +157,93 @@ func TestACommitHoldingTheGateFinishesBeforeAQuarantine(t *testing.T) {
 	require.Equal(t, http.StatusOK, <-done)
 	require.True(t, <-answeredAtBump, "the quarantine's bump came after the commit returned")
 	require.True(t, f.recorded(spareHost).Changed, "and the quarantine then proceeded")
+}
+
+// ---- finding 2: a verification in flight cannot clear a quarantine ----
+
+// The reviewer's interleaving: a healthy periodic verification of spare is
+// held after its remote lookup, before its save; meanwhile a dial finds
+// spare answering as another node and quarantines it (recorded, a policy
+// transition); then the old verification is released. Its answer is stale
+// (the record's generation moved) and is discarded: the stored record is
+// still Changed, approvals stay paused.
+func TestAStaleVerificationCannotClearAQuarantine(t *testing.T) {
+	f := newChatFix(t, fixOpts{})
+	held := newGateOnce()
+	httpapi.SetBeforeIDSave(f.chat, func(h string) {
+		if h == spareHost {
+			held.pass()
+		}
+	})
+	release := held.releaseOnTestEnd(t)
+	phone := f.bootstrap()
+	f.verifyAll(phone)
+	require.Equal(t, agent.ApprovalHere, f.approval(rootPhone, phone))
+
+	held.armed.Store(true)
+	f.verifyTicks <- f.clock.Now() // the periodic pass
+	<-held.entered                 // spare answered as recorded; not saved yet
+	p := f.policy()
+	f.ident.set(spareHost, "nImposter")
+	code, body, _ := f.call(rootPhone, "POST", "/api/threads", map[string]string{"machine": "spare", "cwd": "/w", "agent": "claude"}, phone)
+	require.Equalf(t, http.StatusConflict, code, "%s", body)
+	require.True(t, f.recorded(spareHost).Changed, "the dial quarantined it")
+	require.Greater(t, f.policy(), p)
+	release()
+	// The verifier takes the next tick only once the held pass returned.
+	f.verifyTicks <- f.clock.Now()
+
+	require.True(t, f.recorded(spareHost).Changed, "the stale verification wrote over the quarantine")
+	require.Equal(t, "nSpare", f.recorded(spareHost).NodeID)
+	require.Equal(t, agent.ApprovalPaused, f.approval(rootPhone, phone), "approvals stay paused")
+	require.False(t, f.mayMint(rootPhone))
+}
+
+// A verification that finds a quarantined machine answering as recorded
+// again, on demand or periodic, never clears Changed. Only the admin's
+// acceptance does, as a policy transition (the version first; refused, with
+// a code, without an approving session or from one of the machines being
+// accepted; nothing changed when the version cannot move).
+func TestOnlyAnAcceptanceClearsAQuarantine(t *testing.T) {
+	f := newChatFix(t, fixOpts{})
+	phone := f.bootstrap()
+	f.verifyAll(phone)
+	f.ident.set(spareHost, "nImposter")
+	f.verifyAll(phone)
+	require.True(t, f.recorded(spareHost).Changed)
+
+	f.ident.set(spareHost, "nSpare") // answers as recorded again
+	f.verifyAll(phone)
+	f.verifyTicks <- f.clock.Now()
+	f.verifyTicks <- f.clock.Now() // the first periodic pass has returned
+	require.True(t, f.recorded(spareHost).Changed, "a matching verification cleared the quarantine")
+	require.Equal(t, agent.ApprovalPaused, f.approval(rootPhone, phone))
+
+	accept := map[string]any{"accept": []string{spareHost}}
+	refused := func(cookie string, status int, wantCode string) {
+		t.Helper()
+		code, body, _ := f.call(rootPhone, "POST", "/api/chat/machines/verify", accept, cookie)
+		require.Equalf(t, status, code, "%s", body)
+		if wantCode != "" {
+			var out map[string]string
+			require.NoError(t, json.Unmarshal(body, &out))
+			require.Equal(t, wantCode, out["code"])
+			require.NotEmpty(t, out["error"])
+		}
+		require.True(t, f.recorded(spareHost).Changed, "a refused acceptance changed the record")
+	}
+	refused("", http.StatusForbidden, "needs_session")
+	f.ident.set(spareHost, rootPhone.node) // the caller's own node would become a worker
+	refused(phone, http.StatusForbidden, "worker")
+	f.ident.set(spareHost, "nSpare")
+	f.db.setHooks(nil, nil, errors.New("fake: disk full"))
+	refused(phone, http.StatusServiceUnavailable, "")
+	f.db.setHooks(nil, nil, nil)
+
+	p := f.policy()
+	code, body, _ := f.call(rootPhone, "POST", "/api/chat/machines/verify", accept, phone)
+	require.Equalf(t, http.StatusOK, code, "%s", body)
+	require.False(t, f.recorded(spareHost).Changed)
+	require.Greater(t, f.policy(), p, "an acceptance is a policy transition")
+	require.Equal(t, agent.ApprovalHere, f.approval(rootPhone, phone))
 }

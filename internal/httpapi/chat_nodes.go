@@ -178,13 +178,85 @@ func (s *Server) identify(ctx context.Context, h string) (setup.MachineID, error
 		VerifiedAt: now, FirstAt: now}, nil
 }
 
+// Writers of identity records (reviews/chat-core-b7-974546e.md finding 2).
+//
+// A verification looks a host up remotely, which takes time, and must not
+// then write an answer that is stale: a quarantine that landed meanwhile
+// would be overwritten. So every record carries an in-memory generation
+// (Chat.recGen), raised by every write of it and by every transition of it
+// (a quarantine raises it even when nothing could be recorded: the latch is
+// its state then). A writer snapshots the record and its generation before
+// the lookup (snapRecord), looks up OUTSIDE the gate, then saves only if the
+// record and its generation are still what it saw (saveRecordIf); otherwise
+// its answer is discarded. A record marked Changed (quarantined after a
+// mismatch) is left only by the admin's acceptance, a policy transition;
+// no verification result, matching or not, ever writes over it.
+//
+// The writers: the first identification of a host with no record (inline,
+// verifyNew, possibly under the read side: create-only, under recMu); the
+// refresh of a record that still answers the same (periodic, after the
+// machines are saved, on demand: under the write side); the quarantine
+// (a mismatch found by a verification or by a dial: under the write side,
+// against the record as it is then); the acceptance (under the write side,
+// a policy transition). Lock order: the gate, then recMu, then ids.mu and
+// the settings store's own lock; recMu is never held while the gate is
+// requested.
+
+// recordSnap is what a writer saw of a host's record before its lookup.
+type recordSnap struct {
+	rec setup.MachineID
+	had bool
+	gen uint64
+}
+
+// snapRecord reads h's record and its generation together.
+func (s *Server) snapRecord(h string) recordSnap {
+	c := s.chat
+	c.recMu.Lock()
+	defer c.recMu.Unlock()
+	rec, had := s.recordedID(h)
+	return recordSnap{rec: rec, had: had, gen: c.recGen[h]}
+}
+
+// saveRecordIf records m for h, if snap is nil or h's record and its
+// generation are still what snap saw; saved is false when they moved (the
+// answer is then discarded, nothing written). Every attempt raises the
+// generation, a failed one too (what the file holds is then unknown).
+func (s *Server) saveRecordIf(h string, snap *recordSnap, m setup.MachineID) (saved bool, err error) {
+	c := s.chat
+	c.recMu.Lock()
+	defer c.recMu.Unlock()
+	if snap != nil {
+		cur, had := s.recordedID(h)
+		if c.recGen[h] != snap.gen || had != snap.had || cur != snap.rec {
+			return false, nil
+		}
+	}
+	c.recGen[h]++
+	if err := s.saveID(m); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// raiseRecordGen marks a transition of h's record that may write nothing
+// (a quarantine whose persistence fails). The caller holds the write side.
+func (c *Chat) raiseRecordGen(h string) {
+	c.recMu.Lock()
+	defer c.recMu.Unlock()
+	c.recGen[h]++
+}
+
 // verifyHost identifies h and records the answer as mode says. A failure
 // leaves what was recorded before (an offline machine keeps the identity it
-// last proved) and delays the next inline attempt by verifyRetry.
+// last proved) and delays the next inline attempt by verifyRetry. The remote
+// lookup runs outside the gate; what it found is saved only if h's record
+// did not move meanwhile (see "Writers of identity records" above).
 func (s *Server) verifyHost(ctx context.Context, h string, mode verifyMode) (setup.MachineID, bool) {
 	c := s.chat
 	now := c.now()
-	old, had := s.recordedID(h)
+	snap := s.snapRecord(h)
+	old, had := snap.rec, snap.had
 	if mode == verifyNew {
 		if had {
 			return old, !old.Changed
@@ -202,67 +274,107 @@ func (s *Server) verifyHost(ctx context.Context, h string, mode verifyMode) (set
 		c.ids.retry[h] = now.Add(verifyRetry)
 		c.ids.mu.Unlock()
 		log.Printf("chat: machine %s is not verified: %v", h, err)
-		return old, had && !old.Changed
+		return old, had && !old.Changed && !c.isLatched(h)
 	}
 	c.ids.mu.Lock()
 	delete(c.ids.retry, h)
 	c.ids.mu.Unlock()
-	switch {
-	case had && mode == verifyAgain && old.Changed:
-		// Still quarantined: only an admin can accept a changed machine.
-		return old, false
-	case had && mode == verifyAgain && !old.SameEndpoint(m):
-		log.Printf("chat: machine %s answers differently from when it was verified; it is quarantined until an admin accepts it", h)
-		old.Changed = true
-		s.quarantine(ctx, h, old)
-		return old, false
-	case had && mode == verifyAgain:
-		m.FirstAt = old.FirstAt
+	if hook := c.beforeIDSave; hook != nil {
+		hook(h)
 	}
-	if mode == verifyAgain && c.isLatched(h) {
-		// A quarantine of h could not be recorded, and h now answers as
-		// recorded: the latch is lifted only once this verification is
-		// recorded, under the write side.
+	switch {
+	case !had:
+		// The first record of h: created only if none appeared meanwhile. It
+		// may run under the read side (an authority build), so it does not
+		// take the write side; recMu orders it against every other writer,
+		// and no transition touches a host that has no record.
+		saved, err := s.saveRecordIf(h, &snap, m)
+		if err != nil {
+			log.Printf("chat: record the identity of %s: %v", h, err)
+			return setup.MachineID{}, false
+		}
+		if !saved {
+			cur, ok := s.recordedID(h)
+			return cur, ok && !cur.Changed && !c.isLatched(h)
+		}
+	case old.Changed:
+		// Quarantined: only an admin's acceptance leaves it, whatever this
+		// answer says.
+		return old, false
+	case c.isLatched(h):
+		// A quarantine of h could not be recorded. Whatever h answers now,
+		// recording that quarantine is the only way out of the latch (then
+		// the admin accepts); a matching answer never lifts it.
+		log.Printf("chat: machine %s has a quarantine that was not recorded; recording it again", h)
+		s.quarantine(ctx, h, old)
+		cur, _ := s.recordedID(h)
+		return cur, false
+	case !old.SameEndpoint(m):
+		log.Printf("chat: machine %s answers differently from when it was verified; it is quarantined until an admin accepts it", h)
+		s.quarantine(ctx, h, old)
+		cur, _ := s.recordedID(h)
+		return cur, false
+	default:
+		// Still answering as recorded: the refresh, under the write side, and
+		// only if nothing happened to h since the snapshot.
+		m.FirstAt = old.FirstAt
 		c.writeGate()
 		defer c.gate.Unlock()
-		if err := s.saveID(m); err != nil {
+		saved, err := s.saveRecordIf(h, &snap, m)
+		if err != nil {
 			log.Printf("chat: record the identity of %s: %v", h, err)
-			return old, false
+			return old, !c.isLatched(h)
 		}
-		c.setLatch(h, false)
-		m, _ = s.recordedID(h)
-		return m, !m.Changed
-	}
-	if err := s.saveID(m); err != nil {
-		log.Printf("chat: record the identity of %s: %v", h, err)
-		return old, had && !old.Changed && !c.isLatched(h)
+		if !saved {
+			log.Printf("chat: the verification of %s is out of date (its record changed meanwhile); its answer is discarded", h)
+			cur, _ := s.recordedID(h)
+			return cur, !cur.Changed && !c.isLatched(h)
+		}
 	}
 	m, _ = s.recordedID(h)
-	return m, !c.isLatched(h)
+	return m, !m.Changed && !c.isLatched(h)
 }
 
-// quarantine takes host h, recorded as rec, out of use as a policy
-// transition: under the gate's write side, the fail-closed latch is set
-// FIRST (in memory, so it cannot fail), then the policy version is raised
-// durably and rec is saved marked Changed. Only when both persisted is the
-// latch lifted, the Changed record then doing its work. If either fails, the
-// latch stays: no device may approve anywhere and h is unusable as a target
-// until a later quarantine or verification of h is recorded. The recorded
-// identity is never left trusted because persistence failed.
-//
-// A decision whose caller was authorised before the write side was taken
-// happened before the quarantine (its commit fence is the version, raised
-// here when the store allows it); every authority built after it sees the
-// latch.
+// quarantine takes host h out of use as a policy transition, on evidence
+// that it no longer answers as against (the record a verification or a dial
+// checked it against). Under the gate's write side it re-reads the record:
+// if it was replaced since by another identity (an acceptance), the
+// evidence is about an identity no longer recorded and nothing is done; if
+// it is already quarantined (Changed, not latched) there is nothing to do.
+// Otherwise the fail-closed latch is set FIRST (in memory, so it cannot
+// fail) and the record's generation raised, then the policy version is
+// raised durably and the record as it is now is saved marked Changed. Only
+// when both persisted is the latch lifted, the Changed record then doing its
+// work. If either fails, the latch stays: no device may approve anywhere,
+// no decision commits (the commit gate refuses), and h is unusable as a
+// target until a later quarantine of h is recorded, or the admin accepts.
+// The recorded identity is never left trusted because persistence failed.
 //
 // It takes the write side: never call it with the gate held.
-func (s *Server) quarantine(ctx context.Context, h string, rec setup.MachineID) {
+func (s *Server) quarantine(ctx context.Context, h string, against setup.MachineID) {
 	c := s.chat
 	c.writeGate()
 	defer c.gate.Unlock()
+	cur, had := s.recordedID(h)
+	latched := c.isLatched(h)
+	switch {
+	case had && !latched && cur.Changed:
+		return // already quarantined
+	case had && !latched && !cur.SameEndpoint(against):
+		log.Printf("chat: %s was accepted as another identity since it was checked; the old check is discarded", h)
+		return
+	}
+	rec := against
+	if had {
+		rec = cur
+	}
 	c.setLatch(h, true)
+	c.raiseRecordGen(h)
 	rec.Changed = true
-	err := c.policyChangeLocked(ctx, func(int64) error { return s.saveID(rec) })
+	err := c.policyChangeLocked(ctx, func(int64) error {
+		_, err := s.saveRecordIf(h, nil, rec)
+		return err
+	})
 	if err != nil {
 		if errors.Is(err, errPolicyNotRaised) {
 			// The version could not move; the in-memory generation does, so

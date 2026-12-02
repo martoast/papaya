@@ -86,6 +86,13 @@ type Chat struct {
 	latchMu sync.Mutex
 	latch   map[string]bool
 
+	// recGen is the generation of each machine identity record, raised by
+	// every write and every transition of it; recMu orders the record
+	// writers and guards recGen (chat_nodes.go, "Writers of identity
+	// records"). It is taken after the gate, never before it.
+	recMu  sync.Mutex
+	recGen map[string]uint64
+
 	// vis is the visibility rule of the Server the Chat is enabled on, for
 	// the thread manager (Visible); srv is that Server (DialTarget).
 	vis atomic.Pointer[func(agent.Caller, agent.Thread) bool]
@@ -311,7 +318,7 @@ func NewChat(o ChatOptions) *Chat {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &Chat{opts: o, ctx: ctx, cancel: cancel, onePerson: pilotOnePerson, kick: make(chan struct{}, 1),
-		sessionCap: maxSessionsPerLogin, latch: map[string]bool{}, open: map[*chatSocket]struct{}{}}
+		sessionCap: maxSessionsPerLogin, latch: map[string]bool{}, recGen: map[string]uint64{}, open: map[*chatSocket]struct{}{}}
 	c.ids.src = o.Identify
 	c.ids.mem = map[string]setup.MachineID{}
 	c.ids.retry = map[string]time.Time{}

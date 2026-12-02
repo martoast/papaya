@@ -160,37 +160,46 @@ func (s *Server) addsAPerson(w http.ResponseWriter, r *http.Request) bool {
 	return len(req.Members) > 0
 }
 
-// mayAcceptIdentities reports whether r may accept the new identities fresh
-// of quarantined machines. While a machine is quarantined nobody may approve,
-// so this is the one decision made through the quarantine: an admin, on an
+// acceptRefusal is why a caller may not accept new identities fresh of
+// quarantined machines ("" when it may), with its refusal code
+// (chat_codes.go). While a machine is quarantined nobody may approve, so
+// this is the one decision made through the quarantine: an admin, on an
 // enrolled device with a live session, whose node is not a machine Papaya
 // runs work on (counting the identity each quarantined machine was verified
-// as) and is none of the new identities either.
-func (s *Server) mayAcceptIdentities(r *http.Request, fresh []setup.MachineID) bool {
+// as) and is none of the new identities either. Before the bootstrap is
+// consumed the admin role alone decides, as for every authority-bearing
+// change (mayChangePolicy). The caller holds the gate's write side.
+func (s *Server) acceptRefusal(r *http.Request, fresh []setup.MachineID) (code, msg string) {
 	st := s.store()
 	f, ok := factsOf(r)
 	if st == nil || !ok || f.member || f.node == "" {
-		return false
+		return refusalForbidden, "forbidden"
 	}
 	if st.BootstrapConsumed() {
 		if _, enrolled := st.Device(f.node); !enrolled {
-			return false
+			return refusalNeedsSession, errNeedsPersonDevice
 		}
 		token := sessionToken(r)
 		if token == nil || s.chat.sessionExpiry(token, f.login, f.node, s.chat.now()) == 0 {
-			return false
+			return refusalNeedsSession, errNeedsPersonDevice
 		}
 	}
 	if s.workerNodeExcept(r.Context(), f, true) {
-		return false
+		return refusalWorker, errWorkerDevice
 	}
 	for _, n := range fresh {
 		if n.NodeID == f.node {
-			return false
+			return refusalWorker, errAcceptSelf
 		}
 	}
-	return true
+	return "", ""
 }
+
+// Refusals of an acceptance.
+const (
+	errAcceptSelf  = "this device is one of the machines being accepted, so it cannot accept them; accept from another device"
+	errAcceptMoved = "a machine changed while it was being checked; check again and retry"
+)
 
 // mayChangePolicy reports whether an admin's request r may go on to an
 // authority-bearing change: before the bootstrap is consumed the admin role
@@ -228,9 +237,17 @@ func (s *Server) callerSees(c agent.Caller, t agent.Thread) bool {
 // machine is identified again now, and the identities are listed. That only
 // records what the endpoints and the tailnet answer, so the admin role is
 // enough. With {"accept": [hosts]} it first takes the new identity of each
-// named machine that was quarantined for answering differently: that decides
-// which node is a worker, so it is an authority-bearing policy change, like
-// saving the machines.
+// named machine that is quarantined (Changed after a mismatch, or held by
+// the fail-closed latch): that decides which node is a worker, so it is an
+// authority-bearing policy change, like saving the machines, and the only
+// way out of a quarantine.
+//
+// The acceptance looks each machine up OUTSIDE the gate, then, under the
+// write side: authorises the caller (refusals carry a code, chat_codes.go:
+// 403 needs_session, 403 worker, 403 forbidden), checks that no record moved
+// since its lookup (409 forbidden: check again), raises the policy version
+// first (503 when it cannot: nothing changed), saves the identities found and
+// lifts their latches.
 func (s *Server) verifyMachinesRoute(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Accept []string `json:"accept"`
@@ -243,40 +260,78 @@ func (s *Server) verifyMachinesRoute(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if len(req.Accept) > 0 {
-		c := s.chat
-		c.writeGate()
-		// The new identities, read before anything is decided: the caller
-		// must not be any of them.
-		var fresh []setup.MachineID
-		for _, h := range req.Accept {
-			if m, ok := s.recordedID(normHost(h)); ok && m.Changed {
-				if n, err := s.identify(r.Context(), m.Host); err == nil {
-					fresh = append(fresh, n)
-				}
-			}
-		}
-		if !s.mayAcceptIdentities(r, fresh) {
-			c.gate.Unlock()
-			writeError(w, http.StatusForbidden, errNeedsPersonDevice)
-			return
-		}
-		err := c.policyChangeLocked(r.Context(), func(version int64) error {
-			for _, n := range fresh {
-				if err := s.saveID(n); err != nil {
-					return err
-				}
-			}
-			if f, ok := factsOf(r); ok {
-				c.audit(r.Context(), f, "machine.identity.accept", strings.Join(req.Accept, ","), version)
-			}
-			return nil
-		})
-		c.gate.Unlock()
-		if err != nil {
-			writeError(w, http.StatusServiceUnavailable, errPolicyNotRaisedMsg)
-			return
-		}
+	if len(req.Accept) > 0 && !s.acceptIdentities(w, r, req.Accept) {
+		return
 	}
 	writeJSON(w, http.StatusOK, s.VerifyMachines(r.Context()))
+}
+
+// acceptIdentities is the acceptance of verifyMachinesRoute. It answers a
+// refusal itself and returns false then.
+func (s *Server) acceptIdentities(w http.ResponseWriter, r *http.Request, hosts []string) bool {
+	c := s.chat
+	type found struct {
+		host  string
+		snap  recordSnap
+		fresh setup.MachineID
+	}
+	// The new identities, looked up before anything is decided and outside
+	// the gate: the caller must not be any of them.
+	var todo []found
+	var fresh []setup.MachineID
+	for _, h := range uniq(hosts) {
+		h = normHost(h)
+		snap := s.snapRecord(h)
+		if !snap.had || !(snap.rec.Changed || c.isLatched(h)) {
+			continue // not quarantined: nothing to accept
+		}
+		n, err := s.identify(r.Context(), h)
+		if err != nil {
+			log.Printf("chat: %s could not be identified for its acceptance: %v", h, err)
+			continue // it stays quarantined; the answer lists it
+		}
+		todo = append(todo, found{host: h, snap: snap, fresh: n})
+		fresh = append(fresh, n)
+	}
+	c.writeGate()
+	defer c.gate.Unlock()
+	if code, msg := s.acceptRefusal(r, fresh); code != "" {
+		log.Printf("chat: refused an identity acceptance: %s", code)
+		writeRefusal(w, http.StatusForbidden, code, msg)
+		return false
+	}
+	if len(todo) == 0 {
+		return true
+	}
+	// Under the write side only the first identification of a host with no
+	// record can write, so a record that still matches its snapshot stays
+	// so until the save below.
+	for _, t := range todo {
+		cur := s.snapRecord(t.host)
+		if cur != t.snap {
+			writeRefusal(w, http.StatusConflict, refusalForbidden, errAcceptMoved)
+			return false
+		}
+	}
+	err := c.policyChangeLocked(r.Context(), func(version int64) error {
+		for _, t := range todo {
+			saved, err := s.saveRecordIf(t.host, &t.snap, t.fresh)
+			if err != nil {
+				return err
+			}
+			if !saved {
+				return errors.New("the record moved during the acceptance")
+			}
+			c.setLatch(t.host, false)
+		}
+		if f, ok := factsOf(r); ok {
+			c.audit(r.Context(), f, "machine.identity.accept", strings.Join(hosts, ","), version)
+		}
+		return nil
+	})
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, errPolicyNotRaisedMsg)
+		return false
+	}
+	return true
 }
