@@ -34,8 +34,8 @@ func forceStop(threadID, clientID string) agent.ClientCommand {
 	return agent.ClientCommand{Type: agent.CmdRunInterrupt, ThreadID: threadID, Force: true, ClientID: clientID}
 }
 
-// doAsync carries out cmd on its own goroutine: a forced stop is answered
-// only once the runner has.
+// doAsync carries out cmd on its own goroutine, for a command that may be
+// held on its way (a commit or a write the test holds).
 func doAsync(h *harness, c agent.Caller, cmd agent.ClientCommand) <-chan agent.Ack {
 	got := make(chan agent.Ack, 1)
 	go func() { got <- h.do(c, cmd) }()
@@ -50,15 +50,6 @@ func ackOf(t *testing.T, got <-chan agent.Ack) agent.Ack {
 	case <-time.After(15 * time.Second):
 		t.Fatal("timed out waiting for the answer")
 		return agent.Ack{}
-	}
-}
-
-func noAckYet(t *testing.T, got <-chan agent.Ack) {
-	t.Helper()
-	select {
-	case ack := <-got:
-		t.Fatalf("answered before the runner did: %+v", ack)
-	default:
 	}
 }
 
@@ -99,9 +90,9 @@ func terminalEvents(h *harness, threadID, runID string) []agent.RunStatus {
 // The stop is fenced before Stop is called: with Stop stalled, a row of the
 // process that the sender had not reserved is undeliverable ("stopped") and
 // never written, while the one it had reserved is unknown until its
-// acknowledgement. The exit then ends the run interrupted, says who stopped
-// it, answers the command, and the next message starts the next process with
-// resume.
+// acknowledgement. The command is answered at its decision, its receipt
+// stored with it. The exit then ends the run interrupted, says who stopped
+// it, and the next message starts the next process with resume.
 func TestForcedStopFencesBeforeStopping(t *testing.T) {
 	h := newHarness(t)
 	th := h.create(askOpened())
@@ -116,7 +107,10 @@ func TestForcedStopFencesBeforeStopping(t *testing.T) {
 	intr := lastRowOfKind(h, th.ID, kindInterrupt).ID // queued behind the answer: never reserved
 
 	gate := holdStopsAtGate(h)
-	got := doAsync(h, alice, forceStop(th.ID, "c-force"))
+	ack := h.mustDo(alice, forceStop(th.ID, "c-force"))
+	if ack.RunID != a1.RunID || ack.ItemID != forcedItemID(th.ID, "run1.1") {
+		t.Fatalf("forced stop: %+v", ack)
+	}
 	waitFor(t, "the stop sent and stalled", func() bool { return slices.Equal(h.r.stopsOf(), []string{"run1.1"}) })
 	waitFor(t, "the rows classified", func() bool {
 		rows := h.outboxByID(th.ID)
@@ -130,13 +124,8 @@ func TestForcedStopFencesBeforeStopping(t *testing.T) {
 	}
 	close(held.beforeLog)
 	waitFor(t, "the reserved answer acknowledged", func() bool { return h.outboxByID(th.ID)[resp].State == store.OutboxSent })
-	noAckYet(t, got)
 
 	close(gate)
-	ack := ackOf(t, got)
-	if !ack.OK || ack.RunID != a1.RunID || ack.ItemID != forcedItemID(th.ID, "run1.1") {
-		t.Fatalf("forced stop: %+v", ack)
-	}
 	waitFor(t, "the run interrupted", func() bool {
 		return h.runs(th.ID)[0].Status == agent.RunInterrupted && h.thread(th.ID).Status == agent.ThreadIdle
 	})
@@ -172,8 +161,10 @@ func TestForcedStopFencesBeforeStopping(t *testing.T) {
 
 // The process the stop names has already ended and been replaced, and the
 // manager has not seen it yet: the runner refuses the stop as stale. The
-// replacement keeps running and is not fenced, the connection is kept, and
-// the answer says the process already ended.
+// replacement keeps running and is not fenced, the connection is kept. The
+// command was accepted at its decision; the thread says the process already
+// ended (the stop's item failed, a notice), and a later forced stop of that
+// process is told so.
 func TestForcedStopOfAnEndedProcess(t *testing.T) {
 	h := newHarness(t)
 	tr := newTapRunner(h.r)
@@ -188,12 +179,19 @@ func TestForcedStopOfAnEndedProcess(t *testing.T) {
 	if err := h.r.Start(bg, runner.Target{}, runner.Spec{Thread: th.ID}); err != nil {
 		t.Fatal(err)
 	}
-	ack := h.do(alice, forceStop(th.ID, "c-stale"))
-	if ack.OK || ack.Code != CodeConflict || ack.Error != msgStopStale || ack.RunID != a1.RunID {
+	ack := h.mustDo(alice, forceStop(th.ID, "c-stale"))
+	if ack.RunID != a1.RunID || ack.ItemID != forcedItemID(th.ID, "run1.1") {
 		t.Fatalf("stale stop: %+v", ack)
 	}
-	if stored, ok := storedAck(t, h, "alice", "c-stale"); !ok || stored.OK || stored.Error != msgStopStale {
+	if stored, ok := storedAck(t, h, "alice", "c-stale"); !ok || stored != ack {
 		t.Fatalf("receipt %+v %v", stored, ok)
+	}
+	waitFor(t, "the stale refusal recorded", func() bool {
+		it, err := h.st.GetItem(bg, forcedItemID(th.ID, "run1.1"))
+		return err == nil && it.Status == agent.ItemFailed
+	})
+	if _, err := h.st.GetItem(bg, staleNoticeID(th.ID, "run1.1")); err != nil {
+		t.Fatalf("no notice that the process had ended: %v", err)
 	}
 	if again := h.do(alice, forceStop(th.ID, "c-stale-2")); again.Code != CodeConflict || again.Error != msgStopStale {
 		t.Fatalf("a repeat: %+v", again)
@@ -201,9 +199,8 @@ func TestForcedStopOfAnEndedProcess(t *testing.T) {
 	if got := h.r.stopsOf(); !slices.Equal(got, []string{"run1.1"}) {
 		t.Fatalf("stops %v", got)
 	}
-	it, _ := forcedItem(t, h, th.ID, "run1.1")
-	if it.Status != agent.ItemFailed {
-		t.Fatalf("stop item %+v", it)
+	if h.thread(th.ID).Status == agent.ThreadStopping {
+		t.Fatal("the thread still shows stopping")
 	}
 
 	tr.hold(false)
@@ -223,7 +220,7 @@ func TestForcedStopOfAnEndedProcess(t *testing.T) {
 }
 
 // Stop is stuck and the process does not end: at the deadline the thread
-// says it could not confirm the stop and the waiting command is told; the
+// says it could not confirm the stop, and a later forced stop is told; the
 // fence stays, so nothing more is dispatched to that process. Its exit, when
 // it comes, still ends the run interrupted and cancels its open request.
 func TestForcedStopConfirmationDeadline(t *testing.T) {
@@ -232,15 +229,18 @@ func TestForcedStopConfirmationDeadline(t *testing.T) {
 	a1 := h.send(th.ID, "work")
 	req := h.pendingRequest(th.ID)
 	gate := holdStopsAtGate(h)
-	got := doAsync(h, alice, forceStop(th.ID, "c-force"))
+	h.mustDo(alice, forceStop(th.ID, "c-force"))
 	waitFor(t, "the deadline armed", func() bool { return h.timers.armed(defaultStopConfirmTimeout) == 1 })
 	waitFor(t, "the stop sent", func() bool { return len(h.r.stopsOf()) == 1 })
-	noAckYet(t, got)
 	h.timers.fire(defaultStopConfirmTimeout)
+	waitFor(t, "the deadline recorded", func() bool { return h.thread(th.ID).LastError == msgStopUnconfirmed })
 
-	ack := ackOf(t, got)
+	ack := h.do(alice, forceStop(th.ID, "c-force-2"))
 	if ack.OK || ack.Code != CodeConflict || ack.Error != msgStopUnconfirmed {
-		t.Fatalf("answer at the deadline: %+v", ack)
+		t.Fatalf("a forced stop after the deadline: %+v", ack)
+	}
+	if len(h.r.stopsOf()) != 1 {
+		t.Fatalf("stops %v", h.r.stopsOf())
 	}
 	th2 := h.thread(th.ID)
 	if th2.LastError != msgStopUnconfirmed || th2.Status != agent.ThreadStopping {
@@ -282,24 +282,20 @@ func TestDoubleForcedStop(t *testing.T) {
 	a1 := h.send(th.ID, "work")
 	h.pendingRequest(th.ID)
 	gate := holdStopsAtGate(h)
-	first := doAsync(h, alice, forceStop(th.ID, "c-1"))
+	a := h.mustDo(alice, forceStop(th.ID, "c-1"))
 	waitFor(t, "the stop sent", func() bool { return len(h.r.stopsOf()) == 1 })
-	second := doAsync(h, alice, forceStop(th.ID, "c-2"))
-	// The second stop has been taken when its audit entry is stored.
-	waitFor(t, "the second stop taken", func() bool {
-		n := 0
-		es, err := h.mem.ListAudit(bg, store.AuditFilter{ThreadID: th.ID})
-		for _, e := range es {
-			if e.Action == agent.CmdRunInterrupt {
-				n++
-			}
+	b := h.mustDo(alice, forceStop(th.ID, "c-2"))
+	n := 0
+	es, err := h.mem.ListAudit(bg, store.AuditFilter{ThreadID: th.ID})
+	for _, e := range es {
+		if e.Action == agent.CmdRunInterrupt {
+			n++
 		}
-		return err == nil && n == 2
-	})
-	noAckYet(t, first)
-	noAckYet(t, second)
+	}
+	if err != nil || n != 2 {
+		t.Fatalf("%d audit entries (%v)", n, err)
+	}
 	close(gate)
-	a, b := ackOf(t, first), ackOf(t, second)
 	if !a.OK || a.ClientID != "c-1" || b.ClientID != "c-2" {
 		t.Fatalf("answers %+v %+v", a, b)
 	}
@@ -307,18 +303,18 @@ func TestDoubleForcedStop(t *testing.T) {
 	if a != b || a.RunID != a1.RunID {
 		t.Fatalf("different answers: %+v %+v", a, b)
 	}
-	h.r.mu.Lock()
-	done := h.r.stopsDone
-	h.r.mu.Unlock()
-	if got := h.r.stopsOf(); len(got) != 1 || done != 1 {
-		t.Fatalf("stops %v, %d carried out", got, done)
-	}
 	for _, id := range []string{"c-1", "c-2"} {
 		if stored, ok := storedAck(t, h, "alice", id); !ok || !stored.OK {
 			t.Fatalf("receipt %s: %+v %v", id, stored, ok)
 		}
 	}
 	waitFor(t, "the run interrupted", func() bool { return h.runs(th.ID)[0].Status == agent.RunInterrupted })
+	h.r.mu.Lock()
+	done := h.r.stopsDone
+	h.r.mu.Unlock()
+	if got := h.r.stopsOf(); len(got) != 1 || done != 1 {
+		t.Fatalf("stops %v, %d carried out", got, done)
+	}
 	// With the run over, a further forced stop has nothing to stop.
 	if ack := h.mustDo(alice, forceStop(th.ID, "c-3")); ack.RunID != "" || len(h.r.stopsOf()) != 1 {
 		t.Fatalf("a stop with no run: %+v, stops %v", ack, h.r.stopsOf())

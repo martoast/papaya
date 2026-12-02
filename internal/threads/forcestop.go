@@ -43,26 +43,34 @@ package threads
 //     command's answer is ok false, CodeConflict, msgStopStale. Conflict is
 //     the existing code for a command that contradicts the current state.
 //
-// The command is answered when Conn.Stop returns: an attached stop only
-// submits the request, so a nil return is "accepted" (ok true) and the
-// confirmation comes from the log. With no connection, or with the stop
-// already submitted on this connection, it is answered at once (ok true):
-// the fence is in force and the stop goes out with the next connection. Its
-// receipt is stored with that answer, on its own: the effects (the stop's
-// record, its audit entry) were committed at the decision, before the
-// outcome could be known. A retry with the same clientId in between finds the
-// stop again and waits for the same answer.
+// The command is answered at its decision, and its receipt is part of the
+// decision batch (12 R1: a mutating command's receipt is stored in the same
+// batch as its effects). The answer is "accepted": ok true, the run it stops,
+// and the stop's item, whose id names the process (forcedItemID). It cannot
+// wait for the runner: the store keeps one receipt per clientId and never
+// changes it, so a receipt that has to exist from the decision on can only
+// say what is known then (reviews/chat-core-b8-3126e22.md finding 1: a
+// receipt written after the decision left a gap in which a crash, a replay of
+// the old process's exit and a replacement process made the retry a new stop
+// of the replacement). A retry with the same clientId, at any time, is
+// answered from that receipt (execute) and never stops anything; with another
+// payload under the same clientId it is the usual conflict.
+//
+// The outcome reaches the thread as events: the stop's item is completed when
+// its process ends (the run interrupted), or failed with a notice saying that
+// process had already ended (the runner refused the stop as stale; the
+// current process is untouched).
 //
 // If the process has not ended StopConfirmTimeout (15 s, the interrupt
 // deadline of docs/chat/10-performance-memory.md and the force-stop delay of
 // 03 section 3.4) after the decision, the thread says it could not confirm the
 // stop (a notice and its last error); the fence stays until that process
-// ends, so nothing is dispatched to it again. A command still waiting is
-// answered ok false, CodeConflict, msgStopUnconfirmed.
+// ends, so nothing is dispatched to it again.
 //
-// A second forced stop for the same process, until that process ends, sends
-// nothing: it gets the same answer as the first (waiting for it if needed),
-// with a receipt and an audit entry of its own.
+// A second forced stop (another clientId) for the same process, until that
+// process ends, sends nothing: it is answered with the first one's outcome as
+// known now (accepted, or ok false, CodeConflict, msgStopStale or
+// msgStopUnconfirmed), with a receipt and an audit entry of its own.
 //
 // The stop is durable: its interrupt item (forcedItemID, status running until
 // the outcome) is found again by a fresh actor (loadSteers), which fences the
@@ -102,6 +110,9 @@ func forcedItemID(threadID, proc string) string { return interruptItemID(threadI
 
 func stopNoticeID(threadID, proc string) string { return noticeID(threadID, "stop", proc) }
 
+// staleNoticeID is the notice that a forced stop found its process ended.
+func staleNoticeID(threadID, proc string) string { return noticeID(threadID, "stopstale", proc) }
+
 // forcedStop is a forced stop of one process, from its decision to the end of
 // that process.
 type forcedStop struct {
@@ -109,18 +120,12 @@ type forcedStop struct {
 	runID string     // the run it stops
 	by    string     // who stopped it
 	item  agent.Item // its interrupt item, as stored
-	// outcome is the answer every command for this stop gets, once known.
+	// outcome is the answer a later forced stop of the same process gets
+	// once the stop has failed (stale or unconfirmed); nil: accepted.
 	outcome *agent.Ack
-	waiters []forceWaiter
 	// stale: the runner refused the stop because the process had already
 	// ended; its end does not cancel the run.
 	stale bool
-}
-
-// forceWaiter is a forced stop command waiting for the runner's answer.
-type forceWaiter struct {
-	c    cmdMsg
-	hash string
 }
 
 func (f *forcedStop) okAck() agent.Ack {
@@ -173,22 +178,21 @@ func (a *actor) forcedOf(proc string) *forcedStop {
 	return nil
 }
 
-// forceStop carries out a forced stop command (the top of this file). It
-// reports false when the answer is sent later, by forceOutcome.
-func (a *actor) forceStop(c cmdMsg, b *batch, hash string) (agent.Ack, bool) {
+// forceStop carries out a forced stop command (the top of this file).
+func (a *actor) forceStop(c cmdMsg, b *batch, hash string) agent.Ack {
 	active := b.t.ActiveRunID
 	switch f := a.forcedOf(a.proc); {
 	case active == "":
-		return a.conclude(c, b, hash, agent.Ack{OK: true}), true // no run: nothing to stop, as for a normal stop
+		return a.conclude(c, b, hash, agent.Ack{OK: true}) // no run: nothing to stop, as for a normal stop
 	case f != nil:
 		return a.joinForced(c, b, hash, f)
 	case a.proc == "":
-		return a.conclude(c, b, hash, a.cancelUnstarted(c, b)), true
+		return a.conclude(c, b, hash, a.cancelUnstarted(c, b))
 	}
 	proc := a.proc
 	payload, err := marshal(agent.Interrupt{By: c.caller.Login, Forced: true})
 	if err != nil {
-		return a.conclude(c, b, hash, nack(c.cmd, CodeInvalid, err.Error())), true
+		return a.conclude(c, b, hash, nack(c.cmd, CodeInvalid, err.Error()))
 	}
 	it := agent.Item{
 		ID: forcedItemID(a.id, proc), RunID: active, Pos: b.managerPos(), Type: agent.ItemInterrupt,
@@ -197,8 +201,14 @@ func (a *actor) forceStop(c cmdMsg, b *batch, hash string) (agent.Ack, bool) {
 	b.putItem(it)
 	b.t.Status = agent.ThreadStopping
 	b.audit = append(b.audit, auditOf(c.caller, a.thread, b.now, c.cmd.Type, active))
-	if ack, ok := a.commitDecision(c, b, hash); !ok {
-		return ack, true
+	f := &forcedStop{proc: proc, runID: active, by: c.caller.Login, item: it}
+	// The decision, its receipt included: once this commit returns, a retry
+	// of c is answered from the receipt whatever happens next, a crash
+	// before any later write included, and so can never become a stop of
+	// another process.
+	ack, decided := a.commitDecided(c, b, hash, f.okAck())
+	if !decided {
+		return ack
 	}
 	// Decided: from here dispatch to proc must stop. The fence and the
 	// capture of the reservation come before any call that can block.
@@ -206,7 +216,6 @@ func (a *actor) forceStop(c cmdMsg, b *batch, hash string) (agent.Ack, bool) {
 	if fresh {
 		a.fenceNow(proc, reasonStopped)
 	}
-	f := &forcedStop{proc: proc, runID: active, by: c.caller.Login, item: it, waiters: []forceWaiter{{c: c, hash: hash}}}
 	a.forced = f
 	a.armStopTimer()
 	a.stopRetired()
@@ -214,57 +223,30 @@ func (a *actor) forceStop(c cmdMsg, b *batch, hash string) (agent.Ack, bool) {
 	if fresh {
 		if err := a.classifyStopped(proc); err != nil {
 			// The fence stays until the actor ends; a fresh one finds the
-			// stop's item and completes it. The waiter is answered then.
+			// stop's item and completes it. The command is decided: its
+			// answer stands.
 			a.fail(err)
-			return agent.Ack{}, false
 		}
 	}
-	a.answerIfSubmitted(f)
-	return agent.Ack{}, false
+	return ack
 }
 
 // joinForced answers a forced stop of a process whose stop is decided
-// already: with the same outcome, and without asking the runner again.
-func (a *actor) joinForced(c cmdMsg, b *batch, hash string, f *forcedStop) (agent.Ack, bool) {
+// already: with that stop's outcome as known now, and without asking the
+// runner again. Its own receipt and audit entry are committed together.
+func (a *actor) joinForced(c cmdMsg, b *batch, hash string, f *forcedStop) agent.Ack {
+	ack := f.okAck()
 	if f.outcome != nil {
-		ack := *f.outcome
-		if ack.OK {
-			b.audit = append(b.audit, auditOf(c.caller, a.thread, b.now, c.cmd.Type, f.runID))
-		}
-		return a.conclude(c, b, hash, ack), true
+		ack = *f.outcome
 	}
-	// The caller's authority is checked at a commit of its own; the answer is
-	// the first command's, once the runner has given it.
-	b.audit = append(b.audit, auditOf(c.caller, a.thread, b.now, c.cmd.Type, f.runID))
-	if ack, ok := a.commitDecision(c, b, hash); !ok {
-		return ack, true
+	if ack.OK {
+		b.audit = append(b.audit, auditOf(c.caller, a.thread, b.now, c.cmd.Type, f.runID))
 	}
-	f.waiters = append(f.waiters, forceWaiter{c: c, hash: hash})
-	a.stopRetired()
-	a.answerIfSubmitted(f)
-	return agent.Ack{}, false
-}
-
-// answerIfSubmitted answers the stop's commands when no Stop is waiting for
-// the runner's answer: there is no connection (the stop goes out with the
-// next one), or it was submitted on this one already.
-func (a *actor) answerIfSubmitted(f *forcedStop) {
-	if a.forced == f && f.outcome == nil && !a.stopOut {
-		a.forceOutcome(f.okAck())
+	ack = a.conclude(c, b, hash, ack)
+	if ack.OK {
+		a.stopRetired() // asks again only on a connection that was not asked yet
 	}
-}
-
-// commitDecision commits b, the decision of command c without its receipt.
-// On failure it returns the answer to give.
-func (a *actor) commitDecision(c cmdMsg, b *batch, hash string) (agent.Ack, bool) {
-	err := a.commit(b)
-	switch {
-	case err == nil:
-		return agent.Ack{}, true
-	case errors.Is(err, store.ErrConflict):
-		return a.afterConflict(c, hash, b.now), false
-	}
-	return nack(c.cmd, CodeBusy, "the stop could not be saved: "+err.Error()), false
+	return ack
 }
 
 // cancelUnstarted stops a run no process runs: none has started for it (the
@@ -316,16 +298,14 @@ func (a *actor) classifyStopped(proc string) error {
 }
 
 // forcedAnswer takes the runner's answer to a Stop as the outcome of the
-// forced stop of that process, if it has none yet.
+// forced stop of that process, if it has none yet. The commands were answered
+// at the decision; a stale refusal reaches the thread as its events.
 func (a *actor) forcedAnswer(r stopResult) {
 	f := a.forcedOf(r.proc)
 	if f == nil || f.outcome != nil {
 		return
 	}
-	switch {
-	case r.err == nil:
-		a.forceOutcome(f.okAck())
-	case errors.Is(r.err, runner.ErrStaleProcess):
+	if errors.Is(r.err, runner.ErrStaleProcess) {
 		// The process had ended: nothing is left to stop or to confirm. The
 		// stop's item says it did not take effect, and the thread no longer
 		// shows stopping. The fence on that process stays until its end
@@ -337,6 +317,7 @@ func (a *actor) forcedAnswer(r stopResult) {
 			it := f.item
 			it.Status, it.CompletedAt, it.UpdatedAt = agent.ItemFailed, b.now, b.now
 			b.putItem(it)
+			b.putItem(b.notice(staleNoticeID(a.id, f.proc), b.managerPos(), "info", msgStopStale))
 			if b.t.Status == agent.ThreadStopping {
 				b.t.Status = agent.ThreadRunning // syncStatus derives it from the run again
 			}
@@ -346,31 +327,16 @@ func (a *actor) forcedAnswer(r stopResult) {
 		}
 		a.forceOutcome(f.failAck(msgStopStale))
 	}
-	// Any other failure: the stop may not have reached the runner. The
+	// Accepted: the process's end confirms it (forcedOver). Any other failure: the stop may not have reached the runner. The
 	// connection is dropped (handleStopResult) and the stop asked again on
 	// the next one; the commands wait for that answer or the deadline.
 }
 
-// forceOutcome answers every command waiting for the forced stop and keeps
-// the answer for later ones. Each answer's receipt is stored on its own: the
-// stop's effects were committed at its decision.
+// forceOutcome keeps a failed outcome of the forced stop for later forced
+// stops of the same process (joinForced). The first one that is known wins.
 func (a *actor) forceOutcome(ack agent.Ack) {
-	f := a.forced
-	if f == nil || f.outcome != nil {
-		return
-	}
-	f.outcome = &ack
-	waiters := f.waiters
-	f.waiters = nil
-	for _, w := range waiters {
-		got := ack
-		got.Type, got.ClientID = agent.FrameAck, w.c.cmd.ClientID
-		rc, err := receiptOf(w.c, w.hash, got, a.m.now())
-		if err != nil {
-			w.c.reply <- nack(w.c.cmd, CodeInvalid, err.Error())
-			continue
-		}
-		w.c.reply <- a.refuse(w.c, rc, got) // stores the receipt alone, whatever the answer
+	if f := a.forced; f != nil && f.outcome == nil {
+		f.outcome = &ack
 	}
 }
 
@@ -412,7 +378,6 @@ func (a *actor) forcedOver(f *forcedStop) {
 	if a.forced != f {
 		return
 	}
-	a.forceOutcome(f.okAck())
 	a.stopStopTimer()
 	a.forced = nil
 }

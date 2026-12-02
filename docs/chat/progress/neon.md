@@ -160,6 +160,10 @@ Addressed every finding in `origin/chat-qa:docs/chat/reviews/chat-infra-7871ce3.
       - Results: `gofmt -l internal/runner` empty; `go vet` clean; `PASS` (`ok github.com/martoast/papaya/internal/runner 7.725s`, all 12 suites); `PASS` (`ok github.com/martoast/papaya/test/arch 0.322s`, all 7 arch tests)
       - Exit status: `0`
 
+- **B3 should-fix (`test/fakeagent`) — reject unexpected top-level keys in `updatedInput` on `chat-infra-b3fix` (based on `origin/chat` `77de0f7`):**
+  - `validateControlResponse` (`test/fakeagent/main.go`): rejects any top-level key in `updatedInput` not present in the recorded `updatedInput` and not in `optionalUpdatedInputMetadata`.
+  - Test (`test/fakeagent/fakeagent_test.go`): `TestApprovalOraclePositiveAndNegativeCases/allow_unexpected_top_level_key_rejected` keeps every required field (`command: "touch d.txt"`) and adds `"extra_unlisted_key": "unexpected"`, asserting failure at step 3 with no subsequent result.
+  - Verification evidence (uncached `-count=1`, behind `/tmp/papaya-chat-build.lock`): `gofmt -l test/fakeagent` empty; `go vet ./test/fakeagent/...` clean; `PASS` (`ok github.com/martoast/papaya/test/fakeagent 1.955s`); `PASS` (`ok github.com/martoast/papaya/test/arch 0.506s`); exit `0`.
 - **Try-out pilot packaging (`chat-infra-pack`, code commit `31db3d3`, based on `origin/chat` `77de0f7`):**
   - **Shared version stamp (`internal/version/version.go`, `cmd/papaya/main.go`, `cmd/papaya-runner/meta.go`):** both `papaya` (exposing `-version`) and `papaya-runner` (`version` subcommand) stamp `github.com/martoast/papaya/internal/version.Version` identically via `-ldflags="-X ..."`.
   - **Release image & runner binary lookup (`Dockerfile`, `.github/workflows/release.yml`, `internal/runnerbin/`, `internal/config/config.go`):**
@@ -175,6 +179,12 @@ Addressed every finding in `origin/chat-qa:docs/chat/reviews/chat-infra-7871ce3.
     - Split `internal/runnerbin/runnerbin_test.go` into always-on fast unit test `TestUnameMappingAndDirProvider` and `TestCrossBuildRunnersVersionMatchAndUnameLookup` gated behind `PAPAYA_TEST_CROSSBUILD=1` (and skipped under `-short`).
     - Documented in `docs/chat/pilot-try-out.md` that after a hub restart approvals are paused until every configured machine is re-verified, and an unreachable machine keeps approvals paused.
     - Verification evidence (routine run without `PAPAYA_TEST_CROSSBUILD=1`, uncached `-count=1`): `gofmt -l` empty; `go vet` clean; `PASS` (`ok github.com/martoast/papaya/internal/runnerbin 1.042s`, `TestUnameMappingAndDirProvider` PASS, cross-build SKIP); `PASS` (`ok github.com/martoast/papaya/internal/config 1.053s`); `PASS` (`ok github.com/martoast/papaya/test/arch 0.336s`); exit `0`.
+  - **Rework for `origin/chat-qa:docs/chat/reviews/chat-infra-pack-2743edc.md` and `chat-infra-pack-c921c52.md`:**
+    - **BLOCKING 1 (fail-fast Dockerfile runner stage + artifact assertion + real image-build evidence):** Replaced the shell `for` loop in `Dockerfile` `runners` stage with `set -eu`, three explicit `go build` commands (`linux/amd64`, `linux/arm64`, `darwin/arm64`), and a post-build check asserting each expected executable exists (`-f`), is executable (`-x`), and exceeds 1 MB.
+    - **BLOCKING 2 (quarantine runbook consistency + pilot prerequisites):** Added a top-of-document prerequisite banner in `docs/chat/pilot-try-out.md` stating this is a pilot procedure requiring verified production runner wiring and real browser checks, and pointed the initial Quarantine instruction straight to hub-host operator recovery (`papaya chat-machine accept|remove <name>`).
+    - **Image-build verification evidence (load 4.62, `nice -n 10`, behind `/tmp/papaya-chat-build.lock`, untagged `--iidfile`, scratch images removed afterward, nothing pushed or tagged):**
+      - Default build (`docker build --build-arg PAPAYA_VERSION=0.1.0-verify`): succeeded, `Size=16160417` bytes. `ls -la /usr/local/bin/papaya /usr/local/share/papaya/runners`: `/usr/local/bin/papaya` (`30118050` bytes), `/usr/local/share/papaya/runners` empty (0 bytes added).
+      - Runner-enabled build (`docker build --build-arg INCLUDE_RUNNER=1 --build-arg PAPAYA_VERSION=0.1.0-verify`): succeeded, `Size=21642451` bytes (+5.48 MB compressed / +12.69 MB uncompressed). `ls -la /usr/local/bin/papaya /usr/local/share/papaya/runners`: `/usr/local/bin/papaya` (`30118050` bytes), `papaya-runner-darwin-arm64` (`4177906` bytes, `-rwxr-xr-x`), `papaya-runner-linux-amd64` (`4378786` bytes, `-rwxr-xr-x`), `papaya-runner-linux-arm64` (`4128930` bytes, `-rwxr-xr-x`).
 
 ## Blocked
 - None.

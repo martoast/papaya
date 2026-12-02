@@ -235,6 +235,17 @@ func TestApprovalOraclePositiveAndNegativeCases(t *testing.T) {
 		require.Contains(t, err.Error(), "step 3")
 		require.NotContains(t, out, `"type":"result"`)
 	})
+
+	t.Run("allow_unexpected_top_level_key_rejected", func(t *testing.T) {
+		code, err, out := runFixtureCase(t, "02-approve.ndjson", func(reqID string) string {
+			return `{"type":"control_response","response":{"subtype":"success","request_id":"` + reqID + `","response":{"behavior":"allow","updatedInput":{"command":"touch d.txt","extra_unlisted_key":"unexpected"}}}}`
+		})
+		require.Error(t, err)
+		require.NotEqual(t, 0, code)
+		require.Contains(t, err.Error(), "step 3")
+		require.Contains(t, err.Error(), "unexpected key")
+		require.NotContains(t, out, `"type":"result"`)
+	})
 }
 
 func TestFixtureValidationMalformedDirAndIncompleteEOF(t *testing.T) {

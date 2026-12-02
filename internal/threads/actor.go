@@ -487,14 +487,6 @@ func (a *actor) shutdown() {
 	for _, c := range a.parked {
 		c.reply <- nack(c.cmd, CodeBusy, "the thread stopped before this was carried out; retry with the same clientId")
 	}
-	if a.forced != nil {
-		// The stop is decided and stored; its answer is not: a retry with the
-		// same clientId finds the stop again (forceStop) and waits for it.
-		for _, w := range a.forced.waiters {
-			w.c.reply <- nack(w.c.cmd, CodeBusy, "the thread stopped before the stop was answered; retry with the same clientId")
-		}
-		a.forced.waiters = nil
-	}
 	for s := range a.subs {
 		s.Close()
 	}
