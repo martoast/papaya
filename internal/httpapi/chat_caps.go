@@ -32,39 +32,16 @@ const (
 // (docs/chat/11) replaces this fixed list.
 var pilotModels = []string{"default", "opus", "sonnet", "haiku"}
 
-// frameHello is the type of the frame the hub sends first on every /ws/chat
-// connection. It is not yet in internal/agent/wire.go.
-const frameHello = "hello"
+// The hello frame and its capabilities are part of the wire contract
+// (agent.HelloFrame, agent.Capabilities); the aliases keep this package's
+// names short.
+const frameHello = agent.FrameHello
 
-// HelloFrame is the first frame of every /ws/chat connection, sent before
-// anything else, and sent again whenever its content changes on an open
-// socket (today only ApproveHere can). The browser offers only what it says.
-type HelloFrame struct {
-	Type         string           `json:"type"` // "hello"
-	Capabilities ChatCapabilities `json:"capabilities"`
-}
+// HelloFrame is the first frame of every /ws/chat connection.
+type HelloFrame = agent.HelloFrame
 
-// ChatCapabilities says what the hub supports for this caller on this
-// connection. Every field comes from the hub's real state: a feature the hub
-// would refuse is false here.
-type ChatCapabilities struct {
-	// CommandStatus: command.status answers with a command's stored ack.
-	CommandStatus bool `json:"commandStatus"`
-	// PlanMode: a thread may be created in, or switched to, plan mode.
-	PlanMode bool `json:"planMode"`
-	// Steer: message.send may use mode "steer".
-	Steer bool `json:"steer"`
-	// QueueEdit: queue.edit is carried out.
-	QueueEdit bool `json:"queueEdit"`
-	// Attachments: message.send may carry attachments.
-	Attachments bool `json:"attachments"`
-	// ApproveHere: this caller, on this connection, may answer approvals
-	// now (agent.Caller.MayApprove). It changes with sessions, devices and
-	// machines; the hub sends a new hello when it does.
-	ApproveHere bool `json:"approveHere"`
-	// Models are the model aliases the picker may offer.
-	Models []string `json:"models"`
-}
+// ChatCapabilities says what the hub supports for a caller on a connection.
+type ChatCapabilities = agent.Capabilities
 
 // chatCapabilities is what the hub supports, with approveHere for the caller
 // it is sent to.
