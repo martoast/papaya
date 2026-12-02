@@ -38,9 +38,7 @@ func (a *actor) handleCmd(c cmdMsg) {
 		a.kick()
 		return
 	}
-	if ack, now := a.execute(c); now {
-		c.reply <- ack
-	}
+	c.reply <- a.execute(c)
 	if a.wantRunner {
 		a.wantRunner = false
 		a.kick()
@@ -54,23 +52,23 @@ func (a *actor) handleCmd(c cmdMsg) {
 // finds the request already answered). A command that changes state commits
 // its receipt in the same batch as its effects, so the record that it was
 // handled exists exactly when its effects do; a refused command has no batch
-// and stores its receipt alone. A forced stop is answered once the runner has
-// (forcestop.go): execute then reports false, and the answer is sent later.
-func (a *actor) execute(c cmdMsg) (ack agent.Ack, now bool) {
+// and stores its receipt alone. A forced stop too is answered at its
+// decision, its receipt in the decision batch (forcestop.go).
+func (a *actor) execute(c cmdMsg) agent.Ack {
 	cmd := c.cmd
 	if !a.m.visible(c.caller, a.thread) {
-		return notFound(cmd), true
+		return notFound(cmd)
 	}
 	hash, err := payloadHash(cmd)
 	if err != nil {
-		return nack(cmd, CodeInvalid, err.Error()), true
+		return nack(cmd, CodeInvalid, err.Error())
 	}
 	stored, found, err := a.store().GetReceipt(a.ctx, c.caller.Login, cmd.ClientID)
 	if err != nil {
-		return nack(cmd, CodeBusy, "could not read the command's receipt: "+err.Error()), true
+		return nack(cmd, CodeBusy, "could not read the command's receipt: "+err.Error())
 	}
 	if found {
-		return fromReceipt(cmd, stored, hash), true
+		return fromReceipt(cmd, stored, hash)
 	}
 	b := a.newBatch()
 	if cmd.Mutates() {
@@ -94,7 +92,7 @@ func (a *actor) execute(c cmdMsg) (ack agent.Ack, now bool) {
 	if isForceStop(cmd) && !a.foreignLog {
 		return a.forceStop(c, b, hash)
 	}
-	return a.conclude(c, b, hash, a.decide(c, b)), true
+	return a.conclude(c, b, hash, a.decide(c, b))
 }
 
 // conclude records the decision ack of command c, decided in b: a refusal
@@ -112,30 +110,50 @@ func (a *actor) conclude(c cmdMsg, b *batch, hash string, ack agent.Ack) agent.A
 	if !ack.OK {
 		return a.refuse(c, rc, ack)
 	}
+	ack, _ = a.commitWith(c, b, hash, rc, ack)
+	return ack
+}
+
+// commitDecided commits b, the decision of command c, with the receipt that
+// records ack as its answer. It reports whether b was committed; if not, the
+// answer to give instead (the forced stop's decision, forcestop.go).
+func (a *actor) commitDecided(c cmdMsg, b *batch, hash string, ack agent.Ack) (agent.Ack, bool) {
+	ack.Type, ack.ClientID = agent.FrameAck, c.cmd.ClientID
+	rc, err := receiptOf(c, hash, ack, b.now)
+	if err != nil {
+		return nack(c.cmd, CodeInvalid, err.Error()), false
+	}
+	return a.commitWith(c, b, hash, rc, ack)
+}
+
+// commitWith commits b with the receipt rc of answer ack, and maps a refused
+// commit to the answer every mutating command gets for it.
+func (a *actor) commitWith(c cmdMsg, b *batch, hash string, rc store.Receipt, ack agent.Ack) (agent.Ack, bool) {
+	cmd := c.cmd
 	b.receipt = &rc
 	if err := a.commit(b); err != nil {
 		if errors.Is(err, store.ErrExpired) {
 			// Refused without a receipt, so the retry, after the person
 			// confirms again, is decided afresh.
-			return nack(cmd, CodeForbidden, msgExpired)
+			return nack(cmd, CodeForbidden, msgExpired), false
 		}
 		if errors.Is(err, errCommitRefused) {
 			// The hub's fence refused it (approvals are paused): nothing was
 			// stored, no receipt, so a retry once they resume is decided
 			// afresh, and the request stays pending.
-			return nack(cmd, CodeForbidden, msgPaused)
+			return nack(cmd, CodeForbidden, msgPaused), false
 		}
 		if errors.Is(err, store.ErrConflict) {
-			return a.afterConflict(c, hash, b.now)
+			return a.afterConflict(c, hash, b.now), false
 		}
 		// Nothing was stored, the receipt included: a retry with the same
 		// clientId is carried out normally.
-		return nack(cmd, CodeBusy, "the change could not be saved: "+err.Error())
+		return nack(cmd, CodeBusy, "the change could not be saved: "+err.Error()), false
 	}
 	if len(b.outbox) > 0 {
 		a.wantRunner = true // a line for the agent: a wait for the runner is cut short
 	}
-	return ack
+	return ack, true
 }
 
 // payloadHash identifies what a command asks, so a reused clientId with a
