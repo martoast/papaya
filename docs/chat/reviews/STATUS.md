@@ -122,3 +122,7 @@ The 200% browser zoom gate is closed by the Chromium evidence at [`7a6a7c0`](cha
 Runner client merged in `77de0f7` at accepted SHA `fa2620e`. The integration report records passing runner-client, SSH, runner and architecture checks. B7 [`d3111be`](chat-core-b7-d3111be.md) needs changes for quarantine persistence across restart. End-to-end evidence at `fed4f13` reports eight passing cases and forced stop skipped pending B8. Formal review awaits the combined submission.
 
 B7 [`a848e06`](chat-core-b7-a848e06.md) is accepted. Startup verification and independent quarantine markers close the restart finding. Verified runner wiring, the real browser flows and the B8 end-to-end candidate remain pilot gates.
+
+B7 merged in `ed9b8bf` at accepted SHA `a848e06`. Build, vet, internal and command race suites, terminal tests and architecture checks pass as reported. B8 and end-to-end review await submission after the forced-stop failure is explained.
+
+The [fake-agent follow-up](chat-infra-b3fix-807ca72.md) is accepted. Changes requested for the [List follow-up](chat-infra-b2fix3-1d1bc31.md), [pilot packaging](chat-infra-pack-2743edc.md), and [Git integration](chat-infra-gitx-24d463b.md).
