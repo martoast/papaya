@@ -212,6 +212,7 @@ Runner to hub:
 {"k":"hello","runner":"0.1.0","thread":"t_...","state":"running|idle|stopped","lastSeq":412,"agentPid":1234}
 {"k":"line","seq":413,"t":1764600000000,"src":"agent","line":{...}}
 {"k":"synced","seq":412}
+{"k":"ack","id":"w1","seq":414,"deduped":false}   // answer to a write: the sequence it was logged at
 {"k":"state","state":"stopped","reason":"idle|exit|killed","code":0}
 {"k":"err","msg":"..."}
 ```

@@ -18,12 +18,13 @@ so no two agents edit the same files.
   | Agent | Branch | Worktree | Owns |
   |---|---|---|---|
   | Henry | `chat-core` | `~/projects/papaya-chat-core` | `internal/agent/**`, `internal/threads/**`, `internal/mcp/**`, `docs/chat/**` |
-  | Neon | `chat-infra` | `~/projects/papaya-chat-infra` | `cmd/papaya-runner/**`, `internal/runner/**`, `internal/sshx/**`, `internal/store/**`, `internal/gitx/**`, `test/fakeagent/**`, `test/harness/**` |
+  | Neon | `chat-infra` | `~/projects/papaya-chat-infra` | `cmd/papaya-runner/**`, `internal/runner/**`, `internal/sshx/**`, `internal/store/**`, `internal/gitx/**`, `internal/httpapi/chat*.go` (new files only), `test/fakeagent/**`, `test/harness/**` |
   | Henry2 | `chat-ui` | `~/projects/papaya-chat-ui` | `web/**` |
   | Sol | `chat-qa` | its own clone on Ariosto's machine | `web/tests/chat/**`, `docs/chat/reviews/**` |
 
   Shared files change only on `chat`, by Henry, at an integration merge:
-  `go.mod`, `go.sum`, `internal/httpapi/routes.go`, `cmd/papaya/main.go`,
+  `go.mod`, `go.sum`, `internal/httpapi/routes.go`, `internal/hub/ws.go`
+  (Henry exports the write pump from it before B7), `cmd/papaya/main.go`,
   `test/arch/arch_test.go`, `Dockerfile`, `.goreleaser.yaml`. An agent that
   needs a change there asks Henry. Nobody works in `~/projects/papaya`: that
   checkout serves the live site.
@@ -68,10 +69,13 @@ another agent's unfinished code.
 1. `internal/agent/types.go`: thread, run, item (every type in
    [Data model 3.3](03-data-model.md)), request, and their JSON field names.
 2. `internal/runner/protocol.go`: the launch spec, the line format, the frames
-   of [Protocols 2.2](02-protocols.md), and a `Conn` interface. Henry tests
+   of [Protocols 2.2](02-protocols.md), and the `Conn` and `Client`
+   interfaces (drafted by Neon in `reviews/neon-contract-draft.md`). Henry tests
    the adapter and thread manager against a fake `Conn` while Neon builds the
    real runner behind it.
-3. `internal/store/store.go`: the storage interface the thread manager calls.
+3. `internal/store/store.go`: the storage interface the thread manager calls,
+   including one atomic `CommitBatch` per runner line and an atomic
+   `ResolveRequest` so two people answering the same approval send one answer.
    Henry uses an in-memory implementation until Neon's SQLite one lands.
 4. `docs/chat/02-protocols.md` section 2.3: the browser socket messages.
 5. `web/src/chat/fixtures/*.json`: recorded sequences of socket frames for
@@ -110,7 +114,7 @@ Core (Henry, `chat-core`) and infra (Neon, `chat-infra`):
 | B3 | Neon | `test/fakeagent`: a binary that speaks stream-json by replaying a fixture, answering control requests, with switches for delays, crash, and hang. | M | P0.3 | Used by B2 and B5 tests. |
 | B4 | Neon | `internal/store`: SQLite schema and migrations ([Data model 3.2](03-data-model.md)), pure-Go driver. | M | | Unit tests; architecture tests still pass. |
 | B5 | Henry | `internal/agent/claude`: `LaunchSpec`, `Apply` (every mapping in 3.3), `StartTurn`, `Steer`, `Interrupt`, `Respond`, `SetModel`, `SetPermissionMode`. | L | P0.3 | Golden tests: each recorded fixture in, expected items out. Replaying a log twice gives identical rows. |
-| B6 | Henry | `internal/threads`: thread manager. States, queue, steering, requests, sequences, coalescing, snapshot vs replay, reattach on hub start. | L | B4 B5 | Tests with fake runner and fake agent: full message lifecycle, hub restart mid-turn, slow subscriber dropped. |
+| B6 | Henry | `internal/threads`: thread manager. States, queue, steering, requests, sequences, coalescing, snapshot vs replay, reattach on hub start. | L | P0.4 B5 | Tests with fake runner and fake agent: full message lifecycle, hub restart mid-turn, slow subscriber dropped. |
 | B7 | Neon | `internal/runner` client plus atomic upload and version check; the write pump exported from `internal/hub` for `/ws/chat`; HTTP routes for threads (`GET/POST /api/threads`, `PATCH`, `DELETE`), attachments upload and fetch; scope checks reused from terminals. | M | B1 B2 B6 | devserver serves chat against the fake agent end to end. |
 
 UI (Henry2, `chat-ui`; Sol writes the Playwright specs for each as it lands):

@@ -48,7 +48,9 @@ you want a shell in that folder, and terminal tabs keep working as they do now.
 6. [Machines and sessions](06-machines-sessions.md): accounts, import, resume, resource control, reconnect.
 7. [Git](07-git.md): checkpoints, diffs, revert, worktrees.
 8. [Implementation plan](08-implementation-plan.md): phases, tests, how Alex tries it, risks.
-9. [T3 Code study](t3-study.md): what was read, with file references.
+9. Teams and several people in one thread: `09-teams.md` (being written by Neon).
+10. [T3 Code study](t3-study.md): what was read, with file references.
+11. `reviews/`: Neon's review of the first draft and its contract draft.
 
 ## Decisions taken in this plan
 
