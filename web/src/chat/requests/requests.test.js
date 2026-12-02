@@ -221,3 +221,14 @@ test('confirm it is you: a network or temporary server failure can be tried agai
   assert.equal(refreshed, 1)
   assert.equal(calls, 3)
 })
+
+test('confirm it is you at the session cap: refused with what to do, no Try again; another 429 may be tried again', async () => {
+  const socket = { watchCapabilities: () => () => {} }
+  const cap = createSessionConfirm({ win: SECURE, connection: { refresh: () => {} }, socket, fetchImpl: async () => ({ ok: false, status: 429, json: async () => ({ error: 'too many', code: 'too_many_sessions' }) }) })
+  assert.equal(await cap.confirm(), false)
+  assert.equal(cap.state.phase, 'refused')
+  assert.match(cap.state.reason, /^End a session on another device first/)
+  const other = createSessionConfirm({ win: SECURE, connection: { refresh: () => {} }, socket, fetchImpl: async () => ({ ok: false, status: 429, json: async () => ({ error: 'slow down' }) }) })
+  assert.equal(await other.confirm(), false)
+  assert.equal(other.state.phase, 'failed')
+})

@@ -14,6 +14,7 @@ import { createDrafts } from './composer/drafts.js'
 import { createRequestsUi } from './requests/ui.js'
 import { createConnection } from './connection.js'
 import { createSessionConfirm } from './requests/session.js'
+import { refreshForSession } from './sessionRefresh.js'
 import { reachability } from '../connectivity.js'
 import './chat.css'
 
@@ -50,24 +51,8 @@ const connections = new Set() // { connection, socket }
 // session request, is the confirmation.
 globalThis.addEventListener?.('papaya:chat-session', (e) => {
   const d = e?.detail ?? {}
-  d.onCount?.(connections.size)
-  for (const { connection, socket } of connections) {
-    // Already without a hello (closed): its next hello is the new one.
-    const now = socket.capabilities?.() ?? {}
-    let closedOnce = !now.approval && !now.approveHere
-    const off = socket.watchCapabilities((caps) => {
-      // The first change is the old connection's capabilities clearing; the
-      // hello of the new connection follows.
-      if (!caps.approval && !caps.approveHere) {
-        closedOnce = true
-        return
-      }
-      if (!closedOnce) return
-      off()
-      d.onHello?.(caps.approval ?? (caps.approveHere ? 'here' : 'other_device'))
-    })
-    connection.refresh()
-  }
+  // The asker gets the cancel back on its own detail (synchronous dispatch).
+  d.cancel = refreshForSession(connections, d)
 }) // socket -> { store, holders: Map<threadId, count> }
 
 function attach(socket) {
