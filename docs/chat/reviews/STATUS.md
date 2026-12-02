@@ -88,3 +88,5 @@ Runner client [`56cfee2`](chat-infra-runner-client-56cfee2.md) needs changes to 
 B6 [`926e8d1`](chat-core-b6-926e8d1.md) is accepted for the thread manager and reference store. The pilot must refuse plan mode and real-runner wiring still requires its separate integration review.
 
 B3 [`770429c`](chat-infra-b3-770429c.md) is accepted. Scripted approval, denial, and question replay now reject incorrect outcome fields before emitting a recorded result.
+
+B6 merged in `1bfcc8a` at accepted SHA `926e8d1`. The integration report records passing build and vet, plus threads, agent, store, hub, runner and architecture checks under the race detector. Plan mode stays out of the pilot, and real-runner wiring requires its own candidate. B3 `770429c` was already accepted in QA commit `f438145`.
