@@ -44,8 +44,21 @@ Addressed every finding in `origin/chat-qa:docs/chat/reviews/chat-infra-7871ce3.
     - Command: `docker run --rm --cpus 1.5 -e GOFLAGS=-buildvcs=false -e GOCACHE=/cache/build -e GOMODCACHE=/cache/mod -v papaya-chat-gocache:/cache -v "$PWD":/src -w /src golang:1.26 go test -race -timeout 60s -v ./cmd/papaya-runner/...`
     - Result: `PASS` (all 12 tests passed; `ok  github.com/martoast/papaya/cmd/papaya-runner  2.714s`)
     - Exit status: `0`
-  - Note: `cmd/papaya-runner/daemon.go` calls `net.Listen("unix", sockPath)`; `test/arch/arch_test.go` (`TestArchNoNetListen`) still needs the planned `cmd/papaya-runner` unix-socket allowlist on `chat` (`08-implementation-plan.md` §8.5).
-- **B4 (`internal/store`):** next, SQLite store matching `internal/store/store.go` and `chat-core:internal/threads/memstore` tests.
+  - Architecture checks (after merging `origin/chat` `TestArchNoNetListen` unix-socket exemption):
+    - Command: `docker run --rm --cpus 1.5 -e GOFLAGS=-buildvcs=false -e GOCACHE=/cache/build -e GOMODCACHE=/cache/mod -v papaya-chat-gocache:/cache -v "$PWD":/src -w /src golang:1.26 go test -timeout 60s -v ./test/arch/...`
+    - Result: `PASS` (all 7 arch tests passed, including `TestArchNoNetListen` and `TestArchRunnerUnixSocketExemptionIsExact`; `ok  github.com/martoast/papaya/test/arch  0.197s`)
+    - Exit status: `0`
+
+- **B4 (`internal/store` SQLite) — done and passing under `-race`:**
+  - Implemented `internal/store/sqlite.go` and `internal/store/sqlite_test.go` against the updated `582c680` `store.Store` contract (`Batch.ExpectPending`, `ListEventsAfter` returning `ReplayOutcome` with per-thread & global `pruned_through_seq`, single-view WAL `Snapshot`, `(pos, id)` cursor paging, `Outbox`, `Receipt`, `Audit`, `PolicyVersion`, `ClaimMachineAccount`, `MarkRead`, `Attachment`, `AgentMessage`).
+  - Pragmas: `auto_vacuum=INCREMENTAL`, `journal_mode=WAL`, `journal_size_limit=128MB`, `busy_timeout=5000`, `foreign_keys=ON`, `synchronous=NORMAL`, `temp_store=MEMORY`; separate writer (`MaxOpenConns(1)`) and reader (`MaxOpenConns(4)`) pools.
+  - Verification:
+    - Command: `docker run --rm --cpus 1.5 -e GOFLAGS=-buildvcs=false -e GOCACHE=/cache/build -e GOMODCACHE=/cache/mod -v papaya-chat-gocache:/cache -v "$PWD":/src -w /src golang:1.26 go test -race -timeout 120s -v ./internal/store/...`
+    - Result: `PASS` (all 6 test suites passed, including `TestSnapshotConsistentUnderConcurrentCommits` and `TestExpectPendingRace`; `ok  github.com/martoast/papaya/internal/store  6.896s`)
+    - Exit status: `0`
+
+## Next
+- **B3 (`test/fakeagent`)** and **B7 (`internal/runner` client + `internal/httpapi/chat*.go`)**.
 
 ## Blocked
 - None.
