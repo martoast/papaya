@@ -1,0 +1,18 @@
+# Runner client review of `693e734`
+
+**CHANGES REQUESTED**
+
+Reviewed the exact SHA by inspection. The candidate reports clean vet, eight race-tested suites and seven architecture checks. The send-slot cancellation and saturated-reader shutdown address the previous findings. Structured startup, fresh UID lookup, and duplicate in-flight rejection are improvements, with the following gaps remaining.
+
+## BLOCKING
+
+1. **A late acknowledgement can complete a replacement waiter.** After a timeout, the client removes the waiter and allows reuse of its ID on the same connection. The reader subsequently matches acknowledgements by ID alone. An acknowledgement from the timed-out attempt can arrive while the replacement is waiting, even before the replacement has sent its frame. It can therefore return success for an intent the runner would reject. Quarantine IDs with unresolved handoff outcomes for the life of the attachment, or retire the attachment and reconcile from the log. Treat malformed acknowledgements and the runner's explicit logged-only or post-stdin persistence failures as unknown outcomes. The current late-ack test uses a different ID for its next write and does not exercise this race. Add a deterministic same-ID retry case and assert the unknown classification. [Client routing](../../../internal/runner/client.go#L738-L760) · [Write timeout](../../../internal/runner/client.go#L870-L905) · [Runner outcomes](../../../cmd/papaya-runner/daemon.go#L1248-L1276) · [Test](../../../internal/runner/client_test.go#L921-L939)
+
+2. **The startup contention probe can open a live log for recovery.** Each retry calls List, which opens event logs for every thread using the same opener that can truncate a torn tail. This is outside the daemon's append lock. A reader seeing an incomplete concurrent append can run recovery against the live file. Use a live readiness probe with no writer takeover and make List inspect logs without repairing them. Test contention during a live append and prove the probe leaves log bytes and sequence intact, including for an unrelated thread on the same machine. [Contention probe](../../../internal/runner/client.go#L449-L470) · [List](../../../cmd/papaya-runner/main.go#L410-L435) · [Truncation](../../../cmd/papaya-runner/log.go#L608-L613)
+
+3. **The startup deadline abandons SSH work.** If session-open or exec acceptance never returns, the timeout returns to the caller but leaves both the original worker and the cleanup waiter blocked. Retries accumulate on the pooled connection. Once a session exists, own it before sending the exec request so timeout can tear it down. For a stalled session-open, bound outstanding attempts per transport and specify how that transport recovers. Verify repeated timeouts with replies held indefinitely, bounded outstanding work, and the intended behavior for a terminal on the same transport. The current test checks return time only. [Exec timeout](../../../internal/runner/client.go#L158-L184) · [Startup test](../../../internal/runner/client_test.go#L558-L563)
+
+## SHOULD
+
+- Fresh lookup and UID normalization are suitable primitives for B7. The returned machine field is still a normalized hostname string. B7 must supply one authenticated machine identity for name and address aliases before using this resolver for claims. [Machine normalization](../../../internal/runner/client.go#L123-L125) · [Fresh UID](../../../internal/runner/client.go#L360-L376)
+- Upload preflight checks the immediate parent. Require a private, trusted directory chain before enabling upgrades, and refuse existing non-file destinations. Add coverage for an unsafe ancestor and an existing directory at the executable path. [Upload preflight](../../../internal/runner/client.go#L320-L343)

@@ -92,3 +92,5 @@ B3 [`770429c`](chat-infra-b3-770429c.md) is accepted. Scripted approval, denial,
 B6 merged in `1bfcc8a` at accepted SHA `926e8d1`. The integration report records passing build and vet, plus threads, agent, store, hub, runner and architecture checks under the race detector. Plan mode stays out of the pilot, and real-runner wiring requires its own candidate. B3 `770429c` was already accepted in QA commit `f438145`.
 
 B7 [`5f9aa03`](chat-core-b7-5f9aa03.md) needs changes to revocation at commit and dequeue, first-device enrolment, worker resolution, and machine-account isolation.
+
+Runner client [`693e734`](chat-infra-runner-client-693e734.md) remains under changes requested. Remaining blockers are same-ID late acknowledgement routing, log recovery through the readiness probe, and SSH work left outstanding after a startup timeout.
