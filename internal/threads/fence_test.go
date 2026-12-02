@@ -639,3 +639,295 @@ func TestStoppedRunnerTailIsReplayedBeforeAnyLaunch(t *testing.T) {
 		}
 	})
 }
+
+// ---- V. the fence or the cancel goes up before the outbox is read ----
+
+// stalledOutbox holds the first PendingOutbox call after arm until the test
+// releases it; with fail, that call then fails. Every other call goes
+// straight to the store.
+type stalledOutbox struct {
+	store.Store
+	fail    bool
+	armed   atomic.Bool
+	entered chan struct{} // closed when the held call reaches the store
+	release chan struct{} // closed by the test to let it go on
+}
+
+func newStalledOutbox(st store.Store, fail bool) *stalledOutbox {
+	return &stalledOutbox{Store: st, fail: fail, entered: make(chan struct{}), release: make(chan struct{})}
+}
+
+// arm makes the next PendingOutbox call the held one.
+func (s *stalledOutbox) arm() { s.armed.Store(true) }
+
+func (s *stalledOutbox) PendingOutbox(ctx context.Context, threadID string) ([]store.OutboxEntry, error) {
+	if s.armed.CompareAndSwap(true, false) {
+		close(s.entered)
+		select {
+		case <-s.release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		if s.fail {
+			return nil, errors.New("outbox read failed")
+		}
+	}
+	return s.Store.PendingOutbox(ctx, threadID)
+}
+
+// useStore puts st under a fresh manager of h; call it before holdHandoff and
+// before the thread is first used.
+func useStore(h *harness, st store.Store) {
+	h.st = st
+	h.m.Close()
+	h.m = h.newManager()
+}
+
+// fatalWithAStalledRead brings a thread to: a request answered, the answer
+// paused with the sender (before its reservation, or with afterReserve just
+// after it), the agent's violation logged, and the first outbox read after
+// it held by so.
+func fatalWithAStalledRead(t *testing.T, h *harness, so *stalledOutbox, afterReserve bool) (th agent.Thread, hh *heldHandoff, resp string) {
+	t.Helper()
+	useStore(h, so)
+	var mu sync.Mutex
+	target := ""
+	hh = holdHandoff(t, h, func(id string) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return id != "" && id == target
+	}, afterReserve)
+	th = h.create(askOnce())
+	h.send(th.ID, "work")
+	req := h.pendingRequest(th.ID)
+	resp = "resp:" + req.ID
+	mu.Lock()
+	target = resp
+	mu.Unlock()
+	h.mustDo(alice, respond(req, agent.DecideAllow))
+	if afterReserve && !hh.outcome(t) {
+		t.Fatal("setup: the reservation was refused")
+	}
+	waitClosed(t, "the answer with the sender", hh.reached)
+	// The actor queued the answer at the end of its last step and is idle:
+	// the next outbox read is the one the violation causes.
+	so.arm()
+	h.r.emit(th.ID, violation)
+	waitClosed(t, "the first outbox read after the violation", so.entered)
+	return th, hh, resp
+}
+
+func holdStopsAtGate(h *harness) chan struct{} {
+	gate := make(chan struct{})
+	h.r.mu.Lock()
+	h.r.stopGate = gate
+	h.r.mu.Unlock()
+	return gate
+}
+
+func actorEnded(h *harness) bool {
+	h.m.mu.Lock()
+	defer h.m.mu.Unlock()
+	return len(h.m.actors) == 0
+}
+
+// The sender is released while the outbox read that follows the violation is
+// held: the answer, not reserved when the violation was seen, is never
+// written, and once the read completes its row is undeliverable.
+func TestFatalFencesBeforeTheOutboxRead(t *testing.T) {
+	h := newHarness(t)
+	stopGate := holdStopsAtGate(h)
+	so := newStalledOutbox(h.mem, false)
+	th, hh, resp := fatalWithAStalledRead(t, h, so, false)
+
+	close(hh.release)
+	if hh.outcome(t) {
+		t.Fatal("the sender handed the answer to the transport while the outbox was read after the violation")
+	}
+	if n := writeCalls(h, resp); n != 0 {
+		t.Fatalf("%d Write calls for the answer while the read was held", n)
+	}
+	close(so.release)
+	waitFor(t, "the answer undeliverable", func() bool {
+		r := h.outboxByID(th.ID)[resp]
+		return r.State == store.OutboxUndeliverable && strings.HasPrefix(r.Reason, reasonRetired(""))
+	})
+	waitFor(t, "the stop sent and held", func() bool { return slices.Equal(h.r.stopsOf(), []string{"run1.1"}) })
+	close(stopGate)
+	waitFor(t, "the first run failed", func() bool { return h.runs(th.ID)[0].Status == agent.RunFailed })
+	h.send(th.ID, "again")
+	h.waitIdle(th.ID, 2)
+	if n := writeCalls(h, resp); n != 0 || loggedAt(h, th.ID, resp) != 0 {
+		t.Fatalf("%d Write calls for the answer", n)
+	}
+}
+
+// The answer was reserved before the violation: the fence captures that
+// reservation, so the held read does not change its fate. It is written once,
+// recorded unknown, and sent when its acknowledgement arrives.
+func TestFatalKeepsTheRowReservedBeforeItUnknown(t *testing.T) {
+	h := newHarness(t)
+	stopGate := holdStopsAtGate(h)
+	so := newStalledOutbox(h.mem, false)
+	th, hh, resp := fatalWithAStalledRead(t, h, so, true)
+
+	close(so.release)
+	waitFor(t, "the answer unknown", func() bool {
+		r := h.outboxByID(th.ID)[resp]
+		return r.State == store.OutboxUnknown && r.Reason == reasonUnconfirmed
+	})
+	if n := writeCalls(h, resp); n != 0 {
+		t.Fatalf("setup: %d Write calls before the sender was released", n)
+	}
+	waitFor(t, "the stop sent and held", func() bool { return slices.Equal(h.r.stopsOf(), []string{"run1.1"}) })
+	close(hh.release)
+	waitFor(t, "the acknowledgement recorded", func() bool { return h.outboxByID(th.ID)[resp].State == store.OutboxSent })
+	if r := h.outboxByID(th.ID)[resp]; writeCalls(h, resp) != 1 || r.SentSeq != loggedAt(h, th.ID, resp) {
+		t.Fatalf("answer row %+v, %d Write calls, logged at %d", r, writeCalls(h, resp), loggedAt(h, th.ID, resp))
+	}
+	close(stopGate)
+	waitFor(t, "the first run failed", func() bool { return h.runs(th.ID)[0].Status == agent.RunFailed })
+	h.send(th.ID, "again")
+	h.waitIdle(th.ID, 2)
+	if n := writeCalls(h, resp); n != 1 {
+		t.Fatalf("%d Write calls for the answer", n)
+	}
+	if r := h.outboxByID(th.ID)[resp]; r.State != store.OutboxSent {
+		t.Fatalf("answer row %+v", r)
+	}
+}
+
+// The deadline of a permission change fires while its row is queued with the
+// sender, and the outbox read that follows is held: the cancel went up
+// first, so the sender, released meanwhile, writes nothing for the row, which
+// ends undeliverable once the read completes.
+func TestModeDeadlineCancelsBeforeTheOutboxRead(t *testing.T) {
+	h := newHarness(t)
+	so := newStalledOutbox(h.mem, false)
+	useStore(h, so)
+	hh := holdHandoff(t, h, isModeRow, false)
+	th, set, two := lowerWithWorkBehind(t, h, hh)
+
+	so.arm()
+	h.timers.fire(30 * time.Second)
+	waitClosed(t, "the first outbox read after the deadline", so.entered)
+	close(hh.release)
+	if hh.outcome(t) {
+		t.Fatal("the sender handed over a change while the outbox was read after its deadline")
+	}
+	if n := writeCalls(h, set); n != 0 {
+		t.Fatalf("%d Write calls for the change while the read was held", n)
+	}
+	close(so.release)
+	waitFor(t, "the change withdrawn", func() bool {
+		r := h.outboxByID(th.ID)[set]
+		return r.State == store.OutboxUndeliverable && r.Reason == reasonModeUnconfirmed
+	})
+	waitFor(t, "the work behind it failed", func() bool { return h.runs(th.ID)[1].Status == agent.RunFailed })
+	h.send(th.ID, "three")
+	h.waitIdle(th.ID, 3)
+	if n := writeCalls(h, set); n != 0 || loggedAt(h, th.ID, set) != 0 {
+		t.Fatalf("%d Write calls for the withdrawn change", n)
+	}
+	if slices.Contains(h.r.writeIDs(th.ID), msgOfItem(th.ID, two.ItemID)) {
+		t.Fatal("the message behind the change reached the runner")
+	}
+}
+
+// The outbox read that follows a violation fails: the process stays fenced
+// (the sender, released while the read was held, writes nothing), the failure
+// is recorded on the thread and the actor ends; a fresh actor replays the
+// violation and settles the answer undeliverable.
+func TestFatalOutboxReadErrorKeepsTheProcessFenced(t *testing.T) {
+	h := newHarness(t)
+	so := newStalledOutbox(h.mem, true)
+	th, hh, resp := fatalWithAStalledRead(t, h, so, false)
+	before := h.r.writesTo(th.ID, "run1.1")
+
+	close(hh.release)
+	if hh.outcome(t) {
+		t.Fatal("the sender handed the answer to the transport after the violation")
+	}
+	close(so.release)
+	waitFor(t, "the failure recorded and the actor ended", func() bool {
+		return actorEnded(h) && h.thread(th.ID).Status == agent.ThreadFailed
+	})
+	if r := h.outboxByID(th.ID)[resp]; r.State != store.OutboxPending {
+		t.Fatalf("answer row after the failed read: %+v", r)
+	}
+	if got := h.r.writesTo(th.ID, "run1.1"); !slices.Equal(got, before) {
+		t.Fatalf("written to the process after its violation: %v", got[len(before):])
+	}
+
+	if err := h.m.Resume(bg); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the answer settled from the log and the process stopped", func() bool {
+		r := h.outboxByID(th.ID)[resp]
+		return r.State == store.OutboxUndeliverable && strings.HasPrefix(r.Reason, reasonRetired("")) &&
+			slices.Equal(h.r.stopsOf(), []string{"run1.1"}) && h.runs(th.ID)[0].Status == agent.RunFailed
+	})
+	ack := h.send(th.ID, "again")
+	h.waitIdle(th.ID, 2)
+	if n := writeCalls(h, resp); n != 0 || loggedAt(h, th.ID, resp) != 0 {
+		t.Fatalf("%d Write calls for the answer", n)
+	}
+	if got := h.r.writesTo(th.ID, "run1.1"); !slices.Equal(got, before) {
+		t.Fatalf("written to the retired process: %v", got[len(before):])
+	}
+	if w := h.r.writesTo(th.ID, "run1.2"); len(w) != 2 || w[1] != msgOfItem(th.ID, ack.ItemID) {
+		t.Fatalf("writes to the new process: %v", w)
+	}
+}
+
+// The outbox read that follows a deadline fails: the change stays withdrawn
+// (the sender, released while the read was held, writes nothing), the
+// failure is recorded on the thread with the notice that marks the change
+// given up on, and the actor ends; a fresh actor gives the change up again
+// before dispatching anything, so it is undeliverable and the work behind it
+// fails unsent.
+func TestModeDeadlineOutboxReadErrorKeepsTheRowCancelled(t *testing.T) {
+	h := newHarness(t)
+	so := newStalledOutbox(h.mem, true)
+	useStore(h, so)
+	hh := holdHandoff(t, h, isModeRow, false)
+	th, set, two := lowerWithWorkBehind(t, h, hh)
+
+	so.arm()
+	h.timers.fire(30 * time.Second)
+	waitClosed(t, "the first outbox read after the deadline", so.entered)
+	close(hh.release)
+	if hh.outcome(t) {
+		t.Fatal("the sender handed over a change given up on at its deadline")
+	}
+	close(so.release)
+	waitFor(t, "the failure recorded and the actor ended", func() bool {
+		return actorEnded(h) && h.thread(th.ID).Status == agent.ThreadFailed
+	})
+	if r := h.outboxByID(th.ID)[set]; r.State != store.OutboxPending {
+		t.Fatalf("change row after the failed read: %+v", r)
+	}
+	if _, err := h.st.GetItem(bg, noticeID(th.ID, "mode", set)); err != nil {
+		t.Fatalf("the give-up was not recorded with the failure: %v", err)
+	}
+
+	if err := h.m.Resume(bg); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the change undeliverable and the work behind it failed", func() bool {
+		r := h.outboxByID(th.ID)[set]
+		return r.State == store.OutboxUndeliverable && r.Reason == reasonModeUnconfirmed &&
+			h.runs(th.ID)[1].Status == agent.RunFailed
+	})
+	h.send(th.ID, "three")
+	h.waitIdle(th.ID, 3)
+	if n := writeCalls(h, set); n != 0 || loggedAt(h, th.ID, set) != 0 {
+		t.Fatalf("%d Write calls for the withdrawn change", n)
+	}
+	if slices.Contains(h.r.writeIDs(th.ID), msgOfItem(th.ID, two.ItemID)) {
+		t.Fatal("the message behind the change reached the runner")
+	}
+	if got := h.thread(th.ID).PermMode; got != agent.ModeAuto {
+		t.Fatalf("setting %s", got)
+	}
+}
