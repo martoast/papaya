@@ -32,7 +32,20 @@ Addressed every finding in `origin/chat-qa:docs/chat/reviews/chat-infra-7871ce3.
    - Exit status: `0`
 
 ## In progress
-- **B2 (`cmd/papaya-runner`):** updating WIP runner to Part 4–6 of `12-review-resolutions.md` (string `Proc`, single append lock across stdin write + `written`, 30 s non-blocking write deadline, `stop` never waiting on append lock, `O_PATH|O_NOFOLLOW` pinned-root `fetch` on Linux / refused on macOS, `papaya-runner mcp` via `runner.sock` + per-process token, ancestor dir ownership preflight).
+- **B2 (`cmd/papaya-runner`) — first passing slice ready for review:**
+  - Implemented `cmd/papaya-runner/` (`log.go`, `meta.go`, `stdin.go`, `fetch.go`, `fetch_linux.go`, `fetch_other.go`, `daemon.go`, `main.go`, `runner_test.go`) covering Parts 3–6 of `docs/chat/12-review-resolutions.md`:
+    - Segmented NDJSON log (`events.<firstSeq>.ndjson`), 32 MB line cap, RFC 6901 JSON Pointer redaction, persistent write-id dedupe across restarts.
+    - R1: string `Proc` (`<runnerStartID>.<n>`), typed `runner.Event` (`start`, `exit`, `written`, `write_failed`), single causal append lock across hub fsync → non-blocking 30 s stdin write → `written`/`write_failed` fsync, and lock-free `requestStop` closing stdin to unblock stalled writes.
+    - R6: runner-owned `eligible` cleared before any write or agent line, `idle_ok {v, proc, seq}` staleness checks, `ErrClosing` on write-vs-close race, fake-clock tests.
+    - R4: Linux `openat2(O_PATH|O_NOFOLLOW|O_CLOEXEC, RESOLVE_BENEATH)` beneath pinned `(dev, ino)` root → `fstat` regular file → reopen `/proc/self/fd/<handle>` + confirm `(dev, ino)`; refused on non-Linux.
+    - T4: `papaya-runner mcp --thread <id>` over `runner.sock` with per-process random token (`PAPAYA_MCP_TOKEN`/`PAPAYA_MCP_PROC`), max 8 in flight.
+    - T3: private storage (`0700` + euid + non-group/world-writable ancestors up to `$HOME`) and owned project dir preflight.
+  - Verification:
+    - Command: `docker run --rm --cpus 1.5 -e GOFLAGS=-buildvcs=false -e GOCACHE=/cache/build -e GOMODCACHE=/cache/mod -v papaya-chat-gocache:/cache -v "$PWD":/src -w /src golang:1.26 go test -race -timeout 60s -v ./cmd/papaya-runner/...`
+    - Result: `PASS` (all 12 tests passed; `ok  github.com/martoast/papaya/cmd/papaya-runner  2.714s`)
+    - Exit status: `0`
+  - Note: `cmd/papaya-runner/daemon.go` calls `net.Listen("unix", sockPath)`; `test/arch/arch_test.go` (`TestArchNoNetListen`) still needs the planned `cmd/papaya-runner` unix-socket allowlist on `chat` (`08-implementation-plan.md` §8.5).
+- **B4 (`internal/store`):** next, SQLite store matching `internal/store/store.go` and `chat-core:internal/threads/memstore` tests.
 
 ## Blocked
 - None.

@@ -1,0 +1,505 @@
+package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"sort"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/martoast/papaya/internal/runner"
+)
+
+var validThreadIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
+
+func main() {
+	if err := runCLI(os.Args[1:], os.Stdin, os.Stdout, os.Stderr); err != nil {
+		fmt.Fprintf(os.Stderr, "papaya-runner: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func runCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
+	if len(args) == 0 {
+		return errors.New("usage: papaya-runner [--state-dir DIR] <start|attach|list|stop|fetch|mcp|version> [flags]")
+	}
+
+	stateDir := defaultStateDir()
+	for len(args) >= 2 && (args[0] == "--state-dir" || strings.HasPrefix(args[0], "--state-dir=")) {
+		if args[0] == "--state-dir" {
+			stateDir = args[1]
+			args = args[2:]
+		} else {
+			stateDir = strings.TrimPrefix(args[0], "--state-dir=")
+			args = args[1:]
+		}
+	}
+	if len(args) == 0 {
+		return errors.New("missing subcommand")
+	}
+
+	sub := args[0]
+	rest := args[1:]
+
+	switch sub {
+	case "version":
+		return writeFrame(stdout, map[string]string{
+			"version": runnerVersion,
+			"os":      runtime.GOOS,
+			"arch":    runtime.GOARCH,
+		})
+	case "start":
+		return cmdStart(stateDir, rest, stdin, stdout)
+	case "_serve":
+		return cmdServe(stateDir, rest, stdin)
+	case "attach":
+		return cmdAttach(stateDir, rest, stdin, stdout)
+	case "list":
+		return cmdList(stateDir, rest, stdout)
+	case "stop":
+		return cmdStop(stateDir, rest, stdout)
+	case "fetch":
+		return cmdFetch(rest, stdout)
+	case "mcp":
+		return cmdMCP(stateDir, rest, stdin, stdout)
+	default:
+		return fmt.Errorf("unknown subcommand %q", sub)
+	}
+}
+
+func defaultStateDir() string {
+	if v := os.Getenv("PAPAYA_RUNNER_STATE_DIR"); v != "" {
+		return v
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ".local/state/papaya"
+	}
+	return filepath.Join(home, ".local", "state", "papaya")
+}
+
+func threadPath(stateDir, threadID string) (string, error) {
+	if !validThreadIDRe.MatchString(threadID) || strings.Contains(threadID, "..") {
+		return "", fmt.Errorf("invalid thread id %q", threadID)
+	}
+	return filepath.Join(stateDir, "threads", threadID), nil
+}
+
+func cmdStart(stateDir string, args []string, stdin io.Reader, stdout io.Writer) error {
+	fs := flag.NewFlagSet("start", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.StringVar(&stateDir, "state-dir", stateDir, "state directory")
+	threadID := fs.String("thread", "", "thread id")
+	specArg := fs.String("spec", "-", "spec path or - for stdin")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	var specBytes []byte
+	var err error
+	if *specArg == "-" {
+		specBytes, err = io.ReadAll(io.LimitReader(stdin, 4<<20))
+	} else {
+		specBytes, err = os.ReadFile(*specArg)
+	}
+	if err != nil {
+		return fmt.Errorf("read spec: %w", err)
+	}
+
+	var spec runner.Spec
+	if err := json.Unmarshal(specBytes, &spec); err != nil {
+		return fmt.Errorf("parse spec: %w", err)
+	}
+	if *threadID != "" {
+		spec.Thread = *threadID
+	}
+	if spec.Thread == "" {
+		return errors.New("thread id is required")
+	}
+	if len(spec.Argv) == 0 {
+		return errors.New("spec.argv is required")
+	}
+
+	home, _ := os.UserHomeDir()
+	if err := ensurePrivateDir(stateDir, home); err != nil {
+		return fmt.Errorf("state dir preflight: %w", err)
+	}
+	if err := ensurePrivateDir(filepath.Join(stateDir, "threads"), home); err != nil {
+		return fmt.Errorf("threads dir preflight: %w", err)
+	}
+	dir, err := threadPath(stateDir, spec.Thread)
+	if err != nil {
+		return err
+	}
+	if err := ensurePrivateDir(dir, home); err != nil {
+		return fmt.Errorf("thread dir preflight: %w", err)
+	}
+
+	sockPath := filepath.Join(dir, "runner.sock")
+	if conn, err := net.DialTimeout("unix", sockPath, 200*time.Millisecond); err == nil {
+		conn.Close()
+		return fmt.Errorf("thread %s is already running", spec.Thread)
+	}
+
+	exe, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("resolve executable: %w", err)
+	}
+
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	defer pr.Close()
+
+	child := exec.Command(exe, "_serve", "--state-dir", stateDir, "--thread", spec.Thread)
+	child.Stdin = strings.NewReader(string(specBytes))
+	child.ExtraFiles = []*os.File{pw} // fd 3 in child
+	child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := child.Start(); err != nil {
+		pw.Close()
+		return fmt.Errorf("spawn runner daemon: %w", err)
+	}
+	pw.Close()
+	_ = child.Process.Release()
+
+	readyRaw, err := io.ReadAll(io.LimitReader(pr, 64<<10))
+	if err != nil {
+		return fmt.Errorf("wait for runner ready: %w", err)
+	}
+	if len(readyRaw) == 0 {
+		return errors.New("runner daemon exited before becoming ready")
+	}
+
+	var resp struct {
+		OK        bool   `json:"ok"`
+		Error     string `json:"error,omitempty"`
+		Thread    string `json:"thread,omitempty"`
+		Proc      string `json:"proc,omitempty"`
+		RunnerPID int    `json:"runnerPid,omitempty"`
+		AgentPID  int    `json:"agentPid,omitempty"`
+	}
+	if err := json.Unmarshal(readyRaw, &resp); err != nil {
+		return fmt.Errorf("invalid ready response: %w", err)
+	}
+	if !resp.OK {
+		return errors.New(resp.Error)
+	}
+	return writeFrame(stdout, resp)
+}
+
+func cmdServe(stateDir string, args []string, stdin io.Reader) error {
+	fs := flag.NewFlagSet("_serve", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.StringVar(&stateDir, "state-dir", stateDir, "state directory")
+	threadID := fs.String("thread", "", "thread id")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	readyFile := os.NewFile(3, "ready")
+	reportReady := func(ok bool, meta Meta, errMsg string) {
+		if readyFile == nil {
+			return
+		}
+		_ = writeFrame(readyFile, map[string]any{
+			"ok":        ok,
+			"error":     errMsg,
+			"thread":    meta.Thread,
+			"proc":      meta.Proc,
+			"runnerPid": meta.RunnerPID,
+			"agentPid":  meta.AgentPID,
+		})
+		readyFile.Close()
+		readyFile = nil
+	}
+
+	specBytes, err := io.ReadAll(io.LimitReader(stdin, 4<<20))
+	if err != nil {
+		reportReady(false, Meta{}, err.Error())
+		return err
+	}
+	var spec runner.Spec
+	if err := json.Unmarshal(specBytes, &spec); err != nil {
+		reportReady(false, Meta{}, err.Error())
+		return err
+	}
+	if *threadID != "" {
+		spec.Thread = *threadID
+	}
+	dir, err := threadPath(stateDir, spec.Thread)
+	if err != nil {
+		reportReady(false, Meta{}, err.Error())
+		return err
+	}
+
+	home, _ := os.UserHomeDir()
+	err = runDaemon(daemonConfig{
+		threadDir:       dir,
+		ancestorStopDir: home,
+		agentConfigDir:  spec.Env["CLAUDE_CONFIG_DIR"],
+		spec:            spec,
+		readyNotify: func(m Meta) {
+			reportReady(true, m, "")
+		},
+	})
+	if err != nil {
+		reportReady(false, Meta{}, err.Error())
+	}
+	return err
+}
+
+func cmdAttach(stateDir string, args []string, stdin io.Reader, stdout io.Writer) error {
+	fs := flag.NewFlagSet("attach", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.StringVar(&stateDir, "state-dir", stateDir, "state directory")
+	threadID := fs.String("thread", "", "thread id")
+	after := fs.Int64("after", 0, "replay lines with seq > after")
+	genFlag := fs.Int64("gen", 0, "writer generation (optional; first stdin attach frame overrides)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	dir, err := threadPath(stateDir, *threadID)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(dir); err != nil {
+		_ = writeFrame(stdout, runner.RunnerFrame{Kind: "err", Msg: runner.ErrNotFound.Error()})
+		return runner.ErrNotFound
+	}
+
+	sockPath := filepath.Join(dir, "runner.sock")
+	conn, dialErr := net.DialTimeout("unix", sockPath, 500*time.Millisecond)
+	if dialErr != nil {
+		return attachStopped(dir, *threadID, *after, stdout)
+	}
+	defer conn.Close()
+
+	inReader := bufio.NewReaderSize(stdin, 64*1024)
+	gen := *genFlag
+	var firstPending []byte
+	if gen == 0 {
+		raw, oversize, err := readLineLimited(inReader, runner.MaxLineBytes)
+		if err == nil && !oversize && len(raw) > 0 {
+			var hf runner.HubFrame
+			if json.Unmarshal(raw, &hf) == nil && hf.Kind == "attach" {
+				gen = hf.Gen
+			} else {
+				firstPending = raw
+			}
+		}
+	}
+
+	if err := writeFrame(conn, sockHello{Kind: "attach", Gen: gen, After: *after}); err != nil {
+		return err
+	}
+	if len(firstPending) > 0 {
+		if _, err := conn.Write(append(firstPending, '\n')); err != nil {
+			return err
+		}
+	}
+
+	go func() {
+		_, _ = io.Copy(conn, inReader)
+		if uc, ok := conn.(*net.UnixConn); ok {
+			_ = uc.CloseWrite()
+		}
+	}()
+
+	_, err = io.Copy(stdout, conn)
+	return err
+}
+
+func attachStopped(dir, threadID string, after int64, stdout io.Writer) error {
+	evLog, err := OpenEventLog(dir, 0)
+	if err != nil {
+		return err
+	}
+	defer evLog.Close()
+
+	var proc string
+	if m, err := readMeta(dir); err == nil {
+		proc = m.Proc
+	}
+
+	lastSeq := evLog.LastSeq()
+	if err := writeFrame(stdout, runner.RunnerFrame{
+		Kind:    "hello",
+		Runner:  runnerVersion,
+		Thread:  threadID,
+		State:   runner.StateStopped,
+		LastSeq: lastSeq,
+		Proc:    proc,
+	}); err != nil {
+		return err
+	}
+	if err := evLog.Replay(after, func(l runner.Line) error {
+		return writeFrame(stdout, runner.RunnerFrame{
+			Kind: "line",
+			Seq:  l.Seq,
+			Time: l.Time,
+			Src:  l.Src,
+			ID:   l.ID,
+			Proc: l.Proc,
+			Line: l.Line,
+		})
+	}); err != nil {
+		return err
+	}
+	if err := writeFrame(stdout, runner.RunnerFrame{Kind: "synced", Seq: lastSeq}); err != nil {
+		return err
+	}
+	return writeFrame(stdout, runner.RunnerFrame{Kind: "state", State: runner.StateStopped, Proc: proc, Reason: "exit"})
+}
+
+func cmdList(stateDir string, args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("list", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.StringVar(&stateDir, "state-dir", stateDir, "state directory")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	threadsDir := filepath.Join(stateDir, "threads")
+	entries, err := os.ReadDir(threadsDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return writeFrame(stdout, []runner.ThreadInfo{})
+		}
+		return err
+	}
+
+	out := make([]runner.ThreadInfo, 0, len(entries))
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		dir := filepath.Join(threadsDir, e.Name())
+		info := runner.ThreadInfo{
+			Thread: e.Name(),
+			State:  runner.StateStopped,
+		}
+		if m, err := readMeta(dir); err == nil {
+			info.Agent = m.Agent
+			info.Cwd = m.Cwd
+			info.UpdatedAt = m.UpdatedAt
+			if processMatches(m.RunnerPID, m.RunnerStart, m.BootID) &&
+				processMatches(m.AgentPID, m.AgentStart, m.BootID) {
+				info.State = runner.StateRunning
+				info.RunnerPID = m.RunnerPID
+				info.AgentPID = m.AgentPID
+			}
+		}
+		if evLog, err := OpenEventLog(dir, 0); err == nil {
+			info.LastSeq = evLog.LastSeq()
+			evLog.Close()
+		}
+		out = append(out, info)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Thread < out[j].Thread })
+	return writeFrame(stdout, out)
+}
+
+func cmdStop(stateDir string, args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("stop", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.StringVar(&stateDir, "state-dir", stateDir, "state directory")
+	threadID := fs.String("thread", "", "thread id")
+	force := fs.Bool("force", false, "kill process group immediately")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	dir, err := threadPath(stateDir, *threadID)
+	if err != nil {
+		return err
+	}
+
+	sockPath := filepath.Join(dir, "runner.sock")
+	if conn, err := net.DialTimeout("unix", sockPath, 500*time.Millisecond); err == nil {
+		defer conn.Close()
+		if err := writeFrame(conn, sockHello{Kind: "stop", Force: *force}); err != nil {
+			return err
+		}
+		r := bufio.NewReader(conn)
+		raw, _, _ := readLineLimited(r, 64<<10)
+		if len(raw) > 0 {
+			_, _ = stdout.Write(append(raw, '\n'))
+		}
+		return nil
+	}
+
+	if m, err := readMeta(dir); err == nil && processMatches(m.AgentPID, m.AgentStart, m.BootID) {
+		sig := syscall.SIGTERM
+		if *force {
+			sig = syscall.SIGKILL
+		}
+		_ = syscall.Kill(-m.AgentPID, sig)
+	}
+	return writeFrame(stdout, runner.RunnerFrame{Kind: "state", State: runner.StateStopped})
+}
+
+func cmdFetch(args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("fetch", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	root := fs.String("root", "", "allowed root directory")
+	rootDev := fs.Uint64("root-dev", 0, "pinned root device id")
+	rootIno := fs.Uint64("root-ino", 0, "pinned root inode")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return errors.New("usage: papaya-runner fetch --root <dir> [--root-dev N --root-ino N] <relpath>")
+	}
+	return fetchFile(*root, *rootDev, *rootIno, fs.Arg(0), stdout)
+}
+
+// cmdMCP connects to the thread's runner.sock using the per-process token and
+// proc from the launch environment and bridges MCP stdio JSON-RPC (12 Part 4 T4).
+func cmdMCP(stateDir string, args []string, stdin io.Reader, stdout io.Writer) error {
+	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.StringVar(&stateDir, "state-dir", stateDir, "state directory")
+	threadID := fs.String("thread", "", "thread id")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	dir, err := threadPath(stateDir, *threadID)
+	if err != nil {
+		return err
+	}
+	token := os.Getenv("PAPAYA_MCP_TOKEN")
+	proc := os.Getenv("PAPAYA_MCP_PROC")
+	if token == "" || proc == "" {
+		return errors.New("PAPAYA_MCP_TOKEN and PAPAYA_MCP_PROC are required")
+	}
+
+	conn, err := net.DialTimeout("unix", filepath.Join(dir, "runner.sock"), 2*time.Second)
+	if err != nil {
+		return fmt.Errorf("connect runner.sock: %w", err)
+	}
+	defer conn.Close()
+
+	if err := writeFrame(conn, sockHello{Kind: "mcp", Token: token, Proc: proc}); err != nil {
+		return err
+	}
+
+	go func() {
+		_, _ = io.Copy(conn, stdin)
+		if uc, ok := conn.(*net.UnixConn); ok {
+			_ = uc.CloseWrite()
+		}
+	}()
+	_, err = io.Copy(stdout, conn)
+	return err
+}
