@@ -236,6 +236,13 @@ func run(addr string, verbose bool) error {
 	}
 	api.EnableThemes(themeStore)
 
+	// Chat, only when switched on: without PAPAYA_CHAT=1 none of it exists.
+	closeChat, err := enableChat(cfg, api)
+	if err != nil {
+		return err
+	}
+	defer closeChat()
+
 	// The listener is the tsnet one, never net.Listen. This is what keeps the
 	// terminal off the host's LAN.
 	//
@@ -375,6 +382,26 @@ running:
 	// teardown is individually bounded, so this cannot wait indefinitely.
 	h.WaitForCleanup()
 	return nil
+}
+
+// enableChat opens the chat store and turns the chat routes and socket on
+// when cfg asks for chat, and does nothing at all (no route, no store, no
+// file) when it does not. The returned function closes what was opened.
+func enableChat(cfg *config.Config, api *httpapi.Server) (func(), error) {
+	if !cfg.Chat {
+		return func() {}, nil
+	}
+	chat, err := httpapi.OpenChat(cfg.StateDir)
+	if err != nil {
+		return nil, err
+	}
+	api.EnableChat(chat)
+	log.Printf("chat enabled: store in %s", filepath.Dir(cfg.ChatDBPath()))
+	return func() {
+		if err := chat.Close(); err != nil {
+			log.Printf("chat: close: %v", err)
+		}
+	}, nil
 }
 
 // sortedKeys returns map keys in a stable order for logging.
