@@ -461,3 +461,20 @@ func TestLegacySettingNamesStillWork(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "new-name", cfg.Hostname, "the new name wins")
 }
+
+func TestChatIsOffUnlessAskedFor(t *testing.T) {
+	cfg, err := loadFrom(env(base()))
+	require.NoError(t, err)
+	require.False(t, cfg.Chat, "chat must be off by default")
+
+	e := base()
+	e["PAPAYA_CHAT"] = "1"
+	cfg, err = loadFrom(env(e))
+	require.NoError(t, err)
+	require.True(t, cfg.Chat)
+	require.Equal(t, filepath.Join(cfg.StateDir, "chat", "papaya.db"), cfg.ChatDBPath())
+
+	e["PAPAYA_CHAT"] = "maybe"
+	_, err = loadFrom(env(e))
+	require.Error(t, err, "a value that is not a boolean is refused, not read as off")
+}

@@ -100,6 +100,11 @@ type Config struct {
 	InsecureSkipHostKey bool
 
 	DetachedTTL time.Duration
+
+	// Chat turns on the chat interface for coding agents (PAPAYA_CHAT=1):
+	// its store under the state directory, its routes and its socket. Off,
+	// nothing of it exists: no route, no store, no file.
+	Chat bool
 }
 
 // Load reads configuration from the process environment.
@@ -193,6 +198,9 @@ func loadFrom(get func(string) string) (*Config, error) {
 		bind(err)
 	}
 	if c.Tmux, err = envBool(get, "PAPAYA_TMUX", false); err != nil {
+		bind(err)
+	}
+	if c.Chat, err = envBool(get, "PAPAYA_CHAT", false); err != nil {
 		bind(err)
 	}
 
@@ -421,6 +429,10 @@ func firstNonEmpty(vals ...string) string {
 func (c *Config) OwnerOnly() bool {
 	return len(c.AllowedUsers) == 0 && len(c.AllowedTags) == 0
 }
+
+// ChatDBPath is where the chat store lives: always under the state
+// directory, never a path from a request.
+func (c *Config) ChatDBPath() string { return filepath.Join(c.StateDir, "chat", "papaya.db") }
 
 // SettingsPath is where choices made in the setup screen are kept.
 func (c *Config) SettingsPath() string { return filepath.Join(c.StateDir, "settings.json") }
