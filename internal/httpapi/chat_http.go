@@ -28,21 +28,17 @@ var storeAllThreads = store.ThreadFilter{IncludeArchived: true, IncludeSettled: 
 // notFoundBody is the one answer for "missing" and "not yours".
 const notFoundBody = "not found"
 
-// chatSees is the visibility rule of chat: an admin sees every thread; a
-// member sees their own threads, and only while the thread's machine is still
-// one of theirs (the same machine rule as their terminal tabs, scope.go).
+// chatSees is the visibility rule of chat, which is the terminal rule
+// (seesOwned): a member sees their own threads while the thread's machine is
+// still one of theirs; an admin sees their own and the team members' threads,
+// never another admin's. The thread manager's own check is looser (owner or
+// any admin), so every chat route and socket command applies this one before
+// it calls the manager.
 func (s *Server) chatSees(sc scope, t agent.Thread) bool {
-	if sc.user == "" {
+	if sc.user == "" || t.Owner == "" {
 		return false
 	}
-	if !sc.member {
-		return true
-	}
-	if t.Owner != sc.user {
-		return false
-	}
-	_, ok := s.machine(sc, t.Machine)
-	return ok
+	return s.seesOwned(sc, t.Owner, t.Machine)
 }
 
 // visibleThread resolves a thread id for sc. found=false means "answer as

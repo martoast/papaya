@@ -64,8 +64,10 @@ func TestOnlyAnEnrolledPersonDeviceWithALiveSessionMayApprove(t *testing.T) {
 	phone2 := f.mint(rootPhone)
 	f.clock.advance(6*time.Hour + time.Minute)
 
-	th := f.createThread(rootPhone, phone2, map[string]string{"machine": "box"})
-	owner := f.dial(rootPhone, dialOpts{cookie: phone2})
+	// The thread is a teammate's, so both admins may see it: every refusal
+	// below is about who may approve, never about who may see.
+	th := f.createThread(alicePhone, "", map[string]string{"machine": "box"})
+	owner := f.dial(alicePhone, dialOpts{})
 	req := owner.pendingRequest(th.ID)
 	require.Equal(t, agent.ReqCommand, req.Kind)
 
