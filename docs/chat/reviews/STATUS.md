@@ -61,3 +61,5 @@ B4 `31b4d95` remains under changes requested for private-path ancestor validatio
 B6 `c454efd` needs changes in full-access command gating, mode-change dispatch, Fatal sender fencing, reconnect-before-start and durable progress cursors.
 
 UI `59914f0` (U1–U3) needs changes to production fixture gating, subscription lifecycle, touch targets and checklist evidence. The Markdown rendering approach is accepted.
+
+B6 revision `50bf3d0` remains under changes requested. Direct full-access Send and quiet cursor persistence pass review. Remaining issues are timed-out mode handoff, unexpected mode persistence, Fatal fencing before storage commit, and replay before restarting a stopped runner.
