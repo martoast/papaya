@@ -72,7 +72,20 @@ func (s *session) userLine(in agent.TurnInput, priority string) (json.RawMessage
 	if priority != "" {
 		m["priority"] = priority
 	}
-	return mustJSON(m), nil
+	// The budget is on the whole serialized line, text and envelope included
+	// (12 R5). Drop inline blocks from the end until it fits; each dropped
+	// attachment keeps its path line in the text.
+	line := mustJSON(m)
+	for len(line) > agent.MaxInlineEncodedSize && len(blocks) > 0 {
+		blocks = blocks[:len(blocks)-1]
+		if len(blocks) == 0 {
+			m["message"] = map[string]any{"role": "user", "content": text}
+		} else {
+			m["message"] = map[string]any{"role": "user", "content": append(append([]map[string]any{}, blocks...), map[string]any{"type": "text", "text": text})}
+		}
+		line = mustJSON(m)
+	}
+	return line, nil
 }
 
 // StartTurn sends a user message that opens a turn.
@@ -124,22 +137,52 @@ func pointerEscape(sv string) string {
 	return strings.ReplaceAll(strings.ReplaceAll(sv, "~", "~0"), "/", "~1")
 }
 
-// Respond answers a permission request, a question or a plan.
+// ErrNoOpenRequest is returned by Respond when the request is not pending any
+// more: answered, withdrawn by the agent, or closed with its turn or process.
+var ErrNoOpenRequest = fmt.Errorf("claude: the request is no longer open")
+
+// Respond answers a permission request, a question or a plan. It refuses,
+// without writing anything, a request that is not pending and a decision that
+// does not fit the kind of request.
 func (s *session) Respond(nativeRequestID string, r agent.Response) error {
+	req, pending := s.requests[nativeRequestID]
 	asked, ok := s.reqInput[nativeRequestID]
-	if !ok {
-		return fmt.Errorf("claude: no open request %q", nativeRequestID)
+	if !pending || !ok || req.Status != agent.ReqPending {
+		return ErrNoOpenRequest
+	}
+	session := sessionSuggestions(asked.Suggestions)
+	switch req.Kind {
+	case agent.ReqQuestion:
+		if r.Decision != "" && r.Decision != agent.DecideCancel && r.Decision != agent.DecideDeny {
+			return fmt.Errorf("claude: a question takes answers, not %q", r.Decision)
+		}
+		if r.Decision == "" && len(r.Answers) == 0 {
+			return fmt.Errorf("claude: a question needs answers")
+		}
+	default:
+		if len(r.Answers) > 0 {
+			return fmt.Errorf("claude: a %s request takes a decision, not answers", req.Kind)
+		}
+		switch r.Decision {
+		case agent.DecideAllow, agent.DecideDeny, agent.DecideCancel:
+		case agent.DecideAllowSession:
+			if req.Kind == agent.ReqPlan || len(session) == 0 {
+				return fmt.Errorf("claude: this request cannot be allowed for the session")
+			}
+		default:
+			return fmt.Errorf("claude: unknown decision %q", r.Decision)
+		}
 	}
 	resp := map[string]any{"toolUseID": asked.ToolUseID}
 	switch {
-	case asked.ToolName == "AskUserQuestion" && len(r.Answers) > 0:
+	case req.Kind == agent.ReqQuestion && len(r.Answers) > 0:
 		var in struct {
 			Questions json.RawMessage `json:"questions"`
 		}
 		_ = json.Unmarshal(asked.Input, &in)
 		resp["behavior"] = "allow"
 		resp["updatedInput"] = map[string]any{"questions": in.Questions, "answers": r.Answers}
-	case asked.ToolName == "ExitPlanMode" && r.Decision != agent.DecideAllow:
+	case req.Kind == agent.ReqPlan && r.Decision != agent.DecideAllow:
 		msg := r.Feedback
 		if msg == "" {
 			msg = "Stop here and wait for the user to approve the plan."
@@ -149,18 +192,7 @@ func (s *session) Respond(nativeRequestID string, r agent.Response) error {
 		resp["behavior"] = "allow"
 		resp["updatedInput"] = asked.Input
 		if r.Decision == agent.DecideAllowSession {
-			var keep []json.RawMessage
-			for _, sug := range asked.Suggestions {
-				var d struct {
-					Destination string `json:"destination"`
-				}
-				if json.Unmarshal(sug, &d) == nil && d.Destination == "session" {
-					keep = append(keep, sug)
-				}
-			}
-			if len(keep) > 0 {
-				resp["updatedPermissions"] = keep
-			}
+			resp["updatedPermissions"] = session
 		}
 	default:
 		msg := r.Feedback
@@ -176,5 +208,7 @@ func (s *session) Respond(nativeRequestID string, r agent.Response) error {
 		"type":     "control_response",
 		"response": map[string]any{"subtype": "success", "request_id": nativeRequestID, "response": resp},
 	})
-	return s.w.Write("resp:"+nativeRequestID, line, nil)
+	// The write id names this request line, so a retried answer is the same
+	// write and the runner applies it once.
+	return s.w.Write("resp:"+req.ID, line, nil)
 }

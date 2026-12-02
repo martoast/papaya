@@ -2,9 +2,15 @@
  "items": null,
  "requests": null,
  "trace": [
+  "control initialize ok=true",
   "phase tools",
+  "control set_permission_mode ok=true",
   "mode accept-edits",
   "mode accept-edits",
-  "model claude-sonnet-5-5"
+  "control set_model ok=true",
+  "model claude-sonnet-5-5",
+  "control mcp_set_servers ok=true",
+  "control mcp_status ok=true",
+  "control get_context_usage ok=true"
  ]
 }

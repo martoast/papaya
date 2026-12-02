@@ -39,11 +39,22 @@ func load(t *testing.T, path string) []runner.Line {
 			t.Fatalf("%s: %v", path, err)
 		}
 		seq++
-		src := runner.SrcAgent
-		if r.Dir == "in" {
+		var src runner.LineSource
+		switch r.Dir {
+		case "in":
 			src = runner.SrcHub
+		case "out":
+			src = runner.SrcAgent
+		default:
+			t.Fatalf("%s line %d: unknown direction %q", path, seq, r.Dir)
+		}
+		if len(r.Line) == 0 {
+			t.Fatalf("%s line %d: no line", path, seq)
 		}
 		out = append(out, runner.Line{Seq: seq, Time: 1_700_000_000_000 + seq*10, Src: src, Line: r.Line})
+	}
+	if err := sc.Err(); err != nil {
+		t.Fatalf("%s: %v", path, err) // a truncated or oversized recording must not pass as a short one
 	}
 	return out
 }
@@ -74,7 +85,9 @@ func replay(t *testing.T, lines []runner.Line) summary {
 				reqs[u.Request.NativeID] = *u.Request
 				sum.Trace = append(sum.Trace, "request "+u.Request.Kind+" "+u.Request.Status)
 			case u.RequestCancelled != "":
-				sum.Trace = append(sum.Trace, "request cancelled")
+				sum.Trace = append(sum.Trace, "request cancelled "+u.RequestCancelled)
+			case u.Control != nil:
+				sum.Trace = append(sum.Trace, "control "+u.Control.Subtype+" ok="+boolStr(u.Control.OK))
 			case u.Run != nil:
 				sum.Trace = append(sum.Trace, "run "+string(u.Run.Status))
 			case u.Steer != nil:

@@ -1,7 +1,7 @@
 {
  "items": [
   {
-   "id": "claude:tool:toolu_01JE7kgqHsLLpY6wGNZRbjWe",
+   "id": "t_test/tool:toolu_01JE7kgqHsLLpY6wGNZRbjWe",
    "threadId": "t_test",
    "pos": 1600,
    "type": "command",
@@ -17,7 +17,7 @@
    "updatedAt": 1700000000250
   },
   {
-   "id": "claude:msg_011ChcPqFTzVMZuH4TrLRjmT:1",
+   "id": "t_test/msg:msg_011ChcPqFTzVMZuH4TrLRjmT:1",
    "threadId": "t_test",
    "pos": 3400,
    "type": "assistant_message",
@@ -33,6 +33,7 @@
  ],
  "requests": null,
  "trace": [
+  "control initialize ok=true",
   "phase tools",
   "run running",
   "init",

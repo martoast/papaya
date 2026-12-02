@@ -1,7 +1,7 @@
 {
  "items": [
   {
-   "id": "claude:tool:toolu_01QMp9FF3nCVM5DyLHCGz5yw",
+   "id": "t_test/tool:toolu_01QMp9FF3nCVM5DyLHCGz5yw",
    "threadId": "t_test",
    "pos": 1600,
    "type": "command",
@@ -17,13 +17,13 @@
    "updatedAt": 1700000000230
   },
   {
-   "id": "claude:approval:2e5bd055-ca79-4c94-a5ba-ec7caa8971ee",
+   "id": "t_test/approval:18:2e5bd055-ca79-4c94-a5ba-ec7caa8971ee",
    "threadId": "t_test",
    "pos": 1800,
    "type": "approval",
    "status": "completed",
    "payload": {
-    "requestId": "claude:req:2e5bd055-ca79-4c94-a5ba-ec7caa8971ee",
+    "requestId": "t_test/req:18:2e5bd055-ca79-4c94-a5ba-ec7caa8971ee",
     "kind": "command",
     "title": "Run a command",
     "detail": "touch d.txt",
@@ -53,7 +53,7 @@
    "updatedAt": 1700000000220
   },
   {
-   "id": "claude:tool:toolu_01W9nst5yB5dPGdDnoySWj2b",
+   "id": "t_test/tool:toolu_01W9nst5yB5dPGdDnoySWj2b",
    "threadId": "t_test",
    "pos": 3300,
    "type": "command",
@@ -69,7 +69,7 @@
    "updatedAt": 1700000000370
   },
   {
-   "id": "claude:msg_011ChcPehkF5vcCCJAn2yqzg:0",
+   "id": "t_test/msg:msg_011ChcPehkF5vcCCJAn2yqzg:0",
    "threadId": "t_test",
    "pos": 4000,
    "type": "assistant_message",
@@ -85,13 +85,13 @@
  ],
  "requests": [
   {
-   "id": "claude:req:2e5bd055-ca79-4c94-a5ba-ec7caa8971ee",
+   "id": "t_test/req:18:2e5bd055-ca79-4c94-a5ba-ec7caa8971ee",
    "threadId": "t_test",
-   "itemId": "claude:approval:2e5bd055-ca79-4c94-a5ba-ec7caa8971ee",
+   "itemId": "t_test/approval:18:2e5bd055-ca79-4c94-a5ba-ec7caa8971ee",
    "kind": "command",
    "status": "resolved",
    "payload": {
-    "requestId": "claude:req:2e5bd055-ca79-4c94-a5ba-ec7caa8971ee",
+    "requestId": "t_test/req:18:2e5bd055-ca79-4c94-a5ba-ec7caa8971ee",
     "kind": "command",
     "title": "Run a command",
     "detail": "touch d.txt",
@@ -123,6 +123,7 @@
   }
  ],
  "trace": [
+  "control initialize ok=true",
   "phase tools",
   "run running",
   "init",

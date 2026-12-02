@@ -254,8 +254,15 @@ func (s *session) applyHub(line runner.Line, m wireLine) []agent.Update {
 		}
 		_ = json.Unmarshal(m.Request, &r)
 		s.pending[m.RequestID] = r.Subtype
+		// Rebuild the id counter from the log, so a session that replays a log
+		// and then sends new commands never reuses an id (the runner would
+		// drop the duplicate, and an answer could match the wrong request).
+		var n int
+		if _, err := fmt.Sscanf(m.RequestID, "h%d", &n); err == nil && n > s.nextID {
+			s.nextID = n
+		}
 		if r.Subtype == "interrupt" {
-			s.interrupting = true
+			s.interrupting = true // provisional: cleared if the agent refuses it
 		}
 	case "control_response":
 		var env struct {
@@ -313,7 +320,7 @@ func (s *session) applySystem(line runner.Line, m wireLine) []agent.Update {
 		if m.CompactMetadata != nil {
 			c.BeforeTokens, c.Trigger = m.CompactMetadata.PreTokens, m.CompactMetadata.Trigger
 		}
-		it := s.item("claude:compact:"+m.UUID, pos(line.Seq, 0), agent.ItemCompaction, agent.ItemCompleted, c, line.Time)
+		it := s.item(s.id("compact", m.UUID), pos(line.Seq, 0), agent.ItemCompaction, agent.ItemCompleted, c, line.Time)
 		it.CompletedAt = line.Time
 		return []agent.Update{itemUpdate(it)}
 	case "api_retry":
@@ -321,7 +328,15 @@ func (s *session) applySystem(line runner.Line, m wireLine) []agent.Update {
 		if e.Message == "" {
 			e.Message = "The request is being retried"
 		}
-		it := s.item("claude:retry:"+s.turnUUID, pos(line.Seq, 0), agent.ItemError, agent.ItemRunning, e, line.Time)
+		// one retry row per turn, kept open until the turn ends so it can never
+		// be left spinning
+		it, ok := s.tools["retry"]
+		if !ok {
+			it = s.item(s.id("retry", s.turnUUID), pos(line.Seq, 0), agent.ItemError, agent.ItemRunning, e, line.Time)
+			s.tools["retry"] = it
+		} else {
+			it.Payload, it.UpdatedAt = mustJSON(e), line.Time
+		}
 		return []agent.Update{itemUpdate(it)}
 	case "task_started":
 		if m.IsBackgrounded {
@@ -375,7 +390,7 @@ func (s *session) applyStream(line runner.Line, m wireLine) []agent.Update {
 		}
 		n := s.textN[s.msgID]
 		s.textN[s.msgID] = n + 1
-		s.msgBlock[e.Index] = &block{itemID: blockID(s.msgID, n), typ: typ, pos: pos(line.Seq, 0)}
+		s.msgBlock[e.Index] = &block{itemID: s.blockID(s.msgID, n), typ: typ, pos: pos(line.Seq, 0)}
 	case "content_block_delta":
 		b := s.msgBlock[e.Index]
 		if b == nil || e.Delta == nil {
@@ -393,7 +408,16 @@ func (s *session) applyStream(line runner.Line, m wireLine) []agent.Update {
 	return nil
 }
 
-func blockID(msgID string, n int) string { return fmt.Sprintf("claude:%s:%d", msgID, n) }
+// id builds an item or request id. Every id carries the thread, because the
+// agent's own ids (request ids above all) repeat across threads and across
+// processes of one thread, and the store keys items globally.
+func (s *session) id(parts ...string) string {
+	return s.thread.ID + "/" + strings.Join(parts, ":")
+}
+
+func (s *session) blockID(msgID string, n int) string {
+	return s.id("msg", msgID, fmt.Sprint(n))
+}
 
 // Flush returns the text of blocks that changed since the last call.
 func (s *session) Flush(nowMs int64) []agent.Update {
@@ -431,7 +455,7 @@ func (s *session) applyAssistant(line runner.Line, m wireLine) []agent.Update {
 		case "text", "thinking":
 			n := s.doneN[msg.ID]
 			s.doneN[msg.ID] = n + 1
-			id := blockID(msg.ID, n)
+			id := s.blockID(msg.ID, n)
 			p := pos(line.Seq, i)
 			if sb := s.findBlock(id); sb != nil {
 				p = sb.pos // keep the position the stream gave it
@@ -478,7 +502,7 @@ func (s *session) toolItem(line runner.Line, n int, b wireBlock) *agent.Item {
 		_ = json.Unmarshal(in[k], &v)
 		return v
 	}
-	id, p := "claude:tool:"+b.ID, pos(line.Seq, n)
+	id, p := s.id("tool", b.ID), pos(line.Seq, n)
 	switch b.Name {
 	case "AskUserQuestion", "ExitPlanMode":
 		return nil
@@ -511,7 +535,7 @@ func (s *session) toolItem(line runner.Line, n int, b wireBlock) *agent.Item {
 			tl.Steps = append(tl.Steps, agent.TodoStep{Text: t.Content, Status: t.Status})
 		}
 		// one list per turn: later TodoWrite calls update the same item
-		return s.item("claude:todo:"+s.turnUUID, p, agent.ItemTodoList, agent.ItemRunning, tl, line.Time)
+		return s.item(s.id("todo", s.turnUUID), p, agent.ItemTodoList, agent.ItemRunning, tl, line.Time)
 	case "Agent", "Task":
 		return s.item(id, p, agent.ItemSubagent, agent.ItemRunning, agent.Subagent{Name: str("subagent_type"), Prompt: str("prompt")}, line.Time)
 	}
@@ -656,7 +680,9 @@ func (s *session) applyControlRequest(line runner.Line, m wireLine) []agent.Upda
 		return nil
 	}
 	req := &agent.Request{
-		ID: "claude:req:" + m.RequestID, ThreadID: s.thread.ID, NativeID: m.RequestID,
+		// the line's sequence makes the id unique even when a later process of
+		// this thread reuses the same native request id
+		ID: s.id("req", fmt.Sprint(line.Seq), m.RequestID), ThreadID: s.thread.ID, NativeID: m.RequestID,
 		Status: agent.ReqPending, CreatedAt: line.Time,
 	}
 	var it *agent.Item
@@ -669,7 +695,7 @@ func (s *session) applyControlRequest(line runner.Line, m wireLine) []agent.Upda
 		_ = json.Unmarshal(r.Input, &in)
 		q := agent.Question{RequestID: req.ID, Questions: in.Questions}
 		req.Kind, req.Payload = agent.ReqQuestion, mustJSON(q)
-		it = s.item("claude:question:"+m.RequestID, p, agent.ItemQuestion, agent.ItemWaiting, q, line.Time)
+		it = s.item(s.id("question", fmt.Sprint(line.Seq), m.RequestID), p, agent.ItemQuestion, agent.ItemWaiting, q, line.Time)
 	case "ExitPlanMode":
 		var in struct {
 			Plan string `json:"plan"`
@@ -677,19 +703,19 @@ func (s *session) applyControlRequest(line runner.Line, m wireLine) []agent.Upda
 		_ = json.Unmarshal(r.Input, &in)
 		pl := agent.Plan{Markdown: in.Plan, RequestID: req.ID}
 		req.Kind, req.Payload = agent.ReqPlan, mustJSON(pl)
-		it = s.item("claude:plan:"+m.RequestID, p, agent.ItemPlan, agent.ItemWaiting, pl, line.Time)
+		it = s.item(s.id("plan", fmt.Sprint(line.Seq), m.RequestID), p, agent.ItemPlan, agent.ItemWaiting, pl, line.Time)
 	default:
 		a := agent.Approval{
 			RequestID: req.ID, Kind: approvalKind(r.ToolName), Title: approvalTitle(r),
 			Detail: approvalDetail(r), Reason: r.Reason, ToolName: r.ToolName, Input: r.Input,
 			Options: []agent.ApprovalOption{{ID: agent.DecideAllow, Label: "Allow"}},
 		}
-		if len(r.Suggestions) > 0 {
+		if len(sessionSuggestions(r.Suggestions)) > 0 {
 			a.Options = append(a.Options, agent.ApprovalOption{ID: agent.DecideAllowSession, Label: "Always allow this session"})
 		}
 		a.Options = append(a.Options, agent.ApprovalOption{ID: agent.DecideDeny, Label: "Deny"})
 		req.Kind, req.Payload = a.Kind, mustJSON(a)
-		it = s.item("claude:approval:"+m.RequestID, p, agent.ItemApproval, agent.ItemWaiting, a, line.Time)
+		it = s.item(s.id("approval", fmt.Sprint(line.Seq), m.RequestID), p, agent.ItemApproval, agent.ItemWaiting, a, line.Time)
 	}
 	req.ItemID = it.ID
 	s.requests[m.RequestID], s.reqItem[m.RequestID] = req, it
@@ -701,6 +727,22 @@ func (s *session) applyControlRequest(line runner.Line, m wireLine) []agent.Upda
 		out = append(out, itemUpdate(tool))
 	}
 	return append(out, agent.Update{Run: &agent.RunUpdate{Status: agent.RunWaiting}})
+}
+
+// sessionSuggestions keeps the permission suggestions that last for the
+// session only. "Always allow this session" is offered, and honoured, only
+// when at least one exists.
+func sessionSuggestions(all []json.RawMessage) []json.RawMessage {
+	var keep []json.RawMessage
+	for _, sug := range all {
+		var d struct {
+			Destination string `json:"destination"`
+		}
+		if json.Unmarshal(sug, &d) == nil && d.Destination == "session" {
+			keep = append(keep, sug)
+		}
+	}
+	return keep
 }
 
 func approvalKind(tool string) string {
@@ -813,13 +855,19 @@ func (s *session) applyCancel(line runner.Line, m wireLine) []agent.Update {
 	}
 	delete(s.requests, m.RequestID)
 	delete(s.reqItem, m.RequestID)
+	delete(s.reqInput, m.RequestID)
 	return out
 }
 
-// applyControlResponse reads the agent's answers to our own requests.
+// applyControlResponse reads the agent's answers to our own requests. Every
+// answer is reported as a ControlOutcome, success or not: a refused change of
+// model or permission mode must be visible to the thread manager, which must
+// not dispatch work as if it had happened.
 func (s *session) applyControlResponse(m wireLine) []agent.Update {
 	var env struct {
+		Subtype   string `json:"subtype"`
 		RequestID string `json:"request_id"`
+		Error     string `json:"error"`
 		Response  struct {
 			Model string `json:"model"`
 			Mode  string `json:"mode"`
@@ -828,22 +876,36 @@ func (s *session) applyControlResponse(m wireLine) []agent.Update {
 	if json.Unmarshal(m.Response, &env) != nil {
 		return nil
 	}
-	sub := s.pending[env.RequestID]
+	sub, ok := s.pending[env.RequestID]
+	if !ok {
+		return nil // not ours, or already answered: a late or foreign response changes nothing
+	}
 	delete(s.pending, env.RequestID)
+	oc := &agent.ControlOutcome{ID: env.RequestID, Subtype: sub, OK: env.Subtype == "success", Error: env.Error}
+	out := []agent.Update{{Control: oc}}
+	if !oc.OK {
+		if oc.Error == "" {
+			oc.Error = "the agent refused the request"
+		}
+		if sub == "interrupt" {
+			s.interrupting = false // the turn goes on; its own result decides how it ends
+		}
+		return out
+	}
 	switch sub {
 	case "initialize":
 		ph := agent.PhaseTools
-		return []agent.Update{{Thread: &agent.ThreadDelta{Phase: &ph}}}
+		out = append(out, agent.Update{Thread: &agent.ThreadDelta{Phase: &ph}})
 	case "set_model":
 		if env.Response.Model != "" {
-			return []agent.Update{{Thread: &agent.ThreadDelta{Model: &env.Response.Model}}}
+			out = append(out, agent.Update{Thread: &agent.ThreadDelta{Model: &env.Response.Model}})
 		}
 	case "set_permission_mode":
 		if pm := papayaMode(env.Response.Mode); pm != "" {
-			return []agent.Update{{Thread: &agent.ThreadDelta{PermMode: &pm}}}
+			out = append(out, agent.Update{Thread: &agent.ThreadDelta{PermMode: &pm}})
 		}
 	}
-	return nil
+	return out
 }
 
 // settleOpen closes everything a turn left open, so no row spins forever.
@@ -865,6 +927,7 @@ func (s *session) settleOpen(line runner.Line, status agent.ItemStatus) []agent.
 		}
 		delete(s.requests, id)
 		delete(s.reqItem, id)
+		delete(s.reqInput, id)
 	}
 	sortUpdates(out)
 	return out

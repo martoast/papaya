@@ -1,13 +1,13 @@
 {
  "items": [
   {
-   "id": "claude:question:68847d82-1c65-4ee8-9d03-85e4d4953f7e",
+   "id": "t_test/question:28:68847d82-1c65-4ee8-9d03-85e4d4953f7e",
    "threadId": "t_test",
    "pos": 2800,
    "type": "question",
    "status": "completed",
    "payload": {
-    "requestId": "claude:req:68847d82-1c65-4ee8-9d03-85e4d4953f7e",
+    "requestId": "t_test/req:28:68847d82-1c65-4ee8-9d03-85e4d4953f7e",
     "questions": [
      {
       "header": "Colour",
@@ -33,7 +33,7 @@
    "updatedAt": 1700000000290
   },
   {
-   "id": "claude:msg_011ChcPtQgDtDLjqgck4bes4:0",
+   "id": "t_test/msg:msg_011ChcPtQgDtDLjqgck4bes4:0",
    "threadId": "t_test",
    "pos": 3600,
    "type": "assistant_message",
@@ -49,13 +49,13 @@
  ],
  "requests": [
   {
-   "id": "claude:req:68847d82-1c65-4ee8-9d03-85e4d4953f7e",
+   "id": "t_test/req:28:68847d82-1c65-4ee8-9d03-85e4d4953f7e",
    "threadId": "t_test",
-   "itemId": "claude:question:68847d82-1c65-4ee8-9d03-85e4d4953f7e",
+   "itemId": "t_test/question:28:68847d82-1c65-4ee8-9d03-85e4d4953f7e",
    "kind": "question",
    "status": "resolved",
    "payload": {
-    "requestId": "claude:req:68847d82-1c65-4ee8-9d03-85e4d4953f7e",
+    "requestId": "t_test/req:28:68847d82-1c65-4ee8-9d03-85e4d4953f7e",
     "questions": [
      {
       "header": "Colour",
@@ -83,6 +83,7 @@
   }
  ],
  "trace": [
+  "control initialize ok=true",
   "phase tools",
   "run running",
   "init",

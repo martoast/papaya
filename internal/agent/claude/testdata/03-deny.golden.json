@@ -1,7 +1,7 @@
 {
  "items": [
   {
-   "id": "claude:tool:toolu_01FnbWpWhG9Rx3T6SRhkiqLD",
+   "id": "t_test/tool:toolu_01FnbWpWhG9Rx3T6SRhkiqLD",
    "threadId": "t_test",
    "pos": 1700,
    "type": "command",
@@ -17,13 +17,13 @@
    "updatedAt": 1700000000240
   },
   {
-   "id": "claude:approval:fa4bbe12-03da-47ab-81e2-7ee37d98308c",
+   "id": "t_test/approval:22:fa4bbe12-03da-47ab-81e2-7ee37d98308c",
    "threadId": "t_test",
    "pos": 2200,
    "type": "approval",
    "status": "completed",
    "payload": {
-    "requestId": "claude:req:fa4bbe12-03da-47ab-81e2-7ee37d98308c",
+    "requestId": "t_test/req:22:fa4bbe12-03da-47ab-81e2-7ee37d98308c",
     "kind": "command",
     "title": "Run a command",
     "detail": "touch d.txt",
@@ -54,7 +54,7 @@
    "updatedAt": 1700000000230
   },
   {
-   "id": "claude:msg_011ChcPitMKurYvZr9t8LvMp:1",
+   "id": "t_test/msg:msg_011ChcPitMKurYvZr9t8LvMp:1",
    "threadId": "t_test",
    "pos": 3500,
    "type": "assistant_message",
@@ -70,13 +70,13 @@
  ],
  "requests": [
   {
-   "id": "claude:req:fa4bbe12-03da-47ab-81e2-7ee37d98308c",
+   "id": "t_test/req:22:fa4bbe12-03da-47ab-81e2-7ee37d98308c",
    "threadId": "t_test",
-   "itemId": "claude:approval:fa4bbe12-03da-47ab-81e2-7ee37d98308c",
+   "itemId": "t_test/approval:22:fa4bbe12-03da-47ab-81e2-7ee37d98308c",
    "kind": "command",
    "status": "resolved",
    "payload": {
-    "requestId": "claude:req:fa4bbe12-03da-47ab-81e2-7ee37d98308c",
+    "requestId": "t_test/req:22:fa4bbe12-03da-47ab-81e2-7ee37d98308c",
     "kind": "command",
     "title": "Run a command",
     "detail": "touch d.txt",
@@ -109,6 +109,7 @@
   }
  ],
  "trace": [
+  "control initialize ok=true",
   "phase tools",
   "run running",
   "init",

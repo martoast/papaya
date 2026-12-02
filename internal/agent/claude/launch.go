@@ -81,6 +81,11 @@ func (Adapter) LaunchSpec(t agent.Thread, opt agent.LaunchOptions) (runner.Spec,
 	if err != nil {
 		return runner.Spec{}, err
 	}
+	if t.PermMode == agent.ModeFull && !opt.AllowFullAccess {
+		// Full access is never implied by a stored mode alone: the caller must
+		// have checked that this thread's owner may run it here.
+		return runner.Spec{}, fmt.Errorf("claude: full access for thread %s needs explicit authorization", t.ID)
+	}
 	argv := []string{
 		"claude",
 		"--output-format", "stream-json",
@@ -98,7 +103,7 @@ func (Adapter) LaunchSpec(t agent.Thread, opt agent.LaunchOptions) (runner.Spec,
 	if t.Model != "" {
 		argv = append(argv, "--model", t.Model)
 	}
-	if opt.AllowFullAccess || t.PermMode == agent.ModeFull {
+	if opt.AllowFullAccess {
 		argv = append(argv, "--allow-dangerously-skip-permissions")
 	}
 	for _, d := range opt.AddDirs {

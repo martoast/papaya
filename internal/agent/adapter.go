@@ -102,8 +102,9 @@ type Update struct {
 	Run              *RunUpdate   // the active run changed
 	Thread           *ThreadDelta // session id, model, context, limits, phase
 	Steer            *SteerUpdate
-	Output           *OutputDelta  // live command output; never stored
-	Stream           *StreamUpdate // text still streaming; never stored (12 R2)
+	Output           *OutputDelta    // live command output; never stored
+	Stream           *StreamUpdate   // text still streaming; never stored (12 R2)
+	Control          *ControlOutcome // the agent answered one of our control requests
 	TurnEnd          *TurnEnd
 }
 
@@ -129,6 +130,17 @@ type ThreadDelta struct {
 type SteerUpdate struct {
 	MessageID string
 	State     string // SteerDelivered | SteerRequeued
+}
+
+// ControlOutcome is the agent's answer to a control request the hub sent
+// (initialize, interrupt, set_model, set_permission_mode, mcp_set_servers).
+// The thread manager must treat a failed one as not having happened: a
+// refused permission downgrade, for example, must stop the run that needed it.
+type ControlOutcome struct {
+	ID      string
+	Subtype string
+	OK      bool
+	Error   string
 }
 
 // StreamUpdate is the whole text so far of a block that is still streaming.
