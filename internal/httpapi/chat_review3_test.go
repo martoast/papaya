@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -205,6 +206,7 @@ func TestAnApprovalHeldPastItsSessionsEndDoesNotCommit(t *testing.T) {
 	p := f.policy()
 
 	held := newGateOnce()
+	release := held.releaseOnTestEnd(t)
 	f.db.setHooks(func(_ string, b store.Batch) {
 		if len(b.ExpectPending) > 0 {
 			held.pass()
@@ -216,7 +218,7 @@ func TestAnApprovalHeldPastItsSessionsEndDoesNotCommit(t *testing.T) {
 	<-held.entered
 	// The session's end exactly: MayApprove is false from here.
 	f.clock.advance(12 * time.Hour)
-	close(held.release)
+	release()
 
 	ack := w.ack("c-late")
 	require.Equal(t, "forbidden", ack.Code, "%s", ack.raw)
@@ -246,6 +248,7 @@ func TestTheSessionCapRefusesAMintAndEvictsNothing(t *testing.T) {
 	req := w.pendingRequest(th.ID)
 
 	held := newGateOnce()
+	release := held.releaseOnTestEnd(t)
 	f.db.setHooks(func(_ string, b store.Batch) {
 		if len(b.ExpectPending) > 0 {
 			held.pass()
@@ -259,9 +262,9 @@ func TestTheSessionCapRefusesAMintAndEvictsNothing(t *testing.T) {
 	require.Equal(t, http.StatusTooManyRequests, code, "%s", body)
 	var refusal map[string]string
 	require.NoError(t, json.Unmarshal(body, &refusal))
-	require.Equal(t, agent.ApprovalConfirm, refusal["approval"])
+	require.Equal(t, "forbidden", refusal["code"])
 	require.NotEmpty(t, refusal["error"])
-	close(held.release)
+	release()
 
 	ack := w.ack("c-first")
 	require.True(t, ack.OK, "the session in flight was not evicted: %s", ack.raw)
@@ -285,6 +288,7 @@ func TestARevocationWaitsForAFrameBetweenItsCheckAndItsWrite(t *testing.T) {
 		}
 	})
 	held := newGateOnce()
+	release := held.releaseOnTestEnd(t)
 	httpapi.SetBeforeHandoff(f.chat, held.pass)
 	// written: a handoff completed after the held frame was released, which
 	// can only be the held frame's own write (nothing else is written to
@@ -330,9 +334,12 @@ func TestARevocationWaitsForAFrameBetweenItsCheckAndItsWrite(t *testing.T) {
 	}
 	armedBump.Store(true)
 	done := f.asyncCall(rootPhone, "PUT", "/api/team", map[string]any{"members": []setup.Member{{Login: bob, Machines: []string{"bobbox"}}}}, phone)
-	<-lockWaiting // the revocation is waiting for the write side
+	<-lockWaiting // the revocation is about to ask for the write side
+	for !httpapi.GateWriterWaiting(f.chat) {
+		runtime.Gosched() // until it is queued on the gate
+	}
 	releasedHold.Store(true)
-	close(held.release)
+	release()
 	require.Equal(t, http.StatusOK, <-done)
 	require.True(t, <-sawWritten, "the revocation took effect before the frame between its check and its write was written")
 
@@ -576,20 +583,21 @@ func TestConfirmItIsYouThroughTheRealHandlers(t *testing.T) {
 	}
 	code, out := refusal(alicePhone)
 	require.Equal(t, http.StatusForbidden, code, "not enrolled")
-	require.Equal(t, agent.ApprovalOtherDevice, out["approval"])
+	require.Equal(t, "not_enrolled", out["code"])
 	f.enrol(rootPhone, cookie, rootBox.node)
 	code, out = refusal(rootBox)
 	require.Equal(t, http.StatusForbidden, code, "an enrolled worker")
-	require.Equal(t, agent.ApprovalOtherDevice, out["approval"])
+	require.Equal(t, "worker", out["code"])
 	f.ident.set("spare.tail0000.ts.net", "nImposter")
 	f.verifyAll(cookie)
 	code, out = refusal(rootPhone)
 	require.Equal(t, http.StatusConflict, code, "paused")
-	require.Equal(t, agent.ApprovalPaused, out["approval"])
+	require.Equal(t, "paused", out["code"])
 
 	// Without the page's Origin it is refused before anything.
-	code, _, _ = f.callOrigin(rootPhone, "POST", "/api/chat/session", nil, "", false)
+	code, body, _ = f.callOrigin(rootPhone, "POST", "/api/chat/session", nil, "", false)
 	require.Equal(t, http.StatusForbidden, code)
+	require.JSONEq(t, `{"error":"this needs the Papaya page","code":"forbidden"}`, string(body))
 }
 
 // A command.status whose receipt lookup fails answers state error, never an

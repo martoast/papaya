@@ -75,3 +75,13 @@ func GateFree(c *Chat) bool {
 func JournalClaim(c *Chat, machine, key, account, owner string) error {
 	return c.claims.begin(pendingClaim{Machine: machine, Key: key, Account: account, Owner: owner})
 }
+
+// GateWriterWaiting reports whether a policy transition is waiting for, or
+// holds, the gate's write side (a waiting writer makes TryRLock fail).
+func GateWriterWaiting(c *Chat) bool {
+	if c.gate.TryRLock() {
+		c.gate.RUnlock()
+		return false
+	}
+	return true
+}

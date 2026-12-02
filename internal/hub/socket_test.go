@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -223,6 +224,13 @@ func TestAGuardHoldsItsGateFromTheCheckThroughTheWrite(t *testing.T) {
 		gate.Unlock()
 		close(locked)
 	}()
+	// Wait until the revocation is queued on the gate: a waiting writer makes
+	// TryRLock fail. The writer, released, must then hand the gate to the
+	// revocation before the next frame's check.
+	for gate.TryRLock() {
+		gate.RUnlock()
+		runtime.Gosched()
+	}
 	close(stall)
 	<-locked
 

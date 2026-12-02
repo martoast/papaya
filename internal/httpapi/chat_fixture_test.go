@@ -674,25 +674,37 @@ func (w *wsc) do(cmd map[string]any) frame {
 func (w *wsc) pendingRequest(threadID string) agent.Request {
 	w.t.Helper()
 	w.send(map[string]any{"type": agent.CmdThreadSubscribe, "threadId": threadID})
-	ack := w.do(map[string]any{"type": agent.CmdMessageSend, "threadId": threadID, "text": "go"})
-	require.Truef(w.t, ack.OK, "send: %s", ack.raw)
-	for {
-		fr := w.until(func(fr frame) bool { return fr.Type == agent.FrameThreadEvent && fr.ThreadID == threadID })
-		var ev struct {
-			Kind    string          `json:"kind"`
-			Payload json.RawMessage `json:"payload"`
-		}
-		require.NoError(w.t, json.Unmarshal(fr.Event, &ev))
-		if ev.Kind != agent.EventRequest {
-			continue
-		}
-		var req agent.Request
-		require.NoError(w.t, json.Unmarshal(ev.Payload, &req))
-		if req.Status == agent.ReqPending {
-			w.send(map[string]any{"type": agent.CmdThreadUnsubscribe, "threadId": threadID})
-			return req
+	w.n++
+	id := fmt.Sprintf("c%d-%d", time.Now().UnixNano(), w.n)
+	w.send(map[string]any{"type": agent.CmdMessageSend, "threadId": threadID, "text": "go", "clientId": id})
+	// The request's event may arrive before or after the send's ack: both
+	// are read from the same stream, so neither is skipped.
+	acked := false
+	var found *agent.Request
+	for !acked || found == nil {
+		fr := w.next()
+		switch {
+		case fr.Type == agent.FrameAck && fr.ClientID == id:
+			require.Truef(w.t, fr.OK, "send: %s", fr.raw)
+			acked = true
+		case fr.Type == agent.FrameThreadEvent && fr.ThreadID == threadID && found == nil:
+			var ev struct {
+				Kind    string          `json:"kind"`
+				Payload json.RawMessage `json:"payload"`
+			}
+			require.NoError(w.t, json.Unmarshal(fr.Event, &ev))
+			if ev.Kind != agent.EventRequest {
+				continue
+			}
+			var req agent.Request
+			require.NoError(w.t, json.Unmarshal(ev.Payload, &req))
+			if req.Status == agent.ReqPending {
+				found = &req
+			}
 		}
 	}
+	w.send(map[string]any{"type": agent.CmdThreadUnsubscribe, "threadId": threadID})
+	return *found
 }
 
 // testHostKey is a fresh SSH host key, the one the fake connections present.

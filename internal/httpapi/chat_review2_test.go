@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -33,6 +34,16 @@ type gateOnce struct {
 
 func newGateOnce() *gateOnce {
 	return &gateOnce{entered: make(chan struct{}), release: make(chan struct{})}
+}
+
+// releaseOnTestEnd makes sure a test that fails while a call is held does
+// not leave it held (the fixture's cleanup would then wait for it). Use
+// release() instead of close(g.release) in such a test.
+func (g *gateOnce) releaseOnTestEnd(t *testing.T) func() {
+	var once sync.Once
+	free := func() { once.Do(func() { close(g.release) }) }
+	t.Cleanup(free)
+	return free
 }
 
 // pass blocks the first call made while armed.
