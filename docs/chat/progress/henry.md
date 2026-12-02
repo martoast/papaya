@@ -101,6 +101,24 @@ ordering shown by the real runner (Neon's B2), live construction of the
 caller and session expiry on an open socket (B6/B7), architecture checks on
 a merge candidate.
 
+## B5, fifth revision (answers reviews/chat-core-f38cb97.md)
+
+| Finding | Change | Test |
+|---|---|---|
+| Retiring a card did not retire a queued approval at the agent boundary | A different request under a request id that is still open now retires the process in the adapter: every open request of it is closed, the conflicting request is NOT accepted, an error item is shown, and a `Fatal` update (new in the contract, `agent.FatalOutcome{Proc, Reason}`) tells the thread manager to cancel undelivered answers and stop the process. `Respond` returns `ErrProcessRetired` for every request of that process from then on, and later requests of it are ignored. Only a new process clears it | TestConflictingLiveRequestIDRetiresTheProcess (fatal signal; all open requests closed, including an unrelated one; zero writes for allow and deny on both; the crossing answer resolves nothing when written; a later request is not accepted; a new process works), TestViolationReplaysTheSame |
+| (should) where process identity comes from | Documented at the check: the typed runner event carries the identity; the envelope must agree when set | TestProcessIdentityFailsClosed (unchanged) |
+
+Gate stated for live wiring, as the review asks: the thread manager and
+runner must prove end to end that an answer still queued when the violation
+is observed is never dispatched. That test belongs to B6 with B2 and is not
+claimed here.
+
+### Evidence
+
+`gofmt -l internal/agent; go vet ./internal/agent/... && go test -race -count=1 -v ./internal/agent/...`
+in the Go 1.26 container on the hub box: gofmt prints nothing, exit 0.
+Package agent: 7 tests pass. Package agent/claude: 21 tests pass.
+
 ### Not done in the first slice
 
 Recordings for images, compaction, API retry, subagents, an agent-side

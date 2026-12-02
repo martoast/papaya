@@ -155,12 +155,19 @@ func pointerEscape(sv string) string {
 // belongs to an agent process other than the one named.
 var ErrNoOpenRequest = fmt.Errorf("claude: the request is no longer open")
 
+// ErrProcessRetired is returned by Respond once the agent process has broken
+// the approval protocol: no answer is written to it again.
+var ErrProcessRetired = fmt.Errorf("claude: the agent process is retired and accepts no answers")
+
 // Respond answers a permission request, a question or a plan. requestID is the
 // stored id and proc the agent process the caller believes asked. It refuses,
 // without writing anything: a request that is not pending, one from another
 // process (the agent reuses its own request ids, so an old decision must never
 // answer a newer request), and a decision that does not fit the request.
 func (s *session) Respond(requestID, proc string, r agent.Response) error {
+	if s.retired != "" {
+		return ErrProcessRetired
+	}
 	req, ok := s.byID[requestID]
 	if !ok || req.Status != agent.ReqPending || req.Proc != proc || proc != s.proc {
 		return ErrNoOpenRequest

@@ -20,6 +20,10 @@ type session struct {
 	thread agent.Thread
 	w      agent.Writer
 	proc   string // the running agent process instance, from the runner's start event
+	// retired is set when this process broke the protocol in a way that makes
+	// approvals unsafe. No request of it is accepted or answered again; only a
+	// new process clears it.
+	retired string
 
 	// hub lines logged but not yet reported written, by write id: the hub's
 	// intent. Effects are applied at the runner's "written" event (12 R1).
@@ -256,8 +260,9 @@ func (s *session) applyRunner(line runner.Line) ([]agent.Update, error) {
 	if err := json.Unmarshal(line.Line, &ev); err != nil {
 		return nil, nil
 	}
-	// A runner record must say which process it is about, and its envelope
-	// must agree with it.
+	// A runner record must say which process it is about. The typed event
+	// carries that identity itself; the envelope's Proc, when the runner also
+	// sets it, must agree. Malformed and conflicting records change nothing.
 	if ev.Proc == "" || (line.Proc != "" && line.Proc != ev.Proc) {
 		return nil, nil
 	}
@@ -380,6 +385,7 @@ func (s *session) applyExit(line runner.Line, ev runner.Event) []agent.Update {
 	s.interruptFor = map[string]string{}
 	s.bg = map[string]bool{}
 	s.proc = ""
+	s.retired = ""
 	return out
 }
 
@@ -836,27 +842,36 @@ func (s *session) applyControlRequest(line runner.Line, m wireLine) []agent.Upda
 	if json.Unmarshal(m.Request, &r) != nil || r.Subtype != "can_use_tool" {
 		return nil
 	}
-	var out []agent.Update
+	if s.retired != "" {
+		return nil // approvals are disabled for this process; it is being stopped
+	}
 	if old, live := s.requests[m.RequestID]; live {
 		prev := s.reqInput[old.ID]
 		if prev.ToolName == r.ToolName && prev.ToolUseID == r.ToolUseID && string(prev.Input) == string(r.Input) {
 			return nil // the same request again: one card, one answer
 		}
-		// A different request under an id that is still open is a protocol
-		// violation: which answer belongs to which request can no longer be
-		// trusted for this process. Fail closed: every request it has open is
-		// retired as withdrawn (none can be answered any more, and an answer
-		// already on its way resolves nothing), and only then is the new
-		// request accepted, under its own identity.
+		// A different request under an id that is still open. The agent
+		// matches answers by that id, so from here on an answer meant for one
+		// request could be taken for another, and nothing the hub stores can
+		// prevent that on the agent's side. Fail closed for the whole process:
+		// close every request it has open, accept no new one (not even this),
+		// and report the process as one that must be retired.
 		natives := make([]string, 0, len(s.requests))
 		for native := range s.requests {
 			natives = append(natives, native)
 		}
 		sort.Strings(natives)
+		var out []agent.Update
 		for _, native := range natives {
 			out = append(out, s.withdraw(line, native)...)
 		}
+		s.retired = "the agent reused a request id that was still open"
+		note := s.item(s.id("fatal", fmt.Sprint(line.Seq)), pos(line.Seq, 91), agent.ItemError, agent.ItemFailed,
+			agent.ErrorItem{Class: agent.FailUnknown, Message: "The agent broke the approval protocol. Its process is being stopped; send a message to continue in a new one."}, line.Time)
+		note.CompletedAt = line.Time
+		return append(out, itemUpdate(note), agent.Update{Fatal: &agent.FatalOutcome{Proc: s.proc, Reason: s.retired}})
 	}
+	var out []agent.Update
 	req := &agent.Request{
 		// the line's sequence makes the id unique even when a later process of
 		// this thread reuses the same native request id

@@ -1,6 +1,7 @@
 package claude
 
 import (
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -303,104 +304,135 @@ func TestStaleProcessRecordsAreIgnored(t *testing.T) {
 	c.take(t)
 }
 
-// Two live requests under one native id: what a stored request asks never
-// changes, and a decision for the first can never be written for the second.
-func TestDuplicateLiveRequestID(t *testing.T) {
-	req := func(cmd, tool string) map[string]any {
-		return map[string]any{"type": "control_request", "request_id": "c1", "request": map[string]any{"subtype": "can_use_tool", "tool_name": "Bash", "tool_use_id": tool, "input": map[string]any{"command": cmd}}}
+// A different request under a request id that is still open is a protocol
+// violation the hub cannot repair: the agent matches answers by that id. The
+// process is retired: every open request is closed, the violation is reported
+// as fatal, and no answer is written to that process again, for any request.
+func TestConflictingLiveRequestIDRetiresTheProcess(t *testing.T) {
+	req := func(native, cmd, tool string) map[string]any {
+		return map[string]any{"type": "control_request", "request_id": native, "request": map[string]any{"subtype": "can_use_tool", "tool_name": "Bash", "tool_use_id": tool, "input": map[string]any{"command": cmd}}}
 	}
 	s, c, apply := newLive(t, "t_dup")
 	w := newWorld()
-	w.take(apply(agentLine(2, req("ls", "toolu_1"))))
-	var first string
-	for k := range w.reqs {
-		first = k
-	}
-	// the identical request again: nothing new
-	if ups := apply(agentLine(3, req("ls", "toolu_1"))); len(ups) != 0 {
-		t.Fatalf("an identical repeat produced %+v", ups)
-	}
-	if len(s.byID) != 1 {
-		t.Fatal("an identical repeat created a second request")
-	}
-	// a different request under the same live id
-	w.take(apply(agentLine(4, req("rm -rf build", "toolu_2"))))
-	var second string
+	w.take(apply(hubLine(2, "u-1", userMsg("u-1"))))
+	w.take(apply(written(3, "u-1")))
+	w.take(apply(agentLine(4, req("c1", "ls", "toolu_1"))))
+	w.take(apply(agentLine(5, req("c2", "pwd", "toolu_9")))) // an unrelated open request
+	var first, other string
 	for k, r := range w.reqs {
-		if k != first && r.Status == agent.ReqPending {
-			second = k
+		var a agent.Approval
+		_ = json.Unmarshal(r.Payload, &a)
+		if a.Detail == "ls" {
+			first = k
+		} else {
+			other = k
 		}
 	}
-	if second == "" || w.reqs[first].Status != agent.ReqCancelled {
-		t.Fatalf("the conflicting repeat must close the first and open a second: %+v", w.reqs)
+	// the identical request again changes nothing
+	if ups := apply(agentLine(6, req("c1", "ls", "toolu_1"))); len(ups) != 0 {
+		t.Fatalf("an identical repeat produced %+v", ups)
 	}
-	if len(s.byID) != 1 {
-		t.Fatalf("%d requests open after the violation, want only the new one", len(s.byID))
+	if s.retired != "" || len(s.byID) != 2 {
+		t.Fatal("an identical repeat was treated as a violation")
 	}
-	if err := s.Respond(first, testProc, agent.Response{Decision: agent.DecideAllow}); !errors.Is(err, ErrNoOpenRequest) {
-		t.Errorf("the decision for the first request was accepted: %v", err)
-	}
-	if len(c.writes) != 0 {
-		t.Fatalf("approving the first request wrote %d lines", len(c.writes))
-	}
-	if err := s.Respond(second, testProc, agent.Response{Decision: agent.DecideAllow}); err != nil {
-		t.Fatal(err)
-	}
-	wr := c.take(t)
-	in, _ := dig(wr.Line, "response", "response", "updatedInput").(map[string]any)
-	if in["command"] != "rm -rf build" || dig(wr.Line, "response", "response", "toolUseID") != "toolu_2" || wr.ID != "resp:"+second {
-		t.Errorf("the answer to the second request carries the wrong action: %v", wr.Line)
-	}
-}
-
-// An answer already on its way when the agent reuses the request id must not
-// resolve the request that took its place, live or on replay.
-func TestEnqueuedAnswerCrossingARepeat(t *testing.T) {
-	req := func(cmd, tool string) map[string]any {
-		return map[string]any{"type": "control_request", "request_id": "c1", "request": map[string]any{"subtype": "can_use_tool", "tool_name": "Bash", "tool_use_id": tool, "input": map[string]any{"command": cmd}}}
-	}
-	var log []runner.Line
-	s, c, apply := newLive(t, "t_cross")
-	rec := func(l runner.Line) []agent.Update { log = append(log, l); return apply(l) }
-	w := newWorld()
-	w.take(rec(hubLine(2, "u-1", userMsg("u-1"))))
-	w.take(rec(written(3, "u-1")))
-	w.take(rec(agentLine(4, req("ls", "toolu_1"))))
-	var first string
-	for k := range w.reqs {
-		first = k
-	}
+	// an answer to the first is on its way when the id is reused
 	if err := s.Respond(first, testProc, agent.Response{Decision: agent.DecideAllow}); err != nil {
 		t.Fatal(err)
 	}
-	wr := c.take(t)
-	w.take(rec(hubLine(5, wr.ID, wr.Line)))                   // the answer is logged...
-	w.take(rec(agentLine(6, req("rm -rf build", "toolu_2")))) // ...the id is reused...
-	w.take(rec(written(7, wr.ID)))                            // ...and then the answer is written
-	var second string
-	for k, r := range w.reqs {
-		if k != first {
-			second = k
-			if r.Status != agent.ReqPending {
-				t.Errorf("the replacement request is %s after the old answer was written, want pending", r.Status)
+	queued := c.take(t)
+	w.take(apply(hubLine(7, queued.ID, queued.Line)))
+
+	ups := apply(agentLine(8, req("c1", "rm -rf build", "toolu_2")))
+	w.take(ups)
+	var fatal *agent.FatalOutcome
+	errorShown := false
+	for _, u := range ups {
+		if u.Fatal != nil {
+			fatal = u.Fatal
+		}
+		if u.Item != nil && u.Item.Type == agent.ItemError {
+			errorShown = true
+		}
+		if u.Request != nil && u.Request.Status == agent.ReqPending {
+			t.Errorf("the conflicting request was accepted as pending: %s", u.Request.ID)
+		}
+	}
+	if fatal == nil || fatal.Proc != testProc || fatal.Reason == "" || !errorShown {
+		t.Fatalf("the violation must be reported as fatal for the process and shown: %+v", ups)
+	}
+	if w.reqs[first].Status != agent.ReqCancelled || w.reqs[other].Status != agent.ReqCancelled {
+		t.Errorf("every open request of the process must be closed: first=%s other=%s", w.reqs[first].Status, w.reqs[other].Status)
+	}
+	if len(s.requests)+len(s.byID)+len(s.reqInput) != 0 {
+		t.Error("requests left open after the violation")
+	}
+	// no answer is written to this process again, for any request
+	for _, id := range []string{first, other} {
+		for _, d := range []string{agent.DecideAllow, agent.DecideDeny} {
+			if err := s.Respond(id, testProc, agent.Response{Decision: d}); !errors.Is(err, ErrProcessRetired) {
+				t.Errorf("Respond after the violation = %v, want ErrProcessRetired", err)
 			}
 		}
 	}
-	if second == "" || w.reqs[first].Status != agent.ReqCancelled {
-		t.Fatalf("requests: %+v", w.reqs)
+	// the answer that was already logged resolves nothing when written
+	w.take(apply(written(9, queued.ID)))
+	if w.reqs[first].Status != agent.ReqCancelled {
+		t.Errorf("the crossing answer changed the closed request to %s", w.reqs[first].Status)
 	}
-	if s.byID[second] == nil || s.byID[second].Status != agent.ReqPending {
-		t.Error("the replacement is not pending in the session")
+	// later requests of the retired process are not accepted either
+	if ups := apply(agentLine(10, req("c3", "id", "toolu_3"))); len(ups) != 0 {
+		t.Errorf("a retired process had a new request accepted: %+v", ups)
 	}
-	// the same log replayed gives the same outcome
-	s2 := newSession(agent.Thread{ID: "t_cross"}, nopWriter{})
-	w2 := newWorld()
-	w2.take(mustApply(t, s2, runnerEvent(1, runner.Event{Event: runner.EventStart, Proc: testProc})))
-	for _, l := range log {
-		w2.take(mustApply(t, s2, l))
+	if len(c.writes) != 0 {
+		t.Fatalf("%d lines were written to a retired process", len(c.writes))
 	}
-	if w2.reqs[first].Status != agent.ReqCancelled || w2.reqs[second].Status != agent.ReqPending {
-		t.Errorf("replay differs: first=%s second=%s", w2.reqs[first].Status, w2.reqs[second].Status)
+	// a new process starts clean
+	apply(runnerEvent(11, runner.Event{Event: runner.EventExit, Proc: testProc, Reason: "killed"}))
+	apply(runnerEvent(12, runner.Event{Event: runner.EventStart, Proc: "run2.1"}))
+	l := agentLine(13, req("c1", "ls", "toolu_4"))
+	l.Proc = "run2.1"
+	var fresh string
+	for _, u := range apply(l) {
+		if u.Request != nil && u.Request.Status == agent.ReqPending {
+			fresh = u.Request.ID
+		}
+	}
+	if fresh == "" {
+		t.Fatal("the new process cannot ask for approval")
+	}
+	if err := s.Respond(fresh, "run2.1", agent.Response{Decision: agent.DecideAllow}); err != nil {
+		t.Fatalf("the new process cannot be answered: %v", err)
+	}
+	c.take(t)
+}
+
+// The same log replayed reaches the same state: retired, nothing open.
+func TestViolationReplaysTheSame(t *testing.T) {
+	req := func(cmd, tool string) map[string]any {
+		return map[string]any{"type": "control_request", "request_id": "c1", "request": map[string]any{"subtype": "can_use_tool", "tool_name": "Bash", "tool_use_id": tool, "input": map[string]any{"command": cmd}}}
+	}
+	log := []runner.Line{
+		runnerEvent(1, runner.Event{Event: runner.EventStart, Proc: testProc}),
+		hubLine(2, "u-1", userMsg("u-1")), written(3, "u-1"),
+		agentLine(4, req("ls", "toolu_1")),
+		agentLine(5, req("rm -rf build", "toolu_2")),
+	}
+	run := func() (*session, int) {
+		s := newSession(agent.Thread{ID: "t_rep"}, nopWriter{})
+		fatals := 0
+		for _, l := range log {
+			for _, u := range mustApply(t, s, l) {
+				if u.Fatal != nil {
+					fatals++
+				}
+			}
+		}
+		return s, fatals
+	}
+	a, fa := run()
+	b, fb := run()
+	if fa != 1 || fb != 1 || a.retired == "" || a.retired != b.retired || len(a.byID)+len(b.byID) != 0 {
+		t.Errorf("replays differ or are not retired: fatals %d/%d, retired %q/%q", fa, fb, a.retired, b.retired)
 	}
 }
 

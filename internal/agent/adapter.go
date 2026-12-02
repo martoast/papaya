@@ -115,6 +115,7 @@ type Update struct {
 	Output           *OutputDelta    // live command output; never stored
 	Stream           *StreamUpdate   // text still streaming; never stored (12 R2)
 	Control          *ControlOutcome // the agent answered one of our control requests
+	Fatal            *FatalOutcome   // the agent process can no longer be trusted and must be retired
 	TurnEnd          *TurnEnd
 }
 
@@ -140,6 +141,17 @@ type ThreadDelta struct {
 type SteerUpdate struct {
 	MessageID string
 	State     string // SteerDelivered | SteerRequeued
+}
+
+// FatalOutcome reports a protocol violation after which answers can no longer
+// be matched to requests for this agent process. The adapter has already
+// closed every request the process had open and will accept no approval for it
+// again. The thread manager must cancel every answer not yet delivered to that
+// process and stop it; an answer that had already been handed to the runner
+// has an unknown outcome. Work continues only in a new process.
+type FatalOutcome struct {
+	Proc   string
+	Reason string
 }
 
 // ControlOutcome is the agent's answer to a control request the hub sent
