@@ -40,8 +40,15 @@ export function defaultLabel(ua = globalThis.navigator?.userAgent ?? '') {
   return `${browser} on ${os}`
 }
 
-/** Approvals need the session cookie, which a browser keeps only over HTTPS. */
-export const needsHttps = (loc = globalThis.location) => loc?.protocol !== 'https:'
+/**
+ * Approvals need the session cookie, which is Secure: a browser keeps it only
+ * in a secure context (HTTPS, or the machine's own localhost).
+ */
+export const needsHttps = (win = globalThis) => win?.isSecureContext !== true
+
+/** The words for a page that cannot keep the session cookie, with the next step. */
+export const HTTPS_WORDS =
+  'Approvals need Papaya over HTTPS: this page cannot keep the session that approving needs. Open Papaya at its https:// address (turn on HTTPS certificates for the tailnet in Tailscale, if it has none), then enrol or confirm there.'
 
 /** A refused or failed call: status, code (when the hub gave one), words. */
 export class DeviceError extends Error {

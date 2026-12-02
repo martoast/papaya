@@ -153,12 +153,22 @@ test('nothing is answered for a request no longer pending', async () => {
 
 import { createSessionConfirm } from './session.js'
 
+const SECURE = { isSecureContext: true }
+
+test('confirm it is you on a page that cannot keep the session: nothing is sent, the reason says HTTPS', async () => {
+  let fetched = 0
+  const s = createSessionConfirm({ win: { isSecureContext: false }, connection: { refresh: () => {} }, socket: { watchCapabilities: () => () => {} }, fetchImpl: async () => (fetched++, { ok: true, status: 204 }) })
+  assert.equal(await s.confirm(), false)
+  assert.equal(fetched, 0)
+  assert.match(s.state.reason, /^Approvals need Papaya over HTTPS/)
+})
+
 test('confirm it is you: mint, reconnect, back to idle on the new hello; a refusal stays with its reason', async () => {
   const capFns = new Set()
   const socket = { watchCapabilities: (fn) => (capFns.add(fn), () => capFns.delete(fn)) }
   let refreshed = 0
   const calls = []
-  const ok = createSessionConfirm({ connection: { refresh: () => refreshed++ }, socket, fetchImpl: async (url, init) => (calls.push([url, init.method, init.body]), { ok: true, status: 204 }) })
+  const ok = createSessionConfirm({ win: SECURE, connection: { refresh: () => refreshed++ }, socket, fetchImpl: async (url, init) => (calls.push([url, init.method, init.body]), { ok: true, status: 204 }) })
   assert.equal(await ok.confirm(), true)
   assert.deepEqual(calls, [['/api/chat/session', 'POST', undefined]])
   assert.equal(refreshed, 1)
@@ -166,7 +176,7 @@ test('confirm it is you: mint, reconnect, back to idle on the new hello; a refus
   for (const fn of capFns) fn({ approval: 'here' })
   assert.equal(ok.state.phase, 'idle')
 
-  const refused = createSessionConfirm({ connection: { refresh: () => refreshed++ }, socket, fetchImpl: async () => ({ ok: false, status: 403, json: async () => ({ error: 'This device is not enrolled.' }) }) })
+  const refused = createSessionConfirm({ win: SECURE, connection: { refresh: () => refreshed++ }, socket, fetchImpl: async () => ({ ok: false, status: 403, json: async () => ({ error: 'This device is not enrolled.' }) }) })
   assert.equal(await refused.confirm(), false)
   assert.deepEqual(refused.state, { phase: 'refused', reason: 'This device is not enrolled.' })
   assert.equal(await refused.confirm(), false, 'stays refused: no second request')
@@ -201,7 +211,7 @@ test('confirm it is you: a network or temporary server failure can be tried agai
   let refreshed = 0
   const answers = [() => Promise.reject(new TypeError('network')), async () => ({ ok: false, status: 503, json: async () => ({ error: 'Busy.' }) }), async () => ({ ok: true, status: 204 })]
   let calls = 0
-  const s = createSessionConfirm({ connection: { refresh: () => refreshed++ }, socket, fetchImpl: () => answers[calls++]() })
+  const s = createSessionConfirm({ win: SECURE, connection: { refresh: () => refreshed++ }, socket, fetchImpl: () => answers[calls++]() })
   assert.equal(await s.confirm(), false)
   assert.equal(s.state.phase, 'failed')
   assert.match(s.state.reason, /could not be reached/)

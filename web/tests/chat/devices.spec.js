@@ -66,7 +66,8 @@ test('enrol this device from Settings: the code is checked first, then enrolled,
   await openFromMenu(page)
   const panel = page.locator('[data-modal="devices"]')
   await expect(panel.locator('#dev-title')).toBeFocused()
-  await expect(panel).toContainText('Approvals need Papaya over HTTPS.')
+  // 127.0.0.1 is a secure context: no HTTPS warning, nothing blocked.
+  await expect(panel.locator('.dev-warn')).toHaveCount(0)
   await expect(panel).toContainText('No device is enrolled yet.')
   // A wrong shape never leaves the page.
   await panel.locator('#dev-code-input').fill(CODE.slice(0, 40))
@@ -84,8 +85,10 @@ test('enrol this device from Settings: the code is checked first, then enrolled,
   expect(hub.calls.some((c) => c[1] === '/api/chat/session')).toBe(false)
   const minted = page.evaluate(() => new Promise((r) => window.addEventListener('papaya:chat-session', () => r(true), { once: true })))
   await panel.getByRole('button', { name: 'Confirm it is you' }).click()
-  await expect(panel).toContainText('Confirmed. Approving from this device is on for this session.')
   expect(await minted).toBe(true)
+  // No chat is open to read a new hello: requested, not claimed.
+  await expect(panel).toContainText('Confirmation requested. It is checked when a chat is open')
+  await expect(panel).not.toContainText('approving from this device is on')
   // Esc closes.
   await page.keyboard.press('Escape')
   await expect(page.locator('[data-modal="devices"]')).toHaveCount(0)
@@ -157,12 +160,82 @@ test('from the approval card: Enrol this device → enrolled → Confirm it is y
   const before = await subs()
   await panel.getByRole('button', { name: 'Confirm it is you' }).click()
   await expect.poll(subs).toBe(before + 1)
+  // Confirmed only now: the new connection's hello said "here".
+  await expect(panel).toContainText('Confirmed: approving from this device is on.')
   await page.keyboard.press('Escape')
   await expect(page.locator('.chat-banner-request').getByRole('button', { name: 'Deny' })).toBeEnabled()
   await page.locator('.chat-input').fill('Use npm ci instead.')
   await page.locator('.chat-input').press('Enter')
   await expect.poll(() => page.evaluate(() => window.papayaChatMock.waitingFor?.requestId ?? null)).toBe('a_3')
   expect(await page.evaluate(() => window.papayaChatMock.mismatches)).toEqual([])
+})
+
+test('a session POST that succeeds, then a hello that does not authorise: Settings says what the hello says', async ({ page }) => {
+  await fakeHub(page, { devices: [{ nodeId: SELF, label: 'Work laptop', role: 'person', enrolledBy: 'owner@example.com', enrolledAt: 1 }] })
+  await page.goto('/?chat-fixture=10-requests&chat-realtime=0&chat-caps=commandStatus,approval=confirm')
+  await expect.poll(() => page.evaluate(() => window.papayaChatMock.waitingFor?.requestId ?? null)).toBe('a_1')
+  // The new connection will say approvals are paused.
+  await page.evaluate((caps) => window.papayaChatMock.setHello(caps, { now: false }), { ...CONFIRM, approval: 'paused' })
+  await openFromMenu(page)
+  const panel = page.locator('[data-modal="devices"]')
+  await panel.getByRole('button', { name: 'Confirm it is you' }).click()
+  await expect(panel).toContainText('Approvals are paused until an admin verifies a machine.')
+  await expect(panel).not.toContainText('approving from this device is on')
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.chat-banner-request').getByRole('button', { name: 'Deny' })).toBeDisabled()
+  await expect(page.locator('.chat-banner-request')).toContainText('Approvals are paused')
+})
+
+test('the panel is a modal boundary: Tab and Shift+Tab stay inside, the chat underneath is inert, zero chat commands, focus restored', async ({ page }) => {
+  await fakeHub(page)
+  await page.goto('/?chat-fixture=10-requests&chat-realtime=0&chat-caps=commandStatus,approval=enrol')
+  await expect.poll(() => page.evaluate(() => window.papayaChatMock.waitingFor?.requestId ?? null)).toBe('a_1')
+  const opener = page.locator('.chat-row[data-item-id="claude:approval:a1"] .chat-card').getByRole('button', { name: 'Enrol this device' })
+  await opener.focus()
+  const before = await page.evaluate(() => window.papayaChatMock.received.filter((c) => c.type !== 'ping').length)
+  await page.keyboard.press('Enter')
+  const panel = page.locator('[data-modal="devices"]')
+  await expect(panel.locator('#dev-code-input')).toBeVisible()
+  expect(await page.evaluate(() => Boolean(document.querySelector('.chat')?.closest('[inert]')))).toBe(true)
+  const inside = () => page.evaluate(() => Boolean(document.activeElement?.closest('[data-modal="devices"]')))
+  for (let i = 0; i < 12; i++) {
+    await page.keyboard.press('Tab')
+    expect(await inside()).toBe(true)
+  }
+  for (let i = 0; i < 12; i++) {
+    await page.keyboard.press('Shift+Tab')
+    expect(await inside()).toBe(true)
+  }
+  // Keys the chat would act on, while the panel is up.
+  await panel.locator('#dev-title').focus()
+  for (const key of ['Enter', '1', 'Control+.']) await page.keyboard.press(key)
+  expect(await page.evaluate(() => window.papayaChatMock.received.filter((c) => c.type !== 'ping').length)).toBe(before)
+  await page.keyboard.press('Escape')
+  await expect(panel).toHaveCount(0)
+  expect(await page.evaluate(() => document.querySelector('[inert]') === null || !document.querySelector('.chat')?.closest('[inert]'))).toBe(true)
+  await expect(opener).toBeFocused()
+})
+
+test.describe('a page that is not a secure context (plain HTTP on a tailnet name)', () => {
+  test.use({ baseURL: 'http://papaya.test:8099', launchOptions: { args: ['--host-resolver-rules=MAP papaya.test 127.0.0.1'] } })
+  test('neither the one-time code nor the confirmation request is sent; the HTTPS next step is said', async ({ page }) => {
+    const hub = await fakeHub(page, { devices: [{ nodeId: 'nPHONE2', label: 'Phone', role: 'person', enrolledBy: 'owner@example.com', enrolledAt: 1 }] })
+    await page.goto('/?chat-fixture=10-requests&chat-realtime=0&chat-caps=commandStatus,approval=confirm')
+    expect(await page.evaluate(() => window.isSecureContext)).toBe(false)
+    await expect.poll(() => page.evaluate(() => window.papayaChatMock?.waitingFor?.requestId ?? null)).toBe('a_1')
+    // The card's Confirm it is you: refused here, with the reason.
+    await page.locator('.chat-header .chat-confirm').click()
+    await expect(page.locator('.chat-header .chat-gate')).toContainText('Approvals need Papaya over HTTPS')
+    // Settings: the warning with the next step; the code cannot be submitted.
+    await openFromMenu(page)
+    const panel = page.locator('[data-modal="devices"]')
+    await expect(panel.locator('.dev-warn')).toContainText('Open Papaya at its https:// address')
+    await panel.locator('#dev-code-input').fill(CODE)
+    await expect(panel.getByRole('button', { name: 'Enrol this device' })).toBeDisabled()
+    await panel.locator('#dev-code-input').press('Enter')
+    await page.waitForTimeout(300)
+    expect(hub.calls.filter((c) => c[0] === 'PUT' || c[1] === '/api/chat/session')).toEqual([])
+  })
 })
 
 test.describe('touch', () => {

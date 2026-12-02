@@ -1,3 +1,5 @@
+import { needsHttps, HTTPS_WORDS } from '../devices/api.js'
+
 // "Confirm it is you" (hello approval: "confirm"): this device is enrolled
 // and eligible but has no valid person session. The page mints one with
 // POST /api/chat/session (same origin, no body), then reconnects the chat
@@ -10,7 +12,7 @@
 /**
  * @param {{connection: {refresh: () => void}, socket: {watchCapabilities: Function, capabilities?: () => object}, fetchImpl?: typeof fetch}} o
  */
-export function createSessionConfirm({ connection, socket, fetchImpl = (...a) => globalThis.fetch(...a) }) {
+export function createSessionConfirm({ connection, socket, fetchImpl = (...a) => globalThis.fetch(...a), win = globalThis }) {
   let state = { phase: 'idle', reason: '' } // idle | confirming | reconnecting | failed | refused
   const listeners = new Set()
   const set = (next) => {
@@ -27,6 +29,11 @@ export function createSessionConfirm({ connection, socket, fetchImpl = (...a) =>
     },
     async confirm() {
       if (state.phase === 'confirming' || state.phase === 'reconnecting' || state.phase === 'refused') return false
+      // A page that cannot keep the Secure session cookie never asks for one.
+      if (needsHttps(win)) {
+        set({ phase: 'refused', reason: HTTPS_WORDS })
+        return false
+      }
       set({ phase: 'confirming', reason: '' })
       let res
       try {

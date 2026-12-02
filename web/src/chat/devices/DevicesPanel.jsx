@@ -13,11 +13,24 @@
 // - Approvals need HTTPS (the session cookie is Secure): said at the top.
 
 import { useEffect, useRef, useState } from 'preact/hooks'
-import { codeProblem, defaultLabel, needsHttps } from './api.js'
+import { codeProblem, defaultLabel, needsHttps, HTTPS_WORDS } from './api.js'
+import { APPROVALS_PAUSED, APPROVE_ELSEWHERE } from '../requests/ApprovalGate.jsx'
+
+/** How long to wait for a chat connection's new hello after confirming. */
+export const CONFIRM_WAIT_MS = 10_000
+
+// What a new hello's approval means, as the result of confirming.
+const AFTER_CONFIRM = {
+  here: { phase: 'done', words: 'Confirmed: approving from this device is on.' },
+  confirm: { phase: 'retry', words: 'Papaya did not get the session: the browser may have refused its cookie. Try again.' },
+  paused: { phase: 'refused', words: APPROVALS_PAUSED + '.' },
+  other_device: { phase: 'refused', words: `This device still cannot approve. ${APPROVE_ELSEWHERE}.` },
+  enrol: { phase: 'refused', words: 'This device is not enrolled any more. Enrol it again.' },
+}
 
 const when = (ms) => (ms ? new Date(ms).toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' }) : '')
 
-function EnrolForm({ api, self, onEnrolled }) {
+function EnrolForm({ api, self, onEnrolled, secure }) {
   const [label, setLabel] = useState(defaultLabel())
   const [code, setCode] = useState('')
   const [touched, setTouched] = useState(false)
@@ -27,7 +40,8 @@ function EnrolForm({ api, self, onEnrolled }) {
   const submit = async (e) => {
     e.preventDefault()
     setTouched(true)
-    if (problem || busy) return
+    // A page that cannot keep the session never sends the one-time code.
+    if (!secure || problem || busy) return
     setBusy(true)
     setError('')
     try {
@@ -72,34 +86,65 @@ function EnrolForm({ api, self, onEnrolled }) {
           {error}
         </p>
       ) : null}
-      <button type="submit" class="lg-pill-btn lg-pill-primary dev-btn" disabled={busy || (touched && Boolean(problem))}>
+      <button type="submit" class="lg-pill-btn lg-pill-primary dev-btn" disabled={!secure || busy || (touched && Boolean(problem))}>
         {busy ? 'Enrolling…' : 'Enrol this device'}
       </button>
     </form>
   )
 }
 
-function ConfirmStep({ api, onSessionMinted }) {
+function ConfirmStep({ api, secure }) {
   const [state, setState] = useState({ phase: 'idle', words: '' })
+  const timer = useRef(null)
+  useEffect(() => () => clearTimeout(timer.current), [])
   const confirm = async () => {
+    // A page that cannot keep the session never asks for one.
+    if (!secure) return
     setState({ phase: 'busy', words: '' })
     try {
       await api.mintSession()
-      setState({ phase: 'done', words: 'Confirmed. Approving from this device is on for this session.' })
-      onSessionMinted()
     } catch (err) {
       setState({ phase: err.temporary ? 'retry' : 'refused', words: err.temporary ? `${err.message} Try again.` : err.message })
+      return
+    }
+    // The session request alone proves nothing: the chat reconnects, and its
+    // NEW connection's hello says whether approving is on (12 T1).
+    setState({ phase: 'busy', words: '' })
+    let answered = false
+    window.dispatchEvent(
+      new CustomEvent('papaya:chat-session', {
+        detail: {
+          onCount: (n) => {
+            if (n > 0) return
+            answered = true
+            setState({ phase: 'requested', words: 'Confirmation requested. It is checked when a chat is open: its approval card then says whether approving is on.' })
+          },
+          onHello: (approval) => {
+            if (answered) return
+            answered = true
+            clearTimeout(timer.current)
+            setState(AFTER_CONFIRM[approval] ?? AFTER_CONFIRM.other_device)
+          },
+        },
+      }),
+    )
+    if (!answered) {
+      timer.current = setTimeout(() => {
+        if (answered) return
+        answered = true
+        setState({ phase: 'retry', words: 'No chat connection confirmed it in time. Try again.' })
+      }, CONFIRM_WAIT_MS)
     }
   }
   return (
     <div class="dev-confirm">
-      {state.phase === 'done' ? (
-        <p class="dev-ok" role="status">
+      {state.phase === 'done' || state.phase === 'requested' ? (
+        <p class={state.phase === 'done' ? 'dev-ok' : 'dev-note'} role="status">
           {state.words}
         </p>
       ) : (
         <>
-          <button type="button" class="lg-pill-btn lg-pill-primary dev-btn" disabled={state.phase === 'busy' || state.phase === 'refused'} onClick={confirm}>
+          <button type="button" class="lg-pill-btn lg-pill-primary dev-btn" disabled={!secure || state.phase === 'busy' || state.phase === 'refused'} onClick={confirm}>
             {state.phase === 'busy' ? 'Confirming…' : state.phase === 'retry' ? 'Try again' : 'Confirm it is you'}
           </button>
           <span class="dev-hint">to approve from this device</span>
@@ -193,9 +238,10 @@ function DeviceRow({ api, device, self, onChanged }) {
 }
 
 /**
- * @param {{api: ReturnType<import('./api.js').createDevicesApi>, onClose: () => void, onSessionMinted: () => void, loc?: Location}} props
+ * @param {{api: ReturnType<import('./api.js').createDevicesApi>, onClose: () => void, win?: object}} props
  */
-export function DevicesPanel({ api, onClose, onSessionMinted, loc = globalThis.location }) {
+export function DevicesPanel({ api, onClose, win = globalThis }) {
+  const secure = !needsHttps(win)
   const [view, setView] = useState({ phase: 'loading' })
   const [justEnrolled, setJustEnrolled] = useState(false)
   const heading = useRef(null)
@@ -228,11 +274,11 @@ export function DevicesPanel({ api, onClose, onSessionMinted, loc = globalThis.l
         Approvals are answered only from an enrolled device: a phone or computer you use, never a machine that runs agents. Approving also needs
         Confirm it is you on that device.
       </p>
-      {needsHttps(loc) ? (
-        <p class="dev-warn" role="status">
-          Approvals need Papaya over HTTPS. This page is open over {String(loc?.protocol ?? '').replace(':', '').toUpperCase() || 'plain HTTP'}.
+      {secure ? null : (
+        <p class="dev-warn" role="alert">
+          {HTTPS_WORDS}
         </p>
-      ) : null}
+      )}
       {view.phase === 'loading' ? <p class="dev-hint">Loading…</p> : null}
       {view.phase === 'error' ? (
         <p class="dev-error" role="alert">
@@ -258,11 +304,12 @@ export function DevicesPanel({ api, onClose, onSessionMinted, loc = globalThis.l
                   {justEnrolled ? 'Enrolled as ' : 'Enrolled as '}
                   <strong>{mine?.label || 'this device'}</strong>.{justEnrolled ? ' Next: Confirm it is you.' : ''}
                 </p>
-                <ConfirmStep api={api} onSessionMinted={onSessionMinted} />
+                <ConfirmStep api={api} secure={secure} />
               </>
             ) : (
               <EnrolForm
                 api={api}
+                secure={secure}
                 self={self}
                 onEnrolled={() => {
                   setJustEnrolled(true)
