@@ -274,6 +274,9 @@ func (m *Manager) CreateThread(ctx context.Context, caller agent.Caller, spec Th
 			// The creator was authorised under this policy version; a
 			// revocation committed since refuses the thread (12 T7).
 			ExpectPolicy: caller.Policy,
+			// A creation decided with a person session's authority (full
+			// access) must commit before that session ends.
+			NotAfter: notAfterOf(caller, now),
 		})
 		if err == nil {
 			t.LastSeq = evs[len(evs)-1].Seq
@@ -285,6 +288,9 @@ func (m *Manager) CreateThread(ctx context.Context, caller agent.Caller, spec Th
 	defer cancel()
 	if derr := m.cfg.Store.DeleteThread(dctx, t.ID); derr != nil && !errors.Is(derr, store.ErrNotFound) {
 		return agent.Thread{}, fmt.Errorf("threads: announce thread: %w (and removing it again failed: %v)", err, derr)
+	}
+	if errors.Is(err, store.ErrExpired) {
+		return agent.Thread{}, fmt.Errorf("%w: %s", ErrForbidden, msgExpired)
 	}
 	if m.policyMoved(dctx, caller) {
 		return agent.Thread{}, fmt.Errorf("%w: %s", ErrForbidden, msgPolicyMoved)

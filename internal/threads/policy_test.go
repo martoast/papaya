@@ -188,3 +188,54 @@ func TestAHiddenThreadAnswersAsAMissingOne(t *testing.T) {
 	// The owner still sees it through the same manager.
 	h.mustDo(alice, respond(req, agent.DecideAllow))
 }
+
+// A decision made with a person session's authority, held after the
+// manager's own MayApprove check and before its commit while the session
+// ends by the clock alone (no policy version moves), is refused by the
+// store's clock at the commit: forbidden, no receipt, the request still
+// pending, no line for the agent. The retry, from a session confirmed again,
+// is decided afresh.
+func TestADecisionCannotCommitAfterItsSessionExpires(t *testing.T) {
+	h := newHarness(t)
+	var mu sync.Mutex
+	storeNow := int64(testNow)
+	h.mem.SetNow(func() int64 { mu.Lock(); defer mu.Unlock(); return storeNow })
+	held := newHeldStore(h.mem, func(b store.Batch) bool { return len(b.ExpectPending) > 0 })
+	h.useStore(held)
+	p := newPlayer(t, "02-approve")
+	th := h.create(p)
+	h.send(th.ID, "touch d.txt")
+	req := h.pendingRequest(th.ID)
+	rows := len(h.outbox(th.ID))
+
+	cmd := respond(req, agent.DecideAllow)
+	cmd.ClientID = "c-late"
+	got := make(chan agent.Ack, 1)
+	go func() { got <- h.do(alice, cmd) }()
+	<-held.entered // decided with MayApprove true; not committed
+	mu.Lock()
+	storeNow = alice.SessionExpiresAt // MayApprove is false from this moment
+	mu.Unlock()
+	close(held.release)
+	ack := <-got
+
+	if ack.OK || ack.Code != CodeForbidden || ack.Error != msgExpired {
+		t.Fatalf("a decision after its session ended: %+v", ack)
+	}
+	if _, found, err := h.st.GetReceipt(bg, "alice", "c-late"); err != nil || found {
+		t.Fatalf("a refused decision left a receipt (found %v, %v)", found, err)
+	}
+	stored, err := h.st.GetRequest(bg, req.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Status != agent.ReqPending || stored.AnsweredBy != "" || len(stored.Answer) != 0 || len(h.outbox(th.ID)) != rows {
+		t.Fatalf("a refused decision wrote something: %+v", stored)
+	}
+
+	// Confirmed again: a later session, and the store's clock before it.
+	fresh := alice
+	fresh.SessionExpiresAt = alice.SessionExpiresAt + 3_600_000
+	h.mustDo(fresh, cmd)
+	h.waitIdle(th.ID, 1)
+}

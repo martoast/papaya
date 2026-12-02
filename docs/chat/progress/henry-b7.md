@@ -459,3 +459,204 @@ consumed, quarantine, changed endpoint, alias, canonical target, shared
 account, second person refused, chat off, stranded claim report, Origin,
 manager visibility: every one failed its tests (exit 1), and passed again
 restored.
+
+## Third revision, answering reviews/chat-core-b7-452bf5b.md
+
+Merged `origin/chat` first (the contract follow-ups in `internal/agent/wire.go`;
+no conflicts; build and the full test command passed before any change).
+Every interleaving the review names is a test that holds the system at that
+point with hooks and channels (no sleeps); each fix was undone alone and its
+tests failed (list under "Commands and results").
+
+| Finding | Change | Tests |
+|---|---|---|
+| 1. Old authority with the new version | `chat_caller.go`: one function builds every `agent.Caller` (`authorise`): scope (membership, role), device enrolment, worker standing, approvals paused, the person session, the policy version and the approval state, all under the gate's READ side. Every site goes through it: socket open (hello), per-frame rebuild, a queued command as it starts, the slow hello recomputation, the HTTP routes, the session mint; sites that already hold the gate (policy changes under the write side, creation's re-authorisation under the read side it holds across claim and creation) call `authoriseLocked`. Transitions unchanged: write side, durable bump, raise `gen`, apply, release. The store compare at commit stays. | httpapi: TestACallerCannotBeBuiltInsideAPolicyTransition (member removed, device removed, session revoked: a hook inside the transition between the bump and the change; a command sent then waits for the gate and never builds a caller inside it; the caller it builds after has the new version and cannot approve; the request stays unanswered), plus the second revision's TestADecisionHeldBeforeItsCommitDiesWithTheAuthority (old version) |
+| 2. Expiry after the decision check | `store`: `Batch.NotAfter` (unix ms; 0 none), checked against the store's own clock inside the commit's transaction before any write; past it the whole batch is refused with `store.ErrExpired` (equal allowed). `threads`: every batch of a mutating command whose caller may approve when it is decided, and the announcement of a thread created with that authority, carries `NotAfter = SessionExpiresAt - 1` (the last millisecond `MayApprove` holds; it is strict); `ErrExpired` answers `forbidden` "your confirmation expired; confirm it is you and try again", no receipt. **Eviction: refused, never evicted.** A mint at the per-login cap (32; 256 over all logins) answers 429 `{"error", "code": "forbidden"}`; no live session is ever removed except by `DELETE /api/chat/session` or device removal, both policy transitions. | store: TestNotAfterIsCheckedInsideTheTransaction; memstore: TestNotAfterIsCheckedAtTheCommit; threads: TestADecisionCannotCommitAfterItsSessionExpires; httpapi: TestAnApprovalHeldPastItsSessionsEndDoesNotCommit (held after the manager's check, before the commit; clock to the session's end; released: still pending, no respond row, no receipt, no policy move; a fresh confirmation then commits), TestTheSessionCapRefusesAMintAndEvictsNothing (an approval in flight on an existing session commits while the next mint is refused) |
+| 3. Dequeue check and handoff | `hub.Guard` is `func() (ok bool, release func())`: the writer keeps what the guard holds until `WriteMessage` returns, then calls release. `chat_guard.go`: the guard takes the gate's read side, checks, and on success keeps it across the write; on failure releases it before ending the subscription. Guarded writes have their own deadline (`ChatOptions.SocketWriteTimeout`, default 5 s; `hub.SocketOptions.HandoffWriteTimeout`); a missed deadline closes the socket and the hold is released. Terminal frames: no guard, same deadline and path as before. | hub: TestAGuardHoldsItsGateFromTheCheckThroughTheWrite (gate held between check and write; the revocation waits; the next frame is dropped), TestAStalledHandoffHitsItsDeadlineAndFreesTheGate (a connection whose write blocks until its deadline: socket closed, gate freed, revocation proceeds); httpapi: TestARevocationWaitsForAFrameBetweenItsCheckAndItsWrite (writer held after the check: the gate is not free, a member removal waits for the write side; released: the transition's bump observes the write already returned; the snapshot is written, the queued event is not, `thread.closed forbidden`) |
+| 4. Execution bound to the verified endpoint | A thread's `Machine` (the runner target) is now the verified identity key (`node:<id>` or `ssh:<host key>@<address>`), never a name; the address is resolved at dial time from the recorded identities (setup machine name preferred). `chat_target.go`: `Chat.DialTarget(ctx, target, user)` is the one way to a connection for chat work; it installs an `sshx.ConnVerifier` that checks the connection itself (tailnet: WhoIs of the address the connection reached must name the verified node; plain SSH: presented host key and address). `AccountResolver.EffectiveUser(ctx, *TargetConn)` receives that checked connection (the shared-account check too); the built-in resolver still refuses, and with no `ChatOptions.Targets` nothing is dialled. A mismatch quarantines the dialled host before anything is sent (policy transition) and refuses the work. `quarantine` fails closed: under the write side the in-memory latch is set first; only when the bump and the save both persist is it lifted; while it holds, approvals are paused install-wide and the host is unusable; a later quarantine or verification of that host that persists lifts it. The old fallback (generation raised outside the gate, record possibly left trusted) is gone. Visibility for members maps the key back through their machines' recorded identities. | httpapi: TestARetargetBetweenVerificationAndDialSendsNothing (no connection handed out, quarantined, policy raised, approvals `paused`, mint refused, `DialTarget` refuses the retargeted key and accepts the box; acceptance resumes), TestAQuarantineThatCannotBeRecordedFailsClosed (identity save fails / bump fails: record still trusted on disk, latch keeps approvals off and the target unusable; persistence restored: verification records the quarantine, acceptance recovers), TestAliasesResolveToOneCheckedKey; sshx: TestAVerifiedConnectionIsCheckedBeforeUse, TestARefusedEndpointIsClosedAndTyped |
+| SHOULD: claim journal | `CheckClaims` reads the journal without removing it; an entry leaves only once reconciled (thread found, or claim reported); a failed read keeps it and every later one. | TestAFailedReconciliationKeepsTheClaimForTheRetry (a journalled claim, a restarted Chat on the same state dir, reconciliation fails once, the retry recovers the same entry, then it is gone) |
+
+**Contract follow-ups.** `command.status` answers `agent.CommandStatusFrame`
+(found with the stored ack / none, also for another login's id / error when
+the lookup fails), never an Ack (TestCommandStatusGivesBackTheFirstAck,
+TestCommandStatusIsUnknownForOthersAndWritesNothing,
+TestCommandStatusLookupFailureIsAnError). `Capabilities.Approval` is computed
+in the same authority as the caller: `here` (MayApprove), `paused`
+(configured machine unverified or quarantined, machine list unreadable, or the
+latch), `enrol` (an admin on a device that is not enrolled and runs no
+work), `other_device` (a worker, or a non-admin on a device that is not
+enrolled), `confirm` (enrolled person device without a valid session);
+re-sent like approveHere, and at once to a node's sockets when it is enrolled
+or removed (TestEveryConnectionStartsWithHello,
+TestApproveHereFollowsTheCallerOnAnOpenSocket,
+TestTheApprovalStateFollowsEveryTransition,
+TestEnrolmentAndRemovalReachTheDevicesSocketsAtOnce). "Confirm it is you" is
+below, under "What the page relies on" (TestConfirmItIsYouThroughTheRealHandlers).
+
+### What the page relies on
+
+Device enrolment and "Confirm it is you", as the hub implements them now.
+
+- **The approval state** in every hello (`capabilities.approval`): `here`,
+  `confirm`, `enrol`, `other_device`, `paused` as above. `enrol` exactly when
+  this device is not enrolled, is not a worker, approvals are not paused,
+  and the caller is an admin (only admins reach the enrolment routes).
+- **A new hello at once** to every open chat socket of a node after a
+  successful enrolment (PUT) or removal (DELETE) of that node: `enrol` moves
+  to `confirm` (the PUT mints no session), removal moves back to `enrol` (or
+  `other_device`). Other changes still arrive on the next frame or the 30 s
+  tick.
+- **Refusals are machine-readable.** On `GET/PUT/DELETE /api/chat/devices...`
+  and `POST/DELETE /api/chat/session` every 4xx body is exactly
+  `{"error": "<words>", "code": "<code>"}`, the code from a closed set defined
+  once (`internal/httpapi/chat_codes.go`): `bad_code` (the code is wrong,
+  already used or expired; not told apart, one message), `needs_session`
+  (needs an approving session on an enrolled device, or to enrol this very
+  device a code; also a relabel without a session), `worker` (this device runs
+  agents: it can never be enrolled or approve), `not_self` (a code enrols only
+  the caller's own node, the path names another), `paused` (approvals paused
+  install-wide), `not_enrolled` (a session asked for on a device that is not
+  enrolled), `forbidden` (anything else: not an admin, not on the team, no
+  page Origin, a malformed body or node id, no such device, the session cap).
+  Status codes: 400 malformed, 403 for most, 404 no such device, 409 paused,
+  429 the session cap. 5xx bodies are `{"error"}` only (the change could not
+  be recorded; retry).
+- **The enrolment code's form.** 32 random bytes as unpadded base64url:
+  exactly 43 characters of `A-Z a-z 0-9 - _`, the last one canonical (strict
+  decoding). The route trims surrounding whitespace and refuses anything else
+  as `bad_code` before any lookup (`setup.ValidProofFormat`, which reads
+  nothing stored); a well-formed code is compared by its SHA-256 in constant
+  time with the stored hash. Single use, 15 minutes, bound to one login,
+  issued only by `papaya chat-enrol-code` on the hub host.
+- **Enrolling** is `PUT /api/chat/devices/{nodeId}` `{"label", "proof"?}`,
+  same origin, admin only: with an approving session (MayApprove) any node;
+  with a code only the caller's own node, not a worker, not yet enrolled.
+  200 answers the saved device. It mints no session.
+- **Relabelling** is a second PUT on an enrolled device and needs an
+  approving session on some enrolled device; a code never relabels
+  (`needs_session`). Audited as `device.relabel`.
+  (TestRelabellingNeedsAnApprovingSession)
+- **Confirm it is you** is `POST /api/chat/session`, same origin, body
+  ignored: 200 `{"expiresAt": ms}` and the HttpOnly, Secure, SameSite=Strict
+  cookie; a socket opened after it says `here`. Refusals: 403 `not_enrolled`,
+  403 `worker`, 409 `paused`, 429 `forbidden` (this login holds 32 live
+  sessions; none is ever evicted), 403 `forbidden` (off the team, no Origin).
+- **The device list**, `GET /api/chat/devices`: an admin gets
+  `{"devices": [{nodeId, label, role, enrolledBy, enrolledAt}], "self":
+  {nodeId, enrolled, worker}}` (`self.nodeId` says which one is this device);
+  a member gets 403 `forbidden`. (TestTheDeviceListForAnAdmin)
+
+Tests: TestEnrolmentRefusalsCarryACode (each code; wrong, malformed, used and
+expired give the same `bad_code` message; a malformed attempt leaves the
+outstanding code usable; whitespace trimmed), TestEnrolmentAndRemovalReachTheDevicesSocketsAtOnce,
+TestRelabellingNeedsAnApprovingSession, TestTheDeviceListForAnAdmin,
+TestConfirmItIsYouThroughTheRealHandlers, setup:
+TestAnEnrolmentCodeHasOneExactForm.
+
+**Linearisation points.**
+- Caller construction: the acquisition of the gate's read side in
+  `authorise`; a transition's write side covers its bump and its change, so
+  every authority is wholly before or wholly after it.
+- Session expiry: the store's clock read inside the commit's transaction
+  (`NotAfter`), under the store's writer lock.
+- A protected frame: the guard's acquisition of the read side; it is held
+  until `WriteMessage` returns, so a revocation is before the check (frame
+  dropped) or after the handoff (frame written, not recalled).
+- Chat work on a machine: the verifier's check during the SSH handshake of
+  the connection that is then used; nothing is sent on a connection before
+  it passed.
+- A quarantine: the write side's acquisition; the latch is set inside it
+  before anything that can fail.
+
+**Bounds.** A slow client delays a revocation by at most the handoff write
+deadline (5 s) plus its own check (a settings read, at most one store read
+per thread per generation); each socket has its own writer, so slow sockets
+write concurrently and the bound does not add up across sockets. While a
+revocation waits, new readers wait too (sync.RWMutex), for at most that
+bound. An authority build may identify a never-seen machine inline (5 s
+identify timeout) under the read side, as before.
+
+**Lock order.** The policy gate before any per-socket (`mu`, `helloMu`,
+`authMu`), per-subscription (`cs.mu`), session (`sessMu`), latch, identity
+or claim-journal lock. Its write side is never requested while its read
+side is held (`writeGate` is called only from transitions, `quarantine` only
+outside the gate: creation dials and quarantines before its read-side
+section, re-verification never runs under the gate). A guard releases the
+read side before it ends a subscription.
+
+**Changes outside the B7 packages.**
+- `internal/store/store.go`: `ErrExpired`; `Batch.NotAfter`.
+- `internal/store/sqlite.go`: `SQLiteOptions.Now`; the NotAfter check inside
+  `CommitBatch`'s transaction. Test: `sqlite_test.go`
+  TestNotAfterIsCheckedInsideTheTransaction.
+- `internal/threads/memstore/memstore.go`: `SetNow`; the NotAfter check in
+  `checkExpectations`. Test: `memstore_test.go` TestNotAfterIsCheckedAtTheCommit.
+- `internal/threads/commands.go`, `batch.go`, `manager.go`: `notAfterOf`,
+  `batch.notAfter`, the `ErrExpired` mapping (no receipt), `msgExpired`.
+  Test: `policy_test.go` TestADecisionCannotCommitAfterItsSessionExpires.
+- `internal/sshx/dial.go`: `ConnVerifier`, `EndpointRefusedError`,
+  `DialVerified` (Dial calls it with nil). `pool.go`: `AcquireVerified`, the
+  pool key carries the verified identity. Existing sshx tests unchanged; new
+  `verify_test.go`.
+- `internal/tsnode/identify.go`: `Node.IdentifyEndpoint`.
+
+### Commands and results (third revision)
+
+Only the shared container form (`flock ... golang:1.26 ...`), load checked
+first. Narrow runs while iterating; then the full command three times in a
+row; the new interleaving tests 200 times under `-race`. Results are below.
+
+Baseline (merge only): full command passed. Undo checks, each fix removed
+alone, narrow `-run` of its tests: authority under the read side (4 failing),
+NotAfter in threads (2), in SQLite (1), in memstore (1), eviction restored
+(1), handoff hold in httpapi (1), in hub (1), the endpoint verifier (4), the
+fail-closed latch (3), the journal kept until reconciled (1), the enrolment
+nudge (1), strict code form (1), the `enrol` state (2), the `worker` code (1),
+a code relabelling (1): every one exit 1, and passes restored.
+
+200 runs under `-race` of every new interleaving test (httpapi, hub,
+threads, memstore, store, sshx, setup): all ok. The first 200-run found three
+test races, fixed in the tests (a revocation signalled before it was queued
+on the gate, now awaited with TryRLock; a held call not released on failure;
+`pendingRequest` skipping an event that came before its ack). Then the full
+command three times in a row:
+
+```
+ok  github.com/martoast/papaya/internal/httpapi
+ok  github.com/martoast/papaya/internal/hub
+ok  github.com/martoast/papaya/internal/setup
+ok  github.com/martoast/papaya/internal/tsnode
+ok  github.com/martoast/papaya/internal/threads
+ok  github.com/martoast/papaya/internal/threads/memstore
+ok  github.com/martoast/papaya/internal/store
+ok  github.com/martoast/papaya/internal/sshx
+ok  github.com/martoast/papaya/internal/agent
+ok  github.com/martoast/papaya/internal/agent/claude
+ok  github.com/martoast/papaya/internal/config
+ok  github.com/martoast/papaya/cmd/papaya
+ok  github.com/martoast/papaya/test/arch
+ok  github.com/martoast/papaya/test
+ok  github.com/martoast/papaya/test/fakeagent
+```
+
+gofmt and vet clean each time.
+
+**Limits that remain.**
+- No `TargetDialer` is wired in `cmd/papaya` yet: `DialTarget` refuses on a
+  real hub, as does the built-in account resolver, so no thread can be
+  created there. The runner wiring must obtain its connections through
+  `Chat.DialTarget` (the pool is the dialer) and keep the resolver refusing
+  until that is proven end to end.
+- Terminal tabs still dial without the verifier (unchanged by design); a
+  changed endpoint is noticed for them only by re-verification.
+- A decision whose caller was built before a quarantine whose bump failed can
+  still commit (the version did not move); every authority built after the
+  write side was taken sees the latch.
+- A quarantine on mismatch marks the dialled host; other aliases of the same
+  node stay trusted (their names still reach the verified node).
+- Sessions are still in memory (a restart ends them all).
+- Contract requests: unchanged from the second revision (atomic create and
+  claim; `CreateThread` capability; the runner writer's dequeue check), plus:
+  the runner client must accept a `*TargetConn` (or dial through
+  `Chat.DialTarget`) rather than a `runner.Target{Host}`, since
+  `Thread.Machine` is now an identity key.

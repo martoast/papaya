@@ -3,25 +3,40 @@ package httpapi
 import "github.com/martoast/papaya/internal/agent"
 
 // The last cancellable point of a frame (docs/chat/12-review-resolutions.md
-// T7, Part 5).
+// T7, Part 5), and its handoff.
 //
 // A frame is authorised when it is queued (under the gate's read side), but
 // it can wait in the socket's queue behind a slow client while a revocation
 // lands. So every protected frame (a thread subscription's snapshot, events,
 // stream fragments and synced marker; the sidebar's rows; an ack that
 // carries a thread's run, item or answerer; a command status) is queued with
-// a guard that the socket writer asks immediately before it writes the
-// bytes. The guard carries the policy generation the frame was authorised
-// under, and the principal and thread it is for:
+// a guard (hub.Guard) that the socket writer asks when it takes the frame.
+// The guard carries the policy generation the frame was authorised under,
+// and the principal and thread it is for:
 //
-//   - same generation as now: written, at the cost of one atomic load;
+//   - it takes the gate's read side;
+//   - same generation as now: authorised, at the cost of one atomic load;
 //   - newer generation: authorised again against current policy (the login
-//     still on the team, the thread still visible to it), under the gate's
-//     read side; passes are remembered per generation, so a queue full of
-//     one thread's frames costs one store read;
-//   - failed: the frame is dropped; a thread subscription it belongs to is
-//     ended with thread.closed {code: forbidden} (not itself protected), and
-//     a dropped sidebar frame makes the poller send a fresh snapshot.
+//     still on the team, the thread still visible to it); passes are
+//     remembered per generation, so a queue full of one thread's frames
+//     costs one store read;
+//   - failed: the read side is released, the frame is dropped, and a thread
+//     subscription it belongs to is ended with thread.closed {code:
+//     forbidden} (not itself protected); a dropped sidebar frame makes the
+//     poller send a fresh snapshot;
+//   - passed: the read side stays held while the writer writes the frame,
+//     and is released when WriteMessage returns.
+//
+// Linearisation point: the guard's acquisition of the read side. A
+// revocation takes the write side, so it happens entirely before the check
+// (the frame is dropped) or entirely after the handoff (the frame was
+// already written, and is not recalled).
+//
+// Bound: the write of a guarded frame has a deadline (hub.Guard, 5 s by
+// default; ChatOptions.SocketWriteTimeout), past which the socket is closed.
+// Each socket has its own writer, so sockets write concurrently and a
+// revocation waits at most one such deadline (plus the check itself) however
+// many slow clients there are.
 //
 // The terminal socket's frames carry no guard and are written as before.
 
@@ -29,14 +44,14 @@ import "github.com/martoast/papaya/internal/agent"
 // only the principal's) authorised under policy generation gen. cs is the
 // subscription it belongs to, if any.
 func (k *chatSocket) sendProtected(v any, threadID string, cs *chatSub, gen int64) bool {
-	guard := func() bool {
-		if k.reauthorise(threadID, gen) {
-			return true
+	guard := func() (bool, func()) {
+		if k.holdForHandoff(threadID, gen) {
+			return true, k.releaseHandoff
 		}
 		if cs != nil {
 			k.end(cs, closedForbidden)
 		}
-		return false
+		return false, nil
 	}
 	if !k.sock.SendGuarded(v, guard) {
 		k.sock.Close()
@@ -56,16 +71,15 @@ func (k *chatSocket) sendShell(v any, gen int64) bool {
 	if t, ok := v.(agent.ShellThreadFrame); ok {
 		threadID = t.Thread.ID
 	}
-	guard := func() bool {
-		if _, snapshot := v.(agent.ShellSnapshotFrame); snapshot && k.c.gen.Load() != gen {
-			k.shellResync.Store(true)
-			return false
+	_, snapshot := v.(agent.ShellSnapshotFrame)
+	guard := func() (bool, func()) {
+		k.c.gate.RLock()
+		if (!snapshot || k.c.gen.Load() == gen) && k.reauthoriseLocked(threadID, gen) {
+			return true, k.releaseHandoff
 		}
-		if k.reauthorise(threadID, gen) {
-			return true
-		}
+		k.c.gate.RUnlock()
 		k.shellResync.Store(true)
-		return false
+		return false, nil
 	}
 	if !k.sock.SendGuarded(v, guard) {
 		k.sock.Close()
@@ -77,11 +91,31 @@ func (k *chatSocket) sendShell(v any, gen int64) bool {
 	return true
 }
 
-// reauthorise is the writer's check of a frame authorised under gen, for
-// threadID ("": the principal only). It runs on the writer goroutine.
-func (k *chatSocket) reauthorise(threadID string, gen int64) bool {
+// holdForHandoff takes the gate's read side and checks a frame authorised
+// under gen, for threadID ("": the principal only). On true the read side is
+// still held, for the writer to release after the write; on false it was
+// released. It runs on the writer goroutine.
+func (k *chatSocket) holdForHandoff(threadID string, gen int64) bool {
 	k.c.gate.RLock()
-	defer k.c.gate.RUnlock()
+	if k.reauthoriseLocked(threadID, gen) {
+		return true
+	}
+	k.c.gate.RUnlock()
+	return false
+}
+
+// releaseHandoff releases the read side holdForHandoff kept, once the
+// writer's WriteMessage has returned.
+func (k *chatSocket) releaseHandoff() {
+	if h := k.c.afterHandoff; h != nil {
+		h()
+	}
+	k.c.gate.RUnlock()
+}
+
+// reauthoriseLocked is the writer's check of a frame authorised under gen.
+// The caller holds the gate's read side.
+func (k *chatSocket) reauthoriseLocked(threadID string, gen int64) bool {
 	if k.s.chatOff() != "" {
 		return false
 	}

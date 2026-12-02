@@ -102,6 +102,11 @@ func (s *Server) recordedID(h string) (setup.MachineID, bool) {
 }
 
 func (s *Server) saveID(m setup.MachineID) error {
+	if h := s.chat.saveIDErr.Load(); h != nil {
+		if err := (*h)(m); err != nil {
+			return err
+		}
+	}
 	if st := s.store(); st != nil {
 		return st.SetMachineID(m)
 	}
@@ -122,6 +127,12 @@ func (s *Server) identityOf(ctx context.Context, host string) (setup.MachineID, 
 	h := normHost(host)
 	if h == "" {
 		return setup.MachineID{}, false
+	}
+	if s.chat.isLatched(h) {
+		// A quarantine of h could not be recorded: whatever the record says,
+		// h is not trusted (the fail-closed latch).
+		m, _ := s.recordedID(h)
+		return m, false
 	}
 	if m, ok := s.recordedID(h); ok {
 		return m, !m.Changed
@@ -203,25 +214,91 @@ func (s *Server) verifyHost(ctx context.Context, h string, mode verifyMode) (set
 	case had && mode == verifyAgain && !old.SameEndpoint(m):
 		log.Printf("chat: machine %s answers differently from when it was verified; it is quarantined until an admin accepts it", h)
 		old.Changed = true
-		quarantine := func(int64) error { return s.saveID(old) }
-		if err := c.policyChange(ctx, quarantine); err != nil {
-			// Quarantine is the safe direction: it is recorded even when the
-			// version could not be raised, and open sockets re-check.
-			c.gen.Add(1)
-			if err := quarantine(0); err != nil {
-				log.Printf("chat: record the quarantine of %s: %v", h, err)
-			}
-		}
+		s.quarantine(ctx, h, old)
 		return old, false
 	case had && mode == verifyAgain:
 		m.FirstAt = old.FirstAt
 	}
+	if mode == verifyAgain && c.isLatched(h) {
+		// A quarantine of h could not be recorded, and h now answers as
+		// recorded: the latch is lifted only once this verification is
+		// recorded, under the write side.
+		c.writeGate()
+		defer c.gate.Unlock()
+		if err := s.saveID(m); err != nil {
+			log.Printf("chat: record the identity of %s: %v", h, err)
+			return old, false
+		}
+		c.setLatch(h, false)
+		m, _ = s.recordedID(h)
+		return m, !m.Changed
+	}
 	if err := s.saveID(m); err != nil {
 		log.Printf("chat: record the identity of %s: %v", h, err)
-		return old, had && !old.Changed
+		return old, had && !old.Changed && !c.isLatched(h)
 	}
 	m, _ = s.recordedID(h)
-	return m, true
+	return m, !c.isLatched(h)
+}
+
+// quarantine takes host h, recorded as rec, out of use as a policy
+// transition: under the gate's write side, the fail-closed latch is set
+// FIRST (in memory, so it cannot fail), then the policy version is raised
+// durably and rec is saved marked Changed. Only when both persisted is the
+// latch lifted, the Changed record then doing its work. If either fails, the
+// latch stays: no device may approve anywhere and h is unusable as a target
+// until a later quarantine or verification of h is recorded. The recorded
+// identity is never left trusted because persistence failed.
+//
+// A decision whose caller was authorised before the write side was taken
+// happened before the quarantine (its commit fence is the version, raised
+// here when the store allows it); every authority built after it sees the
+// latch.
+//
+// It takes the write side: never call it with the gate held.
+func (s *Server) quarantine(ctx context.Context, h string, rec setup.MachineID) {
+	c := s.chat
+	c.writeGate()
+	defer c.gate.Unlock()
+	c.setLatch(h, true)
+	rec.Changed = true
+	err := c.policyChangeLocked(ctx, func(int64) error { return s.saveID(rec) })
+	if err != nil {
+		if errors.Is(err, errPolicyNotRaised) {
+			// The version could not move; the in-memory generation does, so
+			// open sockets re-check every queued frame against the latch.
+			c.gen.Add(1)
+		}
+		log.Printf("chat: the quarantine of %s could not be recorded (%v); approvals stay off until it is", h, err)
+		return
+	}
+	c.setLatch(h, false)
+}
+
+// setLatch sets or lifts the fail-closed latch of h. The caller holds the
+// gate's write side.
+func (c *Chat) setLatch(h string, on bool) {
+	c.latchMu.Lock()
+	defer c.latchMu.Unlock()
+	if on {
+		c.latch[h] = true
+	} else {
+		delete(c.latch, h)
+	}
+}
+
+// isLatched reports whether h is held by the fail-closed latch.
+func (c *Chat) isLatched(h string) bool {
+	c.latchMu.Lock()
+	defer c.latchMu.Unlock()
+	return c.latch[h]
+}
+
+// latched reports whether the fail-closed latch holds any host.
+func (c *Chat) latched() bool {
+	c.latchMu.Lock()
+	defer c.latchMu.Unlock()
+	return len(c.latch) > 0
 }
 
 // MachineStatus is one configured machine and its identity, as
@@ -242,6 +319,9 @@ func (s *Server) VerifyMachines(ctx context.Context) []MachineStatus {
 	hosts, _ := s.sessionMachines()
 	out := make([]MachineStatus, 0, len(hosts))
 	for _, h := range uniq(hosts) {
+		if isTargetKey(h) {
+			continue // a thread's target: an identity, not a host to dial
+		}
 		m, ok := s.verifyHost(ctx, h, verifyAgain)
 		out = append(out, MachineStatus{Host: h, Verified: ok, Changed: m.Changed, NodeID: m.NodeID, NotTailnet: m.NotTailnet})
 	}
@@ -257,28 +337,46 @@ func (s *Server) workerNode(ctx context.Context, f connFacts) bool {
 }
 
 // workerNodeExcept is workerNode; with throughQuarantine, a machine that is
-// quarantined for answering differently (Changed) does not make every node a
-// worker, but the node it was verified as still is one. Only the acceptance
-// of a changed identity uses it: otherwise nobody could ever accept one.
+// quarantined for answering differently (Changed), or held by the
+// fail-closed latch, does not make every node a worker, but the node it was
+// verified as still is one. Only the acceptance of a changed identity uses
+// it: otherwise nobody could ever accept one.
 func (s *Server) workerNodeExcept(ctx context.Context, f connFacts, throughQuarantine bool) bool {
-	if f.node == "" {
-		return true
+	paused, worker := s.machineStanding(ctx, f, throughQuarantine)
+	return paused || worker
+}
+
+// machineStanding is what the machines Papaya runs work on say about the
+// calling node: paused when approvals are off for the whole install (the
+// machine list could not be read in full, some configured machine is not
+// verified, or the fail-closed latch holds), worker when the node is one of
+// those machines (or its node id is unknown).
+func (s *Server) machineStanding(ctx context.Context, f connFacts, throughQuarantine bool) (paused, worker bool) {
+	worker = f.node == ""
+	if !throughQuarantine && s.chat.latched() {
+		paused = true
 	}
 	hosts, complete := s.sessionMachines()
 	if !complete {
-		return true
+		paused = true
 	}
-	worker := false
 	for _, h := range uniq(hosts) {
-		m, ok := s.identityOf(ctx, h)
-		if !ok && !(throughQuarantine && m.Changed) {
-			return true
+		if isTargetKey(h) {
+			// A thread's execution target is a verified identity already.
+			if node, ok := strings.CutPrefix(h, targetNode); ok && node == f.node {
+				worker = true
+			}
+			continue
 		}
-		if m.NodeID == f.node {
+		m, ok := s.identityOf(ctx, h)
+		if !ok && !(throughQuarantine && (m.Changed || s.chat.isLatched(h))) {
+			paused = true
+		}
+		if m.NodeID != "" && m.NodeID == f.node {
 			worker = true
 		}
 	}
-	return worker
+	return paused, worker
 }
 
 // sessionMachines lists, by their most precise name, the machines Papaya runs
@@ -300,6 +398,10 @@ func (s *Server) sessionMachines() (hosts []string, complete bool) {
 	}
 	threadHosts, ok := s.chat.threadHosts(s.chat.ctx)
 	for _, h := range threadHosts {
+		if isTargetKey(h) {
+			out = append(out, h) // an identity: case and spelling matter
+			continue
+		}
 		out = append(out, s.preciseHost(h))
 	}
 	return out, ok
@@ -396,13 +498,30 @@ func (s *Server) canonicalTarget(ctx context.Context, host string) (string, setu
 	return s.firstHostOf(m), m, nil
 }
 
-// claimKey is the machine part of an account claim: the verified identity
-// itself, so no spelling of the machine can take a second claim.
+// The two forms of a target key (claimKey).
+const (
+	targetNode = "node:"
+	targetSSH  = "ssh:"
+)
+
+// claimKey is a machine's verified identity as one immutable string: the
+// machine part of an account claim, and a chat thread's execution target
+// (agent.Thread.Machine), so no spelling of the machine can take a second
+// claim, and no rename or retarget of a name can move a thread to another
+// machine. "node:<stable node id>" for a tailnet node, "ssh:<host key
+// fingerprint>@<address>" for a plain SSH endpoint.
 func claimKey(m setup.MachineID) string {
 	if m.NotTailnet {
-		return "ssh:" + m.HostKey + "@" + m.Address
+		return targetSSH + m.HostKey + "@" + m.Address
 	}
-	return "node:" + m.NodeID
+	return targetNode + m.NodeID
+}
+
+// isTargetKey reports whether h is a target key rather than a host name.
+// Neither prefix can begin a host name or an address (a colon is not allowed
+// in a name, and "n" and "s" are not hexadecimal digits).
+func isTargetKey(h string) bool {
+	return strings.HasPrefix(h, targetNode) || strings.HasPrefix(h, targetSSH)
 }
 
 // firstHostOf is the host first recorded for m's node: a stable choice, since

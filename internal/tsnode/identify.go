@@ -47,6 +47,16 @@ func (n *Node) IdentifyHost(ctx context.Context, host string) (HostIdentity, err
 	return identifyAddr(ctx, n.lc, addr, key)
 }
 
+// IdentifyEndpoint is the identity of the endpoint of a connection that is
+// already established: remoteAddr is the address it actually reached, and
+// hostKey the SHA-256 fingerprint of the host key the server presented on
+// it. For a tailnet address the node id is the tailnet's own answer (WhoIs)
+// for that address. It is the check Papaya runs on every connection used for
+// chat work, before any work is sent (internal/sshx ConnVerifier).
+func (n *Node) IdentifyEndpoint(ctx context.Context, remoteAddr, hostKey string) (HostIdentity, error) {
+	return identifyAddr(ctx, n.lc, remoteAddr, hostKey)
+}
+
 // errGotKey ends the identification handshake once the host key is known:
 // Papaya does not log in, it only reads the key.
 var errGotKey = errors.New("host key read")

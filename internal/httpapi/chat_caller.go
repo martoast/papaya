@@ -80,41 +80,113 @@ func (s *Server) scopeFor(f connFacts) (scope, error) {
 	return sc, nil
 }
 
+// authority is everything that decides what one caller may do now: the
+// agent.Caller (team membership and role, the node and whether it is a
+// person's device or a worker, the person session, the store's policy
+// version), the terminal scope, and why it may or may not approve here
+// (agent.Approval*). It is always captured whole, under the read side of the
+// policy gate, so it is either entirely before a policy transition or
+// entirely after it (12 T7): a transition holds the write side from its
+// durable version bump to the end of its change, so no authority can pair an
+// old device, session, role or machine verification with the new version, or
+// the reverse.
+type authority struct {
+	caller   agent.Caller
+	sc       scope
+	approval string
+}
+
 // callerOf builds the agent.Caller for one request or one socket frame, from
 // the connection's facts and the person-session token it presented (nil when
-// none). Everything that can change is read again: membership, enrolment,
-// whether the node now hosts work, the session and the policy version.
+// none). It takes the gate's read side: the caller must not hold the gate.
 func (s *Server) callerOf(ctx context.Context, f connFacts, token []byte) (agent.Caller, scope, error) {
+	a, err := s.authorise(ctx, f, token)
+	return a.caller, a.sc, err
+}
+
+// authorise is the one way an authority is built by a caller that does not
+// hold the gate: every socket frame, every queued command as it starts, the
+// hello recomputation, the HTTP routes and a session's mint go through it.
+func (s *Server) authorise(ctx context.Context, f connFacts, token []byte) (authority, error) {
+	c := s.chat
+	c.readGate(f.login)
+	defer c.gate.RUnlock()
+	return s.authoriseLocked(ctx, f, token)
+}
+
+// callerOfLocked is callerOf for a caller that already holds the gate, on
+// either side: a policy change authorising itself under the write side, or
+// a thread creation re-authorising under the read side it holds across its
+// claim and creation. (Taking the read side again there could deadlock
+// behind a waiting writer.)
+func (s *Server) callerOfLocked(ctx context.Context, f connFacts, token []byte) (agent.Caller, scope, error) {
+	a, err := s.authoriseLocked(ctx, f, token)
+	return a.caller, a.sc, err
+}
+
+// authoriseLocked builds the authority. The caller holds the gate.
+// Everything that can change is read again: membership, enrolment, whether
+// the node now hosts work, whether approvals are paused, the session and the
+// policy version.
+func (s *Server) authoriseLocked(ctx context.Context, f connFacts, token []byte) (authority, error) {
+	a, err := s.buildAuthority(ctx, f, token)
+	if h := s.chat.callerBuilt; h != nil {
+		h(f.login, a.caller, err)
+	}
+	return a, err
+}
+
+func (s *Server) buildAuthority(ctx context.Context, f connFacts, token []byte) (authority, error) {
 	sc, err := s.scopeFor(f)
 	if err != nil {
-		return agent.Caller{}, scope{}, err
+		return authority{}, err
 	}
 	policy, err := s.chat.opts.Store.PolicyVersion(ctx)
 	if err != nil {
-		return agent.Caller{}, scope{}, err
+		return authority{}, err
 	}
 	c := agent.Caller{Login: f.login, Admin: !f.member, Node: f.node, NodeRole: agent.NodeWorker, Policy: policy}
-	if s.personNode(ctx, f) {
+	paused, worker := s.machineStanding(ctx, f, false)
+	_, enrolled := s.deviceOf(f.node)
+	if enrolled && !paused && !worker {
 		c.NodeRole = agent.NodePerson
 		if token != nil {
 			c.SessionExpiresAt = s.chat.sessionExpiry(token, f.login, f.node, s.chat.now())
 		}
 	}
-	return c, sc, nil
+	a := authority{caller: c, sc: sc}
+	switch {
+	case c.MayApprove(s.chat.now().UnixMilli()):
+		a.approval = agent.ApprovalHere
+	case paused:
+		// Nobody may approve until an admin resolves a machine (or the
+		// fail-closed latch is lifted): confirming would not help.
+		a.approval = agent.ApprovalPaused
+	case !enrolled && !worker && !f.member:
+		// An admin on a device that runs no work may enrol it (with a code).
+		a.approval = agent.ApprovalEnrol
+	case !enrolled || worker:
+		a.approval = agent.ApprovalOtherDevice
+	default:
+		a.approval = agent.ApprovalConfirm
+	}
+	return a, nil
+}
+
+// deviceOf is the enrolled device with node id node, if any.
+func (s *Server) deviceOf(node string) (setup.Device, bool) {
+	st := s.store()
+	if node == "" || st == nil {
+		return setup.Device{}, false
+	}
+	return st.Device(node)
 }
 
 // personNode reports whether the calling node is a person's device: its node
 // id is enrolled, and it is not a machine Papaya runs work on. A node that
 // hosts work is a worker even when someone enrolled it.
 func (s *Server) personNode(ctx context.Context, f connFacts) bool {
-	if f.node == "" {
-		return false
-	}
-	st := s.store()
-	if st == nil {
-		return false
-	}
-	if _, ok := st.Device(f.node); !ok {
+	if _, ok := s.deviceOf(f.node); !ok {
 		return false
 	}
 	return !s.workerNode(ctx, f)
@@ -183,13 +255,25 @@ func (c *Chat) mintSession(login, node string, now time.Time) ([]byte, time.Time
 		}
 	}
 	c.sessions = keep
-	if len(c.sessions) >= maxSessions {
-		// The oldest goes; its browser mints again.
-		c.sessions = append(c.sessions[:0], c.sessions[1:]...)
+	// A live session is never evicted to make room: ending one removes
+	// authority, which only a policy transition may do. At the cap the mint
+	// is refused instead; the person ends a session they no longer use
+	// (DELETE /api/chat/session on that device) or waits for one to expire.
+	mine := 0
+	for _, old := range c.sessions {
+		if old.login == login {
+			mine++
+		}
+	}
+	if mine >= c.sessionCap || len(c.sessions) >= maxSessions {
+		return nil, time.Time{}, errTooManySessions
 	}
 	c.sessions = append(c.sessions, ps)
 	return token, ps.expires, nil
 }
+
+// errTooManySessions refuses a mint at the session cap.
+var errTooManySessions = errors.New("too many active confirmations")
 
 // sessionExpiry returns when the session behind token ends, in unix
 // milliseconds, if it was minted for this login on this node and has not
@@ -284,20 +368,48 @@ func (s *Server) browserOrigin(r *http.Request) bool {
 	return sameOrigin(r, allowed)
 }
 
-// mintSession is POST /api/chat/session: a person session for this login on
-// this node, only from an enrolled person device.
+// mintSession is POST /api/chat/session ("Confirm it is you"): a person
+// session for this login on this node, only from an enrolled person device
+// while approvals are not paused. Same origin; the body is ignored.
+//
+// Answers: 200 {"expiresAt": ms} and the session cookie (a socket opened
+// after it says approval "here"); every refusal is {"error", "code"}
+// (chat_codes.go): 403 not_enrolled (the device is not enrolled), 403 worker
+// (it runs work), 409 paused (approvals are off install-wide: confirming would
+// not help), 429 forbidden (this login holds the most live sessions it may;
+// end one on a device no longer used), 403 forbidden (not on the team, or no
+// page Origin); 503 when the policy could not be read, or chat is off.
 func (s *Server) mintSession(w http.ResponseWriter, r *http.Request) {
 	f, ok := factsOf(r)
 	if !ok {
-		writeError(w, http.StatusForbidden, "forbidden")
+		writeRefusal(w, http.StatusForbidden, refusalForbidden, "forbidden")
 		return
 	}
-	if _, err := s.scopeFor(f); err != nil || !s.personNode(r.Context(), f) {
+	a, err := s.authorise(r.Context(), f, nil)
+	switch {
+	case errors.Is(err, errNoLongerMember):
+		writeRefusal(w, http.StatusForbidden, refusalForbidden, "forbidden")
+		return
+	case err != nil:
+		writeError(w, http.StatusServiceUnavailable, "could not check this device; retry")
+		return
+	case a.approval == agent.ApprovalPaused:
+		writeRefusal(w, http.StatusConflict, refusalPaused, errApprovalsPaused)
+		return
+	case a.caller.NodeRole != agent.NodePerson:
 		log.Printf("chat: refused a person session for %s from a device that is not enrolled or hosts work", f.login)
-		writeError(w, http.StatusForbidden, "this device is not enrolled as a person's device")
+		if _, enrolled := s.deviceOf(f.node); !enrolled {
+			writeRefusal(w, http.StatusForbidden, refusalNotEnrolled, errNotPersonDevice)
+		} else {
+			writeRefusal(w, http.StatusForbidden, refusalWorker, errWorkerDevice)
+		}
 		return
 	}
 	token, expires, err := s.chat.mintSession(f.login, f.node, s.chat.now())
+	if errors.Is(err, errTooManySessions) {
+		writeRefusal(w, http.StatusTooManyRequests, refusalForbidden, errTooManySessionsMsg)
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not make a session")
 		return
@@ -314,6 +426,14 @@ func (s *Server) mintSession(w http.ResponseWriter, r *http.Request) {
 	})
 	writeJSON(w, http.StatusOK, map[string]int64{"expiresAt": expires.UnixMilli()})
 }
+
+// Refusals of a session's mint.
+const (
+	errNotPersonDevice    = "this device is not enrolled as a person's device"
+	errWorkerDevice       = "this device runs agents, so it can never be enrolled or approve; use another device"
+	errApprovalsPaused    = "approvals are paused until an admin verifies the machines Papaya runs work on; confirming would not help now"
+	errTooManySessionsMsg = "this account already has the most confirmations it may hold at once; sign out on a device you no longer use, or wait for one to expire"
+)
 
 // endSession is DELETE /api/chat/session. Ending a live session is a policy
 // change: a decision its caller made and that is still on its way to the
@@ -359,7 +479,7 @@ func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 	st := s.store()
 	f, ok := factsOf(r)
 	if st == nil || !ok {
-		writeError(w, http.StatusNotFound, "setup is not available")
+		writeRefusal(w, http.StatusNotFound, refusalForbidden, "setup is not available")
 		return
 	}
 	_, enrolled := st.Device(f.node)
@@ -370,18 +490,29 @@ func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, v)
 }
 
-// enrolDevice is PUT /api/chat/devices/{nodeId}. Enrolling is itself
-// authority-bearing: it needs a caller who may approve. The one other way in
-// is an enrolment code (setup/bootstrap.go): issued only by an operator on
-// the hub host, single use, short-lived and bound to one login, it lets an
-// admin enrol the very node they are calling from, provided it hosts no
-// work. That is how the first device is enrolled, and how a lost last device
-// is recovered.
+// enrolDevice is PUT /api/chat/devices/{nodeId} with {"label", "proof"}.
+// Enrolling is itself authority-bearing: it needs a caller who may approve
+// (an approving session on some enrolled device). The one other way in is an
+// enrolment code (setup/bootstrap.go): issued only by an operator on the hub
+// host, single use, short-lived and bound to one login, it lets an admin
+// enrol the very node they are calling from, provided it hosts no work and
+// is not enrolled yet. That is how the first device is enrolled, and how a
+// lost last device is recovered. A second PUT on an enrolled device changes
+// its label and needs the approving session (a code never relabels). The PUT
+// mints no session: "Confirm it is you" (POST /api/chat/session) is its own
+// step. On success every open socket of that node gets a new hello at once.
+//
+// Refusals carry a code (chat_codes.go): 400 forbidden (a malformed body or
+// node id), 403 not_self (a code for another node), 409 paused, 403 worker
+// (the caller's device runs agents), 403 bad_code (wrong, used or expired,
+// not told apart; a code not of the exact form is refused before any
+// lookup), 403 needs_session (no approving session and no code, or a
+// relabel without a session).
 func (s *Server) enrolDevice(w http.ResponseWriter, r *http.Request) {
 	st := s.store()
 	f, ok := factsOf(r)
 	if st == nil || !ok {
-		writeError(w, http.StatusNotFound, "setup is not available")
+		writeRefusal(w, http.StatusNotFound, refusalForbidden, "setup is not available")
 		return
 	}
 	nodeID := r.PathValue("nodeId")
@@ -392,40 +523,58 @@ func (s *Server) enrolDevice(w http.ResponseWriter, r *http.Request) {
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		writeRefusal(w, http.StatusBadRequest, refusalForbidden, "invalid JSON body")
 		return
 	}
 	if !setup.ValidNodeID(nodeID) {
-		writeError(w, http.StatusBadRequest, "that is not a tailnet node id")
+		writeRefusal(w, http.StatusBadRequest, refusalForbidden, "that is not a tailnet node id")
 		return
 	}
 
 	c := s.chat
-	c.gate.Lock()
+	c.writeGate()
 	defer c.gate.Unlock()
-	caller, _, err := s.callerOf(r.Context(), f, sessionToken(r))
+	a, err := s.authoriseLocked(r.Context(), f, sessionToken(r))
 	if err != nil {
-		writeError(w, http.StatusForbidden, "forbidden")
+		writeRefusal(w, http.StatusForbidden, refusalForbidden, "forbidden")
 		return
 	}
+	caller := a.caller
 	now := c.now()
 	d := setup.Device{NodeID: nodeID, Label: req.Label, EnrolledBy: f.login, EnrolledAt: now.UnixMilli()}
+	_, already := st.Device(nodeID)
 	withProof := false
 	switch {
 	case caller.MayApprove(now.UnixMilli()):
-	case req.Proof != "" && f.node != "" && nodeID == f.node && !s.workerNode(r.Context(), f):
+	case req.Proof == "":
+		s.refuseEnrol(w, f, a)
+		return
+	case f.node == "" || nodeID != f.node:
+		writeRefusal(w, http.StatusForbidden, refusalNotSelf, errEnrolNotSelf)
+		return
+	case a.approval == agent.ApprovalPaused:
+		writeRefusal(w, http.StatusConflict, refusalPaused, errApprovalsPaused)
+		return
+	case s.workerNode(r.Context(), f):
+		writeRefusal(w, http.StatusForbidden, refusalWorker, errWorkerDevice)
+		return
+	case already:
+		// A code enrols; it never relabels.
+		writeRefusal(w, http.StatusForbidden, refusalNeedsSession, errEnrolNeedsSession)
+		return
+	case !setup.ValidProofFormat(req.Proof):
+		log.Printf("chat: refused enrolling a device: %s gave a malformed enrolment code", f.login)
+		writeRefusal(w, http.StatusForbidden, refusalBadCode, errBadEnrolCode)
+		return
+	default:
 		// Checked before the policy change starts, so a wrong code changes
 		// nothing at all; consumed inside it.
 		if err := setup.CheckProof(st.ProofPath(), req.Proof, f.login, now); err != nil {
 			log.Printf("chat: refused enrolling a device: %s gave an enrolment code that is not valid", f.login)
-			writeError(w, http.StatusForbidden, errBadEnrolCode)
+			writeRefusal(w, http.StatusForbidden, refusalBadCode, errBadEnrolCode)
 			return
 		}
 		withProof = true
-	default:
-		log.Printf("chat: refused enrolling a device: %s has no approving session on an enrolled person device", f.login)
-		writeError(w, http.StatusForbidden, errEnrolNeedsSession)
-		return
 	}
 	err = c.policyChangeLocked(r.Context(), func(version int64) error {
 		if withProof {
@@ -439,8 +588,11 @@ func (s *Server) enrolDevice(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		action := "device.enrol"
-		if withProof {
+		switch {
+		case withProof:
 			action = "device.enrol.code"
+		case already:
+			action = "device.relabel"
 		}
 		c.audit(r.Context(), f, action, nodeID, version)
 		return nil
@@ -451,24 +603,41 @@ func (s *Server) enrolDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	case errors.Is(err, setup.ErrBadProof), errors.Is(err, setup.ErrNoProof):
 		log.Printf("chat: refused enrolling a device: %s gave an enrolment code that is not valid", f.login)
-		writeError(w, http.StatusForbidden, errBadEnrolCode)
+		writeRefusal(w, http.StatusForbidden, refusalBadCode, errBadEnrolCode)
 		return
 	case errors.Is(err, setup.ErrInvalidDevice):
-		writeError(w, http.StatusBadRequest, err.Error())
+		writeRefusal(w, http.StatusBadRequest, refusalForbidden, err.Error())
 		return
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, "could not save the device")
 		return
 	}
 	log.Printf("chat: %s enrolled a device", f.login)
+	// Its sockets rebuild once the gate is released (they take its read side).
+	c.nudgeNode(nodeID)
 	saved, _ := st.Device(nodeID)
 	writeJSON(w, http.StatusOK, saved)
+}
+
+// refuseEnrol answers an enrolment with neither an approving session nor a
+// code, with the most useful code for the caller's own device.
+func (s *Server) refuseEnrol(w http.ResponseWriter, f connFacts, a authority) {
+	switch {
+	case a.approval == agent.ApprovalPaused:
+		writeRefusal(w, http.StatusConflict, refusalPaused, errApprovalsPaused)
+	case a.approval == agent.ApprovalOtherDevice && f.node != "":
+		writeRefusal(w, http.StatusForbidden, refusalWorker, errWorkerDevice)
+	default:
+		log.Printf("chat: refused enrolling a device: %s has no approving session on an enrolled person device", f.login)
+		writeRefusal(w, http.StatusForbidden, refusalNeedsSession, errEnrolNeedsSession)
+	}
 }
 
 // Refusals of an enrolment.
 const (
 	errEnrolNeedsSession = "enrolling a device needs an enrolled device with an active session, or an enrolment code from the Papaya host"
 	errBadEnrolCode      = "that enrolment code is not valid (wrong, already used, expired, or for another account); run `papaya chat-enrol-code` on the Papaya host for a new one"
+	errEnrolNotSelf      = "an enrolment code enrols only the device you are using"
 )
 
 // audit records a policy change in the store's audit trail. A failure is
@@ -490,21 +659,28 @@ func (s *Server) removeDevice(w http.ResponseWriter, r *http.Request) {
 	st := s.store()
 	f, ok := factsOf(r)
 	if st == nil || !ok {
-		writeError(w, http.StatusNotFound, "setup is not available")
+		writeRefusal(w, http.StatusNotFound, refusalForbidden, "setup is not available")
 		return
 	}
 	nodeID := r.PathValue("nodeId")
 	c := s.chat
-	c.gate.Lock()
+	c.writeGate()
 	defer c.gate.Unlock()
-	caller, _, err := s.callerOf(r.Context(), f, sessionToken(r))
-	if err != nil || !caller.MayApprove(c.now().UnixMilli()) {
+	a, err := s.authoriseLocked(r.Context(), f, sessionToken(r))
+	switch {
+	case err != nil:
+		writeRefusal(w, http.StatusForbidden, refusalForbidden, "forbidden")
+		return
+	case a.approval == agent.ApprovalPaused:
+		writeRefusal(w, http.StatusConflict, refusalPaused, errApprovalsPaused)
+		return
+	case !a.caller.MayApprove(c.now().UnixMilli()):
 		log.Printf("chat: refused removing a device: %s has no approving session on an enrolled person device", f.login)
-		writeError(w, http.StatusForbidden, "removing a device needs an enrolled device with an active session")
+		writeRefusal(w, http.StatusForbidden, refusalNeedsSession, "removing a device needs an enrolled device with an active session")
 		return
 	}
 	if _, ok := st.Device(nodeID); !ok {
-		writeError(w, http.StatusNotFound, "no such device")
+		writeRefusal(w, http.StatusNotFound, refusalForbidden, "no such device")
 		return
 	}
 	err = c.policyChangeLocked(r.Context(), func(version int64) error {
@@ -524,5 +700,6 @@ func (s *Server) removeDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Printf("chat: %s removed a device", f.login)
+	c.nudgeNode(nodeID)
 	w.WriteHeader(http.StatusNoContent)
 }

@@ -59,12 +59,13 @@ func (s *Server) terminals() []TerminalAccount {
 // another person already use.
 const errSharedAccount = "this account on %s is already used by another person's terminal tabs, so it is shared; chat is refused there until it belongs to one person (use another account)"
 
-// sharedAccount reports why chat for owner on machine canon as account acct
-// (effective identity uid) must be refused because terminal tabs of someone
+// sharedAccount reports why chat for owner on machine canon (verified
+// identity key target) as account acct (effective identity uid) must be
+// refused because terminal tabs of someone
 // else use the same account there; "" when none do. A tab whose account
 // cannot be compared (its identity cannot be resolved) counts as the same:
 // unknown is refused.
-func (s *Server) sharedAccount(ctx context.Context, owner, canon, acct, uid string) string {
+func (s *Server) sharedAccount(ctx context.Context, owner, canon, target, acct, uid string) string {
 	for _, t := range s.terminals() {
 		if t.Owner == owner {
 			continue
@@ -88,7 +89,7 @@ func (s *Server) sharedAccount(ctx context.Context, owner, canon, acct, uid stri
 		if user == acct {
 			return fmt.Sprintf(errSharedAccount, canon)
 		}
-		other, err := s.chat.opts.Accounts.EffectiveUser(ctx, canon, user)
+		other, _, err := s.resolveAccount(ctx, target, user)
 		if err != nil || other == uid {
 			return fmt.Sprintf(errSharedAccount, canon)
 		}
@@ -99,7 +100,7 @@ func (s *Server) sharedAccount(ctx context.Context, owner, canon, acct, uid stri
 // pendingClaim is a claim about to be taken, or taken, whose thread does not
 // exist yet.
 type pendingClaim struct {
-	Machine string `json:"machine"` // the canonical target, the thread's machine
+	Machine string `json:"machine"` // the thread's execution target (a verified identity key)
 	Key     string `json:"key"`     // the claim's machine key (claimKey)
 	Account string `json:"account"` // the effective identity
 	Owner   string `json:"owner"`
@@ -191,16 +192,14 @@ func (j *claimJournal) end(p pendingClaim) {
 	}
 }
 
-// take removes and returns every pending claim.
-func (j *claimJournal) take() ([]pendingClaim, error) {
+// list returns a copy of every pending claim, leaving them in the journal.
+func (j *claimJournal) list() ([]pendingClaim, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if err := j.loadLocked(); err != nil {
 		return nil, err
 	}
-	out := j.entries
-	j.entries = nil
-	return out, j.saveLocked()
+	return slices.Clone(j.entries), nil
 }
 
 // StrandedClaim is an account claim with no thread behind it.
@@ -210,9 +209,12 @@ type StrandedClaim struct {
 
 // CheckClaims is the compensating check: every claim the journal holds
 // whose owner has no thread on that machine is reported (logged and
-// audited) and returned; the journal is then emptied. OpenChat runs it.
+// audited) and returned. An entry leaves the journal only once it has been
+// reconciled (its thread found, or the claim reported); if reading the
+// threads fails, that entry and every one after it stay, so a later run (the
+// next start, or a retry) finds them again. OpenChat runs it.
 func (c *Chat) CheckClaims(ctx context.Context) ([]StrandedClaim, error) {
-	pending, err := c.claims.take()
+	pending, err := c.claims.list()
 	if err != nil {
 		return nil, err
 	}
@@ -226,6 +228,7 @@ func (c *Chat) CheckClaims(ctx context.Context) ([]StrandedClaim, error) {
 			c.reportStranded(ctx, p)
 			out = append(out, StrandedClaim{Machine: p.Machine, Key: p.Key, Account: p.Account, Owner: p.Owner})
 		}
+		c.claims.end(p)
 	}
 	return out, nil
 }

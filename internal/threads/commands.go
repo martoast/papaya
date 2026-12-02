@@ -78,6 +78,14 @@ func (a *actor) execute(c cmdMsg) (ack agent.Ack, now bool) {
 		// was built (12 T7): a revocation that lands while this command
 		// waits or is decided cannot be crossed at the commit.
 		b.policy = c.caller.Policy
+		// A caller who may approve now may be deciding with that authority
+		// (an approval, a raised mode, a send that may run with full access).
+		// The session's end is then a commit-boundary deadline: a session
+		// that expires by the clock alone between this decision and the
+		// commit moves no policy version, so only the store's own clock at
+		// the commit can refuse it. MayApprove holds while now is before the
+		// expiry, so the last allowed commit is one millisecond before it.
+		b.notAfter = notAfterOf(c.caller, b.now)
 	}
 	if isForceStop(cmd) && !a.foreignLog {
 		return a.forceStop(c, b, hash)
@@ -102,6 +110,11 @@ func (a *actor) conclude(c cmdMsg, b *batch, hash string, ack agent.Ack) agent.A
 	}
 	b.receipt = &rc
 	if err := a.commit(b); err != nil {
+		if errors.Is(err, store.ErrExpired) {
+			// Refused without a receipt, so the retry, after the person
+			// confirms again, is decided afresh.
+			return nack(cmd, CodeForbidden, msgExpired)
+		}
 		if errors.Is(err, store.ErrConflict) {
 			return a.afterConflict(c, hash, b.now)
 		}
@@ -198,9 +211,23 @@ func (a *actor) afterConflict(c cmdMsg, hash string, now int64) agent.Ack {
 	return nack(cmd, CodeConflict, "the change contradicts what is stored; retry")
 }
 
+// msgExpired is the refusal of a change decided under a person session that
+// ended before it could be saved.
+const msgExpired = "your confirmation expired; confirm it is you and try again"
+
 // msgPolicyMoved is the refusal of a change whose caller's authority was
 // revoked or changed while it was being decided.
 const msgPolicyMoved = "your access changed while this was being decided; retry"
+
+// notAfterOf is the commit-boundary deadline of a change caller decides at
+// nowMs: one millisecond before its person session ends when it may approve
+// (MayApprove holds strictly before the expiry), else none.
+func notAfterOf(caller agent.Caller, nowMs int64) int64 {
+	if caller.MayApprove(nowMs) {
+		return caller.SessionExpiresAt - 1
+	}
+	return 0
+}
 
 // policyMoved reports whether the store's policy version is no longer the
 // one c was authorised under. A caller with no version (0) was not

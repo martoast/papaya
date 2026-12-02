@@ -41,7 +41,7 @@ const errPolicyNotRaisedMsg = "the change could not be recorded, so nothing was 
 
 // policyChange runs apply as a policy change. apply receives the new version.
 func (c *Chat) policyChange(ctx context.Context, apply func(version int64) error) error {
-	c.gate.Lock()
+	c.writeGate()
 	defer c.gate.Unlock()
 	return c.policyChangeLocked(ctx, apply)
 }
@@ -56,6 +56,9 @@ func (c *Chat) policyChangeLocked(ctx context.Context, apply func(version int64)
 		return errPolicyNotRaised
 	}
 	c.gen.Add(1)
+	if h := c.afterBump; h != nil {
+		h()
+	}
 	return apply(v)
 }
 
@@ -116,7 +119,7 @@ func (s *Server) chatPolicyBarrier(next http.Handler) http.Handler {
 			writeError(w, http.StatusConflict, errPilotSecondPerson)
 			return
 		}
-		c.gate.Lock()
+		c.writeGate()
 		defer c.gate.Unlock()
 		if personOnlyChanges[key] && !s.mayChangePolicy(r) {
 			log.Printf("chat: refused %s: no approving session on an enrolled person device", key)
@@ -201,7 +204,8 @@ func (s *Server) mayChangePolicy(r *http.Request) bool {
 	if !ok {
 		return false
 	}
-	caller, _, err := s.callerOf(r.Context(), f, sessionToken(r))
+	// The barrier holds the gate's write side.
+	caller, _, err := s.callerOfLocked(r.Context(), f, sessionToken(r))
 	return err == nil && caller.MayApprove(s.chat.now().UnixMilli())
 }
 
@@ -241,7 +245,7 @@ func (s *Server) verifyMachinesRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(req.Accept) > 0 {
 		c := s.chat
-		c.gate.Lock()
+		c.writeGate()
 		// The new identities, read before anything is decided: the caller
 		// must not be any of them.
 		var fresh []setup.MachineID

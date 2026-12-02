@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	_ "modernc.org/sqlite"
 
@@ -32,6 +33,9 @@ type SQLite struct {
 	// writeMu serializes multi-statement writer transactions in Go so SQLite
 	// never encounters busy/lock errors between goroutines in this process.
 	writeMu sync.Mutex
+	// now is the store's clock, unix milliseconds: Batch.NotAfter is
+	// compared with it inside the commit's transaction.
+	now func() int64
 }
 
 var _ Store = (*SQLite)(nil)
@@ -48,6 +52,10 @@ type SQLiteOptions struct {
 	// boundary. Ancestors above the boundary are not inspected: naming the
 	// boundary is the deployment's statement that the path to it is trusted.
 	TrustedRoot string
+	// Now is the store's clock, read inside CommitBatch's transaction for
+	// Batch.NotAfter. Nil uses the system clock. Give it the clock the
+	// thread manager and the hub use.
+	Now func() time.Time
 }
 
 // trustedBoundary returns the directory up to which dbDir's ancestors are
@@ -342,7 +350,11 @@ func OpenSQLiteWithOptions(path string, opts SQLiteOptions) (*SQLite, error) {
 		return nil, err
 	}
 
-	return &SQLite{path: absPath, writer: writer, reader: reader}, nil
+	clock := opts.Now
+	if clock == nil {
+		clock = time.Now
+	}
+	return &SQLite{path: absPath, writer: writer, reader: reader, now: func() int64 { return clock().UnixMilli() }}, nil
 }
 
 // Close closes both the reader and writer database pools.
@@ -892,6 +904,14 @@ func (s *SQLite) CommitBatch(ctx context.Context, threadID string, b Batch) ([]a
 		}
 		if curPolicy != b.ExpectPolicy {
 			return nil, fmt.Errorf("%w: policy version %d != expected %d", ErrConflict, curPolicy, b.ExpectPolicy)
+		}
+	}
+	// The commit-boundary deadline, inside the transaction and before any row
+	// is written: a batch that passes it is committed by this writer, which
+	// holds the write lock until the commit, with nothing else in between.
+	if b.NotAfter != 0 {
+		if now := s.now(); now > b.NotAfter {
+			return nil, fmt.Errorf("%w: now %d is after %d", ErrExpired, now, b.NotAfter)
 		}
 	}
 

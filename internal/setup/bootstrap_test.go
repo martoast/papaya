@@ -3,6 +3,7 @@ package setup
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -90,4 +91,29 @@ func TestMachineIDsSayExactlyOneThing(t *testing.T) {
 	ids := st.MachineIDs()
 	require.Len(t, ids, 2)
 	require.Equal(t, MachineID{Host: "box", NodeID: "nBox", VerifiedAt: 2, FirstAt: 1}, ids[0], "re-verified: first seen kept")
+}
+
+// An enrolment code is exactly 43 characters of strict unpadded base64url;
+// surrounding whitespace is trimmed, anything else is refused before any
+// lookup.
+func TestAnEnrolmentCodeHasOneExactForm(t *testing.T) {
+	code, err := IssueProof(filepath.Join(t.TempDir(), "proof.json"), "root@example.com", ProofTTL, time.UnixMilli(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(code) != ProofLen || !ValidProofFormat(code) || !ValidProofFormat(" \t"+code+"\n") {
+		t.Fatalf("a code as issued must be valid: %q", code)
+	}
+	for _, bad := range []string{"", code[:42], code + "A", code + "=", code[:42] + "+", code[:42] + "/", "a b" + code[3:]} {
+		if ValidProofFormat(bad) {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+	// A stray low bit in the last character changes nothing in the bytes but
+	// is not the canonical form.
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+	alt := alphabet[strings.IndexByte(alphabet, code[42])+1] // the canonical one has its low bits zero
+	if ValidProofFormat(code[:42] + string(alt)) {
+		t.Errorf("accepted a non-canonical final character")
+	}
 }

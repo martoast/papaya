@@ -38,7 +38,26 @@ func (s *Server) chatSees(sc scope, t agent.Thread) bool {
 	if sc.user == "" || t.Owner == "" {
 		return false
 	}
+	if isTargetKey(t.Machine) {
+		// The thread's machine is a verified identity: a member sees it
+		// while one of their machines is recorded as that identity.
+		if sc.member {
+			return t.Owner == sc.user && s.memberHasTarget(sc, t.Machine)
+		}
+		return s.seesOwned(sc, t.Owner, "")
+	}
 	return s.seesOwned(sc, t.Owner, t.Machine)
+}
+
+// memberHasTarget reports whether one of a member's machines is recorded with
+// the verified identity key target.
+func (s *Server) memberHasTarget(sc scope, target string) bool {
+	for _, name := range sc.machines {
+		if m, ok := s.recordedID(s.preciseHost(name)); ok && claimKey(m) == target {
+			return true
+		}
+	}
+	return false
 }
 
 // visibleThread resolves a thread id for sc. found=false means "answer as
@@ -217,22 +236,25 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, err.Error())
 		return
 	}
+	// The thread's execution target is the verified identity itself, never a
+	// name (chat_target.go).
+	target := claimKey(id)
 	// One owner per machine account, keyed by the EFFECTIVE OS identity
-	// there, so two names for one account are one claim. When the identity
-	// cannot be resolved nothing is created and nothing is claimed: falling
-	// back to the typed name would let a second name escape its owner.
-	uid, err := c.opts.Accounts.EffectiveUser(ctx, canon, acct)
-	if err == nil && strings.TrimSpace(uid) == "" {
-		err = errors.New("the machine reported no identity for that account")
-	}
+	// there, so two names for one account are one claim. It is resolved over
+	// a connection checked against the verified identity on the connection
+	// itself; one that reaches another machine quarantines it and nothing is
+	// sent. When the identity cannot be resolved nothing is created and
+	// nothing is claimed: falling back to the typed name would let a second
+	// name escape its owner.
+	uid, code, err := s.resolveAccount(ctx, target, acct)
 	if err != nil {
 		log.Printf("chat: refused a thread on %s: the account's identity is unknown: %v", canon, err)
-		writeError(w, http.StatusServiceUnavailable, err.Error())
+		writeError(w, code, err.Error())
 		return
 	}
 	// An account another person's terminal tabs already use is shared: chat
 	// is refused there (12 T3, final).
-	if msg := s.sharedAccount(ctx, caller.Login, canon, acct, uid); msg != "" {
+	if msg := s.sharedAccount(ctx, caller.Login, canon, target, acct, uid); msg != "" {
 		writeError(w, http.StatusConflict, msg)
 		return
 	}
@@ -244,7 +266,7 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 	// this check and the thread existing.
 	c.gate.RLock()
 	defer c.gate.RUnlock()
-	now, sc, err := s.callerOf(ctx, f, sessionToken(r))
+	now, sc, err := s.callerOfLocked(ctx, f, sessionToken(r))
 	if err != nil {
 		writeError(w, http.StatusForbidden, "forbidden")
 		return
@@ -269,12 +291,12 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 	// another person.
 	// The identity must still be the verified one: a quarantine since the
 	// lookup above refuses the claim.
-	if cur, ok := s.recordedID(id.Host); !ok || cur.Changed || !cur.SameEndpoint(id) {
+	if cur, ok := s.recordedID(id.Host); !ok || cur.Changed || !cur.SameEndpoint(id) || c.isLatched(id.Host) {
 		writeError(w, http.StatusConflict, errQuarantined{canon}.Error())
 		return
 	}
-	key := claimKey(id)
-	p := pendingClaim{Machine: canon, Key: key, Account: uid, Owner: caller.Login, At: c.now().UnixMilli()}
+	key := target
+	p := pendingClaim{Machine: target, Key: key, Account: uid, Owner: caller.Login, At: c.now().UnixMilli()}
 	if err := c.claims.begin(p); err != nil {
 		log.Printf("chat: claim journal: %v", err)
 		writeError(w, http.StatusInternalServerError, "could not claim the account")
@@ -291,9 +313,9 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The machine hosts an agent from now on: a worker from now on.
-	c.addThreadHost(canon)
+	c.addThreadHost(target)
 	t, err := c.opts.Threads.CreateThread(ctx, caller, threads.ThreadSpec{
-		Name: req.Name, Machine: canon, SSHUser: acct, Cwd: req.Cwd, Agent: req.Agent, Model: req.Model, PermMode: req.PermMode,
+		Name: req.Name, Machine: target, SSHUser: acct, Cwd: req.Cwd, Agent: req.Agent, Model: req.Model, PermMode: req.PermMode,
 	})
 	if err != nil {
 		c.claimFailed(ctx, p)
@@ -318,6 +340,29 @@ const (
 	errFullNeedsApprover = "full access needs an enrolled device with an active session"
 	errAccessChanged     = "your access changed while the thread was being set up; retry"
 )
+
+// resolveAccount resolves the effective identity of acct on target over a
+// checked connection (DialTarget). code is the HTTP status of a refusal: 409
+// for a quarantined target, 503 otherwise.
+func (s *Server) resolveAccount(ctx context.Context, target, acct string) (uid string, code int, err error) {
+	conn, err := s.dialTarget(ctx, target, acct)
+	if err != nil {
+		var q errQuarantined
+		if errors.As(err, &q) {
+			return "", http.StatusConflict, err
+		}
+		return "", http.StatusServiceUnavailable, err
+	}
+	defer conn.Close()
+	uid, err = s.chat.opts.Accounts.EffectiveUser(ctx, conn)
+	if err == nil && strings.TrimSpace(uid) == "" {
+		err = errors.New("the machine reported no identity for that account")
+	}
+	if err != nil {
+		return "", http.StatusServiceUnavailable, err
+	}
+	return uid, 0, nil
+}
 
 // threadTarget applies the machine and account rules of terminal tabs,
 // unchanged (scope.go), to a creation: a member only on their machines, as

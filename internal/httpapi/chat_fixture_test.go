@@ -3,6 +3,8 @@ package httpapi_test
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +22,7 @@ import (
 
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/ssh"
 	"tailscale.com/client/tailscale/apitype"
 	"tailscale.com/tailcfg"
 
@@ -27,6 +30,7 @@ import (
 	"github.com/martoast/papaya/internal/agent/claude"
 	"github.com/martoast/papaya/internal/httpapi"
 	"github.com/martoast/papaya/internal/setup"
+	"github.com/martoast/papaya/internal/sshx"
 	"github.com/martoast/papaya/internal/store"
 	"github.com/martoast/papaya/internal/threads"
 	"github.com/martoast/papaya/internal/threads/memstore"
@@ -97,6 +101,8 @@ type chatFix struct {
 	ident     *fakeIdentify
 	terminals *fakeTerminals
 	accounts  *fakeAccounts
+	targets   *fakeTargets
+	stateDir  string
 	mem       *memstore.Store
 	db        *countingStore // mem, counting writes; what the chat and the manager use
 	runners   *fakeRunners
@@ -125,6 +131,8 @@ type fixOpts struct {
 	noResolver bool
 	// threads wraps the thread service the chat uses.
 	threads func(httpapi.ThreadService) httpapi.ThreadService
+	// writeTimeout bounds a protected frame's write (0: the default).
+	writeTimeout time.Duration
 	// onePerson runs the single-person pilot: one admin (root), no team.
 	// By default the fixture lifts the pilot's rule, since most tests
 	// exercise a team.
@@ -140,12 +148,18 @@ type fakeIdentify struct {
 	notTailnet map[string]bool
 	fail       map[string]bool
 	calls      map[string]int
+	// endpointCalls counts the checks of established connections.
+	endpointCalls int
 }
 
 func (f *fakeIdentify) IdentifyHost(_ context.Context, host string) (tsnode.HostIdentity, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls[host]++
+	return f.answerLocked(host)
+}
+
+func (f *fakeIdentify) answerLocked(host string) (tsnode.HostIdentity, error) {
 	switch {
 	case f.fail[host]:
 		return tsnode.HostIdentity{}, errors.New("fake: no answer")
@@ -204,7 +218,9 @@ type fakeAccounts struct {
 	hold func()
 }
 
-func (a *fakeAccounts) EffectiveUser(_ context.Context, machine, user string) (string, error) {
+// EffectiveUser answers over the checked connection it is given: the
+// machine is the connection's verified target.
+func (a *fakeAccounts) EffectiveUser(_ context.Context, conn *httpapi.TargetConn) (string, error) {
 	a.mu.Lock()
 	h := a.hold
 	a.mu.Unlock()
@@ -213,10 +229,57 @@ func (a *fakeAccounts) EffectiveUser(_ context.Context, machine, user string) (s
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if uid, ok := a.same[machine+"/"+user]; ok {
+	if uid, ok := a.same[conn.Target+"/"+conn.User]; ok {
 		return uid, nil
 	}
-	return "uid-" + user, nil
+	return "uid-" + conn.User, nil
+}
+
+// IdentifyEndpoint answers for an established connection: the fake dialer's
+// connections reach the address "<host>:22", so the answer is what
+// IdentifyHost says of that host now. A retarget (set) between a
+// verification and a dial is what the connection then sees.
+func (f *fakeIdentify) IdentifyEndpoint(_ context.Context, remoteAddr, _ string) (tsnode.HostIdentity, error) {
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err != nil {
+		return tsnode.HostIdentity{}, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.endpointCalls++
+	return f.answerLocked(host)
+}
+
+// fakeTargets is the chat's TargetDialer: a "connection" to a host reaches
+// the address "<host>:22" and presents one fixed host key; the verifier is
+// run on it exactly as the pool runs it, and a refusal is returned typed.
+// sent counts the connections handed out (work could be sent on them).
+type fakeTargets struct {
+	key  ssh.PublicKey
+	mu   sync.Mutex
+	sent map[string]int // target key -> connections handed out
+}
+
+type fakeAddr string
+
+func (a fakeAddr) Network() string { return "tcp" }
+func (a fakeAddr) String() string  { return string(a) }
+
+func (d *fakeTargets) AcquireVerified(ctx context.Context, host, user, id string, verify sshx.ConnVerifier) (*ssh.Client, func(), error) {
+	remote := fakeAddr(net.JoinHostPort(host, "22"))
+	if err := verify(ctx, remote, d.key); err != nil {
+		return nil, nil, &sshx.EndpointRefusedError{Host: host, Remote: string(remote), Err: err}
+	}
+	d.mu.Lock()
+	d.sent[id]++
+	d.mu.Unlock()
+	return nil, func() {}, nil
+}
+
+func (d *fakeTargets) sentTo(id string) int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.sent[id]
 }
 
 func newChatFix(t *testing.T, o fixOpts) *chatFix {
@@ -256,12 +319,16 @@ func newChatFix(t *testing.T, o fixOpts) *chatFix {
 		}, notTailnet: map[string]bool{}, fail: map[string]bool{}, calls: map[string]int{}},
 		terminals:   &fakeTerminals{},
 		accounts:    &fakeAccounts{same: map[string]string{}},
+		targets:     &fakeTargets{key: testHostKey(t), sent: map[string]int{}},
+		stateDir:    t.TempDir(),
 		clock:       &testClock{t: time.UnixMilli(1_800_000_000_000)},
 		tickers:     make(chan chan time.Time, 64),
 		capsTickers: make(chan chan time.Time, 64),
 		servers:     map[ident]*httptest.Server{},
 		admins:      admins,
 	}
+	// The store's commit-boundary clock is the fixture's clock.
+	f.mem.SetNow(func() int64 { return f.clock.Now().UnixMilli() })
 	f.db = &countingStore{Store: f.mem}
 	var ids atomic.Int64
 	f.mgr = threads.New(threads.Config{
@@ -282,7 +349,7 @@ func newChatFix(t *testing.T, o fixOpts) *chatFix {
 	}
 	f.chat = httpapi.NewChat(httpapi.ChatOptions{
 		Store: f.db, Manager: f.mgr, Threads: svc, Now: f.clock.Now, Identify: f.ident, Accounts: accounts,
-		Terminals: f.terminals, StateDir: t.TempDir(),
+		Targets: f.targets, Terminals: f.terminals, StateDir: f.stateDir, SocketWriteTimeout: o.writeTimeout,
 		NewVerifyTicker: func(time.Duration) httpapi.Ticker { return manualTicker{make(chan time.Time)} },
 		NewTicker: func(time.Duration) httpapi.Ticker {
 			c := make(chan time.Time)
@@ -607,25 +674,47 @@ func (w *wsc) do(cmd map[string]any) frame {
 func (w *wsc) pendingRequest(threadID string) agent.Request {
 	w.t.Helper()
 	w.send(map[string]any{"type": agent.CmdThreadSubscribe, "threadId": threadID})
-	ack := w.do(map[string]any{"type": agent.CmdMessageSend, "threadId": threadID, "text": "go"})
-	require.Truef(w.t, ack.OK, "send: %s", ack.raw)
-	for {
-		fr := w.until(func(fr frame) bool { return fr.Type == agent.FrameThreadEvent && fr.ThreadID == threadID })
-		var ev struct {
-			Kind    string          `json:"kind"`
-			Payload json.RawMessage `json:"payload"`
-		}
-		require.NoError(w.t, json.Unmarshal(fr.Event, &ev))
-		if ev.Kind != agent.EventRequest {
-			continue
-		}
-		var req agent.Request
-		require.NoError(w.t, json.Unmarshal(ev.Payload, &req))
-		if req.Status == agent.ReqPending {
-			w.send(map[string]any{"type": agent.CmdThreadUnsubscribe, "threadId": threadID})
-			return req
+	w.n++
+	id := fmt.Sprintf("c%d-%d", time.Now().UnixNano(), w.n)
+	w.send(map[string]any{"type": agent.CmdMessageSend, "threadId": threadID, "text": "go", "clientId": id})
+	// The request's event may arrive before or after the send's ack: both
+	// are read from the same stream, so neither is skipped.
+	acked := false
+	var found *agent.Request
+	for !acked || found == nil {
+		fr := w.next()
+		switch {
+		case fr.Type == agent.FrameAck && fr.ClientID == id:
+			require.Truef(w.t, fr.OK, "send: %s", fr.raw)
+			acked = true
+		case fr.Type == agent.FrameThreadEvent && fr.ThreadID == threadID && found == nil:
+			var ev struct {
+				Kind    string          `json:"kind"`
+				Payload json.RawMessage `json:"payload"`
+			}
+			require.NoError(w.t, json.Unmarshal(fr.Event, &ev))
+			if ev.Kind != agent.EventRequest {
+				continue
+			}
+			var req agent.Request
+			require.NoError(w.t, json.Unmarshal(ev.Payload, &req))
+			if req.Status == agent.ReqPending {
+				found = &req
+			}
 		}
 	}
+	w.send(map[string]any{"type": agent.CmdThreadUnsubscribe, "threadId": threadID})
+	return *found
+}
+
+// testHostKey is a fresh SSH host key, the one the fake connections present.
+func testHostKey(t *testing.T) ssh.PublicKey {
+	t.Helper()
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	key, err := ssh.NewPublicKey(pub)
+	require.NoError(t, err)
+	return key
 }
 
 // countingStore is the fixture's store, counting every call that writes, so
@@ -639,6 +728,33 @@ type countingStore struct {
 	beforeCommit  func(threadID string, b store.Batch)
 	beforeReceipt func(principal, clientID string)
 	bumpErr       error
+	receiptErr    error
+	listErr       error // the next ListThreads fails with it, once
+}
+
+// failNextList makes the next ListThreads fail with err.
+func (c *countingStore) failNextList(err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.listErr = err
+}
+
+// failReceipts makes every GetReceipt fail with err (nil: they pass).
+func (c *countingStore) failReceipts(err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.receiptErr = err
+}
+
+func (c *countingStore) ListThreads(ctx context.Context, f store.ThreadFilter) ([]agent.Thread, error) {
+	c.mu.Lock()
+	err := c.listErr
+	c.listErr = nil
+	c.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return c.Store.ListThreads(ctx, f)
 }
 
 func (c *countingStore) setHooks(commit func(string, store.Batch), receipt func(string, string), bumpErr error) {
@@ -649,10 +765,13 @@ func (c *countingStore) setHooks(commit func(string, store.Batch), receipt func(
 
 func (c *countingStore) GetReceipt(ctx context.Context, principal, clientID string) (store.Receipt, bool, error) {
 	c.mu.Lock()
-	h := c.beforeReceipt
+	h, err := c.beforeReceipt, c.receiptErr
 	c.mu.Unlock()
 	if h != nil {
 		h(principal, clientID)
+	}
+	if err != nil {
+		return store.Receipt{}, false, err
 	}
 	return c.Store.GetReceipt(ctx, principal, clientID)
 }

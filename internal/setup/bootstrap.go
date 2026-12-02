@@ -129,9 +129,35 @@ func ConsumeProof(path, code, login string, now time.Time) error {
 	return checkProof(path, code, login, now, true)
 }
 
-func checkProof(path, code, login string, now time.Time, consume bool) error {
-	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimSpace(code))
+// ProofLen is the length of an enrolment code: 32 random bytes as unpadded
+// base64url.
+const ProofLen = 43
+
+// ValidProofFormat reports whether code, with surrounding whitespace
+// trimmed, has the exact form IssueProof gives: 43 characters of unpadded
+// base64url (strict: no padding, no other alphabet, no stray low bits) that
+// decode to 32 bytes. It reads nothing stored, so a malformed code is refused
+// before any lookup and in time independent of the outstanding code.
+func ValidProofFormat(code string) bool {
+	_, ok := proofBytes(code)
+	return ok
+}
+
+func proofBytes(code string) ([]byte, bool) {
+	code = strings.TrimSpace(code)
+	if len(code) != ProofLen {
+		return nil, false
+	}
+	raw, err := base64.RawURLEncoding.Strict().DecodeString(code)
 	if err != nil || len(raw) != 32 {
+		return nil, false
+	}
+	return raw, true
+}
+
+func checkProof(path, code, login string, now time.Time, consume bool) error {
+	raw, ok := proofBytes(code)
+	if !ok {
 		return ErrBadProof
 	}
 	data, err := os.ReadFile(path)

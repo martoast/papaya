@@ -39,8 +39,8 @@ import (
 // an idle socket also learns that its session expired; a new hello is sent
 // whenever it changes.
 //
-// command.status is answered by the read loop from the store's receipt of
-// the command it names. It neither waits for nor orders itself after a
+// command.status is answered by the read loop with a CommandStatusFrame,
+// from the store's receipt of the command it names. It neither waits for nor orders itself after a
 // command still running on this socket: a browser asks it about a command
 // whose ack it never received (typically after a reconnect).
 //
@@ -85,15 +85,15 @@ type chatSocket struct {
 	queued int // commands waiting in a lane or running
 	slots  chan struct{}
 
-	// The approveHere part of the hello frame. Every caller rebuild takes a
-	// number before it starts; only a result newer than the last one applied
-	// may change what was sent, so a slow rebuild cannot overwrite a newer
-	// answer.
-	rebuilds    atomic.Int64
-	helloMu     sync.Mutex
-	helloSent   bool
-	helloApply  int64 // number of the rebuild last applied
-	approveHere bool  // what the last hello said
+	// The approval part of the hello frame (approval and approveHere). Every
+	// caller rebuild takes a number before it starts; only a result newer
+	// than the last one applied may change what was sent, so a slow rebuild
+	// cannot overwrite a newer answer.
+	rebuilds   atomic.Int64
+	helloMu    sync.Mutex
+	helloSent  bool
+	helloApply int64  // number of the rebuild last applied
+	approval   string // what the last hello said (agent.Approval*)
 
 	// What the writer's dequeue checks found (chat_guard.go): under policy
 	// generation authGen, the threads (and "" for the principal) that
@@ -104,6 +104,8 @@ type chatSocket struct {
 	// shellResync asks the sidebar poller for a fresh snapshot: the writer
 	// dropped a sidebar frame authorised under an older policy.
 	shellResync atomic.Bool
+	// nudge asks watchApproval for a rebuild now (Chat.nudgeNode).
+	nudge chan struct{}
 }
 
 // cmdLane is the commands of one thread waiting on one socket, in arrival
@@ -165,13 +167,16 @@ func (s *Server) serveChatWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer c.sockets.Done()
-	sock, err := hub.UpgradeSocket(s.up, w, r, hub.SocketOptions{QueueFrames: c.opts.SocketQueueFrames, QueueBytes: c.opts.SocketQueueBytes, BeforeWrite: c.beforeWrite})
+	sock, err := hub.UpgradeSocket(s.up, w, r, hub.SocketOptions{QueueFrames: c.opts.SocketQueueFrames, QueueBytes: c.opts.SocketQueueBytes,
+		HandoffWriteTimeout: c.opts.SocketWriteTimeout, BeforeWrite: c.beforeWrite, BeforeHandoff: c.beforeHandoff})
 	if err != nil {
 		return
 	}
 	ctx, cancel := context.WithCancel(c.ctx)
 	k := &chatSocket{s: s, c: c, sock: sock, req: r, facts: f, token: sessionToken(r), ctx: ctx, cancel: cancel,
-		subs: map[string]*chatSub{}, lanes: map[string]*cmdLane{}, slots: make(chan struct{}, maxCommandsInFlight)}
+		subs: map[string]*chatSub{}, lanes: map[string]*cmdLane{}, slots: make(chan struct{}, maxCommandsInFlight), nudge: make(chan struct{}, 1)}
+	c.track(k, true)
+	defer c.track(k, false)
 	k.run()
 }
 
@@ -211,33 +216,34 @@ func (k *chatSocket) run() {
 }
 
 // caller builds the agent.Caller of this connection now, and brings the
-// hello frame's approveHere up to date with it. Every caller rebuild of the
-// socket goes through here.
+// hello frame's approval state up to date with it. Every caller rebuild of
+// the socket goes through here, and so through Server.authorise: the caller
+// and the approval state are one authority, captured under the gate's read
+// side.
 func (k *chatSocket) caller() (agent.Caller, scope, error) {
 	n := k.rebuilds.Add(1)
-	caller, sc, err := k.s.callerOf(k.ctx, k.facts, k.token)
+	a, err := k.s.authorise(k.ctx, k.facts, k.token)
 	if err != nil {
 		// Unknown is not a change: the command that needed the caller is
 		// refused, and the next rebuild decides.
-		return caller, sc, err
+		return a.caller, a.sc, err
 	}
-	may := caller.MayApprove(k.c.now().UnixMilli())
 	k.helloMu.Lock()
 	defer k.helloMu.Unlock()
 	if n <= k.helloApply {
-		return caller, sc, nil // a newer rebuild already decided
+		return a.caller, a.sc, nil // a newer rebuild already decided
 	}
 	k.helloApply = n
-	if k.helloSent && may == k.approveHere {
-		return caller, sc, nil
+	if k.helloSent && a.approval == k.approval {
+		return a.caller, a.sc, nil
 	}
-	k.approveHereLocked(may)
-	return caller, sc, nil
+	k.approvalLocked(a.approval)
+	return a.caller, a.sc, nil
 }
 
 // hello sends the connection's first hello frame. When the caller cannot be
-// built now, approveHere is false until a later rebuild says otherwise. It
-// returns false when the socket must end.
+// built now, approval is "paused" (approveHere false) until a later rebuild
+// says otherwise. It returns false when the socket must end.
 func (k *chatSocket) hello() bool {
 	_, _, err := k.caller()
 	if errors.Is(err, errNoLongerMember) {
@@ -248,18 +254,20 @@ func (k *chatSocket) hello() bool {
 	if k.helloSent {
 		return true // k.caller sent it; a failed send has closed the socket
 	}
-	return k.approveHereLocked(false)
+	return k.approvalLocked(agent.ApprovalPaused)
 }
 
-// approveHereLocked records may and sends the hello frame that says it. The
-// caller holds helloMu, which keeps hello frames in the order decided.
-func (k *chatSocket) approveHereLocked(may bool) bool {
-	k.helloSent, k.approveHere = true, may
-	return k.send(HelloFrame{Type: frameHello, Capabilities: chatCapabilities(may)})
+// approvalLocked records the approval state and sends the hello frame that
+// says it. The caller holds helloMu, which keeps hello frames in the order
+// decided.
+func (k *chatSocket) approvalLocked(approval string) bool {
+	k.helloSent, k.approval = true, approval
+	return k.send(HelloFrame{Type: frameHello, Capabilities: chatCapabilities(approval)})
 }
 
-// watchApproval rebuilds the caller on a slow ticker, so a socket that sends
-// nothing still learns that its session expired, or that its device was
+// watchApproval rebuilds the caller on a slow ticker, and at once when its
+// device is enrolled or removed (nudge), so a socket that sends nothing still
+// learns that its session expired, or that its device was
 // enrolled, removed or made a machine, and gets a new hello frame.
 func (k *chatSocket) watchApproval() {
 	defer k.wg.Done()
@@ -270,6 +278,7 @@ func (k *chatSocket) watchApproval() {
 		case <-k.ctx.Done():
 			return
 		case <-t.C():
+		case <-k.nudge:
 		}
 		if _, _, err := k.caller(); errors.Is(err, errNoLongerMember) {
 			k.sock.Close()
@@ -293,11 +302,17 @@ func (k *chatSocket) handle(raw []byte) bool {
 	if err != nil {
 		return k.send(agent.Ack{Type: agent.FrameAck, ClientID: looseClientID(raw), Code: threads.CodeInvalid, Error: err.Error()})
 	}
+	// Read before the caller is built: a frame this produces is checked
+	// again at the writer if the policy moved since.
+	gen := k.c.gen.Load()
 	caller, sc, err := k.caller()
 	if errors.Is(err, errNoLongerMember) {
 		return false
 	}
 	if err != nil {
+		if cmd.Type == agent.CmdCommandStatus {
+			return k.send(agent.CommandStatusFrame{Type: agent.FrameCommandStatus, ClientID: cmd.ClientID, State: agent.StatusError, Error: "could not check who is calling; ask again"})
+		}
 		return k.send(agent.Ack{Type: agent.FrameAck, ClientID: cmd.ClientID, Code: threads.CodeBusy, Error: "could not check who is calling; retry"})
 	}
 	k.recheck(caller.Policy)
@@ -319,7 +334,7 @@ func (k *chatSocket) handle(raw []byte) bool {
 	case agent.CmdCommandStatus:
 		// The receipt is this caller's own; it is still re-checked that the
 		// caller is on the team when it is written.
-		return k.sendProtected(k.commandStatus(caller, cmd.ClientID), "", nil, k.c.gen.Load())
+		return k.sendProtected(k.commandStatus(caller, cmd.ClientID), "", nil, gen)
 	}
 	if nack := unavailable(cmd); nack != nil {
 		return k.send(*nack)
@@ -408,43 +423,46 @@ func (k *chatSocket) runCommand(threadID string, cmd agent.ClientCommand) {
 	k.sendProtected(ack, threadID, nil, gen)
 }
 
-// codeUnknown answers command.status for a command the hub holds no receipt
-// of, for this caller (agent.CmdCommandStatus).
-const codeUnknown = "unknown"
-
-// commandStatus answers command.status: the ack of the caller's command
-// clientID exactly as the thread manager stored it with its receipt (12 R1),
-// or "unknown" when there is no receipt for this caller and id. The receipt
-// is looked up under the caller's own login only, so another person's
-// command answers exactly as one never sent. It reads one receipt and writes
-// nothing, a receipt for itself included.
+// commandStatus answers command.status with an agent.CommandStatusFrame,
+// never an Ack (an Ack with a client id is always the outcome of the command
+// itself): state found with the ack of the caller's command clientID exactly
+// as the thread manager stored it with its receipt (12 R1); none when there
+// is no receipt for this caller and id; error when the lookup itself failed.
+// The receipt is looked up under the caller's own login only, so another
+// person's command answers exactly as one never sent. It reads one receipt
+// and writes nothing, a receipt for itself included.
 //
 // Only what the manager decided has a receipt. A command refused before it
 // reached the manager (a missing or hidden thread, an unavailable feature, a
-// busy socket) or answered "busy" left none and answers "unknown"; so does a
-// receipt older than the store keeps.
-func (k *chatSocket) commandStatus(caller agent.Caller, clientID string) agent.Ack {
-	unknown := agent.Ack{Type: agent.FrameAck, ClientID: clientID, Code: codeUnknown, Error: "no record of this command"}
+// busy socket) or answered "busy" left none and answers none; so does a
+// receipt older than the store keeps, and a command refused without a
+// receipt so that its retry is decided afresh (a policy change, an expired
+// confirmation).
+func (k *chatSocket) commandStatus(caller agent.Caller, clientID string) agent.CommandStatusFrame {
+	out := agent.CommandStatusFrame{Type: agent.FrameCommandStatus, ClientID: clientID, State: agent.StatusNone}
 	if caller.Login == "" {
-		return unknown
+		return out
 	}
 	ctx, cancel := context.WithTimeout(k.ctx, commandTimeout)
 	defer cancel()
 	r, found, err := k.c.opts.Store.GetReceipt(ctx, caller.Login, clientID)
 	switch {
 	case err != nil:
-		return agent.Ack{Type: agent.FrameAck, ClientID: clientID, Code: threads.CodeBusy, Error: "could not read the command's record; retry"}
+		out.State, out.Error = agent.StatusError, "could not read the command's record; ask again"
+		return out
 	case !found:
-		return unknown
+		return out
 	}
 	// The manager stores the whole ack it returned, as JSON
 	// (threads.receiptOf), so decoding it gives that ack back field for field.
 	var first agent.Ack
 	if err := json.Unmarshal(r.ResultJSON, &first); err != nil || first.ClientID != clientID {
-		return agent.Ack{Type: agent.FrameAck, ClientID: clientID, Code: threads.CodeBusy, Error: "the command's record is unreadable"}
+		out.State, out.Error = agent.StatusError, "the command's record is unreadable"
+		return out
 	}
 	first.Type = agent.FrameAck
-	return first
+	out.State, out.Ack = agent.StatusFound, &first
+	return out
 }
 
 // looseClientID reads clientId from a frame that failed strict decoding, so

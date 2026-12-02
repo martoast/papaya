@@ -101,9 +101,10 @@ type HelloFrame = agent.HelloFrame
 // ChatCapabilities says what the hub supports for a caller on a connection.
 type ChatCapabilities = agent.Capabilities
 
-// chatCapabilities is what the hub supports, with approveHere for the caller
-// it is sent to.
-func chatCapabilities(approveHere bool) ChatCapabilities {
+// chatCapabilities is what the hub supports, with the approval state
+// (agent.Approval*) of the caller it is sent to. ApproveHere is true exactly
+// when it is agent.ApprovalHere.
+func chatCapabilities(approval string) ChatCapabilities {
 	// Claude is the only agent a thread can be created for (createThread).
 	caps := claude.Adapter{}.Capabilities()
 	return ChatCapabilities{
@@ -114,7 +115,8 @@ func chatCapabilities(approveHere bool) ChatCapabilities {
 		QueueEdit: false,
 		// No upload route exists, and the manager refuses attachments.
 		Attachments: false,
-		ApproveHere: approveHere,
+		ApproveHere: approval == agent.ApprovalHere,
+		Approval:    approval,
 		Models:      append([]string(nil), pilotModels...),
 	}
 }
@@ -138,7 +140,7 @@ const (
 // command alone, before any thread is looked up or the manager is called,
 // so it reveals nothing and writes nothing (and so leaves no receipt).
 func unavailable(cmd agent.ClientCommand) *agent.Ack {
-	caps := chatCapabilities(false)
+	caps := chatCapabilities(agent.ApprovalPaused)
 	msg := ""
 	switch {
 	case cmd.Type == agent.CmdThreadSet && cmd.PermMode != nil && *cmd.PermMode == agent.ModePlan && !caps.PlanMode:
