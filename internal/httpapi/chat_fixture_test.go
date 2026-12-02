@@ -102,6 +102,7 @@ type chatFix struct {
 	terminals *fakeTerminals
 	accounts  *fakeAccounts
 	targets   *fakeTargets
+	hubDir    string
 	stateDir  string
 	mem       *memstore.Store
 	db        *countingStore // mem, counting writes; what the chat and the manager use
@@ -109,7 +110,12 @@ type chatFix struct {
 	mgr       *threads.Manager
 	chat      *httpapi.Chat
 	settings  *setup.Store
-	clock     *testClock
+	// settingsPath is the settings file; opts what the fixture was built
+	// with; ids numbers new threads and items across restarts.
+	settingsPath string
+	opts         fixOpts
+	ids          atomic.Int64
+	clock        *testClock
 	// tickers receives the tick channel of every sidebar poller started.
 	tickers chan chan time.Time
 	// capsTickers receives the tick channel of every socket's approval
@@ -150,15 +156,47 @@ type fakeIdentify struct {
 	notTailnet map[string]bool
 	fail       map[string]bool
 	calls      map[string]int
+	holds      map[string]*identifyHold
 	// endpointCalls counts the checks of established connections.
 	endpointCalls int
 }
 
 func (f *fakeIdentify) IdentifyHost(_ context.Context, host string) (tsnode.HostIdentity, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.calls[host]++
+	h := f.holds[host]
+	delete(f.holds, host)
+	f.mu.Unlock()
+	if h != nil {
+		// Held: the answer is what the host says once the test releases it.
+		close(h.entered)
+		<-h.release
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	return f.answerLocked(host)
+}
+
+// identifyHold holds the next identification of one host.
+type identifyHold struct {
+	entered, release chan struct{}
+	once             sync.Once
+}
+
+// hold makes the next identification of host wait, after it was asked,
+// until the returned release is called (also at the end of the test).
+// entered is closed when it is waiting.
+func (f *fakeIdentify) hold(t *testing.T, host string) (entered <-chan struct{}, release func()) {
+	h := &identifyHold{entered: make(chan struct{}), release: make(chan struct{})}
+	f.mu.Lock()
+	if f.holds == nil {
+		f.holds = map[string]*identifyHold{}
+	}
+	f.holds[host] = h
+	f.mu.Unlock()
+	rel := func() { h.once.Do(func() { close(h.release) }) }
+	t.Cleanup(rel)
+	return h.entered, rel
 }
 
 func (f *fakeIdentify) answerLocked(host string) (tsnode.HostIdentity, error) {
@@ -286,7 +324,8 @@ func (d *fakeTargets) sentTo(id string) int {
 
 func newChatFix(t *testing.T, o fixOpts) *chatFix {
 	t.Helper()
-	settings, err := setup.Open(filepath.Join(t.TempDir(), "settings.json"))
+	settingsPath := filepath.Join(t.TempDir(), "settings.json")
+	settings, err := setup.Open(settingsPath)
 	require.NoError(t, err)
 	require.NoError(t, settings.Update(func(s *setup.Settings) {
 		s.Complete = true
@@ -310,8 +349,11 @@ func newChatFix(t *testing.T, o fixOpts) *chatFix {
 	if o.script == nil {
 		o.script = echoAgent()
 	}
+	// The hub's state directory; the chat keeps its own under it, as
+	// OpenChat lays it out.
+	hubDir := t.TempDir()
 	f := &chatFix{
-		t: t, mem: memstore.New(), runners: newFakeRunners(o.script), settings: settings,
+		t: t, mem: memstore.New(), runners: newFakeRunners(o.script), settings: settings, settingsPath: settingsPath, opts: o,
 		// Every machine of the settings is a tailnet node, as dialled by its
 		// full name; so is the desk, which a test makes a machine later.
 		// Phones and tablets are not listed: they run no work.
@@ -322,7 +364,8 @@ func newChatFix(t *testing.T, o fixOpts) *chatFix {
 		terminals:   &fakeTerminals{},
 		accounts:    &fakeAccounts{same: map[string]string{}},
 		targets:     &fakeTargets{key: testHostKey(t), sent: map[string]int{}},
-		stateDir:    t.TempDir(),
+		hubDir:      hubDir,
+		stateDir:    filepath.Join(hubDir, "chat"),
 		clock:       &testClock{t: time.UnixMilli(1_800_000_000_000)},
 		tickers:     make(chan chan time.Time, 64),
 		capsTickers: make(chan chan time.Time, 64),
@@ -333,11 +376,23 @@ func newChatFix(t *testing.T, o fixOpts) *chatFix {
 	// The store's commit-boundary clock is the fixture's clock.
 	f.mem.SetNow(func() int64 { return f.clock.Now().UnixMilli() })
 	f.db = &countingStore{Store: f.mem}
-	var ids atomic.Int64
+	f.start()
+	t.Cleanup(func() {
+		f.closeServers()
+		f.chat.Close()
+		f.mgr.Close()
+	})
+	return f
+}
+
+// start builds the thread manager and the Chat over the fixture's store,
+// settings and state directory: what a hub process does when it starts.
+func (f *chatFix) start() {
+	o := f.opts
 	f.mgr = threads.New(threads.Config{
 		Store: f.db, Adapters: map[string]agent.Adapter{agent.KindClaude: claude.Adapter{}}, Runners: f.runners,
 		Now:     func() int64 { return f.clock.Now().UnixMilli() },
-		NewID:   func(p string) string { return fmt.Sprintf("%s-%04d", p, ids.Add(1)) },
+		NewID:   func(p string) string { return fmt.Sprintf("%s-%04d", p, f.ids.Add(1)) },
 		Backoff: func(int) time.Duration { return time.Millisecond },
 		// The hub's visibility rule, as OpenChat gives it.
 		Visible: func(c agent.Caller, t agent.Thread) bool { return f.chat.Visible(c, t) },
@@ -377,12 +432,25 @@ func newChatFix(t *testing.T, o fixOpts) *chatFix {
 	if !o.onePerson {
 		httpapi.AllowManyPeople(f.chat)
 	}
-	t.Cleanup(func() {
-		f.closeServers()
-		f.chat.Close()
-		f.mgr.Close()
-	})
-	return f
+}
+
+// restart stops this hub (its servers, its Chat and its manager) and starts
+// a new one over the same settings file, store and state directory, as a
+// process restart does: the settings are read again from disk, and nothing
+// kept in memory (sessions, the latch, what was verified) survives. The new
+// Chat starts its verifier with the first server a test asks for.
+func (f *chatFix) restart() {
+	f.t.Helper()
+	f.closeServers()
+	f.mu.Lock()
+	f.servers = map[ident]*httptest.Server{}
+	f.mu.Unlock()
+	require.NoError(f.t, f.chat.Close())
+	f.mgr.Close()
+	settings, err := setup.Open(f.settingsPath)
+	require.NoError(f.t, err)
+	f.settings = settings
+	f.start()
 }
 
 func (f *chatFix) closeServers() {
