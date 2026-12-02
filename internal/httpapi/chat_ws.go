@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"sync"
@@ -18,15 +19,31 @@ import (
 //
 // One socket per browser tab carries the sidebar and every thread the page
 // shows. Frames are written only by the hub's socket writer (hub.Socket).
-// The agent.Caller is built again for every incoming frame, so a role
-// change, a device removed, a session that expired or a new policy version
-// applies to the very next command on a socket that is already open. Thread
-// subscriptions are checked against the policy again when it changes, on the
-// next frame in either direction.
+// The agent.Caller is built again for every incoming frame, and again when a
+// queued command starts, so a role change, a device removed, a session that
+// expired or a new policy version applies to the very next command on a
+// socket that is already open. Thread subscriptions are checked against the
+// policy again when it changes, on the next frame in either direction.
+//
+// Subscription frames (shell.subscribe, thread.subscribe and unsubscribe,
+// ping) are handled by the read loop itself. State-changing commands run
+// beside it, at most maxCommandsInFlight at once per socket, so a command the
+// manager holds (a send waiting on a commit) never delays a stop or a
+// subscription; two commands for the same thread from one socket still run
+// one after the other, in the order they arrived.
+//
+// thread.closed carries one of three codes (agent.ClosedFrame):
+//   - not_found: the thread does not exist for this caller (missing, or one
+//     they may not see; the two are indistinguishable);
+//   - forbidden: a policy change took the thread away, or the subscription
+//     was refused because the socket already follows maxThreadSubs threads
+//     (the error then says so; subscribe has no clientId to answer with an
+//     ack);
+//   - behind: the subscription ended on the manager's side and could not be
+//     resumed here; the client resubscribes with its last seq.
 
-// ClosedLimit is the thread.closed code for a subscription refused because
-// the socket already follows maxThreadSubs threads.
-const ClosedLimit = "limit"
+// subsLimitError is the error of a subscription refused for the limit.
+var subsLimitError = fmt.Sprintf("too many subscriptions on this connection (%d)", maxThreadSubs)
 
 // chatSocket is one open /ws/chat.
 type chatSocket struct {
@@ -48,12 +65,24 @@ type chatSocket struct {
 	// What the subscriptions were last checked under (read loop only).
 	checkedGen    int64
 	checkedPolicy int64
+
+	// Commands: a lane per thread keeps one thread's commands in order;
+	// slots bounds those running at once.
+	cmdMu  sync.Mutex
+	lanes  map[string]*cmdLane
+	queued int // commands waiting in a lane or running
+	slots  chan struct{}
+}
+
+// cmdLane is the commands of one thread waiting on one socket, in arrival
+// order. One goroutine runs a lane while it has commands.
+type cmdLane struct {
+	queue []agent.ClientCommand
 }
 
 // chatSub is one thread subscription of a socket.
 type chatSub struct {
 	threadID string
-	sub      *threads.Subscription
 	stop     chan struct{} // closed when the socket ends the subscription itself
 	stopOnce sync.Once
 	done     chan struct{} // closed when its forwarder has returned
@@ -61,8 +90,20 @@ type chatSub struct {
 	// mu orders the subscription's last frame: a forwarded frame and the
 	// thread.closed that ends it are never sent out of order.
 	mu    sync.Mutex
+	sub   ThreadSubscription // replaced when the forwarder resubscribes
 	ended bool
 	gen   int64 // policy generation the forwarder last checked under
+
+	// lastSeq is the seq of the last frame forwarded (forwarder only): the
+	// cursor of an internal resubscription.
+	lastSeq int64
+}
+
+// current returns the subscription now behind cs.
+func (cs *chatSub) current() ThreadSubscription {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	return cs.sub
 }
 
 type shellWatch struct {
@@ -97,7 +138,8 @@ func (s *Server) serveChatWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, cancel := context.WithCancel(c.ctx)
-	k := &chatSocket{s: s, c: c, sock: sock, req: r, facts: f, token: sessionToken(r), ctx: ctx, cancel: cancel, subs: map[string]*chatSub{}}
+	k := &chatSocket{s: s, c: c, sock: sock, req: r, facts: f, token: sessionToken(r), ctx: ctx, cancel: cancel,
+		subs: map[string]*chatSub{}, lanes: map[string]*cmdLane{}, slots: make(chan struct{}, maxCommandsInFlight)}
 	k.run()
 }
 
@@ -165,7 +207,81 @@ func (k *chatSocket) handle(raw []byte) bool {
 	case agent.CmdOutputSubscribe, agent.CmdOutputUnsubscribe:
 		return k.send(agent.Ack{Type: agent.FrameAck, ClientID: cmd.ClientID, Code: threads.CodeInvalid, Error: "live output is not available yet"})
 	}
-	return k.send(k.do(caller, sc, cmd))
+	return k.enqueue(sc, cmd)
+}
+
+// enqueue places a state-changing command in its thread's lane, starting the
+// lane if it was idle. The read loop never waits for a command: it resolves
+// the thread (a missing or hidden one is answered at once) and goes on.
+func (k *chatSocket) enqueue(sc scope, cmd agent.ClientCommand) bool {
+	threadID, nack := k.resolve(sc, cmd)
+	if nack != nil {
+		return k.send(*nack)
+	}
+	k.cmdMu.Lock()
+	if k.queued >= maxCommandsQueued {
+		k.cmdMu.Unlock()
+		return k.send(agent.Ack{Type: agent.FrameAck, ClientID: cmd.ClientID, Code: threads.CodeBusy,
+			Error: "too many commands waiting on this connection; retry"})
+	}
+	k.queued++
+	if ln := k.lanes[threadID]; ln != nil {
+		ln.queue = append(ln.queue, cmd)
+		k.cmdMu.Unlock()
+		return true
+	}
+	ln := &cmdLane{queue: []agent.ClientCommand{cmd}}
+	k.lanes[threadID] = ln
+	k.cmdMu.Unlock()
+	k.wg.Add(1)
+	go k.runLane(threadID, ln)
+	return true
+}
+
+// runLane runs one thread's commands in order, each in a slot, until the
+// lane is empty. Once the socket is ending, what is left is dropped: there
+// is nobody to answer.
+func (k *chatSocket) runLane(threadID string, ln *cmdLane) {
+	defer k.wg.Done()
+	for {
+		k.cmdMu.Lock()
+		if len(ln.queue) == 0 {
+			delete(k.lanes, threadID)
+			k.cmdMu.Unlock()
+			return
+		}
+		cmd := ln.queue[0]
+		ln.queue = ln.queue[1:]
+		k.cmdMu.Unlock()
+
+		select {
+		case k.slots <- struct{}{}:
+			k.runCommand(cmd)
+			<-k.slots
+		case <-k.ctx.Done():
+		}
+		k.cmdMu.Lock()
+		k.queued--
+		k.cmdMu.Unlock()
+	}
+}
+
+// runCommand carries out one command with a caller built when it starts, so
+// a revocation while it waited applies to it.
+func (k *chatSocket) runCommand(cmd agent.ClientCommand) {
+	if k.ctx.Err() != nil {
+		return
+	}
+	caller, sc, err := k.s.callerOf(k.ctx, k.facts, k.token)
+	if errors.Is(err, errNoLongerMember) {
+		k.sock.Close()
+		return
+	}
+	if err != nil {
+		k.send(agent.Ack{Type: agent.FrameAck, ClientID: cmd.ClientID, Code: threads.CodeBusy, Error: "could not check who is calling; retry"})
+		return
+	}
+	k.send(k.do(caller, sc, cmd))
 }
 
 // looseClientID reads clientId from a frame that failed strict decoding, so
@@ -180,56 +296,76 @@ func looseClientID(raw []byte) string {
 	return probe.ClientID
 }
 
-// do resolves every id of a state-changing command to its thread and checks
-// the caller may see it (12 T2), then hands it to the manager.
-func (k *chatSocket) do(caller agent.Caller, sc scope, cmd agent.ClientCommand) agent.Ack {
-	nack := func(code, msg string) agent.Ack {
-		return agent.Ack{Type: agent.FrameAck, ClientID: cmd.ClientID, Code: code, Error: msg}
+// resolve finds the thread a command acts on, from every id it carries (a
+// request, a run, an item and the thread itself must all agree), and checks
+// the caller may see it (12 T2, and the visibility rule of seesOwned). A
+// non-nil Ack is the refusal; a hidden thread answers exactly as a missing
+// one, named after the id the command gave.
+func (k *chatSocket) resolve(sc scope, cmd agent.ClientCommand) (string, *agent.Ack) {
+	nack := func(code, msg string) (string, *agent.Ack) {
+		return "", &agent.Ack{Type: agent.FrameAck, ClientID: cmd.ClientID, Code: code, Error: msg}
 	}
 	st := k.c.opts.Store
 	threadID := cmd.ThreadID
+	missing := "no such thread"
 	if cmd.Type == agent.CmdRequestRespond {
+		missing = "no such request"
 		req, err := st.GetRequest(k.ctx, cmd.RequestID)
 		switch {
 		case errors.Is(err, store.ErrNotFound):
-			return nack(threads.CodeNotFound, "no such request")
+			return nack(threads.CodeNotFound, missing)
 		case err != nil:
 			return nack(threads.CodeBusy, "could not read the request; retry")
 		case threadID != "" && req.ThreadID != threadID:
-			return nack(threads.CodeNotFound, "no such request")
+			return nack(threads.CodeNotFound, missing)
 		}
 		threadID = req.ThreadID
 	}
-	if cmd.Type == agent.CmdQueueEdit && cmd.RunID != "" {
+	if cmd.RunID != "" {
+		missing = "no such run"
 		run, err := st.GetRun(k.ctx, cmd.RunID)
 		switch {
 		case errors.Is(err, store.ErrNotFound):
-			return nack(threads.CodeNotFound, "no such run")
+			return nack(threads.CodeNotFound, missing)
 		case err != nil:
 			return nack(threads.CodeBusy, "could not read the run; retry")
 		case threadID != "" && run.ThreadID != threadID:
-			return nack(threads.CodeNotFound, "no such run")
+			return nack(threads.CodeNotFound, missing)
 		}
 		threadID = run.ThreadID
+	}
+	if cmd.ItemID != "" {
+		missing = "no such item"
+		it, err := st.GetItem(k.ctx, cmd.ItemID)
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			return nack(threads.CodeNotFound, missing)
+		case err != nil:
+			return nack(threads.CodeBusy, "could not read the item; retry")
+		case threadID != "" && it.ThreadID != threadID:
+			return nack(threads.CodeNotFound, missing)
+		}
+		threadID = it.ThreadID
 	}
 	_, found, err := k.s.visibleThread(k.ctx, sc, threadID)
 	if err != nil {
 		return nack(threads.CodeBusy, "could not read the thread; retry")
 	}
 	if !found {
-		// Named after the id the command gave, so a request or run of a
-		// hidden thread answers exactly as a missing one.
-		switch {
-		case cmd.Type == agent.CmdRequestRespond:
-			return nack(threads.CodeNotFound, "no such request")
-		case cmd.Type == agent.CmdQueueEdit && cmd.RunID != "":
-			return nack(threads.CodeNotFound, "no such run")
-		}
-		return nack(threads.CodeNotFound, "no such thread")
+		return nack(threads.CodeNotFound, missing)
+	}
+	return threadID, nil
+}
+
+// do resolves the command's ids again with the caller's current scope, then
+// hands it to the manager.
+func (k *chatSocket) do(caller agent.Caller, sc scope, cmd agent.ClientCommand) agent.Ack {
+	if _, nack := k.resolve(sc, cmd); nack != nil {
+		return *nack
 	}
 	ctx, cancel := context.WithTimeout(k.ctx, commandTimeout)
 	defer cancel()
-	return k.c.opts.Manager.Do(ctx, caller, cmd)
+	return k.c.opts.Threads.Do(ctx, caller, cmd)
 }
 
 // ---- thread subscriptions ----
@@ -249,11 +385,11 @@ func (k *chatSocket) subscribe(caller agent.Caller, sc scope, cmd agent.ClientCo
 	n := len(k.subs)
 	k.mu.Unlock()
 	if n >= maxThreadSubs {
-		return k.closed(cmd.ThreadID, ClosedLimit, "a socket follows at most 32 threads")
+		return k.closed(cmd.ThreadID, closedForbidden, subsLimitError)
 	}
 	ctx, cancel := context.WithTimeout(k.ctx, commandTimeout)
 	defer cancel()
-	sub, err := k.c.opts.Manager.Subscribe(ctx, caller, cmd.ThreadID, cmd.AfterSeq)
+	sub, err := k.c.opts.Threads.Subscribe(ctx, caller, cmd.ThreadID, cmd.AfterSeq)
 	if err != nil {
 		msg := ""
 		if !errors.Is(err, threads.ErrNotFound) {
@@ -262,6 +398,9 @@ func (k *chatSocket) subscribe(caller agent.Caller, sc scope, cmd agent.ClientCo
 		return k.closed(cmd.ThreadID, threads.CodeNotFound, msg)
 	}
 	cs := &chatSub{threadID: cmd.ThreadID, sub: sub, stop: make(chan struct{}), done: make(chan struct{}), gen: k.c.gen.Load()}
+	if cmd.AfterSeq != nil {
+		cs.lastSeq = *cmd.AfterSeq
+	}
 	k.mu.Lock()
 	k.subs[cmd.ThreadID] = cs
 	k.mu.Unlock()
@@ -270,31 +409,126 @@ func (k *chatSocket) subscribe(caller agent.Caller, sc scope, cmd agent.ClientCo
 	return true
 }
 
+// The codes of thread.closed (agent.ClosedFrame).
+const (
+	closedNotFound  = threads.CodeNotFound // "not_found"
+	closedForbidden = "forbidden"
+	closedBehind    = "behind"
+)
+
 // forward moves one subscription's frames to the socket.
+//
+// threads.Subscription does not say why it ended: the subscriber fell
+// behind, or the thread's actor stopped (it is restarted on demand). Either
+// way a resubscription from the last seq forwarded resumes it, so the
+// forwarder does that once, out of the client's sight. If the thread is gone
+// or no longer visible the client is told not_found; if the resubscription
+// fails or ends again before it reached live frames, behind, and the client
+// resubscribes with its cursor.
 func (k *chatSocket) forward(cs *chatSub) {
 	defer k.wg.Done()
 	defer close(cs.done)
+	retried, live := false, false
+	frames := cs.current().Frames()
 	for {
 		select {
 		case <-cs.stop:
 			return
-		case f, ok := <-cs.sub.Frames():
+		case f, ok := <-frames:
 			if !ok {
 				select {
 				case <-cs.stop:
+					return
 				default:
-					// The manager ended it: the subscriber fell too far
-					// behind (or the thread stopped). Resubscribing with the
-					// last seq resumes it.
-					k.end(cs, "behind")
 				}
+				if !k.stillVisible(cs.threadID) {
+					k.end(cs, closedNotFound)
+					return
+				}
+				if !retried {
+					retried, live = true, false
+					if sub := k.resubscribe(cs); sub != nil {
+						frames = sub.Frames()
+						continue
+					}
+				}
+				code := closedBehind
+				if !k.stillVisible(cs.threadID) {
+					code = closedNotFound
+				}
+				k.end(cs, code)
 				return
 			}
+			seq, isLive := frameSeq(f)
 			if !k.forwardOne(cs, f) {
 				return
 			}
+			if seq > 0 {
+				cs.lastSeq = seq
+			}
+			// A resubscription counts as done once it has delivered a live
+			// frame after its catch-up; a later end may be retried again.
+			switch {
+			case isSynced(f):
+				live = true
+			case isLive && live:
+				retried = false
+			}
 		}
 	}
+}
+
+// resubscribe replaces cs's ended subscription with a new one from the last
+// seq forwarded, with a caller built now. It returns nil when that fails or
+// the subscription was ended meanwhile.
+func (k *chatSocket) resubscribe(cs *chatSub) ThreadSubscription {
+	caller, _, err := k.s.callerOf(k.ctx, k.facts, k.token)
+	if err != nil {
+		return nil
+	}
+	var after *int64
+	if cs.lastSeq > 0 {
+		v := cs.lastSeq
+		after = &v
+	}
+	ctx, cancel := context.WithTimeout(k.ctx, commandTimeout)
+	defer cancel()
+	sub, err := k.c.opts.Threads.Subscribe(ctx, caller, cs.threadID, after)
+	if err != nil {
+		return nil
+	}
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	if cs.ended {
+		sub.Close()
+		return nil
+	}
+	cs.sub = sub
+	return sub
+}
+
+// frameSeq returns the seq a subscription frame carries, and whether it is a
+// live event (rather than catch-up or a stream fragment).
+func frameSeq(f any) (seq int64, event bool) {
+	switch v := f.(type) {
+	case agent.EventFrame:
+		return v.Seq, true
+	case agent.SnapshotFrame:
+		return v.Seq, false
+	case threads.SyncedFrame:
+		return v.Seq, false
+	case agent.SyncedFrame:
+		return v.Seq, false
+	}
+	return 0, false
+}
+
+func isSynced(f any) bool {
+	switch f.(type) {
+	case threads.SyncedFrame, agent.SyncedFrame:
+		return true
+	}
+	return false
 }
 
 // forwardOne queues one frame of a subscription. Under the gate's read side
@@ -305,7 +539,7 @@ func (k *chatSocket) forwardOne(cs *chatSub, f any) bool {
 	defer k.c.gate.RUnlock()
 	if g := k.c.gen.Load(); g != cs.gen {
 		if !k.stillVisible(cs.threadID) {
-			k.end(cs, "forbidden")
+			k.end(cs, closedForbidden)
 			return false
 		}
 		cs.gen = g
@@ -334,8 +568,9 @@ func (k *chatSocket) end(cs *chatSub, code string) {
 	if first && code != "" {
 		k.closed(cs.threadID, code, "")
 	}
+	sub := cs.sub
 	cs.mu.Unlock()
-	cs.sub.Close()
+	sub.Close()
 }
 
 func (k *chatSocket) unsubscribe(threadID string) {
@@ -390,7 +625,7 @@ func (k *chatSocket) recheck(policy int64) {
 	k.mu.Unlock()
 	for _, cs := range all {
 		if !k.stillVisible(cs.threadID) {
-			k.end(cs, "forbidden")
+			k.end(cs, closedForbidden)
 		}
 	}
 }

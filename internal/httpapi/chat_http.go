@@ -204,11 +204,41 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "full access needs an enrolled device with an active session")
 		return
 	}
-	// One owner per machine account (12 T3). The account is the name given,
-	// not yet the effective OS identity: no runner reports that in this
-	// version.
+	// A name the owner already uses on a live thread would make the creation
+	// fail after the claim below; it is refused before anything is written.
+	if req.Name != "" {
+		taken, err := s.nameTaken(r.Context(), caller.Login, req.Name)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "could not read the threads")
+			return
+		}
+		if taken {
+			writeError(w, http.StatusBadRequest, "you already have an agent with that name")
+			return
+		}
+	}
+	// One owner per machine account (12 T3), keyed by the canonical machine
+	// and the EFFECTIVE OS identity there, so two names for one account are
+	// one claim. When the identity cannot be resolved nothing is created and
+	// nothing is claimed: falling back to the typed name would let a second
+	// name for an account escape its owner.
+	canon := s.canonMachine(host)
+	uid, err := s.chat.opts.Accounts.EffectiveUser(r.Context(), canon, acct)
+	if err == nil && strings.TrimSpace(uid) == "" {
+		err = errors.New("the machine reported no identity for that account")
+	}
+	if err != nil {
+		log.Printf("chat: refused a thread on %s: the account's identity is unknown: %v", canon, err)
+		writeError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	// The claim is the last step that can refuse, so every check that can
+	// fail has passed before it is written. The store has no way to release
+	// a claim; if CreateThread below still fails (a storage error, or a name
+	// taken by a concurrent request since the check above), the claim stays
+	// with this owner. That window is stated in the progress note.
 	// The holder is never told: it would name another person.
-	_, claimed, err := s.chat.opts.Store.ClaimMachineAccount(r.Context(), host, acct, caller.Login)
+	_, claimed, err := s.chat.opts.Store.ClaimMachineAccount(r.Context(), canon, uid, caller.Login)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not claim the account")
 		return
@@ -219,7 +249,7 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 	}
 	// The machine hosts an agent from now on: a worker from now on.
 	s.chat.addThreadHost(host)
-	t, err := s.chat.opts.Manager.CreateThread(r.Context(), caller, threads.ThreadSpec{
+	t, err := s.chat.opts.Threads.CreateThread(r.Context(), caller, threads.ThreadSpec{
 		Name: req.Name, Machine: host, SSHUser: acct, Cwd: req.Cwd, Agent: req.Agent, Model: req.Model, PermMode: req.PermMode,
 	})
 	switch {
@@ -234,6 +264,21 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, t)
+}
+
+// nameTaken reports whether owner already has a live thread called name, as
+// the store's uniqueness rule counts it (per owner, not archived, any case).
+func (s *Server) nameTaken(ctx context.Context, owner, name string) (bool, error) {
+	ts, err := s.chat.opts.Store.ListThreads(ctx, store.ThreadFilter{Owners: []string{owner}, IncludeSettled: true})
+	if err != nil {
+		return false, err
+	}
+	for _, t := range ts {
+		if t.Owner == owner && t.ArchivedAt == 0 && strings.EqualFold(t.Name, name) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // HistoryPage is GET /api/threads/{id}/history.

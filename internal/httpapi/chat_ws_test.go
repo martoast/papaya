@@ -271,7 +271,8 @@ func TestAtMost32ThreadSubscriptions(t *testing.T) {
 	w.send(map[string]any{"type": agent.CmdThreadSubscribe, "threadId": "t-32"})
 	fr := w.until(func(fr frame) bool { return fr.Type == agent.FrameThreadClosed })
 	require.Equal(t, "t-32", fr.ThreadID)
-	require.Equal(t, httpapi.ClosedLimit, fr.Code)
+	require.Equal(t, "forbidden", fr.Code, "the limit uses a code of the closed set")
+	require.Equal(t, "too many subscriptions on this connection (32)", fr.Error)
 
 	// The limit counts open subscriptions: one fewer makes room.
 	w.send(map[string]any{"type": agent.CmdThreadUnsubscribe, "threadId": "t-00"})

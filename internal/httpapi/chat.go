@@ -16,6 +16,7 @@ import (
 	"github.com/martoast/papaya/internal/runner"
 	"github.com/martoast/papaya/internal/store"
 	"github.com/martoast/papaya/internal/threads"
+	"github.com/martoast/papaya/internal/tsnode"
 )
 
 // Chat is the browser-facing side of Papaya chat: the person-device and
@@ -48,6 +49,10 @@ type Chat struct {
 	hostsMu    sync.Mutex
 	hostsReady bool
 	agentHosts map[string]bool
+
+	// tailnet is the last tailnet status read, to resolve machines to node
+	// ids (chat_nodes.go).
+	tailnet tailnetCache
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -88,6 +93,77 @@ type ChatOptions struct {
 	// hub's defaults (1000 frames, 8 MB).
 	SocketQueueFrames int
 	SocketQueueBytes  int64
+	// Tailnet reports the tailnet's nodes, to resolve the machines Papaya
+	// runs work on to stable node ids. Nil takes the status source of the
+	// Server the Chat is enabled on. None at all, or a failed read, makes
+	// every node a worker while any machine is configured (fail closed).
+	Tailnet Statuser
+	// TailnetTTL is how long one status read is reused. Zero means 10 s.
+	TailnetTTL time.Duration
+	// Accounts resolves the effective OS identity behind an account on a
+	// machine, the key of its owner claim (12 T3). Nil refuses every thread
+	// creation: no resolver is built into this version.
+	Accounts AccountResolver
+	// Threads, when set, is used instead of Manager for every thread
+	// operation of the routes and the socket. Tests wrap the manager in it to
+	// delay or end operations; nil adapts Manager.
+	Threads ThreadService
+}
+
+// AccountResolver finds the effective OS identity of an account on a machine
+// (docs/chat/12-review-resolutions.md T3): two names for one account must be
+// one claim, so the claim is keyed by what the machine says, not by the name
+// typed. Resolving it means running a command on the machine.
+type AccountResolver interface {
+	// EffectiveUser returns a stable identity (the uid) for sshUser on
+	// machine, or an error when it cannot be known.
+	EffectiveUser(ctx context.Context, machine, sshUser string) (uid string, err error)
+}
+
+// unresolvedAccounts is the AccountResolver of a hub built without a runner
+// client: it can resolve nothing, so no thread is created on a guessed
+// identity.
+type unresolvedAccounts struct{}
+
+func (unresolvedAccounts) EffectiveUser(_ context.Context, machine, _ string) (string, error) {
+	return "", fmt.Errorf("cannot resolve the account on %s yet", machine)
+}
+
+// ThreadSubscription is one thread subscription: frames until it ends, and
+// a way to end it. *threads.Subscription is one.
+type ThreadSubscription interface {
+	Frames() <-chan any
+	Close()
+}
+
+// ThreadService is what the chat routes and socket need from the thread
+// manager.
+type ThreadService interface {
+	CreateThread(ctx context.Context, caller agent.Caller, spec threads.ThreadSpec) (agent.Thread, error)
+	Do(ctx context.Context, caller agent.Caller, cmd agent.ClientCommand) agent.Ack
+	Subscribe(ctx context.Context, caller agent.Caller, threadID string, afterSeq *int64) (ThreadSubscription, error)
+}
+
+// NewThreadService adapts a thread manager to ThreadService.
+func NewThreadService(m *threads.Manager) ThreadService { return managerService{m} }
+
+type managerService struct{ m *threads.Manager }
+
+func (s managerService) CreateThread(ctx context.Context, c agent.Caller, spec threads.ThreadSpec) (agent.Thread, error) {
+	return s.m.CreateThread(ctx, c, spec)
+}
+
+func (s managerService) Do(ctx context.Context, c agent.Caller, cmd agent.ClientCommand) agent.Ack {
+	return s.m.Do(ctx, c, cmd)
+}
+
+func (s managerService) Subscribe(ctx context.Context, c agent.Caller, id string, after *int64) (ThreadSubscription, error) {
+	sub, err := s.m.Subscribe(ctx, c, id, after)
+	if err != nil {
+		// A nil *threads.Subscription must not become a non-nil interface.
+		return nil, err
+	}
+	return sub, nil
 }
 
 // Limits of the chat routes and socket.
@@ -102,6 +178,12 @@ const (
 	maxHistoryPage = 100
 	// commandTimeout bounds one socket command.
 	commandTimeout = 30 * time.Second
+	// maxCommandsInFlight bounds the commands one socket runs at once; the
+	// others wait their turn.
+	maxCommandsInFlight = 8
+	// maxCommandsQueued bounds the commands one socket has waiting or
+	// running; past it a command is refused as busy.
+	maxCommandsQueued = 64
 	// maxSessions bounds the person sessions kept in memory.
 	maxSessions = 256
 )
@@ -117,14 +199,27 @@ func NewChat(o ChatOptions) *Chat {
 	if o.SessionTTL <= 0 {
 		o.SessionTTL = defaultSessionTTL
 	}
+	if o.TailnetTTL <= 0 {
+		o.TailnetTTL = defaultTailnetTTL
+	}
+	if o.Accounts == nil {
+		o.Accounts = unresolvedAccounts{}
+	}
+	if o.Threads == nil && o.Manager != nil {
+		o.Threads = NewThreadService(o.Manager)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Chat{opts: o, ctx: ctx, cancel: cancel}
+	c := &Chat{opts: o, ctx: ctx, cancel: cancel}
+	c.tailnet.src = o.Tailnet
+	return c
 }
 
 // OpenChat opens the chat store at <stateDir>/chat/papaya.db, with the state
 // directory as its trusted root (never a path from a request), and starts a
-// thread manager on it with the Claude adapter. No runner client is built
-// into this version, so every thread that needs its agent fails visibly.
+// thread manager on it with the Claude adapter. Its tailnet status source is
+// the one of the Server it is enabled on. No runner client and no account
+// resolver are built into this version, so creating a thread is refused and
+// a thread that needs its agent fails visibly.
 func OpenChat(stateDir string) (*Chat, error) {
 	root, err := filepath.Abs(stateDir)
 	if err != nil {
@@ -183,8 +278,16 @@ func (c *Chat) socketStarted() bool {
 
 func (c *Chat) now() time.Time { return c.opts.Now() }
 
-// EnableChat turns on the chat routes and socket for this server.
-func (s *Server) EnableChat(c *Chat) { s.chat = c }
+// EnableChat turns on the chat routes and socket for this server. A Chat
+// built without a tailnet status source takes this server's.
+func (s *Server) EnableChat(c *Chat) {
+	c.tailnet.mu.Lock()
+	if c.tailnet.src == nil && s.status != nil {
+		c.tailnet.src = s.status
+	}
+	c.tailnet.mu.Unlock()
+	s.chat = c
+}
 
 // chatRoutes registers the chat API. Every route sits behind the tailnet
 // identity middleware and the cross-origin guard like the others.
@@ -201,33 +304,81 @@ func (s *Server) chatRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /ws/chat", s.serveChatWS)
 }
 
-// policyChanges are the existing routes whose success changes who may reach
-// a machine: saving the team, saving the machine list.
+// policyChanges are the existing routes whose success changes who may do
+// what: saving the team, saving the machine list, a machine joining itself
+// (it becomes a machine Papaya runs work on, and its account may change).
 var policyChanges = map[string]bool{
 	"PUT /api/team":           true,
 	"PUT /api/setup/machines": true,
+	"POST /api/setup/join":    true,
 }
+
+// personOnlyChanges are the policy changes that, once a person device is
+// enrolled, need a caller who may approve (12 T1: team, roles and machines
+// are authority-bearing). The join is not among them: the machine itself
+// runs it, from a shell, with no browser, and it can only add the calling
+// machine, which makes it a worker, the safe direction. Device enrolment and
+// removal check the same rule in their own handlers.
+var personOnlyChanges = map[string]bool{
+	"PUT /api/team":           true,
+	"PUT /api/setup/machines": true,
+}
+
+// errNeedsPersonDevice is the refusal of an authority-bearing change made
+// from a worker or without a live person session.
+const errNeedsPersonDevice = "this change needs an enrolled device with an active session; make it from your enrolled device"
 
 // chatPolicyBarrier makes the existing team and machine routes a policy
 // change for chat (12 T7): the change happens under the gate's write side,
 // and its success bumps the store's policy version and the in-memory
 // generation before the gate is released, so open sockets re-check their
 // subscriptions against it.
+//
+// Once a person device is enrolled, an admin's change to the team or the
+// machines also needs a caller who may approve (12 T1): a program on a
+// machine shares its person's tailnet login and must not be able to give
+// itself machines. Until the first device is enrolled the admin role alone
+// decides, as it always did, so an install that never enrols is unchanged.
 func (s *Server) chatPolicyBarrier(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !policyChanges[r.Method+" "+r.URL.Path] {
+		key := r.Method + " " + r.URL.Path
+		if !policyChanges[key] {
 			next.ServeHTTP(w, r)
 			return
 		}
 		c := s.chat
 		c.gate.Lock()
 		defer c.gate.Unlock()
+		if personOnlyChanges[key] && !s.mayChangePolicy(r) {
+			log.Printf("chat: refused %s: no approving session on an enrolled person device", key)
+			writeError(w, http.StatusForbidden, errNeedsPersonDevice)
+			return
+		}
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(sw, r)
 		if sw.status >= 200 && sw.status < 300 {
 			c.bumpLocked(r.Context())
 		}
 	})
+}
+
+// mayChangePolicy reports whether r may go on to an authority-bearing
+// change. A member is passed on, to be refused by the admin check exactly as
+// before; with no device enrolled yet, the admin check alone decides.
+func (s *Server) mayChangePolicy(r *http.Request) bool {
+	if tsnode.RoleFrom(r.Context()) == tsnode.RoleMember {
+		return true
+	}
+	st := s.store()
+	if st == nil || len(st.Devices()) == 0 {
+		return true
+	}
+	f, ok := factsOf(r)
+	if !ok {
+		return false
+	}
+	caller, _, err := s.callerOf(r.Context(), f, sessionToken(r))
+	return err == nil && caller.MayApprove(s.chat.now().UnixMilli())
 }
 
 // bumpLocked raises the policy version in the store and the generation in

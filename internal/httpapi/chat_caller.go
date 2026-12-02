@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
-	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -38,11 +37,10 @@ const sessionCookie = "papaya_chat_session"
 type connFacts struct {
 	login  string
 	member bool // the middleware matched a team member, not an admin
-	// node is the tailnet's stable id for the calling node; "" when unknown.
+	// node is the tailnet's stable id for the calling node (WhoIs); "" when
+	// unknown. Names are never used to recognise a node: they can collide
+	// across tailnets and be aliased.
 	node string
-	// names the node answers to, to find it among the machines Papaya runs
-	// work on: its MagicDNS name, its hostname and its tailnet address.
-	names []string
 }
 
 // factsOf reads the connection facts the middleware attached to r.
@@ -51,14 +49,7 @@ func factsOf(r *http.Request) (connFacts, bool) {
 	if !ok {
 		return connFacts{}, false
 	}
-	f := connFacts{login: login, member: tsnode.RoleFrom(r.Context()) == tsnode.RoleMember, node: tsnode.NodeIDFrom(r.Context())}
-	if c, ok := tsnode.CallerFrom(r.Context()); ok {
-		f.names = append(f.names, c.Name, c.Hostname)
-	}
-	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
-		f.names = append(f.names, host)
-	}
-	return f, true
+	return connFacts{login: login, member: tsnode.RoleFrom(r.Context()) == tsnode.RoleMember, node: tsnode.NodeIDFrom(r.Context())}, true
 }
 
 // errNoLongerMember: a teammate removed from the team while connected.
@@ -93,7 +84,7 @@ func (s *Server) callerOf(ctx context.Context, f connFacts, token []byte) (agent
 		return agent.Caller{}, scope{}, err
 	}
 	c := agent.Caller{Login: f.login, Admin: !f.member, Node: f.node, NodeRole: agent.NodeWorker, Policy: policy}
-	if s.personNode(f) {
+	if s.personNode(ctx, f) {
 		c.NodeRole = agent.NodePerson
 		if token != nil {
 			c.SessionExpiresAt = s.chat.sessionExpiry(token, f.login, f.node, s.chat.now())
@@ -105,7 +96,7 @@ func (s *Server) callerOf(ctx context.Context, f connFacts, token []byte) (agent
 // personNode reports whether the calling node is a person's device: its node
 // id is enrolled, and it is not a machine Papaya runs work on. A node that
 // hosts work is a worker even when someone enrolled it.
-func (s *Server) personNode(f connFacts) bool {
+func (s *Server) personNode(ctx context.Context, f connFacts) bool {
 	if f.node == "" {
 		return false
 	}
@@ -116,84 +107,34 @@ func (s *Server) personNode(f connFacts) bool {
 	if _, ok := st.Device(f.node); !ok {
 		return false
 	}
-	return !s.workerNode(f)
-}
-
-// workerNode reports whether the calling node is one Papaya runs work on: a
-// machine chosen in setup or configured in PAPAYA_HOSTS, the host of an open
-// terminal tab, or the machine of a chat thread. Names are matched leniently
-// (a shared first label is enough), which errs towards worker.
-func (s *Server) workerNode(f connFacts) bool {
-	var hosts []string
-	if st := s.store(); st != nil {
-		for _, m := range st.Get().Machines {
-			hosts = append(hosts, m.Name, m.FQDN)
-		}
-	}
-	hosts = append(hosts, s.opts.StaticHosts...)
-	if s.hub != nil {
-		for _, sess := range s.hub.ListOwners(func(string) bool { return true }) {
-			hosts = append(hosts, sess.Host)
-		}
-	}
-	hosts = append(hosts, s.chat.threadHosts(s.chat.ctx)...)
-	for _, n := range f.names {
-		for _, h := range hosts {
-			if sameHost(n, h) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// sameHost compares two names of a machine: the same name, or (neither being
-// an address) the same first label.
-func sameHost(a, b string) bool {
-	a, b = normHost(a), normHost(b)
-	if a == "" || b == "" {
-		return false
-	}
-	if a == b {
-		return true
-	}
-	if net.ParseIP(a) != nil || net.ParseIP(b) != nil {
-		return false
-	}
-	return firstLabel(a) == firstLabel(b)
-}
-
-func normHost(h string) string { return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(h), ".")) }
-
-func firstLabel(h string) string {
-	if i := strings.Index(h, "."); i > 0 {
-		return h[:i]
-	}
-	return h
+	return !s.workerNode(ctx, f)
 }
 
 // threadHosts lists the machines chat threads run on. It reads the store once
 // and then follows the threads this hub creates, the only way one is made.
-func (c *Chat) threadHosts(ctx context.Context) []string {
+// ok is false when the store could not be read: the list is then incomplete.
+func (c *Chat) threadHosts(ctx context.Context) (hosts []string, ok bool) {
 	c.hostsMu.Lock()
 	defer c.hostsMu.Unlock()
 	if !c.hostsReady {
 		ts, err := c.opts.Store.ListThreads(ctx, storeAllThreads)
 		if err != nil {
 			log.Printf("chat: list thread machines: %v", err)
-		} else {
-			c.agentHosts = map[string]bool{}
-			for _, t := range ts {
-				c.agentHosts[t.Machine] = true
-			}
-			c.hostsReady = true
+			return nil, false
 		}
+		if c.agentHosts == nil {
+			c.agentHosts = map[string]bool{}
+		}
+		for _, t := range ts {
+			c.agentHosts[t.Machine] = true
+		}
+		c.hostsReady = true
 	}
 	out := make([]string, 0, len(c.agentHosts))
 	for h := range c.agentHosts {
 		out = append(out, h)
 	}
-	return out
+	return out, true
 }
 
 func (c *Chat) addThreadHost(h string) {
@@ -336,7 +277,7 @@ func (s *Server) mintSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "forbidden")
 		return
 	}
-	if _, err := s.scopeFor(f); err != nil || !s.personNode(f) {
+	if _, err := s.scopeFor(f); err != nil || !s.personNode(r.Context(), f) {
 		log.Printf("chat: refused a person session for %s from a device that is not enrolled or hosts work", f.login)
 		writeError(w, http.StatusForbidden, "this device is not enrolled as a person's device")
 		return
@@ -393,7 +334,7 @@ func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, enrolled := st.Device(f.node)
-	v := DevicesView{Devices: st.Devices(), Self: DeviceSelf{NodeID: f.node, Enrolled: enrolled, Worker: f.node == "" || s.workerNode(f)}}
+	v := DevicesView{Devices: st.Devices(), Self: DeviceSelf{NodeID: f.node, Enrolled: enrolled, Worker: s.workerNode(r.Context(), f)}}
 	if v.Devices == nil {
 		v.Devices = []setup.Device{}
 	}
@@ -438,7 +379,7 @@ func (s *Server) enrolDevice(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case caller.MayApprove(c.now().UnixMilli()):
 		err = st.EnrollDevice(d, false)
-	case f.node != "" && nodeID == f.node && !s.workerNode(f) && len(st.Devices()) == 0:
+	case f.node != "" && nodeID == f.node && !s.workerNode(r.Context(), f) && len(st.Devices()) == 0:
 		// The bootstrap. firstOnly re-checks "no device yet" under the
 		// settings lock, so two first enrolments cannot both win.
 		err = st.EnrollDevice(d, true)

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -20,7 +21,9 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/stretchr/testify/require"
 	"tailscale.com/client/tailscale/apitype"
+	"tailscale.com/ipn/ipnstate"
 	"tailscale.com/tailcfg"
+	"tailscale.com/types/key"
 
 	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/agent/claude"
@@ -93,6 +96,8 @@ func (m manualTicker) Stop()               {}
 
 type chatFix struct {
 	t        *testing.T
+	tailnet  *fakeTailnet
+	accounts *fakeAccounts
 	mem      *memstore.Store
 	runners  *fakeRunners
 	mgr      *threads.Manager
@@ -110,6 +115,63 @@ type fixOpts struct {
 	script      func(json.RawMessage) []json.RawMessage
 	queueFrames int
 	queueBytes  int64
+	// noResolver leaves the chat with its built-in account resolver, which
+	// resolves nothing.
+	noResolver bool
+	// threads wraps the thread service the chat uses.
+	threads func(httpapi.ThreadService) httpapi.ThreadService
+}
+
+// fakeTailnet is the tailnet status: the nodes Papaya can see, by node id
+// and full name. fail makes every read fail.
+type fakeTailnet struct {
+	mu    sync.Mutex
+	nodes map[string]string // node id -> full MagicDNS name
+	fail  bool
+	reads int
+}
+
+func (t *fakeTailnet) Status(context.Context) (*ipnstate.Status, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.reads++
+	if t.fail {
+		return nil, errors.New("fake: tailnet status unavailable")
+	}
+	st := &ipnstate.Status{Peer: map[key.NodePublic]*ipnstate.PeerStatus{}}
+	for id, name := range t.nodes {
+		host, _, _ := strings.Cut(name, ".")
+		st.Peer[key.NewNode().Public()] = &ipnstate.PeerStatus{ID: tailcfg.StableNodeID(id), DNSName: name + ".", HostName: host}
+	}
+	return st, nil
+}
+
+func (t *fakeTailnet) set(id, name string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.nodes[id] = name
+}
+
+func (t *fakeTailnet) setFail(v bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.fail = v
+}
+
+// fakeAccounts resolves an account to its uid: by default the account's
+// own name prefixed with "uid-", or what same maps it to.
+type fakeAccounts struct {
+	mu   sync.Mutex
+	same map[string]string // "machine/user" -> uid
+}
+
+func (a *fakeAccounts) EffectiveUser(_ context.Context, machine, user string) (string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if uid, ok := a.same[machine+"/"+user]; ok {
+		return uid, nil
+	}
+	return "uid-" + user, nil
 }
 
 func newChatFix(t *testing.T, o fixOpts) *chatFix {
@@ -134,9 +196,17 @@ func newChatFix(t *testing.T, o fixOpts) *chatFix {
 	}
 	f := &chatFix{
 		t: t, mem: memstore.New(), runners: newFakeRunners(o.script), settings: settings,
-		clock:   &testClock{t: time.UnixMilli(1_800_000_000_000)},
-		tickers: make(chan chan time.Time, 64),
-		servers: map[ident]*httptest.Server{},
+		// Every machine of the settings is a tailnet node; so is the desk,
+		// which a test makes a machine later. Phones and tablets are not
+		// listed: they need not be, since they run no work.
+		tailnet: &fakeTailnet{nodes: map[string]string{
+			"nBox": "box.tail0000.ts.net", "nBobBox": "bobbox.tail0000.ts.net",
+			"nSpare": "spare.tail0000.ts.net", "nDesk": "desk.tail0000.ts.net",
+		}},
+		accounts: &fakeAccounts{same: map[string]string{}},
+		clock:    &testClock{t: time.UnixMilli(1_800_000_000_000)},
+		tickers:  make(chan chan time.Time, 64),
+		servers:  map[ident]*httptest.Server{},
 	}
 	var ids atomic.Int64
 	f.mgr = threads.New(threads.Config{
@@ -145,8 +215,16 @@ func newChatFix(t *testing.T, o fixOpts) *chatFix {
 		NewID:   func(p string) string { return fmt.Sprintf("%s-%04d", p, ids.Add(1)) },
 		Backoff: func(int) time.Duration { return time.Millisecond },
 	})
+	var svc httpapi.ThreadService = httpapi.NewThreadService(f.mgr)
+	if o.threads != nil {
+		svc = o.threads(svc)
+	}
+	var accounts httpapi.AccountResolver = f.accounts
+	if o.noResolver {
+		accounts = nil
+	}
 	f.chat = httpapi.NewChat(httpapi.ChatOptions{
-		Store: f.mem, Manager: f.mgr, Now: f.clock.Now,
+		Store: f.mem, Manager: f.mgr, Threads: svc, Now: f.clock.Now, Tailnet: f.tailnet, Accounts: accounts,
 		NewTicker: func(time.Duration) httpapi.Ticker {
 			c := make(chan time.Time)
 			select {

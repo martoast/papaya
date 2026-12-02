@@ -2,9 +2,12 @@ package httpapi
 
 import (
 	"context"
+	"net/netip"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"tailscale.com/ipn/ipnstate"
+	"tailscale.com/types/key"
 
 	"github.com/martoast/papaya/internal/runner"
 )
@@ -28,12 +31,30 @@ func TestTheUnavailableRunnerClientRefusesEverything(t *testing.T) {
 	require.EqualError(t, errNoRunnerClient, "the runner client is not built into this version")
 }
 
-func TestSameHostErrsTowardsWorker(t *testing.T) {
-	require.True(t, sameHost("box.tail0000.ts.net", "box"))
-	require.True(t, sameHost("BOX.", "box.other.net"))
-	require.True(t, sameHost("100.64.0.9", "100.64.0.9"))
-	require.False(t, sameHost("100.64.0.9", "100.64.0.10"))
-	require.False(t, sameHost("100.64.0.9", "100"))
-	require.False(t, sameHost("", "box"))
-	require.False(t, sameHost("phone", "box"))
+// Machines are resolved to node ids precisely: a full name only to that
+// node, an address only to the node holding it, and a bare name to every
+// node answering to it (which errs towards worker).
+func TestMachinesResolveToNodeIDs(t *testing.T) {
+	ip := func(s string) netip.Addr { return netip.MustParseAddr(s) }
+	st := &ipnstate.Status{
+		Self: &ipnstate.PeerStatus{ID: "nHub", DNSName: "hub.tail0000.ts.net.", HostName: "hub"},
+		Peer: map[key.NodePublic]*ipnstate.PeerStatus{
+			key.NewNode().Public(): {ID: "nBoxA", DNSName: "box.tail0000.ts.net.", HostName: "box", TailscaleIPs: []netip.Addr{ip("100.64.0.1")}},
+			key.NewNode().Public(): {ID: "nBoxB", DNSName: "box.tail1111.ts.net.", HostName: "box", TailscaleIPs: []netip.Addr{ip("100.64.0.2")}},
+			key.NewNode().Public(): {ID: "nLaptop", DNSName: "laptop.tail0000.ts.net.", HostName: "Work-Laptop"},
+		},
+	}
+	require.Equal(t, map[string]bool{"nBoxA": true}, nodeIDsOf(st, []string{"BOX.tail0000.ts.net."}))
+	require.Equal(t, map[string]bool{"nBoxB": true}, nodeIDsOf(st, []string{"100.64.0.2"}))
+	require.Equal(t, map[string]bool{"nBoxA": true, "nBoxB": true}, nodeIDsOf(st, []string{"box"}))
+	require.Equal(t, map[string]bool{"nLaptop": true}, nodeIDsOf(st, []string{"work-laptop"}))
+	require.Equal(t, map[string]bool{"nHub": true}, nodeIDsOf(st, []string{"hub"}))
+	require.Empty(t, nodeIDsOf(st, []string{"box.example.com", "100.64.0.9", "", "elsewhere"}))
+}
+
+// The built-in account resolver resolves nothing, and says so.
+func TestTheBuiltInAccountResolverRefuses(t *testing.T) {
+	uid, err := unresolvedAccounts{}.EffectiveUser(context.Background(), "box", "dev")
+	require.Empty(t, uid)
+	require.EqualError(t, err, "cannot resolve the account on box yet")
 }
