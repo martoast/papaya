@@ -384,7 +384,7 @@ dispose. `connection.spec.js` covers:
 
 - **Same-answer-only retries, in the responder itself** (`requests/respond.js`). While an answer's outcome is unknown, only that exact command (decision, feedback or answers) may go again, with the same client id. Anything else is refused at the send boundary, whatever the view allows; a typed decline gets its words back. A definite refusal of the earlier answer ends the wait. Tests: `requests.test.js` (changed feedback, changed decision and answers refused; the same answer with the same id; a new id after a definite refusal); `followup-ui2.spec.js` (a typed decline with different words is not sent and the words stay; the same words go with the same id and the fixture continues, zero mismatches).
 - **Confirm it is you after a temporary failure** (`requests/session.js`, `ApprovalGate.jsx`). No answer, a 5xx, 408 or 429 gives "Try again" with the reason. Any other 4xx is the hub's refusal and stays disabled. Approving stays off until a hello says "here". Tests: `requests.test.js` (network, then 503, then success); `followup-ui2.spec.js` (the same through the page: Try again twice, Deny disabled throughout, then enabled).
-- **200% browser zoom: still open** for the pilot (manual check in a real browser).
+- **200% browser zoom: closed** with the browser's own zoom (see below).
 - **The merged result, origin/chat 5505a1b**, verified from a clean worktree: 212 unit, Go fixture check ok, whole Playwright suite 223/223 on the test workstation, production build `check:dist` ok, production-build spec 1/1.
 
 ## Enrolment: Settings > Devices (contract origin/chat 002ce6c)
@@ -406,6 +406,25 @@ Tests:
   - `bad_code` in words, a rename refused with `needs_session` in the row, remove asked first, then DELETE;
   - from the approval card through enrolling, the new hello (enrol to confirm), Confirm it is you, the reconnect, the hello "here", and one approval exactly as the fixture expects;
   - 44 px controls at 390 x 844 touch.
+
+## 200% browser zoom (closed)
+
+Playwright cannot press the browser's zoom control, and the test workstation
+has no virtual display. Typing into its live desktop session was ruled out.
+But Chrome exposes its own page zoom to extensions: `chrome.tabs.setZoom(tab,
+2)` is the same zoom as Ctrl and +. `tests/chat/zoom.spec.js` loads a
+four-line unpacked extension (`tests/chat/zoom-extension/`) in a persistent
+Chromium context and sets 200% on 06, 08, 10 and 11 in a 1280 x 800 window.
+Chrome reports zoom 2, and the page sees a 640 x 400 CSS viewport at device
+pixel ratio 2, the values the earlier emulation used. For every view: no
+sideways scroll, the composer and its button in view. The chat window is
+under 640 px, so it takes its one-column layout (thread first, "‹ Chats" back).
+Results and screenshots: `docs/chat/evidence/henry2-browser-zoom/`.
+
+Observed, not changed: with a request waiting, the banner and the card are
+both on screen at this size, leaving the timeline about 110 px. Hiding the
+banner while its card is in view would give that space back; a design call
+for the owner.
 
 ## Next
 
