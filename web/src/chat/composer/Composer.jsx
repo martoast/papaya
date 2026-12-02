@@ -298,6 +298,8 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
     const onKey = (e) => {
       const req = requestRef.current
       if (!req || !requestsUi || closedRef.current || e.defaultPrevented || e.isComposing) return
+      // An open dialog anywhere (Settings, Devices, the palette) takes the keys.
+      if (document.querySelector('[data-modal], [role="dialog"][aria-modal="true"]')) return
       if (root.current?.closest('.chat-host')?.dataset.active === 'false') return
       if (e.metaKey || e.ctrlKey || e.altKey) return
       const target = e.target

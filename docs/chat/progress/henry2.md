@@ -387,6 +387,26 @@ dispose. `connection.spec.js` covers:
 - **200% browser zoom: still open** for the pilot (manual check in a real browser).
 - **The merged result, origin/chat 5505a1b**, verified from a clean worktree: 212 unit, Go fixture check ok, whole Playwright suite 223/223 on the test workstation, production build `check:dist` ok, production-build spec 1/1.
 
+## Enrolment: Settings > Devices (contract origin/chat 002ce6c)
+
+| File (under `web/src/chat/devices/`) | What it is |
+|---|---|
+| `api.js` | The hub's device routes (`GET /api/chat/devices`, `PUT`/`DELETE /api/chat/devices/{nodeId}`, `POST /api/chat/session`). A refusal's `code` is put in words: bad_code, needs_session, worker, not_self, paused, not_enrolled, forbidden; anything else keeps the hub's words. No answer, 5xx, 408 and 429 are temporary. Code shape: exactly 43 base64url characters, checked before sending; spaces and line breaks from a paste are dropped. A default label comes from the browser ("Safari on Mac"). A rename sends `{label}` only. |
+| `DevicesPanel.jsx` | This device's standing: enrolled (label), a machine that runs agents (never approves, no form), or not enrolled (the form). The form takes a label and the code from `papaya chat-enrol-code` on the Papaya host, says what is wrong with a code before sending, and shows refusals in place. After enrolling: "Enrolled as X. Next: Confirm it is you." (enrolling does not sign in). Confirm it is you mints a session, then every chat connection on the page reconnects to read its new hello (`papaya:chat-session`); a temporary failure offers Try again. The list shows label, who enrolled it and when, and "this device", with Rename (the hub's refusal in the row) and Remove (asked first). "Approvals need Papaya over HTTPS" when the page is not on HTTPS. |
+| `index.js`, `devices.css` | Opened over the page, Esc or a click outside closes, focus returns to the opener. 44 px controls on touch. Loaded only when opened. |
+| `main.js`, `index.html` | A Devices menu item for the admin, shown when the hub answers the device list (chat on). A `papaya:open-devices` event opens it from a card. |
+| `requests/ApprovalGate.jsx`, `ChatThread.jsx` | `approval: "enrol"` shows "Enrol this device" on the card, the banner and the header. |
+| `composer/Composer.jsx` | Found by the browser test and fixed: Esc that closed the panel also reached the approval keys and denied the waiting approval. Request keys now do nothing while any dialog is open. |
+
+Tests:
+- `devices.test.js`: code shape and cleaning, every refusal's words, labels, HTTPS, the routes and bodies, temporary vs refused.
+- `devices.spec.js`, against a stateful stand-in for the hub's routes:
+  - enrolling from Settings: a wrong-length code never sent, a pasted code with a line break accepted, the PUT body, no session minted by enrolling, Confirm it is you announced to the chat;
+  - `not_self` in words, and a worker device without a form;
+  - `bad_code` in words, a rename refused with `needs_session` in the row, remove asked first, then DELETE;
+  - from the approval card through enrolling, the new hello (enrol to confirm), Confirm it is you, the reconnect, the hello "here", and one approval exactly as the fixture expects;
+  - 44 px controls at 390 x 844 touch.
+
 ## Next
 
 Sol's review of U1 to U4 (df28b53), then U5 to U7.

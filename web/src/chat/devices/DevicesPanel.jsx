@@ -1,0 +1,292 @@
+// Settings > Devices: which devices may approve, and enrolling this one
+// (the enrolment step of the pilot; docs/chat/progress/henry-b7.md).
+//
+// - This device's standing: enrolled (with its label), a machine that runs
+//   agents (never approves), or not enrolled.
+// - Not enrolled: the form. A label, and the one-time code an operator gets
+//   with `papaya chat-enrol-code` on the Papaya host. The code's shape (43
+//   base64url characters) is checked before it is sent.
+// - Enrolled: "Confirm it is you" (POST /api/chat/session), then every chat
+//   connection reconnects to read its new hello. Enrolling does not sign in.
+// - The list: rename (needs an approving session) and remove, with the
+//   hub's refusal in words where it happened.
+// - Approvals need HTTPS (the session cookie is Secure): said at the top.
+
+import { useEffect, useRef, useState } from 'preact/hooks'
+import { codeProblem, defaultLabel, needsHttps } from './api.js'
+
+const when = (ms) => (ms ? new Date(ms).toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' }) : '')
+
+function EnrolForm({ api, self, onEnrolled }) {
+  const [label, setLabel] = useState(defaultLabel())
+  const [code, setCode] = useState('')
+  const [touched, setTouched] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const problem = codeProblem(code)
+  const submit = async (e) => {
+    e.preventDefault()
+    setTouched(true)
+    if (problem || busy) return
+    setBusy(true)
+    setError('')
+    try {
+      await api.enrol(self.nodeId, label.trim() || defaultLabel(), code)
+      onEnrolled()
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <form class="dev-form" onSubmit={submit}>
+      <p class="dev-note">
+        To enrol this device, run <code>papaya chat-enrol-code</code> on the Papaya host (as the user Papaya runs as) and paste the code here. It
+        works once, for 15 minutes, for your login.
+      </p>
+      <label class="dev-label" for="dev-label-input">
+        Name of this device
+      </label>
+      <input id="dev-label-input" class="lg-field dev-input" value={label} maxlength={80} onInput={(e) => setLabel(e.currentTarget.value)} />
+      <label class="dev-label" for="dev-code-input">
+        Enrolment code
+      </label>
+      <input
+        id="dev-code-input"
+        class="lg-field dev-input dev-code"
+        value={code}
+        autocomplete="off"
+        autocapitalize="off"
+        spellcheck={false}
+        aria-invalid={touched && problem ? 'true' : undefined}
+        aria-describedby="dev-code-help"
+        onInput={(e) => setCode(e.currentTarget.value)}
+        onBlur={() => setTouched(true)}
+      />
+      <p id="dev-code-help" class={touched && problem ? 'dev-error' : 'dev-hint'} role={touched && problem ? 'alert' : undefined}>
+        {touched && problem ? problem : '43 characters, letters, digits, - and _'}
+      </p>
+      {error ? (
+        <p class="dev-error" role="alert">
+          {error}
+        </p>
+      ) : null}
+      <button type="submit" class="lg-pill-btn lg-pill-primary dev-btn" disabled={busy || (touched && Boolean(problem))}>
+        {busy ? 'Enrolling…' : 'Enrol this device'}
+      </button>
+    </form>
+  )
+}
+
+function ConfirmStep({ api, onSessionMinted }) {
+  const [state, setState] = useState({ phase: 'idle', words: '' })
+  const confirm = async () => {
+    setState({ phase: 'busy', words: '' })
+    try {
+      await api.mintSession()
+      setState({ phase: 'done', words: 'Confirmed. Approving from this device is on for this session.' })
+      onSessionMinted()
+    } catch (err) {
+      setState({ phase: err.temporary ? 'retry' : 'refused', words: err.temporary ? `${err.message} Try again.` : err.message })
+    }
+  }
+  return (
+    <div class="dev-confirm">
+      {state.phase === 'done' ? (
+        <p class="dev-ok" role="status">
+          {state.words}
+        </p>
+      ) : (
+        <>
+          <button type="button" class="lg-pill-btn lg-pill-primary dev-btn" disabled={state.phase === 'busy' || state.phase === 'refused'} onClick={confirm}>
+            {state.phase === 'busy' ? 'Confirming…' : state.phase === 'retry' ? 'Try again' : 'Confirm it is you'}
+          </button>
+          <span class="dev-hint">to approve from this device</span>
+        </>
+      )}
+      {state.phase === 'retry' || state.phase === 'refused' ? (
+        <p class="dev-error" role="alert">
+          {state.words}
+        </p>
+      ) : null}
+    </div>
+  )
+}
+
+function DeviceRow({ api, device, self, onChanged }) {
+  const [mode, setMode] = useState('view') // view | rename | remove
+  const [label, setLabel] = useState(device.label)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const mine = device.nodeId === self.nodeId
+  const run = async (fn) => {
+    setBusy(true)
+    setError('')
+    try {
+      await fn()
+      setMode('view')
+      onChanged()
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <li class="dev-row" data-node={device.nodeId}>
+      {mode === 'rename' ? (
+        <form
+          class="dev-row-edit"
+          onSubmit={(e) => {
+            e.preventDefault()
+            if (label.trim()) run(() => api.relabel(device.nodeId, label.trim()))
+          }}
+        >
+          <input class="lg-field dev-input" aria-label="New name" value={label} maxlength={80} onInput={(e) => setLabel(e.currentTarget.value)} />
+          <button type="submit" class="lg-pill-btn lg-pill-primary dev-btn" disabled={busy || !label.trim()}>
+            Save
+          </button>
+          <button type="button" class="lg-pill-btn dev-btn" onClick={() => setMode('view')}>
+            Cancel
+          </button>
+        </form>
+      ) : (
+        <div class="dev-row-main">
+          <span class="dev-row-name">
+            {device.label || device.nodeId}
+            {mine ? <span class="dev-tag">this device</span> : null}
+          </span>
+          <span class="dev-row-meta">
+            enrolled{device.enrolledBy ? ` by ${device.enrolledBy}` : ''}
+            {device.enrolledAt ? ` on ${when(device.enrolledAt)}` : ''}
+          </span>
+          {mode === 'remove' ? (
+            <span class="dev-row-actions">
+              <span class="dev-hint">Remove {device.label || 'this device'}? It can no longer approve.</span>
+              <button type="button" class="lg-pill-btn dev-btn dev-danger" disabled={busy} onClick={() => run(() => api.remove(device.nodeId))}>
+                Remove
+              </button>
+              <button type="button" class="lg-pill-btn dev-btn" onClick={() => setMode('view')}>
+                Keep
+              </button>
+            </span>
+          ) : (
+            <span class="dev-row-actions">
+              <button type="button" class="lg-pill-btn dev-btn" onClick={() => setMode('rename')}>
+                Rename
+              </button>
+              <button type="button" class="lg-pill-btn dev-btn" onClick={() => setMode('remove')}>
+                Remove
+              </button>
+            </span>
+          )}
+        </div>
+      )}
+      {error ? (
+        <p class="dev-error" role="alert">
+          {error}
+        </p>
+      ) : null}
+    </li>
+  )
+}
+
+/**
+ * @param {{api: ReturnType<import('./api.js').createDevicesApi>, onClose: () => void, onSessionMinted: () => void, loc?: Location}} props
+ */
+export function DevicesPanel({ api, onClose, onSessionMinted, loc = globalThis.location }) {
+  const [view, setView] = useState({ phase: 'loading' })
+  const [justEnrolled, setJustEnrolled] = useState(false)
+  const heading = useRef(null)
+  const load = async () => {
+    try {
+      setView({ phase: 'ready', ...(await api.list()) })
+    } catch (err) {
+      setView({ phase: 'error', words: err.message, temporary: err.temporary })
+    }
+  }
+  useEffect(() => {
+    load()
+    heading.current?.focus({ preventScroll: true })
+  }, [])
+
+  const self = view.self ?? { nodeId: '', enrolled: false, worker: false }
+  const devices = Array.isArray(view.devices) ? view.devices : []
+  const mine = devices.find((d) => d.nodeId === self.nodeId)
+  return (
+    <div class="lg-sheet dev-sheet" role="dialog" aria-modal="true" aria-labelledby="dev-title">
+      <div class="dev-head">
+        <h2 id="dev-title" class="lg-sheet-title" tabIndex={-1} ref={heading}>
+          Devices
+        </h2>
+        <button type="button" class="lg-pill-btn dev-btn" onClick={onClose}>
+          Close
+        </button>
+      </div>
+      <p class="dev-note">
+        Approvals are answered only from an enrolled device: a phone or computer you use, never a machine that runs agents. Approving also needs
+        Confirm it is you on that device.
+      </p>
+      {needsHttps(loc) ? (
+        <p class="dev-warn" role="status">
+          Approvals need Papaya over HTTPS. This page is open over {String(loc?.protocol ?? '').replace(':', '').toUpperCase() || 'plain HTTP'}.
+        </p>
+      ) : null}
+      {view.phase === 'loading' ? <p class="dev-hint">Loading…</p> : null}
+      {view.phase === 'error' ? (
+        <p class="dev-error" role="alert">
+          {view.words}{' '}
+          {view.temporary ? (
+            <button type="button" class="lg-pill-btn dev-btn" onClick={load}>
+              Try again
+            </button>
+          ) : null}
+        </p>
+      ) : null}
+      {view.phase === 'ready' ? (
+        <>
+          <section class="dev-section" aria-labelledby="dev-self">
+            <h3 id="dev-self" class="dev-section-title">
+              This device
+            </h3>
+            {self.worker ? (
+              <p class="dev-note">This device runs agents (it is a machine in Papaya), so it can never approve.</p>
+            ) : self.enrolled ? (
+              <>
+                <p class="dev-note">
+                  {justEnrolled ? 'Enrolled as ' : 'Enrolled as '}
+                  <strong>{mine?.label || 'this device'}</strong>.{justEnrolled ? ' Next: Confirm it is you.' : ''}
+                </p>
+                <ConfirmStep api={api} onSessionMinted={onSessionMinted} />
+              </>
+            ) : (
+              <EnrolForm
+                api={api}
+                self={self}
+                onEnrolled={() => {
+                  setJustEnrolled(true)
+                  load()
+                }}
+              />
+            )}
+          </section>
+          <section class="dev-section" aria-labelledby="dev-list">
+            <h3 id="dev-list" class="dev-section-title">
+              Enrolled devices
+            </h3>
+            {devices.length ? (
+              <ul class="dev-list">
+                {devices.map((d) => (
+                  <DeviceRow key={d.nodeId} api={api} device={d} self={self} onChanged={load} />
+                ))}
+              </ul>
+            ) : (
+              <p class="dev-hint">No device is enrolled yet.</p>
+            )}
+          </section>
+        </>
+      ) : null}
+    </div>
+  )
+}

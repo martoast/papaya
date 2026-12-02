@@ -40,7 +40,14 @@ function sharedDrafts() {
   return drafts
 }
 
-const attached = new WeakMap() // socket -> { store, holders: Map<threadId, count> }
+const attached = new WeakMap()
+const connections = new Set()
+
+// A person session minted elsewhere on the page (Settings > Devices) reaches
+// no open socket: every chat connection reconnects to read its new hello.
+globalThis.addEventListener?.('papaya:chat-session', () => {
+  for (const c of connections) c.refresh()
+}) // socket -> { store, holders: Map<threadId, count> }
 
 function attach(socket) {
   let entry = attached.get(socket)
@@ -73,6 +80,7 @@ function attach(socket) {
       // One reconnect owner per socket, on the page's shared policy (connection.js).
       connection: createConnection({ socket, reachability }),
     }
+    connections.add(entry.connection)
     // "Confirm it is you": mint a person session, then reconnect for a new hello.
     entry.session = createSessionConfirm({ connection: entry.connection, socket })
     attached.set(socket, entry)

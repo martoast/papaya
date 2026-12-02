@@ -36,6 +36,17 @@ export function ApprovalGate({ approval, session, compact = false }) {
       </span>
     )
   }
+  if (approval === 'enrol') {
+    // This device is not enrolled but could be, and the caller may enrol it.
+    return (
+      <span class={compact ? 'chat-gate chat-gate-compact' : 'chat-gate'}>
+        <button type="button" class="chat-btn chat-btn-primary chat-enrol" onClick={() => document.dispatchEvent(new CustomEvent('papaya:open-devices'))}>
+          Enrol this device
+        </button>
+        {compact ? null : <span class="chat-meta">to approve from it</span>}
+      </span>
+    )
+  }
   if (compact) return null
   return <p class="chat-meta chat-req-elsewhere">{approval === 'paused' ? APPROVALS_PAUSED : APPROVE_ELSEWHERE}</p>
 }
