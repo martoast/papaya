@@ -138,7 +138,7 @@ func (s *subscriber) emit(f runner.RunnerFrame) bool {
 		return false
 	}
 	overFrames := len(s.queue) >= s.maxFrames
-	overBytes := s.maxBytes > 0 && len(s.queue) > 0 && s.queuedBytes+size > s.maxBytes
+	overBytes := s.maxBytes > 0 && len(s.queue) >= 4 && s.queuedBytes+size > s.maxBytes
 	tooLarge := size > runner.MaxLineBytes+4096
 	if overFrames || overBytes || tooLarge {
 		s.stalled = true
