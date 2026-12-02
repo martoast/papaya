@@ -298,3 +298,198 @@ Made by Henry on `chat`, announced to the team:
 2. **Mark machines as person or worker** (T1). The machines that run agents
    become workers and cannot approve. Approving from a phone is the
    recommended setup; passkeys cover a desktop that also runs agents.
+
+## Part 3: second round
+
+The reviewer checked Parts 1 and 2 (`reviews/sol-resolutions-check.md`) and
+accepted R3, R5, R7, T2 and T5. For the nine still open, the decisions below
+complete the earlier ones.
+
+### R1 (completed). What an acknowledgement means, and unknown outcomes
+
+- The runner's order for one write is fixed: append the line to its log and
+  flush it to disk; then write it to the agent's stdin; then send `ack`.
+  **An ack means: durably logged and fully written to that process's stdin.**
+  It does not mean the agent acted on it.
+- Every write names its recipient: `{id, line, proc}` where `proc` is the
+  agent process instance the hub believes is running (a counter the runner
+  increments each time it starts the agent, reported in `hello` and `state`).
+  The runner refuses a write for another instance with `err stale_process`.
+- The log line for a write records `{id, proc, state: "logged"}` and, after
+  the stdin write completes, a second line `{id, state: "written"}`. Write-id
+  dedupe reads both back after a runner restart.
+- Outbox states: `pending`, `sent` (acked), `undeliverable` (refused as
+  stale, or the process ended while the row was still pending), and
+  **`unknown`**: the runner logged the line but there is no "written" record
+  and the process has since ended or the runner restarted.
+- **An `unknown` or `undeliverable` side effect is never re-sent to a new
+  process automatically.** The thread shows it ("Your approval may not have
+  reached the agent"), and reconciliation uses what the new process reports:
+  a resumed agent that lists the request as pending gets a fresh card; one
+  that does not, the request is closed as stale.
+- Tests cover a crash at each boundary: before log, after log, mid-write,
+  after write before ack, after ack before the hub records it.
+
+### R2 (completed). A consistent snapshot, the history call, and the overlay
+
+- A subscribe reads the watermark `W` and the snapshot **in one read
+  transaction**, so the projection is exactly the state at `W`.
+- The catch-up buffer for live events is bounded (256 events or 2 MB). If it
+  overflows before `synced`, the subscribe restarts from a new snapshot.
+- History: `GET /api/threads/{id}/history?cursor=<opaque>&limit=<n≤100>` →
+  `{items, nextCursor}`. The cursor is produced by the hub, encodes thread id
+  and `(pos, id)`, and is rejected for any other thread.
+- Stream overlay rules in the browser: a `thread.stream` frame is applied
+  only if no committed item with that id exists and its `rev` is higher than
+  the last seen; a committed item removes the overlay for its id for good;
+  every overlay is discarded on reconnect and on `thread.snapshot`.
+
+### R4 (completed). Open first, then check what was opened
+
+- A file is fetched by the runner (`papaya-runner fetch`), not by a shell
+  script: it opens the path with no-follow on the final component, then
+  resolves the opened descriptor's real path (`/proc/self/fd` on Linux,
+  `F_GETPATH` on macOS) and checks **that** against the real path of the
+  allowed root. It serves only regular files. Where neither mechanism exists
+  the fetch is refused.
+- The allowed roots for a thread are fixed when the thread is created: its
+  folder (or worktree) and its attachments directory, stored on the hub. An
+  agent cannot widen them.
+- Live output tails use the same call, with one extra root: the agent's own
+  task-output directory for that session.
+- Test: swap a file for a symlink between check and read; the fetch must fail
+  or serve the original.
+
+### R6 (completed). Idle eligibility is a state the runner owns
+
+- The runner keeps `eligible` (bool) and `since`. `idle_ok: true` sets it;
+  **any write accepted from the hub, and any line from the agent, clears
+  it** before that write or line is processed. Only a new `idle_ok: true`
+  sets it again.
+- Close and accept-write are serialized by one lock: a write that arrives
+  while a close is in progress gets `err closing`, and the hub starts a new
+  runner.
+- Tests with a fake clock: a disconnect between `idle_ok` and a dispatch; an
+  agent that speaks after a true hint; a write racing the close.
+
+### T1 (completed). Enrolment, and no approvals from mixed machines yet
+
+- A machine acts as a person's device only if **enrolled**: an admin, from an
+  already enrolled device, adds its stable tailnet node id. Unknown machines,
+  and any machine that hosts a Papaya agent, are workers. The first device is
+  enrolled at setup, from the sign-in link flow.
+- Worker denial is checked on every authority-bearing HTTP route and socket
+  command: approvals, plans, raising a mode **including a switch into full
+  access or the use of a thread already in it by a new sender**, "always
+  allow", team, roles, sharing, enrolment.
+- A role change or session expiry takes effect on open sockets through the
+  revocation barrier (T7).
+- **Machines that are both a desk and an agent host cannot approve in v1.**
+  Approvals come from an enrolled device that runs no agents (in practice a
+  phone or a laptop). Passkey sessions alone are not enough there, as the
+  reviewer notes: a program that can drive the browser can use the session.
+  Approval from such machines waits for action-bound verification (a passkey
+  touch per approval, naming the action) and is a later feature.
+- Person sessions on enrolled devices: a short-lived, Secure, HttpOnly,
+  SameSite cookie bound to the node id, minted only for a verified Origin.
+
+Consequence for the owner's setup: the desktop that also runs an agent shows
+approval cards but answers them from the phone, until action-bound passkeys
+exist. This is stated on the setup screen.
+
+### T3 (completed). The account claim covers terminals too
+
+- The claim is on the canonical machine id and the **effective OS identity**
+  (resolved by running `id -u` there once, so two names for one account are
+  one claim). It is taken atomically (a unique row), and it covers every way
+  Papaya executes there: chat threads and terminal tabs alike. A second owner
+  asking for the same identity is refused with the reason.
+- Existing terminal tabs at the time the feature ships seed the claims.
+- A teammate-controlled machine is `untrusted` by default. The restrictions
+  (no admin privileged threads, no imports, no private attachments) are
+  enforced at launch, resume, import and attachment delivery.
+- On a trusted shared machine the runner checks its own directories are mode
+  700 and owned by the effective user before starting, and refuses otherwise.
+
+### T4 (completed). The tool channel is inherited, not found
+
+- The agent's tool server is not reached through a path anyone can open. The
+  runner creates a connected socket pair before starting the agent and passes
+  one end to the agent's process environment as an inherited descriptor;
+  `papaya-runner mcp --fd N` speaks MCP over it. There is no listening socket
+  for tools, so another thread under the same user cannot connect and claim
+  to be this one.
+- The hub binds every tool call to the verified machine, the attach
+  connection, the runner instance, the thread and the writer generation. The
+  thread id is taken from that binding, never from the call.
+- Tool calls and runner control are separate frame kinds with separate
+  handling; a tool call can never produce a control operation.
+- At most 8 tool calls in flight per thread, each with a deadline. On detach
+  or restart, in-flight calls fail with a clear error; **a call that changes
+  something is never retried by the runner or hub**, only by the agent with
+  the same `requestKey`.
+- Where the inherited descriptor cannot be arranged for an agent kind, that
+  kind gets no Papaya tools.
+- Phase 0b verifies with the real CLI: a stdio MCP server discovered through
+  `mcp_set_servers`, one round trip.
+
+### T6 (completed). One decision transaction
+
+Answering a request is a single transaction that reads the stored request
+(kind, pending state, the exact action shown, run and process instance) and
+the current policy version, checks the caller against them, writes the
+resolution, the audit row and the outbox row. Policy is checked again when
+the outbox row is handed to the runner. A request that is stale, cancelled or
+whose delivery is `unknown` shows that state on its card.
+
+### T7 (completed). The order of a revocation
+
+1. The policy change and the new version are committed.
+2. A hub-wide generation counter is raised in memory before the commit
+   returns; socket writers and runner writers compare it at the moment of
+   hand-off, after their own checks, so a check made under the old version
+   cannot deliver.
+3. Cancellations for affected queued work are written as durable rows in the
+   same transaction as step 1 and re-applied on restart or reattach until
+   confirmed.
+4. Work started by a removed person is stopped even where the machine is
+   still granted to someone else. What already crossed the boundary (a frame
+   delivered, a command run) is not recalled; the audit shows it.
+
+Role changes go through the same path.
+
+## Orchestration (document 13)
+
+The reviewer's findings on agents that start agents
+(`reviews/sol-orchestration-review.md`) are accepted in full and override
+document 13 where they differ:
+
+- The six open questions are decided as the reviewer answered them: a running
+  team changes by an approved **revision**; a member settles when its
+  deliverable is recorded; **every start is approved** in the first release;
+  policy is enforced on **effects across the tree**, not by audit; budgets
+  are starts, concurrency, wall time and turns; a person may brief a member
+  directly and the lead is told.
+- A proposal is resolved on the hub to stable machine, account and workspace
+  ids and explicit allowed operations, as the intersection of the lead's
+  grant, the member's role and the machine's policy. A configuration the
+  adapter cannot constrain is refused, including unmanaged terminal bridges.
+- Writers cannot merge. Merge, publish and export are protected operations
+  checked at the destination, and a review approval binds the exact revision.
+- Capacity and cumulative starts and turns are reserved atomically per tree
+  and account before provisioning; failed attempts count; deadlines are
+  enforced by the runner as well as the hub.
+- A team proposal is allowed only inside an explicit human request to
+  orchestrate for the current task. Briefs, context and templates are shown
+  exactly as transmitted, with provenance; templates carry no grant.
+- Team state lives apart from the lead. If the lead is lost, starts and wakes
+  freeze. Stop cancels queued starts and stops every descendant, and
+  unreachable members stay listed until confirmed stopped.
+- An approval is for one immutable revision, single use, time-bounded, from an
+  enrolled person device, with at most one pending card per task.
+- **First release**: one supervised helper on an allowed machine. **Then** a
+  single card for a fixed same-owner team on two trusted machines: the
+  existing lead, one bounded implementer, one read-only reviewer. Nothing of
+  this is in the first chat pilot, and none of it is built until approval
+  identity (T1), runner identity (T4), durable delivery (R1) and revocation
+  (T7) are implemented and accepted.
