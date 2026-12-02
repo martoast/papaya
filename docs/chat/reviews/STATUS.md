@@ -18,7 +18,7 @@ QA tracking starts at `7063cc1`. States track package review progress, including
 | U1 | changes requested |
 | U2 | changes requested |
 | U3 | changes requested |
-| U4 | not started |
+| U4 | changes requested |
 | U5 | not started |
 | U6 | not started |
 | U7 | not started |
@@ -71,3 +71,5 @@ B6 `368de05` remains under changes requested. One blocker remains: Fatal and mod
 B4 merged in `53f965e`. Integration evidence reports passing build, vet, store, agent, SSH, hub and architecture checks. The database trusted root must come from deployment settings. B2 is pending a revised SHA. B6 `368de05` remains [changes requested](chat-core-b6-368de05.md).
 
 B2 runner-only `a3821e4` is accepted. Linux runner checks and a Darwin arm64 cross-build passed as reported, with no Darwin runtime evidence. The B2/B6 live-runner gate remains open.
+
+UI head `df28b53` (U1–U4) remains under changes requested. Remaining blockers are unknown-send reconciliation, closed-thread mutation controls, and composer promises for unavailable approval and plan behavior.
