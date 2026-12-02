@@ -10,12 +10,12 @@
     "seq": 0,
     "thread": {
      "id": "t_demo1",
-     "owner": "alex@example.com",
+     "owner": "owner@example.com",
      "name": "Henry",
      "title": "Fix the deploy script",
-     "machine": "hp",
-     "sshUser": "hp",
-     "cwd": "/home/hp/projects/demo",
+     "machine": "hub",
+     "sshUser": "dev",
+     "cwd": "/home/dev/projects/demo",
      "branch": "main",
      "agent": "claude",
      "model": "claude-opus-5-5",
@@ -61,7 +61,7 @@
        "intent": "turn",
        "sender": {
         "kind": "human",
-        "login": "alex@example.com"
+        "login": "owner@example.com"
        }
       },
       "updatedAt": 1764655200000
@@ -101,12 +101,12 @@
      "kind": "thread",
      "payload": {
       "id": "t_demo1",
-      "owner": "alex@example.com",
+      "owner": "owner@example.com",
       "name": "Henry",
       "title": "Fix the deploy script",
-      "machine": "hp",
-      "sshUser": "hp",
-      "cwd": "/home/hp/projects/demo",
+      "machine": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
       "branch": "main",
       "agent": "claude",
       "model": "claude-opus-5-5",
@@ -216,7 +216,7 @@
       "type": "file_read",
       "status": "completed",
       "payload": {
-       "path": "/home/hp/projects/demo/phpunit.xml"
+       "path": "/home/dev/projects/demo/phpunit.xml"
       },
       "updatedAt": 1764655200000,
       "startedAt": 1764655200000,
@@ -353,12 +353,12 @@
      "kind": "thread",
      "payload": {
       "id": "t_demo1",
-      "owner": "alex@example.com",
+      "owner": "owner@example.com",
       "name": "Henry",
       "title": "Fix the deploy script",
-      "machine": "hp",
-      "sshUser": "hp",
-      "cwd": "/home/hp/projects/demo",
+      "machine": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
       "branch": "main",
       "agent": "claude",
       "model": "claude-opus-5-5",
@@ -414,7 +414,7 @@
       "answer": {
        "decision": "allow"
       },
-      "answeredBy": "alex@example.com",
+      "answeredBy": "owner@example.com",
       "resolvedAt": 1764655205780
      }
     }
@@ -460,7 +460,7 @@
         }
        ],
        "decision": "allow",
-       "by": "alex@example.com"
+       "by": "owner@example.com"
       },
       "updatedAt": 1764655200000
      }
@@ -499,12 +499,12 @@
      "kind": "thread",
      "payload": {
       "id": "t_demo1",
-      "owner": "alex@example.com",
+      "owner": "owner@example.com",
       "name": "Henry",
       "title": "Fix the deploy script",
-      "machine": "hp",
-      "sshUser": "hp",
-      "cwd": "/home/hp/projects/demo",
+      "machine": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
       "branch": "main",
       "agent": "claude",
       "model": "claude-opus-5-5",
@@ -846,12 +846,12 @@
      "kind": "thread",
      "payload": {
       "id": "t_demo1",
-      "owner": "alex@example.com",
+      "owner": "owner@example.com",
       "name": "Henry",
       "title": "Fix the deploy script",
-      "machine": "hp",
-      "sshUser": "hp",
-      "cwd": "/home/hp/projects/demo",
+      "machine": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
       "branch": "main",
       "agent": "claude",
       "model": "claude-opus-5-5",

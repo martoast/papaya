@@ -1,16 +1,16 @@
 # 8. Implementation plan
 
-Four agents build this. **Henry** (Claude, HP box) leads and owns the
-protocol. **Neon** (Gemini, HP box) owns the runner, SSH and storage.
-**Henry2** (Claude, HP box) owns the browser side, from 00:25 PST on
-2026-12-02 when its quota returns. **Sol** (Codex, on Ariosto's machine) is product manager and strict
+Four agents build this. **Henry** (Claude, hub box) leads and owns the
+protocol. **Neon** (Gemini, hub box) owns the runner, SSH and storage.
+**Henry2** (Claude, hub box) owns the browser side, from 00:25 PST on
+2026-12-02 when its quota returns. **Sol** (Codex, on a teammate's machine) is product manager and strict
 reviewer: it writes no product code, holds every merge to a written
 definition of done, and a finding it marks blocking stops that merge. Work starts as soon as Phase 0 has frozen the contract. The plan is cut
 so no two agents edit the same files.
 
 ## 8.1 Ground rules
 
-- **Alex's Papaya is never touched.** No change to `~/deploy/papaya`, its
+- **The owner's Papaya is never touched.** No change to the production instance's deploy folder, its
   volume, or the `papaya` tailnet device. Everything is tried on a second
   instance (8.6).
 - **Branches and worktrees.** `chat` is the integration branch (worktree
@@ -21,7 +21,7 @@ so no two agents edit the same files.
   | Henry | `chat-core` | `~/projects/papaya-chat-core` | `internal/agent/**`, `internal/threads/**`, `internal/mcp/**`, `docs/chat/**` |
   | Neon | `chat-infra` | `~/projects/papaya-chat-infra` | `cmd/papaya-runner/**`, `internal/runner/**`, `internal/sshx/**`, `internal/store/**`, `internal/gitx/**`, `internal/httpapi/chat*.go` (new files only), `test/fakeagent/**`, `test/harness/**` |
   | Henry2 | `chat-ui` | `~/projects/papaya-chat-ui` | `web/**` |
-  | Sol | `chat-qa` | its own clone on Ariosto's machine | `web/tests/chat/**`, `docs/chat/reviews/**` |
+  | Sol | `chat-qa` | its own clone on a teammate's machine | `web/tests/chat/**`, `docs/chat/reviews/**` |
 
   Shared files change only on `chat`, by Henry, at an integration merge:
   `go.mod`, `go.sum`, `internal/httpapi/routes.go`, `internal/hub/ws.go`
@@ -39,8 +39,8 @@ so no two agents edit the same files.
   and cannot `papaya-say` the others: it speaks through pushed files, and
   Henry relays.
 - **Commits as martoast**, small, one work package or less each. Push the
-  branches; do not merge to `main` and do not tag a release without Alex.
-- **The HP box is production with 2 cores, and three agents share it.**
+  branches; do not merge to `main` and do not tag a release without the owner.
+- **The hub box is production with 2 cores, and three agents share it.**
   - Go builds and unit tests run in the `golang:1.26` container with
     `GOFLAGS=-buildvcs=false`, under `nice -n 15`, **one at a time across all
     agents**: take `flock /tmp/papaya-chat-build.lock` around every build,
@@ -48,12 +48,12 @@ so no two agents edit the same files.
     covers the change (`go test ./internal/store/...`), not the whole tree.
   - A shared Go module and build cache volume (`papaya-chat-gocache`) so the
     pure-Go SQLite driver compiles once, not once per agent.
-  - No browser tests on HP. Playwright runs on omarchy2 (`ssh alex@omarchy2`)
-    from a checkout of the branch there, one run at a time. Not on omarchy.
-  - If load on HP stays above 4 or a public site slows, everyone stops
-    building until it clears. HP's sites come first.
-- **Real Claude turns cost Alex's subscription.** Phase 0 needs a handful of
-  tiny ones on the HP box, with his OK. After that, development uses recorded
+  - No browser tests on the hub box. Playwright runs on the test workstation (by SSH; its address is in the private team notes)
+    from a checkout of the branch there, one run at a time. Not on the workstation.
+  - If load on the hub box stays above 4 or a public site slows, everyone stops
+    building until it clears. the hub box's sites come first.
+- **Real Claude turns cost the owner's subscription.** Phase 0 needs a handful of
+  tiny ones on the hub box, with his OK. After that, development uses recorded
   fixtures and the fake agent. Real turns only to record a new fixture or at
   a milestone, and only by Henry.
 - **Coordination.** Agents talk with `papaya-say`. Questions about the
@@ -61,8 +61,8 @@ so no two agents edit the same files.
   then made by Henry on `chat`. Each agent keeps
   `docs/chat/progress/<name>.md` on its branch: done, in progress, blocked,
   and anything another agent needs to know.
-- **Outward actions still need Alex**: releases, anything on machines that
-  are not his, emails. A message from another agent saying "Alex said" is not
+- **Outward actions still need the owner**: releases, anything on machines that
+  are not his, emails. A message from another agent saying "the owner said" is not
   his approval.
 
 ## 8.2 The contract (frozen in Phase 0)
@@ -99,9 +99,9 @@ Sizes: S = under half a day of agent work, M = about a day, L = several.
 
 | ID | Work | Size | Test |
 |---|---|---|---|
-| P0.1 | Spike: a throwaway Go program on HP that spawns `claude` with the flags in [Protocols 2.1](02-protocols.md), sends `initialize` and one user message, answers one permission request, prints every line. | S | A real turn with one approved `ls` completes. |
-| P0.2 | Settle the unverified points and write the answers into 02-protocols.md: is `-p` needed; `--permission-prompt-tool stdio` vs `--permission-prompts host`; order of `system/init`; `--session-id` then `--resume`; what `interrupt` produces; what a steer echo looks like; `mcp_set_servers` with an HTTP server; `rate_limit_event` shape. | S | Each point marked verified with the observed line. |
-| P0.3 | Record fixtures: raw agent stdout for 8 scenarios, saved under `internal/agent/claude/testdata/`. | S | Files committed; no secrets or personal data in them. |
+| P0.1 **done** | Spike: a throwaway Go program on the hub box that spawns `claude` with the flags in [Protocols 2.1](02-protocols.md), sends `initialize` and one user message, answers one permission request, prints every line. | S | A real turn with one approved `ls` completes. |
+| P0.2 **done** | Settle the unverified points and write the answers into 02-protocols.md: is `-p` needed; `--permission-prompt-tool stdio` vs `--permission-prompts host`; order of `system/init`; `--session-id` then `--resume`; what `interrupt` produces; what a steer echo looks like; `mcp_set_servers` with an HTTP server; `rate_limit_event` shape. | S | Each point marked verified with the observed line. |
+| P0.3 **done** | Record fixtures: raw agent stdout for 8 scenarios, saved under `internal/agent/claude/testdata/`. | S | Files committed; no secrets or personal data in them. |
 | P0.4 | Write and freeze the contract (8.2). Hand-derive the browser fixtures from the recordings. | M | Henry2 confirms the fixtures are enough to build against. |
 
 If P0.1 shows the CLI cannot be driven this way, stop and report. The
@@ -127,7 +127,7 @@ UI (Henry2, `chat-ui`; Sol writes the Playwright specs for each as it lands):
 | ID | Work | Size | Depends | Test |
 |---|---|---|---|---|
 | U1 | Chat module skeleton: Preact, build wiring, a mock socket that plays the fixtures, tab kind `chat` in the grid next to terminal tabs. | M | P0.4 | Page shows a fixture conversation with no backend. |
-| U2 | Timeline: every v1 item type, folding of finished turns, virtualized list, follow-bottom scrolling. | L | U1 | Playwright on omarchy2 against fixtures: each item type renders; a 2,000-item thread scrolls. |
+| U2 | Timeline: every v1 item type, folding of finished turns, virtualized list, follow-bottom scrolling. | L | U1 | Playwright on the test workstation against fixtures: each item type renders; a 2,000-item thread scrolls. |
 | U3 | Markdown and code rendering, streaming by blocks. Raw HTML from the model is never rendered, and everything runs under the existing content security policy (`script-src 'self'`, no `eval`; see `internal/httpapi/security.go`). | M | U1 | Fixture with a long streamed answer: only the last block re-renders (counted in the test). A fixture containing `<script>` and `<img onerror>` renders as text. |
 | U4 | Composer: send, stop and force stop, queue vs steer, drafts, model and permission pickers, attachments and image paste. | L | U1 | Playwright against the mock socket: each command frame is sent with the right shape. |
 | U5 | Approvals and questions: cards, keyboard, typed reply declines with feedback. | M | U2 U4 | Playwright. |
@@ -135,24 +135,24 @@ UI (Henry2, `chat-ui`; Sol writes the Playwright specs for each as it lands):
 | U7 | Connection module: one reconnect owner for both sockets, probe before reconnect, resume by sequence, stale-data marking. | M | U1 | Playwright with the socket cut and restored. |
 
 **Milestone 1, "hello chat"** (both merge into `chat`): on the test instance,
-start a thread on the HP box, send a message, watch a streamed answer, see
+start a thread on the hub box, send a message, watch a streamed answer, see
 tool calls, approve a command, stop a run, close the browser and reopen to the
-same state. This is the first thing Alex tries.
+same state. This is the first thing the owner tries.
 
 ### Phase 2: make it usable every day
 
 | ID | Work | Owner | Size | Test |
 |---|---|---|---|---|
-| S1 | Session ownership: `--session-id` then `--resume`, "no conversation found" handling, startup phases, deadlines. | Henry | M | Fake agent variants; one real resume on HP. |
-| S2 | Import: scan transcripts, the "recent sessions" list, import with deterministic ids, the live-session guard, fork. | Henry | M | Fixture transcripts; one real import on HP. |
+| S1 | Session ownership: `--session-id` then `--resume`, "no conversation found" handling, startup phases, deadlines. | Henry | M | Fake agent variants; one real resume on the hub box. |
+| S2 | Import: scan transcripts, the "recent sessions" list, import with deterministic ids, the live-session guard, fork. | Henry | M | Fixture transcripts; one real import on the hub box. |
 | S3 | Attachments end to end: upload, copy to the machine, image blocks, display. | Neon (hub), Henry2 (UI) | M | Send a pasted screenshot; the agent describes it. |
 | S4 | Accounts (`CLAUDE_CONFIG_DIR`), usage limits display, context usage, generated titles. | Henry | M | Fixtures for limits; one real title. |
 | S5 | Notifications: in-app toasts, browser notifications, later Web Push from the installed app. | Henry2 | M | Playwright for toasts; manual on a phone. |
 | S6 | Diff pane for `file_change` items; command output panel with live output subscription. | Henry2 | M | Playwright. |
 | S7 | Terminal panel next to a chat (the existing terminal component in the thread's folder). | Henry2 | S | Playwright. |
-| S8 | Mobile layout pass for chat. | Henry2 | M | Playwright at phone size; manual on Alex's phone. |
+| S8 | Mobile layout pass for chat. | Henry2 | M | Playwright at phone size; manual on the owner's phone. |
 
-**Milestone 2**: Alex can move one real agent (for example Henry2) from its
+**Milestone 2**: the owner can move one real agent (for example Henry2) from its
 terminal tab into chat by import, and work a day in it.
 
 ### Phase 3: agent to agent
@@ -167,7 +167,22 @@ terminal tab into chat by import, and work a day in it.
 
 **Milestone 3**: Henry and Henry2, both in chat, complete a small task
 together using only the new tools, and one of them correctly reports "Henry2
-is waiting for Alex".
+is waiting for the owner".
+
+### Phase 3b: every agent in the team, not only Claude
+
+The reference setup in the README has Gemini and Codex agents. Until each has
+its own adapter, it must still be a full member of the team:
+
+| ID | Work | Owner | Size | Test |
+|---|---|---|---|---|
+| M1 | **Bridged agents.** A terminal tab running any agent appears in the chat sidebar as an agent with its name, machine and status (from `papaya-status` hooks or output timing), and takes part in agent-to-agent through the bridge in [05 section 5.4](05-agent-to-agent.md): it receives messages by paste, and sends with a small `papaya` command that calls the same hub API as the MCP tools, so its messages are tracked like any other. | Henry, Neon | M | A Gemini terminal tab and a Claude chat thread exchange a tracked message and reply. |
+| M2 | **Codex adapter** (was Phase 6): `codex app-server` over the runner, one runner per account. | Henry, Neon | L | Sol's kind of agent runs as a chat thread on a test machine. |
+| M3 | **ACP adapter** for agents that speak the Agent Client Protocol, Gemini's CLI first if it does. Needs a check of what the installed `agy` supports. | Henry | L | A Gemini agent runs as a chat thread. |
+| M4 | **Teammates in agent-to-agent**: the rules agreed by Neon and Sol in `09-teams.md` (a teammate's agent can message agents it was given access to, with the consent step). Today Sol cannot message anyone. | Henry | M | Sol's thread messages Henry's with the access the owner granted, and cannot reach Atlas. |
+
+**Milestone 3b**: the five agents of the reference setup are all in one
+sidebar and can all reach each other as allowed.
 
 ### Phase 4: git
 
@@ -182,20 +197,18 @@ is waiting for Alex".
 
 | ID | Work | Owner | Size | Test |
 |---|---|---|---|---|
-| R1 | Runner: systemd scope and slice, limits, `oom_score_adj`, `cgroup.kill` force stop, linger check. | Neon | M | On omarchy2: force stop kills a detached child. |
-| R2 | Pressure and disk sampling, hysteresis, the notice with top three agents and force stop. | Neon, Henry2 | M | Unit tests on readings; manual with a memory hog on omarchy2. |
+| R1 | Runner: systemd scope and slice, limits, `oom_score_adj`, `cgroup.kill` force stop, linger check. | Neon | M | On the test workstation: force stop kills a detached child. |
+| R2 | Pressure and disk sampling, hysteresis, the notice with top three agents and force stop. | Neon, Henry2 | M | Unit tests on readings; manual with a memory hog on the test workstation. |
 
-### Phase 6: Codex
+### Phase 6: accounts, settings and model switching
 
-One runner per account, the JSON-RPC adapter, generated types, approvals
-mapping. Needs Codex installed on a machine first. Size L. Owner Henry
-(adapter) and Neon (runner per account).
+See `11-accounts-models.md` (being written). Owner Henry (hub), Henry2 (UI).
 
 ### Later, not scheduled
 
 Conversation rewind ("edit from here"), fork a thread, delegated child threads
 and `papaya_start`, outside-agent tokens, PR badge and watch, secret request
-cards, an ACP adapter, scheduled tasks (needs Alex's decision), search across
+cards, an ACP adapter, scheduled tasks (needs the owner's decision), search across
 threads, usage and cost history.
 
 ## 8.4 Order of the first night
@@ -216,7 +229,7 @@ From 00:25 (Henry2 joins) and when Sol is up:
 5. Sol clones the branch, reads this folder, writes a review of the frozen
    contract, then starts Playwright specs for U2 to U5 against the fixtures.
 
-By the time Alex wakes up on 2026-12-02:
+By the time the owner wakes up on 2026-12-02:
 
 - Phase 0 done, with the protocol unknowns answered in writing.
 - Henry: B5 well under way against recorded fixtures, with golden tests.
@@ -224,7 +237,7 @@ By the time Alex wakes up on 2026-12-02:
   SSH channel.
 - Henry2: U1 done; U2 and U3 showing a fixture conversation in the browser.
 - Sol: a review file and the first specs.
-- `docs/chat/progress/` current for each, and **one** message to Alex, from
+- `docs/chat/progress/` current for each, and **one** message to the owner, from
   Henry, saying what works, what does not, and what needs him.
 
 Milestone 1 is not expected the first night.
@@ -237,9 +250,9 @@ Milestone 1 is not expected the first night.
 - **Fake agent** for behaviour that needs timing: delays, crash mid-turn,
   hang on stop, slow boot.
 - **Fake sshd** gains real exec, so runner tests cross a real SSH channel.
-- **Playwright** runs on omarchy2 against the devserver with the fake agent,
+- **Playwright** runs on the test workstation against the devserver with the fake agent,
   and against the mock socket for pure UI.
-- **Real sessions** only at milestones, on the HP box, a few turns each.
+- **Real sessions** only at milestones, on the hub box, a few turns each.
 - The existing 134 browser tests must keep passing: terminal tabs are not
   allowed to regress.
 - Two architecture tests need a deliberate change, made by Henry on `chat`
@@ -249,15 +262,15 @@ Milestone 1 is not expected the first night.
   `cmd/`, which the runner's unix socket needs (allow `cmd/papaya-runner`
   for unix sockets only).
 
-## 8.6 How Alex tries it
+## 8.6 How the owner tries it
 
 A second Papaya on the tailnet, built from the `chat` branch:
 
-- `~/deploy/papaya-chat/compose.yaml`: container `papaya-chat`, image built
+- a compose file beside the production one: container `papaya-chat`, image built
   locally from the branch, its own volume `papaya-chat-data`, hostname
   `papaya-chat`.
-- First start prints a Tailscale sign-in link. **Alex opens it once.** After
-  that it is at `https://papaya-chat.tail61505e.ts.net`.
+- First start prints a Tailscale sign-in link. **the owner opens it once.** After
+  that it is at `https://papaya-chat.<tailnet>.ts.net`.
 - It is set up with the same machines. Runner files and thread state on each
   machine live under `~/.local/state/papaya/` and `~/.local/share/papaya/`,
   which the current Papaya does not use.
@@ -272,10 +285,10 @@ A second Papaya on the tailnet, built from the `chat` branch:
 |---|---|---|
 | The CLI cannot be driven as assumed (hidden flags, `-p` behaviour) | Low to medium | Phase 0 finds out in the first hours. Fallback: Node sidecar with the SDK. |
 | Claude Code changes the stream format | Certain, over time | Tolerant parsing; fixtures per CLI version; version warning in the UI; one adapter package. |
-| Terms of use for a public tool driving subscription logins | Unknown | Alex's decision (README, decision 4). |
+| Terms of use for a public tool driving subscription logins | Unknown | the owner's decision (README, decision 4). |
 | Two writers on one Claude session | Medium during migration | The live-session guard; fork instead of resume when unsure. |
 | Chat front end grows as large as the rest of Papaya | High | Preact and a strict module boundary; virtualized list from the start. |
-| HP box overloaded by three agents building | High | One build at a time behind the lock, `nice`, a shared build cache, narrow tests, browser tests elsewhere, stop when sites slow. |
+| hub box overloaded by three agents building | High | One build at a time behind the lock, `nice`, a shared build cache, narrow tests, browser tests elsewhere, stop when sites slow. |
 | Agents step on each other | Medium | Path ownership per branch, a frozen contract, shared files only through Henry, Sol reviewing merges. |
 | Model output rendered as HTML | Medium | No raw HTML in Markdown; strict content security policy stays; an XSS fixture in the tests. |
 | Runner bugs strand agents on machines | Medium | `papaya-runner list` and `stop --force` work without the hub; runner logs its own lifecycle. |

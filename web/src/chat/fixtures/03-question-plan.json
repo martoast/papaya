@@ -10,12 +10,12 @@
     "seq": 0,
     "thread": {
      "id": "t_demo1",
-     "owner": "alex@example.com",
+     "owner": "owner@example.com",
      "name": "Henry",
      "title": "Fix the deploy script",
-     "machine": "hp",
-     "sshUser": "hp",
-     "cwd": "/home/hp/projects/demo",
+     "machine": "hub",
+     "sshUser": "dev",
+     "cwd": "/home/dev/projects/demo",
      "branch": "main",
      "agent": "claude",
      "model": "claude-opus-5-5",
@@ -61,7 +61,7 @@
        "intent": "turn",
        "sender": {
         "kind": "human",
-        "login": "alex@example.com"
+        "login": "owner@example.com"
        }
       },
       "updatedAt": 1764655200000
@@ -101,12 +101,12 @@
      "kind": "thread",
      "payload": {
       "id": "t_demo1",
-      "owner": "alex@example.com",
+      "owner": "owner@example.com",
       "name": "Henry",
       "title": "Fix the deploy script",
-      "machine": "hp",
-      "sshUser": "hp",
-      "cwd": "/home/hp/projects/demo",
+      "machine": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
       "branch": "main",
       "agent": "claude",
       "model": "claude-opus-5-5",
@@ -237,12 +237,12 @@
      "kind": "thread",
      "payload": {
       "id": "t_demo1",
-      "owner": "alex@example.com",
+      "owner": "owner@example.com",
       "name": "Henry",
       "title": "Fix the deploy script",
-      "machine": "hp",
-      "sshUser": "hp",
-      "cwd": "/home/hp/projects/demo",
+      "machine": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
       "branch": "main",
       "agent": "claude",
       "model": "claude-opus-5-5",
@@ -325,7 +325,7 @@
         "Which columns should the export include?": "Same as the table",
         "How should large exports be delivered?": "Download, Email link"
        },
-       "by": "alex@example.com"
+       "by": "owner@example.com"
       },
       "updatedAt": 1764655200000
      }
@@ -342,12 +342,12 @@
      "kind": "thread",
      "payload": {
       "id": "t_demo1",
-      "owner": "alex@example.com",
+      "owner": "owner@example.com",
       "name": "Henry",
       "title": "Fix the deploy script",
-      "machine": "hp",
-      "sshUser": "hp",
-      "cwd": "/home/hp/projects/demo",
+      "machine": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
       "branch": "main",
       "agent": "claude",
       "model": "claude-opus-5-5",
@@ -435,12 +435,12 @@
      "kind": "thread",
      "payload": {
       "id": "t_demo1",
-      "owner": "alex@example.com",
+      "owner": "owner@example.com",
       "name": "Henry",
       "title": "Fix the deploy script",
-      "machine": "hp",
-      "sshUser": "hp",
-      "cwd": "/home/hp/projects/demo",
+      "machine": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
       "branch": "main",
       "agent": "claude",
       "model": "claude-opus-5-5",

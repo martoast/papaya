@@ -5,12 +5,12 @@ model improves most.
 
 ## 5.1 What is wrong today
 
-`papaya-say Boxly "..."` pastes text into Boxly's tmux pane and presses Enter.
+`papaya-say Atlas "..."` pastes text into Atlas's tmux pane and presses Enter.
 Replies come back the same way, and `--peek` reads the other agent's screen.
 
 - No delivery state. The sender cannot tell "queued behind a long task" from
   "lost".
-- No reply correlation. A reply is just a later message signed "Boxly here:".
+- No reply correlation. A reply is just a later message signed "Atlas here:".
 - The sender cannot tell that the other agent is stuck on a permission prompt
   or a question for a person. It waits, or peeks and guesses from pixels.
 - The paste can collide with what a person is typing (hence the input-box
@@ -92,9 +92,9 @@ before its token was even read. `/mcp` has its own check: a valid thread
 token, and, when the thread's machine is on the tailnet, that the request
 comes from that machine.
 
-Agents are addressed by **name**, as now: "Henry", "Boxly". Names are
+Agents are addressed by **name**, as now: "Henry", "Atlas". Names are
 case-insensitive and a unique prefix works. This keeps the feel of
-`papaya-say Boxly ...`.
+`papaya-say Atlas ...`.
 
 ### Tools
 
@@ -122,8 +122,8 @@ above). They need the new-thread flow and the ownership rules first.
 2. **Into a busy agent, a message queues** behind the active turn. It steers
    only if the sender set `steer` and did not ask for a reply.
 3. **The receiver sees it as a user message with a sender**, shown folded as
-   "Henry → Boxly" with the text and a link to the sender. The text Claude
-   receives is prefixed with one line: `Message from agent Henry (hp), id m_…:`
+   "Henry → Atlas" with the text and a link to the sender. The text Claude
+   receives is prefixed with one line: `Message from agent Henry (hub), id m_…:`
    and, when a reply is expected, `Reply with papaya_reply.`
 4. **The reply returns as a wake.** When the receiver calls `papaya_reply`,
    the hub delivers it. If the receiver's turn ends without calling it, its
@@ -131,14 +131,14 @@ above). They need the new-thread flow and the ownership rules first.
    the receiver has no message of its own still waiting for a reply. A turn
    that failed, was stopped, or is itself waiting on a third agent sends
    `failed` or nothing, never half an answer. The hub delivers to the sender:
-   `Boxly replied to m_…:` plus the text, inlined up to 16 KB, otherwise a
+   `Atlas replied to m_…:` plus the text, inlined up to 16 KB, otherwise a
    pointer to `papaya_read`. If the sender is mid-turn the wake steers it;
    otherwise it starts a turn. Several replies merge into one wake.
 5. **`papaya_wait` is for short waits only.** It blocks up to 45 s. Its
    timeout result says: "The reply will arrive as a message in this thread. Do
    not poll. Continue other work, or end your turn."
 6. **Needs a human.** When the receiver enters `waiting`, every sender with an
-   open message to it gets one wake: `Boxly is waiting for a person (approval)`
+   open message to it gets one wake: `Atlas is waiting for a person (approval)`
    or `(question: "...")`. A question can be answered with `papaya_answer`
    when the answer follows from the sender's own task. An approval cannot be
    answered by any agent. The person is notified once per pending request:

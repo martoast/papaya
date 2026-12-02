@@ -30,7 +30,7 @@ child, and when the server restarts the agents die and conversations are
 resumed (see [T3 study](t3-study.md), process layer).
 
 For Papaya that would be a step back. An SSH channel dies with the connection.
-The hub sits on a 2.4 GHz Wi-Fi dongle, and it restarts on every Papaya
+The hub may sit on an unreliable link, and it restarts on every Papaya
 upgrade. Today a build that runs for an hour in a tab survives all of that
 because tmux holds it. Chat has to match that.
 

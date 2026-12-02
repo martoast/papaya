@@ -64,7 +64,7 @@ fails with a message that says which step, and the stderr tail.
 
 ## 6.3 Accounts
 
-Alex runs more than one Claude account (see the `claude-accounts` note).
+The owner runs more than one Claude account.
 
 - An account is a label plus a config directory on a machine: `default` is
   `~/.claude`, others are paths such as `~/.claude-profiles/account2`.
@@ -122,13 +122,12 @@ its name, memory and context; only the interface changes.
 | CLI updated on the machine while a session runs | The runner records the binary's real path and notices it changed; the next turn restarts on the new binary with resume. |
 
 Idle close exists because each idle `claude` process holds a few hundred MB.
-On the 2-core HP box and the client VPS that matters. The default is longer
+On the 2-core hub box and the client VPS that matters. The default is longer
 than T3's because resuming costs a cold prompt cache.
 
 ## 6.6 Resource control
 
-On Linux machines with a systemd user manager (HP, omarchy, omarchy2,
-suite-do, campestre-vps as applicable):
+On Linux machines with a systemd user manager (servers and workstations):
 
 - Each agent runs in its own scope inside `papaya-agents.slice`:
   `systemd-run --user --scope --slice=papaya-agents.slice --unit=papaya-<thread8>`.
@@ -153,8 +152,7 @@ only below 40% of where it was entered), it shows one notice per machine,
 "Memory is slowing agents down" / "Almost out of disk" / "Machine overloaded",
 naming the three heaviest agents with a Force stop button on each.
 
-This directly addresses the morning omarchy dropped off the network with no
-way to see why.
+A machine that drops off the network under load should leave a visible reason.
 
 ## 6.7 Connection and reconnect in the browser
 
@@ -177,7 +175,7 @@ on its own; chat adds a second socket, so this moves into one module):
 ## 6.8 What a thread is, for a person
 
 T3 treats threads as many short tasks that settle and leave the sidebar.
-Alex's use is different: a few long-lived named agents (Henry, Boxly, Kiru)
+the owner's use is different: a few long-lived named agents (Henry, Atlas, Echo)
 plus occasional short tasks. Papaya supports both with one object:
 
 - A thread with a **name** is an agent. It is pinned, addressable by other

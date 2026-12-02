@@ -346,9 +346,9 @@ type Store interface {
 
 ---
 
-## 4. Teams & Multiplayer note (Alex just asked me to check this)
+## 4. Teams & Multiplayer note (the owner just asked me to check this)
 
-Alex asked me to verify how Chat fits Papaya's existing Teams model (`internal/httpapi/scope.go`, `internal/setup/store.go`, `test/team_test.go`) and future multiplayer. Five items worth folding into Phase 0 / Phase 1 before they calcify:
+the owner asked me to verify how Chat fits Papaya's existing Teams model (`internal/httpapi/scope.go`, `internal/setup/store.go`, `test/team_test.go`) and future multiplayer. Five items worth folding into Phase 0 / Phase 1 before they calcify:
 
 1. **Live revocation on `/ws/chat`:** Unlike per-tab terminal sockets, `/ws/chat` stays open across all threads. Every incoming WS command must re-check `scopeOf`/`sees` against `setup.Store`, and `PUT /api/team` must notify `threads` to drop subscriptions and revoke `/mcp` tokens for removed members/machines.
 2. **Per-user read state & atomic approvals:** Already reflected in `store.go` above (`MarkRead`/`GetReadSeqs` and `ResolveRequest` returning `resolved bool`).
