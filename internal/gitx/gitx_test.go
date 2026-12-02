@@ -16,7 +16,7 @@ import (
 	"github.com/martoast/papaya/test/harness"
 )
 
-func newTestClient(t *testing.T) (*gitx.Client, gitx.Target) {
+func newTestClientWithServer(t *testing.T) (*gitx.Client, gitx.Target, *harness.SSHServer) {
 	t.Helper()
 	srv := harness.NewSSHServer(t, harness.AuthNone)
 	srv.EnableRealExec()
@@ -29,7 +29,13 @@ func newTestClient(t *testing.T) (*gitx.Client, gitx.Target) {
 
 	c, err := gitx.NewClient(gitx.Config{Pool: p})
 	require.NoError(t, err)
-	return c, gitx.Target{Host: "devbox-1", User: "tester"}
+	return c, gitx.Target{Host: "devbox-1", User: "tester"}, srv
+}
+
+func newTestClient(t *testing.T) (*gitx.Client, gitx.Target) {
+	t.Helper()
+	c, target, _ := newTestClientWithServer(t)
+	return c, target
 }
 
 func runGit(t *testing.T, dir string, args ...string) string {
@@ -153,7 +159,7 @@ func TestPreviewRevertSafeRevertUndoRevertAndCleanup(t *testing.T) {
 	defer cancel()
 
 	repo := initTempRepo(t)
-	_, beforeRef, err := c.Checkpoint(ctx, target, repo, "t3", 1, gitx.PhaseBefore)
+	beforeOID, beforeRef, err := c.Checkpoint(ctx, target, repo, "t3", 1, gitx.PhaseBefore)
 	require.NoError(t, err)
 
 	// Agent edits a.txt, adds newfile.txt, deletes gone.txt.
@@ -161,27 +167,38 @@ func TestPreviewRevertSafeRevertUndoRevertAndCleanup(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(repo, "newfile.txt"), []byte("brand new\n"), 0o644))
 	require.NoError(t, os.Remove(filepath.Join(repo, "gone.txt")))
 
-	// Rule 1 (§7.3): refused when another live thread shares the same folder.
-	_, _, err = c.Revert(ctx, target, repo, "t3", 1, beforeRef, 2)
+	// Rule 2 (§7.3): PreviewRevert resolves the immutable target commit and lists
+	// files that will change without modifying the worktree.
+	preview, err := c.PreviewRevert(ctx, target, repo, beforeRef)
+	require.NoError(t, err)
+	require.Equal(t, beforeOID, preview.TargetOID)
+	require.NotEmpty(t, preview.CanonicalRoot)
+	require.Len(t, preview.Files, 3)
+
+	// Rule 1 (§7.3): refused when another live thread holds the canonical workspace.
+	relOther, err := c.Guard().AcquireThread(target.Host, preview.CanonicalRoot, "t-other")
+	require.NoError(t, err)
+	_, _, err = c.Revert(ctx, target, repo, "t3", 1, preview.TargetOID)
 	require.ErrorIs(t, err, gitx.ErrRevertUnsafe)
+	relOther()
 	rawA, err := os.ReadFile(filepath.Join(repo, "a.txt"))
 	require.NoError(t, err)
 	require.Equal(t, "agent-edit\n", string(rawA), "refused revert must not touch files")
+	require.Empty(t, runGit(t, repo, "for-each-ref", "refs/papaya/checkpoints/t3/1-pre-revert"))
 
-	// Rule 2 (§7.3): PreviewRevert lists files that will change without modifying worktree.
-	preview, err := c.PreviewRevert(ctx, target, repo, beforeRef)
-	require.NoError(t, err)
-	require.Len(t, preview, 3)
+	// Mutable refs are rejected by Revert (must pass immutable 40-char commit OID).
+	_, _, err = c.Revert(ctx, target, repo, "t3", 98, beforeRef)
+	require.ErrorIs(t, err, gitx.ErrInvalidArg)
 
-	// Missing target ref fails with ErrRefNotFound without creating an orphan pre-revert checkpoint.
+	// Missing target ref/commit fails with ErrRefNotFound without creating an orphan checkpoint.
 	_, err = c.PreviewRevert(ctx, target, repo, "refs/papaya/checkpoints/t3/99-before")
 	require.ErrorIs(t, err, gitx.ErrRefNotFound)
-	_, _, err = c.Revert(ctx, target, repo, "t3", 99, "refs/papaya/checkpoints/t3/99-before", 1)
+	_, _, err = c.Revert(ctx, target, repo, "t3", 99, strings.Repeat("0", 40))
 	require.ErrorIs(t, err, gitx.ErrRefNotFound)
 	require.Empty(t, runGit(t, repo, "for-each-ref", "refs/papaya/checkpoints/t3/99-pre-revert"))
 
 	// Rule 3 (§7.3): Revert takes pre-revert safety checkpoint first and restores worktree.
-	safetyOID, safetyRef, err := c.Revert(ctx, target, repo, "t3", 1, beforeRef, 1)
+	safetyOID, safetyRef, err := c.Revert(ctx, target, repo, "t3", 1, preview.TargetOID)
 	require.NoError(t, err)
 	require.Equal(t, "refs/papaya/checkpoints/t3/1-pre-revert", safetyRef)
 	require.Len(t, safetyOID, 40)
@@ -194,8 +211,8 @@ func TestPreviewRevertSafeRevertUndoRevertAndCleanup(t *testing.T) {
 	_, err = os.Stat(filepath.Join(repo, "newfile.txt"))
 	require.True(t, os.IsNotExist(err), "untracked file added during turn must be cleaned")
 
-	// Safety checkpoint allows undoing the revert itself!
-	_, _, err = c.Revert(ctx, target, repo, "t3", 2, safetyRef, 1)
+	// Safety checkpoint allows undoing the revert itself using its immutable OID.
+	_, _, err = c.Revert(ctx, target, repo, "t3", 2, safetyOID)
 	require.NoError(t, err)
 	rawA, err = os.ReadFile(filepath.Join(repo, "a.txt"))
 	require.NoError(t, err)
@@ -205,4 +222,174 @@ func TestPreviewRevertSafeRevertUndoRevertAndCleanup(t *testing.T) {
 	require.NoError(t, c.DeleteThreadCheckpoints(ctx, target, repo, "t3"))
 	refs := runGit(t, repo, "for-each-ref", "refs/papaya/checkpoints/t3/")
 	require.Empty(t, refs)
+}
+
+func TestRevertPreservesRealIndexOnSuccessAndInjectedFailure(t *testing.T) {
+	c, target := newTestClient(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	repo := initTempRepo(t)
+	targetOID, _, err := c.Checkpoint(ctx, target, repo, "t-idx", 1, gitx.PhaseBefore)
+	require.NoError(t, err)
+
+	// Create distinct HEAD, staged, and worktree versions of a.txt, plus a
+	// separately staged file staged_only.txt.
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "a.txt"), []byte("v2-staged\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "staged_only.txt"), []byte("staged-only\n"), 0o644))
+	runGit(t, repo, "add", "a.txt", "staged_only.txt")
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "a.txt"), []byte("v3-worktree\n"), 0o644))
+
+	// Sanity check: HEAD != staged != worktree.
+	require.Equal(t, "line1\nline2", runGit(t, repo, "show", "HEAD:a.txt"))
+	require.Equal(t, "v2-staged", runGit(t, repo, "show", ":a.txt"))
+
+	// 1. Injected failure during restore: real index must remain untouched and
+	// safety checkpoint must be preserved with worktree contents.
+	c.SetRevertTestHooks(nil, "exit 99")
+	failSafetyOID, failSafetyRef, err := c.Revert(ctx, target, repo, "t-idx", 1, targetOID)
+	require.ErrorIs(t, err, gitx.ErrRevertOutcomeUnknown)
+	require.Len(t, failSafetyOID, 40)
+	require.Equal(t, "refs/papaya/checkpoints/t-idx/1-pre-revert", failSafetyRef)
+	require.Equal(t, failSafetyOID, runGit(t, repo, "rev-parse", "--verify", failSafetyRef))
+	require.Equal(t, "v3-worktree", runGit(t, repo, "show", failSafetyOID+":a.txt"))
+	require.Equal(t, "v2-staged", runGit(t, repo, "show", ":a.txt"), "real index must survive injected failure")
+	require.Equal(t, "staged-only", runGit(t, repo, "show", ":staged_only.txt"), "staged new file must survive injected failure")
+
+	// 2. Successful revert: worktree reverts to targetOID, real index stays intact.
+	c.SetRevertTestHooks(nil, "")
+	safetyOID, _, err := c.Revert(ctx, target, repo, "t-idx", 2, targetOID)
+	require.NoError(t, err)
+	rawA, err := os.ReadFile(filepath.Join(repo, "a.txt"))
+	require.NoError(t, err)
+	require.Equal(t, "line1\nline2\n", string(rawA))
+	require.Equal(t, "v2-staged", runGit(t, repo, "show", ":a.txt"), "real index must be preserved on success")
+	require.Equal(t, "staged-only", runGit(t, repo, "show", ":staged_only.txt"), "staged new file must be preserved on success")
+	require.Equal(t, "line1\nline2", runGit(t, repo, "show", "HEAD:a.txt"))
+
+	// 3. Undoing the revert via safetyOID restores v3-worktree while keeping the real index intact.
+	_, _, err = c.Revert(ctx, target, repo, "t-idx", 3, safetyOID)
+	require.NoError(t, err)
+	rawA, err = os.ReadFile(filepath.Join(repo, "a.txt"))
+	require.NoError(t, err)
+	require.Equal(t, "v3-worktree\n", string(rawA))
+	require.Equal(t, "v2-staged", runGit(t, repo, "show", ":a.txt"))
+	require.Equal(t, "staged-only", runGit(t, repo, "show", ":staged_only.txt"))
+}
+
+func TestRevertUsesImmutablePreviewCommitAfterRefMove(t *testing.T) {
+	c, target := newTestClient(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	repo := initTempRepo(t)
+	commitA := runGit(t, repo, "rev-parse", "HEAD")
+
+	// Preview against mutable ref refs/heads/main while it points to commitA.
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "a.txt"), []byte("dirty\n"), 0o644))
+	preview, err := c.PreviewRevert(ctx, target, repo, "refs/heads/main")
+	require.NoError(t, err)
+	require.Equal(t, commitA, preview.TargetOID)
+
+	// Move refs/heads/main to a new commitB with different contents AFTER preview.
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "a.txt"), []byte("commit-B\n"), 0o644))
+	runGit(t, repo, "add", "a.txt")
+	runGit(t, repo, "commit", "-m", "move main to B")
+	commitB := runGit(t, repo, "rev-parse", "HEAD")
+	require.NotEqual(t, commitA, commitB)
+
+	// Revert using the approved preview.TargetOID must restore commitA, not commitB.
+	_, _, err = c.Revert(ctx, target, repo, "t-move", 1, preview.TargetOID)
+	require.NoError(t, err)
+	rawA, err := os.ReadFile(filepath.Join(repo, "a.txt"))
+	require.NoError(t, err)
+	require.Equal(t, "line1\nline2\n", string(rawA), "revert must restore immutable preview commit, not moved ref")
+}
+
+func TestRevertHoldsCanonicalWorkspaceExclusionAgainstConcurrentThreadStart(t *testing.T) {
+	c, target := newTestClient(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	repo := initTempRepo(t)
+	subDir := filepath.Join(repo, "sub")
+	require.NoError(t, os.MkdirAll(subDir, 0o755))
+	aliasLink := filepath.Join(t.TempDir(), "repo-alias")
+	require.NoError(t, os.Symlink(repo, aliasLink))
+
+	canonRepo, err := c.CanonicalRoot(ctx, target, repo)
+	require.NoError(t, err)
+	canonSub, err := c.CanonicalRoot(ctx, target, subDir)
+	require.NoError(t, err)
+	canonAlias, err := c.CanonicalRoot(ctx, target, aliasLink)
+	require.NoError(t, err)
+	require.Equal(t, canonRepo, canonSub)
+	require.Equal(t, canonRepo, canonAlias)
+
+	targetOID := runGit(t, repo, "rev-parse", "HEAD")
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "a.txt"), []byte("edited\n"), 0o644))
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	c.SetRevertTestHooks(func() {
+		close(entered)
+		<-release
+	}, "")
+
+	revertErrCh := make(chan error, 1)
+	go func() {
+		_, _, rerr := c.Revert(ctx, target, aliasLink, "t-rev", 1, targetOID)
+		revertErrCh <- rerr
+	}()
+
+	<-entered
+	// While Revert holds the canonical workspace exclusion, a concurrent thread
+	// start on the same checkout (resolved via repo or subdir) must be refused.
+	_, err = c.Guard().AcquireThread(target.Host, canonSub, "t-concurrent")
+	require.ErrorIs(t, err, gitx.ErrRevertInProgress)
+
+	close(release)
+	require.NoError(t, <-revertErrCh)
+
+	// After Revert finishes, thread start succeeds again.
+	relThread, err := c.Guard().AcquireThread(target.Host, canonRepo, "t-concurrent")
+	require.NoError(t, err)
+	relThread()
+}
+
+func TestRevertConnectionLossAfterMutationPreservesCheckpointAndReportsUnknown(t *testing.T) {
+	c, target, srv := newTestClientWithServer(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	repo := initTempRepo(t)
+	targetOID := runGit(t, repo, "rev-parse", "HEAD")
+	require.NoError(t, os.WriteFile(filepath.Join(repo, "a.txt"), []byte("pre-drop-work\n"), 0o644))
+
+	// Signal file created right after __PAPAYA_MUTATING__ is flushed; test drops
+	// the SSH connection before restore completes.
+	signalFile := filepath.Join(t.TempDir(), "mutating.flag")
+	c.SetRevertTestHooks(nil, "touch '"+signalFile+"'; sleep 10")
+
+	go func() {
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, err := os.Stat(signalFile); err == nil {
+				// Give the SSH channel a brief moment to deliver the flushed stdout lines.
+				time.Sleep(100 * time.Millisecond)
+				srv.DropAllConns()
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}()
+
+	safetyOID, safetyRef, err := c.Revert(ctx, target, repo, "t-drop", 1, targetOID)
+	require.ErrorIs(t, err, gitx.ErrRevertOutcomeUnknown)
+	require.Len(t, safetyOID, 40)
+	require.Equal(t, "refs/papaya/checkpoints/t-drop/1-pre-revert", safetyRef)
+
+	// Pre-revert safety checkpoint must be preserved in git with the pre-drop worktree.
+	require.Equal(t, safetyOID, runGit(t, repo, "rev-parse", "--verify", safetyRef))
+	require.Equal(t, "pre-drop-work", runGit(t, repo, "show", safetyOID+":a.txt"))
 }
