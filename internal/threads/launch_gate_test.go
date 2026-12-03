@@ -189,11 +189,14 @@ func TestLaunchGateJudgesEachQueuedRunAndStartsNothingUnasked(t *testing.T) {
 	asked := len(g.asked)
 	g.mu.Unlock()
 	h.m.Close()
+	// Counted before Resume: the restarted actor may attach during it (an
+	// exit the old actor had not applied leaves the process stored, and
+	// Resume reattaches a thread with one while idle close is on).
+	attaches := attachCount(h)
 	h.m = h.newManager()
 	if err := h.m.Resume(bg); err != nil {
 		t.Fatal(err)
 	}
-	attaches := attachCount(h)
 	title := "after the restart"
 	h.mustDo(alice2, agent.ClientCommand{Type: agent.CmdThreadSet, ThreadID: th.ID, Title: &title})
 	// The restarted actor reads the log; a launch could only be decided
