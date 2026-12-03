@@ -136,6 +136,16 @@ async function newSession() {
     await chat.live.newThread()
     return
   }
+  await newTerminal()
+}
+
+// A plain terminal, through the terminal dialog: + with chat off, and the
+// sidebar's "New terminal" with chat on.
+async function newTerminal() {
+  if (tabs.atLimit) {
+    notice(`maximum ${MAX_TABS} sessions`, 'error')
+    return
+  }
 
   const choice = await newSessionModal(el('overlays'))
   if (!choice) return
@@ -147,7 +157,9 @@ async function newSession() {
   const rows = active?.term?.rows ?? 24
 
   try {
-    adoptSession(await api.createSession({ ...choice, cols, rows }))
+    const session = await api.createSession({ ...choice, cols, rows })
+    adoptSession(session)
+    return session
   } catch (err) {
     notice(err.status === 429 ? `maximum ${MAX_TABS} sessions` : err.message, 'error')
   }
@@ -1111,6 +1123,11 @@ async function initChat() {
   }
   if (caps?.chat !== true) return null
   const m = await import('./chat/live.js')
+  // With chat on, the empty main area starts a chat (+ is New chat); work
+  // still running out there is listed under it as before.
+  document.querySelector('#empty-state .lg-empty-title')?.replaceChildren('Start a chat')
+  document.querySelector('#empty-state .lg-empty-sub')?.replaceChildren('Pick a machine and go. Your chats and terminals are in the sidebar.')
+  el('empty-new')?.setAttribute('aria-label', 'New chat')
   const live = m.startChat({
     tabs,
     overlays: el('overlays'),
@@ -1122,6 +1139,12 @@ async function initChat() {
     sideMenu: () => sideMenu(),
     headerMenu: () => headerMenu(),
     closeTerminal: (id) => closeSession(id),
+    newTerminal: () => newTerminal(),
+    renameTerminal: async (id, name) => {
+      await api.patchSession(id, { name })
+      tabs.updateName(id, name)
+      tabs.get(id)?.markUserNamed?.(name)
+    },
     terminals: {
       open: (req) => api.createChatTerminal(req),
       make: (session, callbacks) => new TerminalTab(session, callbacks),

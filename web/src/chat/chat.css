@@ -1816,7 +1816,28 @@ body[data-nav='side'][data-side='closed'] .side-edge:focus-visible {
   overflow-y: auto;
   padding: 0 0.5rem;
   scrollbar-width: none;
-  mask-image: linear-gradient(transparent, #000 12px, #000 calc(100% - 12px), transparent);
+}
+/* The list's edges fade over 12 px (17.2), drawn over it rather than masked:
+   a mask would also clip a row's menu. */
+.nav-scroll::before,
+.nav-scroll::after {
+  content: '';
+  position: sticky;
+  z-index: 1;
+  display: block;
+  flex-shrink: 0;
+  height: 12px;
+  pointer-events: none;
+}
+.nav-scroll::before {
+  top: 0;
+  margin-bottom: -12px;
+  background: linear-gradient(var(--color-surface-1, #121318), transparent);
+}
+.nav-scroll::after {
+  bottom: 0;
+  margin-top: -12px;
+  background: linear-gradient(transparent, var(--color-surface-1, #121318));
 }
 .nav-scroll::-webkit-scrollbar {
   display: none;
@@ -2164,5 +2185,180 @@ body[data-nav='side'][data-side='closed'] .side-edge:focus-visible {
     color: var(--nav-text);
     font: inherit;
     font-size: 14px;
+  }
+}
+
+/* A sidebar row's actions (RowActions.jsx, 17.3). */
+.nav-actionable {
+  position: relative;
+}
+.nav-more {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 6px;
+  background: var(--color-surface-1, #121318);
+  color: var(--nav-muted);
+  font-size: 14px;
+  line-height: 1;
+  opacity: 0;
+  cursor: pointer;
+}
+.nav-actionable:hover .nav-more,
+.nav-actionable:focus-within .nav-more,
+.nav-more[aria-expanded='true'] {
+  opacity: 1;
+}
+.nav-more:hover,
+.nav-more:focus-visible {
+  background: var(--nav-row-active);
+  color: var(--nav-text);
+  outline: none;
+}
+@media (pointer: coarse) {
+  .nav-more {
+    opacity: 1;
+    width: 44px;
+    height: 44px;
+    top: 0;
+    right: 0;
+    background: transparent;
+  }
+}
+.nav-menu {
+  position: fixed;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  min-width: 180px;
+  padding: 4px;
+  border: 1px solid var(--nav-hairline);
+  border-radius: 8px;
+  background: var(--color-surface-1, #121318);
+  box-shadow: 0 10px 30px rgb(0 0 0 / 0.4);
+}
+.nav-menu-item {
+  height: 32px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: var(--nav-text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.nav-menu-item:hover,
+.nav-menu-item:focus-visible {
+  background: var(--nav-row-active);
+  outline: none;
+}
+.nav-danger {
+  color: var(--color-state-err, #f85149);
+}
+@media (pointer: coarse) {
+  .nav-menu-item {
+    height: 44px;
+    font-size: 15px;
+  }
+}
+.nav-rename {
+  padding: 8px 10px;
+}
+.nav-rename-input {
+  width: 100%;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--color-ansi-blue, #58a6ff);
+  border-radius: 6px;
+  background: rgb(255 255 255 / 0.04);
+  color: var(--nav-text);
+  font: inherit;
+  font-size: 14px;
+}
+.nav-confirm {
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--nav-row-active);
+}
+.nav-confirm-text {
+  margin: 0 0 8px;
+  font-size: 13px;
+  line-height: 1.4;
+}
+.nav-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.nav-confirm-btn {
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--nav-hairline);
+  border-radius: 6px;
+  background: none;
+  color: var(--nav-text);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.nav-confirm-btn:focus-visible {
+  outline: 2px solid var(--color-ansi-blue, #58a6ff);
+}
+.nav-confirm-btn.nav-danger {
+  border-color: transparent;
+  background: rgb(248 81 73 / 0.16);
+}
+.nav-swipe {
+  position: absolute;
+  top: 2px;
+  right: 0;
+  bottom: 2px;
+  z-index: 2;
+  display: flex;
+  gap: 2px;
+}
+.nav-swipe-btn {
+  min-width: 72px;
+  border: none;
+  border-radius: 6px;
+  background: var(--nav-row-active);
+  color: var(--nav-text);
+  font: inherit;
+  font-size: 13px;
+}
+.nav-swipe-btn.nav-danger {
+  background: rgb(248 81 73 / 0.85);
+  color: #fff;
+}
+.nav-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 6px 12px;
+  border-top: 1px solid var(--nav-hairline);
+  font-size: 12px;
+  color: var(--nav-muted);
+}
+.nav-undo {
+  margin-left: auto;
+  border: none;
+  background: none;
+  color: var(--color-ansi-blue, #58a6ff);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+@media (max-width: 767px) {
+  .nav-confirm-btn,
+  .nav-undo {
+    min-height: 44px;
   }
 }

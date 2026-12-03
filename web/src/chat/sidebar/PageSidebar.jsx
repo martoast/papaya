@@ -10,8 +10,9 @@
 // Choosing a row shows it in the main area. On a phone the sidebar is the
 // home screen; a chat or terminal opens full screen with a way back.
 
-import { useEffect, useReducer, useState } from 'preact/hooks'
+import { useEffect, useReducer, useRef, useState } from 'preact/hooks'
 import { buildNav, elapsed } from './navModel.js'
+import { RowActions } from './RowActions.jsx'
 
 function useShell(store) {
   const [, bump] = useReducer((n) => n + 1, 0)
@@ -131,73 +132,108 @@ const Icon = {
   ),
 }
 
-function ChatRow({ row, selected, onOpen, now }) {
+const DELETE_TEXT = 'Delete this chat? Its history is removed. Files the agent wrote stay.'
+
+// The actions of a chat row (as T3's menu, 17.3): Terminal, Rename, Settle or
+// Unsettle, Mark unread, Delete; swipe: Settle and Delete.
+function chatActions(row, act) {
+  const settle = row.settled ? { id: 'unsettle', label: 'Unsettle', onSelect: () => act.unsettle(row) } : { id: 'settle', label: 'Settle', onSelect: () => act.settle(row) }
+  const del = { id: 'delete', label: 'Delete', danger: true, onSelect: () => act.del(row) }
+  return {
+    items: [
+      ...(act.terminal ? [{ id: 'terminal', label: 'Terminal', onSelect: () => act.terminal(row) }] : []),
+      { id: 'rename', label: 'Rename', onSelect: () => {} },
+      settle,
+      { id: 'unread', label: 'Mark unread', onSelect: () => act.markUnread(row) },
+      del,
+    ],
+    swipe: [settle, del],
+    rename: { value: row.name || '', onSave: (name) => act.rename(row, name) },
+    confirm: { text: DELETE_TEXT, action: 'Delete', onConfirm: () => act.del(row) },
+  }
+}
+
+function ChatRow({ row, selected, onOpen, now, act }) {
+  const a = chatActions(row, act)
   return (
-    <li class="nav-li">
-      <button
-        type="button"
-        class="nav-card"
-        data-status={row.status}
-        title={row.tip || undefined}
-        data-recede={row.recede && !selected ? 'true' : undefined}
-        data-dim={row.dim && !selected ? 'true' : undefined}
-        aria-current={selected ? 'page' : undefined}
-        onClick={() => onOpen(row.id)}
-      >
-        <span class="nav-line nav-line-1">
-          <span class="nav-project">
-            {row.project ? (
-              <span class="nav-badge" aria-hidden="true">
-                {row.badge}
-              </span>
-            ) : null}
-            <span class="nav-project-name">{row.project}</span>
+    <RowActions label={row.title} {...a}>
+      {(rowProps) => (
+        <button
+          type="button"
+          class="nav-card"
+          data-status={row.status}
+          title={row.tip || undefined}
+          data-recede={row.recede && !selected ? 'true' : undefined}
+          data-dim={row.dim && !selected ? 'true' : undefined}
+          aria-current={selected ? 'page' : undefined}
+          onClick={() => onOpen(row.id)}
+          {...rowProps}
+        >
+          <span class="nav-line nav-line-1">
+            <span class="nav-project">
+              {row.project ? (
+                <span class="nav-badge" aria-hidden="true">
+                  {row.badge}
+                </span>
+              ) : null}
+              <span class="nav-project-name">{row.project}</span>
+            </span>
+            <StatusSlot row={row} now={now} />
           </span>
-          <StatusSlot row={row} now={now} />
-        </span>
-        <span class="nav-line nav-title">{row.title}</span>
-        <span class="nav-line nav-line-3">
-          <span class="nav-machine">
-            {row.machine ? Icon.machine : null}
-            {row.machine}
+          <span class="nav-line nav-title">{row.title}</span>
+          <span class="nav-line nav-line-3">
+            <span class="nav-machine">
+              {row.machine ? Icon.machine : null}
+              {row.machine}
+            </span>
+            <span class="nav-kind" title={row.kind}>
+              {KIND[row.kind] ?? '•'}
+            </span>
           </span>
-          <span class="nav-kind" title={row.kind}>
-            {KIND[row.kind] ?? '•'}
-          </span>
-        </span>
-      </button>
-    </li>
+        </button>
+      )}
+    </RowActions>
   )
 }
 
-function SlimRow({ row, selected, onOpen }) {
+function SlimRow({ row, selected, onOpen, act }) {
+  const a = chatActions(row, act)
   return (
-    <li class="nav-li">
-      <button type="button" class="nav-slim" aria-current={selected ? 'page' : undefined} onClick={() => onOpen(row.id)}>
-        <span class="nav-badge nav-badge-slim" aria-hidden="true">
-          {row.badge}
-        </span>
-        <span class="nav-slim-title">{row.title}</span>
-        <StatusSlot row={row} now={Date.now()} />
-      </button>
-    </li>
+    <RowActions label={row.title} {...a}>
+      {(rowProps) => (
+        <button type="button" class="nav-slim" aria-current={selected ? 'page' : undefined} onClick={() => onOpen(row.id)} {...rowProps}>
+          <span class="nav-badge nav-badge-slim" aria-hidden="true">
+            {row.badge}
+          </span>
+          <span class="nav-slim-title">{row.title}</span>
+          <StatusSlot row={row} now={Date.now()} />
+        </button>
+      )}
+    </RowActions>
   )
 }
 
-function TerminalRow({ term, selected, onOpen, onClose }) {
+function TerminalRow({ term, selected, onOpen, onClose, onRename }) {
+  const label = term.name || term.host
+  const close = { id: 'close', label: 'Close', danger: true, onSelect: () => onClose(term.id) }
   return (
-    <li class="nav-li nav-term">
-      <button type="button" class="nav-slim" data-state={term.state} aria-current={selected ? 'page' : undefined} onClick={() => onOpen(term.id)}>
-        <span class="nav-term-icon" aria-hidden="true">
-          {Icon.terminal}
-        </span>
-        <span class="nav-slim-title">{term.name || term.host}</span>
-        {term.attention ? <span class="nav-attention" aria-label="needs you" /> : <span class="nav-time">{term.host}</span>}
-      </button>
-      <button type="button" class="nav-term-close" aria-label={`Close ${term.name || term.host}`} title="Close" onClick={() => onClose(term.id)}>
-        ×
-      </button>
-    </li>
+    <RowActions
+      label={label}
+      items={[{ id: 'rename', label: 'Rename', onSelect: () => {} }, close]}
+      swipe={[close]}
+      rename={onRename ? { value: term.name || '', onSave: (name) => onRename(term.id, name) } : null}
+      onDeleteKey={() => onClose(term.id)}
+    >
+      {(rowProps) => (
+        <button type="button" class="nav-slim" data-state={term.state} aria-current={selected ? 'page' : undefined} onClick={() => onOpen(term.id)} {...rowProps}>
+          <span class="nav-term-icon" aria-hidden="true">
+            {Icon.terminal}
+          </span>
+          <span class="nav-slim-title">{label}</span>
+          {term.attention ? <span class="nav-attention" aria-label="needs you" /> : <span class="nav-time">{term.host}</span>}
+        </button>
+      )}
+    </RowActions>
   )
 }
 
@@ -221,9 +257,10 @@ function Shelf({ id, label, count, open, onToggle, children }) {
  *   terminals: () => Array<{id: string, name: string, host: string, state: string, attention: boolean}>,
  *   onOpenTerminal: (id: string) => void, onCloseTerminal: (id: string) => void,
  *   machineName: (thread: object) => string, menu: () => Array<{id: string, label: string, onSelect: () => void, hidden?: boolean, dot?: boolean}>,
- *   onToggle?: () => void}} props
+ *   onToggle?: () => void, actions?: object}} props  actions: rename, settle, unsettle, markUnread, del,
+ *   terminal (open a chat's terminal), renameTerminal, newTerminal; each async, rejecting with words
  */
-export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, terminals, onOpenTerminal, onCloseTerminal, machineName, menu, onToggle, connection = null, approval = () => 'here' }) {
+export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, terminals, onOpenTerminal, onCloseTerminal, machineName, menu, onToggle, connection = null, approval = () => 'here', actions = {} }) {
   const shell = useShell(store)
   useUnread(unread)
   const phase = useConnectionPhase(connection)
@@ -237,6 +274,24 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
   const [termsOpen, toggleTerms] = useShelf('terminals', true)
   const [workingOpen, toggleWorking] = useShelf('working', false)
   const [settledOpen, toggleSettled] = useShelf('settled', false)
+  // One line above the foot: what an action did (with Undo for a settle), or why it could not.
+  const [notice, setNotice] = useState(null) // {text, undo?}
+  const noticeTimer = useRef(null)
+  const say = (text, undo = null) => {
+    clearTimeout(noticeTimer.current)
+    setNotice({ text, undo })
+    noticeTimer.current = setTimeout(() => setNotice(null), undo ? 5000 : 8000)
+  }
+  useEffect(() => () => clearTimeout(noticeTimer.current), [])
+  const tried = (p, ok) => Promise.resolve(p).then(ok, (err) => say(String(err?.words || err?.message || err || 'That did not work.')))
+  const act = {
+    rename: (row, name) => tried(actions.rename?.(row.id, name)),
+    settle: (row) => tried(actions.settle?.(row.id), () => say(`Settled “${row.title}”.`, () => tried(actions.unsettle?.(row.id), () => setNotice(null)))),
+    unsettle: (row) => tried(actions.unsettle?.(row.id)),
+    markUnread: (row) => actions.markUnread?.(row.id),
+    del: (row) => tried(actions.del?.(row.id), () => say(`Deleted “${row.title}”.`)),
+    terminal: actions.terminal ? (row) => actions.terminal(row.id) : null,
+  }
   const now = Date.now()
   const nav = buildNav(shell, {
     isUnread: (t) => unread?.isUnread(t) ?? false,
@@ -280,33 +335,53 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
         {empty ? <p class="nav-empty">{query ? 'Nothing matches.' : 'No chats yet. Start one with the pen above.'}</p> : null}
         <ul class="nav-list">
           {shown.rows.map((r) => (
-            <ChatRow key={r.id} row={r} selected={r.id === selected} onOpen={onOpen} now={now} />
+            <ChatRow key={r.id} row={r} selected={r.id === selected} onOpen={onOpen} now={now} act={act} />
           ))}
         </ul>
         <div class="nav-shelves">
-          {terms.length ? (
+          {terms.length || actions.newTerminal ? (
             <Shelf id="terminals" label="Terminals" count={terms.length} open={termsOpen} onToggle={toggleTerms}>
               {terms.map((t) => (
-                <TerminalRow key={t.id} term={t} selected={t.id === selected} onOpen={onOpenTerminal} onClose={onCloseTerminal} />
+                <TerminalRow key={t.id} term={t} selected={t.id === selected} onOpen={onOpenTerminal} onClose={onCloseTerminal} onRename={actions.renameTerminal ? (id, name) => tried(actions.renameTerminal(id, name)) : null} />
               ))}
+              {actions.newTerminal ? (
+                <li class="nav-li">
+                  <button type="button" class="nav-slim nav-new-term" onClick={() => actions.newTerminal()}>
+                    <span class="nav-term-icon" aria-hidden="true">
+                      +
+                    </span>
+                    <span class="nav-slim-title">New terminal</span>
+                  </button>
+                </li>
+              ) : null}
             </Shelf>
           ) : null}
           {shown.working.length ? (
             <Shelf id="working" label="Working" count={shown.working.length} open={workingOpen} onToggle={toggleWorking}>
               {shown.working.map((r) => (
-                <SlimRow key={r.id} row={r} selected={r.id === selected} onOpen={onOpen} />
+                <SlimRow key={r.id} row={r} selected={r.id === selected} onOpen={onOpen} act={act} />
               ))}
             </Shelf>
           ) : null}
           {shown.settled.length ? (
             <Shelf id="settled" label="Settled" count={shown.settled.length} open={settledOpen} onToggle={toggleSettled}>
               {shown.settled.map((r) => (
-                <SlimRow key={r.id} row={r} selected={r.id === selected} onOpen={onOpen} />
+                <SlimRow key={r.id} row={r} selected={r.id === selected} onOpen={onOpen} act={act} />
               ))}
             </Shelf>
           ) : null}
         </div>
       </div>
+      {notice ? (
+        <p class="nav-notice" role="status">
+          <span>{notice.text}</span>
+          {notice.undo ? (
+            <button type="button" class="nav-undo" onClick={notice.undo}>
+              Undo
+            </button>
+          ) : null}
+        </p>
+      ) : null}
       <div class="nav-foot">
         {items.map((m) => (
           <button key={m.id} type="button" class="nav-foot-btn" data-menu={m.id} title={m.label} onClick={m.onSelect}>

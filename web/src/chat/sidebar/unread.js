@@ -49,6 +49,13 @@ export function createUnread({ storage = (() => { try { return globalThis.localS
       if (!seen) return false
       return (t.lastSeq ?? 0) > (seen[t.id] ?? 0)
     },
+        /** "Mark unread": its latest result counts as not seen again. */
+    markUnread(t) {
+      if (!seen) return
+      seen[t.id] = Math.max(0, (t.lastSeq ?? 1) - 1)
+      save()
+      notify()
+    },
         /** The person saw the thread up to this sequence. */
     markSeen(threadId, seq) {
       // Before the first shell is adopted there is nothing to compare with;

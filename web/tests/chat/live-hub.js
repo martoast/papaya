@@ -114,6 +114,23 @@ export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.nam
     return route.fallback()
   })
 
+  // DELETE /api/threads/{id} (chat-core-b11): 204; the shell drops it and an
+  // open subscription closes with not_found.
+  hub.deletes = []
+  await page.route('**/api/threads/*', async (route) => {
+    const req = route.request()
+    if (req.method() !== 'DELETE') return route.fallback()
+    const id = decodeURIComponent(new URL(req.url()).pathname.split('/').pop())
+    hub.deletes.push(id)
+    const at = hub.threads.findIndex((x) => x.id === id)
+    if (at < 0) return json(route, 404, { error: 'not found' })
+    hub.threads.splice(at, 1)
+    await route.fulfill({ status: 204 })
+    hub.shellSeq++
+    toShell({ type: 'shell.removed', seq: hub.shellSeq, threadId: id })
+    toThread(id, { type: 'thread.closed', threadId: id, code: 'not_found' })
+  })
+
   // A change to a thread as the hub would send it: one shell.thread frame.
   hub.patch = (id, fields) => {
     const t = hub.threads.find((x) => x.id === id)
@@ -203,6 +220,21 @@ export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.nam
         const r = await run(cmd.threadId, cmd)
         ws.send(JSON.stringify(r.ack))
         r.play()
+        return
+      }
+      // Settle / unsettle (chat-core-b11): conflict while it works or waits.
+      if (cmd.type === 'thread.settle' || cmd.type === 'thread.unsettle') {
+        const t = hub.threads.find((x) => x.id === cmd.threadId)
+        if (cmd.type === 'thread.settle' && t && ['running', 'starting', 'waiting', 'stopping'].includes(t.status)) {
+          ws.send(JSON.stringify({ type: 'ack', clientId: cmd.clientId, ok: false, code: 'conflict', error: 'stop it first' }))
+          return
+        }
+        ws.send(JSON.stringify({ type: 'ack', clientId: cmd.clientId, ok: true }))
+        if (t) {
+          if (cmd.type === 'thread.settle') t.settledAt = Date.now()
+          else delete t.settledAt
+          shellThread(t)
+        }
         return
       }
       if (cmd.type === 'thread.set') {

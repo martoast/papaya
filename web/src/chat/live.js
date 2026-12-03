@@ -35,7 +35,7 @@ function socketUrl(loc = location) {
  *   sidebar is the only navigation (one chat shown at a time, no tab strip). sideMenu: the
  *   page's controls for the sidebar's foot; headerMenu: those for the chat header's overflow.
  */
-export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), notice = () => {}, storage = globalThis.localStorage, surface = null, sideMenu = () => [], headerMenu = () => [], closeTerminal = null, terminals = null, openSetupTerminal = null }) {
+export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), notice = () => {}, storage = globalThis.localStorage, surface = null, sideMenu = () => [], headerMenu = () => [], closeTerminal = null, terminals = null, openSetupTerminal = null, renameTerminal = null, newTerminal = null }) {
   const socket = createSocket({ url: socketUrl() })
   const page = chatPage(socket)
   const frame = surface ? createFrame({ surface, storage }) : null
@@ -121,6 +121,82 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
     renderSide()
   }
 
+  // A command's refusal in words, for the sidebar's notice line.
+  const refused = (what) => (err) => {
+    throw { words: `Could not ${what}: ${err?.ack?.error || err?.message || err?.code || 'no answer'}` }
+  }
+  // The row actions (17.3): rename, settle, unsettle, mark unread, delete,
+  // the chat's terminal, and the page's terminals.
+  const actions = {
+    rename: (id, name) => socket.send({ type: 'thread.set', threadId: id, name }).catch(refused('rename it')),
+    settle: (id) => socket.send({ type: 'thread.settle', threadId: id }).catch(refused('settle it')),
+    unsettle: (id) => socket.send({ type: 'thread.unsettle', threadId: id }).catch(refused('unsettle it')),
+    markUnread: (id) => {
+      const t = threadById(id)
+      if (t) page.unread.markUnread(t)
+    },
+    del: async (id) => {
+      let res
+      try {
+        res = await fetch(`/api/threads/${encodeURIComponent(id)}`, { method: 'DELETE', credentials: 'same-origin' })
+      } catch {
+        throw { words: 'Could not delete it: Papaya could not be reached.' }
+      }
+      if (!res.ok) {
+        let why = ''
+        try {
+          why = (await res.json())?.error || ''
+        } catch {
+          why = ''
+        }
+        throw { words: `Could not delete it: ${why || `refused (${res.status})`}` }
+      }
+      leave(id)
+    },
+    terminal: terminals
+      ? (id) => {
+          const t = threadById(id)
+          const tab = t && openThread(t)
+          tab?.openTerminal?.()
+        }
+      : null,
+    renameTerminal,
+    newTerminal: newTerminal
+      ? async () => {
+          const session = await newTerminal()
+          if (session?.id) openTerminal(session.id)
+        }
+      : null,
+  }
+
+  // A chat that is gone (deleted here or elsewhere): its view closes and the
+  // next chat in the list is shown.
+  function leave(id) {
+    const tab = tabs.get(tabIdFor(id))
+    if (!tab) return
+    const wasShown = tabs.active === tab
+    tabs.close(tab.id)
+    if (!wasShown) return
+    const next = [...page.store.selectShell().threads].filter((t) => t.id !== id && !t.archivedAt && !t.settledAt).sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))[0]
+    if (next) openThread(next, { focus: false })
+    else setView('home')
+    renderSide()
+  }
+  // Only a chat the shell listed and then dropped is gone (a new one is open
+  // before the shell lists it).
+  const listed = new Set()
+  page.store.subscribeShell(() => {
+    if (page.store.selectShell().seq === null) return
+    for (const t of page.store.selectShell().threads) listed.add(t.id)
+    for (const t of tabs.all()) {
+      const id = t.kind === 'chat' ? t.session.threadId : null
+      if (id && listed.has(id) && !threadById(id)) {
+        listed.delete(id)
+        leave(id)
+      }
+    }
+  })
+
   // The page's sidebar.
   function renderSide() {
     if (!side) return
@@ -142,6 +218,7 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
         menu: sideMenu,
         onToggle: frame ? () => frame.toggle() : null,
         connection: page.connection,
+        actions,
         approval: () => socket.capabilities?.()?.approval ?? 'here',
       }),
       side,
