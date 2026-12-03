@@ -189,6 +189,7 @@ export function ChatShell(props) {
             requestsUi={props.requestsUi}
             connection={props.connection}
             session={props.session}
+            terminal={props.terminal}
             onBack={narrow ? () => setView('home') : null}
           />
         </div>

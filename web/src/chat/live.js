@@ -16,7 +16,7 @@ import { ChatTab } from './tab.js'
 import { chatPage } from './index.js'
 import { NewThread, fetchHosts, startOn } from './sidebar/NewThread.jsx'
 import { lastMachine, machineChoices } from './sidebar/newThread.js'
-import { sessionFor, recallChatTabs, rememberChatTabs, recentThreads, recallSelected, rememberSelected, rememberThreadMachine, machineNameOf } from './liveState.js'
+import { tabIdFor, sessionFor, recallChatTabs, rememberChatTabs, recentThreads, recallSelected, rememberSelected, rememberThreadMachine, machineNameOf } from './liveState.js'
 import { PageSidebar } from './sidebar/PageSidebar.jsx'
 import { createFrame } from './frame.js'
 
@@ -35,7 +35,7 @@ function socketUrl(loc = location) {
  *   sidebar is the only navigation (one chat shown at a time, no tab strip). sideMenu: the
  *   page's controls for the sidebar's foot; headerMenu: those for the chat header's overflow.
  */
-export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), notice = () => {}, storage = globalThis.localStorage, surface = null, sideMenu = () => [], headerMenu = () => [], closeTerminal = null }) {
+export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), notice = () => {}, storage = globalThis.localStorage, surface = null, sideMenu = () => [], headerMenu = () => [], closeTerminal = null, terminals = null, openSetupTerminal = null }) {
   const socket = createSocket({ url: socketUrl() })
   const page = chatPage(socket)
   const frame = surface ? createFrame({ surface, storage }) : null
@@ -47,6 +47,23 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
   const openById = (id) => {
     const t = threadById(id)
     if (t) openThread(t)
+  }
+  // Chat terminals the hub lists, by thread, until their chat's tab exists.
+  const pendingTerminals = new Map()
+  const attachPending = (tab) => {
+    const pending = pendingTerminals.get(tab.session.threadId)
+    if (pending) {
+      pendingTerminals.delete(tab.session.threadId)
+      queueMicrotask(() => tab.attachTerminal(pending))
+    }
+    return tab
+  }
+
+  /** A chat's own terminal session (from the session list): into its chat when that is open. */
+  function adoptTerminal(session) {
+    const tab = tabs.get(tabIdFor(session.thread))
+    if (tab?.attachTerminal) tab.attachTerminal(session)
+    else pendingTerminals.set(session.thread, session)
   }
   // Phone: the sidebar is the home screen; a chat or terminal opens over it.
   const setView = (v) => {
@@ -66,7 +83,7 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
   tabs.registerKind(
     'chat',
     (session, callbacks) =>
-      new ChatTab(session, { ...callbacks, socket, openThread: openById, navOutside: nav, onHome: nav ? () => setView('home') : null, menu: nav ? menu : null }),
+      attachPending(new ChatTab(session, { ...callbacks, socket, openThread: openById, navOutside: nav, onHome: nav ? () => setView('home') : null, menu: nav ? menu : null, terminals })),
   )
 
   /** What the main area shows: a thread id or a terminal's id. */
@@ -187,10 +204,10 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
         openThread(thread, { machineName: body.machine })
         return thread
       } catch (err) {
-        return sheet(err?.words || 'The chat could not be started.')
+        return sheet({ words: err?.words || 'The chat could not be started.', machine: usable[0].name, notReady: err?.code === 'machine_not_ready' })
       }
     }
-    return sheet('')
+    return sheet(null)
   }
 
   /** The machine list in a sheet (a bottom sheet with a grabber on a phone). */
@@ -241,6 +258,12 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
           socket,
           storage,
           refusal,
+          openSetupTerminal: openSetupTerminal
+            ? (host) => {
+                finish(null)
+                openSetupTerminal(host)
+              }
+            : null,
           onClose: () => finish(null),
           onCreated: (thread, created) => {
             finish(thread)
@@ -255,5 +278,5 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
   /** The threads to offer under + now. */
   const threads = () => recentThreads(page.store.selectShell().threads)
 
-  return { socket, store: page.store, connection: page.connection, openThread, newThread, threads }
+  return { socket, store: page.store, connection: page.connection, openThread, newThread, threads, adoptTerminal }
 }
