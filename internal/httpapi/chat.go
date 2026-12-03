@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/martoast/papaya/internal/agent"
+	"github.com/martoast/papaya/internal/attach"
 	"github.com/martoast/papaya/internal/setup"
 	"github.com/martoast/papaya/internal/store"
 	"github.com/martoast/papaya/internal/threads"
@@ -144,6 +145,12 @@ type Chat struct {
 	hostsReady bool
 	agentHosts map[string]bool
 
+	// attachMu makes an upload's check of the totals and its insert one
+	// step; uploadSlots bounds the uploads received at once
+	// (chat_attach.go).
+	attachMu    sync.Mutex
+	uploadSlots chan struct{}
+
 	ctx    context.Context
 	cancel context.CancelFunc
 	// sockMu orders socket starts against Close: no socket is added to
@@ -251,6 +258,12 @@ type ChatOptions struct {
 	// chat (pilotDeleteThread) either way: PAPAYA_CHAT_DELETE=1 or 0. Nil
 	// keeps the switch.
 	DeleteThread *bool
+	// Attachments is the hub's attachments directory (chat_attach.go); the
+	// thread manager must be given the same one. Nil: attachments are off.
+	Attachments *attach.Dir
+	// NewSweepTicker makes the ticker on which unsent uploads are swept.
+	// Nil uses the system clock.
+	NewSweepTicker func(d time.Duration) Ticker
 }
 
 // AccountResolver finds the effective OS identity of an account on a machine
@@ -385,6 +398,9 @@ func NewChat(o ChatOptions) *Chat {
 	if o.Accounts == nil {
 		o.Accounts = unresolvedAccounts{}
 	}
+	if o.NewSweepTicker == nil {
+		o.NewSweepTicker = func(d time.Duration) Ticker { return sysTicker{time.NewTicker(d)} }
+	}
 	if o.Threads == nil && o.Manager != nil {
 		o.Threads = NewThreadService(o.Manager)
 	}
@@ -392,7 +408,8 @@ func NewChat(o ChatOptions) *Chat {
 	c := &Chat{opts: o, ctx: ctx, cancel: cancel, onePerson: pilotOnePerson, linkedTerminal: pilotLinkedTerminal || o.LinkedTerminal,
 		deleteThread: pilotDeleteThread, kick: make(chan struct{}, 1),
 		sessionCap: maxSessionsPerLogin, latch: map[string]bool{}, startPending: map[string]bool{},
-		recGen: map[string]uint64{}, runVerified: map[string]bool{}, open: map[*chatSocket]struct{}{}}
+		recGen: map[string]uint64{}, runVerified: map[string]bool{}, open: map[*chatSocket]struct{}{},
+		uploadSlots: make(chan struct{}, maxUploadsInFlight)}
 	if o.DeleteThread != nil {
 		c.deleteThread = *o.DeleteThread
 	}
@@ -778,6 +795,10 @@ func (s *Server) EnableChat(c *Chat) {
 		start := s.seedStartup()
 		c.bg.Add(1)
 		go c.runVerifier(s, start)
+		if c.opts.Attachments != nil {
+			c.bg.Add(1)
+			go c.runSweeper()
+		}
 	})
 }
 
@@ -837,5 +858,7 @@ func (s *Server) chatRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/threads/{id}", s.chatOn(s.browserOnly(s.deleteThread)))
 	mux.HandleFunc("GET /api/threads/{id}/history", s.chatOn(s.threadHistory))
 	mux.HandleFunc("GET /api/items/{id}", s.chatOn(s.getItem))
+	mux.HandleFunc("POST /api/threads/{id}/attachments", s.chatOn(s.chatBrowserOnly(s.uploadAttachment)))
+	mux.HandleFunc("GET /api/attachments/{id}", s.chatOn(s.getAttachment))
 	mux.HandleFunc("GET /ws/chat", s.chatOn(s.serveChatWS))
 }

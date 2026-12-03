@@ -16,6 +16,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"path/filepath"
 	"sync"
@@ -25,6 +26,7 @@ import (
 
 	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/agent/claude"
+	"github.com/martoast/papaya/internal/attach"
 	"github.com/martoast/papaya/internal/config"
 	"github.com/martoast/papaya/internal/httpapi"
 	"github.com/martoast/papaya/internal/runner"
@@ -199,6 +201,13 @@ func (p preparer) PrepareTarget(ctx context.Context, conn *httpapi.TargetConn) e
 	return p.rc.ReadyOn(ctx, conn.Client, p.agentExe)
 }
 
+// attachments is the thread manager's threads.Attachments: the hub's
+// attachments directory, from which the sender reads an image's stored
+// bytes. Nothing is placed on a machine.
+type attachments struct{ dir *attach.Dir }
+
+func (a attachments) Open(name string) (io.ReadCloser, error) { return a.dir.Open(name) }
+
 // Open opens the store (its migrations run as it opens), builds the runner
 // client, the thread manager and the hub's Chat, and starts nothing: no
 // thread is resumed and no request served until Start.
@@ -240,6 +249,13 @@ func Open(o Options) (*Chat, error) {
 		return nil, fmt.Errorf("chat: runner client: %w", err)
 	}
 
+	// The hub keeps attachments under its own state directory, private.
+	dir, err := attach.OpenDir(filepath.Join(root, "chat", "attachments"))
+	if err != nil {
+		st.Close()
+		return nil, fmt.Errorf("chat: %w", err)
+	}
+
 	ad := o.Adapter
 	if ad == nil {
 		ad = claude.Adapter{}
@@ -268,9 +284,12 @@ func Open(o Options) (*Chat, error) {
 			}
 			return c.DispatchGate(ctx, d)
 		},
+		Attachments: attachments{dir: dir},
 	})
 
-	c = httpapi.NewChat(chatOptions(o, filepath.Join(root, "chat"), st, m, rc))
+	co := chatOptions(o, filepath.Join(root, "chat"), st, m, rc)
+	co.Attachments = dir
+	c = httpapi.NewChat(co)
 	return &Chat{Chat: c, Store: st, Manager: m, Runner: rc}, nil
 }
 

@@ -100,8 +100,6 @@ func (a *actor) attachmentsOf(c cmdMsg, itemID string) ([]agent.AttachmentRef, [
 		default:
 			return refuse(CodeInvalid, fmt.Sprintf("%q is not an image: only images can be sent to the agent for now", at.Name))
 		}
-			claim.RemotePath = c.prep.remoteDir + "/" + attach.MachineName(at.ID, at.Name)
-		}
 		refs = append(refs, ref)
 		claims = append(claims, claim)
 	}

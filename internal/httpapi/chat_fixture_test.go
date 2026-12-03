@@ -28,6 +28,7 @@ import (
 
 	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/agent/claude"
+	"github.com/martoast/papaya/internal/attach"
 	"github.com/martoast/papaya/internal/httpapi"
 	"github.com/martoast/papaya/internal/setup"
 	"github.com/martoast/papaya/internal/sshx"
@@ -128,6 +129,10 @@ type chatFix struct {
 	// retries a machine that did not answer; retryFire fires such a wait.
 	retryAsked chan time.Duration
 	retryFire  chan time.Time
+	// attachDir is the hub's attachments directory (opts.attachments);
+	// sweepTicks ticks the sweeper.
+	attachDir  *attach.Dir
+	sweepTicks chan time.Time
 
 	mu      sync.Mutex
 	servers map[ident]*httptest.Server
@@ -176,6 +181,11 @@ type fixOpts struct {
 	// machines gives the manager the hub's state of its machines
 	// (Chat.MachineState), as internal/chatwire does.
 	machines bool
+	// attachments gives the hub an attachments directory and the manager
+	// the same directory to read images from (chat_attach_test.go).
+	attachments bool
+	// gate, when set, is the manager's dispatch gate.
+	gate func(context.Context, threads.DispatchInfo) (func(), bool, string)
 }
 
 // fakeIdentify is the tailnet's answer for each host Papaya dials: a node
@@ -457,6 +467,7 @@ func newChatFix(t *testing.T, o fixOpts) *chatFix {
 		verifyTicks: make(chan time.Time),
 		retryAsked:  make(chan time.Duration, 64),
 		retryFire:   make(chan time.Time),
+		sweepTicks:  make(chan time.Time),
 		servers:     map[ident]*httptest.Server{},
 		admins:      admins,
 	}
@@ -476,7 +487,15 @@ func newChatFix(t *testing.T, o fixOpts) *chatFix {
 // settings and state directory: what a hub process does when it starts.
 func (f *chatFix) start() {
 	o := f.opts
+	var opener threads.Attachments
+	if o.attachments {
+		dir, err := attach.OpenDir(filepath.Join(f.stateDir, "attachments"))
+		require.NoError(f.t, err)
+		f.attachDir = dir
+		opener = dirOpener{dir}
+	}
 	cfg := threads.Config{
+		Attachments: opener, DispatchGate: o.gate,
 		Store: f.db, Adapters: map[string]agent.Adapter{agent.KindClaude: claude.Adapter{}}, Runners: f.runners,
 		Now:     func() int64 { return f.clock.Now().UnixMilli() },
 		NewID:   func(p string) string { return fmt.Sprintf("%s-%04d", p, f.ids.Add(1)) },
@@ -532,6 +551,8 @@ func (f *chatFix) start() {
 		},
 		SocketQueueFrames: o.queueFrames, SocketQueueBytes: o.queueBytes,
 		ChatMachines: o.chatCeiling,
+		Attachments:    f.attachDir,
+		NewSweepTicker: func(time.Duration) httpapi.Ticker { return manualTicker{f.sweepTicks} },
 	})
 	if !o.onePerson {
 		httpapi.AllowManyPeople(f.chat)
@@ -1055,3 +1076,9 @@ func (c *countingStore) UpdateAgentMessage(ctx context.Context, m agent.AgentMes
 	c.count()
 	return c.Store.UpdateAgentMessage(ctx, m)
 }
+
+// dirOpener is the manager's threads.Attachments over the hub's directory,
+// as internal/chatwire builds it.
+type dirOpener struct{ d *attach.Dir }
+
+func (o dirOpener) Open(name string) (io.ReadCloser, error) { return o.d.Open(name) }
