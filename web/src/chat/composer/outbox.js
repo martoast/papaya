@@ -42,6 +42,21 @@ export function sendErrorText(err) {
 }
 
 const STORE_KEY = 'papaya.chat.outbox.v1'
+
+// A refused message's attachments go back with its text. The ones the hub no
+// longer takes (not_found: gone or another's; conflict: claimed by another
+// message) are marked to upload again: the ids the refusal names, else all.
+function giveBack(entry, ack) {
+  const attachments = entry.attachments ?? []
+  if (!attachments.length) return undefined
+  const ids = attachments.map((r) => r.id)
+  let stale = []
+  if (ack?.code === 'not_found' || ack?.code === 'conflict') {
+    const named = [ack.attachments, ack.attachment ? [ack.attachment] : null].find(Array.isArray)?.filter((id) => ids.includes(id))
+    stale = named?.length ? named : ids
+  }
+  return { attachments, stale }
+}
 const UNSETTLED = new Set(['sending', 'unknown', 'checking', 'uncertain'])
 
 function safeStorage() {
@@ -56,12 +71,16 @@ function safeStorage() {
  * @param {object} o
  * @param {{send: Function, forgetCommand?: Function, listen: Function, watchState: Function, state: string, can?: Function, status?: Function}} o.socket
  * @param {{selectEntry: Function, selectTimeline: Function, subscribe: Function, selectThreadState: Function}} o.store
- * @param {(threadId: string, text: string, reason: string) => void} o.onRefused  puts the text back
+ * @param {(threadId: string, text: string, reason: string, back?: {attachments: object[], stale: string[]}) => void} o.onRefused
+ *   puts the text back, with the message's attachments (stale: the ids the hub no longer takes)
+ * @param {(threadId: string, entry: object) => void} [o.onAccepted]  the hub took the message (its attachments are claimed)
  * @param {Storage|null} [o.storage]
  * @param {() => string} [o.newClientId]
  * @param {() => number} [o.now]
  */
-export function createOutbox({ socket, store, onRefused, storage = safeStorage(), newClientId = () => crypto.randomUUID(), now = () => Date.now() }) {
+export function createOutbox({ socket, store, onRefused, onAccepted = () => {}, storage = safeStorage(), newClientId = () => crypto.randomUUID(), now = () => Date.now() }) {
+  // The text goes back; the attachments with it when the message had some.
+  const refuse = (threadId, text, reason, back) => (back ? onRefused(threadId, text, reason, back) : onRefused(threadId, text, reason))
   const byThread = new Map() // threadId -> Pending[]
   const listeners = new Map()
   const watching = new Map() // threadId -> unsubscribe from the store
@@ -71,7 +90,7 @@ export function createOutbox({ socket, store, onRefused, storage = safeStorage()
     try {
       const keep = all()
         .filter((e) => UNSETTLED.has(e.status))
-        .map(({ clientId, threadId, text, at, status, answered }) => ({ clientId, threadId, text, at, uncertain: status === 'uncertain', answered: answered === true }))
+        .map(({ clientId, threadId, text, at, status, answered, attachments }) => ({ clientId, threadId, text, at, uncertain: status === 'uncertain', answered: answered === true, ...(attachments?.length ? { attachments } : {}) }))
       if (keep.length) storage?.setItem(STORE_KEY, JSON.stringify(keep))
       else storage?.removeItem(STORE_KEY)
     } catch {
@@ -127,6 +146,7 @@ export function createOutbox({ socket, store, onRefused, storage = safeStorage()
     if (!find(entry.clientId)) return // dropped meanwhile (thread closed)
     const { threadId, clientId } = entry
     if (ack.ok) {
+      onAccepted(threadId, entry)
       update(threadId, clientId, { status: 'sent', itemId: ack.itemId ?? null })
       watch(threadId)
       prune(threadId)
@@ -136,7 +156,7 @@ export function createOutbox({ socket, store, onRefused, storage = safeStorage()
     // it was not applied. The words go back.
     remove(threadId, clientId)
     socket.forgetCommand?.(clientId)
-    onRefused(threadId, entry.text, sendErrorText({ code: ack.code, ack }))
+    refuse(threadId, entry.text, sendErrorText({ code: ack.code, ack }), giveBack(entry, ack))
   }
 
   // After a failed lookup: unknown again, asked again after a pause (and on
@@ -190,7 +210,8 @@ export function createOutbox({ socket, store, onRefused, storage = safeStorage()
 
   const dispatch = (entry) => {
     const { threadId, clientId } = entry
-    socket.send({ type: 'message.send', clientId, threadId, text: entry.text, mode: 'auto' }).then(
+    const ids = (entry.attachments ?? []).map((r) => r.id).filter(Boolean)
+    socket.send({ type: 'message.send', clientId, threadId, text: entry.text, mode: 'auto', ...(ids.length ? { attachments: ids } : {}) }).then(
       (ack) => settleWith(entry, ack),
       (err) => {
         if (!find(clientId)) return
@@ -201,7 +222,7 @@ export function createOutbox({ socket, store, onRefused, storage = safeStorage()
         }
         remove(threadId, clientId)
         socket.forgetCommand?.(clientId)
-        onRefused(threadId, entry.text, sendErrorText(err))
+        refuse(threadId, entry.text, sendErrorText(err), giveBack(entry, { ...err?.ack, code: err?.ack?.code ?? err?.code }))
       },
     )
   }
@@ -211,7 +232,8 @@ export function createOutbox({ socket, store, onRefused, storage = safeStorage()
     const saved = JSON.parse(storage?.getItem(STORE_KEY) ?? '[]')
     for (const e of Array.isArray(saved) ? saved : []) {
       if (!e || typeof e.clientId !== 'string' || typeof e.threadId !== 'string') continue
-      const entry = { clientId: e.clientId, threadId: e.threadId, text: String(e.text ?? ''), at: e.at ?? 0, status: e.uncertain ? 'uncertain' : 'unknown', answered: e.answered === true, itemId: null }
+      const attachments = Array.isArray(e.attachments) ? e.attachments.filter((r) => r && typeof r.id === 'string') : []
+      const entry = { clientId: e.clientId, threadId: e.threadId, text: String(e.text ?? ''), attachments, at: e.at ?? 0, status: e.uncertain ? 'uncertain' : 'unknown', answered: e.answered === true, itemId: null }
       byThread.set(e.threadId, [...list(e.threadId), entry])
     }
   } catch {
@@ -221,10 +243,10 @@ export function createOutbox({ socket, store, onRefused, storage = safeStorage()
 
   return {
     /** Sends a message; returns its entry (null for a closed thread). */
-    send(threadId, text) {
+    send(threadId, text, attachments = []) {
       if (store.selectThreadState(threadId)?.closed) return null
       const before = new Set(store.selectTimeline(threadId).filter((x) => x.type === 'user_message').map((x) => x.id))
-      const entry = { clientId: newClientId(), threadId, text, status: 'sending', itemId: null, at: now(), before }
+      const entry = { clientId: newClientId(), threadId, text, attachments, status: 'sending', itemId: null, at: now(), before }
       replace(threadId, [...list(threadId), entry])
       dispatch(entry)
       return entry
@@ -237,7 +259,8 @@ export function createOutbox({ socket, store, onRefused, storage = safeStorage()
     keepCopy(threadId, clientId) {
       const entry = list(threadId).find((e) => e.clientId === clientId && (e.status === 'unknown' || e.status === 'uncertain' || e.status === 'checking'))
       if (!entry) return
-      onRefused(threadId, entry.text, '')
+      // A copy: the images too, marked to upload again (the attempt may have claimed them).
+      refuse(threadId, entry.text, '', giveBack(entry, { code: 'conflict' }))
       update(threadId, clientId, { copied: true })
     },
 
@@ -251,7 +274,7 @@ export function createOutbox({ socket, store, onRefused, storage = safeStorage()
       if (!entry || !socket.can?.('commandStatus')) return null
       socket.forgetCommand?.(clientId)
       remove(threadId, clientId)
-      return this.send(threadId, entry.text)
+      return this.send(threadId, entry.text, entry.attachments ?? [])
     },
 
     edit(threadId, clientId) {
@@ -259,7 +282,7 @@ export function createOutbox({ socket, store, onRefused, storage = safeStorage()
       if (!entry || !socket.can?.('commandStatus')) return
       socket.forgetCommand?.(clientId)
       remove(threadId, clientId)
-      onRefused(threadId, entry.text, '')
+      refuse(threadId, entry.text, '', giveBack(entry, null))
     },
 
     /** The thread was closed (forbidden, not found): its attempts go, for good. */

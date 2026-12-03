@@ -99,7 +99,7 @@ test.describe('phone', () => {
 
 test.describe('glass over a theme scene', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
-  test('with a scene on, the list and the chat wear the terminal\'s tint (no blur) and the stack is see-through; without one they are solid', async ({ page }) => {
+  test('with a scene on, the chat wears the terminal\'s tint (no blur); the home stays solid (the owner: nothing behind it may come through)', async ({ page }) => {
     await clean(page)
     await liveHub(page, { threads: threads() })
     await page.goto('/')
@@ -127,10 +127,9 @@ test.describe('glass over a theme scene', () => {
     const plain = await look()
     await page.evaluate(() => (document.documentElement.dataset.backdrop = 'on'))
     const home = await look()
-    expect(home.side).not.toBe(plain.side)
-    expect(home.side).toBe(home.term)
+    // The home on a phone: the theme's surface colour, solid, as without a scene.
+    expect(home.side).toBe(plain.side)
     expect(home.sideBlur).toBe('none')
-    expect(home.stack).toBe('rgba(0, 0, 0, 0)')
     await page.locator('#side .ph-row', { hasText: 'Alpha' }).tap()
     await expect(page.locator('.chat-host[data-active="true"]')).toBeVisible()
     const chat = await look()

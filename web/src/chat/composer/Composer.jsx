@@ -31,6 +31,59 @@ import { modelGroups, currentProvider } from './modelGroups.js'
 import { Sheet } from '../sheet/Sheet.jsx'
 import { openThemeSheet } from '../sheet/ThemeSheet.jsx'
 import { createPortal } from 'preact/compat'
+import { FILES_OFF, limitsFrom, pickerAccept, sendState } from './attachments.js'
+import { attachmentQueue } from './attachmentQueue.js'
+
+/** Why a send with attachments cannot go yet, in words. */
+const blockedWords = (items) => (items.some((a) => a.status === 'stale') ? 'Upload the marked image again, or remove it.' : 'Retry or remove the attachment that failed.')
+
+/** The thread's attachments, re-rendering on every change. */
+function useAttachments(queue, threadId) {
+  const [list, setList] = useState(() => queue.list(threadId))
+  useEffect(() => {
+    setList(queue.list(threadId))
+    return queue.subscribe(threadId, () => setList(queue.list(threadId)))
+  }, [queue, threadId])
+  return list
+}
+
+function AttachmentStrip({ items, onRemove, onRetry, onAgain }) {
+  if (!items.length) return null
+  return (
+    <ul class="chat-attach-strip" aria-label="Attachments">
+      {items.map((a) => (
+        <li key={a.key} class="chat-attach-tile" data-status={a.status} data-kind={a.kind} title={a.error || a.name}>
+          {a.preview ? <img class="chat-attach-thumb" src={a.preview} alt="" /> : <span class="chat-attach-file" aria-hidden="true">{(a.name.split('.').pop() || 'file').slice(0, 4).toUpperCase()}</span>}
+          <span class="chat-sr">{a.name}</span>
+          {a.error === FILES_OFF ? <span class="chat-attach-note">Not supported yet</span> : null}
+          {a.status === 'failed' && !a.retryable && a.error !== FILES_OFF ? (
+            <span class="chat-attach-why" role="note" aria-label={`${a.name}: ${a.error}`}>
+              !
+            </span>
+          ) : null}
+          {a.status === 'uploading' || a.status === 'preparing' || a.status === 'queued' ? (
+            <span class="chat-attach-progress" role="status" aria-label={`${a.name}: uploading`}>
+              {a.status === 'uploading' ? `${Math.round((a.progress || 0) * 100)}%` : '…'}
+            </span>
+          ) : null}
+          {a.status === 'stale' ? (
+            <button type="button" class="chat-attach-again" aria-label={`${a.file ? 'Upload again' : 'Pick again'}: ${a.name}`} onClick={() => onAgain(a)}>
+              {a.file ? 'Upload again' : 'Pick again'}
+            </button>
+          ) : null}
+          {a.status === 'failed' && a.retryable ? (
+            <button type="button" class="chat-attach-retry" aria-label={`Retry ${a.name}: ${a.error}`} onClick={() => onRetry(a.key)}>
+              ↻
+            </button>
+          ) : null}
+          <button type="button" class="chat-attach-remove" aria-label={`Remove ${a.name}`} onClick={() => onRemove(a.key)}>
+            ×
+          </button>
+        </li>
+      ))}
+    </ul>
+  )
+}
 import { threadMachineName } from '../machineName.js'
 import { insertTranscript } from './voiceInsert.js'
 
@@ -210,6 +263,17 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
   capsRef.current = caps
 
   const [text, setText] = useState(() => drafts.get(threadId))
+  const uploads = attachmentQueue(socket)
+  const attached = useAttachments(uploads, threadId)
+  const fileInput = useRef(null)
+  const [waiting, setWaiting] = useState(false) // a send waiting for its uploads
+  const addFiles = (files) => {
+    const list = [...(files ?? [])]
+    if (!list.length) return
+    const refused = uploads.add(threadId, list)
+    const off = uploads.list(threadId).some((a) => a.error === FILES_OFF)
+    if (refused.length || off) setError([...refused, ...(off ? [FILES_OFF + ' Remove the file to send.'] : [])].join(' '))
+  }
   const [error, setError] = useState('')
   const [stop, setStop] = useState(null) // { at, force, sent } while a stop is under way
   const [picking, setPicking] = useState({}) // field -> value waiting for its ack
@@ -253,6 +317,34 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
       if (text.includes('\n') || inner > lh * 1.5) setExpanded(true)
     }
   }, [text])
+  // Files dropped anywhere on the chat are attachments (T3), when the hub takes them.
+  useEffect(() => {
+    const chat = root.current?.closest('.chat')
+    if (!chat) return
+    const over = (e) => {
+      if (!can('attachments') || ![...(e.dataTransfer?.types ?? [])].includes('Files')) return
+      e.preventDefault()
+      chat.dataset.dropping = 'true'
+    }
+    const leave = (e) => {
+      if (!chat.contains(e.relatedTarget)) delete chat.dataset.dropping
+    }
+    const drop = (e) => {
+      delete chat.dataset.dropping
+      if (!can('attachments') || !e.dataTransfer?.files?.length) return
+      e.preventDefault()
+      e.stopPropagation()
+      addFiles(e.dataTransfer.files)
+    }
+    chat.addEventListener('dragover', over)
+    chat.addEventListener('dragleave', leave)
+    chat.addEventListener('drop', drop)
+    return () => {
+      chat.removeEventListener('dragover', over)
+      chat.removeEventListener('dragleave', leave)
+      chat.removeEventListener('drop', drop)
+    }
+  }, [threadId, caps?.attachments])
   // On a touch screen a tap on the feed puts the keyboard away (T3, 18.5).
   useEffect(() => {
     const feed = root.current?.closest('.chat')?.querySelector('.chat-scroll')
@@ -326,8 +418,29 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
   const send = () => {
     if (closed || Date.now() < guardUntil.current) return
     const value = text.replace(/\s+$/, '')
-    if (!value.trim()) return
+    const withFiles = attached.length > 0 && !answerable
+    if (!value.trim() && !withFiles) return
     setError('')
+    // Attachments (T3): a failed one blocks the send; running ones are waited for.
+    if (withFiles) {
+      const state = sendState(attached)
+      if (state === 'blocked') {
+        setError(blockedWords(uploads.list(threadId)))
+        return
+      }
+      if (state === 'wait') {
+        if (waiting) return
+        setWaiting(true)
+        uploads.settled(threadId).then(() => {
+          setWaiting(false)
+          if (sendState(uploads.list(threadId)) === 'blocked') setError(blockedWords(uploads.list(threadId)))
+          else if (value.trim() || uploads.list(threadId).length) sendNow(value, uploads.take(threadId)) // not when all were removed meanwhile
+        })
+        return
+      }
+      sendNow(value, uploads.take(threadId))
+      return
+    }
     // A reply while a request waits answers it (04 4.7): an approval or a plan
     // is declined with the text as feedback; a question takes it as the answer.
     if (answerable && requestsUi) {
@@ -342,7 +455,10 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
       })
       return
     }
-    outbox.send(threadId, value)
+    sendNow(value, [])
+  }
+  function sendNow(value, refs) {
+    outbox.send(threadId, value, refs)
     announce(active ? 'Queued' : 'Sending', 'send')
     setText('')
     drafts.clear(threadId)
@@ -561,8 +677,32 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
           send()
         }}
       >
+        <AttachmentStrip
+          items={attached}
+          onRemove={(k) => uploads.remove(threadId, k)}
+          onRetry={(k) => uploads.retry(threadId, k)}
+          onAgain={(a) => {
+            // From the kept blob; without it (after a reload) the image is picked again.
+            if (uploads.reupload(threadId, a.key)) return
+            uploads.remove(threadId, a.key)
+            fileInput.current?.click()
+          }}
+        />
+        {waiting ? (
+          <p class="chat-meta chat-attach-waiting" role="status">
+            Sending once the attachments are uploaded…
+          </p>
+        ) : null}
         <textarea
           ref={area}
+          onPaste={(e) => {
+            // A pasted image or file is an attachment (T3), when the hub takes them.
+            const files = [...(e.clipboardData?.files ?? [])]
+            if (files.length && can('attachments')) {
+              e.preventDefault()
+              addFiles(files)
+            }
+          }}
           class="chat-input"
           rows={1}
           value={text}
@@ -588,10 +728,17 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
             <button
               type="button"
               class="chat-comp-icon chat-comp-attach"
-              disabled={!can('attachments') || closed !== null}
-              aria-label="Attach file"
+              disabled={closed !== null}
+              data-off={can('attachments') ? undefined : 'true'}
+              aria-label={can('attachments') ? 'Attach file' : 'Attach file (not switched on yet)'}
               data-tip={can('attachments') ? 'Attach file' : 'Attachments are not available yet'}
               onPointerDown={keepFocus}
+              onClick={() => {
+                // Not switched on by the hub yet: a tap says so (on a phone a tooltip is never seen).
+                if (!can('attachments')) setError('Attaching files to a chat is not switched on yet on this Papaya. For now, attach the file in a terminal on that machine and give the agent its path.')
+                // The browser's own picker: on an iPhone it offers Photo Library, Take Photo, Choose File.
+                else fileInput.current?.click()
+              }}
             >
               <span class="chat-attach-clip">
                 <AttachClipIcon />
@@ -698,7 +845,7 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
                   type="submit"
                   class={answerable ? 'chat-btn chat-btn-primary chat-send-answer' : 'chat-btn chat-btn-primary chat-send-circle'}
                   aria-label={answerable ? primary : undefined}
-                  disabled={!text.trim() || closed !== null}
+                  disabled={(!text.trim() && !(attached.length && !answerable)) || closed !== null || waiting}
                   data-tip={answerable ? `${primary}, with what you typed` : active ? 'Queue: sent when the agent finishes' : 'Send'}
                   data-tip-key="send"
                   onPointerDown={keepFocus}
@@ -723,6 +870,20 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
           </span>
         </div>
       </form>
+      {/* Outside the form, as T3's: mobile browsers deliver its change event reliably. */}
+      <input
+        ref={fileInput}
+        type="file"
+        multiple
+        accept={pickerAccept(limitsFrom(caps))}
+        class="chat-sr"
+        tabIndex={-1}
+        aria-hidden="true"
+        onChange={(e) => {
+          addFiles(e.currentTarget.files)
+          e.currentTarget.value = ''
+        }}
+      />
       {settingsOpen
         ? createPortal(
             <Sheet

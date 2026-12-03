@@ -478,8 +478,9 @@ done
 // - contention ("already running") uses read-only attach (gen=0) without calling List
 // - SSH server withholding the exec reply tears down the owned session promptly
 func TestSSHClientStartReadinessAndLiveAttachProbe(t *testing.T) {
-	var mode atomic.Int32 // 0=no-ready-record, 1=contention-becomes-ready, 2=contention-never-ready, 3=withhold-exec-reply
+	var mode atomic.Int32 // 0=no-ready-record, 1=contention-becomes-ready, 2=contention-never-ready, 3=withhold-exec-reply, 4=contention-with-a-stopping-runner
 	var attachProbes atomic.Int32
+	var starts atomic.Int32
 	var listCalls atomic.Int32
 	execRelease := make(chan struct{})
 	t.Cleanup(func() { close(execRelease) })
@@ -514,10 +515,15 @@ func TestSSHClientStartReadinessAndLiveAttachProbe(t *testing.T) {
 		}
 		_, _ = io.Copy(io.Discard, ch)
 		if strings.Contains(cmd, " start ") {
-			switch m {
-			case 0:
+			n := starts.Add(1)
+			switch {
+			case m == 0:
 				sendExitStatus(ch, 0)
-			case 1, 2:
+			case m == 4 && n >= 2:
+				// The stopping runner has released the lock.
+				_, _ = io.WriteString(ch, `{"ok":true,"thread":"t_probe","proc":"r2.1","runnerPid":11,"agentPid":4343}`+"\n")
+				sendExitStatus(ch, 0)
+			default:
 				_, _ = io.WriteString(ch.Stderr(), "runner already running for thread\n")
 				sendExitStatus(ch, 1)
 			}
@@ -565,6 +571,17 @@ func TestSSHClientStartReadinessAndLiveAttachProbe(t *testing.T) {
 	err = client.Start(ctx, target, spec)
 	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.Equal(t, int32(0), listCalls.Load())
+
+	// Case 3b: the lock is held by a runner whose agent has exited (it says
+	// stopped while it shuts down): Start does not wait for it to become
+	// ready, which it never will; it starts again once the lock is free.
+	mode.Store(4)
+	attachProbes.Store(0)
+	starts.Store(0)
+	err = client.Start(ctx, target, spec)
+	require.NoError(t, err)
+	require.Equal(t, int32(2), starts.Load())
+	require.Equal(t, int32(1), attachProbes.Load())
 
 	// Case 4: server withholds exec reply -> Start returns DeadlineExceeded promptly.
 	mode.Store(3)

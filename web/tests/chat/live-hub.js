@@ -4,7 +4,8 @@
 // played through Playwright's routeWebSocket: hello, the shell, thread
 // snapshots, and a message that runs and streams its answer.
 
-export const HELLO = { commandStatus: true, planMode: false, steer: false, queueEdit: false, attachments: false, approveHere: true, approval: 'here', deleteThread: true, models: ['default', 'opus', 'sonnet', 'haiku'] }
+export const ATTACH_LIMITS = { maxAttachments: 100, maxImageBytes: 3500000, maxImageEdge: 2048, maxInlineBytes: 20971520, maxThreadBytes: 268435456, unsentTtlSeconds: 86400, imageTypes: ['image/png', 'image/jpeg', 'image/gif'], files: false }
+export const HELLO = { login: 'owner@example.com', nodeRole: 'person', commandStatus: true, planMode: false, steer: false, queueEdit: false, attachments: false, approveHere: true, approval: 'here', deleteThread: true, models: ['default', 'opus', 'sonnet', 'haiku'] }
 
 const T0 = 1764655200000
 
@@ -25,7 +26,7 @@ export const HOSTS = [
   { name: 'laptop', fqdn: '', user: 'dev', online: false, known: true },
 ]
 
-export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.name, online: h.online })), hosts = HOSTS, threads = [], createAnswers = [], hello = HELLO, linkedTerminal = true, deleteAccepted = false, deleteOff = false, snapshotDelay = 0 } = {}) {
+export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.name, online: h.online })), hosts = HOSTS, threads = [], createAnswers = [], hello = HELLO, linkedTerminal = true, deleteAccepted = false, deleteOff = false, snapshotDelay = 0, uploadDelay = 0, uploadRefuse = {} } = {}) {
   const hub = { sessions: 0, helloCount: 0, threads: threads.map((t) => ({ ...t })), items: new Map(), runs: new Map(), requests: new Map(), creates: [], commands: [], sockets: new Set(), shellSeq: 1, hello }
   const json = (route, status, body) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
 
@@ -114,6 +115,52 @@ export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.nam
     return route.fallback()
   })
 
+  // Attachments (release-0.4 chat_attach.go): POST
+  // /api/threads/{id}/attachments, multipart (kind + file), 201 with an
+  // AttachmentRef or a refusal {error, code}; GET /api/attachments/{id}
+  // answers the bytes. uploadRefuse maps a file name to a refusal code (or
+  // to 'network' to drop the connection); uploadDelay holds each answer.
+  hub.uploads = [] // {threadId, id, name, mime, size, kind}
+  hub.uploadRefuse = { ...uploadRefuse } // a test may change it (the connection comes back)
+  hub.uploadBytes = new Map()
+  hub.sendRefusals = []
+  await page.route('**/api/threads/*/attachments', async (route) => {
+    const req = route.request()
+    if (req.method() !== 'POST') return route.fallback()
+    const threadId = decodeURIComponent(new URL(req.url()).pathname.split('/').at(-2))
+    const buf = req.postDataBuffer() ?? Buffer.alloc(0)
+    const text = buf.toString('latin1')
+    const kind = /name="kind"\r\n\r\n([a-z]+)/.exec(text)?.[1] ?? ''
+    const head = /name="file"; filename="([^"]*)"\r\nContent-Type: ([^\r]*)\r\n\r\n/.exec(text)
+    const name = head?.[1] ?? ''
+    const mime = head?.[2] ?? 'application/octet-stream'
+    const start = head ? head.index + head[0].length : 0
+    const end = text.lastIndexOf('\r\n--')
+    const bytes = buf.subarray(start, end > start ? end : buf.length)
+    if (uploadDelay) await new Promise((r) => setTimeout(r, uploadDelay))
+    const refuse = hub.uploadRefuse[name]
+    // Images only (limits.files false); WebP refused (chat-attach contract).
+    if (!refuse && (kind === 'file' || !/^image\/(png|jpeg|gif)$/.test(mime))) {
+      const code = mime === 'image/webp' ? 'webp' : mime.startsWith('image/') ? 'not_an_image' : 'files_off'
+      return json(route, 415, { error: `refused: ${code}`, code })
+    }
+    if (refuse === 'network') return route.abort('connectionreset')
+    const STATUS = { quota: 507, too_large: 413, image_size: 422, unavailable: 503, not_found: 404, forbidden: 403, bad_request: 400, empty: 400 }
+    if (refuse) return json(route, STATUS[refuse] ?? 415, { error: `refused: ${refuse}`, code: refuse })
+    if (!hub.threads.some((t) => t.id === threadId)) return json(route, 404, { error: 'not found', code: 'not_found' })
+    const ref = { id: `att_${hub.uploads.length + 1}`, name, mime, size: bytes.length, kind: 'image' }
+    hub.uploads.push({ threadId, ...ref })
+    hub.uploadBytes.set(ref.id, { mime, bytes: Buffer.from(bytes) })
+    return json(route, 201, ref)
+  })
+  await page.route('**/api/attachments/*', (route) => {
+    const id = decodeURIComponent(new URL(route.request().url()).pathname.split('/').pop())
+    const got = hub.uploadBytes.get(id)
+    if (!got) return route.fulfill({ status: 404, body: '' })
+    hub.downloads = (hub.downloads ?? 0) + 1
+    return route.fulfill({ status: 200, contentType: got.mime, headers: { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' }, body: got.bytes })
+  })
+
   // DELETE /api/threads/{id} (chat-core-b11): 204; the shell drops it and an
   // open subscription closes with not_found.
   hub.deletes = []
@@ -193,7 +240,7 @@ export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.nam
     return {
       ack: { type: 'ack', clientId: command.clientId, ok: true, runId, itemId: userId },
       play: async () => {
-        event(threadId, 'item', { id: userId, threadId, runId, pos, type: 'user_message', status: 'completed', payload: { text: command.text, intent: 'turn', sender: { kind: 'human', login: 'owner@example.com' } }, updatedAt: T0 })
+        event(threadId, 'item', { id: userId, threadId, runId, pos, type: 'user_message', status: 'completed', payload: { text: command.text, intent: 'turn', sender: { kind: 'human', login: 'owner@example.com' }, ...(command.attachments?.length ? { attachments: command.attachments.map((id) => hub.uploads.find((u) => u.id === id)).filter(Boolean).map(({ threadId: _t, ...ref }) => ref) } : {}) }, updatedAt: T0 })
         event(threadId, 'run', { id: runId, threadId, ordinal: n, userItemId: userId, status: 'running', origin: 'human', hop: 0, requestedAt: T0, startedAt: T0 })
         event(threadId, 'thread', { status: 'running', activeRunId: runId })
         const textId = `claude:msg_${n}:text:0`
@@ -246,6 +293,12 @@ export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.nam
       }
       hub.commands.push(cmd)
       if (cmd.type === 'message.send') {
+        // A test can queue refusals: {code, error, attachments?}, one per send.
+        const no = hub.sendRefusals?.shift()
+        if (no) {
+          ws.send(JSON.stringify({ type: 'ack', clientId: cmd.clientId, ok: false, ...no }))
+          return
+        }
         const r = await run(cmd.threadId, cmd)
         ws.send(JSON.stringify(r.ack))
         r.play()

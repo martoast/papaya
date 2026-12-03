@@ -151,7 +151,10 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
   const checkWho = () => {
     const threads = page.store.selectShell().threads ?? []
     const owners = new Set(threads.map((t) => t.owner).filter(Boolean))
-    const login = socket.capabilities?.()?.login || (owners.size === 1 ? [...owners][0] : '')
+    const caps = socket.capabilities?.() ?? {}
+    // A hub that sends login is the only word on it ("" in a paused hello: wait);
+    // an older one: the owner the threads share.
+    const login = 'login' in caps ? caps.login : owners.size === 1 ? [...owners][0] : ''
     if (login && login !== cacheWho) {
       cacheWho = login
       threadCache.owner(login)

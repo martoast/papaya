@@ -306,6 +306,8 @@ export function Timeline({ store, threadId, loadItem = null, loadHistory = null,
       loadItem,
       requestsUi,
       approval: caps?.approval ?? null,
+      // Files (not images) are off in this release: no link to one (limits.files).
+      filesOn: caps?.limits?.files === true,
       session,
       // Keep planning and Deny take what the person typed as feedback.
       takeDraft: drafts ? () => drafts.take(threadId) : null,
@@ -318,7 +320,7 @@ export function Timeline({ store, threadId, loadItem = null, loadHistory = null,
           }
         : null,
     }),
-    [store, threadId, toggle, loadItem, requestsUi, drafts, caps?.approval, session],
+    [store, threadId, toggle, loadItem, requestsUi, drafts, caps?.approval, caps?.limits?.files, session],
   )
 
   const scrollEl = useRef(null)

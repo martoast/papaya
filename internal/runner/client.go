@@ -889,33 +889,55 @@ type startReadyResp struct {
 // agent process, closing immediately after reading hello. Generation 0 never
 // displaces any positive-generation writer, and if no writer existed yet, any
 // concurrent or subsequent real attach (gen >= 1) immediately supersedes gen=0
-// under the daemon's writer selection rules.
-func (c *SSHClient) probeThreadReadyAttach(ctx context.Context, sshClient *ssh.Client, threadID string) (bool, error) {
+// under the daemon's writer selection rules. stopped reports a hello that says
+// the runner is stopped: its agent has exited (or none is serving yet).
+func (c *SSHClient) probeThreadReadyAttach(ctx context.Context, sshClient *ssh.Client, threadID string) (ready, stopped bool, err error) {
 	conn, err := c.attachOn(ctx, sshClient, func() {}, threadID, 0, 0)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	hello := conn.Hello()
 	_ = conn.Close()
-	return hello.State == StateRunning && hello.Proc != "" && hello.AgentPID > 0, nil
+	return hello.State == StateRunning && hello.Proc != "" && hello.AgentPID > 0, hello.State == StateStopped, nil
 }
 
+// errRunnerStopped says the runner that held the thread's lock reports its
+// agent stopped: it is on its way out, not starting, so it will never become
+// ready, and the start is to be tried again rather than waited out.
+var errRunnerStopped = errors.New("runner: the existing runner is stopped")
+
+// waitExistingThreadReady probes the runner that holds the thread's lock until
+// it serves a running agent (nil), or reports its agent stopped
+// (errRunnerStopped): a runner whose agent has just exited keeps the lock for
+// the moment it takes to finish its own shutdown, and the person's next
+// message must not wait for an agent that runner will never start.
 func (c *SSHClient) waitExistingThreadReady(ctx context.Context, sshClient *ssh.Client, threadID string) error {
 	for {
-		ready, err := c.probeThreadReadyAttach(ctx, sshClient, threadID)
+		ready, stopped, err := c.probeThreadReadyAttach(ctx, sshClient, threadID)
 		if err == nil && ready {
 			return nil
+		}
+		if err == nil && stopped {
+			return errRunnerStopped
 		}
 		if ctx.Err() != nil {
 			return fmt.Errorf("runner: start %s: existing runner not ready before deadline: %w", threadID, ctx.Err())
 		}
-		timer := time.NewTimer(startProbeInterval)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return fmt.Errorf("runner: start %s: existing runner not ready before deadline: %w", threadID, ctx.Err())
-		case <-timer.C:
+		if err := sleepCtx(ctx, startProbeInterval); err != nil {
+			return fmt.Errorf("runner: start %s: existing runner not ready before deadline: %w", threadID, err)
 		}
+	}
+}
+
+// sleepCtx waits d, or returns ctx's error if it ends first.
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
 	}
 }
 
@@ -924,7 +946,8 @@ func (c *SSHClient) waitExistingThreadReady(ctx context.Context, sshClient *ssh.
 // On exit 0 it requires a valid structured ready record; on lock contention
 // ("already running") it performs a bounded live read-only attach probe (gen=0,
 // no writer takeover, no log repair) rather than calling List or blindly
-// returning nil. The transport is acquired once, under the start-up
+// returning nil. A probe that finds the lock holder stopped (its agent exited
+// and it is shutting down) starts again once the lock is free. The transport is acquired once, under the start-up
 // deadline, and every command of the start (the probes included) runs on it.
 func (c *SSHClient) Start(ctx context.Context, t Target, spec Spec) error {
 	if err := validateThreadID(spec.Thread); err != nil {
@@ -955,19 +978,33 @@ func (c *SSHClient) startOn(ctx context.Context, sshClient *ssh.Client, spec Spe
 	defer cancel()
 
 	cmd := fmt.Sprintf("%s start --thread %s --spec -", c.runnerCmdPrefix(), shellQuote(spec.Thread))
-	stdout, stderr, err := c.execCaptureOnClient(startCtx, sshClient, cmd, rawSpec)
-	if err != nil {
+	var stdout []byte
+	for {
+		out, stderr, err := c.execCaptureOnClient(startCtx, sshClient, cmd, rawSpec)
+		if err == nil {
+			stdout = out
+			break
+		}
 		if startCtx.Err() != nil {
 			return fmt.Errorf("runner: start %s: %w", spec.Thread, startCtx.Err())
 		}
 		if errors.Is(err, ErrTransportStalled) {
 			return fmt.Errorf("runner: start %s: %w", spec.Thread, err)
 		}
-		combined := string(stderr) + " " + string(stdout)
-		if strings.Contains(combined, "already running") {
-			return c.waitExistingThreadReady(startCtx, sshClient, spec.Thread)
+		combined := string(stderr) + " " + string(out)
+		if !strings.Contains(combined, "already running") {
+			return fmt.Errorf("runner: start %s: %w (%s)", spec.Thread, err, strings.TrimSpace(combined))
 		}
-		return fmt.Errorf("runner: start %s: %w (%s)", spec.Thread, err, strings.TrimSpace(combined))
+		// The lock is held. A runner serving an agent means the start is
+		// done; one whose agent has stopped releases the lock as it exits,
+		// so the start is tried again after a moment.
+		err = c.waitExistingThreadReady(startCtx, sshClient, spec.Thread)
+		if !errors.Is(err, errRunnerStopped) {
+			return err
+		}
+		if err := sleepCtx(startCtx, startProbeInterval); err != nil {
+			return fmt.Errorf("runner: start %s: existing runner not ready before deadline: %w", spec.Thread, err)
+		}
 	}
 
 	var ready startReadyResp
