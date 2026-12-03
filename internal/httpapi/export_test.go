@@ -134,3 +134,7 @@ func SetBeforeAccountWrite(c *Chat, f func()) { c.beforeAccountWrite = f }
 // SetVoiceTiming sets how often a voice call checks itself and looks at the
 // agents and the screen; set it before any call.
 func SetVoiceTiming(tick, watch time.Duration) { voiceTick, voiceWatchEvery = tick, watch }
+
+// BackedOff reports whether host's last identification failed and its
+// backoff has not run out.
+func BackedOff(c *Chat, host string) bool { return c.waitingRetry(normHost(host)) }
