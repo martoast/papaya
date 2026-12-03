@@ -1832,6 +1832,17 @@ func TestTakeoverLinearizedWithReservedStdinDispatch(t *testing.T) {
 		}
 	}
 
+	// An ack says the line was written into the agent's stdin pipe, not that
+	// the agent has read it: stop only once the agent has echoed B1 (it
+	// handles lines in order and logs each before echoing it), or a forced
+	// stop can kill it with both lines still unread in the pipe.
+	for {
+		f := readFrame(t, rB)
+		if f.Kind == "line" && f.Src == runner.SrcAgent && bytes.Contains(f.Line, []byte(`"B1"`)) {
+			break
+		}
+	}
+
 	require.NoError(t, writeFrame(cB, runner.HubFrame{Kind: "stop", Force: true}))
 	require.NoError(t, <-done)
 
