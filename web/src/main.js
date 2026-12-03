@@ -1123,6 +1123,7 @@ async function initChat() {
   }
   if (caps?.chat !== true) return null
   const m = await import('./chat/live.js')
+  const linked = caps.linkedTerminal === true
   // With chat on, the empty main area starts a chat (+ is New chat); work
   // still running out there is listed under it as before.
   document.querySelector('#empty-state .lg-empty-title')?.replaceChildren('Start a chat')
@@ -1145,11 +1146,16 @@ async function initChat() {
       tabs.updateName(id, name)
       tabs.get(id)?.markUserNamed?.(name)
     },
-    terminals: {
-      open: (req) => api.createChatTerminal(req),
-      make: (session, callbacks) => new TerminalTab(session, callbacks),
-      close: (session) => api.deleteSession(session.id),
-    },
+    // A chat's own terminal only where the hub offers it
+    // (capabilities.linkedTerminal; absent is off): without it no control
+    // opens one, and none is restored as a chat's.
+    terminals: linked
+      ? {
+          open: (req) => api.createChatTerminal(req),
+          make: (session, callbacks) => new TerminalTab(session, callbacks),
+          close: (session) => api.deleteSession(session.id),
+        }
+      : null,
     // A machine not ready for chat: a plain terminal there, to set it up.
     openSetupTerminal: async (host) => {
       try {
@@ -1159,7 +1165,7 @@ async function initChat() {
       }
     },
   })
-  return { live, module: m }
+  return { live, module: m, linked }
 }
 const fixtureMode = __PAPAYA_CHAT_FIXTURES__ && new URLSearchParams(location.search).has('chat-fixture') // eslint-disable-line no-undef
 // The top bar's controls, with chat on: the same buttons do the work (they
@@ -1190,10 +1196,11 @@ function headerMenu() {
   ]
 }
 // A terminal session that belongs to a chat ({thread} set) is shown in that
-// chat, never as a tab of its own.
+// chat, never as a tab of its own; where the hub has the chat's terminal off,
+// it is an ordinary terminal (listed, closable), never put into a chat.
 function adoptChatTerminal(session) {
   chatReady.then((chat) => {
-    if (chat) chat.live.adoptTerminal(session)
+    if (chat?.linked) chat.live.adoptTerminal(session)
     else if (!tabs.get(session.id)) tabs.add(session, { activate: false })
   })
 }

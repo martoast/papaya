@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { age, badge, shortFolder, projectOf, chatTitle, buildNav, chatStatus, elapsed } from './navModel.js'
+import { age, badge, shortFolder, projectOf, chatTitle, buildNav, chatStatus, elapsed, isDeleting, deletingWords } from './navModel.js'
 
 const NOW = 1764655200000
 const t = (id, extra = {}) => ({ id, status: 'idle', agent: 'claude', sshUser: 'dev', cwd: '/home/dev', createdAt: NOW - 3600_000, updatedAt: NOW - 3600_000, ...extra })
@@ -142,4 +142,34 @@ test("the hub's attention shows as Failed with its words until the chat is opene
   const nav = buildNav({ threads: [{ ...a, cwd: '/home/dev', sshUser: 'dev' }] }, { selected: 'x' })
   assert.equal(nav.rows[0].status, 'idle')
   assert.equal(buildNav({ threads: [{ ...a }] }).rows[0].status, 'failed')
+})
+
+test('a chat being deleted (the hub answered 202): muted in the list, never needs you, says the machine it waits for', () => {
+  const now = 1_000_000
+  const shell = {
+    seq: 1,
+    machines: [],
+    threads: [
+      { id: 'a', name: 'Alpha', machine: 'node:a', machineName: 'hp', status: 'waiting', pendingKind: 'approval', deleting: true, updatedAt: now },
+      { id: 'b', name: 'Bravo', machine: 'node:a', status: 'running', updatedAt: now - 1 },
+      { id: 'c', name: 'Charlie', machine: 'node:a', status: 'idle', updatedAt: now - 2 },
+    ],
+  }
+  const nav = buildNav(shell, { machineName: (t) => t.machineName || 'box', deleting: (t) => t.id === 'b', now })
+  const byId = Object.fromEntries([...nav.rows, ...nav.working].map((r) => [r.id, r]))
+  assert.equal(byId.a.status, 'deleting')
+  assert.equal(byId.a.word, 'Deleting · waiting for hp')
+  assert.equal(byId.a.deleting, true)
+  assert.equal(byId.a.needsYou, false)
+  assert.equal(byId.a.recede, true)
+  // Marked here (before the shell says so): the same, and not in Working.
+  assert.equal(byId.b.word, 'Deleting · waiting for box')
+  assert.deepEqual(nav.working, [])
+  assert.equal(nav.needsYou, 0)
+  assert.equal(byId.c.status, 'idle')
+  assert.equal(isDeleting({ status: 'deleting' }), true)
+  assert.equal(isDeleting({ deletingAt: 5 }), true)
+  assert.equal(isDeleting({ status: 'idle' }), false)
+  assert.equal(isDeleting(null), false)
+  assert.equal(deletingWords(''), 'Deleting')
 })

@@ -25,7 +25,7 @@ export const HOSTS = [
   { name: 'laptop', fqdn: '', user: 'dev', online: false, known: true },
 ]
 
-export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.name, online: h.online })), hosts = HOSTS, threads = [], createAnswers = [], hello = HELLO } = {}) {
+export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.name, online: h.online })), hosts = HOSTS, threads = [], createAnswers = [], hello = HELLO, linkedTerminal = true, deleteAccepted = false } = {}) {
   const hub = { sessions: 0, helloCount: 0, threads: threads.map((t) => ({ ...t })), items: new Map(), runs: new Map(), creates: [], commands: [], sockets: new Set(), shellSeq: 1, hello }
   const json = (route, status, body) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
 
@@ -33,7 +33,7 @@ export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.nam
     const u = new URL(route.request().url())
     u.hostname = '127.0.0.1'
     const res = await route.fetch({ url: u.toString() })
-    json(route, 200, { ...(await res.json()), chat: true })
+    json(route, 200, { ...(await res.json()), chat: true, ...(linkedTerminal ? { linkedTerminal: true } : {}) })
   })
   // This browser is enrolled. "Confirm it is you" mints a session: every
   // connection opened after it gets a hello that says approving is on here.
@@ -124,12 +124,28 @@ export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.nam
     hub.deletes.push(id)
     const at = hub.threads.findIndex((x) => x.id === id)
     if (at < 0) return json(route, 404, { error: 'not found' })
+    // Accepted, not finished (the machine's stop not yet confirmed): 202, and
+    // the shell lists the thread as deleting until hub.finishDelete(id).
+    if (deleteAccepted) {
+      await json(route, 202, { status: 'deleting', machine: hub.threads[at].machineName || hub.threads[at].machine })
+      hub.patch(id, { deleting: true })
+      return
+    }
     hub.threads.splice(at, 1)
     await route.fulfill({ status: 204 })
     hub.shellSeq++
     toShell({ type: 'shell.removed', seq: hub.shellSeq, threadId: id })
     toThread(id, { type: 'thread.closed', threadId: id, code: 'not_found' })
   })
+
+  // A deletion the hub accepted earlier now done: the shell drops it.
+  hub.finishDelete = (id) => {
+    const at = hub.threads.findIndex((x) => x.id === id)
+    if (at >= 0) hub.threads.splice(at, 1)
+    hub.shellSeq++
+    toShell({ type: 'shell.removed', seq: hub.shellSeq, threadId: id })
+    toThread(id, { type: 'thread.closed', threadId: id, code: 'not_found' })
+  }
 
   // A change to a thread as the hub would send it: one shell.thread frame.
   hub.patch = (id, fields) => {
