@@ -15,6 +15,7 @@ import { createSocket } from './socket.js'
 import { ChatTab } from './tab.js'
 import { chatPage, prefetchThread } from './index.js'
 import { openThemeSheet } from './sheet/ThemeSheet.jsx'
+import * as threadCache from './threadCache.js'
 import { NewThread, fetchHosts, startOn } from './sidebar/NewThread.jsx'
 import { lastMachine, machineChoices } from './sidebar/newThread.js'
 import { tabIdFor, sessionFor, recallChatTabs, rememberChatTabs, recentThreads, recallSelected, rememberSelected, rememberThreadMachine, machineNameOf } from './liveState.js'
@@ -123,8 +124,36 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
   const KEEP_CHAT_PAGES = 4
   let recentChats = []
 
+  // A chat's last settled state, kept in this browser (threadCache.js): it
+  // paints a chat the store has nothing for, then the hub catches it up.
+  let lastScroll = 0
+  document.addEventListener('scroll', () => (lastScroll = Date.now()), { capture: true, passive: true })
+  const saving = new Map() // threadId -> timer
+  const watched = new Set()
+  const keep = (id) => {
+    clearTimeout(saving.get(id))
+    saving.set(
+      id,
+      setTimeout(() => {
+        saving.delete(id)
+        // Not while the person scrolls: try again when they stop.
+        if (Date.now() - lastScroll < 800) return keep(id)
+        const state = page.store.selectThreadState(id)
+        if (state?.closed === 'forbidden' || state?.closed === 'not_found' || state?.thread?.attention?.kind === 'quarantined') threadCache.forget(id)
+        else if (state) threadCache.save(state)
+      }, 1500),
+    )
+  }
+  const watchForCache = (id) => {
+    if (watched.has(id)) return
+    watched.add(id)
+    page.store.subscribe(id, () => keep(id))
+  }
+
   /** Opens the thread's chat (one at a time with the page's sidebar), or brings it forward. */
   function openThread(thread, { focus = true, machineName = '', activate = true } = {}) {
+    threadCache.paint(page.store, thread.id)
+    watchForCache(thread.id)
     if (machineName) rememberThreadMachine(thread.id, machineName, storage)
     const session = sessionFor(thread, machineName || machineNameOf(thread, storage))
     const existing = tabs.get(session.id)
@@ -212,7 +241,9 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
     isDeleting: (id) => deleting(threadById(id)),
     // Loading on intent: a press or a hover on a row starts the thread's load.
     prefetch: (id) => {
-      if (!tabs.get(tabIdFor(id))) prefetchThread(socket, id)
+      if (tabs.get(tabIdFor(id))) return
+      threadCache.paint(page.store, id)
+      prefetchThread(socket, id)
     },
     // Delete is offered only when the hub's hello says deleting is on
     // (capabilities.deleteThread; absent is off).
@@ -249,14 +280,19 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
   // Only a chat the shell listed and then dropped is gone (a new one is open
   // before the shell lists it).
   const listed = new Set()
+  let known = null // the shell's thread ids last time, for dropping deleted chats' copies
   page.store.subscribeShell(() => {
     if (page.store.selectShell().seq === null) return
+    const now = new Set(page.store.selectShell().threads.map((t) => t.id))
+    if (known) for (const id of known) if (!now.has(id)) threadCache.forget(id)
+    known = now
     for (const t of page.store.selectShell().threads) listed.add(t.id)
     for (const id of deletingHere) if (!threadById(id)) deletingHere.delete(id)
     for (const t of tabs.all()) {
       const id = t.kind === 'chat' ? t.session.threadId : null
       if (id && listed.has(id) && !threadById(id)) {
         listed.delete(id)
+        threadCache.forget(id) // deleted: its copy goes too
         leave(id)
       } else if (id && deleting(threadById(id))) leave(id) // deleting elsewhere: not openable
     }
@@ -308,6 +344,8 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
   // still exist; remembering starts only after that.
   const remembered = recallChatTabs(storage)
   const wasSelected = recallSelected(storage)
+  // A cold launch: the chat that was shown paints from its copy while the hub's list arrives.
+  if (wasSelected) threadCache.paint(page.store, wasSelected)
   let restored = false
   const restore = () => {
     if (restored || page.store.selectShell().seq === null) return
