@@ -129,7 +129,9 @@ func (s *Server) chatPolicyBarrier(next http.Handler) http.Handler {
 			return
 		}
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
-		err := c.policyChangeLocked(r.Context(), func(int64) error {
+		var raised int64
+		err := c.policyChangeLocked(r.Context(), func(version int64) error {
+			raised = version
 			next.ServeHTTP(sw, r)
 			return nil
 		})
@@ -139,8 +141,13 @@ func (s *Server) chatPolicyBarrier(next http.Handler) http.Handler {
 		}
 		if key == "PUT /api/setup/machines" && sw.status >= 200 && sw.status < 300 {
 			// A machine taken out of use takes its unrecorded quarantine
-			// (latch, marker) and its start-up check with it.
-			s.forgetRemovedLocked()
+			// (latch, marker) and its start-up check with it, across the
+			// version raised above and audited first.
+			var by *connFacts
+			if f, ok := factsOf(r); ok {
+				by = &f
+			}
+			s.forgetRemovedLocked(r.Context(), raised, by)
 			c.kickVerifier()
 		}
 	})
