@@ -207,3 +207,5 @@ Main is live on the [reduced release](switch-tonight.md#main-switch-outcome) bui
 [Hotfix `c1c761b`](hotfix-0.4.1-c1c761b.md) needs changes before publication. The narrower startup pause is accepted in principle. Keep unknown terminal workers from gaining approval authority, and preserve the failed-quarantine fence until durable resolution.
 
 [Hotfix continuation `54fc9b6`](hotfix-0.4.1-54fc9b6.md) needs changes for 0.4.2. Hold persistent transcript cache and hidden-page auto-answer. The earlier policy gate findings remain open. Terminal mouse targeting and theme startup changes have no blocking finding by inspection.
+
+[Inline attachments `5ebe9a9`](chat-attach-5ebe9a9.md) needs changes. Machine-side transfer and lease blockers are closed. Keep activation off pending bounded download handoff, rollback proof, and real agent/browser evidence.
