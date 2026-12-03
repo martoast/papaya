@@ -291,6 +291,10 @@ type Store interface {
 	// agent messages it sent or received. Audit entries are kept: they are
 	// the record of what was done. Receipts carry no thread and expire.
 	DeleteThread(ctx context.Context, id string) error
+	// DeleteThreadAudited is DeleteThread and AppendAudit(e) in one
+	// transaction: both happen or neither does. ErrNotFound (nothing
+	// written) when the thread does not exist.
+	DeleteThreadAudited(ctx context.Context, id string, e AuditEntry) error
 
 	// --- Per-user read state (multiplayer / teams) ---
 	MarkRead(ctx context.Context, threadID, user string, seq int64) error

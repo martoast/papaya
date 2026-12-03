@@ -265,3 +265,58 @@ func TestReleaseMachineAccounts(t *testing.T) {
 	require.False(t, ok)
 	require.Equal(t, "alice", cur, "a claim on another machine stays")
 }
+
+// DeleteThreadAudited removes the thread and appends the audit entry in one
+// transaction: a failure of the audit insert leaves the thread stored, a
+// failure of the thread's removal leaves the audit trail without the entry,
+// and when nothing fails both are done.
+func TestDeleteThreadAuditedIsAtomic(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "db")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	require.NoError(t, os.Chmod(dir, 0o700))
+	s, err := OpenSQLiteWithOptions(filepath.Join(dir, "papaya.db"), SQLiteOptions{TrustedRoot: root})
+	require.NoError(t, err)
+	defer s.Close()
+	ctx := context.Background()
+	require.NoError(t, s.CreateThread(ctx, agent.Thread{ID: "t1", Owner: "alice", Machine: "node:n1", Status: agent.ThreadIdle}))
+	end := AuditEntry{At: 5, Actor: "alice", Role: "member", Action: "thread.delete", ThreadID: "t1", Target: "node:n1", Outcome: "ok"}
+	oks := func() int {
+		es, err := s.ListAudit(ctx, AuditFilter{ThreadID: "t1"})
+		require.NoError(t, err)
+		n := 0
+		for _, e := range es {
+			if e.Action == "thread.delete" && e.Outcome == "ok" {
+				n++
+			}
+		}
+		return n
+	}
+
+	// The audit insert fails: the thread stays.
+	_, err = s.writer.Exec(`CREATE TRIGGER fail_audit BEFORE INSERT ON audit BEGIN SELECT RAISE(ABORT, 'audit refused'); END`)
+	require.NoError(t, err)
+	require.Error(t, s.DeleteThreadAudited(ctx, "t1", end))
+	_, err = s.GetThread(ctx, "t1")
+	require.NoError(t, err, "the thread went without the record of its end")
+	_, err = s.writer.Exec(`DROP TRIGGER fail_audit`)
+	require.NoError(t, err)
+	require.Zero(t, oks())
+
+	// The thread's removal fails: no audit entry.
+	_, err = s.writer.Exec(`CREATE TRIGGER fail_delete BEFORE DELETE ON threads BEGIN SELECT RAISE(ABORT, 'delete refused'); END`)
+	require.NoError(t, err)
+	require.Error(t, s.DeleteThreadAudited(ctx, "t1", end))
+	require.Zero(t, oks(), "the end was recorded without the removal")
+	_, err = s.GetThread(ctx, "t1")
+	require.NoError(t, err)
+	_, err = s.writer.Exec(`DROP TRIGGER fail_delete`)
+	require.NoError(t, err)
+
+	require.NoError(t, s.DeleteThreadAudited(ctx, "t1", end))
+	_, err = s.GetThread(ctx, "t1")
+	require.ErrorIs(t, err, ErrNotFound)
+	require.Equal(t, 1, oks())
+	require.ErrorIs(t, s.DeleteThreadAudited(ctx, "t1", end), ErrNotFound)
+	require.Equal(t, 1, oks(), "a missing thread recorded an end")
+}

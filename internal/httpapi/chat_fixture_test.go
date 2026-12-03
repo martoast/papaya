@@ -924,6 +924,11 @@ func (c *countingStore) DeleteThread(ctx context.Context, id string) error {
 	return c.Store.DeleteThread(ctx, id)
 }
 
+func (c *countingStore) DeleteThreadAudited(ctx context.Context, id string, e store.AuditEntry) error {
+	c.count()
+	return c.Store.DeleteThreadAudited(ctx, id, e)
+}
+
 func (c *countingStore) MarkRead(ctx context.Context, threadID, user string, seq int64) error {
 	c.count()
 	return c.Store.MarkRead(ctx, threadID, user, seq)

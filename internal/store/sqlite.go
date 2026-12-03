@@ -878,6 +878,16 @@ func (s *SQLite) ListThreads(ctx context.Context, f ThreadFilter) ([]agent.Threa
 }
 
 func (s *SQLite) DeleteThread(ctx context.Context, id string) error {
+	return s.deleteThread(ctx, id, nil)
+}
+
+// DeleteThreadAudited implements Store: the thread's rows go and e is
+// appended in one transaction.
+func (s *SQLite) DeleteThreadAudited(ctx context.Context, id string, e AuditEntry) error {
+	return s.deleteThread(ctx, id, &e)
+}
+
+func (s *SQLite) deleteThread(ctx context.Context, id string, audit *AuditEntry) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
@@ -904,6 +914,16 @@ func (s *SQLite) DeleteThread(ctx context.Context, id string) error {
 	n, _ := res.RowsAffected()
 	if n == 0 {
 		return ErrNotFound
+	}
+	if audit != nil {
+		e := *audit
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO audit (at, actor, role, action, thread_id, target, outcome, policy, node)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			e.At, e.Actor, e.Role, e.Action, e.ThreadID, e.Target, e.Outcome, e.Policy, e.Node,
+		); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

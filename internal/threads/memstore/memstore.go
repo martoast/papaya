@@ -32,20 +32,22 @@ var _ store.Store = (*Store)(nil)
 type Store struct {
 	mu sync.Mutex
 
-	threads     map[string]agent.Thread
-	runs        map[string]agent.Run
-	items       map[string]agent.Item
-	requests    map[string]agent.Request
-	events      []agent.Event       // ascending Seq
-	seq         int64               // last assigned event Seq, global across threads
-	outbox      []store.OutboxEntry // insertion order
-	receipts    map[receiptKey]store.Receipt
-	audit       []store.AuditEntry // append order
-	policy      int64
-	claims      map[claimKey]string // machine account -> owner
-	attachments map[string]agent.Attachment
-	messages    map[string]agent.AgentMessage
-	reads       map[string]map[string]int64 // user -> thread -> last read seq
+	threads  map[string]agent.Thread
+	runs     map[string]agent.Run
+	items    map[string]agent.Item
+	requests map[string]agent.Request
+	events   []agent.Event       // ascending Seq
+	seq      int64               // last assigned event Seq, global across threads
+	outbox   []store.OutboxEntry // insertion order
+	receipts map[receiptKey]store.Receipt
+	audit    []store.AuditEntry // append order
+	// deleteAuditedErr, when set, fails DeleteThreadAudited (a test seam).
+	deleteAuditedErr error
+	policy           int64
+	claims           map[claimKey]string // machine account -> owner
+	attachments      map[string]agent.Attachment
+	messages         map[string]agent.AgentMessage
+	reads            map[string]map[string]int64 // user -> thread -> last read seq
 	// pruned is, per thread, the highest event sequence PruneEventsBefore has
 	// removed. A replay from below it may have lost events (12 R2).
 	pruned map[string]int64
@@ -242,6 +244,36 @@ func applyPatch(t agent.Thread, p store.ThreadPatch) agent.Thread {
 func (s *Store) DeleteThread(_ context.Context, id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.deleteThreadLocked(id)
+}
+
+// DeleteThreadAudited implements store.Store: the thread goes and e is
+// appended under one lock, or neither (SetDeleteAuditedErr).
+func (s *Store) DeleteThreadAudited(_ context.Context, id string, e store.AuditEntry) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.threads[id]; !ok {
+		return notFound("thread", id)
+	}
+	if s.deleteAuditedErr != nil {
+		return s.deleteAuditedErr
+	}
+	if err := s.deleteThreadLocked(id); err != nil {
+		return err
+	}
+	s.audit = append(s.audit, e)
+	return nil
+}
+
+// SetDeleteAuditedErr makes DeleteThreadAudited fail with err, changing
+// nothing (nil: succeed), for tests of a store that fails mid-transaction.
+func (s *Store) SetDeleteAuditedErr(err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.deleteAuditedErr = err
+}
+
+func (s *Store) deleteThreadLocked(id string) error {
 	if _, ok := s.threads[id]; !ok {
 		return notFound("thread", id)
 	}
