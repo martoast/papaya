@@ -185,3 +185,5 @@ The [interface inventory and journey gate](interface-inventory.md) is ready. Pro
 [Linked terminal `cb3eed8`](chat-infra-termcwd-cb3eed8.md) needs changes to enforce same-owner, same-verified-account access at terminal open and reconnect. [Process-group test synchronization `598bc58`](chat-infra-flake3-598bc58.md) is accepted.
 
 The interface inventory uses the source-backed layout checklist at `f5b3fc8`. Machine labels go on desktop line 3 and phone line 2. The linked terminal is a desktop bottom drawer and a full-screen phone page.
+
+The [sidebar status contract and desktop/phone journey](interface-inventory.md#sidebar-status-contract) are now part of the navigation review gate. Unopened rows need authoritative completion, delivery and readiness signals before showing those states.
