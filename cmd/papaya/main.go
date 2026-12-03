@@ -68,6 +68,66 @@ func main() {
 	}
 }
 
+// ownerWait is how long, and how often, start-up asks the tailnet for this
+// node's owner while its status does not say yet. after is the clock
+// (time.After), injectable for tests.
+type ownerWait struct {
+	every, bound time.Duration
+	after        func(time.Duration) <-chan time.Time
+}
+
+var defaultOwnerWait = ownerWait{every: 500 * time.Millisecond, bound: 15 * time.Second, after: time.After}
+
+var (
+	errTaggedNode = errors.New("this papaya node is tagged, so it belongs to no person and " +
+		"cannot default to its owner: set PAPAYA_ALLOWED_USERS (or PAPAYA_ALLOWED_TAGS)")
+	errOwnerUnknown = errors.New("the tailnet did not say who owns this papaya node, so it " +
+		"cannot default to its owner: try again, or set PAPAYA_ALLOWED_USERS (or PAPAYA_ALLOWED_TAGS)")
+)
+
+// resolveOwner reads the login of the person this node belongs to.
+//
+// Right after the node comes up, its status may not list its owner yet: the
+// first start of a new image once exited here as "tagged", and the restart
+// that followed found the owner with the same node. So the status is asked
+// again, every w.every for up to w.bound, until it settles the question
+// (tsnode.OwnerKnown): an owner, or tags (a tagged node belongs to no person,
+// which no wait changes, so it is decided at once). A status that never
+// settles it ends the wait with errOwnerUnknown when only the owner may use
+// papaya; otherwise papaya goes on without an owner, as with a tagged node.
+func resolveOwner(ctx context.Context, read func(context.Context) (string, bool, error), ownerOnly bool, w ownerWait) (string, error) {
+	var waited time.Duration
+	for {
+		owner, known, err := read(ctx)
+		if err != nil {
+			return "", fmt.Errorf("read tailnet owner: %w", err)
+		}
+		if known || waited >= w.bound {
+			if waited > 0 {
+				if known {
+					log.Printf("the tailnet named this node's owner after %s", waited)
+				} else {
+					log.Printf("the tailnet did not name this node's owner within %s", waited)
+				}
+			}
+			switch {
+			case !ownerOnly || owner != "":
+				return owner, nil
+			case known:
+				return "", errTaggedNode
+			default:
+				return "", errOwnerUnknown
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return "", fmt.Errorf("read tailnet owner: %w", ctx.Err())
+		case <-w.after(w.every):
+		}
+		waited += w.every
+	}
+}
+
 func run(addr string, verbose bool) error {
 	// Validate before touching the network: a node that has already joined the
 	// tailnet with a bad config is worse than one that never started.
@@ -116,15 +176,11 @@ func run(addr string, verbose bool) error {
 	// Who may use papaya. With no list configured, only the person whose
 	// tailnet account papaya was signed in with — never everyone.
 	allowedUsers := cfg.AllowedUsers
-	owner, err := node.Owner(ctx)
+	owner, err := resolveOwner(ctx, node.OwnerStatus, cfg.OwnerOnly(), defaultOwnerWait)
 	if err != nil {
-		return fmt.Errorf("read tailnet owner: %w", err)
+		return err
 	}
 	if cfg.OwnerOnly() {
-		if owner == "" {
-			return errors.New("this papaya node is tagged, so it belongs to no person and " +
-				"cannot default to its owner: set PAPAYA_ALLOWED_USERS (or PAPAYA_ALLOWED_TAGS)")
-		}
 		allowedUsers = map[string]bool{owner: true}
 		log.Printf("access: only %s (the account papaya is signed in with)", owner)
 	}

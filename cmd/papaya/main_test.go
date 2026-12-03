@@ -202,3 +202,107 @@ func TestTheOperatorCommandForgetsADeletionsRunner(t *testing.T) {
 	require.Equal(t, store.AuditEntry{At: at, Actor: "operator", Role: "operator", Action: threads.AuditDeleteForget,
 		ThreadID: "t-gone", Target: "m1", Outcome: threads.OutcomeRequested}, audit[0])
 }
+
+// ownerReads answers resolveOwner's reads from a script: one (owner, known)
+// per read, the last one repeated.
+type ownerReads struct {
+	answers []struct {
+		owner string
+		known bool
+	}
+	n int
+}
+
+func (o *ownerReads) read(context.Context) (string, bool, error) {
+	a := o.answers[min(o.n, len(o.answers)-1)]
+	o.n++
+	return a.owner, a.known, nil
+}
+
+func scriptOwner(answers ...any) *ownerReads {
+	o := &ownerReads{}
+	for i := 0; i < len(answers); i += 2 {
+		o.answers = append(o.answers, struct {
+			owner string
+			known bool
+		}{answers[i].(string), answers[i+1].(bool)})
+	}
+	return o
+}
+
+// instantWait is the start-up schedule with a clock that never sleeps; waits
+// counts the waits taken.
+func instantWait(waits *int) ownerWait {
+	return ownerWait{every: 500 * time.Millisecond, bound: 15 * time.Second, after: func(time.Duration) <-chan time.Time {
+		*waits++
+		c := make(chan time.Time, 1)
+		c <- time.Time{}
+		return c
+	}}
+}
+
+func TestResolveOwnerKnownAtOnce(t *testing.T) {
+	var waits int
+	o := scriptOwner("alice@example.com", true)
+	owner, err := resolveOwner(context.Background(), o.read, true, instantWait(&waits))
+	require.NoError(t, err)
+	require.Equal(t, "alice@example.com", owner)
+	require.Equal(t, 0, waits)
+}
+
+// The first start of a new image: the status does not name the owner for a
+// moment, then does.
+func TestResolveOwnerWaitsForAnOwnerNotKnownYet(t *testing.T) {
+	var waits int
+	o := scriptOwner("", false, "", false, "alice@example.com", true)
+	owner, err := resolveOwner(context.Background(), o.read, true, instantWait(&waits))
+	require.NoError(t, err)
+	require.Equal(t, "alice@example.com", owner)
+	require.Equal(t, 2, waits)
+	require.Equal(t, 3, o.n)
+}
+
+// A tagged node belongs to no person, and no wait changes that: it fails at
+// once with the tagged error, and goes on without an owner when a list of
+// users is configured.
+func TestResolveOwnerTaggedFailsAtOnce(t *testing.T) {
+	var waits int
+	o := scriptOwner("", true)
+	_, err := resolveOwner(context.Background(), o.read, true, instantWait(&waits))
+	require.ErrorIs(t, err, errTaggedNode)
+	require.Equal(t, 0, waits)
+
+	owner, err := resolveOwner(context.Background(), scriptOwner("", true).read, false, instantWait(&waits))
+	require.NoError(t, err)
+	require.Equal(t, "", owner)
+	require.Equal(t, 0, waits)
+}
+
+// A status that never names the owner is asked every 500 ms for 15 s, then
+// start-up fails (only the owner may use papaya) or goes on without one.
+func TestResolveOwnerNeverKnownGivesUpAfterTheBound(t *testing.T) {
+	var waits int
+	o := scriptOwner("", false)
+	_, err := resolveOwner(context.Background(), o.read, true, instantWait(&waits))
+	require.ErrorIs(t, err, errOwnerUnknown)
+	require.Equal(t, 30, waits)
+	require.Equal(t, 31, o.n)
+
+	waits = 0
+	owner, err := resolveOwner(context.Background(), scriptOwner("", false).read, false, instantWait(&waits))
+	require.NoError(t, err)
+	require.Equal(t, "", owner)
+	require.Equal(t, 30, waits)
+}
+
+func TestResolveOwnerStopsWhenCancelled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	o := scriptOwner("", false)
+	w := ownerWait{every: 500 * time.Millisecond, bound: 15 * time.Second, after: func(time.Duration) <-chan time.Time {
+		cancel()
+		return make(chan time.Time) // never fires: only the cancellation ends the wait
+	}}
+	_, err := resolveOwner(ctx, o.read, true, w)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, 1, o.n)
+}
