@@ -78,6 +78,9 @@ type Options struct {
 	// httpapi.ChatOptions.DeleteThread): when set, it overrides the hub's
 	// switch for deleting chats either way.
 	DeleteThread *bool
+	// AttachmentsOn turns attachments on while the hub's switch is off
+	// (httpapi.ChatOptions.AttachmentsOn): for tests only.
+	AttachmentsOn bool
 
 	// Identify identifies machines (httpapi.ChatOptions.Identify). Nil takes
 	// the tailnet node of the Server chat is enabled on.
@@ -301,6 +304,7 @@ func chatOptions(o Options, chatDir string, st store.Store, m *threads.Manager, 
 		StateDir: chatDir, NewVerifyTicker: o.NewVerifyTicker, ChatMachines: o.ChatMachines,
 		LinkedTerminal: o.LinkedTerminal,
 		DeleteThread:   o.DeleteThread,
+		AttachmentsOn:  o.AttachmentsOn,
 	}
 	if o.Targets != nil {
 		co.Targets = o.Targets

@@ -184,8 +184,10 @@ type fixOpts struct {
 	// attachments gives the hub an attachments directory and the manager
 	// the same directory to read images from (chat_attach_test.go).
 	attachments bool
-	// gate, when set, is the manager's dispatch gate.
-	gate func(context.Context, threads.DispatchInfo) (func(), bool, string)
+	// gate, when set, is the manager's dispatch gate; opened, when set, is
+	// called each time the manager opens an attachment's stored bytes.
+	gate   func(context.Context, threads.DispatchInfo) (func(), bool, string)
+	opened func(name string)
 }
 
 // fakeIdentify is the tailnet's answer for each host Papaya dials: a node
@@ -492,7 +494,7 @@ func (f *chatFix) start() {
 		dir, err := attach.OpenDir(filepath.Join(f.stateDir, "attachments"))
 		require.NoError(f.t, err)
 		f.attachDir = dir
-		opener = dirOpener{dir}
+		opener = dirOpener{dir, o.opened}
 	}
 	cfg := threads.Config{
 		Attachments: opener, DispatchGate: o.gate,
@@ -550,8 +552,9 @@ func (f *chatFix) start() {
 			return manualTicker{c}
 		},
 		SocketQueueFrames: o.queueFrames, SocketQueueBytes: o.queueBytes,
-		ChatMachines: o.chatCeiling,
+		ChatMachines:   o.chatCeiling,
 		Attachments:    f.attachDir,
+		AttachmentsOn:  o.attachments,
 		NewSweepTicker: func(time.Duration) httpapi.Ticker { return manualTicker{f.sweepTicks} },
 	})
 	if !o.onePerson {
@@ -1079,6 +1082,14 @@ func (c *countingStore) UpdateAgentMessage(ctx context.Context, m agent.AgentMes
 
 // dirOpener is the manager's threads.Attachments over the hub's directory,
 // as internal/chatwire builds it.
-type dirOpener struct{ d *attach.Dir }
+type dirOpener struct {
+	d      *attach.Dir
+	opened func(name string)
+}
 
-func (o dirOpener) Open(name string) (io.ReadCloser, error) { return o.d.Open(name) }
+func (o dirOpener) Open(name string) (io.ReadCloser, error) {
+	if o.opened != nil {
+		o.opened(name)
+	}
+	return o.d.Open(name)
+}

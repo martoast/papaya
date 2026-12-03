@@ -110,10 +110,6 @@ const (
 	MaxInlineEncodedSize = 20 << 20 // base64 bytes of inline images and PDFs per message
 	MaxImageBytes        = 3_500_000
 	MaxFileBytes         = 50 << 20
-	// MaxMessageFileBytes bounds the files (not inline images) one message
-	// places on its machine: they are copied over SSH before the message is
-	// written, so this bounds how long that copy can hold the message up.
-	MaxMessageFileBytes = 100 << 20
 	// MaxImageEdge is the longest image edge the hub accepts. The page
 	// resizes to 2000 px before upload (04 section 4.5); the hub decodes an
 	// image to check it, so this also bounds the memory of that check.
@@ -123,9 +119,10 @@ const (
 )
 
 // ImageTypes are the media types the hub accepts as images, as sniffed from
-// the bytes. Anything else, SVG and HEIC/HEIF included, is a file (HEIC is
-// converted by the page before upload, 04 section 4.5).
-var ImageTypes = []string{"image/png", "image/jpeg", "image/webp", "image/gif"}
+// the bytes, each fully decoded at upload. SVG, HEIC/HEIF and WebP are not
+// among them (the page converts HEIC and WebP before upload, 04 section 4.5;
+// WebP waits for a full decoder).
+var ImageTypes = []string{"image/png", "image/jpeg", "image/gif"}
 
 // AttachmentLimits are the attachment limits the page applies before it
 // uploads, sent in the hello frame so it never hard-codes them. The hub
@@ -135,11 +132,13 @@ type AttachmentLimits struct {
 	MaxImageBytes    int64    `json:"maxImageBytes"`    // per image, after the page's compression
 	MaxImageEdge     int      `json:"maxImageEdge"`     // longest edge, pixels
 	MaxInlineBytes   int64    `json:"maxInlineBytes"`   // base64 bytes of the images of one message, line included
-	MaxFileBytes     int64    `json:"maxFileBytes"`     // per file
-	MaxMessageFiles  int64    `json:"maxMessageFiles"`  // bytes of the files of one message
 	MaxThreadBytes   int64    `json:"maxThreadBytes"`   // everything uploaded to one thread
 	UnsentTTLSeconds int64    `json:"unsentTtlSeconds"` // an upload no message refers to is deleted after this
 	ImageTypes       []string `json:"imageTypes"`
+	// Files: anything that is not an image may be attached. False for now:
+	// the hub refuses it (415, code files_off), so the page offers images
+	// only.
+	Files bool `json:"files"`
 }
 
 // Validate checks the shape of a command. It does not check permissions or

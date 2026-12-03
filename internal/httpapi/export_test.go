@@ -108,3 +108,11 @@ func SetMarkerErr(c *Chat, f func(host string) error) {
 // PilotDeleteThread is the hub's own deletion switch (pilotDeleteThread),
 // what applies when PAPAYA_CHAT_DELETE is unset.
 const PilotDeleteThread = pilotDeleteThread
+
+// SetBeforeUploadCommit makes every attachment upload call f once its bytes
+// are received and inspected, just before its commit takes the gate.
+func SetBeforeUploadCommit(c *Chat, f func()) { c.beforeUploadCommit = f }
+
+// SetBeforeServe makes every attachment download call f once it is
+// authorised, just before its headers and bytes go out.
+func SetBeforeServe(c *Chat, f func()) { c.beforeServe = f }

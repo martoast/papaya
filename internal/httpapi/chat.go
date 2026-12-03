@@ -150,6 +150,12 @@ type Chat struct {
 	// (chat_attach.go).
 	attachMu    sync.Mutex
 	uploadSlots chan struct{}
+	// Test seams, nil in production (chat_attach.go): beforeUploadCommit
+	// runs once an upload's bytes are received and inspected, just before
+	// its commit takes the gate; beforeServe once a download is authorised,
+	// just before its headers and bytes are handed to the connection.
+	beforeUploadCommit func()
+	beforeServe        func()
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -261,6 +267,10 @@ type ChatOptions struct {
 	// Attachments is the hub's attachments directory (chat_attach.go); the
 	// thread manager must be given the same one. Nil: attachments are off.
 	Attachments *attach.Dir
+	// AttachmentsOn turns attachments on while the pilot switch
+	// (pilotAttachments) is off: for tests only, not wired to the
+	// environment, not for production until accepted.
+	AttachmentsOn bool
 	// NewSweepTicker makes the ticker on which unsent uploads are swept.
 	// Nil uses the system clock.
 	NewSweepTicker func(d time.Duration) Ticker

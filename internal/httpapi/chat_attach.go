@@ -19,29 +19,48 @@ import (
 
 // Attachments, the hub side (docs/chat/04-chat-ui.md section 4.5).
 //
-// POST /api/threads/{id}/attachments receives one file, multipart, from the
-// Papaya page (Origin checked), for a thread the caller may see. The bytes
-// stream to a partial file in the hub's private attachments directory
+// POST /api/threads/{id}/attachments receives one image, multipart, from
+// the Papaya page (Origin checked), for a thread the caller may see. The
+// bytes stream to a partial file in the hub's private attachments directory
 // (internal/attach): never more than the sniff window in memory, never a
-// name from the browser on disk. What the upload is comes from its bytes;
-// the limits and the thread's and hub's totals are enforced here, and the
-// answer is the AttachmentRef a message.send then names.
+// name from the browser on disk. What the upload is comes from its bytes.
+// Only images are accepted: files are not carried to the machine yet
+// (docs/chat/progress/attachments.md), so anything else is refused with
+// attach.CodeFilesOff. The answer is the AttachmentRef a message.send then
+// names.
 //
 // GET /api/attachments/{id} serves the bytes back to whoever may see the
 // thread (an upload no message refers to yet: only to its uploader), with
-// the sniffed type, nosniff, a disposition, and for anything that is not
-// an image a sandboxing content security policy and a download: an
-// uploaded HTML or SVG file can never run as a Papaya page.
+// the sniffed type, nosniff, Cache-Control: no-store, a disposition, and for
+// anything that is not an image a sandboxing content security policy and a
+// download: an uploaded HTML or SVG file can never run as a Papaya page.
+//
+// Authority (review chat-core-b12-e86967a, finding 3). Both routes build
+// the caller's authority with Server.authorise, as every chat route does (no
+// gate held while a machine is first identified, recorded state under the
+// gate's read side). The upload reads and inspects the body with no gate
+// held, then commits under the gate's read side after building the
+// authority again there and re-checking the thread's visibility: a policy
+// transition (which takes the write side) is entirely before the commit, and
+// then refuses it, or entirely after it. Nothing but the local rename and the
+// store insert happens under the gate. The download checks again, before the
+// headers and before each chunk of at most 32 KiB, whether the policy
+// generation moved or the authority is older than downloadRecheck; if so it
+// builds the authority again (no gate held) and stops when the caller may no
+// longer see the attachment: before the headers, with a 404 and no byte of
+// it; after, by cutting the response. The last point at which a revocation
+// can still stop bytes is the check before the final chunk.
 //
 // An upload no message refers to within attach.UnsentTTL is removed by the
 // sweeper (SweepAttachments), and RemoveThreadAttachments removes a
 // thread's.
 
 // pilotAttachments switches attachments on for the pilot. The hello frame
-// says so only when the Chat also has an attachments directory.
-const pilotAttachments = true
+// says so only when the Chat also has an attachments directory. It stays
+// off until the owner turns it on after the reviewer accepts.
+const pilotAttachments = false
 
-// Bounds of the upload route.
+// Bounds of the attachment routes.
 const (
 	// maxUploadsInFlight bounds the uploads the hub receives at once; the
 	// page sends at most three at a time per person (04 section 4.5).
@@ -51,12 +70,18 @@ const (
 	multipartSlack = 64 << 10
 	// sweepEvery is how often unsent uploads and partial files are swept.
 	sweepEvery = 10 * time.Minute
+	// downloadRecheck is how long a download's authority is trusted without
+	// a policy change before it is built again.
+	downloadRecheck = time.Minute
+	// serveChunk is the most bytes handed to the connection between two
+	// authority checks of a download.
+	serveChunk = 32 << 10
 )
 
 // attachmentsOn reports whether attachments can be used: switched on, and
 // the Chat has somewhere to keep them.
 func (c *Chat) attachmentsOn() bool {
-	return pilotAttachments && c.opts.Attachments != nil
+	return (pilotAttachments || c.opts.AttachmentsOn) && c.opts.Attachments != nil
 }
 
 // attachmentLimits are the limits the hello frame tells the page.
@@ -66,20 +91,35 @@ func attachmentLimits() *agent.AttachmentLimits {
 		MaxImageBytes:    agent.MaxImageBytes,
 		MaxImageEdge:     agent.MaxImageEdge,
 		MaxInlineBytes:   agent.MaxInlineEncodedSize,
-		MaxFileBytes:     agent.MaxFileBytes,
-		MaxMessageFiles:  agent.MaxMessageFileBytes,
 		MaxThreadBytes:   attach.MaxThreadBytes,
 		UnsentTTLSeconds: int64(attach.UnsentTTL / time.Second),
 		ImageTypes:       slices.Clone(agent.ImageTypes),
+		Files:            false,
 	}
+}
+
+// attachAuthority builds the caller's authority for an attachment route.
+// ok is false when the refusal was written.
+func (s *Server) attachAuthority(w http.ResponseWriter, r *http.Request, f connFacts) (authority, bool) {
+	a, err := s.authorise(r.Context(), f, sessionToken(r))
+	switch {
+	case errors.Is(err, errNoLongerMember):
+		writeRefusal(w, http.StatusNotFound, codeNotFound, notFoundBody)
+		return a, false
+	case err != nil:
+		log.Printf("chat: attachment route: caller: %v", err)
+		writeRefusal(w, http.StatusServiceUnavailable, attach.CodeUnavailable, "could not check who is calling; retry")
+		return a, false
+	}
+	return a, true
 }
 
 // uploadAttachment is POST /api/threads/{id}/attachments.
 //
 // The body is multipart with one file part, optionally preceded by a field
-// "kind" ("image" or "file"; absent: decided from the bytes). Answers 201
-// with the agent.AttachmentRef, or a refusal with a code
-// (attach.Code*, refusalForbidden, "not_found").
+// "kind" ("image"; "file" is refused while files are off; absent: decided
+// from the bytes). Answers 201 with the agent.AttachmentRef, or a refusal
+// with a code (attach.Code*, refusalForbidden, "not_found").
 func (s *Server) uploadAttachment(w http.ResponseWriter, r *http.Request) {
 	c := s.chat
 	if !c.attachmentsOn() {
@@ -91,14 +131,13 @@ func (s *Server) uploadAttachment(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, http.StatusForbidden, refusalForbidden, "forbidden")
 		return
 	}
-	sc, err := s.scopeFor(f)
-	if err != nil {
-		writeRefusal(w, http.StatusNotFound, codeNotFound, notFoundBody)
+	auth, ok := s.attachAuthority(w, r, f)
+	if !ok {
 		return
 	}
 	// Visibility first: a thread the caller may not see answers exactly as
 	// a missing one, before anything of the body is read.
-	t, found, err := s.visibleThread(r.Context(), sc, r.PathValue("id"))
+	t, found, err := s.visibleThread(r.Context(), auth.sc, r.PathValue("id"))
 	if err != nil {
 		writeRefusal(w, http.StatusInternalServerError, attach.CodeUnavailable, "could not read the thread")
 		return
@@ -114,7 +153,7 @@ func (s *Server) uploadAttachment(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, http.StatusTooManyRequests, attach.CodeUnavailable, "too many uploads at once; retry in a moment")
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, agent.MaxFileBytes+multipartSlack)
+	r.Body = http.MaxBytesReader(w, r.Body, agent.MaxImageBytes+multipartSlack)
 	mr, err := r.MultipartReader()
 	if err != nil {
 		writeRefusal(w, http.StatusBadRequest, attach.CodeBadRequest, "expected a multipart body")
@@ -142,21 +181,24 @@ func (s *Server) uploadAttachment(w http.ResponseWriter, r *http.Request) {
 			v, _ := io.ReadAll(io.LimitReader(part, 16))
 			part.Close()
 			switch strings.TrimSpace(string(v)) {
-			case attach.WantAuto, attach.WantImage, attach.WantFile:
+			case attach.WantAuto, attach.WantImage:
 				want = strings.TrimSpace(string(v))
+			case attach.WantFile:
+				writeRefusal(w, http.StatusUnsupportedMediaType, attach.CodeFilesOff, errFilesOff)
+				return
 			default:
-				writeRefusal(w, http.StatusBadRequest, attach.CodeBadRequest, `kind must be "image" or "file"`)
+				writeRefusal(w, http.StatusBadRequest, attach.CodeBadRequest, `kind must be "image"`)
 				return
 			}
 			continue
 		}
 		rawName, declared = part.FileName(), part.Header.Get("Content-Type")
-		up, err = c.opts.Attachments.Receive(part, agent.MaxFileBytes)
+		up, err = c.opts.Attachments.Receive(part, agent.MaxImageBytes)
 		part.Close()
 		switch {
 		case err == nil:
 		case errors.Is(err, attach.ErrTooLarge), isTooLarge(err):
-			writeRefusal(w, http.StatusRequestEntityTooLarge, attach.CodeTooLarge, fmt.Sprintf("the file is over the %d byte limit", agent.MaxFileBytes))
+			writeRefusal(w, http.StatusRequestEntityTooLarge, attach.CodeTooLarge, fmt.Sprintf("the image is over the %d byte limit", agent.MaxImageBytes))
 			return
 		case errors.Is(err, attach.ErrEmpty):
 			writeRefusal(w, http.StatusBadRequest, attach.CodeEmpty, "the file is empty")
@@ -167,6 +209,7 @@ func (s *Server) uploadAttachment(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// Whatever is not committed below leaves no file behind.
 	defer up.Discard()
 	// One file per request: anything after it is refused, so a request is
 	// never half taken.
@@ -175,6 +218,9 @@ func (s *Server) uploadAttachment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v, refusal := attach.Inspect(up, declared, want)
+	if refusal == nil && v.Kind != agent.AttachImage {
+		refusal = &attach.Refusal{Code: attach.CodeFilesOff, Msg: errFilesOff}
+	}
 	if refusal != nil {
 		status := http.StatusUnsupportedMediaType
 		switch refusal.Code {
@@ -186,55 +232,80 @@ func (s *Server) uploadAttachment(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, status, refusal.Code, refusal.Msg)
 		return
 	}
-	a, refusal := c.storeUpload(r.Context(), t, f.login, up, v, attach.DisplayName(rawName), declared)
+	if h := c.beforeUploadCommit; h != nil {
+		h()
+	}
+	a, status, refusal := s.commitUpload(r.Context(), f, sessionToken(r), t.ID, up, v, attach.DisplayName(rawName), declared)
 	if refusal != nil {
-		status := http.StatusInsufficientStorage
-		if refusal.Code != attach.CodeQuota {
-			status = http.StatusInternalServerError
-		}
 		writeRefusal(w, status, refusal.Code, refusal.Msg)
 		return
 	}
 	writeJSON(w, http.StatusCreated, a.AttachmentRef)
 }
 
-// storeUpload makes up an attachment of thread t owned by owner, within the
-// thread's and the hub's totals. The check and the insert are one step
-// under attachMu, so two uploads cannot both pass a total that only one of
-// them fits.
-func (c *Chat) storeUpload(ctx context.Context, t agent.Thread, owner string, up *attach.Upload, v attach.Verdict, name, declared string) (agent.Attachment, *attach.Refusal) {
+// errFilesOff is the answer to an upload that is not an image.
+const errFilesOff = "only images can be attached for now: files are not carried to the machine yet"
+
+// commitUpload makes up an attachment of thread threadID owned by the
+// caller, within the thread's and the hub's totals. It runs under the
+// gate's read side with the caller's authority built again there and the
+// thread's visibility checked again (the top of this file): a caller who
+// lost the thread, or chat, since the upload began gets "not found" and
+// nothing is recorded or kept. The totals' check and the insert are one
+// step under attachMu, so two uploads cannot both pass a total that only
+// one of them fits. Lock order: the gate, then attachMu.
+func (s *Server) commitUpload(ctx context.Context, f connFacts, token []byte, threadID string, up *attach.Upload, v attach.Verdict, name, declared string) (agent.Attachment, int, *attach.Refusal) {
+	c := s.chat
+	c.readGate(f.login)
+	defer c.gate.RUnlock()
+	fresh, err := s.authoriseLocked(ctx, f, token)
+	switch {
+	case errors.Is(err, errNoLongerMember):
+		return agent.Attachment{}, http.StatusNotFound, &attach.Refusal{Code: codeNotFound, Msg: notFoundBody}
+	case err != nil:
+		log.Printf("chat: commit an attachment: caller: %v", err)
+		return agent.Attachment{}, http.StatusServiceUnavailable, &attach.Refusal{Code: attach.CodeUnavailable, Msg: "could not check who is calling; retry"}
+	}
+	t, found, err := s.visibleThread(ctx, fresh.sc, threadID)
+	if err != nil {
+		return agent.Attachment{}, http.StatusInternalServerError, &attach.Refusal{Code: attach.CodeUnavailable, Msg: "could not read the thread"}
+	}
+	if !found {
+		return agent.Attachment{}, http.StatusNotFound, &attach.Refusal{Code: codeNotFound, Msg: notFoundBody}
+	}
 	c.attachMu.Lock()
 	defer c.attachMu.Unlock()
 	thread, total, err := c.opts.Store.AttachmentBytes(ctx, t.ID)
 	if err != nil {
-		return agent.Attachment{}, &attach.Refusal{Code: attach.CodeUnavailable, Msg: "could not read the stored attachments"}
+		return agent.Attachment{}, http.StatusInternalServerError, &attach.Refusal{Code: attach.CodeUnavailable, Msg: "could not read the stored attachments"}
 	}
 	switch {
 	case thread+up.Size > attach.MaxThreadBytes:
-		return agent.Attachment{}, &attach.Refusal{Code: attach.CodeQuota, Msg: fmt.Sprintf(
+		return agent.Attachment{}, http.StatusInsufficientStorage, &attach.Refusal{Code: attach.CodeQuota, Msg: fmt.Sprintf(
 			"this thread already holds %d bytes of attachments; it may hold %d", thread, int64(attach.MaxThreadBytes))}
 	case total+up.Size > attach.MaxHubBytes:
-		return agent.Attachment{}, &attach.Refusal{Code: attach.CodeQuota, Msg: "this Papaya has no room for more attachments; old unsent ones are removed after a day"}
+		return agent.Attachment{}, http.StatusInsufficientStorage, &attach.Refusal{Code: attach.CodeQuota, Msg: "this Papaya has no room for more attachments; old unsent ones are removed after a day"}
 	}
+	unavailable := &attach.Refusal{Code: attach.CodeUnavailable, Msg: "could not store the file"}
 	id, err := attach.NewID()
 	if err != nil {
-		return agent.Attachment{}, &attach.Refusal{Code: attach.CodeUnavailable, Msg: "could not store the file"}
+		return agent.Attachment{}, http.StatusInternalServerError, unavailable
 	}
 	a := agent.Attachment{
 		AttachmentRef: agent.AttachmentRef{ID: id, Name: name, Mime: v.Mime, Size: up.Size, Kind: v.Kind},
-		ThreadID:      t.ID, Owner: owner, DeclaredMime: clipText(declared, 200), SHA256: up.SHA256,
+		ThreadID:      t.ID, Owner: f.login, DeclaredMime: clipText(declared, 200), SHA256: up.SHA256,
 		Path: id, CreatedAt: c.now().UnixMilli(),
 	}
 	if err := up.Commit(id); err != nil {
 		log.Printf("chat: store an attachment: %v", err)
-		return agent.Attachment{}, &attach.Refusal{Code: attach.CodeUnavailable, Msg: "could not store the file"}
+		return agent.Attachment{}, http.StatusInternalServerError, unavailable
 	}
 	if err := c.opts.Store.CreateAttachment(ctx, a); err != nil {
 		_ = c.opts.Attachments.Remove(id)
 		log.Printf("chat: record an attachment: %v", err)
-		return agent.Attachment{}, &attach.Refusal{Code: attach.CodeUnavailable, Msg: "could not store the file"}
+		return agent.Attachment{}, http.StatusInternalServerError, unavailable
 	}
-	return a, nil
+	return a, 0, nil
 }
 
 // codeNotFound is the code of an answer for a missing (or hidden) thread
@@ -245,6 +316,17 @@ const codeNotFound = "not_found"
 // they are; anything else (HTML, XML, SVG, scripts) is served as
 // application/octet-stream. All of them are downloads under a sandbox.
 var servedFileTypes = []string{"text/plain", "application/pdf", "application/json", "application/zip", "application/x-gzip"}
+
+// mayRead reports whether the caller with scope sc and login may read
+// attachment a: it may see a's thread, and an upload no message refers to
+// yet is its uploader's alone.
+func (s *Server) mayRead(ctx context.Context, sc scope, login string, a agent.Attachment) (bool, error) {
+	_, found, err := s.visibleThread(ctx, sc, a.ThreadID)
+	if err != nil {
+		return false, err
+	}
+	return found && (a.MessageID != "" || a.Owner == login), nil
+}
 
 // getAttachment is GET /api/attachments/{id}.
 func (s *Server) getAttachment(w http.ResponseWriter, r *http.Request) {
@@ -258,9 +340,11 @@ func (s *Server) getAttachment(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, http.StatusForbidden, refusalForbidden, "forbidden")
 		return
 	}
-	sc, err := s.scopeFor(f)
-	if err != nil {
-		writeRefusal(w, http.StatusNotFound, codeNotFound, notFoundBody)
+	// Read before the authority is built: a change after this is seen by
+	// the checks while serving.
+	gen := c.gen.Load()
+	auth, ok := s.attachAuthority(w, r, f)
+	if !ok {
 		return
 	}
 	id := r.PathValue("id")
@@ -277,11 +361,10 @@ func (s *Server) getAttachment(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, http.StatusInternalServerError, attach.CodeUnavailable, "could not read the attachment")
 		return
 	}
-	if _, found, err := s.visibleThread(r.Context(), sc, a.ThreadID); err != nil {
+	if may, err := s.mayRead(r.Context(), auth.sc, f.login, a); err != nil {
 		writeRefusal(w, http.StatusInternalServerError, attach.CodeUnavailable, "could not read the thread")
 		return
-	} else if !found || (a.MessageID == "" && a.Owner != f.login) {
-		// An upload no message refers to yet is its uploader's alone.
+	} else if !may {
 		writeRefusal(w, http.StatusNotFound, codeNotFound, notFoundBody)
 		return
 	}
@@ -291,9 +374,15 @@ func (s *Server) getAttachment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer file.Close()
+	if h := c.beforeServe; h != nil {
+		h()
+	}
+	gw := &guardedWriter{w: w, check: s.downloadCheck(r, f, a.ID, gen, c.now())}
 	h := w.Header()
 	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Cache-Control", "private, max-age=3600")
+	// Private bytes: never kept by a browser or a proxy, for a full answer,
+	// a range or a 304 alike, so a revocation is never outlived by a cache.
+	h.Set("Cache-Control", "no-store")
 	h.Set("ETag", `"`+a.SHA256+`"`)
 	if a.Kind == agent.AttachImage && slices.Contains(agent.ImageTypes, a.Mime) {
 		h.Set("Content-Type", a.Mime)
@@ -309,8 +398,100 @@ func (s *Server) getAttachment(w http.ResponseWriter, r *http.Request) {
 		h.Set("Content-Security-Policy", "sandbox; default-src 'none'; frame-ancestors 'none'")
 	}
 	// ServeContent answers ranges and conditional requests; the name is
-	// empty so it never guesses a type of its own.
-	http.ServeContent(w, r, "", time.UnixMilli(a.CreatedAt), file)
+	// empty so it never guesses a type of its own. It writes through gw,
+	// which checks the authority before the headers and before every chunk.
+	http.ServeContent(gw, r, "", time.UnixMilli(a.CreatedAt), file)
+}
+
+// downloadCheck is the authority check of one download of attachment id,
+// authorised at generation gen at time at. It builds the authority again
+// (no gate held: it runs on the handler's goroutine) when the generation
+// moved or downloadRecheck passed, and reports whether the caller may still
+// read the attachment.
+func (s *Server) downloadCheck(r *http.Request, f connFacts, id string, gen int64, at time.Time) func() bool {
+	c := s.chat
+	return func() bool {
+		now := c.now()
+		g := c.gen.Load()
+		if g == gen && now.Sub(at) < downloadRecheck {
+			return true
+		}
+		auth, err := s.authorise(r.Context(), f, sessionToken(r))
+		if err != nil {
+			return false
+		}
+		a, err := c.opts.Store.GetAttachment(r.Context(), id)
+		if err != nil {
+			return false
+		}
+		if may, err := s.mayRead(r.Context(), auth.sc, f.login, a); err != nil || !may {
+			return false
+		}
+		gen, at = g, now
+		return true
+	}
+}
+
+// errRevoked ends a download whose caller may no longer read it.
+var errRevoked = errors.New("chat: the caller may no longer read this attachment")
+
+// guardedWriter hands a download to the connection in chunks of at most
+// serveChunk bytes, asking check before the headers and before each chunk.
+// Refused before the headers, the answer becomes a 404 with no byte of the
+// attachment; refused later, the rest is never written (the connection is
+// cut, since the length was announced). It does not implement io.ReaderFrom,
+// so the copy goes through Write.
+type guardedWriter struct {
+	w     http.ResponseWriter
+	check func() bool
+	// started: the headers went out after a check; fresh: no chunk was
+	// written since that check; dead: refused, nothing more is written.
+	started, fresh, dead bool
+}
+
+func (g *guardedWriter) Header() http.Header { return g.w.Header() }
+
+func (g *guardedWriter) WriteHeader(code int) {
+	if g.started || g.dead {
+		return
+	}
+	if !g.check() {
+		g.dead = true
+		h := g.w.Header()
+		for _, k := range []string{"Content-Length", "Content-Range", "Content-Disposition", "ETag", "Last-Modified", "Accept-Ranges", "Content-Encoding"} {
+			h.Del(k)
+		}
+		writeRefusal(g.w, http.StatusNotFound, codeNotFound, notFoundBody)
+		return
+	}
+	g.started, g.fresh = true, true
+	g.w.WriteHeader(code)
+}
+
+func (g *guardedWriter) Write(p []byte) (int, error) {
+	if !g.started && !g.dead {
+		g.WriteHeader(http.StatusOK)
+	}
+	if g.dead {
+		return 0, errRevoked
+	}
+	n := 0
+	for len(p) > 0 {
+		k := min(len(p), serveChunk)
+		if g.fresh {
+			g.fresh = false
+		} else if !g.check() {
+			g.dead = true
+			return n, errRevoked
+		}
+		m, err := g.w.Write(p[:k])
+		n += m
+		if err != nil {
+			return n, err
+		}
+		p = p[k:]
+	}
+	return n, nil
 }
 
 // disposition is a Content-Disposition with the display name, encoded as
