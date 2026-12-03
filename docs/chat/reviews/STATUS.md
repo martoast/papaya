@@ -205,3 +205,5 @@ The [sidebar status contract and desktop/phone journey](interface-inventory.md#s
 Main is live on the [reduced release](switch-tonight.md#main-switch-outcome) built from `68f6988`. Tailnet SSH policy and real owner approval remain open. The next feature reviews are deletion, linked terminals and attachments, in that order. Reproduce the intermittent reattach timeout in parallel since reconnect is already live.
 
 [Hotfix `c1c761b`](hotfix-0.4.1-c1c761b.md) needs changes before publication. The narrower startup pause is accepted in principle. Keep unknown terminal workers from gaining approval authority, and preserve the failed-quarantine fence until durable resolution.
+
+[Hotfix continuation `54fc9b6`](hotfix-0.4.1-54fc9b6.md) needs changes for 0.4.2. Hold persistent transcript cache and hidden-page auto-answer. The earlier policy gate findings remain open. Terminal mouse targeting and theme startup changes have no blocking finding by inspection.
