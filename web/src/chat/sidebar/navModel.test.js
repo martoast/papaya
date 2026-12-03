@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { age, badge, shortFolder, projectOf, chatTitle, buildNav } from './navModel.js'
+import { age, badge, shortFolder, projectOf, chatTitle, buildNav, chatStatus, elapsed } from './navModel.js'
 
 const NOW = 1764655200000
 const t = (id, extra = {}) => ({ id, status: 'idle', agent: 'claude', sshUser: 'dev', cwd: '/home/dev', createdAt: NOW - 3600_000, updatedAt: NOW - 3600_000, ...extra })
@@ -57,7 +57,7 @@ test('working chats go to the Working shelf, except the one shown; read and work
   assert.deepEqual(nav.working.map((r) => r.id), ['w1'])
   const byId = Object.fromEntries(nav.rows.map((r) => [r.id, r]))
   assert.equal(byId.w2.word, 'Working')
-  assert.equal(byId.w2.dim, true)
+  assert.equal(byId.w2.dim, false) // the open row never recedes
   assert.equal(byId.i.word, 'Done')
   assert.equal(byId.i.recede, false)
   assert.equal(byId.q.word, 'Input')
@@ -69,4 +69,66 @@ test('search narrows by title, project and machine', () => {
   assert.deepEqual(buildNav(shell, { now: NOW, query: 'sync' }).rows.map((r) => r.id), ['a'])
   assert.deepEqual(buildNav(shell, { now: NOW, query: 'NOTES' }).rows.map((r) => r.id), ['a'])
   assert.deepEqual(buildNav(shell, { now: NOW, query: 'hub', machineName: (x) => (x.id === 'b' ? 'hub' : '') }).rows.map((r) => r.id), ['b'])
+})
+
+test('each status comes from the hub fields that say it', () => {
+  const st = (thread, o = {}) => chatStatus({ id: 'x', status: 'idle', lastSeq: 5, ...thread }, o).status
+  assert.equal(st({}), 'idle')
+  // This page's connection overrides everything.
+  assert.equal(st({ status: 'waiting', pendingKind: 'approval' }, { connection: 'reconnecting' }), 'reconnecting')
+  assert.equal(st({}, { connection: 'unreachable' }), 'offline')
+  // The machine.
+  assert.equal(st({ offline: true, status: 'running' }), 'offline')
+  assert.equal(st({ status: 'running' }, { machineOffline: true }), 'offline')
+  // Needs the person.
+  assert.equal(st({ status: 'waiting', pendingKind: 'approval' }), 'approval')
+  assert.equal(st({ status: 'waiting', pendingKind: 'plan' }), 'approval')
+  assert.equal(st({ status: 'waiting', pendingKind: 'question' }), 'answer')
+  // Running.
+  assert.equal(st({ status: 'starting', phase: 'launching' }), 'setup')
+  assert.equal(st({ status: 'running' }), 'working')
+  assert.equal(st({ status: 'stopping' }), 'working')
+  assert.equal(st({ status: 'limited' }), 'limited')
+  // Failed only until opened.
+  assert.equal(st({ status: 'failed' }, { hasNew: () => true }), 'failed')
+  assert.equal(st({ status: 'failed' }, { hasNew: () => false }), 'idle')
+  // Done: unread, and the last run completed (not interrupted or cancelled).
+  assert.equal(st({}, { isUnread: () => true }), 'unread')
+  assert.equal(st({ lastRunStatus: 'completed' }, { isUnread: () => true }), 'unread')
+  assert.equal(st({ lastRunStatus: 'interrupted' }, { isUnread: () => true }), 'idle')
+  assert.equal(st({ lastRunStatus: 'cancelled' }, { isUnread: () => true }), 'idle')
+  // An idle agent the hub closed is not a status.
+  assert.equal(st({ status: 'stopped' }), 'idle')
+  assert.equal(st({ status: 'stopped' }, { isUnread: () => true }), 'unread')
+})
+
+test('tooltips say what each status means here; queued work and approving from this device included', () => {
+  const tip = (thread, o = {}) => chatStatus({ id: 'x', status: 'idle', ...thread }, o).tip
+  assert.equal(tip({ status: 'running', queued: 2 }), 'Working. 2 queued.')
+  assert.equal(tip({ status: 'waiting', pendingKind: 'approval' }, { approval: 'confirm' }), 'Needs approval. To approve from this device, Confirm it is you.')
+  assert.equal(tip({ status: 'waiting', pendingKind: 'approval' }, { approval: 'paused' }), 'Needs approval. Approvals are paused until an admin verifies a machine.')
+  assert.equal(tip({ status: 'waiting', pendingKind: 'approval' }), 'Needs approval.')
+  assert.equal(tip({ status: 'failed', lastError: 'Process exited 1' }, { hasNew: () => true }), 'Process exited 1')
+})
+
+test('working rows tick from activeRunStartedAt; needs-you rows are counted for the page title', () => {
+  const shell = {
+    threads: [
+      t('w', { status: 'running', activeRunStartedAt: NOW - 134_000 }),
+      t('a', { status: 'waiting', pendingKind: 'approval' }),
+      t('q', { status: 'waiting', pendingKind: 'question' }),
+      t('i', {}),
+    ],
+  }
+  const nav = buildNav(shell, { now: NOW, selected: 'w' })
+  const w = nav.rows.find((r) => r.id === 'w')
+  assert.equal(w.since, NOW - 134_000)
+  assert.equal(elapsed(NOW - w.since), '2m 14s')
+  assert.equal(elapsed(4000), '4s')
+  assert.equal(elapsed(3_780_000), '1h 3m')
+  assert.equal(nav.needsYou, 2)
+  // Rows that need the person never recede; the open row never does.
+  assert.equal(nav.rows.find((r) => r.id === 'a').recede, false)
+  assert.equal(w.recede, false)
+  assert.equal(nav.rows.find((r) => r.id === 'i').recede, true)
 })

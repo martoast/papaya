@@ -59,15 +59,17 @@ export async function startOn(machine, { create = createThread, storage = global
 /**
  * @param {{store: object, socket?: object, onClose: () => void, onCreated?: (thread: object, body: object) => void,
  *   create?: (body: object) => Promise<object>, loadHosts?: () => Promise<object[]>, storage?: Storage,
- *   refusal?: string}} props  refusal: one already said (a start that was tried before the list showed)
+ *   refusal?: {words: string, machine?: string, notReady?: boolean}|null, openSetupTerminal?: ((host: string) => void)|null}} props
+ *   refusal: one already said (a start tried before the list showed); openSetupTerminal: a plain
+ *   terminal on a machine that is not ready for chat, to set it up
  */
-export function NewThread({ store, socket = null, onClose, onCreated = () => {}, create = createThread, loadHosts = fetchHosts, storage = globalThis.localStorage, refusal: initialRefusal = '' }) {
+export function NewThread({ store, socket = null, onClose, onCreated = () => {}, create = createThread, loadHosts = fetchHosts, storage = globalThis.localStorage, refusal: initialRefusal = null, openSetupTerminal = null }) {
   const shell = useShellMachines(store)
   const { hosts, done } = useHosts(loadHosts)
   const connected = useSocketOpen(socket)
   const choices = done ? machineChoices(shell, hosts, lastMachine(storage)) : []
   const [busy, setBusy] = useState('')
-  const [refusal, setRefusal] = useState(initialRefusal)
+  const [refusal, setRefusal] = useState(initialRefusal) // {words, machine, notReady} or null
 
   const heading = useRef(null)
   const list = useRef(null)
@@ -92,12 +94,12 @@ export function NewThread({ store, socket = null, onClose, onCreated = () => {},
   const go = async (machine) => {
     if (busy) return
     setBusy(machine)
-    setRefusal('')
+    setRefusal(null)
     try {
       const { thread, body } = await startOn(machine, { create, storage })
       onCreated(thread, body)
     } catch (err) {
-      setRefusal(err?.words || 'The chat could not be started.')
+      setRefusal({ words: err?.words || 'The chat could not be started.', machine, notReady: err?.code === 'machine_not_ready' })
       setBusy('')
     }
   }
@@ -119,18 +121,28 @@ export function NewThread({ store, socket = null, onClose, onCreated = () => {},
       ) : null}
       <ul class="chat-new-machines" ref={list} aria-labelledby="chat-new-title">
         {choices.map((m) => (
-          <li key={m.name}>
+          <li key={m.name} class="chat-new-row">
             <button type="button" class="chat-new-machine" disabled={!!m.reason || (busy && busy !== m.name)} aria-busy={busy === m.name ? 'true' : undefined} onClick={() => go(m.name)}>
               <span class="chat-new-name">{m.name}</span>
               <span class="chat-meta">{busy === m.name ? 'Starting…' : m.reason}</span>
             </button>
+            {m.reason === 'no account set up' && openSetupTerminal ? (
+              <button type="button" class="chat-btn chat-new-setup" onClick={() => openSetupTerminal(m.name)}>
+                Open terminal to set up
+              </button>
+            ) : null}
           </li>
         ))}
       </ul>
       {refusal ? (
-        <p class="chat-new-refusal" role="alert">
-          {refusal}
-        </p>
+        <div class="chat-new-refused" role="alert">
+          <p class="chat-new-refusal">{refusal.words}</p>
+          {refusal.notReady && refusal.machine && openSetupTerminal ? (
+            <button type="button" class="chat-btn chat-new-setup" onClick={() => openSetupTerminal(refusal.machine)}>
+              Open terminal to set up
+            </button>
+          ) : null}
+        </div>
       ) : null}
     </section>
   )

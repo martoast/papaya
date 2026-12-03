@@ -2,7 +2,7 @@ import './style.css'
 
 import { api } from './api.js'
 import { TabManager, MAX_TABS } from './tabs.js'
-import { writeClipboard } from './terminal.js'
+import { writeClipboard, TerminalTab } from './terminal.js'
 import { wireUploads } from './upload.js'
 import { newSessionModal, confirmModal, searchOverlay } from './modal.js'
 import { VoiceRecorder, transcribe, micAvailable, micUnavailableReason } from './voice.js'
@@ -110,7 +110,8 @@ function updateStatusLeft() {
   const tab = tabs.active
   // The keypad sends terminal keys; under a chat tab it would do nothing, so it
   // is not shown there (the mic stays: it says what it can do).
-  el('keypad').dataset.chat = tab?.kind === 'chat' ? 'true' : 'false'
+  // A chat's own terminal in front takes the keypad, as a terminal tab does.
+  el('keypad').dataset.chat = tab?.kind === 'chat' && !tab.showsTerminal ? 'true' : 'false'
   if (!tab) {
     statusLeft.textContent = `0/${MAX_TABS} sessions`
     return
@@ -239,6 +240,10 @@ function adoptLiveSessions(sessions) {
   const shown = new Set(tabs.all().map((t) => t.id))
   for (const s of sessions) {
     if (shown.has(s.id)) continue
+    if (s.thread) {
+      adoptChatTerminal(s)
+      continue
+    }
     tabs.add(s, { activate: false })
     if (view === 'grid') {
       gridView.addSession(s.id)
@@ -925,7 +930,9 @@ async function restore() {
   try {
     const sessions = await api.listSessions()
     for (const s of sessions) {
-      tabs.add(s, { activate: false })
+      // A chat's own terminal goes back into its chat, not into a tab.
+      if (s.thread) adoptChatTerminal(s)
+      else tabs.add(s, { activate: false })
     }
 
     // Show what the server has straight away. Reattaching work it forgot can
@@ -1115,6 +1122,19 @@ async function initChat() {
     sideMenu: () => sideMenu(),
     headerMenu: () => headerMenu(),
     closeTerminal: (id) => closeSession(id),
+    terminals: {
+      open: (req) => api.createChatTerminal(req),
+      make: (session, callbacks) => new TerminalTab(session, callbacks),
+      close: (session) => api.deleteSession(session.id),
+    },
+    // A machine not ready for chat: a plain terminal there, to set it up.
+    openSetupTerminal: async (host) => {
+      try {
+        adoptSession(await api.createSession({ host, cols: tabs.active?.term?.cols ?? 80, rows: tabs.active?.term?.rows ?? 24 }))
+      } catch (err) {
+        notice(err.message, 'error')
+      }
+    },
   })
   return { live, module: m }
 }
@@ -1146,6 +1166,15 @@ function headerMenu() {
     { id: 'balance', label: 'Even out the panels', onSelect: () => el('balance').click(), hidden: !shown('balance') },
   ]
 }
+// A terminal session that belongs to a chat ({thread} set) is shown in that
+// chat, never as a tab of its own.
+function adoptChatTerminal(session) {
+  chatReady.then((chat) => {
+    if (chat) chat.live.adoptTerminal(session)
+    else if (!tabs.get(session.id)) tabs.add(session, { activate: false })
+  })
+}
+document.addEventListener('papaya:chat-pane', () => updateStatusLeft())
 
 const chatReady = fixtureMode ? Promise.resolve(null) : initChat().catch((err) => {
   notice(`chat could not start: ${err.message}`, 'error')

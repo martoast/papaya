@@ -11,7 +11,7 @@
 // home screen; a chat or terminal opens full screen with a way back.
 
 import { useEffect, useReducer, useState } from 'preact/hooks'
-import { buildNav } from './navModel.js'
+import { buildNav, elapsed } from './navModel.js'
 
 function useShell(store) {
   const [, bump] = useReducer((n) => n + 1, 0)
@@ -56,6 +56,48 @@ function useShelf(key, initial) {
 
 const KIND = { claude: '✳', codex: '◎' }
 
+// The status icons (16 px, 17.3): one shape per status, coloured by it.
+const svg = (children) => (
+  <svg class="nav-status-icon" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    {children}
+  </svg>
+)
+const STATUS_ICON = {
+  connecting: svg(<path d="M6 2v3M10 2v3M4.5 5h7v2.5a3.5 3.5 0 0 1-7 0zM8 11v3" />),
+  reconnecting: svg(<path d="M6 2v3M10 2v3M4.5 5h7v2.5a3.5 3.5 0 0 1-7 0zM8 11v3" />),
+  offline: svg(<path d="M6 2v3M10 2v3M4.5 5h7v2.5a3.5 3.5 0 0 1-7 0zM8 11v3M2 2l12 12" />),
+  approval: svg(<path d="M8 1.8 13 4v4c0 3-2.2 5.3-5 6.2C5.2 13.3 3 11 3 8V4zM6.5 6.3a1.5 1.5 0 1 1 1.5 1.5v1M8 11h0" />),
+  answer: svg(<path d="M2.5 13.5 3.6 10.6A5.5 5.5 0 1 1 5.4 12.4zM6.5 6.3a1.5 1.5 0 1 1 1.5 1.5v.7M8 10.5h0" />),
+  setup: svg(<circle cx="8" cy="8" r="5.5" stroke-dasharray="2.2 2.2" />),
+  working: svg(<circle cx="8" cy="8" r="5.5" stroke-dasharray="2.2 2.2" />),
+  limited: svg(<path d="M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11M8 5.5v3M8 10.5h0" />),
+  failed: svg(<path d="M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11M8 5.5v3M8 10.5h0" />),
+  unread: svg(<path d="M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11M5.5 8l1.8 1.8 3.2-3.6" />),
+}
+
+function StatusSlot({ row, now }) {
+  if (!row.word) return <span class="nav-time">{row.age}</span>
+  return (
+    <span class="nav-status" data-status={row.status} title={row.tip || undefined}>
+      {STATUS_ICON[row.status] ?? null}
+      <span class="nav-status-word">{row.word}</span>
+      {row.since ? <span class="nav-elapsed">{elapsed(now - row.since)}</span> : null}
+    </span>
+  )
+}
+
+const BASE_TITLE = typeof document !== 'undefined' ? document.title || 'Papaya' : 'Papaya'
+
+function useConnectionPhase(connection) {
+  const [phase, setPhase] = useState(connection?.phase ?? 'open')
+  useEffect(() => {
+    if (!connection) return
+    setPhase(connection.phase)
+    return connection.subscribe(setPhase)
+  }, [connection])
+  return phase
+}
+
 const Icon = {
   toggle: (
     <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
@@ -89,13 +131,14 @@ const Icon = {
   ),
 }
 
-function ChatRow({ row, selected, onOpen }) {
+function ChatRow({ row, selected, onOpen, now }) {
   return (
     <li class="nav-li">
       <button
         type="button"
         class="nav-card"
         data-status={row.status}
+        title={row.tip || undefined}
         data-recede={row.recede && !selected ? 'true' : undefined}
         data-dim={row.dim && !selected ? 'true' : undefined}
         aria-current={selected ? 'page' : undefined}
@@ -110,14 +153,7 @@ function ChatRow({ row, selected, onOpen }) {
             ) : null}
             <span class="nav-project-name">{row.project}</span>
           </span>
-          {row.word ? (
-            <span class="nav-status" data-status={row.status}>
-              <span class="nav-status-dot" aria-hidden="true" />
-              {row.word}
-            </span>
-          ) : (
-            <span class="nav-time">{row.age}</span>
-          )}
+          <StatusSlot row={row} now={now} />
         </span>
         <span class="nav-line nav-title">{row.title}</span>
         <span class="nav-line nav-line-3">
@@ -142,7 +178,7 @@ function SlimRow({ row, selected, onOpen }) {
           {row.badge}
         </span>
         <span class="nav-slim-title">{row.title}</span>
-        <span class="nav-time">{row.word || row.age}</span>
+        <StatusSlot row={row} now={Date.now()} />
       </button>
     </li>
   )
@@ -187,19 +223,39 @@ function Shelf({ id, label, count, open, onToggle, children }) {
  *   machineName: (thread: object) => string, menu: () => Array<{id: string, label: string, onSelect: () => void, hidden?: boolean, dot?: boolean}>,
  *   onToggle?: () => void}} props
  */
-export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, terminals, onOpenTerminal, onCloseTerminal, machineName, menu, onToggle }) {
+export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, terminals, onOpenTerminal, onCloseTerminal, machineName, menu, onToggle, connection = null, approval = () => 'here' }) {
   const shell = useShell(store)
   useUnread(unread)
+  const phase = useConnectionPhase(connection)
+  // The first shell ever seen marks everything read (unread.js).
+  useEffect(() => {
+    if (shell.seq !== null) unread?.adopt(shell.threads)
+  }, [shell])
   useTick(1000) // the terminals' states and the ages
   const selected = getSelected()
   const [query, setQuery] = useState('')
   const [termsOpen, toggleTerms] = useShelf('terminals', true)
   const [workingOpen, toggleWorking] = useShelf('working', false)
   const [settledOpen, toggleSettled] = useShelf('settled', false)
-  const nav = buildNav(shell, { isUnread: (t) => unread?.isUnread(t) ?? false, machineName, query, selected })
+  const now = Date.now()
+  const nav = buildNav(shell, {
+    isUnread: (t) => unread?.isUnread(t) ?? false,
+    hasNew: (t) => unread?.hasNew(t) ?? false,
+    machineName,
+    query: '',
+    selected,
+    connection: phase,
+    approval: approval() || 'here',
+    now,
+  })
+  // How many chats need the person, in the page's title: "(2) Papaya".
+  useEffect(() => {
+    document.title = nav.needsYou ? `(${nav.needsYou}) ${BASE_TITLE}` : BASE_TITLE
+  }, [nav.needsYou])
+  const shown = query ? buildNav(shell, { isUnread: (t) => unread?.isUnread(t) ?? false, hasNew: (t) => unread?.hasNew(t) ?? false, machineName, query, selected, connection: phase, approval: approval() || 'here', now }) : nav
   const terms = terminals().filter((t) => !query || `${t.name} ${t.host}`.toLowerCase().includes(query.trim().toLowerCase()))
   const items = menu().filter((m) => !m.hidden)
-  const empty = shell.seq !== null && !nav.rows.length && !nav.working.length && !nav.settled.length && !terms.length
+  const empty = shell.seq !== null && !shown.rows.length && !shown.working.length && !shown.settled.length && !terms.length
   return (
     <nav class="nav" aria-label="Chats">
       <div class="nav-head">
@@ -220,11 +276,11 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
         </button>
       </div>
       <div class="nav-scroll">
-        {shell.seq === null && !nav.rows.length ? <p class="nav-empty">Loading…</p> : null}
+        {shell.seq === null && !shown.rows.length ? <p class="nav-empty">Loading…</p> : null}
         {empty ? <p class="nav-empty">{query ? 'Nothing matches.' : 'No chats yet. Start one with the pen above.'}</p> : null}
         <ul class="nav-list">
-          {nav.rows.map((r) => (
-            <ChatRow key={r.id} row={r} selected={r.id === selected} onOpen={onOpen} />
+          {shown.rows.map((r) => (
+            <ChatRow key={r.id} row={r} selected={r.id === selected} onOpen={onOpen} now={now} />
           ))}
         </ul>
         <div class="nav-shelves">
@@ -235,16 +291,16 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
               ))}
             </Shelf>
           ) : null}
-          {nav.working.length ? (
-            <Shelf id="working" label="Working" count={nav.working.length} open={workingOpen} onToggle={toggleWorking}>
-              {nav.working.map((r) => (
+          {shown.working.length ? (
+            <Shelf id="working" label="Working" count={shown.working.length} open={workingOpen} onToggle={toggleWorking}>
+              {shown.working.map((r) => (
                 <SlimRow key={r.id} row={r} selected={r.id === selected} onOpen={onOpen} />
               ))}
             </Shelf>
           ) : null}
-          {nav.settled.length ? (
-            <Shelf id="settled" label="Settled" count={nav.settled.length} open={settledOpen} onToggle={toggleSettled}>
-              {nav.settled.map((r) => (
+          {shown.settled.length ? (
+            <Shelf id="settled" label="Settled" count={shown.settled.length} open={settledOpen} onToggle={toggleSettled}>
+              {shown.settled.map((r) => (
                 <SlimRow key={r.id} row={r} selected={r.id === selected} onOpen={onOpen} />
               ))}
             </Shelf>

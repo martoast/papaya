@@ -81,6 +81,49 @@ export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.nam
   }
 
   await page.route('**/api/hosts', (route) => json(route, 200, hosts))
+  // A chat's own terminal (POST /api/sessions {thread}, the hub's route on
+  // chat-infra-termcwd): a real terminal on the dev server's test machine,
+  // returned with the thread, host, user and folder the hub resolves. The
+  // session list says which thread each belongs to.
+  hub.chatTerminals = new Map() // session id -> {thread, host, user, cwd}
+  hub.sessionCalls = []
+  await page.route('**/api/sessions', async (route) => {
+    const req = route.request()
+    const u = new URL(req.url())
+    u.hostname = '127.0.0.1'
+    if (req.method() === 'POST') {
+      const body = req.postDataJSON()
+      hub.sessionCalls.push(['POST', body])
+      if (!body.thread) return route.fallback()
+      const t = hub.threads.find((x) => x.id === body.thread)
+      const res = await route.fetch({ url: u.toString(), postData: JSON.stringify({ host: 'devbox-1', cols: body.cols, rows: body.rows }), headers: { ...req.headers(), 'content-type': 'application/json' } })
+      const session = await res.json()
+      const extra = { thread: body.thread, host: 'hub', user: t?.sshUser || 'dev', cwd: t?.cwd || '/home/dev' }
+      hub.chatTerminals.set(session.id, extra)
+      return json(route, 201, { ...session, ...extra })
+    }
+    if (req.method() === 'GET') {
+      const res = await route.fetch({ url: u.toString() })
+      const list = await res.json()
+      return json(route, 200, list.map((x) => (hub.chatTerminals.has(x.id) ? { ...x, ...hub.chatTerminals.get(x.id) } : x)))
+    }
+    return route.fallback()
+  })
+  await page.route('**/api/sessions/*', (route) => {
+    if (route.request().method() === 'DELETE') hub.sessionCalls.push(['DELETE', new URL(route.request().url()).pathname.split('/').pop()])
+    return route.fallback()
+  })
+
+  // A change to a thread as the hub would send it: one shell.thread frame.
+  hub.patch = (id, fields) => {
+    const t = hub.threads.find((x) => x.id === id)
+    for (const [k, v] of Object.entries(fields)) {
+      if (v === undefined) delete t[k]
+      else t[k] = v
+    }
+    shellThread(t)
+  }
+
   await page.route('**/api/threads', async (route) => {
     const req = route.request()
     if (req.method() === 'GET') return json(route, 200, { seq: hub.shellSeq, threads: hub.threads, machines })

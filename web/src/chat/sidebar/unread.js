@@ -40,10 +40,16 @@ export function createUnread({ storage = (() => { try { return globalThis.localS
     /** A finished result newer than what was seen. */
     isUnread(t) {
       if (!seen) return false
-      if (t.status !== 'idle') return false
+      // An idle agent the hub closed ('stopped') still has its result.
+      if (t.status !== 'idle' && t.status !== 'stopped') return false
       return (t.lastSeq ?? 0) > (seen[t.id] ?? 0)
     },
-    /** The person saw the thread up to this sequence. */
+    /** Anything newer than what was seen, whatever the status (a failure is news until opened). */
+    hasNew(t) {
+      if (!seen) return false
+      return (t.lastSeq ?? 0) > (seen[t.id] ?? 0)
+    },
+        /** The person saw the thread up to this sequence. */
     markSeen(threadId, seq) {
       // Before the first shell is adopted there is nothing to compare with;
       // creating the map here would make adopt() skip and leave every other
