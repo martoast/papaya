@@ -450,6 +450,10 @@ type Capabilities struct {
 	// /api/sessions with {thread}); when false the hub refuses it (403,
 	// code linked_terminal_off) and the page hides the control.
 	LinkedTerminal bool `json:"linkedTerminal"`
+	// DeleteThread: a chat may be deleted (DELETE /api/threads/{id}); when
+	// false the hub refuses it (403, code delete_off) and the page hides
+	// the control.
+	DeleteThread bool `json:"deleteThread"`
 	// ApproveHere: this caller, on this connection, may answer approvals now
 	// (Caller.MayApprove). The hub sends a new hello when it changes.
 	ApproveHere bool `json:"approveHere"`

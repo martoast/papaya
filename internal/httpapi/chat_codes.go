@@ -39,6 +39,9 @@ const (
 	// {thread}) is off in this release (pilotLinkedTerminal). Ordinary
 	// terminals are not affected.
 	refusalLinkedTerminalOff = "linked_terminal_off"
+	// refusalDeleteOff: deleting a chat (DELETE /api/threads/{id}) is
+	// switched off on this hub (pilotDeleteThread, PAPAYA_CHAT_DELETE).
+	refusalDeleteOff = "delete_off"
 	// refusalAccountNotAllowed: a thread creation named an SSH account other
 	// than the one configured for the machine (POST /api/threads, the
 	// single-person pilot: Server.pilotAccount). The words name the machine.

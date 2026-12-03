@@ -132,6 +132,10 @@ type Config struct {
 	// (httpapi pilotLinkedTerminal). For testing only: not for production
 	// until accepted.
 	ChatLinkedTerminal bool
+	// ChatDelete is PAPAYA_CHAT_DELETE (1 or 0): overrides, either way, the
+	// hub's switch for deleting chats (httpapi pilotDeleteThread). Nil when
+	// the variable is unset or empty: the switch's own default.
+	ChatDelete *bool
 }
 
 // ChatPilotSinglePerson is the single-person pilot of chat.
@@ -273,6 +277,18 @@ func loadFrom(get func(string) string) (*Config, error) {
 	}
 	if c.ChatLinkedTerminal, err = envBool(get, "PAPAYA_CHAT_LINKED_TERMINAL", false); err != nil {
 		bind(err)
+	}
+	if raw := strings.TrimSpace(get("PAPAYA_CHAT_DELETE")); raw != "" {
+		switch raw {
+		case "1":
+			on := true
+			c.ChatDelete = &on
+		case "0":
+			off := false
+			c.ChatDelete = &off
+		default:
+			bind(fmt.Errorf("PAPAYA_CHAT_DELETE: %q is not 1 or 0", raw))
+		}
 	}
 
 	c.RunnerBinDir = strings.TrimSpace(get("PAPAYA_RUNNER_BIN_DIR"))

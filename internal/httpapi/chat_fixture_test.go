@@ -151,6 +151,11 @@ type fixOpts struct {
 	// linkedTerminal turns on the terminal opened for a chat (off in this
 	// release: ChatOptions.LinkedTerminal).
 	linkedTerminal bool
+	// The deletion switch: by default the fixture turns deletion on
+	// (ChatOptions.DeleteThread), since most deletion tests exercise it.
+	// deleteOff turns it off; deleteDefault passes no override, so the
+	// pilot's own switch applies.
+	deleteOff, deleteDefault bool
 	// transcriber gives the fixture's servers voice transcription (nil:
 	// none).
 	transcriber *transcribe.Client
@@ -457,6 +462,7 @@ func (f *chatFix) start() {
 		Store: f.db, Manager: f.mgr, Threads: svc, Now: f.clock.Now, Identify: f.ident, Accounts: accounts,
 		Targets: f.targets, Terminals: f.terminals, StateDir: f.stateDir, SocketWriteTimeout: o.writeTimeout, Prepare: o.prepare,
 		LinkedTerminal:  o.linkedTerminal,
+		DeleteThread:    deleteSwitch(o),
 		NewVerifyTicker: func(time.Duration) httpapi.Ticker { return manualTicker{f.verifyTicks} },
 		NewTicker: func(time.Duration) httpapi.Ticker {
 			c := make(chan time.Time)
@@ -480,6 +486,15 @@ func (f *chatFix) start() {
 	if !o.onePerson {
 		httpapi.AllowManyPeople(f.chat)
 	}
+}
+
+// deleteSwitch is the fixture's override of the deletion switch.
+func deleteSwitch(o fixOpts) *bool {
+	if o.deleteDefault {
+		return nil
+	}
+	on := !o.deleteOff
+	return &on
 }
 
 // restart stops this hub (its servers, its Chat and its manager) and starts

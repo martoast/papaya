@@ -494,6 +494,8 @@ func enableChat(ctx context.Context, cfg *config.Config, api *httpapi.Server, se
 		IdleCloseAfter: idle,
 		// Off unless PAPAYA_CHAT_LINKED_TERMINAL=1: for testing only.
 		LinkedTerminal: cfg.ChatLinkedTerminal,
+		// PAPAYA_CHAT_DELETE=1 or 0 overrides the deletion switch.
+		DeleteThread: cfg.ChatDelete,
 	})
 	if err != nil {
 		return nil, nil, err

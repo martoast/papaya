@@ -540,3 +540,28 @@ func TestChatLinkedTerminal(t *testing.T) {
 	_, err = loadFrom(env(e))
 	require.Error(t, err)
 }
+
+// PAPAYA_CHAT_DELETE overrides the hub's deletion switch either way; unset,
+// the switch keeps its own default.
+func TestChatDelete(t *testing.T) {
+	cfg, err := loadFrom(env(base()))
+	require.NoError(t, err)
+	require.Nil(t, cfg.ChatDelete)
+
+	e := base()
+	e["PAPAYA_CHAT_DELETE"] = "1"
+	cfg, err = loadFrom(env(e))
+	require.NoError(t, err)
+	require.NotNil(t, cfg.ChatDelete)
+	require.True(t, *cfg.ChatDelete)
+
+	e["PAPAYA_CHAT_DELETE"] = "0"
+	cfg, err = loadFrom(env(e))
+	require.NoError(t, err)
+	require.NotNil(t, cfg.ChatDelete)
+	require.False(t, *cfg.ChatDelete)
+
+	e["PAPAYA_CHAT_DELETE"] = "yes"
+	_, err = loadFrom(env(e))
+	require.Error(t, err)
+}

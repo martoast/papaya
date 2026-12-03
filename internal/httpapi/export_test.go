@@ -104,3 +104,7 @@ func SetMarkerErr(c *Chat, f func(host string) error) {
 	}
 	c.markerErr.Store(&f)
 }
+
+// PilotDeleteThread is the hub's own deletion switch (pilotDeleteThread),
+// what applies when PAPAYA_CHAT_DELETE is unset.
+const PilotDeleteThread = pilotDeleteThread

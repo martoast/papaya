@@ -72,6 +72,10 @@ type Options struct {
 	// (config.Config.ChatLinkedTerminal; httpapi.ChatOptions.LinkedTerminal):
 	// for testing only, not for production until accepted.
 	LinkedTerminal bool
+	// DeleteThread is PAPAYA_CHAT_DELETE (config.Config.ChatDelete;
+	// httpapi.ChatOptions.DeleteThread): when set, it overrides the hub's
+	// switch for deleting chats either way.
+	DeleteThread *bool
 
 	// Identify identifies machines (httpapi.ChatOptions.Identify). Nil takes
 	// the tailnet node of the Server chat is enabled on.
@@ -277,6 +281,7 @@ func chatOptions(o Options, chatDir string, st store.Store, m *threads.Manager, 
 		Store: st, Manager: m, Now: o.Now, Identify: o.Identify,
 		StateDir: chatDir, NewVerifyTicker: o.NewVerifyTicker, ChatMachines: o.ChatMachines,
 		LinkedTerminal: o.LinkedTerminal,
+		DeleteThread:   o.DeleteThread,
 	}
 	if o.Targets != nil {
 		co.Targets = o.Targets

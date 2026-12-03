@@ -44,6 +44,9 @@ type Chat struct {
 	// linkedTerminal: a terminal may be opened for a chat
 	// (pilotLinkedTerminal, or ChatOptions.LinkedTerminal for testing).
 	linkedTerminal bool
+	// deleteThread: a chat may be deleted (pilotDeleteThread, or
+	// ChatOptions.DeleteThread when set).
+	deleteThread bool
 	// Test seams, nil in production: beforeWrite runs in each socket's
 	// writer as it takes a frame; beforeHandoff in a socket's writer after a
 	// protected frame passed its check, with the gate's read side held, just
@@ -235,6 +238,10 @@ type ChatOptions struct {
 	// (pilotLinkedTerminal). PAPAYA_CHAT_LINKED_TERMINAL=1: for testing
 	// only, not for production until accepted.
 	LinkedTerminal bool
+	// DeleteThread, when set, overrides the pilot switch for deleting a
+	// chat (pilotDeleteThread) either way: PAPAYA_CHAT_DELETE=1 or 0. Nil
+	// keeps the switch.
+	DeleteThread *bool
 }
 
 // AccountResolver finds the effective OS identity of an account on a machine
@@ -367,9 +374,13 @@ func NewChat(o ChatOptions) *Chat {
 		o.Threads = NewThreadService(o.Manager)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	c := &Chat{opts: o, ctx: ctx, cancel: cancel, onePerson: pilotOnePerson, linkedTerminal: pilotLinkedTerminal || o.LinkedTerminal, kick: make(chan struct{}, 1),
+	c := &Chat{opts: o, ctx: ctx, cancel: cancel, onePerson: pilotOnePerson, linkedTerminal: pilotLinkedTerminal || o.LinkedTerminal,
+		deleteThread: pilotDeleteThread, kick: make(chan struct{}, 1),
 		sessionCap: maxSessionsPerLogin, latch: map[string]bool{}, startPending: map[string]bool{},
 		recGen: map[string]uint64{}, runVerified: map[string]bool{}, open: map[*chatSocket]struct{}{}}
+	if o.DeleteThread != nil {
+		c.deleteThread = *o.DeleteThread
+	}
 	c.ids.src = o.Identify
 	c.ids.mem = map[string]setup.MachineID{}
 	c.ids.retry = map[string]time.Time{}

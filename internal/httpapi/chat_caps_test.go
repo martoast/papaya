@@ -195,9 +195,11 @@ func TestThePilotRefusesPlanMode(t *testing.T) {
 
 // ---- capabilities ----
 
+// pilotCaps are the fixture's capabilities, whose deletion switch is on
+// unless a test turns it off (fixOpts.deleteOff).
 func pilotCaps(approval string) httpapi.ChatCapabilities {
 	return httpapi.ChatCapabilities{
-		CommandStatus: true, PlanMode: false, Steer: false, QueueEdit: false, Attachments: false,
+		CommandStatus: true, PlanMode: false, Steer: false, QueueEdit: false, Attachments: false, DeleteThread: true,
 		ApproveHere: approval == agent.ApprovalHere, Approval: approval, Models: []string{"default", "opus", "sonnet", "haiku"},
 	}
 }

@@ -266,7 +266,7 @@ func (k *chatSocket) hello() bool {
 // decided.
 func (k *chatSocket) approvalLocked(approval string) bool {
 	k.helloSent, k.approval = true, approval
-	return k.send(HelloFrame{Type: frameHello, Capabilities: chatCapabilities(approval, k.c.linkedTerminal)})
+	return k.send(HelloFrame{Type: frameHello, Capabilities: chatCapabilities(approval, k.c.linkedTerminal, k.c.deleteThread)})
 }
 
 // watchApproval rebuilds the caller on a slow ticker, and at once when its

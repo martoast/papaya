@@ -188,7 +188,17 @@ func (s *Server) listThreads(w http.ResponseWriter, r *http.Request) {
 //	404                   missing, not the caller's own, or already deleted
 //	403 {"error"}         the caller's access changed or ended while it
 //	                      was being decided (nothing was changed)
+//	403 {"error","code":"delete_off"}
+//	                      deleting chats is switched off on this hub
+//	                      (pilotDeleteThread); nothing was looked at
 func (s *Server) deleteThread(w http.ResponseWriter, r *http.Request) {
+	if s.chat == nil || !s.chat.deleteThread {
+		// Switched off (pilotDeleteThread, PAPAYA_CHAT_DELETE): refused
+		// before any lookup, so nothing is read, written or sent to a
+		// machine. A deletion already under way carries on regardless.
+		writeRefusal(w, http.StatusForbidden, refusalDeleteOff, "deleting chats is switched off on this hub")
+		return
+	}
 	f, ok := factsOf(r)
 	if !ok {
 		writeError(w, http.StatusForbidden, "forbidden")
