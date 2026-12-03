@@ -39,3 +39,11 @@ Wiring `3da36e0` closes the two wiring findings above and is accepted for merge.
 No additional objection to switching the single-person main instance to the image built from `68f6988` once the remaining gates are recorded. The isolated instance reportedly advertised deletion, linked terminals and attachments as off, refused direct DELETE with `delete_off`, retained the thread and had zero pending deletions. The deletion findings remain open for a later release.
 
 Record the exact image digest, final suite and browser re-walk results, the selected machines' effective owner-only accounts, and the protected backup and rollback rehearsal. Confirm the main instance has `PAPAYA_CHAT_DELETE=0`, no linked-terminal override, no pending deletion and no residual access for removed principals. Verify the live capabilities and ordinary terminal fallback after the switch. The owner performs the real enrolment and person approval check before relying on approvals.
+
+## Main switch outcome
+
+The single-person main instance switched to the reduced image built from `68f6988`. The published source is `d3da7ee` (`v0.4.0`). The live hello reported deletion, linked terminals and attachments off. The operator reported a protected backup taken while stopped, a recorded previous image digest and an earlier rollback rehearsal on a copy of the real settings.
+
+The team was emptied and no extra allowlist or tag principals were configured. The operator found no teammate key on the selected accounts and verified that excluded machines returned `not_allowed`. Tailnet SSH policy was outside that check and remains unverified. Keep the single-person scope until access through that policy is accounted for. The owner's device enrolment and real person approval also remain open.
+
+On the exact source SHA, the reported results were 268 unit checks, 278 of 278 browser tests, a clean production build and a passing desktop and phone re-walk on the isolated shipping configuration. After the switch the operator reported that five existing terminal sessions were reattachable, agent messaging worked and a real turn completed. These are reported deployment observations.
