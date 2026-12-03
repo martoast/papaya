@@ -134,8 +134,8 @@ func (s *Server) buildUnderGate(ctx context.Context, f connFacts, token []byte) 
 }
 
 // firstIdentifications are the machines Papaya runs work on that have no
-// recorded identity and may be identified now: not latched, not failed less
-// than verifyRetry ago, not being identified already.
+// recorded identity and may be identified now: not latched, not waiting out
+// the backoff of a failed identification, not being identified already.
 func (s *Server) firstIdentifications() []string {
 	c := s.chat
 	hosts, _ := s.sessionMachines()

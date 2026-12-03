@@ -1,9 +1,11 @@
 package httpapi
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -208,6 +210,10 @@ type ChatOptions struct {
 	// the system clock.
 	VerifyEvery     time.Duration
 	NewVerifyTicker func(d time.Duration) Ticker
+	// RetryAfter is the verifier's timer for retrying a machine that did
+	// not answer: a channel that receives once d has passed, and a stop.
+	// Nil uses the system clock.
+	RetryAfter func(d time.Duration) (<-chan time.Time, func())
 	// StateDir is where the journal of account claims is kept
 	// (chat_claims.go). "" keeps it in memory: a claim stranded by a crash
 	// is then not reported after the restart.
@@ -367,6 +373,12 @@ func NewChat(o ChatOptions) *Chat {
 	if o.VerifyEvery <= 0 {
 		o.VerifyEvery = defaultVerifyEvery
 	}
+	if o.RetryAfter == nil {
+		o.RetryAfter = func(d time.Duration) (<-chan time.Time, func()) {
+			t := time.NewTimer(d)
+			return t.C, func() { t.Stop() }
+		}
+	}
 	if o.NewVerifyTicker == nil {
 		o.NewVerifyTicker = func(d time.Duration) Ticker { return sysTicker{time.NewTicker(d)} }
 	}
@@ -386,7 +398,7 @@ func NewChat(o ChatOptions) *Chat {
 	}
 	c.ids.src = o.Identify
 	c.ids.mem = map[string]setup.MachineID{}
-	c.ids.retry = map[string]time.Time{}
+	c.ids.fails = map[string]*failState{}
 	c.ids.inflight = map[string]bool{}
 	c.claims.path = claimJournalPath(o.StateDir)
 	// A quarantine a previous process could not record in the settings but
@@ -524,10 +536,13 @@ func (c *Chat) writeGate() {
 // policy transition, the quarantine included, takes the write side, so a
 // transition is entirely before the commit's gate or entirely after the
 // commit returned. While the fail-closed latch holds (a quarantine that
-// could not be recorded, so the policy version may not have moved), while a
-// machine loaded from disk at start is not yet verified in this process
-// (chat_restart.go), or once the chat has closed, it refuses: the read side is released and ok is false,
-// and the manager writes nothing.
+// could not be recorded, so the policy version may not have moved), or once
+// the chat has closed, it refuses: the read side is released and ok is
+// false, and the manager writes nothing. While a machine chat may run on
+// that was loaded from disk at start is not yet verified in this process
+// (chat_restart.go) it refuses what carries an approver's authority and any
+// work on a machine not trusted in this run, and lets a plain command on a
+// verified machine through (commitAllowedLocked, hotfix 0.4.1).
 //
 // The linearisation point of a decision's commit against the policy is the
 // acquisition of the read side here. A transition waits at most for the
@@ -552,11 +567,62 @@ func (c *Chat) CommitGate(ctx context.Context) (release func(), ok bool) {
 		h()
 	}
 	c.gate.RLock()
-	if c.approvalsHeld() || c.ctx.Err() != nil {
+	if c.ctx.Err() != nil || !c.commitAllowedLocked(ctx) {
 		c.gate.RUnlock()
 		return nil, false
 	}
 	return c.gate.RUnlock, true
+}
+
+// commitAllowedLocked is the commit gate's check of the paused states; the
+// caller holds the read side.
+//
+//   - The fail-closed latch refuses every commit: the quarantine that set it
+//     may not have moved the policy version, so a caller built before it
+//     must lose its authority (reviews/chat-core-b7-974546e.md, finding 1).
+//   - A machine chat may run on that is still pending its start-up
+//     verification (hotfix 0.4.1) pauses approvals install-wide and refuses
+//     work ON THAT MACHINE, as the reviewer's rule says; it no longer refuses
+//     a plain command on a thread of another, verified machine. Refused: a
+//     batch that carries a person session's authority, anywhere; any batch
+//     of a thread whose machine is not trusted in this run (targetRecord,
+//     the check DialTarget and the dispatch gate make) or not selected for
+//     chat; and a batch the gate cannot describe. Every caller built since
+//     the hub started saw the pause, so none of them could decide with an
+//     approver's authority; the refusal names the machines and why.
+func (c *Chat) commitAllowedLocked(ctx context.Context) bool {
+	latched, pending := c.heldHosts()
+	if len(latched) > 0 {
+		return false
+	}
+	if len(pending) == 0 {
+		return true
+	}
+	info, ok := threads.CommitInfoFrom(ctx)
+	if !ok {
+		return false
+	}
+	which := strings.Join(pending, ", ")
+	if info.Authority {
+		info.Refusal = fmt.Sprintf("approvals are paused until %s is verified: it has not answered since Papaya started; try again once it is online", which)
+		return false
+	}
+	s := c.srv.Load()
+	if s == nil {
+		return false
+	}
+	t, err := c.opts.Store.GetThread(ctx, info.Thread)
+	if err != nil {
+		info.Refusal = fmt.Sprintf("paused while %s is not verified (it has not answered since Papaya started); try again", which)
+		return false
+	}
+	rec, err := s.targetRecord(t.Machine)
+	if err == nil && s.chatAllowedRecord(rec) {
+		return true
+	}
+	name := cmp.Or(t.MachineName, t.Machine)
+	info.Refusal = fmt.Sprintf("%s is not verified in this run of Papaya (waiting for %s to answer since it started), so no work goes to it; try again once it is online", name, which)
+	return false
 }
 
 // DispatchGate is the dispatch fence of the thread manager this Chat runs
@@ -573,9 +639,10 @@ func (c *Chat) CommitGate(ctx context.Context) (release func(), ok bool) {
 // It takes the gate's read side and refuses (the read side released, ok
 // false, with the reason the row is recorded with):
 //
-//   - the machine (threads.ReasonUntrusted): the fail-closed latch holds or
-//     a machine loaded at start is not yet verified (approvals paused
-//     install-wide, approvalsHeld), the chat is closing, or this machine
+//   - the machine (threads.ReasonUntrusted): the fail-closed latch holds, a
+//     machine chat may run on that was loaded at start is not yet verified
+//     and the row carries a person's authority (or any authority that is not
+//     AuthorityNone), the chat is closing, or this machine
 //     does not resolve to a record that is verified in this run, not
 //     quarantined (Changed) and not latched (targetRecord, the check
 //     DialTarget makes);
@@ -598,7 +665,12 @@ func (c *Chat) DispatchGate(ctx context.Context, d threads.DispatchInfo) (releas
 		return nil, false, threads.ReasonUntrusted
 	}
 	c.gate.RLock()
-	if c.approvalsHeld() || c.ctx.Err() != nil {
+	latched, pending := c.heldHosts()
+	if len(latched) > 0 || c.ctx.Err() != nil || (len(pending) > 0 && d.Authority != store.AuthorityNone) {
+		// The latch stops everything; a machine pending its start-up
+		// verification stops what carries an approver's authority, and
+		// work on itself (targetRecord, below), not plain work on another
+		// verified machine (hotfix 0.4.1).
 		c.gate.RUnlock()
 		return nil, false, threads.ReasonUntrusted
 	}
@@ -718,13 +790,26 @@ func (c *Chat) runVerifier(s *Server, start []string) {
 	defer t.Stop()
 	s.startupVerify(c.ctx, start)
 	for {
+		// A machine chat may run on that did not answer is tried again
+		// when its backoff runs out (identifyFailed), not only on a tick.
+		var retry <-chan time.Time
+		stop := func() {}
+		if d, ok := s.nextRetry(); ok {
+			retry, stop = c.opts.RetryAfter(d)
+		}
 		select {
 		case <-c.ctx.Done():
+			stop()
 			return
 		case <-t.C():
+			stop()
+			s.VerifyMachines(c.ctx)
 		case <-c.kick:
+			stop()
+			s.VerifyMachines(c.ctx)
+		case <-retry:
+			s.retryPass(c.ctx)
 		}
-		s.VerifyMachines(c.ctx)
 	}
 }
 

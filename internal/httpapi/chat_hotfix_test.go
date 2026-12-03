@@ -1,9 +1,13 @@
 package httpapi_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -12,6 +16,7 @@ import (
 
 	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/httpapi"
+	"github.com/martoast/papaya/internal/runner"
 	"github.com/martoast/papaya/internal/setup"
 )
 
@@ -279,4 +284,183 @@ func TestANotAllowedMachineIsNotStartPendingAndFollowsTheSelection(t *testing.T)
 	require.Equal(t, agent.ApprovalHere, f.approval(rootPhone, phone))
 	require.True(t, w.do(map[string]any{"type": agent.CmdMessageSend, "threadId": box.ID, "text": "again"}).OK)
 	release()
+}
+
+// ---- C: the start-up pause covers approvals and the unverified machine ----
+
+// hubWrote waits until the hub has written a line containing text to
+// thread's runner (the work was dispatched), for up to ten seconds.
+func (f *chatFix) hubWrote(threadID, text string) bool {
+	return f.hubWroteWithin(threadID, text, 10*time.Second)
+}
+
+func (f *chatFix) hubWroteWithin(threadID, text string, d time.Duration) bool {
+	f.t.Helper()
+	deadline := time.Now().Add(d)
+	for time.Now().Before(deadline) {
+		f.runners.mu.Lock()
+		found := false
+		if l, ok := f.runners.threads[threadID]; ok {
+			for _, ln := range l.lines {
+				if ln.Src == runner.SrcHub && strings.Contains(string(ln.Line), text) {
+					found = true
+				}
+			}
+		}
+		f.runners.mu.Unlock()
+		if found {
+			return true
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	return false
+}
+
+// An allowed machine that does not answer at start keeps approvals paused
+// install-wide and takes no work, while a plain message to a thread on
+// another, verified machine commits and is dispatched; the refusal of work
+// on the unverified machine names it.
+func TestAMachinePendingAtStartPausesApprovalsAndItsOwnWorkOnly(t *testing.T) {
+	f := newChatFix(t, fixOpts{})
+	phone := f.bootstrap()
+	f.verifyAll(phone)
+	box := f.createThread(rootPhone, phone, map[string]string{"machine": "box"})
+	spare := f.createThread(rootPhone, phone, map[string]string{"machine": "spare"})
+
+	f.ident.setFail(spareHost, true) // offline when the hub restarts
+	f.restart()
+	f.server(rootPhone)
+	f.startupDone()
+
+	// The pause, as the reviewer's rule keeps it: no approvals anywhere.
+	code, body, _ := f.call(rootPhone, "POST", "/api/chat/session", nil, "")
+	require.Equalf(t, http.StatusConflict, code, "%s", body)
+	require.Equal(t, agent.ApprovalPaused, f.approval(rootPhone, ""))
+
+	w := f.dial(rootPhone, dialOpts{})
+	// A plain message on box, verified in this run: committed and sent.
+	ack := w.do(map[string]any{"type": agent.CmdMessageSend, "threadId": box.ID, "text": "box-after-restart"})
+	require.Truef(t, ack.OK, "%s", ack.raw)
+	require.True(t, f.hubWrote(box.ID, "box-after-restart"), "dispatched to box")
+
+	// Work on spare itself: refused, nothing stored, and the words say why.
+	outbox := len(f.outboxKinds(spare.ID))
+	ack = w.do(map[string]any{"type": agent.CmdMessageSend, "threadId": spare.ID, "text": "spare-after-restart"})
+	require.False(t, ack.OK)
+	require.Equal(t, "forbidden", ack.Code)
+	require.Contains(t, ack.Error, "spare")
+	require.Contains(t, ack.Error, "not verified")
+	require.False(t, f.hubWroteWithin(spare.ID, "spare-after-restart", 300*time.Millisecond))
+	require.Equal(t, outbox, len(f.outboxKinds(spare.ID)), "nothing queued for spare")
+
+	// Spare answers: everything resumes.
+	f.ident.setFail(spareHost, false)
+	f.verifierPass()
+	phone = f.mint(rootPhone)
+	require.Equal(t, agent.ApprovalHere, f.approval(rootPhone, phone))
+	ack = w.do(map[string]any{"type": agent.CmdMessageSend, "threadId": spare.ID, "text": "spare-later"})
+	require.Truef(t, ack.OK, "%s", ack.raw)
+}
+
+// ---- D: backoff and quiet logs for a machine that does not answer ----
+
+// logLines captures the standard logger until the test ends.
+type logLines struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *logLines) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+// count is the number of captured lines containing all of subs.
+func (l *logLines) count(subs ...string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	n := 0
+	for _, line := range strings.Split(l.buf.String(), "\n") {
+		all := line != ""
+		for _, s := range subs {
+			all = all && strings.Contains(line, s)
+		}
+		if all {
+			n++
+		}
+	}
+	return n
+}
+
+func captureLog(t *testing.T) *logLines {
+	l := &logLines{}
+	prev := log.Writer()
+	log.SetOutput(l)
+	t.Cleanup(func() { log.SetOutput(prev) })
+	return l
+}
+
+// nextRetryAsked is the next wait the verifier asks for before a retry.
+func (f *chatFix) nextRetryAsked() time.Duration {
+	f.t.Helper()
+	select {
+	case d := <-f.retryAsked:
+		return d
+	case <-time.After(10 * time.Second):
+		f.t.Fatal("the verifier asked for no retry")
+		return 0
+	}
+}
+
+// An allowed machine that does not answer at start is retried by the
+// verifier itself, 5 s after the first failure, doubling up to the
+// verification interval; it is logged when it starts failing, then at most
+// once per 10 minutes, and once when it answers again.
+func TestAnUnreachableMachineIsRetriedWithBackoffAndLoggedRarely(t *testing.T) {
+	f := newChatFix(t, fixOpts{})
+	phone := f.bootstrap()
+	f.verifyAll(phone)
+	f.ident.setFail(spareHost, true)
+	logs := captureLog(t)
+	f.restart()
+	f.server(rootPhone) // the start-up pass fails spare
+
+	want := []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 40 * time.Second, 80 * time.Second,
+		160 * time.Second, 320 * time.Second, 10 * time.Minute, 10 * time.Minute, 10 * time.Minute}
+	var got []time.Duration
+	var elapsed time.Duration
+	for range want {
+		d := f.nextRetryAsked()
+		got = append(got, d)
+		calls := f.ident.callsFor(spareHost)
+		f.clock.advance(d)
+		elapsed += d
+		f.retryFire <- f.clock.Now()
+		// The retry dialled spare once (and nothing else retried it).
+		for f.ident.callsFor(spareHost) == calls {
+			time.Sleep(time.Millisecond)
+		}
+		require.Equal(t, calls+1, f.ident.callsFor(spareHost))
+	}
+	require.Equal(t, want, got)
+	f.nextRetryAsked() // the last failure is recorded and its retry asked
+
+	lines := logs.count("machine "+spareHost, "not verified")
+	require.Equal(t, 1, logs.count("machine "+spareHost+" is not verified"), "one line when it starts failing")
+	require.LessOrEqual(t, lines, 1+int(elapsed/(10*time.Minute)), "then at most one line per 10 minutes over %v", elapsed)
+	require.Equal(t, 5, lines, "11 attempts over %v: logged at the start, then at 10:35, 20:35, 30:35 and 40:35", elapsed)
+
+	// It answers: logged once, verified, and no further retry is asked.
+	f.ident.setFail(spareHost, false)
+	f.clock.advance(10 * time.Minute)
+	f.retryFire <- f.clock.Now()
+	f.startupDone() // a tick between passes: the retry pass has returned
+	require.Equal(t, 1, logs.count("machine "+spareHost+" answers again"))
+	require.True(t, f.commitGateOpen())
+	select {
+	case d := <-f.retryAsked:
+		t.Fatalf("a verified machine is not retried (asked %v)", d)
+	default:
+	}
 }

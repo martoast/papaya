@@ -38,12 +38,13 @@ import (
 // policy change, until an admin accepts the new identity
 // (POST /api/chat/machines/verify {"accept": [...]}).
 //
-// The rule, chosen strict and simple: while ANY configured machine has no
-// verified identity (it is quarantined), no device may approve; otherwise a
-// device is a worker exactly when its node id is the verified node id of a
-// configured machine. A quarantined machine also cannot have a thread
+// The rule, chosen strict and simple: while ANY configured machine chat may
+// run on has no verified identity (it is quarantined), no device may
+// approve; otherwise a device is a worker exactly when its node id is the
+// verified (or, for a machine chat may not run on, any recorded) node id of a
+// configured machine (chat_restart.go, "Only machines chat may run on"). A quarantined machine also cannot have a thread
 // created on it. Identities are verified when a machine is first needed
-// (inline, at most once per verifyRetry while it fails), again on every
+// (outside the gate, retried with a backoff while it fails), again on every
 // verifyEvery tick and whenever the machine list is saved, and on demand
 // (POST /api/chat/machines/verify). They persist in the settings file, but a
 // record read from disk is trusted only once it was verified again in this
@@ -56,11 +57,23 @@ const (
 	defaultVerifyEvery = 10 * time.Minute
 	// verifyTimeout bounds one identification (a dial and a WhoIs).
 	verifyTimeout = 5 * time.Second
-	// verifyRetry is how long a machine that could not be identified waits
-	// before a check tries again, so an offline machine does not make every
-	// request dial it.
-	verifyRetry = 30 * time.Second
+	// verifyRetryFirst is how long a machine that could not be identified
+	// waits before it is tried again; each further failure doubles the wait,
+	// up to the verification interval (ChatOptions.VerifyEvery), so an
+	// offline machine is neither dialled by every request nor forgotten.
+	verifyRetryFirst = 5 * time.Second
+	// verifyLogEvery is how often a machine that still does not answer is
+	// logged again; a change of its state is logged at once.
+	verifyLogEvery = 10 * time.Minute
 )
+
+// failState is a machine that could not be identified: how many attempts in
+// a row failed, when it may be tried again, and when that was last logged.
+type failState struct {
+	n        int
+	next     time.Time
+	loggedAt time.Time
+}
 
 // HostIdentifier finds what the tailnet says answers at the address Papaya
 // dials for a host. *tsnode.Node is one (a dial and a WhoIs of the dialled
@@ -82,7 +95,7 @@ type identityCache struct {
 	mu    sync.Mutex
 	src   HostIdentifier
 	mem   map[string]setup.MachineID
-	retry map[string]time.Time
+	fails map[string]*failState
 	// inflight are the hosts being identified now: a caller that would
 	// identify one of them inline goes on without waiting for it.
 	inflight map[string]bool
@@ -151,7 +164,7 @@ func (s *Server) identityOf(ctx context.Context, host string) (setup.MachineID, 
 			// left by a host that was not configured when the hub started)
 			// is not trusted until the verifier checks it, which cannot run
 			// here: it may take the write side. Ask for a pass, at most once
-			// per verifyRetry while the host does not answer.
+			// per backoff while the host does not answer.
 			if !c.waitingRetry(h) {
 				c.kickVerifier()
 			}
@@ -169,13 +182,104 @@ func (c *Chat) verifiedRun(h string) bool {
 	return c.runVerified[h]
 }
 
-// waitingRetry reports whether h failed an identification less than
-// verifyRetry ago.
+// waitingRetry reports whether h failed its last identification and its
+// backoff has not run out yet.
 func (c *Chat) waitingRetry(h string) bool {
 	c.ids.mu.Lock()
-	t, waiting := c.ids.retry[h]
+	f := c.ids.fails[h]
 	c.ids.mu.Unlock()
-	return waiting && c.now().Before(t)
+	return f != nil && c.now().Before(f.next)
+}
+
+// identifyFailed records a failed identification of h: the next attempt
+// waits verifyRetryFirst, doubled for each failure in a row, up to the
+// verification interval. It logs the first failure, then at most one line
+// per verifyLogEvery while h keeps failing.
+func (c *Chat) identifyFailed(h string, err error) {
+	now := c.now()
+	c.ids.mu.Lock()
+	f := c.ids.fails[h]
+	first := f == nil
+	if first {
+		f = &failState{}
+		c.ids.fails[h] = f
+	}
+	wait := verifyRetryFirst
+	for i := 0; i < f.n && wait < c.opts.VerifyEvery; i++ {
+		wait *= 2
+	}
+	wait = min(wait, max(c.opts.VerifyEvery, verifyRetryFirst))
+	f.n++
+	f.next = now.Add(wait)
+	logIt := first || now.Sub(f.loggedAt) >= verifyLogEvery
+	if logIt {
+		f.loggedAt = now
+	}
+	n := f.n
+	c.ids.mu.Unlock()
+	switch {
+	case first:
+		log.Printf("chat: machine %s is not verified: %v (retrying, at most every %v)", h, err, c.opts.VerifyEvery)
+	case logIt:
+		log.Printf("chat: machine %s is still not verified after %d attempts: %v", h, n, err)
+	}
+}
+
+// identifyAnswered clears h's failures, logging that it answers again when
+// it had failed.
+func (c *Chat) identifyAnswered(h string) {
+	c.ids.mu.Lock()
+	f := c.ids.fails[h]
+	delete(c.ids.fails, h)
+	c.ids.mu.Unlock()
+	if f != nil {
+		log.Printf("chat: machine %s answers again", h)
+	}
+}
+
+// nextRetry is how long until the earliest backoff of a machine chat may run
+// on that is not trusted yet runs out; ok is false when there is none.
+func (s *Server) nextRetry() (d time.Duration, ok bool) {
+	c := s.chat
+	now := c.now()
+	for _, h := range s.scopeHosts() {
+		rec, had := s.recordedID(h)
+		if c.trusted(h, rec, had) || (had && rec.Changed && !c.isLatched(h)) {
+			continue
+		}
+		c.ids.mu.Lock()
+		f := c.ids.fails[h]
+		c.ids.mu.Unlock()
+		if f == nil {
+			continue
+		}
+		w := max(f.next.Sub(now), 0)
+		if !ok || w < d {
+			d, ok = w, true
+		}
+	}
+	return d, ok
+}
+
+// retryPass identifies again, outside the gate, each machine chat may run on
+// that is not trusted yet and whose backoff has run out; the machines that
+// are trusted are left for the periodic pass.
+func (s *Server) retryPass(ctx context.Context) {
+	c := s.chat
+	for _, h := range s.scopeHosts() {
+		rec, had := s.recordedID(h)
+		if c.trusted(h, rec, had) || (had && rec.Changed && !c.isLatched(h)) || c.waitingRetry(h) {
+			continue
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		s.verifyHost(ctx, h, verifyAgain)
+	}
+	if c.verifyFlipped.Swap(false) {
+		c.nudgeAll()
+		c.refreshMachines(ctx)
+	}
 }
 
 // trusted reports whether h, whose record is rec (had: there is one), is a
@@ -190,7 +294,7 @@ type verifyMode int
 
 const (
 	// verifyNew identifies only a host with no record, at most once per
-	// verifyRetry while it fails. It never changes a record; it dials, so
+	// backoff while it fails. It never changes a record; it dials, so
 	// it never runs under the gate (identify refuses a marked context).
 	verifyNew verifyMode = iota
 	// verifyAgain identifies every host again: a record still answered the
@@ -312,12 +416,11 @@ func (c *Chat) raiseRecordGen(h string) {
 
 // verifyHost identifies h and records the answer as mode says. A failure
 // leaves what was recorded before (an offline machine keeps the identity it
-// last proved) and delays the next inline attempt by verifyRetry. The remote
+// last proved) and delays the next attempt by its backoff (identifyFailed). The remote
 // lookup runs outside the gate; what it found is saved only if h's record
 // did not move meanwhile (see "Writers of identity records" above).
 func (s *Server) verifyHost(ctx context.Context, h string, mode verifyMode) (setup.MachineID, bool) {
 	c := s.chat
-	now := c.now()
 	snap := s.snapRecord(h)
 	old, had := snap.rec, snap.had
 	if mode == verifyNew {
@@ -343,15 +446,12 @@ func (s *Server) verifyHost(ctx context.Context, h string, mode verifyMode) (set
 	delete(c.ids.inflight, h)
 	c.ids.mu.Unlock()
 	if err != nil {
-		c.ids.mu.Lock()
-		c.ids.retry[h] = now.Add(verifyRetry)
-		c.ids.mu.Unlock()
-		log.Printf("chat: machine %s is not verified: %v", h, err)
+		if !errors.Is(err, errIdentifyUnderGate) && ctx.Err() == nil {
+			c.identifyFailed(h, err)
+		}
 		return old, c.trusted(h, old, had)
 	}
-	c.ids.mu.Lock()
-	delete(c.ids.retry, h)
-	c.ids.mu.Unlock()
+	c.identifyAnswered(h)
 	if hook := c.beforeIDSave; hook != nil {
 		hook(h)
 	}

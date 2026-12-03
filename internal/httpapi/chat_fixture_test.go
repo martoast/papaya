@@ -124,6 +124,10 @@ type chatFix struct {
 	capsTickers chan chan time.Time
 	// verifyTicks ticks the chat's periodic re-verification of the machines.
 	verifyTicks chan time.Time
+	// retryAsked receives every wait the verifier asks for before it
+	// retries a machine that did not answer; retryFire fires such a wait.
+	retryAsked chan time.Duration
+	retryFire  chan time.Time
 
 	mu      sync.Mutex
 	servers map[ident]*httptest.Server
@@ -451,6 +455,8 @@ func newChatFix(t *testing.T, o fixOpts) *chatFix {
 		tickers:     make(chan chan time.Time, 64),
 		capsTickers: make(chan chan time.Time, 64),
 		verifyTicks: make(chan time.Time),
+		retryAsked:  make(chan time.Duration, 64),
+		retryFire:   make(chan time.Time),
 		servers:     map[ident]*httptest.Server{},
 		admins:      admins,
 	}
@@ -501,6 +507,13 @@ func (f *chatFix) start() {
 		LinkedTerminal:  o.linkedTerminal,
 		DeleteThread:    deleteSwitch(o),
 		NewVerifyTicker: func(time.Duration) httpapi.Ticker { return manualTicker{f.verifyTicks} },
+		RetryAfter: func(d time.Duration) (<-chan time.Time, func()) {
+			select {
+			case f.retryAsked <- d:
+			default: // a test that does not read them
+			}
+			return f.retryFire, func() {}
+		},
 		NewTicker: func(time.Duration) httpapi.Ticker {
 			c := make(chan time.Time)
 			select {
