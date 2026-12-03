@@ -230,7 +230,7 @@ func checkFixture(raw []byte) []string {
 			if th.Attention.Text != "" {
 				bad("frame %d: thread %q has attention text without a kind", i, th.ID)
 			}
-		case AttentionQuarantined, AttentionNotReady, AttentionNotSent:
+		case AttentionQuarantined, AttentionNotReady, AttentionNotSent, AttentionDeleting:
 			if th.Attention.Text == "" {
 				bad("frame %d: thread %q has attention %q without a text", i, th.ID, th.Attention.Kind)
 			}

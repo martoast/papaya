@@ -176,6 +176,12 @@ const (
 	// withdrawn before it was sent. Cleared by the next message sent in the
 	// thread that is accepted.
 	AttentionNotSent = "not_sent"
+	// AttentionDeleting: the thread is being deleted. It takes no command
+	// and no subscription any more, and stays listed until its deletion
+	// completes; the text says what the deletion waits for ("Deleting:
+	// waiting for <machine>"). Never cleared: the thread leaves the
+	// sidebar (shell.removed) when it is gone.
+	AttentionDeleting = "deleting"
 )
 
 // RunStatus is the life of one user message.
