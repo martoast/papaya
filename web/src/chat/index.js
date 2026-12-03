@@ -10,6 +10,7 @@ import { ChatShell } from './ChatShell.jsx'
 import { createUnread } from './sidebar/unread.js'
 import { createStore } from './store.js'
 import { createOutbox } from './composer/outbox.js'
+import { attachmentQueue } from './composer/attachmentQueue.js'
 import { createDrafts } from './composer/drafts.js'
 import { createRequestsUi } from './requests/ui.js'
 import { createConnection } from './connection.js'
@@ -76,7 +77,15 @@ function attach(socket) {
       if (state !== 'open') store.disconnected()
     })
     const drafts = sharedDrafts()
-    const outbox = createOutbox({ socket, store, onRefused: (threadId, text, reason) => drafts.restore(threadId, text, reason) })
+    const outbox = createOutbox({
+      socket,
+      store,
+      onRefused: (threadId, text, reason, back) => {
+        drafts.restore(threadId, text, reason)
+        if (back?.attachments?.length) attachmentQueue(socket).restore(threadId, back.attachments, back.stale)
+      },
+      onAccepted: (_threadId, entry) => attachmentQueue(socket).release(entry.attachments),
+    })
     entry = {
       store,
       holders: new Map(),
