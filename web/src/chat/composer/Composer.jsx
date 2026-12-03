@@ -25,6 +25,8 @@ import { matches } from '../shortcuts.js'
 import { chatTitle } from '../sidebar/navModel.js'
 import { RequestBanner } from '../requests/RequestCard.jsx'
 import { ApprovalGate } from '../requests/ApprovalGate.jsx'
+import { VoiceButton } from './VoiceButton.jsx'
+import { insertTranscript } from './voiceInsert.js'
 
 export const FORCE_AFTER_MS = 10_000
 export const STOP_GUARD_MS = 500
@@ -127,16 +129,6 @@ function SparkleIcon() {
   return (
     <svg class="chat-pick-sparkle" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
       <path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6L5.6 18.4" />
-    </svg>
-  )
-}
-
-function MicIcon() {
-  return (
-    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <rect x="9" y="2" width="6" height="11" rx="3" />
-      <path d="M5 10a7 7 0 0 0 14 0" />
-      <path d="M12 17v4M8 21h8" />
     </svg>
   )
 }
@@ -262,6 +254,20 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
     setText(v)
     drafts.set(threadId, v)
     recallAt.current = -1
+  }
+
+  const onVoiceTranscript = (spoken) => {
+    const el = area.current
+    const start = el ? el.selectionStart : text.length
+    const end = el ? el.selectionEnd : text.length
+    const next = insertTranscript(text, start, end, spoken)
+    setText(next.text)
+    drafts.set(threadId, next.text)
+    recallAt.current = -1
+    requestAnimationFrame(() => {
+      if (!area.current) return
+      area.current.setSelectionRange(next.caret, next.caret)
+    })
   }
 
   const send = () => {
@@ -576,20 +582,14 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
                 ))}
               </select>
             </label>
-            <button
-              type="button"
-              class="chat-comp-icon chat-comp-mic"
+            <VoiceButton
+              threadId={threadId}
               disabled={closed !== null}
-              aria-label="Voice input"
-              data-tip="Voice"
-              onPointerDown={keepFocus}
-              onClick={() => {
-                if (onVoice) onVoice()
-                else document.dispatchEvent(new CustomEvent('papaya:header-action', { detail: { id: 'voice' } }))
-              }}
-            >
-              <MicIcon />
-            </button>
+              keepFocus={keepFocus}
+              onTranscript={onVoiceTranscript}
+              onError={setError}
+              onNotice={(msg) => announce(msg, 'voice')}
+            />
             <span class="chat-composer-actions">
               {active && !closed ? (
                 stopping ? (

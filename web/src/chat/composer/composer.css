@@ -95,6 +95,46 @@
   display: none;
 }
 
+/* Composer voice controls: live level meter, cancel button, recording/transcribing states */
+.chat .chat-voice-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.chat .chat-voice-wave {
+  width: 44px;
+  height: 18px;
+  display: block;
+  border-radius: 9999px;
+}
+
+.chat .chat-voice-cancel {
+  font-size: 16px;
+  line-height: 1;
+}
+
+.chat .chat-comp-mic[data-voice-state='recording'] {
+  background-color: var(--chat-status-failed, #f85149);
+  color: #fff;
+  animation: chat-voice-pulse 1.2s steps(4) infinite;
+}
+
+.chat .chat-comp-mic[data-voice-state='transcribing'] {
+  color: var(--chat-text);
+  animation: chat-voice-pulse 1.4s steps(4) infinite;
+}
+
+@keyframes chat-voice-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.55;
+  }
+}
+
 /* Unified model + effort picker & mode picker */
 .chat .chat-pick {
   display: inline-flex;
@@ -235,9 +275,12 @@
     display: inline-flex;
   }
 
-  .chat .chat-pick-mode-wrap,
-  .chat .chat-comp-mic {
+  .chat .chat-pick-mode-wrap {
     display: none;
+  }
+
+  .chat .chat-voice-wave {
+    width: 32px;
   }
 
   .chat .chat-pick .chat-pick-model {
@@ -255,5 +298,12 @@
     min-height: 44px;
     width: 44px;
     height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat .chat-comp-mic[data-voice-state='recording'],
+  .chat .chat-comp-mic[data-voice-state='transcribing'] {
+    animation: none;
   }
 }
