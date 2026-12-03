@@ -1169,11 +1169,23 @@ func (a *actor) dropLink() {
 // offline, and the actor reattaches with backoff. A notice says why only if
 // reattaching fails too (connFailed): a connection replaced at the first try
 // is not worth one.
+//
+// A connection that ends after it has replayed the log to its end, with the
+// log showing no process running, has not been lost: the runner ends every
+// connection once its process has exited (an idle close, a stop, a crash; a
+// stopped runner's attach ends after its replay), and that exit has been
+// read. Nothing is unreachable, so the thread is not offline and no outage
+// begins (expectedEnd).
 func (a *actor) detach() {
+	expected := a.linkSynced && a.proc == ""
 	// The link goes first: flushQuiet calls the store, and nothing more may
 	// be handed to a connection that is being given up meanwhile.
 	a.dropLink()
 	a.flushQuiet()
+	if expected {
+		a.expectedEnd()
+		return
+	}
 	a.setOffline(true)
 	if a.connecting {
 		// A start is under way (the only attempt made while a link is up),
@@ -1186,6 +1198,42 @@ func (a *actor) detach() {
 		return
 	}
 	a.startAsked = false
+	a.scheduleRetry()
+}
+
+// expectedEnd handles the end of a connection to a runner whose process is
+// known to have ended (detach). The hub simply has no process for the thread
+// now: the thread keeps its offline flag as it is (false, since the
+// connection was up), and nothing is retried unless something still needs
+// the runner. A start of ours that succeeded meanwhile is attached to at
+// once. When something else does (a row waits, or a run is active), the
+// next connection is made through the usual wait, which caughtUp reset when
+// this connection reached its synced point, so it comes at the first wait,
+// quietly: only a failure of that attempt begins an outage (connFailed).
+func (a *actor) expectedEnd() {
+	if a.connecting {
+		// A start on this connection is under way: its result decides
+		// (detach).
+		return
+	}
+	if a.startAsked {
+		// A start of ours succeeded and its process's start record has not
+		// been read yet (a stopped runner's connection ends after its
+		// replay, while the start runs): attach now to read it. The attach
+		// finds the process running and starts nothing.
+		a.pump()
+		return
+	}
+	if a.thread.ActiveRunID == "" && a.thread.QueuedCount == 0 {
+		rows, err := a.store().PendingOutbox(a.ctx, a.id)
+		if err != nil {
+			a.fail(fmt.Errorf("read outbox: %w", err))
+			return
+		}
+		if len(rows) == 0 {
+			return // no process and nothing for one: nothing to reach
+		}
+	}
 	a.scheduleRetry()
 }
 

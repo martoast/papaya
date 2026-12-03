@@ -346,11 +346,60 @@ func (m *Manager) Resume(ctx context.Context) error {
 			working = len(rows) > 0
 		}
 		if !working {
+			if t.Offline {
+				if err := m.clearOffline(ctx, t.ID); err != nil {
+					return err
+				}
+			}
 			continue
 		}
 		if _, err := m.actorFor(t); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// clearOffline clears the offline flag of a thread that Resume leaves without
+// an actor. Offline says the hub tried to reach the thread's machine or
+// runner and could not; a thread with nothing to reach (no work, no process
+// to follow) is not being reached by this hub, so a flag stored before the
+// restart (by an older hub, or for an outage this hub will not retry) says
+// nothing true now. The next command that needs the runner finds out, and
+// sets it again if the machine cannot be reached. Clearing it is not
+// activity: the thread does not move in the sidebar (UpdatedAt stays). It
+// holds m.mu, as commitMachine does, so no actor starts for the thread until
+// the change is committed.
+func (m *Manager) clearOffline(ctx context.Context, threadID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return ErrClosed
+	}
+	if _, ok := m.actors[threadID]; ok {
+		return nil // an actor runs it: the flag is its to keep
+	}
+	old, err := m.cfg.Store.GetThread(ctx, threadID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("threads: read thread: %w", err)
+	}
+	if !old.Offline {
+		return nil
+	}
+	t := old
+	t.Offline = false
+	payload, err := marshal(t)
+	if err != nil {
+		return err
+	}
+	if _, err := m.cfg.Store.CommitBatch(ctx, threadID, store.Batch{
+		ThreadPatch: diffPatch(old, t),
+		Events:      []agent.Event{{ThreadID: threadID, Kind: agent.EventThread, Payload: payload, At: m.now()}},
+	}); err != nil {
+		return fmt.Errorf("threads: clear the offline flag of %s: %w", threadID, err)
 	}
 	return nil
 }

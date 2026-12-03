@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -135,6 +136,11 @@ type fakeRunner struct {
 	// keepState: RemoveState answers success but the state stays (the
 	// runner's listing still shows the thread).
 	keepState bool
+	// endOnExit: as the real runner does, a connection ends once it has
+	// delivered everything and no process runs: the daemon exits with its
+	// agent process, closing every connection after the exit record, and an
+	// attach to a stopped runner ends after its replay.
+	endOnExit bool
 }
 
 // fakeHint is one idle hint as the runner received it, and whether it was
@@ -574,6 +580,11 @@ func (c *fakeConn) Next(ctx context.Context) (runner.RunnerFrame, error) {
 			c.synced = true
 			c.r.mu.Unlock()
 			return runner.RunnerFrame{Kind: "synced", Seq: c.pos}, nil
+		}
+		if c.r.endOnExit && t.proc == "" {
+			c.broken = true
+			c.r.mu.Unlock()
+			return runner.RunnerFrame{}, io.EOF
 		}
 		ch := t.changed
 		c.r.mu.Unlock()
