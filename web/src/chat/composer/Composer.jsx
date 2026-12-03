@@ -22,7 +22,7 @@ import { useThreadValue } from '../timeline/Timeline.jsx'
 import { Elapsed, useDelayed } from '../timeline/bits.jsx'
 import { installComposerFocus } from '../helpers/composerFocus.js'
 import { matches } from '../shortcuts.js'
-import { threadTitle } from '../rowText.js'
+import { chatTitle } from '../sidebar/navModel.js'
 import { RequestBanner } from '../requests/RequestCard.jsx'
 import { ApprovalGate } from '../requests/ApprovalGate.jsx'
 
@@ -450,7 +450,7 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
   const model = picking.model ?? thread?.model ?? ''
   const permMode = picking.permMode ?? thread?.permMode ?? 'supervised'
   const stopping = stop !== null || status === 'stopping'
-  const name = threadTitle(thread)
+  const name = thread ? chatTitle(thread) : 'New chat'
 
   let placeholder = 'Ask anything'
   if (request?.kind === 'question') placeholder = 'Type your own answer, or leave this blank to use the selected option'

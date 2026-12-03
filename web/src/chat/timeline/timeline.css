@@ -1,11 +1,42 @@
 /* Timeline column — T3 Code 17-layout.md (17.5, checklist #19, #24)
    on Papaya's Liquid Glass surfaces. Scoped under .chat for reliable specificity. */
 
+/* Flex column lets an empty chat centre vertically and a short conversation
+   anchor to the bottom above the composer, transitioning smoothly to normal
+   scroll once content overflows the viewport. */
+.chat .chat-scroll {
+  display: flex;
+  flex-direction: column;
+}
+
+@media (min-width: 641px) {
+  .chat .chat-scroll {
+    scrollbar-gutter: stable both-edges;
+  }
+}
+
 .chat .chat-column {
+  width: 100%;
   max-width: 46rem; /* 736px shared with composer (17.1, 17.5) */
   box-sizing: border-box;
   margin: 0 auto;
   padding: 1.25rem 1.25rem 1.5rem;
+  flex-shrink: 0;
+}
+
+.chat .chat-column[data-empty='true'] {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.chat .chat-column[data-empty='false'] {
+  margin-top: auto;
+}
+
+.chat .chat-spacer {
+  flex-shrink: 0;
 }
 
 /* User message bubble: right-aligned rounded card, max 80% of lane, 16px corners (17.5) */
@@ -61,15 +92,14 @@
   font-size: 13px;
 }
 
-/* Empty state of a new chat: centred 24-30px headline (17.5, checklist #24) */
+/* Empty state of a new chat: centred vertically and horizontally (17.5, checklist #24) */
 .chat .chat-empty-wrap {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 0.5rem;
-  min-height: 40vh;
-  padding: 2rem 1rem;
+  padding: 1rem;
   text-align: center;
 }
 

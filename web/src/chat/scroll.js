@@ -35,6 +35,15 @@ export function spacerFor(viewport, belowPinTop) {
 }
 
 /**
+ * Whether a new turn should be pinned 24 px from the top.
+ * Short conversations stay bottom-anchored until they overflow the viewport so
+ * the first messages sit above the composer and the crossover never jumps.
+ */
+export function shouldPinTurn(overflowed, following) {
+  return Boolean(overflowed && following)
+}
+
+/**
  * @param {object} o
  * @param {HTMLElement} o.el        the scroll container
  * @param {HTMLElement} o.content   the element whose size changes with the rows
@@ -46,12 +55,14 @@ export function createScroller({ el, content, spacer, onJump, rowSelector = '[da
   let following = true
   let pinned = null // the row element of a new turn
   let anchor = null // { key, offset } while released
+  let overflowed = false // whether content has already overflowed the viewport
   let jumpTimer = null
   let jumpShown = false
   let lastWrite = null // the scrollTop our last write set, until its event arrives
 
   const top = (row) => row.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop
   const maxTop = () => Math.max(0, el.scrollHeight - el.clientHeight)
+  const overflows = () => el.clientHeight > 0 && content.offsetHeight > el.clientHeight
 
   const setTop = (value) => {
     const v = Math.max(0, Math.min(value, maxTop()))
@@ -103,6 +114,18 @@ export function createScroller({ el, content, spacer, onJump, rowSelector = '[da
   }
 
   const settle = () => {
+    if (!overflows()) {
+      overflowed = false
+      pinned = null
+      anchor = null
+      following = true
+      el.dataset.following = 'true'
+      showJump(false)
+      setSpacer(0)
+      setTop(0)
+      return
+    }
+    overflowed = true
     if (pinned && pinned.isConnected) {
       const pinTop = top(pinned)
       const below = top(spacer) - pinTop
@@ -162,9 +185,13 @@ export function createScroller({ el, content, spacer, onJump, rowSelector = '[da
       return following
     },
 
-    /** Puts a new turn's row 24 px from the top, only while following. */
+    /** Puts a new turn's row 24 px from the top, only while following and already overflowing. */
     placeTurn(row) {
-      if (!following || !row) return
+      if (!row) return
+      if (!shouldPinTurn(overflowed, following)) {
+        settle()
+        return
+      }
       pinned = row
       settle()
     },

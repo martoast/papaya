@@ -6,7 +6,8 @@
 
 import './header.css'
 import { useEffect, useRef, useState } from 'preact/hooks'
-import { threadTitle, statusLabel } from '../rowText.js'
+import { statusLabel } from '../rowText.js'
+import { chatTitle } from '../sidebar/navModel.js'
 import { markVisibleAnimation } from '../helpers/visibleAnimation.js'
 import { useThreadValue } from '../timeline/Timeline.jsx'
 import { displayMachine, machineMonogram, phoneSubtitle } from './header.js'
@@ -94,11 +95,12 @@ function EditableTitle({ thread, threadId, socket }) {
     )
   }
 
+  const title = thread ? chatTitle(thread) : 'New chat'
   return (
     <>
       <h2 class="chat-title">
-        <button type="button" class="chat-title-btn" onClick={socket ? start : undefined} aria-label={socket ? `Rename ${threadTitle(thread)}` : undefined} title={socket ? 'Rename' : undefined}>
-          {threadTitle(thread)}
+        <button type="button" class="chat-title-btn" onClick={socket ? start : undefined} aria-label={socket ? `Rename ${title}` : undefined} title={socket ? 'Rename' : undefined}>
+          {title}
         </button>
       </h2>
       {error ? (

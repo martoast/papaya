@@ -361,11 +361,13 @@ export function Timeline({ store, threadId, loadItem = null, loadHistory = null,
     lastPending.current = newest
   }, [pending])
 
+  const isEmpty = !closed && loaded && !rows.length && !pending.length
+
   return (
     <TimelineCtx.Provider value={ctx}>
       <div class="chat-scroll-wrap">
         <div class="chat-scroll" ref={scrollEl} tabIndex={-1} data-type-to-composer="">
-          <div class="chat-column" ref={contentEl}>
+          <div class="chat-column" ref={contentEl} data-empty={isEmpty ? 'true' : 'false'}>
             {loading ? (
               <div class="chat-transient" role="status">
                 {loading}
@@ -376,7 +378,7 @@ export function Timeline({ store, threadId, loadItem = null, loadHistory = null,
               <p class="chat-closed" role="status">
                 {CLOSED_WORDS[closed]}
               </p>
-            ) : loaded && !rows.length && !pending.length ? (
+            ) : isEmpty ? (
               <div class="chat-empty-wrap">
                 <p class="chat-empty">What should we work on?</p>
                 {phoneSubtitle(thread?.machine, thread?.cwd) ? (
