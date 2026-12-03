@@ -182,3 +182,86 @@ func TestThreadSidebarMigrationFromV3(t *testing.T) {
 	require.Empty(t, t2.LastRunStatus)
 	require.Zero(t, t2.LastRunEndedAt)
 }
+
+// Deleting a thread leaves nothing keyed to it in any table but the audit
+// trail, which records what was done; another thread is untouched.
+func TestDeleteThreadLeavesNothing(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "db")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	require.NoError(t, os.Chmod(dir, 0o700))
+	s, err := OpenSQLiteWithOptions(filepath.Join(dir, "papaya.db"), SQLiteOptions{TrustedRoot: root})
+	require.NoError(t, err)
+	defer s.Close()
+	ctx := context.Background()
+
+	fill := func(id, other string) {
+		require.NoError(t, s.CreateThread(ctx, agent.Thread{ID: id, Owner: "alice", Machine: "node:n1", Status: agent.ThreadIdle}))
+		_, err := s.CommitBatch(ctx, id, Batch{
+			Runs:     []agent.Run{{ID: id + "-r", ThreadID: id, Ordinal: 1, Status: agent.RunCompleted, UserItemID: id + "-i"}},
+			Items:    []agent.Item{{ID: id + "-i", ThreadID: id, Pos: 1, Type: agent.ItemUserMessage, Status: agent.ItemCompleted, Payload: []byte(`{}`)}},
+			Requests: []agent.Request{{ID: id + "-q", ThreadID: id, Kind: agent.ReqCommand, Status: agent.ReqPending, Payload: []byte(`{}`)}},
+			Events:   []agent.Event{{ThreadID: id, Kind: agent.EventThread, Payload: []byte(`{}`)}},
+			Outbox:   []OutboxEntry{{ID: id + "-o", Kind: "turn", Line: []byte(`{}`)}},
+			Audit:    []AuditEntry{{Action: "thread.create", ThreadID: id}},
+		})
+		require.NoError(t, err)
+		require.NoError(t, s.MarkRead(ctx, id, "alice", 1))
+		require.NoError(t, s.CreateAttachment(ctx, agent.Attachment{AttachmentRef: agent.AttachmentRef{ID: id + "-a"}, ThreadID: id, Owner: "alice"}))
+		_, _, err = s.CreateAgentMessage(ctx, agent.AgentMessage{ID: id + "-m", RequestKey: id + "-k", FromThread: id, ToThread: other})
+		require.NoError(t, err)
+	}
+	fill("t1", "t9")
+	fill("t2", "t9")
+
+	require.NoError(t, s.DeleteThread(ctx, "t1"))
+	require.ErrorIs(t, s.DeleteThread(ctx, "t1"), ErrNotFound)
+	count := func(q, id string) int {
+		var n int
+		require.NoError(t, s.writer.QueryRow(q, id).Scan(&n), q)
+		return n
+	}
+	tables := map[string]string{
+		"threads":        `SELECT COUNT(*) FROM threads WHERE id = ?`,
+		"thread_reads":   `SELECT COUNT(*) FROM thread_reads WHERE thread_id = ?`,
+		"runs":           `SELECT COUNT(*) FROM runs WHERE thread_id = ?`,
+		"items":          `SELECT COUNT(*) FROM items WHERE thread_id = ?`,
+		"requests":       `SELECT COUNT(*) FROM requests WHERE thread_id = ?`,
+		"events":         `SELECT COUNT(*) FROM events WHERE thread_id = ?`,
+		"outbox":         `SELECT COUNT(*) FROM outbox WHERE thread_id = ?`,
+		"attachments":    `SELECT COUNT(*) FROM attachments WHERE thread_id = ?`,
+		"agent_messages": `SELECT COUNT(*) FROM agent_messages WHERE from_thread = ?1 OR to_thread = ?1`,
+	}
+	for name, q := range tables {
+		require.Zero(t, count(q, "t1"), "%s keeps rows of the deleted thread", name)
+		require.Equal(t, 1, count(q, "t2"), "%s lost rows of another thread", name)
+	}
+	require.Equal(t, 1, count(`SELECT COUNT(*) FROM audit WHERE thread_id = ?`, "t1"), "the audit trail is kept")
+}
+
+// Releasing an owner's claims on a machine removes exactly those.
+func TestReleaseMachineAccounts(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "db")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	require.NoError(t, os.Chmod(dir, 0o700))
+	s, err := OpenSQLiteWithOptions(filepath.Join(dir, "papaya.db"), SQLiteOptions{TrustedRoot: root})
+	require.NoError(t, err)
+	defer s.Close()
+	ctx := context.Background()
+	for _, c := range [][3]string{{"node:n1", "1000", "alice"}, {"node:n1", "1001", "alice"}, {"node:n1", "1002", "bob"}, {"node:n2", "1000", "alice"}} {
+		_, ok, err := s.ClaimMachineAccount(ctx, c[0], c[1], c[2])
+		require.NoError(t, err)
+		require.True(t, ok)
+	}
+	n, err := s.ReleaseMachineAccounts(ctx, "node:n1", "alice")
+	require.NoError(t, err)
+	require.Equal(t, 2, n)
+	_, ok, err := s.ClaimMachineAccount(ctx, "node:n1", "1000", "bob")
+	require.NoError(t, err)
+	require.True(t, ok, "a released account can be claimed again")
+	cur, ok, err := s.ClaimMachineAccount(ctx, "node:n2", "1000", "bob")
+	require.NoError(t, err)
+	require.False(t, ok)
+	require.Equal(t, "alice", cur, "a claim on another machine stays")
+}

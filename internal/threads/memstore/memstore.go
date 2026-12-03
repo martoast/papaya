@@ -214,6 +214,7 @@ func applyPatch(t agent.Thread, p store.ThreadPatch) agent.Thread {
 	set(&t.MachineName, p.MachineName)
 	set(&t.Attention.Kind, p.AttentionKind)
 	set(&t.Attention.Text, p.AttentionText)
+	set(&t.DeletingAt, p.DeletingAt)
 	set(&t.ActiveRunStartedAt, p.ActiveRunStartedAt)
 	if p.LastRunStatus != nil {
 		t.LastRunStatus = agent.RunStatus(*p.LastRunStatus)
@@ -249,6 +250,7 @@ func (s *Store) DeleteThread(_ context.Context, id string) error {
 	deleteWhere(s.items, func(it agent.Item) bool { return it.ThreadID == id })
 	deleteWhere(s.requests, func(r agent.Request) bool { return r.ThreadID == id })
 	deleteWhere(s.attachments, func(a agent.Attachment) bool { return a.ThreadID == id })
+	deleteWhere(s.messages, func(m agent.AgentMessage) bool { return m.FromThread == id || m.ToThread == id })
 	s.events = slices.DeleteFunc(s.events, func(ev agent.Event) bool { return ev.ThreadID == id })
 	s.outbox = slices.DeleteFunc(s.outbox, func(r store.OutboxEntry) bool { return r.ThreadID == id })
 	delete(s.pruned, id)
@@ -1057,6 +1059,20 @@ func (s *Store) BumpPolicyVersion(_ context.Context) (int64, error) {
 // ClaimMachineAccount implements store.Store. The first owner to ask holds
 // the account; asking again as that owner succeeds, anyone else gets the
 // holder and claimed=false.
+// ReleaseMachineAccounts implements store.Store.
+func (s *Store) ReleaseMachineAccounts(_ context.Context, machine, owner string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for k, o := range s.claims {
+		if k.machine == machine && o == owner {
+			delete(s.claims, k)
+			n++
+		}
+	}
+	return n, nil
+}
+
 func (s *Store) ClaimMachineAccount(_ context.Context, machine, sshUser, owner string) (string, bool, error) {
 	if owner == "" {
 		return "", false, errors.New("memstore: claim needs an owner")

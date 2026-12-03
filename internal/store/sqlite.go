@@ -604,8 +604,9 @@ ALTER TABLE runs ADD COLUMN decider_not_after INTEGER NOT NULL DEFAULT 0;
 `
 
 // schemaV4 adds the sidebar's view of a thread's runs, its machine's
-// display name, what the person must see on its row (agent.Thread.Attention)
-// and the agent process its runner log last showed running (agent.Thread).
+// display name, what the person must see on its row (agent.Thread.Attention),
+// the agent process its runner log last showed running and when its deletion
+// began (agent.Thread).
 // A thread stored at v3 gets its run fields from its runs here, as the
 // manager would have kept them; its machine name stays empty until the hub
 // resolves it, it needs no attention, and no process is assumed to run.
@@ -614,6 +615,7 @@ ALTER TABLE threads ADD COLUMN machine_name TEXT NOT NULL DEFAULT '';
 ALTER TABLE threads ADD COLUMN attention_kind TEXT NOT NULL DEFAULT '';
 ALTER TABLE threads ADD COLUMN attention_text TEXT NOT NULL DEFAULT '';
 ALTER TABLE threads ADD COLUMN runner_proc TEXT NOT NULL DEFAULT '';
+ALTER TABLE threads ADD COLUMN deleting_at INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE threads ADD COLUMN active_run_started_at INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE threads ADD COLUMN last_run_status TEXT NOT NULL DEFAULT '';
 ALTER TABLE threads ADD COLUMN last_run_ended_at INTEGER NOT NULL DEFAULT 0;
@@ -737,7 +739,7 @@ func (s *SQLite) CreateThread(ctx context.Context, t agent.Thread) error {
 			context_tokens, context_window, parent_thread_id, last_line, queued_count,
 			pinned_at, settled_at, archived_at, created_at, updated_at,
 			machine_name, runner_proc, active_run_started_at, last_run_status, last_run_ended_at,
-			attention_kind, attention_text
+			attention_kind, attention_text, deleting_at
 		) VALUES (
 			?, ?, ?, ?, ?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?, ?,
@@ -747,7 +749,7 @@ func (s *SQLite) CreateThread(ctx context.Context, t agent.Thread) error {
 			?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?,
-			?, ?
+			?, ?, ?
 		)`,
 		t.ID, t.Owner, t.Name, t.Title, t.Machine, t.SSHUser, t.Cwd, t.WorktreePath, t.Branch,
 		t.Agent, t.Account, t.Model, t.Effort, t.PermMode, t.Access,
@@ -757,7 +759,7 @@ func (s *SQLite) CreateThread(ctx context.Context, t agent.Thread) error {
 		t.ContextTokens, t.ContextWindow, t.ParentThreadID, t.LastLine, t.QueuedCount,
 		t.PinnedAt, t.SettledAt, t.ArchivedAt, t.CreatedAt, t.UpdatedAt,
 		t.MachineName, t.RunnerProc, t.ActiveRunStartedAt, string(t.LastRunStatus), t.LastRunEndedAt,
-		t.Attention.Kind, t.Attention.Text,
+		t.Attention.Kind, t.Attention.Text, t.DeletingAt,
 	)
 	if isConstraintErr(err) {
 		return ErrConflict
@@ -774,7 +776,7 @@ const threadCols = `
 	context_tokens, context_window, parent_thread_id, last_line, queued_count,
 	pinned_at, settled_at, archived_at, created_at, updated_at,
 	machine_name, runner_proc, active_run_started_at, last_run_status, last_run_ended_at,
-	attention_kind, attention_text`
+	attention_kind, attention_text, deleting_at`
 
 type rowScanner interface {
 	Scan(dest ...any) error
@@ -793,7 +795,7 @@ func scanThread(r rowScanner) (agent.Thread, error) {
 		&t.ContextTokens, &t.ContextWindow, &t.ParentThreadID, &t.LastLine, &t.QueuedCount,
 		&t.PinnedAt, &t.SettledAt, &t.ArchivedAt, &t.CreatedAt, &t.UpdatedAt,
 		&t.MachineName, &t.RunnerProc, &t.ActiveRunStartedAt, &lastRunStatus, &t.LastRunEndedAt,
-		&t.Attention.Kind, &t.Attention.Text,
+		&t.Attention.Kind, &t.Attention.Text, &t.DeletingAt,
 	)
 	if err != nil {
 		return agent.Thread{}, err
@@ -879,7 +881,23 @@ func (s *SQLite) DeleteThread(ctx context.Context, id string) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
-	res, err := s.writer.ExecContext(ctx, `DELETE FROM threads WHERE id = ?`, id)
+	tx, err := s.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// Rows that reference the thread by a foreign key go with it (ON DELETE
+	// CASCADE: runs, items, requests, events, outbox, read marks); these
+	// keep its id without one.
+	for _, q := range []string{
+		`DELETE FROM attachments WHERE thread_id = ?`,
+		`DELETE FROM agent_messages WHERE from_thread = ?1 OR to_thread = ?1`,
+	} {
+		if _, err := tx.ExecContext(ctx, q, id); err != nil {
+			return err
+		}
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM threads WHERE id = ?`, id)
 	if err != nil {
 		return err
 	}
@@ -887,7 +905,7 @@ func (s *SQLite) DeleteThread(ctx context.Context, id string) error {
 	if n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	return tx.Commit()
 }
 
 // --- Per-user read state ---
@@ -1346,7 +1364,7 @@ func (s *SQLite) CommitBatch(ctx context.Context, threadID string, b Batch) ([]a
 				archived_at = ?, updated_at = ?,
 				machine_name = ?, runner_proc = ?, active_run_started_at = ?,
 				last_run_status = ?, last_run_ended_at = ?,
-				attention_kind = ?, attention_text = ?
+				attention_kind = ?, attention_text = ?, deleting_at = ?
 			WHERE id = ?`,
 			th.Name, th.Title, th.Model, th.Effort, th.PermMode,
 			th.NativeSessionID, boolToInt(th.NativeOpened), string(th.Status), th.Phase,
@@ -1358,7 +1376,7 @@ func (s *SQLite) CommitBatch(ctx context.Context, threadID string, b Batch) ([]a
 			th.ArchivedAt, th.UpdatedAt,
 			th.MachineName, th.RunnerProc, th.ActiveRunStartedAt,
 			string(th.LastRunStatus), th.LastRunEndedAt,
-			th.Attention.Kind, th.Attention.Text, th.ID,
+			th.Attention.Kind, th.Attention.Text, th.DeletingAt, th.ID,
 		)
 		if isConstraintErr(err) {
 			return nil, ErrConflict
@@ -1479,6 +1497,9 @@ func applyThreadPatch(t *agent.Thread, p ThreadPatch) {
 	}
 	if p.AttentionKind != nil {
 		t.Attention.Kind = *p.AttentionKind
+	}
+	if p.DeletingAt != nil {
+		t.DeletingAt = *p.DeletingAt
 	}
 	if p.AttentionText != nil {
 		t.Attention.Text = *p.AttentionText
@@ -2179,6 +2200,17 @@ func (s *SQLite) BumpPolicyVersion(ctx context.Context) (int64, error) {
 // Note: although the parameter and column are named sshUser / ssh_user, the
 // claim key is the canonical machine identifier and the EFFECTIVE OS identity
 // resolved on that machine (docs/chat/12-review-resolutions.md T3).
+func (s *SQLite) ReleaseMachineAccounts(ctx context.Context, machine, owner string) (int, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	res, err := s.writer.ExecContext(ctx, `DELETE FROM machine_accounts WHERE machine = ? AND owner = ?`, machine, owner)
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	return int(n), err
+}
+
 func (s *SQLite) ClaimMachineAccount(ctx context.Context, machine, sshUser, owner string) (string, bool, error) {
 	if machine == "" || sshUser == "" || owner == "" {
 		return "", false, ErrConflict

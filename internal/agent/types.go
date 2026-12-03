@@ -134,6 +134,11 @@ type Thread struct {
 	// it tells which idle threads may still hold an agent process, so they
 	// are reattached and idle-closed (threads/idle.go).
 	RunnerProc string `json:"-"`
+	// DeletingAt is when the thread's deletion began (unix ms; 0: not being
+	// deleted). Stored, never announced: from then on the thread takes no
+	// command or subscription, and a hub that stops before the deletion
+	// ends completes it at its next start (threads/delete.go).
+	DeletingAt int64 `json:"-"`
 
 	ContextTokens int `json:"contextTokens,omitempty"`
 	ContextWindow int `json:"contextWindow,omitempty"`

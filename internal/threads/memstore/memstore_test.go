@@ -1562,3 +1562,32 @@ func TestThreadSidebarFieldsRoundTrip(t *testing.T) {
 		t.Fatalf("partly patched: %+v", th)
 	}
 }
+
+// Deleting a thread removes what is keyed to it without a foreign key too:
+// its attachments and the agent messages it sent or received.
+func TestDeleteThreadRemovesAttachmentsAndMessages(t *testing.T) {
+	s := newStore(t, "t1", "t2")
+	for _, id := range []string{"t1", "t2"} {
+		if err := s.CreateAttachment(ctx, agent.Attachment{AttachmentRef: agent.AttachmentRef{ID: id + "-a"}, ThreadID: id, Owner: "alice"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := s.CreateAgentMessage(ctx, agent.AgentMessage{ID: id + "-m", RequestKey: id + "-k", FromThread: id, ToThread: "t9"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.DeleteThread(ctx, "t1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GetAttachment(ctx, "t1-a"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("the attachment is left: %v", err)
+	}
+	if _, err := s.GetAgentMessage(ctx, "t1-m"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("the agent message is left: %v", err)
+	}
+	if _, err := s.GetAttachment(ctx, "t2-a"); err != nil {
+		t.Fatalf("another thread's attachment went: %v", err)
+	}
+	if _, err := s.GetAgentMessage(ctx, "t2-m"); err != nil {
+		t.Fatalf("another thread's agent message went: %v", err)
+	}
+}
