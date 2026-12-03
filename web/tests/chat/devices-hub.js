@@ -58,9 +58,13 @@ export async function fakeHub(page, { worker = false, devices = [], enrolAnswer 
 
 export async function openFromMenu(page) {
   // With chat on, the page's controls are in the sidebar's foot (no top bar).
-  const foot = page.locator('#side .nav-foot')
-  await foot.waitFor({ timeout: 5000 }).catch(() => {})
-  if (await foot.count()) await foot.getByRole('button', { name: 'Devices' }).click()
+  // On a phone: the Settings tab's Devices row.
+  const foot = page.locator('#side .nav-foot, #side .ph')
+  await foot.first().waitFor({ timeout: 5000 }).catch(() => {})
+  if (await page.locator('#side .ph').count()) {
+    await page.getByRole('button', { name: 'Settings', exact: true }).click()
+    await page.locator('.ph-setting[data-menu="devices"]').click()
+  } else if (await foot.count()) await foot.getByRole('button', { name: 'Devices' }).click()
   else {
     await page.locator('#more').click()
     await page.locator('#devices-item').click()

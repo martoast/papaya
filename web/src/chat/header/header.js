@@ -37,12 +37,14 @@ export function shortFolder(cwd) {
 }
 
 /**
- * Compact phone subtitle beneath the title: "machine · folder".
+ * The phone header's subtitle, as T3's "‹project› · ‹machine›" (18-mobile
+ * 18.4): the folder's last part (home is "~"), then the machine's name.
  */
 export function phoneSubtitle(machine, cwd) {
   const m = displayMachine(machine)
-  const f = shortFolder(cwd)
-  if (m && f) return `${m} · ${f}`
+  const short = shortFolder(cwd)
+  const f = !short || short === '~' ? short : short.split('/').filter(Boolean).pop() || short
+  if (m && f) return `${f} · ${m}`
   return m || f || ''
 }
 

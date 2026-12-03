@@ -158,6 +158,9 @@ export function wireViewport(app) {
     const zoomed = Math.abs((vv.scale || 1) - 1) > 0.01
 
     document.documentElement.classList.toggle('kb-open', hidden > 0 && !zoomed)
+    // The visible height, for what must never cross the header (a chat's
+    // pinned cards cap themselves to a share of it, composer.css).
+    document.documentElement.style.setProperty('--vvh', `${Math.round(vv.height)}px`)
     if (hidden > 0 && !zoomed) {
       app.style.height = `${Math.round(vv.height)}px`
       app.style.transform = `translateY(${Math.round(vv.offsetTop)}px)`

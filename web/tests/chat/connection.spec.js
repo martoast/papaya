@@ -3,13 +3,13 @@ import { resetSessions, newTab, runCommand } from '../helpers.js'
 
 // Package U7: the chat socket cut and restored. One reconnect policy with the
 // terminals: probe /healthz before reopening, back off, resume from the
-// committed cursor, mark what is shown as not live meanwhile.
+// committed cursor; the header says the state meanwhile, once (14.3).
 
 const open = (page, extra = '') => page.goto(`/?chat-fixture=01-plain-answer&chat-realtime=0${extra}`)
 const finished = (page) => expect.poll(() => page.evaluate(() => window.papayaChatMock.finished)).toBe(true)
 const subscribes = (page) => page.evaluate(() => window.papayaChatMock.received.filter((c) => c.type === 'thread.subscribe'))
 
-test('a dropped socket: marked not live, probed, reopened, resumed from the cursor', async ({ page }) => {
+test('a dropped socket: the header says Reconnecting…, probed, reopened, resumed from the cursor', async ({ page }) => {
   await open(page)
   await finished(page)
   const before = await subscribes(page)
@@ -17,9 +17,17 @@ test('a dropped socket: marked not live, probed, reopened, resumed from the curs
   page.on('request', (r) => {
     if (new URL(r.url()).pathname === '/healthz') log.push(['probe', Date.now()])
   })
+  // The probe answers after 1.5 s: long enough for the state to show (it shows after 400 ms, 14.3).
+  await page.route('**/healthz', async (route) => {
+    await new Promise((r) => setTimeout(r, 1500))
+    await route.fallback()
+  })
   await page.evaluate(() => window.papayaChatMock.hubDrop())
   await expect(page.locator('.chat')).toHaveAttribute('data-stale', 'true')
-  await expect(page.locator('.chat-stale-mark')).toHaveText('· not live')
+  await expect(page.locator('.chat-stale-mark')).toHaveText('· Reconnecting…')
+  // Said once: no line over the timeline, no banner over the composer.
+  await expect(page.locator('.chat-transient')).toHaveCount(0)
+  await expect(page.locator('.chat-banners')).not.toContainText('Not connected')
   // Back, and resumed with the committed cursor.
   await expect.poll(async () => (await subscribes(page)).length).toBe(before.length + 1)
   const resumed = (await subscribes(page)).at(-1)
@@ -38,7 +46,7 @@ test('while the hub does not answer its probe, nothing reopens; when it does, th
   const before = (await subscribes(page)).length
   await page.route('**/healthz', (route) => route.abort())
   await page.evaluate(() => window.papayaChatMock.hubDrop())
-  await expect(page.locator('.chat-transient')).toHaveText('Papaya is not reachable. Showing what arrived before.', { timeout: 10_000 })
+  await expect(page.locator('.chat-stale-mark')).toHaveText('· Offline', { timeout: 10_000 })
   await page.waitForTimeout(2500)
   expect((await subscribes(page)).length).toBe(before)
   await page.unroute('**/healthz')

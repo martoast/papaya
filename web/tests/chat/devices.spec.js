@@ -186,7 +186,7 @@ test.describe('touch', () => {
     await page.goto('/')
     await openFromMenu(page)
     // Measured at rest: the sheet opens with a short scale animation (glass.css lg-pop).
-    await page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== 'running'))
+    await page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== 'running' || a.effect?.getTiming?.().iterations === Infinity))
     const small = await page.evaluate(() =>
       [...document.querySelectorAll('[data-modal="devices"] button, [data-modal="devices"] input')]
         .map((el) => [el.className + ' ' + el.textContent.trim().slice(0, 20), el.getBoundingClientRect()])

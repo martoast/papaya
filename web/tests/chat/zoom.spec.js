@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url'
 
 const DIR = process.env.EVIDENCE_DIR || 'test-results/evidence'
 const EXT = fileURLToPath(new URL('./zoom-extension', import.meta.url))
-const BASE = 'http://127.0.0.1:8099'
+const BASE = `http://127.0.0.1:${process.env.PAPAYA_TEST_PORT || 8099}`
 
 test('200% browser zoom: the chat views reflow without sideways scrolling', async () => {
   mkdirSync(DIR, { recursive: true })

@@ -482,3 +482,95 @@ html[data-backdrop='on'] .bg-surface-1 {
 @keyframes vs-fade { from { opacity: 0; } }
 @keyframes vs-up { from { transform: translateY(24px); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { #voice-setup, .vs-card { animation: none; } }
+
+/* ---- chat on (html[data-chat='on'], set before the first paint by
+   public/boot.js and kept right by main.js) ---- */
+
+/* A launch never shows the old page first: its bar, its terminal empty state
+   and the keys dock wait until the chat frame is up (body[data-nav=side]),
+   and meanwhile the surface says it is loading. */
+html[data-chat='on'] #tabbar {
+  display: none !important;
+}
+html[data-chat='on'] body:not([data-nav='side']) #empty-state,
+html[data-chat='on'] body:not([data-nav='side']) #dock {
+  display: none !important;
+}
+html[data-chat='on'] body:not([data-nav='side']) #surface::after {
+  content: 'Loading…';
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--color-text-lo);
+  font-size: 13px;
+}
+
+/* The old toasts that belong to terminals (a stale session's Reconnect, the
+   remote clipboard's Copy) and the page's offline pill show only with a
+   terminal in front; a chat and the list say their state in their own
+   header, once (14.3; 18-mobile 18.2, 18.4). */
+body[data-nav='side']:not([data-view='main'][data-main='terminal']) #offline-banner,
+body[data-nav='side']:not([data-view='main'][data-main='terminal']) #reconnect,
+body[data-nav='side']:not([data-view='main'][data-main='terminal']) #clipboard-pending {
+  display: none !important;
+}
+
+/* A phone with chat on is full-bleed on the screen colour, as T3's phone app
+   (18.1, 18.2): no warm glow, no inset glass card; the page keeps clear of
+   the status bar, the notch and the home indicator itself. */
+@media (max-width: 767px) {
+  html[data-chat='on'] #ambient {
+    display: none;
+  }
+  html[data-chat='on'] #app {
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left);
+    box-sizing: border-box;
+  }
+  html[data-chat='on'] .lg-surface {
+    margin: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+  /* The old empty state (and its "Still running" list) never sits behind the
+     chat list on a phone. */
+  html[data-chat='on'] #empty-state {
+    display: none !important;
+  }
+}
+
+/* A theme's scene behind the chat (the owner): with a scene on, the panels
+   are frosted glass, translucent with a blur, so the theme shows through and
+   the text stays readable; without one they stay solid. Desktop and phone. */
+html[data-chat='on'][data-backdrop='on'] body[data-nav='side']:not([data-main='terminal']) #stack,
+html[data-chat='on'][data-backdrop='on'] body[data-nav='side'][data-view='home'] #stack {
+  background: transparent;
+}
+html[data-chat='on'][data-backdrop='on'] .chat-host,
+html[data-chat='on'][data-backdrop='on'] .side {
+  background-color: color-mix(in srgb, var(--color-surface-0, #08090d) 58%, transparent);
+  -webkit-backdrop-filter: blur(22px) saturate(1.4);
+  backdrop-filter: blur(22px) saturate(1.4);
+}
+html[data-chat='on'][data-backdrop='on'] .ph,
+html[data-chat='on'][data-backdrop='on'] .ph-row,
+html[data-chat='on'][data-backdrop='on'] .ph-term-close {
+  background: transparent;
+}
+html[data-chat='on'][data-backdrop='on'] .nav-scroll::before,
+html[data-chat='on'][data-backdrop='on'] .nav-scroll::after {
+  background: none;
+}
+/* A row's swipe actions are under it: with a see-through row they show only
+   while it is being swiped or is open. */
+html[data-chat='on'][data-backdrop='on'] .ph-li:not([data-open]):not([data-swiping]) .ph-actions {
+  visibility: hidden;
+}
+@media (prefers-reduced-transparency: reduce) {
+  html[data-chat='on'][data-backdrop='on'] .chat-host,
+  html[data-chat='on'][data-backdrop='on'] .side {
+    background-color: var(--color-surface-0, #08090d);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}

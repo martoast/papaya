@@ -352,3 +352,20 @@ func TestShellCommandForCwdStartsFallsBackAndBlocksInjection(t *testing.T) {
 		require.Contains(t, out, "TMUX_PWD="+home)
 	}
 }
+
+// A wheel or a swipe must scroll on every host, whatever its own tmux
+// configuration says: inside tmux the terminal is on the alternate screen, and
+// without tmux's mouse a wheel turns into arrow keys at a shell prompt.
+func TestShellCommandTurnsTheMouseOnForItsOwnSession(t *testing.T) {
+	cmds := []string{sshx.ShellCommand(true, "workspace")}
+	withDir, err := sshx.ShellCommandForCwd(true, sshx.TmuxWorkspace("workspace", ""), "/srv/app")
+	require.NoError(t, err)
+	cmds = append(cmds, withDir)
+
+	for _, cmd := range cmds {
+		require.Equal(t, strings.Count(cmd, "new-session -A"), strings.Count(cmd, `\; set-option -q -t '=papaya-workspace:' mouse on`),
+			"every way into a session sets it, on that session by exact name")
+		require.NotContains(t, cmd, "set-option -g", "never the host's global option")
+		require.NotContains(t, cmd, "set -g mouse")
+	}
+}

@@ -14,13 +14,13 @@ import { useEffect, useReducer, useRef, useState } from 'preact/hooks'
 import { buildNav, elapsed } from './navModel.js'
 import { RowActions } from './RowActions.jsx'
 
-function useShell(store) {
+export function useShell(store) {
   const [, bump] = useReducer((n) => n + 1, 0)
   useEffect(() => store.subscribeShell(bump), [store])
   return store.selectShell()
 }
 
-function useTick(ms) {
+export function useTick(ms) {
   const [, bump] = useReducer((n) => n + 1, 0)
   useEffect(() => {
     const t = setInterval(bump, ms)
@@ -28,7 +28,7 @@ function useTick(ms) {
   }, [ms])
 }
 
-function useUnread(unread) {
+export function useUnread(unread) {
   const [, bump] = useReducer((n) => n + 1, 0)
   useEffect(() => unread?.subscribe(bump), [unread])
 }
@@ -55,7 +55,7 @@ function useShelf(key, initial) {
   return [open, toggle]
 }
 
-const KIND = { claude: '✳', codex: '◎' }
+export const KIND = { claude: '✳', codex: '◎' }
 
 // The status icons (16 px, 17.3): one shape per status, coloured by it.
 const svg = (children) => (
@@ -63,7 +63,7 @@ const svg = (children) => (
     {children}
   </svg>
 )
-const STATUS_ICON = {
+export const STATUS_ICON = {
   connecting: svg(<path d="M6 2v3M10 2v3M4.5 5h7v2.5a3.5 3.5 0 0 1-7 0zM8 11v3" />),
   reconnecting: svg(<path d="M6 2v3M10 2v3M4.5 5h7v2.5a3.5 3.5 0 0 1-7 0zM8 11v3" />),
   offline: svg(<path d="M6 2v3M10 2v3M4.5 5h7v2.5a3.5 3.5 0 0 1-7 0zM8 11v3M2 2l12 12" />),
@@ -88,9 +88,9 @@ function StatusSlot({ row, now }) {
   )
 }
 
-const BASE_TITLE = typeof document !== 'undefined' ? document.title || 'Papaya' : 'Papaya'
+export const BASE_TITLE = typeof document !== 'undefined' ? document.title || 'Papaya' : 'Papaya'
 
-function useConnectionPhase(connection) {
+export function useConnectionPhase(connection) {
   const [phase, setPhase] = useState(connection?.phase ?? 'open')
   useEffect(() => {
     if (!connection) return
@@ -184,6 +184,27 @@ function DeletingRow({ row, slim = false }) {
   )
 }
 
+// Loading on intent (T3 useThreadIntentPrefetch): a hover that rests 150 ms,
+// or a press, starts the thread's load before it opens.
+const HOVER_PREFETCH_MS = 150
+function intent(row, act, rowProps) {
+  let timer = 0
+  return {
+    ...rowProps,
+    onPointerEnter: (e) => {
+      if (e.pointerType !== 'mouse') return
+      clearTimeout(timer)
+      timer = setTimeout(() => act.prefetch?.(row), HOVER_PREFETCH_MS)
+    },
+    onPointerLeave: () => clearTimeout(timer),
+    onPointerDown: (e) => {
+      clearTimeout(timer)
+      act.prefetch?.(row)
+      rowProps.onPointerDown?.(e)
+    },
+  }
+}
+
 function ChatRow({ row, selected, onOpen, now, act }) {
   if (row.deleting) return <DeletingRow row={row} />
   const a = chatActions(row, act)
@@ -199,7 +220,7 @@ function ChatRow({ row, selected, onOpen, now, act }) {
           data-dim={row.dim && !selected ? 'true' : undefined}
           aria-current={selected ? 'page' : undefined}
           onClick={() => onOpen(row.id)}
-          {...rowProps}
+          {...intent(row, act, rowProps)}
         >
           <span class="nav-line nav-line-1">
             <span class="nav-project">
@@ -314,7 +335,6 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
   }, [shell, selected])
   const [query, setQuery] = useState('')
   const [termsOpen, toggleTerms] = useShelf('terminals', true)
-  const [workingOpen, toggleWorking] = useShelf('working', false)
   const [settledOpen, toggleSettled] = useShelf('settled', false)
   // One line above the foot: what an action did (with Undo for a settle), or why it could not.
   const [notice, setNotice] = useState(null) // {text, undo?}
@@ -333,6 +353,7 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
     markUnread: (row) => actions.markUnread?.(row.id),
     del: actions.canDelete?.() === true ? (row) => tried(actions.del?.(row.id), (r) => say(r?.pending ? `Deleting “${row.title}”${r.machine ? ` · waiting for ${r.machine}` : ''}.` : `Deleted “${row.title}”.`)) : null,
     terminal: actions.terminal ? (row) => actions.terminal(row.id) : null,
+    prefetch: (row) => actions.prefetch?.(row.id),
   }
   const now = Date.now()
   const deleting = (t) => !!actions.isDeleting?.(t.id)
@@ -399,13 +420,6 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
                   </button>
                 </li>
               ) : null}
-            </Shelf>
-          ) : null}
-          {shown.working.length ? (
-            <Shelf id="working" label="Working" count={shown.working.length} open={workingOpen} onToggle={toggleWorking}>
-              {shown.working.map((r) => (
-                <SlimRow key={r.id} row={r} selected={r.id === selected} onOpen={onOpen} act={act} />
-              ))}
             </Shelf>
           ) : null}
           {shown.settled.length ? (

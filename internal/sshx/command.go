@@ -145,6 +145,10 @@ func ShellCommandFor(tmux bool, workspace string) string {
 	}
 
 	name := ShellQuote(workspace)
+	// "=" asks tmux for an exact match (a bare name falls back to a prefix
+	// match) and the trailing ":" makes it a session target where set-option
+	// expects a pane: without it tmux answers "no such session", and -q hides it.
+	exact := ShellQuote("=" + workspace + ":")
 
 	// Tailscale SSH hands the command a bare environment: no LANG, every LC_*
 	// at POSIX. A normal sshd would have set the system locale through PAM;
@@ -165,7 +169,16 @@ func ShellCommandFor(tmux bool, workspace string) string {
 	// tmux — so copying in tmux itself would go to a buffer on the remote host
 	// and never reach the machine the user is sitting at.
 	//
-	// It is a server option, so it applies to that host's whole tmux server. It
+	// mouse on, set on this session only (not the host's global option), is what
+	// makes a wheel or a swipe scroll. Inside tmux the terminal is on the
+	// alternate screen, where a wheel becomes arrow keys unless the program asked
+	// for mouse reports: with tmux's mouse off, a swipe at a shell prompt walks
+	// the shell's history instead of scrolling. Whether it was on used to depend
+	// on each host's own tmux configuration. The target is named, because a chained command otherwise acts on whatever
+	// session tmux considers current. -q keeps a tmux too old to know the
+	// option from failing the chained command, which would take the session down.
+	//
+	// set-clipboard is a server option, so it applies to that host's whole tmux server. It
 	// is allowed to fail: it is a nicety, and losing the shell over it would not
 	// be. Hence a separate command rather than tmux's ";" chaining, where an
 	// error takes the session down with it.
@@ -173,8 +186,8 @@ func ShellCommandFor(tmux bool, workspace string) string {
 		`export LANG="${LANG:-en_US.UTF-8}"; `+
 			`if command -v tmux >/dev/null 2>&1; then `+
 			`tmux set -s set-clipboard on >/dev/null 2>&1; `+
-			`exec tmux -u new-session -A -s %s; `+
-			`else exec "${SHELL:-/bin/sh}" -l; fi`, name)
+			`exec tmux -u new-session -A -s %s \; set-option -q -t %s mouse on; `+
+			`else exec "${SHELL:-/bin/sh}" -l; fi`, name, exact)
 }
 
 // MaxCwdLen bounds a requested starting directory path.
@@ -231,22 +244,23 @@ func ShellCommandForCwd(tmux bool, workspace, cwd string) (string, error) {
 				`exec "${SHELL:-/bin/sh}" -l`, dir), nil
 	}
 	name := ShellQuote(workspace)
+	exact := ShellQuote("=" + workspace + ":")
 	return fmt.Sprintf(
 		`export LANG="${LANG:-en_US.UTF-8}"; `+
 			`papaya_dir=%s; `+
 			`if cd -- "$papaya_dir" 2>/dev/null; then `+
 			`if command -v tmux >/dev/null 2>&1; then `+
 			`tmux set -s set-clipboard on >/dev/null 2>&1; `+
-			`exec tmux -u new-session -A -s %s -c "$papaya_dir"; `+
+			`exec tmux -u new-session -A -s %s -c "$papaya_dir" \; set-option -q -t %s mouse on; `+
 			`else exec "${SHELL:-/bin/sh}" -l; fi; `+
 			`else `+
 			`printf 'papaya: folder not found: %%s (starting in home)\r\n' "$papaya_dir" >&2; `+
 			`cd "${HOME:-/}" 2>/dev/null || true; `+
 			`if command -v tmux >/dev/null 2>&1; then `+
 			`tmux set -s set-clipboard on >/dev/null 2>&1; `+
-			`exec tmux -u new-session -A -s %s -c "${HOME:-/}"; `+
+			`exec tmux -u new-session -A -s %s -c "${HOME:-/}" \; set-option -q -t %s mouse on; `+
 			`else exec "${SHELL:-/bin/sh}" -l; fi; `+
-			`fi`, dir, name, name), nil
+			`fi`, dir, name, exact, name, exact), nil
 }
 
 // Workspace is a tmux session on the remote host: one papaya created, or any

@@ -126,10 +126,13 @@ test('existing chats: three-line rows in the sidebar, names never keys; one chat
   await expect(first).toHaveAttribute('aria-current', 'page')
   await row(page, 'Second').click()
   await expect(chat(page, 't_second')).toBeVisible()
-  // One chat at a time: the other's view is gone.
-  await expect(page.locator('.chat-host')).toHaveCount(1)
+  // One chat shown at a time: the other's page is kept hidden (a quick way back), not shown.
+  const shown = () => page.evaluate(() => [...document.querySelectorAll('.chat-host')].filter((h) => h.dataset.active === 'true' && getComputedStyle(h).visibility !== 'hidden').length)
+  expect(await shown()).toBe(1)
+  await expect(chat(page, 't_first')).toBeHidden()
   await row(page, 'First real run').click()
-  await expect(page.locator('.chat-host')).toHaveCount(1)
+  expect(await shown()).toBe(1)
+  await expect(chat(page, 't_second')).toBeHidden()
 
   await chat(page, 't_first').locator('.chat-input').fill('say hello')
   await chat(page, 't_first').locator('.chat-input').press('Enter')
@@ -182,12 +185,12 @@ test("the top bar's controls are reachable from the sidebar foot; the sidebar co
 test.describe('phone', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true })
 
-  test('the sidebar is the home screen; a tap on New chat and a machine lands in the chat full screen; back returns to the list', async ({ page }) => {
+  test('the chat list is the home screen; a tap on New chat and a machine lands in the chat full screen; back returns to the list', async ({ page }) => {
     const hub = await liveHub(page, { hosts: TWO })
     await page.goto('/')
     await expect(page.locator('#tabbar')).toBeHidden()
     const box = await page.locator('aside.side').boundingBox()
-    expect(Math.round(box.width)).toBe(390 - 12)
+    expect(Math.round(box.width)).toBe(390)
     await newChat(page).tap()
     const sheet = page.locator('[data-modal="new-chat"] .chat-new-sheet')
     await expect(sheet.locator('.chat-new-grabber')).toBeVisible()
@@ -200,7 +203,7 @@ test.describe('phone', () => {
     await expect(page.locator('aside.side')).toBeHidden()
     await view.getByRole('button', { name: 'Back to chats' }).tap()
     await expect(page.locator('aside.side')).toBeVisible()
-    for (const r of await side(page).locator('.nav-card').all()) expect((await r.boundingBox()).height).toBeGreaterThanOrEqual(44)
+    for (const r of await page.locator('.ph-pane[data-pane="chats"] .ph-row').all()) expect((await r.boundingBox()).height).toBeGreaterThanOrEqual(44)
   })
 })
 

@@ -2155,9 +2155,10 @@ body[data-nav='side'][data-side='closed'] .side-edge:focus-visible {
   body[data-nav='side'] #grid {
     left: 0;
   }
+  /* The home screen is a full page (18.1), not a sheet. */
   body[data-nav='side'] .side {
-    width: calc(100vw - 12px);
-    border-right: 1px solid var(--nav-hairline);
+    width: 100%;
+    border-right: 0;
   }
   body[data-nav='side'][data-view='main'] .side,
   body[data-nav='side'] .side-rail,
@@ -2179,7 +2180,8 @@ body[data-nav='side'][data-side='closed'] .side-edge:focus-visible {
   }
 }
 
-.side-back {
+.side-back,
+.side-theme {
   display: none;
 }
 @media (max-width: 767px) {
@@ -2412,4 +2414,35 @@ body[data-nav='side'][data-side='closed'] .side-edge:focus-visible {
 body[data-nav='side'][data-view='home'] #dock,
 body[data-nav='side'][data-main='chat'] #dock:has(#keypad[data-chat='true']) {
   display: none !important;
+}
+@media (max-width: 767px) {
+  /* Full-bleed on a phone: the list's foot keeps clear of the home indicator. */
+  .nav-foot {
+    padding-bottom: max(8px, env(safe-area-inset-bottom));
+  }
+}
+
+@media (max-width: 767px) {
+  /* The terminal page's Appearance button, top right (the owner: themes from a terminal). */
+  body[data-nav='side'][data-view='main'][data-main='terminal'] .side-theme {
+    display: grid;
+    place-items: center;
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    z-index: 8;
+    width: 44px;
+    height: 44px;
+    border: 1px solid var(--nav-hairline);
+    border-radius: 50%;
+    background: var(--color-surface-1, #121318);
+    color: var(--nav-text);
+  }
+}
+.chat-settings-more {
+  margin-top: 16px;
+}
+.chat-settings-chevron {
+  color: var(--color-text-lo, #9a9aa6);
+  font-size: 20px;
 }

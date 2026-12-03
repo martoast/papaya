@@ -25,7 +25,7 @@ export const HOSTS = [
   { name: 'laptop', fqdn: '', user: 'dev', online: false, known: true },
 ]
 
-export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.name, online: h.online })), hosts = HOSTS, threads = [], createAnswers = [], hello = HELLO, linkedTerminal = true, deleteAccepted = false, deleteOff = false } = {}) {
+export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.name, online: h.online })), hosts = HOSTS, threads = [], createAnswers = [], hello = HELLO, linkedTerminal = true, deleteAccepted = false, deleteOff = false, snapshotDelay = 0 } = {}) {
   const hub = { sessions: 0, helloCount: 0, threads: threads.map((t) => ({ ...t })), items: new Map(), runs: new Map(), requests: new Map(), creates: [], commands: [], sockets: new Set(), shellSeq: 1, hello }
   const json = (route, status, body) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
 
@@ -151,6 +151,12 @@ export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.nam
     toThread(id, { type: 'thread.closed', threadId: id, code: 'not_found' })
   }
 
+  // A new hello on every open socket (as the hub sends when a device's state changes).
+  hub.sendHello = (caps) => {
+    hub.hello = { ...hub.hello, ...caps }
+    for (const ws of hub.sockets) ws.send(JSON.stringify({ type: 'hello', capabilities: hub.hello }))
+  }
+
   // A change to a thread as the hub would send it: one shell.thread frame.
   hub.patch = (id, fields) => {
     const t = hub.threads.find((x) => x.id === id)
@@ -220,7 +226,10 @@ export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.nam
         return
       }
       if (cmd.type === 'thread.subscribe') {
+        hub.subscribes = (hub.subscribes ?? 0) + 1
         ws.threads.add(cmd.threadId)
+        // A real hub over a phone's network answers after a round trip.
+        if (snapshotDelay) await new Promise((r) => setTimeout(r, snapshotDelay))
         const t = hub.threads.find((x) => x.id === cmd.threadId)
         if (!t) {
           ws.send(JSON.stringify({ type: 'thread.closed', threadId: cmd.threadId, code: 'not_found' }))

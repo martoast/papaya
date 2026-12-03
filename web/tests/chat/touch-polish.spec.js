@@ -3,7 +3,7 @@ import { liveHub, threadOf } from './live-hub.js'
 
 // Three small things from the owner's first day on the new version:
 // a file change waiting for approval says what it wants, not that it is done;
-// on touch the row's ⋯ never sits over its age; the page's old dock (keys and
+// the page's old dock (keys and
 // round mic) is not over the list or a chat.
 
 const T0 = Date.now()
@@ -32,30 +32,19 @@ test('a file change waiting for approval reads "Wants to create <file> · needs 
 test.describe('touch', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
 
-  test('the ⋯ button never sits over a row\'s age or status', async ({ page }) => {
-    await liveHub(page, { threads: threads() })
-    await page.goto('/')
-    for (const name of ['Alpha', 'Bravo']) {
-      const card = page.locator('#side .nav-card', { hasText: name })
-      await expect(card).toBeVisible()
-      const more = await page.getByRole('button', { name: `More for ${name}` }).boundingBox()
-      const slot = await card.locator('.nav-line-1 > :last-child').boundingBox()
-      expect(slot.x + slot.width).toBeLessThanOrEqual(more.x + 1)
-    }
-  })
-
   test('the old dock (keys, round mic) is not over the list or a chat; a terminal still has it', async ({ page }) => {
     await liveHub(page, { threads: threads() })
     await page.goto('/')
-    await expect(page.locator('#side .nav-card', { hasText: 'Bravo' })).toBeVisible()
+    await expect(page.locator('#side .ph-row', { hasText: 'Bravo' })).toBeVisible()
     await expect(page.locator('#dock')).toBeHidden()
-    await page.locator('#side .nav-card', { hasText: 'Bravo' }).tap()
+    await page.locator('#side .ph-row', { hasText: 'Bravo' }).tap()
     await expect(page.locator('.chat-host[data-chat-tab-id="chat:t_b"]')).toBeVisible()
     await expect(page.locator('#dock')).toBeHidden()
     await expect(page.locator('#mic')).toBeHidden()
     // A terminal in front: the keys are back.
     await page.locator('.chat-host[data-chat-tab-id="chat:t_b"]').getByRole('button', { name: 'Back to chats' }).tap()
-    await page.locator('#side [data-shelf="terminals"]').getByRole('button', { name: 'New terminal' }).tap()
+    await page.getByRole('button', { name: 'Terminals', exact: true }).tap()
+    await page.locator('.ph-new-term').tap()
     await page.locator('[data-act="connect"]').tap()
     await expect(page.locator('.term-host[data-active="true"]')).toBeVisible()
     await expect(page.locator('#dock')).toBeVisible()

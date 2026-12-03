@@ -150,25 +150,32 @@ test.describe('touch', () => {
     expect(small).toBe(0)
   })
 
-  test('one card, not two: the waiting request is answered in the card above the composer; the timeline has one line that brings it into view', async ({ page }) => {
+  test('one card, T3\'s: pinned above the composer with its eyebrow, the kind, the detail; full-width round buttons at least 44 tall', async ({ page }) => {
     await open(page)
     await expect.poll(() => waitingId(page)).toBe('a_1')
     await page.addStyleTag({ content: '.chat-row { content-visibility: visible !important; }' })
     const visibleCards = () => page.evaluate(() => [...document.querySelectorAll('.chat-card[data-pending="true"], .chat-banner-request')].filter((e) => e.getClientRects().length).length)
     expect(await visibleCards()).toBe(1)
-    await expect(page.locator('.chat-banner-request')).toBeVisible()
-    const jump = page.locator('.chat-req-jump')
-    await expect(jump).toBeVisible()
-    await expect(jump).toContainText('Waiting for approval')
-    expect((await jump.boundingBox()).height).toBeGreaterThanOrEqual(44)
-    await jump.tap()
-    await expect.poll(() => page.evaluate(() => !!document.activeElement?.closest('.chat-banner-request'))).toBe(true)
+    const card = page.locator('.chat-banner-request')
+    await expect(card).toBeVisible()
+    await expect(card.locator('.chat-card-eyebrow')).toHaveText('Approval needed')
+    await expect(card.locator('.chat-card-title')).toHaveText('Run a command')
+    await expect(card.locator('.chat-banner-detail')).toContainText('npm install')
+    await expect(page.locator('.chat-req-jump')).toHaveCount(0)
+    const cardBox = await card.boundingBox()
+    for (const b of await card.locator('.chat-req-actions .chat-btn').all()) {
+      if (!(await b.isVisible())) continue
+      const r = await b.boundingBox()
+      expect(r.height).toBeGreaterThanOrEqual(44)
+      expect(r.width).toBeGreaterThan(cardBox.width - 40)
+      expect(await b.evaluate((e) => parseFloat(getComputedStyle(e).borderTopLeftRadius))).toBeGreaterThanOrEqual(r.height / 2 - 1)
+    }
+    await page.screenshot({ path: 'test-results/phone-approval/approval-390.png' })
   })
 })
 
-test('desktop keeps the full card in the timeline (no jump line)', async ({ page }) => {
+test('desktop keeps the full card in the timeline', async ({ page }) => {
   await open(page)
   await expect.poll(() => waitingId(page)).toBe('a_1')
-  await expect(page.locator('.chat-req-jump')).toBeHidden()
   await expect(page.locator('.chat-card[data-pending="true"]').first()).toBeVisible()
 })

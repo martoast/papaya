@@ -219,72 +219,299 @@
   opacity: 0.9;
 }
 
-/* Phone layout (<= 640px), as T3's phone composer: the text field is the
-   full-width first row; the controls (+, model, mode, mic, send) are a
-   second row beneath it. The mode stays (compact): a phone can choose it,
-   with the same "needs …" marking in its list. */
-@media (max-width: 640px) {
+/* The model button that opens the chat's settings sheet: a phone's. */
+.chat .chat-model-btn {
+  display: none;
+}
+.chat .chat-composer-left {
+  min-width: 0;
+}
+
+/* Phone (< 768 px): T3's composer pill (18-mobile 18.5). One row while the
+   text is short: + · the provider's mark (opens the chat's settings: model
+   and mode) · the field · mic · a 30 px send. Past about 1.5 lines it
+   expands: the text on top, full width, and a 52 px row of controls under
+   it, where the model shows its name. At most 4 lines, then it scrolls. */
+@media (max-width: 767px) {
   .chat .chat-composer-area {
-    padding: 0 0.75rem max(0.625rem, env(safe-area-inset-bottom));
+    padding: 6px 12px max(12px, calc(env(safe-area-inset-bottom) + 6px));
+    background: linear-gradient(180deg, transparent, color-mix(in srgb, var(--color-surface-0, #08090d) 90%, transparent) 40%);
   }
 
   .chat .chat-composer {
-    border-radius: 1.25rem;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: end;
+    padding: 2px 4px;
+    border-radius: 27px;
+    background: rgb(28 29 34 / 0.78);
+    -webkit-backdrop-filter: blur(24px) saturate(1.4);
+    backdrop-filter: blur(24px) saturate(1.4);
+    box-shadow:
+      inset 0 0.5px 0 rgb(255 255 255 / 0.12),
+      0 6px 28px rgb(0 0 0 / 0.35);
   }
 
   .chat .chat-composer .chat-input {
+    grid-column: 2;
+    grid-row: 1;
     width: 100%;
-    min-height: 2.75rem;
-    padding: 0.625rem 0.875rem 0.25rem;
+    min-height: 44px;
+    max-height: calc(4 * 22px + 20px); /* 4 lines, then it scrolls */
+    padding: 11px 4px 9px;
     font-size: 16px; /* no zoom on focus in iOS Safari */
+    line-height: 22px;
   }
-
   .chat .chat-composer .chat-input::placeholder {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
 
-  .chat .chat-composer .chat-full-need {
-    padding: 0.375rem 0.75rem;
-  }
-
   .chat .chat-composer-bar {
-    gap: 0.25rem;
-    padding: 0 0.375rem 0.375rem;
+    display: contents;
+  }
+  .chat .chat-composer-left {
+    grid-column: 1;
+    grid-row: 1;
+    display: flex;
+    align-items: center;
+    gap: 0;
+  }
+  .chat .chat-composer-right {
+    grid-column: 3;
+    grid-row: 1;
+    display: flex;
+    align-items: center;
+    gap: 0;
+    margin-left: 0;
+  }
+  .chat .chat-composer .chat-full-need {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    padding: 6px 12px;
   }
 
-  .chat .chat-composer-right {
-    gap: 0.125rem;
-    flex: 1 1 auto;
-    justify-content: flex-end;
+  /* The selects are the desktop's; a phone has the button and the sheet. */
+  .chat .chat-pick-model-wrap,
+  .chat .chat-pick-mode-wrap {
+    display: none;
+  }
+  .chat .chat-model-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 44px;
+    height: 44px;
+    padding: 0 6px;
+    border: 0;
+    border-radius: 22px;
+    background: transparent;
+    color: var(--chat-text-muted);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 500;
+    touch-action: manipulation;
+  }
+  .chat .chat-model-btn .chat-model-name {
+    display: none;
+    max-width: 9rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--chat-text);
+  }
+  .chat .chat-model-btn:active {
+    background: rgb(255 255 255 / 0.08);
+  }
+
+  /* Expanded: the text on top, the controls in a 52 px row beneath. */
+  .chat .chat-composer[data-expanded='true'] {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    border-radius: 31px;
+    padding: 2px 6px 0;
+  }
+  .chat .chat-composer[data-expanded='true'] .chat-input {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    padding: 12px 10px 4px;
+  }
+  .chat .chat-composer[data-expanded='true'] .chat-composer-left,
+  .chat .chat-composer[data-expanded='true'] .chat-composer-right {
+    grid-row: 3;
+    height: 52px;
+    animation: chat-controls-in 220ms ease-out;
+  }
+  .chat .chat-composer[data-expanded='true'] .chat-full-need {
+    grid-row: 2;
+  }
+  .chat .chat-composer[data-expanded='true'] .chat-model-name {
+    display: inline;
   }
 
   .chat .chat-attach-clip {
     display: none;
   }
-
   .chat .chat-attach-plus {
     display: inline-flex;
-  }
-
-  .chat .chat-pick {
-    min-width: 0;
-    flex: 0 1 auto;
   }
 
   .chat .chat-voice-wave {
     width: 32px;
   }
 
-  .chat .chat-pick .chat-pick-model,
-  .chat .chat-pick .chat-pick-mode {
-    max-width: 5.25rem;
-    min-width: 0;
-    padding-left: 0.25rem;
-    font-size: 12px;
-    text-overflow: ellipsis;
+  /* Send and Stop: a 30 px circle in a 44 px target (T3). */
+  .chat .chat-composer .chat-send-circle,
+  .chat .chat-composer .chat-stop-circle {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
+    border: 0;
+    background: transparent;
+    position: relative;
+    isolation: isolate;
   }
+  .chat .chat-composer .chat-send-circle::before,
+  .chat .chat-composer .chat-stop-circle::before {
+    content: '';
+    position: absolute;
+    inset: 7px;
+    z-index: -1;
+    border-radius: 50%;
+    background: var(--color-accent, #ff9447);
+  }
+  .chat .chat-composer .chat-stop-circle::before {
+    background: var(--chat-status-failed, #f85149);
+  }
+  .chat .chat-composer .chat-send-circle:disabled::before {
+    opacity: 0.18;
+  }
+  .chat .chat-composer .chat-send-circle {
+    color: #1c1206;
+  }
+  /* A reply to a waiting request: the same round arrow (the placeholder says
+     it declines and redirects). */
+  .chat .chat-composer .chat-send-answer {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    position: relative;
+    isolation: isolate;
+    color: #1c1206;
+  }
+  .chat .chat-composer .chat-send-answer::before {
+    content: '';
+    position: absolute;
+    inset: 7px;
+    z-index: -1;
+    border-radius: 50%;
+    background: var(--color-accent, #ff9447);
+  }
+  .chat .chat-composer .chat-send-answer .chat-send-word {
+    display: none;
+  }
+  .chat .chat-composer .chat-send-answer .chat-send-arrow {
+    display: inline-flex;
+  }
+}
+.chat .chat-send-arrow {
+  display: none;
+}
+
+/* The keyboard up on a phone (keypad.js pins the page to the visible
+   viewport and sets html.kb-open and --vvh): the composer sits on the keys,
+   without the home indicator's inset; cards pinned above it (an approval, a
+   question) cap themselves so they never cross the header, and scroll
+   inside (T3 derivePendingUserInputMaxHeight, 18-mobile 18.5). */
+@media (max-width: 767px) {
+  html.kb-open .chat .chat-composer-area {
+    padding-bottom: 6px;
+  }
+  .chat .chat-banners {
+    max-height: calc(var(--vvh, 100dvh) * 0.42);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  html.kb-open .chat .chat-banners {
+    max-height: calc(var(--vvh, 100dvh) * 0.32);
+  }
+}
+
+@keyframes chat-controls-in {
+  from {
+    opacity: 0;
+  }
+  50% {
+    opacity: 0;
+  }
+}
+
+/* The chat's settings sheet (phone): the model by provider, then the mode. */
+.chat-settings {
+  padding: 0 16px;
+}
+.chat-settings-label {
+  margin: 14px 0 6px;
+  color: var(--color-text-lo, #9a9aa6);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+.chat-settings-provider {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0 4px;
+  color: var(--color-text-hi, #f2f2f7);
+  font-size: 14px;
+  font-weight: 600;
+}
+.chat-settings-provider .chat-provider-mark[data-provider='claude'] {
+  color: var(--color-accent, #ff9447);
+}
+.chat-settings-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-radius: 12px;
+  overflow: hidden;
+  background: rgb(255 255 255 / 0.05);
+}
+.chat-settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 48px;
+  padding: 0 14px;
+  border: 0;
+  border-bottom: 1px solid rgb(255 255 255 / 0.06);
+  background: transparent;
+  color: var(--color-text-hi, #f2f2f7);
+  font: inherit;
+  font-size: 16px;
+  text-align: left;
+}
+.chat-settings-list li:last-child .chat-settings-row {
+  border-bottom: 0;
+}
+.chat-settings-row[aria-checked='true'] {
+  font-weight: 600;
+}
+.chat-settings-check {
+  color: var(--color-accent, #ff9447);
+}
+.chat-settings-need {
+  color: var(--color-text-lo, #9a9aa6);
+  font-size: 13px;
+  font-weight: 400;
 }
 
 @media (pointer: coarse) {

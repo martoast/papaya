@@ -128,8 +128,11 @@ export class TabManager {
     this.kinds.set(kind, make)
   }
 
+  // The limit is the server's terminal sessions: a chat page is not one.
   get atLimit() {
-    return this.tabs.size >= MAX_TABS
+    let n = 0
+    for (const t of this.tabs.values()) if (!t.kind) n++
+    return n >= MAX_TABS
   }
 
   // add wires a session into a terminal, a tab button, and the stack.

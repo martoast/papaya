@@ -202,7 +202,10 @@ async function wear(view, { animate = true } = {}) {
   // The new theme takes over in a circle that grows from the bottom of the
   // screen (glass.css, View Transitions in Safari and Chrome). The first
   // paint does not animate.
-  if (!first && document.startViewTransition && !reduced()) document.startViewTransition(swap)
+  // A phone with chat on never runs it: it would cover the screen at launch
+  // whenever the theme is applied a second time (audit, chat-ui-8).
+  const phoneChat = document.documentElement.dataset.chat === 'on' && globalThis.matchMedia?.('(max-width: 767px)').matches
+  if (!first && !phoneChat && document.startViewTransition && !reduced()) document.startViewTransition(swap)
   else swap()
 }
 
@@ -341,7 +344,12 @@ window.addEventListener('message', (e) => {
   }
 })
 
-async function load() {
+// load fetches the owner's theme and wears it. Only a theme that changed
+// while the page runs (a "theme" event) gets the reveal: startup and the
+// event stream's every (re)open apply it at once. The reveal blocks input
+// while it runs (a view transition), and the stream reopens at every launch
+// and wake, so it used to cover the page for 1.2 s each time.
+async function load({ animate = false } = {}) {
   readBase()
   let view
   try {
@@ -359,8 +367,21 @@ async function load() {
   const names = new Set([...tabThemes.values()].filter(Boolean))
   await Promise.all([...names].map(ensureView))
   current = null
-  await applyActive()
+  await applyActive({ animate })
   window.dispatchEvent(new Event('papaya:theme'))
+}
+
+// useOwnerTheme sets the owner's theme (the one every tab without its own
+// follows) and wears it at once, without the reveal (the phone's theme sheet).
+export async function useOwnerTheme(name) {
+  const res = await fetch('/api/themes/active', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name }),
+  })
+  if (!res.ok) throw new Error(`could not use ${name}: ${res.status}`)
+  await load({ animate: false })
 }
 
 function listen() {
@@ -373,7 +394,7 @@ function listen() {
     } catch {
       return
     }
-    if (ev.type === 'theme') load()
+    if (ev.type === 'theme') load({ animate: true })
     else if (ev.type === 'cue') toFrame({ papaya: 'host', type: 'event', event: { type: 'cue', name: String(ev.name || '') } })
     else if (ev.type === 'say') toFrame({ papaya: 'host', type: 'event', event: { type: 'say', from: String(ev.from || ''), to: String(ev.to || '') } })
   }

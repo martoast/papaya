@@ -13,11 +13,14 @@
 import { h, render } from 'preact'
 import { createSocket } from './socket.js'
 import { ChatTab } from './tab.js'
-import { chatPage } from './index.js'
+import { chatPage, prefetchThread } from './index.js'
+import { openThemeSheet } from './sheet/ThemeSheet.jsx'
+import * as threadCache from './threadCache.js'
 import { NewThread, fetchHosts, startOn } from './sidebar/NewThread.jsx'
 import { lastMachine, machineChoices } from './sidebar/newThread.js'
 import { tabIdFor, sessionFor, recallChatTabs, rememberChatTabs, recentThreads, recallSelected, rememberSelected, rememberThreadMachine, machineNameOf } from './liveState.js'
 import { PageSidebar } from './sidebar/PageSidebar.jsx'
+import { PhoneHome } from './sidebar/PhoneHome.jsx'
 import { createFrame } from './frame.js'
 import { isDeleting } from './sidebar/navModel.js'
 import { hasMachineKey } from './machineName.js'
@@ -37,7 +40,7 @@ function socketUrl(loc = location) {
  *   sidebar is the only navigation (one chat shown at a time, no tab strip). sideMenu: the
  *   page's controls for the sidebar's foot; headerMenu: those for the chat header's overflow.
  */
-export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), notice = () => {}, storage = globalThis.localStorage, surface = null, sideMenu = () => [], headerMenu = () => [], closeTerminal = null, terminals = null, openSetupTerminal = null, renameTerminal = null, newTerminal = null }) {
+export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), notice = () => {}, storage = globalThis.localStorage, surface = null, sideMenu = () => [], headerMenu = () => [], closeTerminal = null, terminals = null, openSetupTerminal = null, renameTerminal = null, newTerminal = null, resumable = null }) {
   const socket = createSocket({ url: socketUrl() })
   const page = chatPage(socket)
   const frame = surface ? createFrame({ surface, storage }) : null
@@ -86,6 +89,25 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
     back.textContent = '‹ Chats'
     back.addEventListener('click', () => setView('home'))
     surface.append(back)
+    // The terminal page's way to the theme (the owner): the same sheet.
+    const look = document.createElement('button')
+    look.type = 'button'
+    look.className = 'side-theme'
+    look.setAttribute('aria-label', 'Appearance')
+    // A palette, drawn with DOM calls (no HTML strings in the chat code).
+    const NS = 'http://www.w3.org/2000/svg'
+    const icon = document.createElementNS(NS, 'svg')
+    for (const [k, v] of Object.entries({ viewBox: '0 0 24 24', width: '18', height: '18', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.8', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' })) icon.setAttribute(k, v)
+    const shape = (tag, attrs) => {
+      const el = document.createElementNS(NS, tag)
+      for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v)
+      icon.append(el)
+    }
+    shape('path', { d: 'M12 3a9 9 0 1 0 0 18c1.1 0 1.6-.8 1.6-1.6 0-.5-.2-.9-.5-1.2-.3-.3-.5-.7-.5-1.2 0-.9.7-1.6 1.6-1.6H16a5 5 0 0 0 5-5c0-4-4-7.4-9-7.4z' })
+    for (const [cx, cy] of [[7.5, 11.5], [10.5, 7.5], [15.5, 8.5]]) shape('circle', { cx: String(cx), cy: String(cy), r: '1' })
+    look.append(icon)
+    look.addEventListener('click', () => openThemeSheet())
+    surface.append(look)
   }
   tabs.registerKind(
     'chat',
@@ -99,12 +121,64 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
     return a ? (a.kind === 'chat' ? a.session.threadId : a.id) : ''
   }
 
+  const KEEP_CHAT_PAGES = 4
+  let recentChats = []
+
+  // A chat's last settled state, kept in this browser (threadCache.js): it
+  // paints a chat the store has nothing for, then the hub catches it up.
+  let lastScroll = 0
+  document.addEventListener('scroll', () => (lastScroll = Date.now()), { capture: true, passive: true })
+  const saving = new Map() // threadId -> timer
+  const watched = new Set()
+  const keep = (id) => {
+    clearTimeout(saving.get(id))
+    saving.set(
+      id,
+      setTimeout(() => {
+        saving.delete(id)
+        // Not while the person scrolls: try again when they stop.
+        if (Date.now() - lastScroll < 800) return keep(id)
+        const state = page.store.selectThreadState(id)
+        if (state?.closed === 'forbidden' || state?.closed === 'not_found' || state?.thread?.attention?.kind === 'quarantined') threadCache.forget(id)
+        else if (state) threadCache.save(state)
+      }, 1500),
+    )
+  }
+  // The copies belong to one person on one enrolled device: another login
+  // (the hello's login when the hub sends it, else the owner the threads in
+  // the shell share), or this device no longer enrolled, clears them all.
+  let cacheWho = ''
+  const checkWho = () => {
+    const threads = page.store.selectShell().threads ?? []
+    const owners = new Set(threads.map((t) => t.owner).filter(Boolean))
+    const login = socket.capabilities?.()?.login || (owners.size === 1 ? [...owners][0] : '')
+    if (login && login !== cacheWho) {
+      cacheWho = login
+      threadCache.owner(login)
+    }
+  }
+  page.store.subscribeShell(checkWho)
+  let wasEnrolled = null
+  socket.watchCapabilities?.((caps) => {
+    const a = caps?.approval
+    if (!a) return
+    const enrolled = a === 'here' || a === 'confirm' || a === 'paused'
+    if (wasEnrolled === true && !enrolled) threadCache.clearAll()
+    wasEnrolled = enrolled
+    checkWho()
+  })
+  const watchForCache = (id) => {
+    if (watched.has(id)) return
+    watched.add(id)
+    page.store.subscribe(id, () => keep(id))
+  }
+
   /** Opens the thread's chat (one at a time with the page's sidebar), or brings it forward. */
   function openThread(thread, { focus = true, machineName = '', activate = true } = {}) {
+    threadCache.paint(page.store, thread.id)
+    watchForCache(thread.id)
     if (machineName) rememberThreadMachine(thread.id, machineName, storage)
     const session = sessionFor(thread, machineName || machineNameOf(thread, storage))
-    // One chat at a time: the other chats' tabs go (their threads stay in the store).
-    if (nav && activate) for (const t of tabs.all()) if (t.kind === 'chat' && t.id !== session.id) tabs.close(t.id)
     const existing = tabs.get(session.id)
     if (existing) {
       if (activate) tabs.activate(session.id)
@@ -113,6 +187,14 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
       return null
     } else adopt(session, { activate })
     const tab = tabs.get(session.id)
+    // The last few chat pages stay mounted, hidden and paused, so going back
+    // to one is instant with its scroll and draft as left (T3 keeps one screen
+    // and swaps it); older ones close (their threads stay in the store).
+    if (nav && activate) {
+      recentChats = [session.id, ...recentChats.filter((x) => x !== session.id && tabs.get(x))]
+      for (const id of recentChats.slice(KEEP_CHAT_PAGES)) tabs.close(id)
+      recentChats = recentChats.slice(0, KEEP_CHAT_PAGES)
+    }
     if (activate && nav) {
       rememberSelected(thread.id, storage)
       setView('main')
@@ -180,6 +262,12 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
       leave(id)
     },
     isDeleting: (id) => deleting(threadById(id)),
+    // Loading on intent: a press or a hover on a row starts the thread's load.
+    prefetch: (id) => {
+      if (tabs.get(tabIdFor(id))) return
+      threadCache.paint(page.store, id)
+      prefetchThread(socket, id)
+    },
     // Delete is offered only when the hub's hello says deleting is on
     // (capabilities.deleteThread; absent is off).
     canDelete: () => socket.capabilities?.()?.deleteThread === true,
@@ -215,24 +303,37 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
   // Only a chat the shell listed and then dropped is gone (a new one is open
   // before the shell lists it).
   const listed = new Set()
+  let known = null // the shell's thread ids last time, for dropping deleted chats' copies
   page.store.subscribeShell(() => {
     if (page.store.selectShell().seq === null) return
+    const now = new Set(page.store.selectShell().threads.map((t) => t.id))
+    if (known) for (const id of known) if (!now.has(id)) threadCache.forget(id)
+    known = now
     for (const t of page.store.selectShell().threads) listed.add(t.id)
     for (const id of deletingHere) if (!threadById(id)) deletingHere.delete(id)
     for (const t of tabs.all()) {
       const id = t.kind === 'chat' ? t.session.threadId : null
       if (id && listed.has(id) && !threadById(id)) {
         listed.delete(id)
+        threadCache.forget(id) // deleted: its copy goes too
         leave(id)
       } else if (id && deleting(threadById(id))) leave(id) // deleting elsewhere: not openable
     }
   })
 
-  // The page's sidebar.
+  // The page's sidebar; on a phone, the home screen (T3's phone app).
+  const phoneQuery = globalThis.matchMedia?.('(max-width: 767px)') ?? null
+  phoneQuery?.addEventListener?.('change', () => renderSide())
   function renderSide() {
     if (!side) return
+    const phone = phoneQuery?.matches === true
     render(
-      h(PageSidebar, {
+      h(phone ? PhoneHome : PageSidebar, {
+        resumable,
+        storage,
+        onOpenTerminal: (id) => {
+          openTerminal(id)
+        },
         store: page.store,
         unread: page.unread,
         getSelected: selected,
@@ -243,10 +344,10 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
             .all()
             .filter((t) => !t.kind)
             .map((t) => ({ id: t.id, name: t.session.name || '', host: t.session.host || '', state: t.state || '', attention: !!t.attention })),
-        onOpenTerminal: openTerminal,
         onCloseTerminal: (id) => closeTerminal?.(id),
         machineName: (t) => machineNameOf(t, storage),
-        menu: sideMenu,
+        // Settings: the page's, then clearing this device's saved chats.
+        menu: () => [...sideMenu(), { id: 'clear-cache', label: 'Clear saved chats on this device', onSelect: () => threadCache.clearAll() }],
         onToggle: frame ? () => frame.toggle() : null,
         connection: page.connection,
         actions,
@@ -267,6 +368,8 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
   // still exist; remembering starts only after that.
   const remembered = recallChatTabs(storage)
   const wasSelected = recallSelected(storage)
+  // A cold launch: the chat that was shown paints from its copy while the hub's list arrives.
+  if (wasSelected) threadCache.paint(page.store, wasSelected)
   let restored = false
   const restore = () => {
     if (restored || page.store.selectShell().seq === null) return

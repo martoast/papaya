@@ -988,9 +988,21 @@ export class TerminalTab {
 
   // claim marks this device as the one in use for this tab: a tap or click in
   // the terminal, or the window coming forward. Typing claims it server-side.
+  // At most one a second; a claim inside that second is deferred to its end,
+  // never dropped (switching back to a tab within a second must still win the
+  // size for this screen).
   claim() {
     const now = Date.now()
-    if (now - (this.claimedAt || 0) < 1000) return
+    const wait = 1000 - (now - (this.claimedAt || 0))
+    if (wait > 0) {
+      if (!this.claimLater) {
+        this.claimLater = setTimeout(() => {
+          this.claimLater = 0
+          if (!this.disposed) this.claim()
+        }, wait)
+      }
+      return
+    }
     this.claimedAt = now
     this.sendPresence(true)
   }
@@ -1066,6 +1078,7 @@ export class TerminalTab {
 
   dispose() {
     this.disposed = true
+    clearTimeout(this.claimLater)
     window.removeEventListener('papaya:theme', this.onTheme)
     clearTimeout(this.reconnectTimer)
     clearTimeout(this.resizeTimer)
