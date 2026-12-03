@@ -12,8 +12,8 @@ test('neither the one-time code nor the confirmation request is sent; the HTTPS 
   expect(await page.evaluate(() => window.isSecureContext)).toBe(false)
   await expect.poll(() => page.evaluate(() => window.papayaChatMock?.waitingFor?.requestId ?? null)).toBe('a_1')
   // The card's Confirm it is you: refused here, with the reason.
-  await page.locator('.chat-header .chat-confirm').click()
-  await expect(page.locator('.chat-header .chat-gate')).toContainText('Approvals need Papaya over HTTPS')
+  await page.locator('.chat-row[data-item-id="claude:approval:a1"] .chat-confirm').click()
+  await expect(page.locator('.chat-row[data-item-id="claude:approval:a1"] .chat-gate')).toContainText('Approvals need Papaya over HTTPS')
   // Settings: the warning with the next step; the code cannot be submitted.
   await openFromMenu(page)
   const panel = page.locator('[data-modal="devices"]')

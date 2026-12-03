@@ -144,7 +144,6 @@ function Header({ store, threadId, onBack, stale, approval, session, socket }) {
         <span class="chat-status-text">{statusLabel(thread)}</span>
         {stale ? <span class="chat-stale-mark">· not live</span> : null}
       </span>
-      {approval === 'confirm' || approval === 'enrol' ? <ApprovalGate approval={approval} session={session} compact /> : null}
     </header>
   )
 }

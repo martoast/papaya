@@ -385,3 +385,22 @@ test('requests: by id, and the oldest pending one', () => {
   assert.equal(store.selectPendingRequest('t').id, 'c')
   assert.equal(store.selectRequest('t', 'zz'), null)
 })
+
+test('a thinking stream that is never committed goes when its message is committed, and any overlay when its run ends', () => {
+  const store = createStore()
+  const T = 't_think'
+  store.apply({ type: 'thread.snapshot', threadId: T, seq: 0, thread: { id: T, status: 'running' }, runs: [], items: [], requests: [] })
+  const stream = (itemId, itemType, rev, text, runId = 'r_1') => store.apply({ type: 'thread.stream', threadId: T, itemId, itemType, runId, pos: 10, rev, text })
+  let seq = 0
+  const event = (kind, payload) => store.apply({ type: 'thread.event', threadId: T, seq: ++seq, event: { kind, payload } })
+  stream('think:1', 'reasoning', 1, '')
+  stream('msg:1', 'assistant_message', 1, 'Hel')
+  assert.deepEqual(store.selectTimeline(T).map((e) => e.id).sort(), ['msg:1', 'think:1'])
+  event('item', { id: 'msg:1', threadId: T, runId: 'r_1', pos: 20, type: 'assistant_message', status: 'completed', payload: { text: 'Hello' } })
+  assert.deepEqual(store.selectTimeline(T).map((e) => e.id), ['msg:1'])
+  // Another run: whatever only streamed goes when the run ends.
+  stream('think:2', 'reasoning', 1, '', 'r_2')
+  stream('msg:2', 'assistant_message', 1, 'Partial', 'r_2')
+  event('run', { id: 'r_2', threadId: T, status: 'interrupted' })
+  assert.deepEqual(store.selectTimeline(T).map((e) => e.id), ['msg:1'])
+})

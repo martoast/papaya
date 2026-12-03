@@ -58,3 +58,15 @@ test('no connections: the count is zero and nothing is waited for', () => {
   assert.equal(count, 0)
   cancel()
 })
+
+test('a connection that is not open is asked to reconnect but not waited for', () => {
+  const open = fakeConnection()
+  const down = fakeConnection()
+  down.socket.state = 'closed'
+  let count = null
+  const cancel = refreshForSession([open, down], { onCount: (n) => (count = n) })
+  assert.equal(count, 1)
+  assert.deepEqual([open.refreshed, down.refreshed], [1, 1])
+  assert.deepEqual([open.socket.listeners, down.socket.listeners], [1, 0])
+  cancel()
+})

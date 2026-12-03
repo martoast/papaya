@@ -147,6 +147,14 @@ function Thinking({ entry }) {
   const [open, setOpen] = useState(false)
   const text = str(entry.payload?.text)
   const live = entry.overlay === true || entry.status === 'running'
+  // Nothing disclosed and nothing to load: a quiet status, nothing to open.
+  if (!text && !entry.bodyOmitted) {
+    return live ? (
+      <div class="chat-thinking">
+        <span class="chat-muted">Thinking…</span>
+      </div>
+    ) : null
+  }
   return (
     <div class="chat-thinking">
       <Toggle open={open} onToggle={() => setOpen(!open)}>

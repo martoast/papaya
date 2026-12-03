@@ -26,6 +26,7 @@ const ACTIVE_RUN = new Set(['starting', 'running'])
 const LIVE_ITEM = new Set(['running', 'pending', 'waiting'])
 
 export const isWork = (entry) => WORK.has(entry.type)
+const isEmptyThinking = (entry) => entry.type === 'reasoning' && !entry.bodyOmitted && !(typeof entry.payload?.text === 'string' && entry.payload.text)
 const isLive = (entry) => entry.overlay === true || entry.streaming === true || LIVE_ITEM.has(entry.status)
 const isUser = (entry) => entry.type === 'user_message'
 
@@ -181,7 +182,12 @@ function runRows(run, entries, ctx, out) {
     // Only the part's last message counts as the answer when nothing says final.
     const hidden = []
     const kept = []
-    body.forEach((e, k) => (neverFolds(e, k === answer) ? kept : hidden).push(e))
+    // Undisclosed thinking (no text, no body to load) holds nothing to show:
+    // a turn that was only an answer gets no work line at all.
+    body.forEach((e, k) => {
+      if (isEmptyThinking(e)) return
+      ;(neverFolds(e, k === answer) ? kept : hidden).push(e)
+    })
     if (user) out.push({ kind: 'item', key: user.id, id: user.id, depth: 0 })
     if (hidden.length) {
       const key = `f:${run?.id ?? 'none'}:${index}`

@@ -12,7 +12,11 @@
  * @returns {() => void} cancel
  */
 export function refreshForSession(connections, d = {}) {
-  const list = [...connections]
+  // Only an open connection can answer now. One that is not open is only
+  // asked to reconnect: its next hello carries the new session anyway.
+  const all = [...connections]
+  const list = all.filter(({ socket }) => (socket.state ?? 'open') === 'open')
+  for (const { connection, socket } of all) if (!list.some((c) => c.socket === socket)) connection.refresh()
   d.onCount?.(list.length)
   const offs = new Set()
   let over = false
