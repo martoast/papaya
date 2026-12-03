@@ -126,10 +126,13 @@ test('existing chats: three-line rows in the sidebar, names never keys; one chat
   await expect(first).toHaveAttribute('aria-current', 'page')
   await row(page, 'Second').click()
   await expect(chat(page, 't_second')).toBeVisible()
-  // One chat at a time: the other's view is gone.
-  await expect(page.locator('.chat-host')).toHaveCount(1)
+  // One chat shown at a time: the other's page is kept hidden (a quick way back), not shown.
+  const shown = () => page.evaluate(() => [...document.querySelectorAll('.chat-host')].filter((h) => h.dataset.active === 'true' && getComputedStyle(h).visibility !== 'hidden').length)
+  expect(await shown()).toBe(1)
+  await expect(chat(page, 't_first')).toBeHidden()
   await row(page, 'First real run').click()
-  await expect(page.locator('.chat-host')).toHaveCount(1)
+  expect(await shown()).toBe(1)
+  await expect(chat(page, 't_second')).toBeHidden()
 
   await chat(page, 't_first').locator('.chat-input').fill('say hello')
   await chat(page, 't_first').locator('.chat-input').press('Enter')

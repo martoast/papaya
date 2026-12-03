@@ -13,7 +13,7 @@
 import { h, render } from 'preact'
 import { createSocket } from './socket.js'
 import { ChatTab } from './tab.js'
-import { chatPage } from './index.js'
+import { chatPage, prefetchThread } from './index.js'
 import { openThemeSheet } from './sheet/ThemeSheet.jsx'
 import { NewThread, fetchHosts, startOn } from './sidebar/NewThread.jsx'
 import { lastMachine, machineChoices } from './sidebar/newThread.js'
@@ -120,12 +120,13 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
     return a ? (a.kind === 'chat' ? a.session.threadId : a.id) : ''
   }
 
+  const KEEP_CHAT_PAGES = 4
+  let recentChats = []
+
   /** Opens the thread's chat (one at a time with the page's sidebar), or brings it forward. */
   function openThread(thread, { focus = true, machineName = '', activate = true } = {}) {
     if (machineName) rememberThreadMachine(thread.id, machineName, storage)
     const session = sessionFor(thread, machineName || machineNameOf(thread, storage))
-    // One chat at a time: the other chats' tabs go (their threads stay in the store).
-    if (nav && activate) for (const t of tabs.all()) if (t.kind === 'chat' && t.id !== session.id) tabs.close(t.id)
     const existing = tabs.get(session.id)
     if (existing) {
       if (activate) tabs.activate(session.id)
@@ -134,6 +135,14 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
       return null
     } else adopt(session, { activate })
     const tab = tabs.get(session.id)
+    // The last few chat pages stay mounted, hidden and paused, so going back
+    // to one is instant with its scroll and draft as left (T3 keeps one screen
+    // and swaps it); older ones close (their threads stay in the store).
+    if (nav && activate) {
+      recentChats = [session.id, ...recentChats.filter((x) => x !== session.id && tabs.get(x))]
+      for (const id of recentChats.slice(KEEP_CHAT_PAGES)) tabs.close(id)
+      recentChats = recentChats.slice(0, KEEP_CHAT_PAGES)
+    }
     if (activate && nav) {
       rememberSelected(thread.id, storage)
       setView('main')
@@ -201,6 +210,10 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
       leave(id)
     },
     isDeleting: (id) => deleting(threadById(id)),
+    // Loading on intent: a press or a hover on a row starts the thread's load.
+    prefetch: (id) => {
+      if (!tabs.get(tabIdFor(id))) prefetchThread(socket, id)
+    },
     // Delete is offered only when the hub's hello says deleting is on
     // (capabilities.deleteThread; absent is off).
     canDelete: () => socket.capabilities?.()?.deleteThread === true,

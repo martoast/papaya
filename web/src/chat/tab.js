@@ -316,12 +316,15 @@ export class ChatTab {
   activate() {
     this.active = true
     this.el.dataset.active = 'true'
+    // Shown first, then the held updates: what they check (seen, focus) sees an active page.
+    this.unmount?.resume?.()
     if (this.term && ((this.layout === 'drawer' && !this.hidden) || this.pane === 'terminal')) this.term.activate()
     this.announce()
   }
 
   deactivate() {
     this.active = false
+    this.unmount?.pause?.()
     this.el.dataset.active = 'false'
     this.term?.deactivate()
   }
