@@ -163,3 +163,5 @@ Integration head `4fc8892` includes runner test synchronization fix `d0b6758`. T
 Queue saturation follow-up [`77450dd`](chat-infra-flake2-77450dd.md) is accepted. The Close regression now waits for a client-side full-queue signal.
 
 Stop UI [`a5d0fdf`](chat-ui-3-a5d0fdf.md) needs changes. Forced-stop outcomes follow thread events, but the plain-stop row still claims the run stopped when only the request has been recorded.
+
+Pilot readiness at integration head `96cb4ab`. The accepted queue saturation test `77450dd` is merged. Chat pilot use remains blocked on the production wiring revision (revoked session authority must cancel queued writes, including after restart), the plain Stop UI wording revision, and actual browser enrolment, session reconnect, approval and command-status checks against the wired hub. Git integration is outside the pilot.
