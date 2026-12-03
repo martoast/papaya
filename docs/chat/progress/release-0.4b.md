@@ -201,6 +201,95 @@ the machine, with zero writes, zero identification, zero connections and no
 policy change; the configured login named, trimmed or left empty passes;
 another machine's own account is required there.
 
+## Found by the walkthrough: an idle-closed chat was reported offline
+
+On a real hub with the real runner and agent, every chat whose agent had
+been closed for idleness (or stopped cleanly) was served
+`{status: "idle", offline: true}` until its next message, so the sidebar
+read "Offline" for every idle chat.
+
+Cause. `cmd/papaya-runner` ends every connection once its agent process has
+exited: the daemon logs the exit record, then closes all subscribers and
+exits (`daemon.go`, after `EventExit`); an attach to a stopped runner
+(`attachStopped`) also ends right after its replay. On the hub, the reader
+hands that end to `handleFrame` as an error, which calls `detach`
+(`internal/threads/actor.go`, line 1177 at `5a7aa16`): `a.setOffline(true)`
+and `scheduleRetry()`, as for a lost machine. The retry then found nothing to
+do (`connect` returns at once for a warm thread with no process and nothing
+pending), so nothing ever set the flag back until a message attached again.
+Offline was also stored as a thread change, which moved the thread in the
+sidebar.
+
+Fix. `detach` tells an expected end from a lost connection: a connection
+that has replayed the log to its end (`linkSynced`) and whose log shows no
+process running (`a.proc == ""`, the exit record applied) has not been lost.
+`expectedEnd` then sets nothing offline and starts no outage. With nothing
+pending and no run active it arms no retry: the hub has no process for the
+thread until a command needs one, and attach-then-provision runs as before.
+A start of ours that succeeded while the stopped runner's connection ended
+is attached to at once (to read its start record); anything else still
+pending gets the usual first wait, quietly (an outage begins only if that
+attempt fails, in `connFailed`). A connection that drops while a process is
+believed running, mid-replay, or an attach or dial that fails, still sets
+offline, writes its one notice, backs off and clears on recovery. The F4
+start-failure path and the launch gate are unchanged (their tests pass).
+
+If the exit record were lost before the connection ended, the hub would
+see a process still running and take the outage path: offline for one
+retry wait, then the reattach replays the exit and clears it, without a
+notice. Not observed; the runner writes the exit before closing.
+
+Restart. (a) A thread with no process (idle-closed before the restart):
+not offline, and nothing is dialled. The fix never stores the flag for an
+expected end, and `Resume` starts no actor for such a thread. A flag an
+older hub stored (this defect) is cleared by `Resume` for every thread it
+leaves without an actor (`Manager.clearOffline`), without a dial and without
+moving the thread (`updated_at` kept): offline means this hub tried and
+could not, and for such a thread it has not tried. (b) A thread whose
+process still runs: `Resume` reattaches it (idle close on) and it is not
+offline. (c) A thread whose machine cannot be reached: offline with its
+notice when it has a process (or work) to reattach to; a thread with no
+process there is not offline until a command needs the machine, which then
+sets it.
+
+Tests. `internal/threads/offline_test.go` (fake runner, now able to end
+connections as the real one does, `endOnExit`): `TestIdleCloseIsNotOffline`,
+`TestCompletedStopIsNotOffline`, `TestConnectionLossMidRunIsOffline`,
+`TestAttachFailureForAMessageIsOffline`, `TestOfflineAfterARestart` (a, b,
+c). `test/chatflow`: `TestIdleCloseEndToEnd` asserts the stored flag after
+the close; new `TestHubIdleCloseIsNotOffline` reads the thread from
+`GET /api/threads` after the real runner closed the agent (idle, no
+`offline`), then a message resumes and completes. With the fix undone, all
+of them fail but `TestConnectionLossMidRunIsOffline` and restart case (b)
+(which pin the real outage and must pass either way); the hub test fails
+with `offline:true` served, the defect as observed.
+
+Also: `TestLaunchGateJudgesEachQueuedRunAndStartsNothingUnasked` counted
+attaches after `Resume`, whose actor may already have attached (2 failures
+in 40 runs on the base, before any change here); it counts before `Resume`
+now.
+
+## Found by the walkthrough: the owner read too early at start-up
+
+The first start of a new image once exited with "this papaya node is
+tagged..." and the restart that followed succeeded with the same node:
+`cmd/papaya/main.go` read `node.Owner` once, right after the node came up,
+and took an empty answer for a tagged node. The tailnet status tells the
+two apart: a tagged node shows tags on its own entry, while a status that
+does not know the owner yet has no self entry or no profile for its user.
+`tsnode.OwnerKnown` returns the owner and whether the status settles it;
+`resolveOwner` (main.go) decides at once for an owner or a tagged node (the
+same tagged error as before), and otherwise asks again every 500 ms for up
+to 15 s (context-aware, the clock injected), logging one line if it had to
+wait. A status that never names the owner fails with its own message
+(`errOwnerUnknown`: "the tailnet did not say who owns this papaya node")
+when only the owner may use papaya, and goes on without an owner otherwise,
+as before. Tests: `TestOwnerKnown` (tsnode); `TestResolveOwnerKnownAtOnce`,
+`TestResolveOwnerWaitsForAnOwnerNotKnownYet` (unknown twice, then known),
+`TestResolveOwnerTaggedFailsAtOnce`,
+`TestResolveOwnerNeverKnownGivesUpAfterTheBound` (30 waits),
+`TestResolveOwnerStopsWhenCancelled` (cmd/papaya).
+
 ## Commands and results
 
 Every run in the prescribed container (`golang:1.26`, `--cpus 1.5`, the
