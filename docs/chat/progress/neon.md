@@ -206,5 +206,98 @@ Addressed every finding in `origin/chat-qa:docs/chat/reviews/chat-infra-7871ce3.
       - Command: `flock /tmp/papaya-chat-build.lock nice -n 10 docker run --rm --cpus=2 -m 2g -v "$PWD":/src -v /tmp/papaya-go-mod:/go/pkg/mod -v /tmp/papaya-go-build:/root/.cache/go-build -w /src golang:1.26 sh -c 'test -z "$(gofmt -l internal/runner)" && go vet ./internal/runner/... && go test -race -count=30 -timeout 15m ./internal/runner/... && go test -count=1 -timeout 60s ./test/arch/...'`
       - Results: `gofmt -l internal/runner` empty; `go vet ./internal/runner/...` clean; `go test -race -count=30 ./internal/runner/...` **PASS 30/30** (`169.464s`); `go test -count=1 ./test/arch/...` **PASS** (`0.545s`). Exit `0`.
 
+- **Terminal starting folder + chat-linked `{thread}` sessions (`chat-infra-termcwd` @ `cb3eed8`, from `origin/chat`):**
+  - `internal/sshx/command.go`: added `MaxCwdLen` (4096), `ValidateCwd` (absolute path starting with `/`, valid UTF-8, length-bounded, no control characters via `unicode.IsControl`), and `ShellCommandForCwd` (single-quotes `cwd` into `papaya_dir=...`, passes via `cd -- "$papaya_dir"` and `tmux -u new-session -A -s <name> -c "$papaya_dir"`, never interpolates into shell strings; missing folder prints a `printf '%s'` notice to stderr and falls back to `${HOME:-/}` with `-c "${HOME:-/}"` rather than failing the tab; empty `cwd` returns `ShellCommandFor` unchanged).
+  - `internal/hub/{hub.go,session.go,persist.go}`: added `CreateOptions{Cwd, Thread}`, `Hub.CreateWithOptions`, `Session.Thread`, `View.Thread` and `View.Cwd` (`omitempty`), and persistence of `Thread` and `Cwd` in `savedSession`. Existing `Hub.Create` and sessions without `cwd`/`thread` are unchanged.
+  - `internal/httpapi/sessions.go`: `POST /api/sessions` accepts optional `cwd` and optional `thread`. When `thread` is given, `host` and `user` must not be sent (`400 Bad Request`), and the hub resolves machine, account and starting folder from that thread via `s.visibleThread` (same visibility rule as chat routes; invisible threads answer `404 not found` identically to missing ones) and `s.targetRecord` (verified `node:<id>` or `ssh:<key>@<addr>` identity; quarantined/unconfirmed targets refuse with `409 Conflict`).
+  - Tests (`internal/sshx/command_test.go`, `internal/httpapi/sessions_thread_test.go`, `test/termcwd_test.go`): unit + full-stack handler + fake SSH server + real POSIX `sh -c` execution covering existing folder (plain + tmux), missing folder fallback with notice, hostile paths (control chars/relative/overlong -> `400`; quotes/semicolons/`$()`/backticks -> zero injection), `{thread}` alone on `node:` and `ssh:` targets, multi-user visibility parity, quarantine refusal, and restart persistence.
+  - Verification evidence (load 4.05, `nice -n 10`, behind `/tmp/papaya-chat-build.lock`): `gofmt -l internal/sshx internal/hub internal/httpapi test` empty; `go vet` clean; `go test -race -count=1 ./internal/sshx/... ./internal/hub/... ./internal/httpapi/... ./test ./test/arch/...` **PASS** (`internal/sshx 10.746s`, `internal/hub 1.289s`, `internal/httpapi 6.651s`, `test 26.756s`, `test/arch 3.717s`). Exit `0`.
+
+- **Third runner test flake fix (`chat-infra-flake3` @ `598bc58`, from `origin/chat`):**
+  - Root cause in `cmd/papaya-runner/runner_test.go` (`TestStopWaitsForProcessGroupDescendantsDaemonAndFallback`) — pure test-side synchronisation races (daemon stop path in `daemon.go` is sound):
+    1. Both subtests launched `(trap '' TERM INT; sleep 30 ...) & exit 0`, so the leader exited before the background subshell installed `trap '' TERM INT`; under load, `SIGINT`/`SIGTERM` could kill the untrapped descendant and confirm stop.
+    2. In `daemon_path_refuses_stopped_while_descendant_alive`, the leader exited immediately on start before the test dialed `runner.sock`, starting the 250ms `groupDrainTimeout` clock immediately; under load, dialing could miss the window before the daemon exited.
+  - Fix: FIFO trap-ready barrier + stdin-gated leader exit (`read _ || true; exit 0`) in the daemon subtest; `os.Pipe` fd 3 trap-ready barrier in the socket-fallback subtest. Zero sleeps.
+  - Verification evidence (load 4.20, `nice -n 10`, behind `/tmp/papaya-chat-build.lock`): `gofmt -l cmd/papaya-runner` empty; `go vet ./cmd/papaya-runner/...` clean; `go test -race -count=30 -timeout 15m ./cmd/papaya-runner/...` **PASS 30/30** (`191.477s`); `go test -count=1 ./test/arch/...` **PASS** (`0.854s`). Exit `0`.
+
+## Design Proposal (awaiting Henry's approval): `chat-infra-machines` — Machine Readiness for the Shell List
+
+Goal: let the page know which machines can run a chat **before** the person taps one, with zero SSH probes on page load, building directly on the `origin/chat-wire` (`d039b30`) readiness probe (`preparer` / `runner.SSHClient.BinaryAvailableOn` + `ReadyOn` + `papaya-runner resolve`).
+
+### 1. Per-machine facts, sources, freshness, and cost
+
+| Fact | Source | Freshness | Cost on page load |
+|---|---|---|---|
+| **Device capability** (can it run agents at all?) | Tailnet peer `OS` (`s.status.Status(ctx)`, same source as `setupAPI.view`) + enrolled person devices (`setup.Store.Devices()`). Mobile OS (`iOS`, `android`, `tvOS`) and enrolled `NodePerson` approval devices cannot run agents (12 T1). | Live from tailnet status + settings store. | Zero SSH cost (in-memory). |
+| **Online** | Tailnet peer `Online` (`s.listHosts`). | Live from tailnet status. | Zero SSH cost. |
+| **Account chosen** | `s.sshUserFor(name)` (env override → `setup.Store.UserFor` → `DefaultSSHUser`, subject to `SSHUserAllowed`). | Live from settings/env. | Zero SSH cost. |
+| **Identity state** (`verified` / `unverified` / `quarantined`) | `s.recordedID(normHost)` + `s.chat.verifiedRun(h)` + `s.chat.isLatched(h)` (already maintained by `chat_nodes.go`). | Updated by existing verifier (`defaultVerifyEvery = 10m`, startup, `PUT /api/setup/machines`, `POST /api/chat/machines/verify`). | Zero SSH cost (in-memory). |
+| **Runner + agent installed & sign-in** | Reuses `origin/chat-wire`'s `preparer` (`BinaryAvailableOn` + `ReadyOn`, which checks `~/.local/share/papaya/bin` safety and runs `papaya-runner resolve <agent>` / `findAgentScript`), extended to return resolved `path`, agent `version` (e.g. `claude --version`), and `auth` (`signed_in` / `signed_out` / `unknown` — reporting `unknown` whenever an agent kind cannot cheaply report sign-in without running a turn, per 16.8 #3). Always runs over `DialTarget` (`AcquireVerified` + `endpointVerifier`), never raw hostname, never sourcing shell rc files. | Cached in memory per `(targetKey, sshUser)` with `CheckedAt` (unix ms). Refreshed: (1) right after identity verification succeeds in `chat_nodes.go` (startup, 10m tick, setup save, `POST /api/chat/machines/verify`) for online, verified, eligible machines with an account; (2) opportunistically whenever `PrepareTarget` runs on `POST /api/threads`; (3) invalidated if the machine's account or identity changes, or it transitions offline → online. Failed/unreachable probes respect `verifyRetry` (30s) backoff. | **Zero SSH cost on `GET /api/threads` or `shell.snapshot`** (pure cache read). |
+
+### 2. Single actionable summary (`status` + `reason`)
+
+Evaluated in strict precedence order so the page has one field to act on:
+1. Mobile OS (`iOS`/`android`/`tvOS`), enrolled approval device (`NodePerson`), or unsupported runner platform (`BinaryAvailableOn` reports unsupported OS/arch) → `status: "cannot"`, short `reason` (e.g. `"phones and tablets cannot run agents"`, `"enrolled approval device"`, `"unsupported platform"`).
+2. Known offline (`Known && !Online`) → `status: "needs_setup"`, `reason: "offline"`.
+3. No SSH account chosen (`user == ""`) → `status: "needs_setup"`, `reason: "no account chosen"`.
+4. Identity quarantined (`Changed || isLatched`) → `status: "needs_setup"`, `reason: "machine identity changed"`.
+5. Identity not yet verified in this process → `status: "needs_setup"`, `reason: "identity not verified yet"`.
+6. Readiness probe never run yet for `(targetKey, user)` → `status: "needs_setup"`, `reason: "checking machine"` (triggers one background probe if not already in flight/backoff).
+7. Readiness probe failed (runner install folder unsafe, agent not found, unreachable) → `status: "needs_setup"`, `reason`: short probe message (same wording as `machine_not_ready`).
+8. Agent explicitly known signed out (`auth == "signed_out"`) → `status: "needs_setup"`, `reason: "sign in to <agent> in terminal"`.
+9. Otherwise → `status: "ready"`, `reason: ""` (an `unknown` sign-in state does **not** block `ready`, per 16.8 #3).
+
+### 3. Proposed wire additions to `agent.Machine` in `internal/agent/wire.go` (proposal only — file not edited)
+
+```go
+// Machine readiness summaries (single actionable state for the page).
+const (
+	MachineReady      = "ready"
+	MachineNeedsSetup = "needs_setup"
+	MachineCannot     = "cannot"
+)
+
+// Machine identity verification states.
+const (
+	IdentityVerified    = "verified"
+	IdentityUnverified  = "unverified"
+	IdentityQuarantined = "quarantined"
+)
+
+// Agent sign-in states (docs/chat/16-cutover.md 16.8 decision 3).
+const (
+	AuthSignedIn  = "signed_in"
+	AuthSignedOut = "signed_out"
+	AuthUnknown   = "unknown"
+)
+
+// AgentInfo reports what the hub's cached readiness probe found for one agent kind.
+type AgentInfo struct {
+	Version string `json:"version,omitempty"` // installed version, if known
+	Path    string `json:"path,omitempty"`    // resolved executable path from papaya-runner resolve
+	Auth    string `json:"auth,omitempty"`    // AuthSignedIn | AuthSignedOut | AuthUnknown
+}
+
+// Machine is one row of the sidebar's machine list.
+type Machine struct {
+	Name      string               `json:"name"`
+	Online    bool                 `json:"online"`
+	LastSeen  int64                `json:"lastSeen,omitempty"`
+	Agents    map[string]string    `json:"agents,omitempty"`    // existing: agent kind -> installed version
+	OS        string               `json:"os,omitempty"`        // tailnet peer OS (e.g. linux, macOS, iOS, android)
+	User      string               `json:"user,omitempty"`      // resolved SSH account; empty if none chosen
+	Identity  string               `json:"identity,omitempty"`  // IdentityVerified | IdentityUnverified | IdentityQuarantined
+	Status    string               `json:"status,omitempty"`    // MachineReady | MachineNeedsSetup | MachineCannot
+	Reason    string               `json:"reason,omitempty"`    // short actionable reason when Status != MachineReady
+	CheckedAt int64                `json:"checkedAt,omitempty"` // unix ms of last readiness probe (0 if never probed)
+	AgentInfo map[string]AgentInfo `json:"agentInfo,omitempty"` // agent kind -> path, version, sign-in state
+}
+```
+
+Open question for Henry before coding:
+- Keep existing `Agents map[string]string` alongside `AgentInfo` for backwards compatibility, or replace `Agents` if nothing consumes it yet?
+- Wait for `origin/chat-wire` (`d039b30`) to merge into `origin/chat` before implementing `chat-infra-machines` on top of `preparer` / `ReadyOn`?
+
 ## Blocked
-- None.
+- `chat-infra-machines` code awaits Henry's approval on the design note above (and `origin/chat-wire` landing on `origin/chat`).
+
