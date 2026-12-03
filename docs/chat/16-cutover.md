@@ -251,6 +251,12 @@ and so on.
    or stores it; it waits, the chat says it is waiting for the person in the
    terminal, and it continues with the result.
 
+10. **One navigation.** With chat on, the sidebar is the only navigation: no
+    tab strip. Chats are grouped by machine name; existing terminal tabs get
+    a "Terminals" section in the same sidebar; the top bar's controls move to
+    the sidebar and the chat header. On a phone the sidebar is the home
+    screen. With chat off the tab strip stays.
+
 ## 16.9 Still open
 
 1. Which workflow is the one to move in stage 1?
