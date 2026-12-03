@@ -2240,6 +2240,11 @@ body[data-nav='side'][data-side='closed'] .side-edge:focus-visible {
     right: 0;
     background: transparent;
   }
+  /* The always-shown button has its own room: the age or status stops before it. */
+  .nav-actionable .nav-line-1,
+  .nav-actionable .nav-slim {
+    padding-right: 44px;
+  }
 }
 .nav-menu {
   position: fixed;
@@ -2394,4 +2399,12 @@ body[data-nav='side'][data-side='closed'] .side-edge:focus-visible {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* With chat on, the page's dock (the terminal keys and the old round mic) is
+   for a terminal in front: over the list or a chat it is hidden (the composer
+   has its own mic). A chat's own terminal in front takes it back. */
+body[data-nav='side'][data-view='home'] #dock,
+body[data-nav='side'][data-main='chat'] #dock:has(#keypad[data-chat='true']) {
+  display: none !important;
 }
