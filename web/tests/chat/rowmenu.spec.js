@@ -175,7 +175,7 @@ test('terminals: New terminal opens the terminal dialog; a terminal row renames 
   expect(hub.sessionCalls.filter(([m, b]) => m === 'POST' && b.thread).map(([, b]) => b.thread)).toEqual(['t_a'])
 })
 
-test('a deletion the hub accepted but has not finished (202): the row stays, muted, "Deleting · waiting for" its machine, not openable; it goes when the hub finishes', async ({ page }) => {
+test('a deletion the hub accepted but has not finished (202): the row stays, muted, in the hub\'s words (attention kind deleting), not openable; it goes when the hub finishes', async ({ page }) => {
   const hub = await liveHub(page, { threads: threads(), deleteAccepted: true })
   await page.goto('/')
   await row(page, 'Alpha').click()
@@ -187,7 +187,7 @@ test('a deletion the hub accepted but has not finished (202): the row stays, mut
   const gone = page.locator('#side .nav-card[data-status="deleting"]')
   await expect(gone).toHaveCount(1)
   await expect(gone).toContainText('Alpha')
-  await expect(gone).toContainText('Deleting · waiting for hub')
+  await expect(gone).toContainText('Deleting: waiting for hub')
   await expect(gone).toHaveAttribute('aria-disabled', 'true')
   await expect(page.locator('#side .nav-notice')).toContainText('Deleting “Alpha” · waiting for hub.')
   // Its view closed for the next chat; a click does not open it; no menu.
@@ -196,9 +196,9 @@ test('a deletion the hub accepted but has not finished (202): the row stays, mut
   await gone.click({ force: true })
   await expect(page.locator('.chat-host[data-chat-tab-id="chat:t_a"]')).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'More for Alpha' })).toHaveCount(0)
-  // After a reload the shell's marker keeps it muted.
+  // After a reload the shell's marker (attention kind deleting) keeps it muted, in the hub's words.
   await page.reload()
-  await expect(page.locator('#side .nav-card[data-status="deleting"]')).toContainText('Deleting · waiting for hub')
+  await expect(page.locator('#side .nav-card[data-status="deleting"]')).toContainText('Deleting: waiting for hub')
   // The hub finishes: the row goes.
   hub.finishDelete('t_a')
   await expect(page.locator('#side .nav-card[data-status="deleting"]')).toHaveCount(0)

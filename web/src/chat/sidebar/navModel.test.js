@@ -150,7 +150,7 @@ test('a chat being deleted (the hub answered 202): muted in the list, never need
     seq: 1,
     machines: [],
     threads: [
-      { id: 'a', name: 'Alpha', machine: 'node:a', machineName: 'hp', status: 'waiting', pendingKind: 'approval', deleting: true, updatedAt: now },
+      { id: 'a', name: 'Alpha', machine: 'node:a', machineName: 'hp', status: 'waiting', pendingKind: 'approval', attention: { kind: 'deleting', text: 'Deleting: waiting for hp' }, updatedAt: now },
       { id: 'b', name: 'Bravo', machine: 'node:a', status: 'running', updatedAt: now - 1 },
       { id: 'c', name: 'Charlie', machine: 'node:a', status: 'idle', updatedAt: now - 2 },
     ],
@@ -158,7 +158,7 @@ test('a chat being deleted (the hub answered 202): muted in the list, never need
   const nav = buildNav(shell, { machineName: (t) => t.machineName || 'box', deleting: (t) => t.id === 'b', now })
   const byId = Object.fromEntries([...nav.rows, ...nav.working].map((r) => [r.id, r]))
   assert.equal(byId.a.status, 'deleting')
-  assert.equal(byId.a.word, 'Deleting · waiting for hp')
+  assert.equal(byId.a.word, 'Deleting: waiting for hp') // the hub's words
   assert.equal(byId.a.deleting, true)
   assert.equal(byId.a.needsYou, false)
   assert.equal(byId.a.recede, true)
@@ -167,8 +167,9 @@ test('a chat being deleted (the hub answered 202): muted in the list, never need
   assert.deepEqual(nav.working, [])
   assert.equal(nav.needsYou, 0)
   assert.equal(byId.c.status, 'idle')
-  assert.equal(isDeleting({ status: 'deleting' }), true)
-  assert.equal(isDeleting({ deletingAt: 5 }), true)
+  assert.equal(isDeleting({ attention: { kind: 'deleting', text: '' } }), true)
+  assert.equal(isDeleting({ attention: { kind: 'not_sent', text: '' } }), false)
+  assert.equal(isDeleting({ status: 'deleting', deletingAt: 5, deleting: true }), false) // not on the wire
   assert.equal(isDeleting({ status: 'idle' }), false)
   assert.equal(isDeleting(null), false)
   assert.equal(deletingWords(''), 'Deleting')

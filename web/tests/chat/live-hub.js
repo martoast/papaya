@@ -125,10 +125,12 @@ export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.nam
     const at = hub.threads.findIndex((x) => x.id === id)
     if (at < 0) return json(route, 404, { error: 'not found' })
     // Accepted, not finished (the machine's stop not yet confirmed): 202, and
-    // the shell lists the thread as deleting until hub.finishDelete(id).
+    // the shell lists the thread with attention {kind: 'deleting'} until
+    // hub.finishDelete(id).
     if (deleteAccepted) {
-      await json(route, 202, { status: 'deleting', machine: hub.threads[at].machineName || hub.threads[at].machine })
-      hub.patch(id, { deleting: true })
+      const machine = hub.threads[at].machineName || hub.threads[at].machine
+      await json(route, 202, { status: 'deleting', machine })
+      hub.patch(id, { attention: { kind: 'deleting', text: `Deleting: waiting for ${machine}` } })
       return
     }
     hub.threads.splice(at, 1)

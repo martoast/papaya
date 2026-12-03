@@ -37,11 +37,10 @@ const APPROVE_TIP = {
 /**
  * Whether the hub is still deleting a thread: DELETE /api/threads/{id}
  * answered 202 (the machine unreachable or its stop not yet confirmed), and
- * the shell lists it in a deleting state until it is gone. Read from the
- * shell's deleting marker; `local` covers the moment between the 202 and the
- * shell's next frame.
+ * the shell lists it with thread.attention {kind: 'deleting', text} until the
+ * removal frame. `local` covers the moment between the 202 and that frame.
  */
-export const isDeleting = (t, local = () => false) => !!(t && (t.deleting || t.deletingAt || t.status === 'deleting' || local(t)))
+export const isDeleting = (t, local = () => false) => !!t && (t.attention?.kind === 'deleting' || local(t))
 
 /** "Deleting · waiting for hp" (the machine the deletion waits on). */
 export const deletingWords = (machine) => (machine ? `Deleting · waiting for ${machine}` : 'Deleting')
@@ -148,9 +147,9 @@ export function buildNav(shell, { deleting = () => false, isUnread = () => false
   const toRow = (t) => {
     const machine = machineName(t) || ''
     if (isDeleting(t, deleting)) {
-      const words = deletingWords(machine)
+      const words = (t.attention?.kind === 'deleting' && t.attention.text) || deletingWords(machine)
       const project = projectOf(t.cwd, t.sshUser)
-      return { id: t.id, project, badge: project && project !== '~' ? badge(project) : '', machine, title: chatTitle(t), name: t.name || '', status: 'deleting', word: words, tip: `${words}. The chat goes when the machine confirms its stop.`, since: 0, age: '', needsYou: false, recede: true, dim: true, folder: shortFolder(t.cwd, t.sshUser), kind: t.agent || 'claude', updatedAt: t.updatedAt ?? 0, settled: false, deleting: true }
+      return { id: t.id, project, badge: project && project !== '~' ? badge(project) : '', machine, title: chatTitle(t), name: t.name || '', status: 'deleting', word: words, tip: `${words.replace(/\.$/, '')}. The chat goes when the deletion completes.`, since: 0, age: '', needsYou: false, recede: true, dim: true, folder: shortFolder(t.cwd, t.sshUser), kind: t.agent || 'claude', updatedAt: t.updatedAt ?? 0, settled: false, deleting: true }
     }
     const { status, tip } = chatStatus(t, { connection, machineOffline: !!machine && offline.has(machine), isUnread, hasNew, approval, attentionSeen: (x) => x.id === selected || attentionSeen(x) })
     const project = projectOf(t.cwd, t.sshUser)
