@@ -370,14 +370,16 @@ type actor struct {
 	link       *link
 	linkSeq    int64
 	connecting bool
-	attempt    int    // failed attempts since the runner was last reached (retry.go)
-	kicked     bool   // a command has cut the current wait short (kick)
-	outage     outage // the notice of the current failures to reach the runner
+	attempt    int         // failed attempts since the runner was last reached (retry.go)
+	kicked     bool        // a command has cut the current wait short (kick)
+	outage     outage      // the notice of the current failures to reach the runner
+	provFail   provFailure // provisionings in a row that failed for one reason (retry.go)
 	// wantRunner: the command just carried out needs the runner (kick).
 	wantRunner bool
 	// runnerErrs are the unmatched runner error messages already reported.
 	runnerErrs map[string]bool
 	warm       bool  // the session has applied the runner log up to its end at least once
+	linkSynced bool  // the current link has replayed the log to its end (synced)
 	applied    int64 // last runner sequence fed to the session
 	proc       string
 	// retired is an agent process that broke the approval protocol (the
@@ -677,7 +679,11 @@ func (a *actor) connect() {
 		if a.applied == 0 {
 			job.after, job.check = a.thread.RunnerSeq, true
 		}
-	case a.warm && a.proc == "" && !a.startAsked && needProc:
+	case a.warm && a.linkSynced && a.proc == "" && !a.startAsked && needProc:
+		// Only once this connection has replayed the log to its end: an
+		// agent started since the last connection (by a start of ours whose
+		// record was not read yet, or by another hub) shows in the replay,
+		// and is attached to, not started a second time.
 		job = connJob{start: true}
 	default:
 		return
@@ -784,10 +790,10 @@ func (a *actor) dial(job connJob) connResult {
 func (a *actor) provision(job connJob) error {
 	rc, t := a.m.cfg.Runners, job.target
 	if _, err := rc.EnsureBinary(a.ctx, t); err != nil {
-		return fmt.Errorf("prepare runner: %w", err)
+		return &provisionError{fmt.Errorf("prepare runner: %w", err)}
 	}
 	if err := rc.Start(a.ctx, t, job.spec); err != nil {
-		return fmt.Errorf("start agent: %w", err)
+		return &provisionError{fmt.Errorf("start agent: %w", err)}
 	}
 	return nil
 }
@@ -897,7 +903,15 @@ func (a *actor) handleConnResult(r connResult) {
 		}
 	}
 	a.installLink(r.conn)
-	a.setOffline(false)
+	if agentRunning(r.hello) {
+		// An agent runs: whatever failed to start it before is over.
+		a.provFail = provFailure{}
+	}
+	if a.provFail.n == 0 {
+		// While starts keep failing, the stopped runner they left behind
+		// is no sign that the agent can be reached: the thread stays offline.
+		a.setOffline(false)
+	}
 	a.stopRetired()
 	a.pump()
 }
@@ -925,6 +939,7 @@ func (a *actor) installLink(conn runner.Conn) {
 	l := &link{id: a.linkSeq, conn: conn, ctx: ctx, cancel: cancel, jobs: make(chan sendJob, 1), machine: a.thread.Machine}
 	l.gate.fenced = a.retired // a retirement outlives the connection it was decided on
 	a.link = l
+	a.linkSynced = false
 	a.hold = holdNone
 	l.wg.Add(2)
 	go func() { // reader: the only caller of Next
@@ -1008,6 +1023,7 @@ func (a *actor) dropLink() {
 		return
 	}
 	a.link = nil
+	a.linkSynced = false
 	a.inflight = nil
 	a.stopOut = false
 	l.cancel()
@@ -1025,8 +1041,18 @@ func (a *actor) detach() {
 	// be handed to a connection that is being given up meanwhile.
 	a.dropLink()
 	a.flushQuiet()
-	a.startAsked = false
 	a.setOffline(true)
+	if a.connecting {
+		// A start is under way (the only attempt made while a link is up),
+		// and its result decides: a failure arms the wait (connFailed) and
+		// clears startAsked; a success keeps startAsked, so the attach that
+		// follows reads the new process's start record in the mode it was
+		// launched in instead of asking for a second start before that
+		// record is read. Arming a wait here too would count one failure
+		// twice.
+		return
+	}
+	a.startAsked = false
 	a.scheduleRetry()
 }
 
@@ -1043,7 +1069,8 @@ func (a *actor) handleFrame(f frameMsg) {
 		a.applyLine(f.frame)
 		a.pump()
 	case "synced":
-		a.reachedRunner()
+		a.linkSynced = true
+		a.caughtUp()
 		a.setWarm()
 	case "err":
 		// An error no request claimed: it drops the connection only when it
