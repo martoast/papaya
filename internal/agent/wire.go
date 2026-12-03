@@ -505,6 +505,14 @@ type Capabilities struct {
 	Approval string `json:"approval"`
 	// Models are the model aliases the picker may offer.
 	Models []string `json:"models"`
+	// Login is the signed-in person's tailnet login for this socket, and
+	// NodeRole the role of the device it comes from (NodePerson: an enrolled
+	// device; NodeWorker: a machine that runs agents, or any device not
+	// enrolled), both from the caller the hub built for this hello. Both
+	// are "" in a hello sent before a caller could be built (approval
+	// "paused"); a new hello follows once it can.
+	Login    string `json:"login"`
+	NodeRole string `json:"nodeRole"`
 }
 
 // Why a caller may or may not answer approvals on this connection.

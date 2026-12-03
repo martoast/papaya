@@ -94,6 +94,9 @@ type chatSocket struct {
 	helloSent  bool
 	helloApply int64  // number of the rebuild last applied
 	approval   string // what the last hello said (agent.Approval*)
+	// helloLogin and helloRole: the caller's login and device role the last
+	// hello said.
+	helloLogin, helloRole string
 
 	// What the writer's dequeue checks found (chat_guard.go): under policy
 	// generation authGen, the threads (and "" for the principal) that
@@ -239,10 +242,10 @@ func (k *chatSocket) caller() (agent.Caller, scope, error) {
 		return a.caller, a.sc, nil // a newer rebuild already decided
 	}
 	k.helloApply = n
-	if k.helloSent && a.approval == k.approval {
+	if k.helloSent && a.approval == k.approval && a.caller.Login == k.helloLogin && a.caller.NodeRole == k.helloRole {
 		return a.caller, a.sc, nil
 	}
-	k.approvalLocked(a.approval)
+	k.helloLocked(a.approval, a.caller)
 	return a.caller, a.sc, nil
 }
 
@@ -259,15 +262,20 @@ func (k *chatSocket) hello() bool {
 	if k.helloSent {
 		return true // k.caller sent it; a failed send has closed the socket
 	}
-	return k.approvalLocked(agent.ApprovalPaused)
+	return k.helloLocked(agent.ApprovalPaused, agent.Caller{})
 }
 
-// approvalLocked records the approval state and sends the hello frame that
-// says it. The caller holds helloMu, which keeps hello frames in the order
+// helloLocked records the approval state and the caller's login and device
+// role, and sends the hello frame that says them. caller is the one already
+// built for this hello (the zero Caller when none could be): nothing more is
+// looked up. The caller holds helloMu, which keeps hello frames in the order
 // decided.
-func (k *chatSocket) approvalLocked(approval string) bool {
+func (k *chatSocket) helloLocked(approval string, caller agent.Caller) bool {
 	k.helloSent, k.approval = true, approval
-	return k.send(HelloFrame{Type: frameHello, Capabilities: chatCapabilities(approval, k.c.linkedTerminal, k.c.deleteThread, k.c.attachmentsOn())})
+	k.helloLogin, k.helloRole = caller.Login, caller.NodeRole
+	caps := chatCapabilities(approval, k.c.linkedTerminal, k.c.deleteThread, k.c.attachmentsOn())
+	caps.Login, caps.NodeRole = caller.Login, caller.NodeRole
+	return k.send(HelloFrame{Type: frameHello, Capabilities: caps})
 }
 
 // watchApproval rebuilds the caller on a slow ticker, and at once when its
