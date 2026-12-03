@@ -9,7 +9,7 @@ import { useEffect, useRef, useState } from 'preact/hooks'
 import { threadTitle, statusLabel } from '../rowText.js'
 import { markVisibleAnimation } from '../helpers/visibleAnimation.js'
 import { useThreadValue } from '../timeline/Timeline.jsx'
-import { displayMachine, machineMonogram, shortFolder, phoneSubtitle } from './header.js'
+import { displayMachine, machineMonogram, phoneSubtitle } from './header.js'
 
 const selectThread = (store, threadId) => store.selectThread(threadId)
 
@@ -202,7 +202,7 @@ export function ChatHeader({
 
   const machine = displayMachine(thread?.machine)
   const monogram = machineMonogram(thread?.machine)
-  const folder = shortFolder(thread?.cwd)
+  const folder = thread?.cwd || ''
   const subtitle = phoneSubtitle(thread?.machine, thread?.cwd)
   const visibleMenu = Array.isArray(menu) ? menu.filter((item) => item && !item.hidden) : []
   const hasActions = Boolean(terminal) || visibleMenu.length > 0
