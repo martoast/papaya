@@ -201,7 +201,7 @@ function ChatRow({ row, selected, onOpen, now, act }) {
         >
           <span class="nav-line nav-line-1">
             <span class="nav-project">
-              {row.project ? (
+              {row.badge ? (
                 <span class="nav-badge" aria-hidden="true">
                   {row.badge}
                 </span>
@@ -233,9 +233,13 @@ function SlimRow({ row, selected, onOpen, act }) {
     <RowActions label={row.title} {...a}>
       {(rowProps) => (
         <button type="button" class="nav-slim" aria-current={selected ? 'page' : undefined} onClick={() => onOpen(row.id)} {...rowProps}>
-          <span class="nav-badge nav-badge-slim" aria-hidden="true">
-            {row.badge}
-          </span>
+          {row.badge ? (
+            <span class="nav-badge nav-badge-slim" aria-hidden="true">
+              {row.badge}
+            </span>
+          ) : (
+            <span class="nav-badge-slim nav-badge-none" aria-hidden="true" />
+          )}
           <span class="nav-slim-title">{row.title}</span>
           <StatusSlot row={row} now={Date.now()} />
         </button>

@@ -1934,6 +1934,13 @@ body[data-nav='side'][data-side='closed'] .side-edge:focus-visible {
   font-size: 8px;
   font-weight: 700;
 }
+/* A slim row in the home folder: the badge's place, empty (titles stay aligned). */
+.nav-badge-none {
+  display: inline-block;
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+}
 .nav-time {
   flex-shrink: 0;
   min-width: 32px;
@@ -2171,6 +2178,10 @@ body[data-nav='side'][data-side='closed'] .side-edge:focus-visible {
   display: none;
 }
 @media (max-width: 767px) {
+  /* The terminal starts below the way back, never under it. */
+  body[data-nav='side'][data-view='main'][data-main='terminal'] #stack > .term-host {
+    top: 56px;
+  }
   body[data-nav='side'][data-view='main'][data-main='terminal'] .side-back {
     display: block;
     position: absolute;

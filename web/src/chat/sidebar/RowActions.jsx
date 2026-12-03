@@ -207,7 +207,7 @@ function Rename({ value, label, onDone }) {
   const [text, setText] = useState(value)
   const input = useRef(null)
   const done = useRef(false)
-  useEffect(() => input.current?.select(), [])
+  useLayoutEffect(() => input.current?.select(), [])
   const finish = (v) => {
     if (done.current) return
     done.current = true
@@ -240,7 +240,8 @@ function Rename({ value, label, onDone }) {
 
 function Confirm({ text, action, onCancel, onConfirm }) {
   const cancel = useRef(null)
-  useEffect(() => cancel.current?.focus(), [])
+  // Focus as it is drawn: a key pressed at once (Escape) reaches it.
+  useLayoutEffect(() => cancel.current?.focus(), [])
   return (
     <div class="nav-confirm" role="alertdialog" aria-label={text} onKeyDown={(e) => e.key === 'Escape' && (e.preventDefault(), e.stopPropagation(), onCancel())}>
       <p class="nav-confirm-text">{text}</p>
