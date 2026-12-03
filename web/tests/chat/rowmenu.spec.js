@@ -114,35 +114,39 @@ test('settle moves the row to Settled and Undo brings it back; a refused settle 
   await expect(notice).toContainText('Could not settle it: stop it first')
 })
 
+// On a phone the row is T3's (PhoneHome.jsx): no ⋯; a long press opens the
+// menu, a swipe left offers Settle (full swipe and Undo: phone-home.spec.js).
+async function longPress(page, row) {
+  const b = await row.boundingBox()
+  await row.dispatchEvent('pointerdown', { pointerType: 'touch', pointerId: 7, clientX: b.x + 100, clientY: b.y + 20, isPrimary: true, button: 0 })
+  await page.waitForTimeout(650)
+  await row.dispatchEvent('pointerup', { pointerType: 'touch', pointerId: 7, clientX: b.x + 100, clientY: b.y + 20, isPrimary: true })
+}
+async function swipe(row, by = 60) {
+  const b = await row.boundingBox()
+  const y = b.y + b.height / 2
+  await row.dispatchEvent('pointerdown', { pointerType: 'touch', pointerId: 8, clientX: b.x + b.width - 10, clientY: y, isPrimary: true, button: 0 })
+  await row.dispatchEvent('pointermove', { pointerType: 'touch', pointerId: 8, clientX: b.x + b.width - 10 - by, clientY: y + 1, isPrimary: true })
+  await row.dispatchEvent('pointerup', { pointerType: 'touch', pointerId: 8, clientX: b.x + b.width - 10 - by, clientY: y + 1, isPrimary: true })
+}
+
 test.describe('phone', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true })
 
-  test('touch: the more button is always there at 44 px; a swipe left offers Settle and Delete', async ({ page }) => {
+  test('touch: no ⋯ on a row; a long press opens the menu (Delete in it when deleting is on, asking first); a swipe left offers Settle', async ({ page }) => {
     const hub = await liveHub(page, { threads: threads() })
     await page.goto('/')
-    const more = page.getByRole('button', { name: 'More for Alpha' })
-    await expect(more).toBeVisible()
-    const box = await more.boundingBox()
-    expect(box.width).toBeGreaterThanOrEqual(44)
-    expect(box.height).toBeGreaterThanOrEqual(44)
-    await more.tap()
-    await expect(menu(page).getByRole('menuitem', { name: 'Delete' })).toBeVisible()
-    for (const item of await menu(page).getByRole('menuitem').all()) expect((await item.boundingBox()).height).toBeGreaterThanOrEqual(44)
-    await page.locator('#side .nav-head').tap()
-    await expect(menu(page)).toHaveCount(0)
-
-    // Swipe left on Bravo.
-    const r = await row(page, 'Bravo').boundingBox()
-    const y = r.y + r.height / 2
-    await row(page, 'Bravo').dispatchEvent('pointerdown', { pointerType: 'touch', clientX: r.x + r.width - 20, clientY: y, isPrimary: true })
-    await row(page, 'Bravo').dispatchEvent('pointermove', { pointerType: 'touch', clientX: r.x + r.width - 120, clientY: y + 2, isPrimary: true })
-    await row(page, 'Bravo').dispatchEvent('pointerup', { pointerType: 'touch', clientX: r.x + r.width - 120, clientY: y + 2, isPrimary: true })
-    const swipe = page.locator('#side .nav-swipe')
-    await expect(swipe.getByRole('button')).toHaveText(['Settle', 'Delete'])
-    await swipe.getByRole('button', { name: 'Delete' }).tap()
-    await page.getByRole('alertdialog').getByRole('button', { name: 'Delete' }).tap()
-    await expect(row(page, 'Bravo')).toHaveCount(0)
-    expect(hub.deletes).toEqual(['t_b'])
+    const bravo = page.locator('.ph-row', { hasText: 'Bravo' })
+    await expect(bravo).toBeVisible()
+    await expect(page.locator('.nav-more')).toHaveCount(0)
+    await longPress(page, bravo)
+    await expect(page.getByRole('menu').getByRole('menuitem')).toHaveText(['Terminal', 'Settle', 'Rename', 'Mark unread', 'Delete'])
+    for (const item of await page.getByRole('menu').getByRole('menuitem').all()) expect((await item.boundingBox()).height).toBeGreaterThanOrEqual(44)
+    await page.locator('.ph-menu-layer').tap({ position: { x: 20, y: 20 } })
+    await expect(page.getByRole('menu')).toHaveCount(0)
+    await swipe(bravo)
+    await expect(page.locator('.ph-li[data-open="true"] .ph-action')).toHaveText(['Settle'])
+    expect(hub.deletes).toEqual([])
   })
 })
 
@@ -250,15 +254,16 @@ test('a hub that refuses with delete_off: its words, the row stays', async ({ pa
 
 test.describe('phone, deleting off', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true })
-  test('a swipe offers Settle only', async ({ page }) => {
+  test('the long-press menu has no Delete; the swipe offers Settle only', async ({ page }) => {
     const { deleteThread, ...hello } = HELLO
     await liveHub(page, { threads: threads(), hello })
     await page.goto('/')
-    const r = await row(page, 'Bravo').boundingBox()
-    const y = r.y + r.height / 2
-    await row(page, 'Bravo').dispatchEvent('pointerdown', { pointerType: 'touch', clientX: r.x + r.width - 20, clientY: y, isPrimary: true })
-    await row(page, 'Bravo').dispatchEvent('pointermove', { pointerType: 'touch', clientX: r.x + r.width - 120, clientY: y + 2, isPrimary: true })
-    await row(page, 'Bravo').dispatchEvent('pointerup', { pointerType: 'touch', clientX: r.x + r.width - 120, clientY: y + 2, isPrimary: true })
-    await expect(page.locator('#side .nav-swipe').getByRole('button')).toHaveText(['Settle'])
+    const bravo = page.locator('.ph-row', { hasText: 'Bravo' })
+    await expect(bravo).toBeVisible()
+    await longPress(page, bravo)
+    await expect(page.getByRole('menu').getByRole('menuitem')).toHaveText(['Terminal', 'Settle', 'Rename', 'Mark unread'])
+    await page.locator('.ph-menu-layer').tap({ position: { x: 20, y: 20 } })
+    await swipe(bravo)
+    await expect(page.locator('.ph-li[data-open="true"] .ph-action')).toHaveText(['Settle'])
   })
 })

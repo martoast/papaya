@@ -130,22 +130,31 @@ test('one chat through every status: the slot says it, with its icon, elapsed ti
 test.describe('phone', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true })
 
-  test('the list on the home screen shows the same statuses, 44 px rows', async ({ page }) => {
+  test('the list on the home screen shows the same statuses (T3 phone row), 44 px rows', async ({ page }) => {
     const hub = await setup(page)
     const base = await page.title()
-    await expectSlot(page, { age: '24m' })
-    expect((await card(page).boundingBox()).height).toBeGreaterThanOrEqual(44)
+    const prow = page.locator('.ph-row', { hasText: 'Walker' })
+    const pslot = prow.locator('.ph-line').first().locator('> :last-child')
+    const phoneSlot = async (word) => {
+      if (word === null) return expect(pslot).toHaveClass(/ph-time/)
+      await expect(pslot).toHaveClass(/ph-status/)
+      await expect(pslot).toContainText(word)
+      await expect(pslot.locator('svg.nav-status-icon')).toHaveCount(1)
+    }
+    await phoneSlot(null)
+    await expect(pslot).toHaveText('24m')
+    expect((await prow.boundingBox()).height).toBeGreaterThanOrEqual(44)
     hub.patch('t_walk', { status: 'waiting', pendingKind: 'approval' })
-    await expectSlot(page, { word: 'Approval', recede: false })
+    await phoneSlot('Approval')
     await expect(page).toHaveTitle(`(1) ${base}`)
     hub.patch('t_walk', { status: 'waiting', pendingKind: 'question' })
-    await expectSlot(page, { word: 'Input' })
+    await phoneSlot('Input')
     hub.patch('t_walk', { status: 'idle', pendingKind: '', lastSeq: 9, lastRunStatus: 'completed' })
-    await expectSlot(page, { word: 'Done' })
+    await phoneSlot('Done')
     hub.patch('t_walk', { status: 'failed', lastSeq: 12 })
-    await expectSlot(page, { word: 'Failed' })
+    await phoneSlot('Failed')
     hub.patch('t_walk', { offline: true })
-    await expectSlot(page, { word: 'Offline' })
+    await phoneSlot('Offline')
   })
 })
 

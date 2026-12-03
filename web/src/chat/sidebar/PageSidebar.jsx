@@ -14,13 +14,13 @@ import { useEffect, useReducer, useRef, useState } from 'preact/hooks'
 import { buildNav, elapsed } from './navModel.js'
 import { RowActions } from './RowActions.jsx'
 
-function useShell(store) {
+export function useShell(store) {
   const [, bump] = useReducer((n) => n + 1, 0)
   useEffect(() => store.subscribeShell(bump), [store])
   return store.selectShell()
 }
 
-function useTick(ms) {
+export function useTick(ms) {
   const [, bump] = useReducer((n) => n + 1, 0)
   useEffect(() => {
     const t = setInterval(bump, ms)
@@ -28,7 +28,7 @@ function useTick(ms) {
   }, [ms])
 }
 
-function useUnread(unread) {
+export function useUnread(unread) {
   const [, bump] = useReducer((n) => n + 1, 0)
   useEffect(() => unread?.subscribe(bump), [unread])
 }
@@ -55,7 +55,7 @@ function useShelf(key, initial) {
   return [open, toggle]
 }
 
-const KIND = { claude: '✳', codex: '◎' }
+export const KIND = { claude: '✳', codex: '◎' }
 
 // The status icons (16 px, 17.3): one shape per status, coloured by it.
 const svg = (children) => (
@@ -63,7 +63,7 @@ const svg = (children) => (
     {children}
   </svg>
 )
-const STATUS_ICON = {
+export const STATUS_ICON = {
   connecting: svg(<path d="M6 2v3M10 2v3M4.5 5h7v2.5a3.5 3.5 0 0 1-7 0zM8 11v3" />),
   reconnecting: svg(<path d="M6 2v3M10 2v3M4.5 5h7v2.5a3.5 3.5 0 0 1-7 0zM8 11v3" />),
   offline: svg(<path d="M6 2v3M10 2v3M4.5 5h7v2.5a3.5 3.5 0 0 1-7 0zM8 11v3M2 2l12 12" />),
@@ -88,9 +88,9 @@ function StatusSlot({ row, now }) {
   )
 }
 
-const BASE_TITLE = typeof document !== 'undefined' ? document.title || 'Papaya' : 'Papaya'
+export const BASE_TITLE = typeof document !== 'undefined' ? document.title || 'Papaya' : 'Papaya'
 
-function useConnectionPhase(connection) {
+export function useConnectionPhase(connection) {
   const [phase, setPhase] = useState(connection?.phase ?? 'open')
   useEffect(() => {
     if (!connection) return

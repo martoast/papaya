@@ -18,6 +18,7 @@ import { NewThread, fetchHosts, startOn } from './sidebar/NewThread.jsx'
 import { lastMachine, machineChoices } from './sidebar/newThread.js'
 import { tabIdFor, sessionFor, recallChatTabs, rememberChatTabs, recentThreads, recallSelected, rememberSelected, rememberThreadMachine, machineNameOf } from './liveState.js'
 import { PageSidebar } from './sidebar/PageSidebar.jsx'
+import { PhoneHome } from './sidebar/PhoneHome.jsx'
 import { createFrame } from './frame.js'
 import { isDeleting } from './sidebar/navModel.js'
 import { hasMachineKey } from './machineName.js'
@@ -37,7 +38,7 @@ function socketUrl(loc = location) {
  *   sidebar is the only navigation (one chat shown at a time, no tab strip). sideMenu: the
  *   page's controls for the sidebar's foot; headerMenu: those for the chat header's overflow.
  */
-export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), notice = () => {}, storage = globalThis.localStorage, surface = null, sideMenu = () => [], headerMenu = () => [], closeTerminal = null, terminals = null, openSetupTerminal = null, renameTerminal = null, newTerminal = null }) {
+export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), notice = () => {}, storage = globalThis.localStorage, surface = null, sideMenu = () => [], headerMenu = () => [], closeTerminal = null, terminals = null, openSetupTerminal = null, renameTerminal = null, newTerminal = null, resumable = null }) {
   const socket = createSocket({ url: socketUrl() })
   const page = chatPage(socket)
   const frame = surface ? createFrame({ surface, storage }) : null
@@ -228,11 +229,19 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
     }
   })
 
-  // The page's sidebar.
+  // The page's sidebar; on a phone, the home screen (T3's phone app).
+  const phoneQuery = globalThis.matchMedia?.('(max-width: 767px)') ?? null
+  phoneQuery?.addEventListener?.('change', () => renderSide())
   function renderSide() {
     if (!side) return
+    const phone = phoneQuery?.matches === true
     render(
-      h(PageSidebar, {
+      h(phone ? PhoneHome : PageSidebar, {
+        resumable,
+        storage,
+        onOpenTerminal: (id) => {
+          openTerminal(id)
+        },
         store: page.store,
         unread: page.unread,
         getSelected: selected,
@@ -243,7 +252,6 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
             .all()
             .filter((t) => !t.kind)
             .map((t) => ({ id: t.id, name: t.session.name || '', host: t.session.host || '', state: t.state || '', attention: !!t.attention })),
-        onOpenTerminal: openTerminal,
         onCloseTerminal: (id) => closeTerminal?.(id),
         machineName: (t) => machineNameOf(t, storage),
         menu: sideMenu,

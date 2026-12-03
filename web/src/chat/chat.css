@@ -2155,9 +2155,10 @@ body[data-nav='side'][data-side='closed'] .side-edge:focus-visible {
   body[data-nav='side'] #grid {
     left: 0;
   }
+  /* The home screen is a full page (18.1), not a sheet. */
   body[data-nav='side'] .side {
-    width: calc(100vw - 12px);
-    border-right: 1px solid var(--nav-hairline);
+    width: 100%;
+    border-right: 0;
   }
   body[data-nav='side'][data-view='main'] .side,
   body[data-nav='side'] .side-rail,
