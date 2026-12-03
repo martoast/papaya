@@ -257,6 +257,16 @@ and so on.
     the sidebar and the chat header. On a phone the sidebar is the home
     screen. With chat off the tab strip stays.
 
+11. **The owner wants the switch now** (2026-12-03): the new interface
+    replaces the main instance as soon as it can, followed by a clean pass
+    over the project. What stands between: chat does not turn on for an
+    install with teammates (B2); a new terminal cannot be opened until the
+    terminal-in-chat lands; idle agents do not close (memory); deleting a
+    chat; attachments; the wiring and today's interface work are not yet
+    accepted. Decisions asked of the owner: teammates off the team for now
+    or multi-person first; the history rewrite; release on the reviewer's
+    acceptance or on his word.
+
 ## 16.9 Still open
 
 1. Which workflow is the one to move in stage 1?
