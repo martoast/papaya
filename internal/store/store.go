@@ -157,8 +157,8 @@ type Batch struct {
 }
 
 // AttachmentClaim records that message MessageID (a user item id) refers to
-// attachment ID. RemotePath is where a file is placed on the thread's
-// machine ("" for an image sent inline).
+// attachment ID. RemotePath is where a file would be placed on the thread's
+// machine: always "" while only images are sent, inline.
 type AttachmentClaim struct {
 	ID         string
 	Owner      string

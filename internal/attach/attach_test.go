@@ -47,6 +47,38 @@ func gifBytes(t testing.TB) []byte {
 	return b.Bytes()
 }
 
+// gifDamagedSecondFrame is a GIF whose first frame is valid and whose
+// second frame's data is damaged: image.Decode, which reads the first frame
+// only, accepts it.
+func gifDamagedSecondFrame(t testing.TB) []byte {
+	t.Helper()
+	pal := []color.Color{color.Black, color.White}
+	frame := func(c uint8) *image.Paletted {
+		img := image.NewPaletted(image.Rect(0, 0, 16, 16), pal)
+		for i := range img.Pix {
+			img.Pix[i] = c
+		}
+		return img
+	}
+	var b bytes.Buffer
+	if err := gif.EncodeAll(&b, &gif.GIF{Image: []*image.Paletted{frame(0), frame(1)}, Delay: []int{0, 0}}); err != nil {
+		t.Fatal(err)
+	}
+	data := b.Bytes()
+	// The trailer is the last byte; the bytes before it are the second
+	// frame's LZW data and its block terminator.
+	for i := len(data) - 6; i < len(data)-1; i++ {
+		data[i] = 0xff
+	}
+	if _, err := gif.Decode(bytes.NewReader(data)); err != nil {
+		t.Fatalf("the first frame must stay valid: %v", err)
+	}
+	if _, err := gif.DecodeAll(bytes.NewReader(data)); err == nil {
+		t.Fatal("the second frame is not damaged")
+	}
+	return data
+}
+
 // webpLossless is a minimal VP8L WebP header of w x h (the payload after
 // the header is not decoded by the hub).
 func webpLossless(w, h int) []byte {
@@ -151,7 +183,13 @@ func TestInspect(t *testing.T) {
 	}{
 		{"png", "image/png", WantAuto, pngBytes(t, 4, 3), agent.AttachImage, "image/png", ""},
 		{"jpeg alias", "image/jpg", WantImage, jpegBytes(t), agent.AttachImage, "image/jpeg", ""},
-		{"gif", "image/gif", WantAuto, gifBytes(t), agent.AttachImage, "image/gif", ""},
+		// GIF is refused for now (review chat-attach-5ebe9a9): declared,
+		// undeclared, asked for as an image, and a valid first frame
+		// followed by a damaged one.
+		{"gif", "image/gif", WantAuto, gifBytes(t), "", "", CodeGIF},
+		{"gif undeclared", "", WantAuto, gifBytes(t), "", "", CodeGIF},
+		{"gif as image", "application/octet-stream", WantImage, gifBytes(t), "", "", CodeGIF},
+		{"gif, damaged second frame", "image/gif", WantAuto, gifDamagedSecondFrame(t), "", "", CodeGIF},
 		// WebP is refused until the hub can decode it fully (review of B12):
 		// declared, sniffed, header-valid but truncated, or broken.
 		{"webp", "image/webp", WantImage, webpLossless(100, 50), "", "", CodeWebP},

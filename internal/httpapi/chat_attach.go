@@ -53,9 +53,15 @@ import (
 // headers, the answer is a 404 with no byte of the attachment; after, the
 // response is cut.
 //
-// An upload no message refers to within attach.UnsentTTL is removed by the
-// sweeper (SweepAttachments), and RemoveThreadAttachments removes a
-// thread's.
+// Retention. Nothing is placed on a machine: an image is sent inline in
+// the agent's input line, so the only copies are the hub's file and the
+// agent's own transcript. An upload no message refers to within
+// attach.UnsentTTL is removed by the sweeper (SweepAttachments), and so is a
+// stored file whose record is gone: deleting a thread removes its
+// attachment rows in the store's transaction (store.DeleteThread), and the
+// next sweep removes the files, as it does after a failed removal from disk.
+// RemoveThreadAttachments has no production caller yet: it is to be wired
+// to chat deletion when that is switched on.
 
 // pilotAttachments switches attachments on for the pilot. The hello frame
 // says so only when the Chat also has an attachments directory. It stays
@@ -655,10 +661,11 @@ func (c *Chat) runSweeper() {
 }
 
 // RemoveThreadAttachments removes every attachment of a thread from the hub:
-// records and files. Thread deletion calls it before the thread's rows go
-// (this branch has no route that deletes a thread yet). The copies placed
-// on the thread's machine live in its attachments directory there, which
-// runner.SSHClient.RemoveState removes with the runner's state.
+// records and files. Nothing calls it in production yet: it is to be wired
+// to thread deletion, before the thread's rows go, when chat deletion is
+// switched on (until then the sweeper removes the files of a deleted
+// thread, whose rows the store's DeleteThread removed). No copy exists on
+// the thread's machine: images are sent inline.
 func (c *Chat) RemoveThreadAttachments(ctx context.Context, threadID string) error {
 	if threadID == "" {
 		return errors.New("chat: no thread")
