@@ -40,6 +40,17 @@ const (
 	// explicitly (PAPAYA_CHAT_PILOT=single-person; cmd/papaya), and this
 	// switch is the one place the rule is enforced.
 	pilotOnePerson = true
+	// pilotLinkedTerminal: a terminal opened for a chat (POST /api/sessions
+	// with {thread}) is off in this release. QA keeps it out of the main
+	// instance until two findings are fixed (reviews/
+	// chat-infra-termcwd-5ccd769.md: the first open must check the thread's
+	// original account binding; a PTY in use must be fenced on
+	// revocation). While it is off the route refuses {thread} with 403
+	// linked_terminal_off before anything else, and the hello says so
+	// (agent.Capabilities.LinkedTerminal). Ordinary terminals are not
+	// affected. ChatOptions.LinkedTerminal (PAPAYA_CHAT_LINKED_TERMINAL=1)
+	// turns it on for testing only: not for production until accepted.
+	pilotLinkedTerminal = false
 )
 
 // Refusals of the single-person pilot.
@@ -104,7 +115,7 @@ type ChatCapabilities = agent.Capabilities
 // chatCapabilities is what the hub supports, with the approval state
 // (agent.Approval*) of the caller it is sent to. ApproveHere is true exactly
 // when it is agent.ApprovalHere.
-func chatCapabilities(approval string) ChatCapabilities {
+func chatCapabilities(approval string, linkedTerminal bool) ChatCapabilities {
 	// Claude is the only agent a thread can be created for (createThread).
 	caps := claude.Adapter{}.Capabilities()
 	return ChatCapabilities{
@@ -118,6 +129,8 @@ func chatCapabilities(approval string) ChatCapabilities {
 		ApproveHere: approval == agent.ApprovalHere,
 		Approval:    approval,
 		Models:      append([]string(nil), pilotModels...),
+		// A terminal for a chat: the pilot switch, or its test override.
+		LinkedTerminal: linkedTerminal,
 	}
 }
 
@@ -140,7 +153,7 @@ const (
 // command alone, before any thread is looked up or the manager is called,
 // so it reveals nothing and writes nothing (and so leaves no receipt).
 func unavailable(cmd agent.ClientCommand) *agent.Ack {
-	caps := chatCapabilities(agent.ApprovalPaused)
+	caps := chatCapabilities(agent.ApprovalPaused, false)
 	msg := ""
 	switch {
 	case cmd.Type == agent.CmdThreadSet && cmd.PermMode != nil && *cmd.PermMode == agent.ModePlan && !caps.PlanMode:

@@ -437,6 +437,10 @@ type Capabilities struct {
 	QueueEdit bool `json:"queueEdit"`
 	// Attachments: message.send may carry attachments.
 	Attachments bool `json:"attachments"`
+	// LinkedTerminal: a terminal may be opened for a chat (POST
+	// /api/sessions with {thread}); when false the hub refuses it (403,
+	// code linked_terminal_off) and the page hides the control.
+	LinkedTerminal bool `json:"linkedTerminal"`
 	// ApproveHere: this caller, on this connection, may answer approvals now
 	// (Caller.MayApprove). The hub sends a new hello when it changes.
 	ApproveHere bool `json:"approveHere"`

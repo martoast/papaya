@@ -127,6 +127,11 @@ type Config struct {
 	// The next message resumes the conversation in a new process. 0 never
 	// closes an idle process.
 	ChatIdleClose time.Duration
+	// ChatLinkedTerminal is PAPAYA_CHAT_LINKED_TERMINAL: turns on the
+	// terminal opened for a chat, which this release keeps off
+	// (httpapi pilotLinkedTerminal). For testing only: not for production
+	// until accepted.
+	ChatLinkedTerminal bool
 }
 
 // ChatPilotSinglePerson is the single-person pilot of chat.
@@ -265,6 +270,9 @@ func loadFrom(get func(string) string) (*Config, error) {
 		bind(err)
 	} else if c.ChatIdleClose < 0 {
 		bind(errors.New("PAPAYA_CHAT_IDLE_CLOSE must not be negative (0 turns idle close off)"))
+	}
+	if c.ChatLinkedTerminal, err = envBool(get, "PAPAYA_CHAT_LINKED_TERMINAL", false); err != nil {
+		bind(err)
 	}
 
 	c.RunnerBinDir = strings.TrimSpace(get("PAPAYA_RUNNER_BIN_DIR"))

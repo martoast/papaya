@@ -350,7 +350,17 @@ func (noopRunners) List(context.Context, runner.Target) ([]runner.ThreadInfo, er
 func (noopRunners) Stop(context.Context, runner.Target, string, bool) error          { return nil }
 func (noopRunners) RemoveState(context.Context, runner.Target, string) error         { return nil }
 
-func TestTerminalSessionFromThreadAlone(t *testing.T) {
+// The linked terminal with the test override on (PAPAYA_CHAT_LINKED_TERMINAL):
+// the route's checks, unchanged.
+func TestTerminalSessionFromThreadAlone(t *testing.T) { terminalSessionFromThread(t, true) }
+
+// The linked terminal is off in this release (httpapi pilotLinkedTerminal):
+// every {thread} request is refused with 403 linked_terminal_off before
+// anything else, with zero remote exec; an ordinary terminal, with a folder,
+// opens as before on the same hub with chat on.
+func TestLinkedTerminalIsOffInThisRelease(t *testing.T) { terminalSessionFromThread(t, false) }
+
+func terminalSessionFromThread(t *testing.T, linked bool) {
 	const rootLogin = "root@example.com"
 
 	boxSSH := harness.NewSSHServer(t, harness.AuthNone)
@@ -417,6 +427,9 @@ func TestTerminalSessionFromThreadAlone(t *testing.T) {
 		Identify: ids,
 		Targets:  targets,
 		Accounts: accounts,
+		// Off by default in this release; on only for this test's
+		// override case.
+		LinkedTerminal: linked,
 	})
 	t.Cleanup(func() { _ = chat.Close() })
 
@@ -482,6 +495,40 @@ func TestTerminalSessionFromThreadAlone(t *testing.T) {
 	var plainThread agent.Thread
 	require.NoError(t, json.Unmarshal(body, &plainThread))
 	require.True(t, strings.HasPrefix(plainThread.Machine, "ssh:"), "expected verified ssh target, got %q", plainThread.Machine)
+
+	if !linked {
+		boxExecs, plainExecs := len(boxSSH.Execs()), len(plainSSH.Execs())
+		for _, payload := range []map[string]any{
+			{"thread": boxThread.ID},
+			{"thread": plainThread.ID},
+			{"thread": "thr_does_not_exist"},
+			{"thread": boxThread.ID, "host": "box"},
+		} {
+			code, body = postJSON(srvRoot, "/api/sessions", payload)
+			require.Equalf(t, http.StatusForbidden, code, "%v: %s", payload, body)
+			var refusal map[string]string
+			require.NoError(t, json.Unmarshal(body, &refusal))
+			require.Equal(t, "linked_terminal_off", refusal["code"], "%s", body)
+		}
+		require.Equal(t, boxExecs, len(boxSSH.Execs()), "a refused linked terminal reached the machine")
+		require.Equal(t, plainExecs, len(plainSSH.Execs()), "a refused linked terminal reached the machine")
+		code, body = getJSON(srvRoot, "/api/sessions")
+		require.Equal(t, http.StatusOK, code)
+		require.JSONEq(t, "[]", string(body), "a refused linked terminal left a session")
+
+		// An ordinary terminal, with its folder, is untouched.
+		code, body = postJSON(srvRoot, "/api/sessions", map[string]any{"host": "box", "user": "dev", "cwd": boxDir})
+		require.Equalf(t, http.StatusCreated, code, "an ordinary terminal: %s", body)
+		var plain harness.Session
+		require.NoError(t, json.Unmarshal(body, &plain))
+		require.Empty(t, plain.Thread)
+		require.Equal(t, boxDir, plain.Cwd)
+		cmd := waitShellExec(t, boxSSH, boxExecs)
+		out, err := runCapturedSSHCommand(t, cmd, t.TempDir(), true)
+		require.NoError(t, err, out)
+		require.Contains(t, out, "TMUX_PWD="+boxDir)
+		return
+	}
 
 	// 1. Refuse host, user, or cwd sent together with thread.
 	for _, combo := range []map[string]any{

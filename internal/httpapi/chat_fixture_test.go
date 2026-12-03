@@ -148,6 +148,9 @@ type fixOpts struct {
 	// By default the fixture lifts the pilot's rule, since most tests
 	// exercise a team.
 	onePerson bool
+	// linkedTerminal turns on the terminal opened for a chat (off in this
+	// release: ChatOptions.LinkedTerminal).
+	linkedTerminal bool
 	// transcriber gives the fixture's servers voice transcription (nil:
 	// none).
 	transcriber *transcribe.Client
@@ -453,6 +456,7 @@ func (f *chatFix) start() {
 	f.chat = httpapi.NewChat(httpapi.ChatOptions{
 		Store: f.db, Manager: f.mgr, Threads: svc, Now: f.clock.Now, Identify: f.ident, Accounts: accounts,
 		Targets: f.targets, Terminals: f.terminals, StateDir: f.stateDir, SocketWriteTimeout: o.writeTimeout, Prepare: o.prepare,
+		LinkedTerminal:  o.linkedTerminal,
 		NewVerifyTicker: func(time.Duration) httpapi.Ticker { return manualTicker{f.verifyTicks} },
 		NewTicker: func(time.Duration) httpapi.Ticker {
 			c := make(chan time.Time)

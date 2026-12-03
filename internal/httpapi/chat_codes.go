@@ -35,6 +35,10 @@ const (
 	// papaya-runner cannot be installed there, or the agent cannot be found
 	// there. The words say what to fix on which machine.
 	refusalMachineNotReady = "machine_not_ready"
+	// refusalLinkedTerminalOff: a terminal for a chat (POST /api/sessions
+	// {thread}) is off in this release (pilotLinkedTerminal). Ordinary
+	// terminals are not affected.
+	refusalLinkedTerminalOff = "linked_terminal_off"
 	// refusalForbidden: anything else (not an admin, not on the team, no
 	// page Origin, a malformed request, no such device).
 	refusalForbidden = "forbidden"

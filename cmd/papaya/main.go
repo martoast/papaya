@@ -436,6 +436,8 @@ func enableChat(ctx context.Context, cfg *config.Config, api *httpapi.Server, se
 		Targets:        pool,
 		ChatMachines:   cfg.ChatMachines,
 		IdleCloseAfter: idle,
+		// Off unless PAPAYA_CHAT_LINKED_TERMINAL=1: for testing only.
+		LinkedTerminal: cfg.ChatLinkedTerminal,
 	})
 	if err != nil {
 		return nil, nil, err

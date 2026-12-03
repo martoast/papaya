@@ -41,6 +41,9 @@ type Chat struct {
 	// onePerson is the pilot switch pilotOnePerson (chat_caps.go), copied so
 	// a test can lift it for one Chat without touching another.
 	onePerson bool
+	// linkedTerminal: a terminal may be opened for a chat
+	// (pilotLinkedTerminal, or ChatOptions.LinkedTerminal for testing).
+	linkedTerminal bool
 	// Test seams, nil in production: beforeWrite runs in each socket's
 	// writer as it takes a frame; beforeHandoff in a socket's writer after a
 	// protected frame passed its check, with the gate's read side held, just
@@ -227,6 +230,11 @@ type ChatOptions struct {
 	// operation of the routes and the socket. Tests wrap the manager in it to
 	// delay or end operations; nil adapts Manager.
 	Threads ThreadService
+	// LinkedTerminal turns on the terminal opened for a chat (POST
+	// /api/sessions {thread}), which the pilot keeps off
+	// (pilotLinkedTerminal). PAPAYA_CHAT_LINKED_TERMINAL=1: for testing
+	// only, not for production until accepted.
+	LinkedTerminal bool
 }
 
 // AccountResolver finds the effective OS identity of an account on a machine
@@ -359,7 +367,7 @@ func NewChat(o ChatOptions) *Chat {
 		o.Threads = NewThreadService(o.Manager)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	c := &Chat{opts: o, ctx: ctx, cancel: cancel, onePerson: pilotOnePerson, kick: make(chan struct{}, 1),
+	c := &Chat{opts: o, ctx: ctx, cancel: cancel, onePerson: pilotOnePerson, linkedTerminal: pilotLinkedTerminal || o.LinkedTerminal, kick: make(chan struct{}, 1),
 		sessionCap: maxSessionsPerLogin, latch: map[string]bool{}, startPending: map[string]bool{},
 		recGen: map[string]uint64{}, runVerified: map[string]bool{}, open: map[*chatSocket]struct{}{}}
 	c.ids.src = o.Identify

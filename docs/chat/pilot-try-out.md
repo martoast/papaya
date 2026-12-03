@@ -241,6 +241,13 @@ What the hub does, and what the machine needs, as wired in `internal/chatwire`
   since, so a reply the agent was still writing is never lost. An agent
   started by an earlier version of the hub closes ten minutes after the
   hint instead.
+- **No terminal for a chat in this release.** Opening a terminal from a chat
+  (`POST /api/sessions` with `{"thread": ...}`) is refused with
+  `403 {"code":"linked_terminal_off"}`, and the hello frame says
+  `"linkedTerminal": false` so the page hides the control. Ordinary
+  terminals (machine, account, optional folder) are unchanged.
+  `PAPAYA_CHAT_LINKED_TERMINAL=1` turns it on for testing only: not for
+  production until the reviewer accepts it.
 
 ## 6. Turning chat off
 

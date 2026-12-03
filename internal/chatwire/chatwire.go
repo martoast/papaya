@@ -68,6 +68,10 @@ type Options struct {
 	// closed (threads.Config.IdleCloseAfter; config.Config.ChatIdleClose).
 	// Zero: the manager's default, 2 minutes; negative: never.
 	IdleCloseAfter time.Duration
+	// LinkedTerminal is PAPAYA_CHAT_LINKED_TERMINAL
+	// (config.Config.ChatLinkedTerminal; httpapi.ChatOptions.LinkedTerminal):
+	// for testing only, not for production until accepted.
+	LinkedTerminal bool
 
 	// Identify identifies machines (httpapi.ChatOptions.Identify). Nil takes
 	// the tailnet node of the Server chat is enabled on.
@@ -272,6 +276,7 @@ func chatOptions(o Options, chatDir string, st store.Store, m *threads.Manager, 
 	co := httpapi.ChatOptions{
 		Store: st, Manager: m, Now: o.Now, Identify: o.Identify,
 		StateDir: chatDir, NewVerifyTicker: o.NewVerifyTicker, ChatMachines: o.ChatMachines,
+		LinkedTerminal: o.LinkedTerminal,
 	}
 	if o.Targets != nil {
 		co.Targets = o.Targets

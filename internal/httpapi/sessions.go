@@ -69,6 +69,14 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 	req.Host = strings.TrimSpace(req.Host)
 	req.User = strings.TrimSpace(req.User)
 
+	if req.Thread != "" && (s.chat == nil || !s.chat.linkedTerminal) {
+		// Off in this release (pilotLinkedTerminal): refused before any
+		// lookup, check or remote command.
+		writeRefusal(w, http.StatusForbidden, refusalLinkedTerminalOff,
+			"a terminal for a chat is not available in this version of Papaya; open a terminal on the machine instead")
+		return
+	}
+
 	var linkedTarget, linkedUID string
 	if req.Thread != "" {
 		// A chat-linked terminal resolves its machine, account and starting

@@ -484,7 +484,7 @@ func TestHelloFrameShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = `{"type":"hello","capabilities":{"commandStatus":true,"planMode":false,"steer":false,"queueEdit":false,"attachments":false,"approveHere":false,"approval":"other_device","models":[]}}`
+	const want = `{"type":"hello","capabilities":{"commandStatus":true,"planMode":false,"steer":false,"queueEdit":false,"attachments":false,"linkedTerminal":false,"approveHere":false,"approval":"other_device","models":[]}}`
 	if string(b) != want {
 		t.Fatalf("hello frame:\n got %s\nwant %s", b, want)
 	}

@@ -522,3 +522,21 @@ func TestChatIdleClose(t *testing.T) {
 		require.Error(t, err, "%q is refused", bad)
 	}
 }
+
+// The linked terminal is off unless PAPAYA_CHAT_LINKED_TERMINAL turns it on
+// (for testing only: not for production until accepted).
+func TestChatLinkedTerminal(t *testing.T) {
+	cfg, err := loadFrom(env(base()))
+	require.NoError(t, err)
+	require.False(t, cfg.ChatLinkedTerminal)
+
+	e := base()
+	e["PAPAYA_CHAT_LINKED_TERMINAL"] = "1"
+	cfg, err = loadFrom(env(e))
+	require.NoError(t, err)
+	require.True(t, cfg.ChatLinkedTerminal)
+
+	e["PAPAYA_CHAT_LINKED_TERMINAL"] = "maybe"
+	_, err = loadFrom(env(e))
+	require.Error(t, err)
+}
