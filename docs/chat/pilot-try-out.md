@@ -142,6 +142,27 @@ requires an enrolled person device with an active session.
 
 ## 5. Starting a thread on a machine
 
+**Chat runs only on machines you selected for it.** A configured machine may
+be logged into with someone else's account; a chat thread there would run an
+agent as that person. So:
+
+- `PAPAYA_CHAT_MACHINES` (comma-separated machine names as configured), when
+  set, is the ceiling: chat never runs on a machine outside it.
+- Within it, the admin's selection (`PUT /api/chat/machines` with
+  `{"machines": ["name", ...]}`, from an enrolled device with an active
+  session; `GET /api/chat/machines` shows it and, for each configured
+  machine, `"chat": "allowed"` or `"not_allowed"`) is the list. It is saved
+  in the settings file and applies at once, without a restart.
+- **Default, when neither is set: no machine is allowed**, except that an
+  install with exactly one configured machine allows that one (a fresh
+  single-machine try-out needs no configuration). With the variable set and
+  no selection saved, the variable's list is allowed.
+- A thread on a machine that is not allowed is refused before anything is
+  contacted (`403`, code `machine_not_allowed`). A machine taken off the list
+  stops its existing threads: nothing more is sent and no agent is started
+  there (the message ends undeliverable with the reason). Terminals are not
+  affected. The page lists the other machines as terminal only.
+
 What the hub does, and what the machine needs, as wired in `internal/chatwire`
 (the same wiring the end-to-end tests in `test/chatflow` drive):
 
@@ -154,13 +175,29 @@ What the hub does, and what the machine needs, as wired in `internal/chatwire`
   `PAPAYA_RUNNER_BIN_DIR`. If not (the directory is missing, or the platform
   is not linux/amd64, linux/arm64 or darwin/arm64) the creation is refused
   with the reason and nothing is written or claimed.
-- **Where it goes on the machine.** The first message installs it at
-  `$HOME/.local/bin/papaya-runner` and keeps per-thread state under
-  `$HOME/.local/state/papaya`. The install refuses an unsafe destination: the
-  directory `~/.local/bin` must be owned by the account and mode `700`
-  (`chmod 700 ~/.local/bin`, or let the hub create it), and no ancestor may
-  be group- or world-writable (except a root-owned sticky directory). The
-  agent itself is `claude` on the `PATH` of a non-interactive SSH command.
+- **Where it goes on the machine.** The hub installs it at
+  `$HOME/.local/share/papaya/bin/papaya-runner` (a folder of Papaya's own,
+  created `700`) and keeps per-thread state under `$HOME/.local/state/papaya`.
+  The install refuses an unsafe destination: no existing ancestor of that
+  folder may be group- or world-writable (except a root-owned sticky
+  directory), and the folders under `$HOME` must be the account's.
+- **The readiness check installs the runner.** Creating a thread installs
+  `papaya-runner` (if it is not already there at this hub's version; the
+  install starts nothing) and asks it whether it would start the agent. The
+  answer is the runner's own, the one every launch applies, so a machine the
+  check accepts is one the first message can run on. A refusal leaves no
+  thread (code `machine_not_ready`) and says what to fix.
+- **Which agent executable it starts.** `claude` is looked for in an
+  absolute path the hub gives, then on the `PATH` of a non-interactive SSH
+  command, then in `~/.local/bin`, `~/bin`, `~/.claude/local`,
+  `/usr/local/bin` and `/opt/homebrew/bin`. A candidate is started only if
+  no other account could have replaced it: following every symlink, the file
+  and every folder on the way to it must be owned by the account or root and
+  not writable by group or others (a shared sticky folder such as `/tmp` is
+  refused too). A normal install passes: `~/.local/bin/claude` a symlink into
+  `~/.local/share/...`, a home folder of mode `750` or `755`, a root-owned
+  `/usr/local/bin`. A refused candidate is skipped and named in the error with
+  the fix (for example `chmod go-w <folder>`).
 - **Mode.** An agent starts in its autonomous mode (`auto`) unless you choose
   another; plan mode is not offered in the pilot.
 - **Every connection is checked.** Every runner operation (install, start,

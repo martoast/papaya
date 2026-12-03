@@ -555,3 +555,246 @@ hub ignores it.
 - Undo check: with the gate skipped in `provision`, the end-to-end test
   fails (the run completed: an agent was launched) and both manager tests
   fail; restored.
+
+## Fifth revision, answering reviews/chat-wire-d039b30.md
+
+Also answers blocking item 3 of reviews/switch-tonight.md (part D below)
+and adds voice for chat (part C).
+
+### Blocking 1: endpoint quarantine could deadlock under the launch gate
+
+`provision` held the policy gate's read side across `runner.Client.Start`,
+and Start acquired a fresh transport through the production acquirer
+(`chatwire.targetAcquirer` -> `Chat.DialTarget`). A new connection that
+reached another endpoint quarantined the machine synchronously, and the
+quarantine takes the write side: a lock cycle on one goroutine.
+
+**Lock order (stated at `Chat.DialTarget`, `actor.provision` and in
+`internal/runner/lease.go`):** no code path requests the gate's write side
+while holding its read side, directly or through a callback. Concretely,
+nothing acquires (and so nothing verifies, and so nothing quarantines) a
+transport while any side of the gate is held.
+
+**How acquisition and the gate are ordered now.**
+
+1. launch question 1 (released at once; a refused run installs nothing);
+2. `runner.LeaseOf` acquires ONE transport, outside every gate: the
+   production client's `SSHClient.Lease` goes through the acquirer, so the
+   new connection is verified and, on a mismatch, the machine quarantined
+   here, with no gate held;
+3. `Lease.EnsureBinary` on that transport (outside the gate);
+4. launch question 2, held through `Lease.Start` on the same transport;
+   `startOn` runs the start command and, on lock contention, its read-only
+   readiness probes (`attachOn`) on that transport: nothing is reacquired.
+   A connection's endpoint cannot change once it is established (the TCP
+   peer and the host key are fixed), so the check made at step 2 covers
+   every command sent on it. A lease whose connection died fails Start
+   (nothing started); the next attempt leases again, outside the gate.
+
+**Structural guard.** Every context used under the gate is marked
+(`runner.WithGateHeld`: Start in `provision`, `Conn.Write` in `dispatch`;
+a thread creation's `withReadSideHeld` counts too). `SSHClient.acquire`
+(the one place the runner client acquires) and `Chat.DialTarget` refuse a
+marked context with `runner.ErrAcquireUnderGate` before dialling, so a
+future path that forgets the rule fails with an ordinary error (the gate is
+then released by its holder and the attempt retried) instead of
+deadlocking, and a mismatch can never be discovered under the read side:
+there is no quarantine to defer. This is by construction, and the tests
+below drive each gated operation with a retargeting transport.
+
+**Every gated operation, audited.**
+
+| Gate side held | Operation | Transport |
+|---|---|---|
+| read (launch) | `Lease.Start` | the lease from step 2; marked |
+| read (dispatch) | `Conn.Write` (`sshConn.sendHubFrame`) | the attachment's own exec channel; never acquires; marked |
+| read (commit) | `Store.CommitBatch` | none |
+| read (creation) | claim + `CreateThread` | none; `DialTarget` refuses a `withReadSideHeld` context |
+| read (authority build) | `verifyHost` in `verifyNew` mode | returns before either quarantine call (existing invariant) |
+| write (transitions) | quarantine, sessions, devices, team/machines, chat machines | none acquires; the quarantine itself is called only by `dialTarget` and `verifyHost` with no gate held |
+
+`EnsureBinary` was already outside the gate; it now runs on the lease, so
+the install and the start use one checked transport.
+
+**Tests.**
+
+- `internal/threads/launch_lease_test.go`, a runner modelled on the hub
+  (every acquisition of a retargeted machine quarantines it through the fake
+  gate's write side, synchronously; a quarantined machine refuses further
+  dials):
+  - `TestLaunchRetargetQuarantinesOutsideTheGate`, subtests "after
+    EnsureBinary" (the machine retargeted and the leased connection lost
+    after a successful install; a fresh Start connection would reach the
+    other endpoint) and "at EnsureBinary" (lost during the install): bounded
+    (every wait has a deadline), zero Start calls reach the machine and the
+    runner has no log, the quarantine recorded exactly once, nothing
+    acquired under the gate, and a policy transition (the write side) then
+    completes within 5 s.
+  - `TestDispatchRetargetQuarantinesOutsideTheGate`: a live attachment; the
+    write's transport tries to acquire while the sender holds the dispatch
+    gate: refused before dialling (`underGate` counted), the outcome unknown,
+    the reattach (no gate held) records the quarantine once, the turn never
+    reaches the agent, a transition completes promptly.
+  - `TestNoLeaseUnderTheGate`: `LeaseOf` refuses a marked context for both
+    kinds of client, zero dials.
+- `test/chatflow/hub_launch_test.go` `TestHubRetargetBetweenInstallAndLaunch`,
+  real hub, SSH and runner: just before the second launch question (after
+  the install) the endpoint starts answering as another node and every
+  connection is dropped. The machine is quarantined, no `start` command
+  ever ran on the machine (the SSH server's exec log), the thread has no
+  runner state, and `DELETE /api/chat/session` (write side) answers 204
+  promptly.
+
+### Blocking 2: one trusted-executable rule; readiness asks the runner
+
+**The policy (`cmd/papaya-runner/resolve.go`, `trustedExecutable`).** Every
+candidate (the spec's absolute path, each absolute PATH entry's hit, each
+fallback place) is resolved one component at a time from `/`, following
+every symlink in place as the kernel would. Every folder the resolution
+passes through, `/` included, must be owned by the account (effective uid)
+or root and not writable by group or others; a sticky world-writable folder
+(such as `/tmp`) is refused too, since other accounts can create names in
+it. Because the folder holding each symlink is one of those folders, every
+hop of a link chain can only have been placed by the account or root; a
+link's own mode and owner are not consulted (they grant nothing). The final
+target must be a regular file with an execute bit, owned by the account or
+root, and not writable by group or others. A home folder of mode 750 or 755
+passes; nothing requires 700. A refused candidate is skipped and remembered;
+if nothing passes the error is "`<name>` was found on this machine but
+cannot be started safely: `<path>` (`<reason>; run chmod go-w <folder>`);
+... Papaya starts only an executable that no other account could have
+replaced: the file and every folder above it must be owned by this account
+or root and not writable by group or others". With nothing found at all,
+the old "was not found ... looked in PATH and ..." message is unchanged. The
+returned path is the candidate as found (a symlink stays a symlink, so a
+program that reads its argv[0] sees its install path).
+
+**Readiness and launch agree.** `SSHClient.ReadyOn` no longer has a shell
+fallback. It checks the install location (unchanged), then installs
+papaya-runner when it is absent or outdated (`ensureBinaryOn` on the same
+checked connection: the existing safe, idempotent install, which starts
+nothing; bounded by 2 minutes), then asks `papaya-runner resolve <agent>`,
+which runs the same `resolveAgent` the start runs. Readiness may install:
+the install is the first launch's own step taken earlier, into Papaya's
+private folder, and it changes nothing else. A machine where it cannot be
+installed is refused at creation with `machine_not_ready`.
+
+**Tests.** `cmd/papaya-runner/resolve_test.go`: a writable PATH candidate
+and a candidate in a PATH folder writable by others are skipped and the
+search goes on (`TestResolveAgentSkipsAnUntrustedPATHCandidate`); a parent
+writable by others, a grandparent writable by others or by the group, and a
+sticky world-writable grandparent are refused, also by absolute path
+(`TestResolveAgentChecksEveryFolderAbove`); a symlink from a trusted folder
+into an untrusted one, a link sitting in an untrusted folder, a chain whose
+middle hop is in one, and a link loop are refused
+(`TestResolveAgentSymlinkIntoAnUntrustedFolder`); a file or folder owned by
+another uid (as root) is refused; an absolute spec path that is writable is
+refused; the error text is asserted exactly. The normal per-user layout
+passes (`TestResolveAgentNormalInstallLayoutPasses`): home 750 and 755,
+`~/.local/bin` 755 with `claude` a relative symlink into
+`~/.local/share/claude/versions/...`, and a 755 system bin folder holding a
+second symlink to it, by name in `~/.local/bin`, on PATH, and by absolute
+path. (A root-owned `/usr/local/bin` symlink is the same rule with owner 0;
+the tests run as root in the container, where every file is root's.)
+`internal/runner/install_test.go` "first use: readiness and launch agree":
+papaya-runner absent, the agent in a group-writable folder: `ReadyOn`
+refuses with the runner's reason, and `Start` refuses with the same reason;
+after `chmod 755` both accept. `test/chatflow/hub_ready_test.go` asserted
+that the probe installs nothing; it now asserts the runner was installed to
+ask it and nothing was started (the old assertion encoded the design where
+readiness and launch could disagree).
+
+Tests whose agent executables lived under `/tmp` (sticky, world-writable)
+now make them under the account's home folder (`trustedTemp`; in the build
+container that is `/root`): the old rule accepted a candidate below a
+world-writable folder, which those tests relied on. State directories and
+sockets stay under `/tmp` (short paths).
+
+### C. Voice for chat
+
+`POST /api/transcribe?thread=<thread id>`, the same multipart body as the
+terminal mode (one file part; field name free, e.g. `audio`, with a file
+name), the same audio size limit (`PAPAYA_MAX_AUDIO_MB`), rate limit, key
+handling and Origin rule. Exactly one of `session` and `thread` must be
+present (`400 {"error": "give exactly one of session (to type into a
+terminal) or thread (to get the text for a chat)"}` otherwise; an empty
+`session=` counts as present).
+
+- `200 {"text": "<transcript>"}` (`{"text": ""}` for silence). Nothing is
+  injected into any terminal and nothing is written to the thread or the
+  store.
+- `404 {"error": "not found"}`: chat is off (no chat on this hub, or the
+  single-person pilot switched it off), the thread does not exist, or the
+  caller may not see it by the chat visibility rule; the three answer
+  identically, and nothing is sent upstream.
+- `503` transcription not configured, `429` rate limited, `413` too large,
+  `502` upstream failure, `403` cross-origin, as in the terminal mode.
+
+The terminal mode (`?session=`) is unchanged, except that a request with
+neither parameter now answers 400 instead of 404. Tests
+(`internal/httpapi/chat_transcribe_test.go`, with the fake OpenAI
+transcriber): the text returned and only it; store writes, events, items
+and outbox unchanged; a teammate's request for root's thread answers
+byte-for-byte as a missing thread with no upstream call; both, neither and
+an empty `session=` refused; no Origin refused; chat off (a second person
+in the pilot, and a hub without chat) answers 404.
+
+### D. Chat only on machines selected for it
+
+`internal/httpapi/chat_machines.go`. The environment's
+`PAPAYA_CHAT_MACHINES` (comma-separated configured machine names) is a
+ceiling. The admin's selection is saved in the settings file
+(`chatMachines`, `chatMachinesChosen`) through `PUT /api/chat/machines`
+`{"machines": ["box", ...]}`: admin only, Origin required, a person with an
+approving session on an enrolled device, under the write side with the
+policy version raised first, audited (`chat.machines`). Refusals are coded:
+`needs_session`, `paused`, `worker`, `forbidden` (a member, no Origin, a
+malformed body), `unknown_machine` (400), `machine_not_allowed` (403: outside
+the ceiling). `GET /api/chat/machines` answers `{"machines": [saved
+selection], "selected": bool, "ceiling": [...] (when set), "configured":
+[{"name": "box", "chat": "allowed"|"not_allowed"}, ...]}`; PUT answers the
+same view.
+
+**Default, when neither is set (single-person pilot): no machine is
+allowed, except that an install with exactly one configured machine allows
+that one.** With the variable set and no selection saved, the variable's
+list is allowed; a saved selection is always capped by the variable. Names
+are matched to configured machines by the chat code's normalisation (name or
+full name, case and trailing dot ignored); only configured machines can be
+allowed. Enforcement: thread creation checks it on the configured machine
+the request names before anything is identified, dialled, written or
+claimed (403 `machine_not_allowed`, the words name the machine and the
+route); a host that is no configured machine's name (an address) is decided
+on the machine its identity resolves to (`canonicalTarget`: the chat code's
+canonical resolution, a tailnet identification, no SSH connection), before
+any connection is made; and again under the read side before the claim; the dispatch gate
+(every write and every launch of an existing thread) refuses a thread whose
+machine is no longer allowed with `ReasonMachineNotAllowed`, the path of a
+quarantined machine (the row undeliverable, the person told, no process
+started). Terminals are untouched. `agent.Machine` has a new field `chat`
+(`allowed` / `not_allowed`) in the shell's machine list.
+
+Tests (`internal/httpapi/chat_machines_test.go`, through the real handlers):
+the one-machine default; the several-machine default (all not allowed,
+creation refused with nothing written, no identification, no connection, no
+claim, no policy change; an unconfigured host refused); the environment
+ceiling (as the list, the route refused outside it, a saved selection
+capped); the route (no session, a member, no Origin, an unknown machine, a
+malformed body, each coded and changing nothing; success raises the policy
+once, saves resolved names once each, audits); a de-listed machine's thread
+refused at the dispatch and the launch question with the reason, and
+admitted again once re-allowed; the shell list values. End to end,
+`test/chatflow/hub_machines_test.go` `TestHubDelistedMachineRunsNoChat`: the
+one-machine default allows a thread; after `PUT {"machines": []}` a message
+starts no agent, its turn ends undeliverable with the reason and the person
+is told, a new thread is refused with `machine_not_allowed`, and GET shows
+the machine not allowed. The single-person test fixture now saves a
+selection of its three machines (`fixOpts.chatDefault` opts out), since the
+fail-closed default would otherwise refuse the existing tests' creations.
+
+Test infrastructure touched by A: `test/chatflow`'s `gatedClient` (a
+wrapper of the real runner client that holds writes) now forwards `Lease`.
+Without it the manager fell back to a lease that acquires per call, and
+the guard refused that acquisition under the gate (the start failed with
+`runner.ErrAcquireUnderGate` in `TestNoApprovalDispatchedAfterRetirement`):
+the guard working as intended against a wrapper that hid the lease.
