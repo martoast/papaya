@@ -833,7 +833,7 @@ func (k *chatSocket) startShell(sc scope) bool {
 	if err != nil {
 		return true
 	}
-	st := &shellState{seq: seq, gen: k.c.gen.Load(), policy: policy, known: map[string]int64{}}
+	st := &shellState{seq: seq, sent: seq, gen: k.c.gen.Load(), policy: policy, known: map[string]int64{}}
 	for _, t := range ts {
 		st.known[t.ID] = t.LastSeq
 	}
@@ -863,9 +863,23 @@ func (k *chatSocket) stopShell() {
 // shellState is what a sidebar poller knows.
 type shellState struct {
 	seq    int64            // the last event read
+	sent   int64            // the seq of the last shell frame sent (see frameSeq)
 	gen    int64            // the policy generation the list was made under
 	policy int64            // and the store's policy version
 	known  map[string]int64 // threads shown -> the LastSeq last sent
+}
+
+// frameSeq is the seq of the next shell frame on this subscription: at, the
+// event sequence the frame reflects, unless a frame at or past it was already
+// sent, then one past that. Every shell frame of a subscription thus carries
+// a seq strictly greater than the one before it (agent.ShellThreadFrame): a
+// removal, which has no event of its own (a deleted thread's events go with
+// it), never shares the seq of the update before it, and a row sent at its
+// thread's LastSeq after a policy change never goes back. The poll cursor
+// (seq) stays the store's event sequence; only frames are numbered here.
+func (st *shellState) frameSeq(at int64) int64 {
+	st.sent = max(at, st.sent+1)
+	return st.sent
 }
 
 func (k *chatSocket) pollShell(sw *shellWatch, st *shellState) {
@@ -917,7 +931,7 @@ func (k *chatSocket) pollOnce(st *shellState) bool {
 	for _, id := range gone {
 		if _, shown := st.known[id]; shown {
 			delete(st.known, id)
-			if !k.send(agent.ShellRemovedFrame{Type: agent.FrameShellRemoved, Seq: st.seq, ThreadID: id}) {
+			if !k.send(agent.ShellRemovedFrame{Type: agent.FrameShellRemoved, Seq: st.frameSeq(st.seq), ThreadID: id}) {
 				return false
 			}
 		}
@@ -937,7 +951,7 @@ func (k *chatSocket) pollOnce(st *shellState) bool {
 		for _, t := range ts {
 			st.known[t.ID] = t.LastSeq
 		}
-		return k.sendShell(agent.ShellSnapshotFrame{Type: agent.FrameShellSnapshot, Seq: seq, Threads: ts, Machines: k.s.machinesFor(k.req)}, gen)
+		return k.sendShell(agent.ShellSnapshotFrame{Type: agent.FrameShellSnapshot, Seq: st.frameSeq(seq), Threads: ts, Machines: k.s.machinesFor(k.req)}, gen)
 	}
 	if len(evs) == 0 {
 		return true
@@ -956,7 +970,7 @@ func (k *chatSocket) pollOnce(st *shellState) bool {
 			return true // the next poll reads these events again
 		}
 		if found && t.ArchivedAt == 0 {
-			if !k.sendShell(agent.ShellThreadFrame{Type: agent.FrameShellThread, Seq: last[id], Thread: t}, gen) {
+			if !k.sendShell(agent.ShellThreadFrame{Type: agent.FrameShellThread, Seq: st.frameSeq(last[id]), Thread: t}, gen) {
 				return false
 			}
 			st.known[id] = t.LastSeq
@@ -964,7 +978,7 @@ func (k *chatSocket) pollOnce(st *shellState) bool {
 		}
 		if _, shown := st.known[id]; shown {
 			delete(st.known, id)
-			if !k.send(agent.ShellRemovedFrame{Type: agent.FrameShellRemoved, Seq: last[id], ThreadID: id}) {
+			if !k.send(agent.ShellRemovedFrame{Type: agent.FrameShellRemoved, Seq: st.frameSeq(last[id]), ThreadID: id}) {
 				return false
 			}
 		}
@@ -989,7 +1003,7 @@ func (k *chatSocket) shellDiff(sc scope, st *shellState, gen int64) bool {
 	for id := range st.known {
 		if _, ok := now[id]; !ok {
 			delete(st.known, id)
-			if !k.send(agent.ShellRemovedFrame{Type: agent.FrameShellRemoved, Seq: st.seq, ThreadID: id}) {
+			if !k.send(agent.ShellRemovedFrame{Type: agent.FrameShellRemoved, Seq: st.frameSeq(st.seq), ThreadID: id}) {
 				return false
 			}
 		}
@@ -999,7 +1013,7 @@ func (k *chatSocket) shellDiff(sc scope, st *shellState, gen int64) bool {
 			continue
 		}
 		st.known[t.ID] = t.LastSeq
-		if !k.sendShell(agent.ShellThreadFrame{Type: agent.FrameShellThread, Seq: t.LastSeq, Thread: t}, gen) {
+		if !k.sendShell(agent.ShellThreadFrame{Type: agent.FrameShellThread, Seq: st.frameSeq(t.LastSeq), Thread: t}, gen) {
 			return false
 		}
 	}

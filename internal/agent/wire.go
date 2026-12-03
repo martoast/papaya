@@ -323,6 +323,15 @@ const (
 
 // ShellSnapshotFrame is the sidebar: every thread the caller may see (settled
 // ones beyond the newest 25 are paged separately) and the machines.
+//
+// The seq of the shell frames (snapshot, thread, removed) orders the frames of
+// one shell subscription: each is strictly greater than the seq of the shell
+// frame before it on that subscription, so a page that drops frames at or
+// below the last seq it applied drops only repeats. It follows the hub's event
+// sequence (a row sent after an event carries at least that event's seq) but
+// is not a thread's LastSeq and not a replay cursor: a removal has no event of
+// its own and takes one past the previous frame. A snapshot replaces the list
+// whatever its seq, and every shell.subscribe starts with one.
 type ShellSnapshotFrame struct {
 	Type     string    `json:"type"` // FrameShellSnapshot
 	Seq      int64     `json:"seq"`
