@@ -184,6 +184,27 @@ function DeletingRow({ row, slim = false }) {
   )
 }
 
+// Loading on intent (T3 useThreadIntentPrefetch): a hover that rests 150 ms,
+// or a press, starts the thread's load before it opens.
+const HOVER_PREFETCH_MS = 150
+function intent(row, act, rowProps) {
+  let timer = 0
+  return {
+    ...rowProps,
+    onPointerEnter: (e) => {
+      if (e.pointerType !== 'mouse') return
+      clearTimeout(timer)
+      timer = setTimeout(() => act.prefetch?.(row), HOVER_PREFETCH_MS)
+    },
+    onPointerLeave: () => clearTimeout(timer),
+    onPointerDown: (e) => {
+      clearTimeout(timer)
+      act.prefetch?.(row)
+      rowProps.onPointerDown?.(e)
+    },
+  }
+}
+
 function ChatRow({ row, selected, onOpen, now, act }) {
   if (row.deleting) return <DeletingRow row={row} />
   const a = chatActions(row, act)
@@ -199,7 +220,7 @@ function ChatRow({ row, selected, onOpen, now, act }) {
           data-dim={row.dim && !selected ? 'true' : undefined}
           aria-current={selected ? 'page' : undefined}
           onClick={() => onOpen(row.id)}
-          {...rowProps}
+          {...intent(row, act, rowProps)}
         >
           <span class="nav-line nav-line-1">
             <span class="nav-project">
@@ -332,6 +353,7 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
     markUnread: (row) => actions.markUnread?.(row.id),
     del: actions.canDelete?.() === true ? (row) => tried(actions.del?.(row.id), (r) => say(r?.pending ? `Deleting “${row.title}”${r.machine ? ` · waiting for ${r.machine}` : ''}.` : `Deleted “${row.title}”.`)) : null,
     terminal: actions.terminal ? (row) => actions.terminal(row.id) : null,
+    prefetch: (row) => actions.prefetch?.(row.id),
   }
   const now = Date.now()
   const deleting = (t) => !!actions.isDeleting?.(t.id)

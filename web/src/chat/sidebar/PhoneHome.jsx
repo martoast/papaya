@@ -112,6 +112,7 @@ function PhoneRow({ row, now, onOpen, act, openRow, setOpenRow, onMenu, renaming
   const onPointerDown = (e) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return
     swallow.current = false
+    act.prefetch?.(row) // the load starts with the press, before the page opens
     const start = isOpen ? -ACTION_W : 0
     drag.current = { x0: e.clientX, y0: e.clientY, start, dx: start, moved: false, horizontal: null, id: e.pointerId }
     drag.current.timer = setTimeout(() => {
@@ -379,6 +380,7 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
     markUnread: (row) => actions.markUnread?.(row.id),
     del: actions.canDelete?.() === true ? (row) => tried(actions.del?.(row.id), (r) => say(r?.pending ? `Deleting${r.machine ? ` · waiting for ${r.machine}` : ''}` : 'Deleted')) : null,
     terminal: actions.terminal ? (row) => actions.terminal(row.id) : null,
+    prefetch: (row) => actions.prefetch?.(row.id),
   }
   const now = Date.now()
   const deleting = (t) => !!actions.isDeleting?.(t.id)

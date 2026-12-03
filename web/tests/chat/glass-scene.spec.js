@@ -35,4 +35,6 @@ test('a scene shows through the list and the chat', async ({ page }) => {
   await page.locator('.ph-row', { hasText: 'Release notes' }).tap()
   await page.waitForTimeout(1200)
   await page.screenshot({ path: 'test-results/glass/chat-390.png' })
+  // The dev server keeps the owner's theme: put it back for the specs after this one.
+  await page.evaluate(() => fetch('/api/themes/active', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'default' }) }))
 })

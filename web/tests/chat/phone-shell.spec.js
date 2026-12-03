@@ -14,6 +14,8 @@ async function clean(page) {
     const sessions = await fetch('/api/sessions').then((r) => r.json())
     await Promise.all(sessions.map((s) => fetch(`/api/sessions/${s.id}`, { method: 'DELETE' })))
     localStorage.clear()
+    // The default theme (no scene), whatever an earlier spec left.
+    await fetch('/api/themes/active', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'default' }) })
   })
 }
 

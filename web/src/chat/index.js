@@ -118,6 +118,45 @@ export function chatPage(socket) {
   return entry
 }
 
+/**
+ * A view of the store for one chat page that can be paused: while its page is
+ * hidden, change notifications are held (the state itself keeps updating) and
+ * delivered once when it is shown, so a hidden page does no rendering.
+ */
+function pausable(store) {
+  let paused = false
+  const pending = new Set()
+  const view = Object.create(store)
+  const wrap = (fn) => () => {
+    if (paused) pending.add(fn)
+    else fn()
+  }
+  view.subscribe = (threadId, fn) => store.subscribe(threadId, wrap(fn))
+  view.subscribeShell = (fn) => store.subscribeShell(wrap(fn))
+  view.pause = () => {
+    paused = true
+  }
+  view.resume = () => {
+    if (!paused) return
+    paused = false
+    const due = [...pending]
+    pending.clear()
+    for (const fn of due) fn()
+  }
+  return view
+}
+
+/**
+ * Starts loading a thread on intent (a press, a hover), before its page
+ * opens, and lets go after `ms` unless the page has taken it by then (T3:
+ * startOpeningEnvironmentThread, useThreadIntentPrefetch).
+ */
+export function prefetchThread(socket, threadId, ms = 3000) {
+  const entry = holdings(attach(socket), socket)
+  entry.hold(threadId)
+  setTimeout(() => entry.release(threadId), ms)
+}
+
 /** How many threads left behind keep their state for a quick way back. */
 export const KEEP_RECENT = 8
 
@@ -159,7 +198,8 @@ function holdings(entry, socket) {
  */
 export function mountChat(container, { socket, threadId, loadItem = fetchItem, loadHistory = fetchHistory, openThread = null, navOutside = false, onHome = null, menu = null, terminal = null }) {
   const entry = holdings(attach(socket), socket)
-  const { store, outbox, drafts, requestsUi, connection } = entry
+  const { outbox, drafts, requestsUi, connection } = entry
+  const store = pausable(entry.store)
   if (!entry.shell) {
     entry.shell = true
     socket.subscribeShell(() => store.selectShell().seq ?? undefined)
@@ -206,6 +246,9 @@ export function mountChat(container, { socket, threadId, loadItem = fetchItem, l
     if (current) release(current)
     current = null
   }
+  /** A hidden page holds its rendering; shown, it catches up at once. */
+  unmount.pause = () => store.pause()
+  unmount.resume = () => store.resume()
   /** Re-creates the view (subscriptions and store kept), as a navigation would. */
   unmount.remount = () => {
     if (!mounted) return
