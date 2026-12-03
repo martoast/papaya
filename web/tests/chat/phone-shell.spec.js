@@ -95,6 +95,35 @@ test.describe('phone', () => {
   })
 })
 
+test.describe('glass over a theme scene', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+  test('with a scene on, the list and the chat are frosted glass and the stack is see-through; without one they are solid', async ({ page }) => {
+    await clean(page)
+    await liveHub(page, { threads: threads() })
+    await page.goto('/')
+    await expect(page.locator('#side .ph-row').first()).toBeVisible()
+    const look = () =>
+      page.evaluate(() => {
+        const side = getComputedStyle(document.querySelector('.side'))
+        const host = document.querySelector('.chat-host[data-active="true"]')
+        return {
+          side: side.backdropFilter || side.webkitBackdropFilter || 'none',
+          sideAlpha: side.backgroundColor,
+          host: host ? getComputedStyle(host).backdropFilter : null,
+          stack: getComputedStyle(document.getElementById('stack')).backgroundColor,
+        }
+      })
+    expect((await look()).side).toBe('none')
+    await page.evaluate(() => (document.documentElement.dataset.backdrop = 'on'))
+    const home = await look()
+    expect(home.side).toContain('blur')
+    expect(home.stack).toBe('rgba(0, 0, 0, 0)')
+    await page.locator('#side .ph-row', { hasText: 'Alpha' }).tap()
+    await expect(page.locator('.chat-host[data-active="true"]')).toBeVisible()
+    expect((await look()).host).toContain('blur')
+  })
+})
+
 test('desktop keeps the plain page with chat off and its empty state with chat on', async ({ page }) => {
   await clean(page)
   const { deleteThread, ...hello } = HELLO

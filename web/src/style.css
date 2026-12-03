@@ -517,8 +517,7 @@ body[data-nav='side']:not([data-view='main'][data-main='terminal']) #clipboard-p
 }
 
 /* A phone with chat on is full-bleed on the screen colour, as T3's phone app
-   (18.1, 18.2): no warm glow, no inset glass card, no living scene behind the
-   list or a chat (a scene stays behind a terminal); the page keeps clear of
+   (18.1, 18.2): no warm glow, no inset glass card; the page keeps clear of
    the status bar, the notch and the home indicator itself. */
 @media (max-width: 767px) {
   html[data-chat='on'] #ambient {
@@ -533,12 +532,45 @@ body[data-nav='side']:not([data-view='main'][data-main='terminal']) #clipboard-p
     border-radius: 0;
     box-shadow: none;
   }
-  html[data-chat='on'] body:not([data-view='main'][data-main='terminal']) #scene {
-    display: none;
-  }
   /* The old empty state (and its "Still running" list) never sits behind the
      chat list on a phone. */
   html[data-chat='on'] #empty-state {
     display: none !important;
+  }
+}
+
+/* A theme's scene behind the chat (the owner): with a scene on, the panels
+   are frosted glass, translucent with a blur, so the theme shows through and
+   the text stays readable; without one they stay solid. Desktop and phone. */
+html[data-chat='on'][data-backdrop='on'] body[data-nav='side']:not([data-main='terminal']) #stack,
+html[data-chat='on'][data-backdrop='on'] body[data-nav='side'][data-view='home'] #stack {
+  background: transparent;
+}
+html[data-chat='on'][data-backdrop='on'] .chat-host,
+html[data-chat='on'][data-backdrop='on'] .side {
+  background-color: color-mix(in srgb, var(--color-surface-0, #08090d) 58%, transparent);
+  -webkit-backdrop-filter: blur(22px) saturate(1.4);
+  backdrop-filter: blur(22px) saturate(1.4);
+}
+html[data-chat='on'][data-backdrop='on'] .ph,
+html[data-chat='on'][data-backdrop='on'] .ph-row,
+html[data-chat='on'][data-backdrop='on'] .ph-term-close {
+  background: transparent;
+}
+html[data-chat='on'][data-backdrop='on'] .nav-scroll::before,
+html[data-chat='on'][data-backdrop='on'] .nav-scroll::after {
+  background: none;
+}
+/* A row's swipe actions are under it: with a see-through row they show only
+   while it is being swiped or is open. */
+html[data-chat='on'][data-backdrop='on'] .ph-li:not([data-open]):not([data-swiping]) .ph-actions {
+  visibility: hidden;
+}
+@media (prefers-reduced-transparency: reduce) {
+  html[data-chat='on'][data-backdrop='on'] .chat-host,
+  html[data-chat='on'][data-backdrop='on'] .side {
+    background-color: var(--color-surface-0, #08090d);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
   }
 }
