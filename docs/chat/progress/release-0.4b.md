@@ -236,8 +236,8 @@ Failures met on the way, both fixed and committed:
 - One full run showed a data race in `test/chatflow`
   `TestHubRevokedLaunchStartsNoAgent`: a hub restart's `hub.New` wrote
   `sshx.Pool.OnDeath` while an earlier connection's watcher read it
-  (unrelated to this branch's changes; it reproduces on the base's code
-  paths). The watcher now reads the hook under the pool's lock and
+  (this branch does not change the code involved; not reproduced on the base,
+  where it was not tried). The watcher now reads the hook under the pool's lock and
   `hub.New` sets it with `Pool.SetOnDeath` (`d4724e4`); that test 5 times
   under -race and both packages clean afterwards.
 - One full run failed `TestDeleteWaitsForASurvivingDescendant` and the first
