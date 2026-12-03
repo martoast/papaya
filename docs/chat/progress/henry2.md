@@ -452,6 +452,8 @@ The contract: the Ack of a forced `run.interrupt` means only "accepted for that 
 | After "already ended" the hub puts the thread back to running, but the composer stayed in its stopping stage. | Leaving `stopping` for another active status ends the stage, with the 500 ms guard; Stop is offered again. | `force-stop.spec.js`, run 2 |
 | A Force stop refused after the 15 s notice left a disabled "Stopping…" without its timer. | The stage stays, with its timer, and offers nothing more until the process ends. The hub's words are shown. | `force-stop.spec.js`, run 3 |
 
+Sol's review of a5d0fdf (blocking, fixed): a plain Stop's item is completed when the stop is asked for, so its row now says "Stop requested" ("Stop requested by …"), never "Stopped". The run's own end says it stopped ("You stopped after …"). `force-stop.spec.js` checks the row after the completed plain item and before the exit or Force stop: "Stop requested", the run's work still live and unfolded, and no row saying stopped.
+
 New fixture `12-force-stop.json` (generated in the hub's shapes and item ids) holds three runs: accepted, then the exit; accepted, then "that process already ended"; accepted, then the unconfirmed notice at 15 s and the exit at 25 s. `force-stop.spec.js` walks all three with Playwright's clock, and `replay.test.js` checks the final state.
 
 ## chat-ui-4: not sent (a queued message or an answer whose session ended first)
