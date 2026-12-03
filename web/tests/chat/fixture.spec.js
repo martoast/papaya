@@ -41,7 +41,9 @@ test('05-attachments-xss-agent-message: HTML from the agent is text, never marku
   await expect(chat).toContainText('<script>alert(1)</script>')
   await expect(chat).toContainText('<img src=x onerror=alert(2)>')
   expect(await page.evaluate(() => document.querySelectorAll('.chat script, .chat img[onerror]').length)).toBe(0)
-  expect(await page.evaluate(() => document.querySelectorAll('.chat img, .chat a[href^="javascript:"]').length)).toBe(0)
+  // The only images are the message's own attachment thumbnails, served by the hub.
+  expect(await page.evaluate(() => [...document.querySelectorAll('.chat img')].map((i) => i.getAttribute('src')))).toEqual(['/api/attachments/a_1'])
+  expect(await page.evaluate(() => document.querySelectorAll('.chat a[href^="javascript:"]').length)).toBe(0)
   // A message from another agent is one folded line naming the sender.
   await expect(chat.locator('.chat-row[data-sender="agent"] .chat-mail-who')).toHaveText('Atlas → Robin')
   expect(await page.evaluate(() => window.papayaChatMock.mismatches.length)).toBe(0)

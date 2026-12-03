@@ -4,6 +4,7 @@
 // buttons and keys come in U5.
 
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
+import { createPortal } from 'preact/compat'
 import { Markdown } from '../markdown/Markdown.jsx'
 import { formatElapsed } from '../helpers/tick.js'
 import { Elapsed, Spinner, Toggle, WithBody } from './bits.jsx'
@@ -34,17 +35,61 @@ const clockTime = (ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit',
 
 const FOLD_AT_REM = 22 // folds only when it at least doubles what is shown (14.3)
 
+// A message's attachments (T3): images as thumbnails (tap: full screen),
+// files as chips that open the file. The bytes come from the hub
+// (GET /api/attachments/{id}), to whoever may see the chat.
+const attachmentUrl = (a) => `/api/attachments/${encodeURIComponent(str(a?.id))}`
+
+function Viewer({ image, onClose }) {
+  const close = useRef(null)
+  useLayoutEffect(() => close.current?.focus(), [])
+  return createPortal(
+    <div class="chat-viewer" role="dialog" aria-modal="true" aria-label={str(image.name) || 'Image'} onClick={onClose} onKeyDown={(e) => e.key === 'Escape' && onClose()}>
+      <img class="chat-viewer-img" src={attachmentUrl(image)} alt={str(image.name)} />
+      <button type="button" class="chat-viewer-close" ref={close} aria-label="Close" onClick={onClose}>
+        ×
+      </button>
+    </div>,
+    document.body,
+  )
+}
+
 function Attachments({ list }) {
+  const [shown, setShown] = useState(null)
   if (!Array.isArray(list) || !list.length) return null
+  const images = list.filter((a) => a?.kind === 'image' && a?.id)
+  const files = list.filter((a) => !(a?.kind === 'image' && a?.id))
   return (
-    <ul class="chat-attachments">
-      {list.map((a, i) => (
-        <li key={a?.id ?? i} class="chat-chip" title={str(a?.name)}>
-          <span class="chat-chip-name">{str(a?.name) || 'file'}</span>
-          {a?.size ? <span class="chat-chip-size">{size(a.size)}</span> : null}
-        </li>
-      ))}
-    </ul>
+    <>
+      {images.length ? (
+        <ul class="chat-attach-images">
+          {images.map((a) => (
+            <li key={a.id}>
+              <button type="button" class="chat-attach-image" aria-label={`Open ${str(a.name) || 'image'}`} onClick={() => setShown(a)}>
+                <img src={attachmentUrl(a)} alt={str(a.name)} loading="lazy" decoding="async" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {files.length ? (
+        <ul class="chat-attachments">
+          {files.map((a, i) => (
+            <li key={a?.id ?? i} class="chat-chip" title={str(a?.name)}>
+              {a?.id ? (
+                <a class="chat-chip-name" href={attachmentUrl(a)} target="_blank" rel="noopener noreferrer">
+                  {str(a?.name) || 'file'}
+                </a>
+              ) : (
+                <span class="chat-chip-name">{str(a?.name) || 'file'}</span>
+              )}
+              {a?.size ? <span class="chat-chip-size">{size(a.size)}</span> : null}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {shown ? <Viewer image={shown} onClose={() => setShown(null)} /> : null}
+    </>
   )
 }
 
