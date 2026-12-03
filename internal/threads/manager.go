@@ -127,6 +127,23 @@ type Config struct {
 	// the manager's locks while it waits, and a transition must not wait on
 	// the manager while it holds the gate.
 	DispatchGate func(ctx context.Context, d DispatchInfo) (release func(), ok bool, reason string)
+	// IdleCloseAfter is how long a thread's agent process may sit idle
+	// before it is closed (idle.go); the next message resumes the session
+	// in a new process. Zero means 2 minutes; a negative value never closes
+	// an idle process. The timers are made with NewTimer.
+	IdleCloseAfter time.Duration
+	// Machine, when set, is what the hub knows now about a machine, by the
+	// verified identity key a thread runs on (agent.Thread.Machine): its
+	// configured display name and whether it is quarantined. The manager
+	// has no other way to learn it: the machines are the hub's
+	// (internal/httpapi). It is called when a thread is created and by
+	// RefreshMachines; it must not wait on the manager.
+	Machine func(machine string) MachineState
+	// ReleaseThread, when set, releases what the hub keeps for a thread
+	// being deleted (its machine-account claim), just before the thread
+	// leaves the store (delete.go). It must be safe to repeat, and must not
+	// wait on the manager.
+	ReleaseThread func(ctx context.Context, t agent.Thread) error
 }
 
 // DispatchInfo is what the dispatch gate is asked about: one outbox row at
@@ -222,8 +239,11 @@ type Manager struct {
 
 	mu     sync.Mutex
 	actors map[string]*actor
-	closed bool
-	wg     sync.WaitGroup // one per actor goroutine
+	// deleting are the threads being deleted, each with a channel closed
+	// when its deletion ends (delete.go). No actor starts for one.
+	deleting map[string]chan struct{}
+	closed   bool
+	wg       sync.WaitGroup // one per actor goroutine and resumed deletion
 
 	// Test seams around the last handoff of an outbox row to Conn.Write; nil
 	// in production. beforeHandoff runs on the sender goroutine just before
@@ -258,8 +278,11 @@ func New(cfg Config) *Manager {
 	if cfg.NewTimer == nil {
 		cfg.NewTimer = func(d time.Duration) Timer { return sysTimer{time.NewTimer(d)} }
 	}
+	if cfg.IdleCloseAfter == 0 {
+		cfg.IdleCloseAfter = defaultIdleCloseAfter
+	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Manager{cfg: cfg, ctx: ctx, cancel: cancel, actors: map[string]*actor{}}
+	return &Manager{cfg: cfg, ctx: ctx, cancel: cancel, actors: map[string]*actor{}, deleting: map[string]chan struct{}{}}
 }
 
 // Close stops every thread actor and waits for all of their goroutines.
@@ -276,14 +299,24 @@ func (m *Manager) now() int64 { return m.cfg.Now() }
 
 // Resume starts the actor of every thread that was working when the hub
 // stopped: an active status, or agent lines still waiting in the outbox. Each
-// reattaches to its runner and replays the log (01 "Failure cases").
+// reattaches to its runner and replays the log (01 "Failure cases"). So does
+// an idle thread whose agent process may still run, while idle close is on:
+// that process is closed once its idle time, counted from the last activity
+// stored, has passed (idle.go).
 func (m *Manager) Resume(ctx context.Context) error {
 	ts, err := m.cfg.Store.ListThreads(ctx, store.ThreadFilter{IncludeArchived: true, IncludeSettled: true})
 	if err != nil {
 		return fmt.Errorf("threads: list threads: %w", err)
 	}
+	// Deletions a previous hub left under way are completed.
+	m.resumeDeletions(ts)
 	for _, t := range ts {
-		working := activeStatus(t.Status)
+		if t.DeletingAt != 0 {
+			continue
+		}
+		// An idle agent is closed once its time has passed, a settled one at
+		// once (idle.go): both need their actor.
+		working := activeStatus(t.Status) || (t.RunnerProc != "" && (m.cfg.IdleCloseAfter > 0 || t.SettledAt != 0))
 		if !working {
 			rows, err := m.cfg.Store.PendingOutbox(ctx, t.ID)
 			if err != nil {
@@ -347,6 +380,11 @@ func (m *Manager) CreateThread(ctx context.Context, caller agent.Caller, spec Th
 		Account: spec.Account, Model: spec.Model, PermMode: mode,
 		NativeSessionID: ad.NewSessionID(), Status: agent.ThreadIdle, CreatedAt: now, UpdatedAt: now,
 	}
+	if m.cfg.Machine != nil {
+		// A quarantined machine never gets a thread (the hub refuses it
+		// first), so only its name is taken here.
+		t.MachineName = m.cfg.Machine(spec.Machine).Name
+	}
 	if err := m.cfg.Store.CreateThread(ctx, t); err != nil {
 		if errors.Is(err, store.ErrConflict) {
 			return agent.Thread{}, fmt.Errorf("%w: %v", ErrInvalid, err)
@@ -404,7 +442,8 @@ func (m *Manager) Do(ctx context.Context, caller agent.Caller, cmd agent.ClientC
 		return nack(cmd, CodeInvalid, err.Error())
 	}
 	switch cmd.Type {
-	case agent.CmdMessageSend, agent.CmdRunInterrupt, agent.CmdRequestRespond, agent.CmdThreadSet:
+	case agent.CmdMessageSend, agent.CmdRunInterrupt, agent.CmdRequestRespond, agent.CmdThreadSet,
+		agent.CmdThreadSettle, agent.CmdThreadUnsettle:
 	case agent.CmdQueueEdit:
 		return nack(cmd, CodeInvalid, "queue editing is not available yet")
 	default:
@@ -527,6 +566,9 @@ func (m *Manager) actorFor(t agent.Thread) (*actor, error) {
 	defer m.mu.Unlock()
 	if m.closed {
 		return nil, ErrClosed
+	}
+	if _, ok := m.deleting[t.ID]; ok || t.DeletingAt != 0 {
+		return nil, ErrNotFound // being deleted: it takes nothing more
 	}
 	if a, ok := m.actors[t.ID]; ok {
 		return a, nil

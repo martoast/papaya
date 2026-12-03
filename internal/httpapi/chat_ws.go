@@ -104,6 +104,10 @@ type chatSocket struct {
 	// shellResync asks the sidebar poller for a fresh snapshot: the writer
 	// dropped a sidebar frame authorised under an older policy.
 	shellResync atomic.Bool
+	// removed are threads deleted since the sidebar poller last looked
+	// (Chat.threadRemoved).
+	removedMu sync.Mutex
+	removed   []string
 	// nudge asks watchApproval for a rebuild now (Chat.nudgeNode).
 	nudge chan struct{}
 }
@@ -904,6 +908,18 @@ func (k *chatSocket) pollOnce(st *shellState) bool {
 		st.gen, st.policy = gen, policy
 		if !k.shellDiff(sc, st, gen) {
 			return false
+		}
+	}
+	k.removedMu.Lock()
+	gone := k.removed
+	k.removed = nil
+	k.removedMu.Unlock()
+	for _, id := range gone {
+		if _, shown := st.known[id]; shown {
+			delete(st.known, id)
+			if !k.send(agent.ShellRemovedFrame{Type: agent.FrameShellRemoved, Seq: st.seq, ThreadID: id}) {
+				return false
+			}
 		}
 	}
 	evs, outcome, err := db.ListEventsAfter(k.ctx, "", st.seq, 512, 1<<20)

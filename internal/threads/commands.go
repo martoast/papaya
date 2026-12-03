@@ -300,7 +300,7 @@ func alreadyAnswered(cmd agent.ClientCommand, req agent.Request) agent.Ack {
 }
 
 func (a *actor) decide(c cmdMsg, b *batch) agent.Ack {
-	if a.foreignLog && c.cmd.Type != agent.CmdThreadSet {
+	if a.foreignLog && c.cmd.Type != agent.CmdThreadSet && c.cmd.Type != agent.CmdThreadSettle && c.cmd.Type != agent.CmdThreadUnsettle {
 		return nack(c.cmd, CodeConflict, msgLogReplaced)
 	}
 	switch c.cmd.Type {
@@ -312,6 +312,8 @@ func (a *actor) decide(c cmdMsg, b *batch) agent.Ack {
 		return a.decideRespond(c, b)
 	case agent.CmdThreadSet:
 		return a.decideSet(c, b)
+	case agent.CmdThreadSettle, agent.CmdThreadUnsettle:
+		return a.decideSettle(c, b)
 	}
 	return nack(c.cmd, CodeInvalid, c.cmd.Type+" is not a command for Do")
 }
@@ -373,8 +375,37 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 		}
 		ack.RunID, ack.ItemID = runID, itemID
 	}
+	// A message accepted in the thread answers for one that was not sent:
+	// the person has seen it and sent again (agent.AttentionNotSent).
+	b.unattend(agent.AttentionNotSent)
+	// A message to a settled thread brings it back.
+	b.t.SettledAt = 0
 	b.audit = append(b.audit, auditOf(c.caller, a.thread, b.now, cmd.Type, ack.RunID))
 	return ack
+}
+
+// msgSettleBusy refuses to settle a thread that still has work.
+const msgSettleBusy = "the thread is working, has messages waiting or a question open: stop it first"
+
+// decideSettle settles or unsettles the thread (agent.Thread.SettledAt). A
+// thread is settled only with nothing working, queued or waiting for an
+// answer; its agent, idle by then, is closed at once (idle.go). Settling a
+// settled thread, or unsettling one that is not, changes nothing and is
+// answered ok.
+func (a *actor) decideSettle(c cmdMsg, b *batch) agent.Ack {
+	cmd := c.cmd
+	if cmd.Type == agent.CmdThreadUnsettle {
+		b.t.SettledAt = 0
+	} else {
+		if b.t.ActiveRunID != "" || len(b.queued()) > 0 || b.t.PendingRequestID != "" {
+			return nack(cmd, CodeConflict, msgSettleBusy)
+		}
+		if b.t.SettledAt == 0 {
+			b.t.SettledAt = b.now
+		}
+	}
+	b.audit = append(b.audit, auditOf(c.caller, a.thread, b.now, cmd.Type, a.id))
+	return agent.Ack{OK: true}
 }
 
 // decideInterrupt asks the agent to stop the active run. The run ends when

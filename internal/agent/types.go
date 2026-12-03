@@ -71,7 +71,14 @@ type Thread struct {
 	Name    string `json:"name,omitempty"`  // set = a named agent, addressable by others
 	Title   string `json:"title,omitempty"` // generated
 	Machine string `json:"machine"`
-	SSHUser string `json:"sshUser"`
+	// MachineName is the machine's display name as configured on the hub,
+	// for the sidebar. Machine stays the verified identity key and is what
+	// the thread runs on; this is only ever shown. It is resolved when the
+	// thread is created and refreshed when the machine is renamed or
+	// verified again; a machine no longer configured keeps the last name
+	// known. Empty when the hub never knew one.
+	MachineName string `json:"machineName,omitempty"`
+	SSHUser     string `json:"sshUser"`
 
 	Cwd          string `json:"cwd"`
 	WorktreePath string `json:"worktreePath,omitempty"`
@@ -97,6 +104,22 @@ type Thread struct {
 	LimitResetAt     int64        `json:"limitResetAt,omitempty"`
 	Offline          bool         `json:"offline,omitempty"` // machine unreachable; Status keeps its last value
 
+	// ActiveRunStartedAt is when the active run began running (its
+	// Run.StartedAt: the agent took it up, not when it was queued), so the
+	// sidebar can count "Working 2m 14s" itself. 0 while no run is active
+	// or the active one has not begun running yet.
+	ActiveRunStartedAt int64 `json:"activeRunStartedAt,omitempty"`
+	// LastRunStatus and LastRunEndedAt describe the most recently finished
+	// run (completed, interrupted, failed or cancelled; Run.CompletedAt),
+	// so the sidebar can show "Done" only for a run that completed, and
+	// "Failed". Empty and 0 until a run has finished.
+	LastRunStatus  RunStatus `json:"lastRunStatus,omitempty"`
+	LastRunEndedAt int64     `json:"lastRunEndedAt,omitempty"`
+	// Attention is a condition the person must see on the thread's row that
+	// is not a run status; the zero value (left out of the JSON) when there
+	// is none. The hub sets and clears it (Attention*).
+	Attention Attention `json:"attention,omitzero"`
+
 	LastSeq   int64 `json:"lastSeq"`
 	RunnerSeq int64 `json:"-"`
 	// AttachGen is the last writer generation given to the runner. Stored, so
@@ -106,13 +129,24 @@ type Thread struct {
 	// runner that answers with another log id has lost or replaced the log,
 	// and its sequence numbers mean nothing against the stored ones.
 	RunnerLogID string `json:"-"`
+	// RunnerProc is the agent process the applied runner log last showed
+	// running ("" when none). Stored, never announced: after a hub restart
+	// it tells which idle threads may still hold an agent process, so they
+	// are reattached and idle-closed (threads/idle.go).
+	RunnerProc string `json:"-"`
+	// DeletingAt is when the thread's deletion began (unix ms; 0: not being
+	// deleted). Stored, never announced: from then on the thread takes no
+	// command or subscription, and a hub that stops before the deletion
+	// ends completes it at its next start (threads/delete.go).
+	DeletingAt int64 `json:"-"`
 
 	ContextTokens int `json:"contextTokens,omitempty"`
 	ContextWindow int `json:"contextWindow,omitempty"`
 
 	ParentThreadID string `json:"parentThreadId,omitempty"`
 	LastLine       string `json:"lastLine,omitempty"` // newest visible text, for the sidebar
-	QueuedCount    int    `json:"queuedCount,omitempty"`
+	// QueuedCount is how many runs wait behind the active one.
+	QueuedCount int `json:"queuedCount,omitempty"`
 
 	PinnedAt   int64 `json:"pinnedAt,omitempty"`
 	SettledAt  int64 `json:"settledAt,omitempty"`
@@ -120,6 +154,29 @@ type Thread struct {
 	CreatedAt  int64 `json:"createdAt"`
 	UpdatedAt  int64 `json:"updatedAt"`
 }
+
+// Attention is something about a thread the person must act on.
+type Attention struct {
+	Kind string `json:"kind"` // one of the Attention* kinds
+	Text string `json:"text"` // one short sentence a person can act on
+}
+
+// Attention kinds: a closed set. One shows at a time; quarantined goes over
+// the others.
+const (
+	// AttentionQuarantined: the thread's machine is quarantined (its
+	// identity could not be confirmed, or changed). Cleared when the
+	// machine is verified again.
+	AttentionQuarantined = "quarantined"
+	// AttentionNotReady: the agent could not be started on the machine
+	// (its launch was refused, or starting failed too often in a row; the
+	// text says what to fix). Cleared when an agent process starts.
+	AttentionNotReady = "not_ready"
+	// AttentionNotSent: a message or an approval answer of this thread was
+	// withdrawn before it was sent. Cleared by the next message sent in the
+	// thread that is accepted.
+	AttentionNotSent = "not_sent"
+)
 
 // RunStatus is the life of one user message.
 type RunStatus string

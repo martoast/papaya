@@ -27,6 +27,8 @@ func TestClientCommandValidate(t *testing.T) {
 		{Type: CmdQueueEdit, ClientID: "c", RunID: "r", Op: "cancel"},
 		{Type: CmdOutputSubscribe, ItemID: "i"},
 		{Type: CmdCommandStatus, ClientID: "c"},
+		{Type: CmdThreadSettle, ClientID: "c", ThreadID: "t"},
+		{Type: CmdThreadUnsettle, ClientID: "c", ThreadID: "t"},
 	}
 	for _, c := range ok {
 		if err := c.Validate(); err != nil {
@@ -55,6 +57,9 @@ func TestClientCommandValidate(t *testing.T) {
 		"output subscribe no item":   {Type: CmdOutputSubscribe},
 		"subscribe without thread":   {Type: CmdThreadSubscribe},
 		"status without a client id": {Type: CmdCommandStatus},
+		"settle without clientId":    {Type: CmdThreadSettle, ThreadID: "t"},
+		"settle without thread":      {Type: CmdThreadSettle, ClientID: "c"},
+		"unsettle without thread":    {Type: CmdThreadUnsettle, ClientID: "c"},
 	}
 	for name, c := range bad {
 		if err := c.Validate(); !errors.Is(err, ErrInvalidCommand) {
@@ -202,6 +207,35 @@ func checkFixture(raw []byte) []string {
 	checkThread := func(i int, th Thread) {
 		if th.ID == "" || th.Owner == "" || th.Machine == "" || th.Agent == "" || th.Status == "" || th.PermMode == "" {
 			bad("frame %d: thread missing id, owner, machine, agent, status or permMode", i)
+		}
+		// The sidebar's status slot is driven by these, so they must agree
+		// with each other (they come from the same runs on the hub).
+		if th.ActiveRunStartedAt != 0 && th.ActiveRunID == "" {
+			bad("frame %d: thread %q has activeRunStartedAt without an active run", i, th.ID)
+		}
+		switch th.LastRunStatus {
+		case "":
+			if th.LastRunEndedAt != 0 {
+				bad("frame %d: thread %q has lastRunEndedAt without lastRunStatus", i, th.ID)
+			}
+		case RunCompleted, RunInterrupted, RunFailed, RunCancelled:
+			if th.LastRunEndedAt == 0 {
+				bad("frame %d: thread %q has lastRunStatus without lastRunEndedAt", i, th.ID)
+			}
+		default:
+			bad("frame %d: thread %q: lastRunStatus %q is not a finished run's status", i, th.ID, th.LastRunStatus)
+		}
+		switch th.Attention.Kind {
+		case "":
+			if th.Attention.Text != "" {
+				bad("frame %d: thread %q has attention text without a kind", i, th.ID)
+			}
+		case AttentionQuarantined, AttentionNotReady, AttentionNotSent:
+			if th.Attention.Text == "" {
+				bad("frame %d: thread %q has attention %q without a text", i, th.ID, th.Attention.Kind)
+			}
+		default:
+			bad("frame %d: thread %q: attention kind %q is not in the contract", i, th.ID, th.Attention.Kind)
 		}
 	}
 	var lastSeq, lastAt int64
@@ -428,6 +462,13 @@ func TestFixtureCheckerRejects(t *testing.T) {
 		"expected command with the old scope": wrap(`{"type":"_expect","command":{"type":"request.respond","clientId":"c","requestId":"q","decision":"allow","scope":"once"}}`),
 		"stream frame without a rev":          wrap(`{"type":"thread.stream","threadId":"t","itemId":"i","itemType":"assistant_message","pos":1,"text":"x"}`),
 		"synced without a sequence":           wrap(`{"type":"thread.synced","threadId":"t"}`),
+		"working time without a run":          wrap(ev(1, "thread", strings.Replace(th, `"status":"idle"`, `"status":"idle","activeRunStartedAt":5`, 1))),
+		"last run still running":              wrap(ev(1, "thread", strings.Replace(th, `"status":"idle"`, `"status":"idle","lastRunStatus":"running","lastRunEndedAt":5`, 1))),
+		"last run without its end":            wrap(ev(1, "thread", strings.Replace(th, `"status":"idle"`, `"status":"idle","lastRunStatus":"completed"`, 1))),
+		"run end without its status":          wrap(ev(1, "thread", strings.Replace(th, `"status":"idle"`, `"status":"idle","lastRunEndedAt":5`, 1))),
+		"attention of an unknown kind":        wrap(ev(1, "thread", strings.Replace(th, `"status":"idle"`, `"status":"idle","attention":{"kind":"hot","text":"x"}`, 1))),
+		"attention without a text":            wrap(ev(1, "thread", strings.Replace(th, `"status":"idle"`, `"status":"idle","attention":{"kind":"not_sent","text":""}`, 1))),
+		"attention with an unknown field":     wrap(ev(1, "thread", strings.Replace(th, `"status":"idle"`, `"status":"idle","attention":{"kind":"not_sent","text":"x","level":1}`, 1))),
 	}
 	for name, raw := range bad {
 		if p := checkFixture(raw); len(p) == 0 {
@@ -464,6 +505,49 @@ func TestCommandStatusFrameShape(t *testing.T) {
 		}
 		if string(b) != want {
 			t.Errorf("status frame:\n got %s\nwant %s", b, want)
+		}
+	}
+}
+
+// The sidebar reads a thread's status slot by these JSON names: they are part
+// of the contract. Each is left out when there is nothing to show, and the
+// runner bookkeeping beside them never reaches the wire.
+func TestThreadSidebarFieldsShape(t *testing.T) {
+	th := Thread{ID: "t1", Machine: "node:n1", MachineName: "desk", Status: ThreadRunning, ActiveRunID: "r2",
+		ActiveRunStartedAt: 1700, LastRunStatus: RunInterrupted, LastRunEndedAt: 1600, QueuedCount: 2,
+		Attention: Attention{Kind: AttentionNotSent, Text: "Your message was not sent."}, RunnerProc: "secret-proc", RunnerLogID: "secret-log"}
+	raw, err := json.Marshal(th)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{
+		"machine": "node:n1", "machineName": "desk", "activeRunStartedAt": float64(1700),
+		"lastRunStatus": "interrupted", "lastRunEndedAt": float64(1600), "queuedCount": float64(2),
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s = %v, want %v (in %s)", k, got[k], v, raw)
+		}
+	}
+	if want := `"attention":{"kind":"not_sent","text":"Your message was not sent."}`; !bytes.Contains(raw, []byte(want)) {
+		t.Errorf("attention is not %s: %s", want, raw)
+	}
+	for _, leak := range []string{"secret-proc", "secret-log", "RunnerProc", "runnerProc"} {
+		if bytes.Contains(raw, []byte(leak)) {
+			t.Errorf("the wire form of a thread carries %q: %s", leak, raw)
+		}
+	}
+	empty, err := json.Marshal(Thread{ID: "t1", Status: ThreadIdle})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"machineName", "activeRunStartedAt", "lastRunStatus", "lastRunEndedAt", "queuedCount", "attention"} {
+		if bytes.Contains(empty, []byte(`"`+k+`"`)) {
+			t.Errorf("%s is sent with nothing to show: %s", k, empty)
 		}
 	}
 }

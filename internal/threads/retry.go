@@ -262,6 +262,7 @@ func (a *actor) giveUpStart(cause error) {
 	}
 	b.putItem(b.notice(a.outage.id, a.outage.pos, "warn",
 		"Papaya stopped trying to start the agent on its machine ("+clip(cause.Error())+"). Fix this on the machine, then send your message again."))
+	b.attend(agent.AttentionNotReady, "The agent could not be started on its machine: "+clip(cause.Error())+".")
 	if err := a.commit(b); err != nil {
 		a.fail(err)
 		return

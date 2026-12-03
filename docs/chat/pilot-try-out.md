@@ -208,6 +208,18 @@ What the hub does, and what the machine needs, as wired in `internal/chatwire`
   stops accepting requests, closes chat sockets, and closes its thread
   manager without stopping runners; the next start re-attaches once the
   machine has been verified again.
+- **Idle agents are closed.** An agent process with nothing to do (no run
+  working or queued, no question or approval waiting, nothing being
+  delivered) is closed after `PAPAYA_CHAT_IDLE_CLOSE` (a duration such as
+  `2m` or `10m`; default `2m`; `0` never closes one), counted from the
+  thread's last activity, also across a hub restart. Each idle agent holds a
+  few hundred MB on its machine. The close is silent in the thread, and the
+  next message starts a new process that resumes the conversation, which
+  takes a few seconds longer than answering from a running one. Papaya only
+  hints the runner; the runner closes the process only if nothing arrived
+  since, so a reply the agent was still writing is never lost. An agent
+  started by an earlier version of the hub closes ten minutes after the
+  hint instead.
 
 ## 6. Turning chat off
 

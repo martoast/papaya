@@ -1530,3 +1530,64 @@ func TestRunDeciderRoundTripAndWriteOnce(t *testing.T) {
 		t.Fatalf("the run after an update: %+v, %v", got, err)
 	}
 }
+
+// The sidebar fields and the last running process are kept as the thread was
+// created with them and as every patch sets them; a patch that leaves one
+// out leaves it alone.
+func TestThreadSidebarFieldsRoundTrip(t *testing.T) {
+	s := New()
+	mustCreate(t, s, agent.Thread{ID: "t1", Owner: "alice", Machine: "node:n1", MachineName: "desk", Status: agent.ThreadIdle,
+		LastRunStatus: agent.RunFailed, LastRunEndedAt: 5})
+	if th := mustThread(t, s, "t1"); th.MachineName != "desk" || th.LastRunStatus != agent.RunFailed || th.LastRunEndedAt != 5 {
+		t.Fatalf("created: %+v", th)
+	}
+	th, err := updateThread(s, "t1", store.ThreadPatch{
+		MachineName: ptr("laptop"), RunnerProc: ptr("run1.2"), ActiveRunStartedAt: ptr(int64(70)),
+		LastRunStatus: ptr(string(agent.RunInterrupted)), LastRunEndedAt: ptr(int64(60)),
+		AttentionKind: ptr(agent.AttentionNotSent), AttentionText: ptr("Send it again."),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if th.MachineName != "laptop" || th.RunnerProc != "run1.2" || th.ActiveRunStartedAt != 70 ||
+		th.LastRunStatus != agent.RunInterrupted || th.LastRunEndedAt != 60 ||
+		th.Attention != (agent.Attention{Kind: agent.AttentionNotSent, Text: "Send it again."}) {
+		t.Fatalf("patched: %+v", th)
+	}
+	th, err = updateThread(s, "t1", store.ThreadPatch{Title: ptr("x"), RunnerProc: ptr(""), ActiveRunStartedAt: ptr(int64(0))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if th.MachineName != "laptop" || th.RunnerProc != "" || th.ActiveRunStartedAt != 0 || th.LastRunStatus != agent.RunInterrupted {
+		t.Fatalf("partly patched: %+v", th)
+	}
+}
+
+// Deleting a thread removes what is keyed to it without a foreign key too:
+// its attachments and the agent messages it sent or received.
+func TestDeleteThreadRemovesAttachmentsAndMessages(t *testing.T) {
+	s := newStore(t, "t1", "t2")
+	for _, id := range []string{"t1", "t2"} {
+		if err := s.CreateAttachment(ctx, agent.Attachment{AttachmentRef: agent.AttachmentRef{ID: id + "-a"}, ThreadID: id, Owner: "alice"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := s.CreateAgentMessage(ctx, agent.AgentMessage{ID: id + "-m", RequestKey: id + "-k", FromThread: id, ToThread: "t9"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.DeleteThread(ctx, "t1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.GetAttachment(ctx, "t1-a"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("the attachment is left: %v", err)
+	}
+	if _, err := s.GetAgentMessage(ctx, "t1-m"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("the agent message is left: %v", err)
+	}
+	if _, err := s.GetAttachment(ctx, "t2-a"); err != nil {
+		t.Fatalf("another thread's attachment went: %v", err)
+	}
+	if _, err := s.GetAgentMessage(ctx, "t2-m"); err != nil {
+		t.Fatalf("another thread's agent message went: %v", err)
+	}
+}

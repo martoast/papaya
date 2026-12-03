@@ -75,10 +75,20 @@ type ThreadPatch struct {
 	LastLine         *string
 	AttachGen        *int64  // last writer generation handed to the runner; only ever raised
 	RunnerLogID      *string // identity of the runner log this thread's RunnerSeq refers to
-	PinnedAt         *int64
-	SettledAt        *int64
-	ArchivedAt       *int64
-	UpdatedAt        int64
+	RunnerProc       *string // agent process the applied runner log shows running; "" clears it
+	DeletingAt       *int64  // when the thread's deletion began; never cleared
+	MachineName      *string
+	AttentionKind    *string // agent.Thread.Attention; "" clears it, with its text
+	AttentionText    *string
+	// The sidebar's view of the runs (agent.Thread): kept with the thread
+	// so a sidebar is read without its runs.
+	ActiveRunStartedAt *int64
+	LastRunStatus      *string
+	LastRunEndedAt     *int64
+	PinnedAt           *int64
+	SettledAt          *int64
+	ArchivedAt         *int64
+	UpdatedAt          int64
 }
 
 // Batch is applied atomically in a single SQLite transaction by CommitBatch.
@@ -276,6 +286,10 @@ type Store interface {
 	// GetThreadByName resolves a named agent for an owner (case-insensitive).
 	GetThreadByName(ctx context.Context, owner, name string) (agent.Thread, error)
 	ListThreads(ctx context.Context, f ThreadFilter) ([]agent.Thread, error)
+	// DeleteThread removes the thread and everything keyed to it: its runs,
+	// items, requests, events, outbox rows, read marks, attachments and the
+	// agent messages it sent or received. Audit entries are kept: they are
+	// the record of what was done. Receipts carry no thread and expire.
 	DeleteThread(ctx context.Context, id string) error
 
 	// --- Per-user read state (multiplayer / teams) ---
@@ -365,6 +379,10 @@ type Store interface {
 	// claim (docs/chat/12-review-resolutions.md T3). It
 	// returns the current owner; claimed is false when someone else holds it.
 	ClaimMachineAccount(ctx context.Context, machine, sshUser, owner string) (current string, claimed bool, err error)
+	// ReleaseMachineAccounts removes every claim owner holds on machine and
+	// returns how many there were. The caller decides that none is still
+	// needed (no other thread of owner on machine, no claim being taken).
+	ReleaseMachineAccounts(ctx context.Context, machine, owner string) (int, error)
 
 	// --- Attachments ---
 	CreateAttachment(ctx context.Context, a agent.Attachment) error

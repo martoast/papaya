@@ -161,6 +161,9 @@ type fixOpts struct {
 	// staticHosts are the servers' configured hosts (Options.StaticHosts),
 	// which the host picker and the shell's machine list show.
 	staticHosts []string
+	// machines gives the manager the hub's state of its machines
+	// (Chat.MachineState), as internal/chatwire does.
+	machines bool
 }
 
 // fakeIdentify is the tailnet's answer for each host Papaya dials: a node
@@ -422,7 +425,7 @@ func newChatFix(t *testing.T, o fixOpts) *chatFix {
 // settings and state directory: what a hub process does when it starts.
 func (f *chatFix) start() {
 	o := f.opts
-	f.mgr = threads.New(threads.Config{
+	cfg := threads.Config{
 		Store: f.db, Adapters: map[string]agent.Adapter{agent.KindClaude: claude.Adapter{}}, Runners: f.runners,
 		Now:     func() int64 { return f.clock.Now().UnixMilli() },
 		NewID:   func(p string) string { return fmt.Sprintf("%s-%04d", p, f.ids.Add(1)) },
@@ -431,7 +434,13 @@ func (f *chatFix) start() {
 		Visible: func(c agent.Caller, t agent.Thread) bool { return f.chat.Visible(c, t) },
 		// And its commit fence.
 		CommitGate: func(ctx context.Context) (func(), bool) { return f.chat.CommitGate(ctx) },
-	})
+		// And the release of a deleted thread's account claim.
+		ReleaseThread: func(ctx context.Context, t agent.Thread) error { return f.chat.ReleaseThread(ctx, t) },
+	}
+	if o.machines {
+		cfg.Machine = func(key string) threads.MachineState { return f.chat.MachineState(key) }
+	}
+	f.mgr = threads.New(cfg)
 	var svc httpapi.ThreadService = httpapi.NewThreadService(f.mgr)
 	if o.threads != nil {
 		svc = o.threads(svc)

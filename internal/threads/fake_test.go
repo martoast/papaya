@@ -38,6 +38,7 @@ type agentScript interface {
 type fakeWrite struct {
 	thread, id, proc string
 	deduped          bool
+	refused          bool // runner.ErrClosing: never logged or written
 }
 
 type fakeThread struct {
@@ -51,6 +52,12 @@ type fakeThread struct {
 	changed    chan struct{}     // closed and replaced on every change
 	script     agentScript
 	conns      []*fakeConn
+	// The runner's idle close (12 R6): eligible once it honoured an idle
+	// hint, cleared by anything appended to the log; closing from the
+	// moment it decided to close until the exit is logged, during which a
+	// write is refused with runner.ErrClosing.
+	eligible bool
+	closing  bool
 }
 
 func (t *fakeThread) notify() {
@@ -59,6 +66,7 @@ func (t *fakeThread) notify() {
 }
 
 func (t *fakeThread) append(l runner.Line) int64 {
+	t.eligible = false // any write or line clears the idle hint, as the runner does
 	l.Seq = int64(len(t.log)) + 1
 	l.Time = lineTime(l.Seq)
 	t.log = append(t.log, l)
@@ -108,6 +116,22 @@ type fakeRunner struct {
 	onAttach func(threadID string, gen int64)
 	// startRefusals counts the starts refused because the agent was running.
 	startRefusals int
+	// hints records every idle hint received; onHint, when set, is called
+	// (without the lock) before a hint is judged.
+	hints  []fakeHint
+	onHint func(threadID string)
+	// unreachable: the machine cannot be reached at all (Attach and
+	// RemoveState fail). removed lists the threads whose state was removed.
+	unreachable bool
+	removed     []string
+}
+
+// fakeHint is one idle hint as the runner received it, and whether it was
+// honoured.
+type fakeHint struct {
+	thread, proc string
+	seq          int64
+	ok, honoured bool
 }
 
 func newFakeRunner() *fakeRunner { return &fakeRunner{threads: map[string]*fakeThread{}} }
@@ -188,6 +212,9 @@ func (r *fakeRunner) Attach(_ context.Context, _ runner.Target, threadID string,
 	defer r.mu.Unlock()
 	r.attaches = append(r.attaches, afterSeq)
 	r.gens = append(r.gens, gen)
+	if r.unreachable {
+		return nil, errors.New("fake: machine unreachable")
+	}
 	if r.failAtt > 0 {
 		r.failAtt--
 		return nil, errors.New("fake: machine unreachable")
@@ -207,7 +234,18 @@ func (r *fakeRunner) List(context.Context, runner.Target) ([]runner.ThreadInfo, 
 
 func (r *fakeRunner) Stop(context.Context, runner.Target, string, bool) error { return nil }
 
-func (r *fakeRunner) RemoveState(context.Context, runner.Target, string) error { return nil }
+// RemoveState removes the thread's runner state: its log and process
+// records, as the real runner removes its directory.
+func (r *fakeRunner) RemoveState(_ context.Context, _ runner.Target, threadID string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.unreachable {
+		return errors.New("fake: machine unreachable")
+	}
+	r.removed = append(r.removed, threadID)
+	delete(r.threads, threadID)
+	return nil
+}
 
 // exit ends the thread's agent process.
 func (r *fakeRunner) exit(threadID, reason string, code int) {
@@ -222,7 +260,60 @@ func (r *fakeRunner) exit(threadID, reason string, code int) {
 
 func (t *fakeThread) exit(reason string, code int) {
 	t.event(runner.Event{Event: runner.EventExit, Proc: t.proc, Reason: reason, Code: code})
-	t.proc, t.procSeq = "", 0
+	t.proc, t.procSeq, t.closing = "", 0, false
+}
+
+// beginIdleClose is the runner's idle timer firing: if the hint still
+// holds, the runner starts closing the process and reports true. Writes are
+// refused from then on until endIdleClose logs the exit.
+func (r *fakeRunner) beginIdleClose(threadID string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	t := r.thread(threadID)
+	if !t.eligible || t.proc == "" {
+		return false
+	}
+	t.eligible, t.closing = false, true
+	return true
+}
+
+// endIdleClose logs the exit of the process being closed.
+func (r *fakeRunner) endIdleClose(threadID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	t := r.thread(threadID)
+	if t.closing && t.proc != "" {
+		t.exit("idle", 0)
+	}
+}
+
+// idleClose is beginIdleClose then endIdleClose.
+func (r *fakeRunner) idleClose(threadID string) bool {
+	if !r.beginIdleClose(threadID) {
+		return false
+	}
+	r.endIdleClose(threadID)
+	return true
+}
+
+// hintsOf returns the idle hints the thread's runner received.
+func (r *fakeRunner) hintsOf(threadID string) []fakeHint {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []fakeHint
+	for _, h := range r.hints {
+		if h.thread == threadID {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
+// running reports the thread's running process ("" when none).
+func (r *fakeRunner) running(threadID string) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.thread(threadID).proc
 }
 
 // replaceLog gives the thread a new log with another identity, as a runner
@@ -286,7 +377,21 @@ func (r *fakeRunner) writesTo(threadID, proc string) []string {
 	defer r.mu.Unlock()
 	var out []string
 	for _, w := range r.writes {
-		if w.thread == threadID && w.proc == proc && !w.deduped {
+		if w.thread == threadID && w.proc == proc && !w.deduped && !w.refused {
+			out = append(out, w.id)
+		}
+	}
+	return out
+}
+
+// refusedWrites returns the write ids the runner refused while it closed the
+// thread's process.
+func (r *fakeRunner) refusedWrites(threadID string) []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []string
+	for _, w := range r.writes {
+		if w.thread == threadID && w.refused {
 			out = append(out, w.id)
 		}
 	}
@@ -420,6 +525,13 @@ func (c *fakeConn) Write(ctx context.Context, proc, id string, line json.RawMess
 	if h != nil && h.exitFirst && t.proc != "" {
 		t.exit("idle", 0)
 	}
+	if t.closing {
+		// The runner refuses a write while it closes the process, before
+		// logging anything (12 R6).
+		c.r.writes = append(c.r.writes, fakeWrite{thread: c.threadID, id: id, proc: proc, refused: true})
+		c.r.mu.Unlock()
+		return 0, runner.ErrClosing
+	}
 	if seq, ok := t.written[id]; ok {
 		c.r.writes = append(c.r.writes, fakeWrite{thread: c.threadID, id: id, proc: proc, deduped: true})
 		c.r.mu.Unlock()
@@ -459,7 +571,28 @@ func (c *fakeConn) Write(ctx context.Context, proc, id string, line json.RawMess
 	return seq, nil
 }
 
-func (c *fakeConn) SetIdleOK(context.Context, bool, string, int64) error { return nil }
+// SetIdleOK judges an idle hint as the runner does: true is honoured only for
+// the running process, with the log still ending at seq, and while nothing
+// is being closed; false clears it.
+func (c *fakeConn) SetIdleOK(_ context.Context, ok bool, proc string, seq int64) error {
+	c.r.mu.Lock()
+	hook := c.r.onHint
+	c.r.mu.Unlock()
+	if hook != nil {
+		hook(c.threadID)
+	}
+	c.r.mu.Lock()
+	defer c.r.mu.Unlock()
+	t := c.r.thread(c.threadID)
+	honoured := ok && !t.closing && t.proc != "" && proc == t.proc && seq == int64(len(t.log))
+	if ok {
+		t.eligible = honoured
+	} else {
+		t.eligible = false
+	}
+	c.r.hints = append(c.r.hints, fakeHint{thread: c.threadID, proc: proc, seq: seq, ok: ok, honoured: honoured})
+	return nil
+}
 
 func (c *fakeConn) Tail(context.Context, string, string, int64) error { return nil }
 
@@ -705,6 +838,13 @@ type harness struct {
 	commitGate func(context.Context) (func(), bool)
 	// dispatchGate is the manager's Config.DispatchGate (nil: none).
 	dispatchGate func(context.Context, DispatchInfo) (func(), bool, string)
+	// clock is how far, in milliseconds, the manager's clock has moved on
+	// from testNow.
+	clock atomic.Int64
+	// idleClose is the manager's Config.IdleCloseAfter (0: its default).
+	idleClose time.Duration
+	// machine is the manager's Config.Machine (nil: none).
+	machine func(string) MachineState
 }
 
 func newHarness(t *testing.T) *harness {
@@ -724,11 +864,13 @@ func (h *harness) newID(prefix string) string {
 func (h *harness) newManager() *Manager {
 	m := New(Config{
 		Store: h.st, Adapters: map[string]agent.Adapter{agent.KindClaude: h.adapter}, Runners: h.r,
-		Now: func() int64 { return testNow }, NewID: h.newID,
-		Backoff:      func(int) time.Duration { return h.backoff },
-		NewTimer:     h.timers.newTimer,
-		CommitGate:   h.commitGate,
-		DispatchGate: h.dispatchGate,
+		Now: func() int64 { return testNow + h.clock.Load() }, NewID: h.newID,
+		Backoff:        func(int) time.Duration { return h.backoff },
+		NewTimer:       h.timers.newTimer,
+		CommitGate:     h.commitGate,
+		DispatchGate:   h.dispatchGate,
+		IdleCloseAfter: h.idleClose,
+		Machine:        h.machine,
 	})
 	h.t.Cleanup(m.Close)
 	return m

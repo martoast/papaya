@@ -109,6 +109,13 @@ type cmdMsg struct {
 	reply  chan agent.Ack
 }
 
+// machineMsg is the hub's state of the thread's machine
+// (Manager.RefreshMachines).
+type machineMsg struct {
+	st    MachineState
+	reply chan error
+}
+
 type subReq struct {
 	sub      *Subscription
 	caller   agent.Caller
@@ -355,15 +362,16 @@ type actor struct {
 	cancel  context.CancelFunc
 	done    chan struct{}
 
-	cmds    chan cmdMsg
-	subReqs chan subReq
-	frames  chan frameMsg
-	sendRes chan sendResult
-	stopRes chan stopResult
-	connRes chan connResult
-	retryC  <-chan time.Time
-	retry   Timer
-	bg      sync.WaitGroup // connector goroutines
+	cmds     chan cmdMsg
+	machines chan machineMsg
+	subReqs  chan subReq
+	frames   chan frameMsg
+	sendRes  chan sendResult
+	stopRes  chan stopResult
+	connRes  chan connResult
+	retryC   <-chan time.Time
+	retry    Timer
+	bg       sync.WaitGroup // connector goroutines
 
 	// committed state, exactly as stored
 	thread agent.Thread
@@ -438,16 +446,27 @@ type actor struct {
 	forced     *forcedStop
 	stopTimer  Timer
 	stopTimerC <-chan time.Time
+
+	// Idle close (idle.go). idleEpoch counts activity on the thread and
+	// idleAt is when the latest happened (unix ms); the timer is armed for
+	// one epoch (idleFor), and idleDone is the link and epoch the idle
+	// time was last dealt with for (a hint sent, or the thread found busy).
+	idleEpoch uint64
+	idleAt    int64
+	idleTimer Timer
+	idleC     <-chan time.Time
+	idleFor   uint64
+	idleDone  idleMark
 }
 
 func newActor(m *Manager, t agent.Thread, ad agent.Adapter) *actor {
 	ctx, cancel := context.WithCancel(m.ctx)
 	a := &actor{
 		m: m, id: t.ID, adapter: ad, ctx: ctx, cancel: cancel, done: make(chan struct{}),
-		cmds: make(chan cmdMsg), subReqs: make(chan subReq), frames: make(chan frameMsg),
+		cmds: make(chan cmdMsg), machines: make(chan machineMsg), subReqs: make(chan subReq), frames: make(chan frameMsg),
 		sendRes: make(chan sendResult, 1), stopRes: make(chan stopResult, 1), connRes: make(chan connResult, 1),
 		thread: t, subs: map[*Subscription]struct{}{}, streamRev: map[string]int{},
-		logged: map[string]logRec{}, runnerErrs: map[string]bool{},
+		logged: map[string]logRec{}, runnerErrs: map[string]bool{}, idleAt: t.UpdatedAt,
 	}
 	a.sess = ad.NewSession(t, batchWriter{a})
 	return a
@@ -505,6 +524,8 @@ func (a *actor) run() {
 			return
 		case c := <-a.cmds:
 			a.handleCmd(c)
+		case mm := <-a.machines:
+			mm.reply <- a.setMachine(mm.st)
 		case r := <-a.subReqs:
 			r.reply <- a.handleSub(r)
 		case f := <-a.frames:
@@ -525,7 +546,12 @@ func (a *actor) run() {
 		case <-a.quietC:
 			a.quietTimer, a.quietC = nil, nil
 			a.flushQuiet()
+		case <-a.idleC:
+			a.idleTimer, a.idleC = nil, nil
+			a.idleDue()
 		}
+		// Whatever just happened may have made the thread idle or busy.
+		a.syncIdle()
 	}
 }
 
@@ -540,6 +566,7 @@ func (a *actor) shutdown() {
 		a.modeTimer.Stop()
 	}
 	a.stopStopTimer()
+	a.stopIdleTimer()
 	a.dropLink()
 	a.bg.Wait()
 	for _, c := range a.parked {
@@ -551,8 +578,16 @@ func (a *actor) shutdown() {
 	close(a.done)
 }
 
-// load reads what the actor keeps in memory besides the thread.
+// load reads what the actor keeps in memory, the thread again included: a
+// change committed while no actor ran it (its machine's state,
+// Manager.RefreshMachines) may be newer than the copy the actor was made
+// with.
 func (a *actor) load() error {
+	t, err := a.store().GetThread(a.ctx, a.id)
+	if err != nil {
+		return err
+	}
+	a.thread, a.idleAt = t, t.UpdatedAt
 	runs, err := a.store().ListRuns(a.ctx, a.id)
 	if err != nil {
 		return err
@@ -709,10 +744,14 @@ func (a *actor) connect() {
 		if err != nil {
 			// failStart ends the run the rows belong to, so the next look
 			// finds nothing that needs an agent.
-			a.failStart(err)
+			a.failStart(err, true)
 			a.pump()
 			return
 		}
+		// The hub measures the idle time itself and hints the runner only
+		// once it has passed (idle.go): the runner's own wait after the hint
+		// is only a grace for a line produced right then.
+		spec.IdleCloseSec = idleGraceSec
 		job.spec = spec
 		a.startAsked, a.launchMode = true, lt.PermMode
 	}
@@ -932,11 +971,12 @@ func (a *actor) handleConnResult(r connResult) {
 		if !r.job.start && r.job.startErr == nil && errors.Is(r.err, runner.ErrNotFound) {
 			a.attempt = 0
 			a.proc = ""
+			a.forgetProc()
 			if a.thread.ActiveRunID != "" {
 				// The machine has no runner state for the thread any more
 				// (a reboot that lost it, or a removal): the run can never
 				// end by itself.
-				a.failStart(errors.New("the agent's runner is gone from the machine"))
+				a.failStart(errors.New("the agent's runner is gone from the machine"), false)
 			}
 			a.setWarm()
 			return
@@ -1016,6 +1056,7 @@ func (a *actor) logReplaced(logID string) {
 	b := a.newBatch()
 	b.keepStatus = true
 	b.t.Status, b.t.LastError, b.t.LastErrorClass = agent.ThreadFailed, msgLogReplaced, agent.FailUnknown
+	b.t.RunnerProc = "" // nothing of that log is followed, its process included
 	b.putItem(b.notice(noticeID(a.id, "log", logID), b.managerPos(), "warn", msgLogReplaced))
 	if err := a.commit(b); err != nil {
 		a.fail(err)
@@ -1343,6 +1384,15 @@ func (a *actor) applyLine(f runner.RunnerFrame) {
 	}
 	a.applied = line.Seq
 	replay := line.Seq <= a.thread.RunnerSeq
+	if !replay {
+		// A line the hub had not applied is activity (idle.go). One read
+		// while catching up happened when the runner logged it, not now.
+		at := a.m.now()
+		if !a.linkSynced {
+			at = min(at, line.Time)
+		}
+		a.noteActivity(at)
+	}
 	b := a.newBatch()
 	var marks []mark
 	// A process that broke the approval protocol is fenced before anything
@@ -1580,6 +1630,9 @@ func (a *actor) applyLine(f runner.RunnerFrame) {
 		return
 	}
 	b.streams = append(b.streams, streamsOf(a.sess.Flush(line.Time))...)
+	// The process the log shows running, as of this line, is stored with it:
+	// after a restart it says which idle threads still hold one (idle.go).
+	b.t.RunnerProc = a.proc
 	seq := line.Seq
 	b.advance = &seq
 	if err := a.commit(b); err != nil {
@@ -1846,7 +1899,12 @@ func (a *actor) handleSendResult(r sendResult) {
 			a.fail(err)
 			return
 		}
-	case errors.Is(r.err, runner.ErrStaleProcess):
+	case errors.Is(r.err, runner.ErrStaleProcess), errors.Is(r.err, runner.ErrClosing):
+		// ErrClosing: the runner is closing the process (an idle close, or a
+		// stop) and refused the line before logging it, so it never reaches
+		// the dying process. Like a stale refusal, the log's exit record
+		// decides what follows: a turn goes to the next process, a row
+		// addressed to this one is settled by its exit (idle.go).
 		switch {
 		case r.row.Proc != "" && r.row.Proc != a.proc:
 			if err := a.settle([]mark{{row: r.row, state: store.OutboxUndeliverable, reason: reasonStale}}); err != nil {
@@ -1907,12 +1965,17 @@ func (a *actor) recordFailure() {
 }
 
 // failStart records that the agent cannot be launched at all (its launch spec
-// is refused): the run that needed it fails.
-func (a *actor) failStart(cause error) {
+// is refused, or its runner is gone): the run that needed it fails. notReady:
+// the machine or the thread must be fixed before an agent can start there,
+// which the thread's row says until one does (agent.AttentionNotReady).
+func (a *actor) failStart(cause error, notReady bool) {
 	b := a.newBatch()
 	if err := b.endRun(agent.RunFailed, &agent.Failure{Class: agent.FailStartup, Message: cause.Error()}, nil); err != nil {
 		a.fail(err)
 		return
+	}
+	if notReady {
+		b.attend(agent.AttentionNotReady, "The agent cannot be started here: "+clip(cause.Error())+".")
 	}
 	if err := a.commit(b); err != nil {
 		a.fail(err)
@@ -1975,6 +2038,12 @@ func (a *actor) refuseDispatch(row store.OutboxEntry, reason string) error {
 		next = " Send it again from a device with an active session."
 	}
 	b.putItem(b.notice(noticeID(a.id, "untrusted", row.ID), b.managerPos(), "warn", what+" was not sent: "+reason+"."+next))
+	switch row.Kind {
+	case kindTurn, kindSteer, kindRespond, kindMode:
+		// A person's message or answer that never left: the row says so
+		// until their next message is accepted (decideSend).
+		b.attend(agent.AttentionNotSent, what+" was not sent: "+reason+".")
+	}
 	switch row.Kind {
 	case kindRespond:
 		req, err := b.getRequest(row.RequestID)
