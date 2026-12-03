@@ -2,9 +2,10 @@
 // imageCompression.ts / composerImageFit.ts): an image the hub takes as it
 // is (one of its types, within its bytes and its longest edge) goes as it is,
 // so transparency and animation survive; anything else is drawn again at
-// most maxImageEdge on its longest edge and encoded (JPEG for photos, WebP
-// for what may have transparency where the browser can) at falling quality,
-// then smaller, until it fits maxImageBytes. HEIC/HEIF becomes JPEG.
+// most maxImageEdge on its longest edge and encoded (JPEG, or PNG when it
+// really has transparency; never WebP, which the hub refuses) at falling
+// quality, then smaller, until it fits maxImageBytes. HEIC/HEIF and WebP
+// become JPEG (or PNG).
 
 /** The size to draw w×h at, so its longest edge is at most maxEdge. */
 export function fitDims(w, h, maxEdge) {
@@ -22,7 +23,7 @@ function toBlob(canvas, type, q) {
   return new Promise((resolve) => canvas.toBlob((b) => resolve(b), type, q))
 }
 
-/** Whether an image has see-through pixels (a sample of it): those keep WebP, the rest go JPEG. */
+/** Whether an image has see-through pixels (a sample of it): those stay PNG, the rest go JPEG. */
 function hasAlpha(bmp) {
   try {
     const n = 64
@@ -47,15 +48,16 @@ export async function prepareImage(file, limits) {
   try {
     bmp = await createImageBitmap(file)
   } catch {
-    if (heic) throw new Error('This HEIC photo cannot be converted in this browser; share it as JPEG (Settings › Camera › Formats › Most Compatible).')
+    if (heic) throw new Error('This HEIC photo cannot be converted in this browser; share it as JPEG (on an iPhone: Settings › Camera › Formats › Most Compatible).')
     throw new Error('The image cannot be read.')
   }
   try {
     if (known && !heic && file.size <= limits.maxImageBytes && Math.max(bmp.width, bmp.height) <= limits.maxImageEdge) return file
-    const alpha = /png|webp|gif/i.test(file.type || '') && hasAlpha(bmp)
-    let type = alpha ? 'image/webp' : 'image/jpeg'
+    // The hub takes PNG, JPEG and GIF (no WebP): transparency stays PNG, the rest is JPEG.
+    const alpha = /png|webp|gif|avif/i.test(file.type || '') && hasAlpha(bmp)
+    const type = alpha ? 'image/png' : 'image/jpeg'
     let { w, h } = fitDims(bmp.width, bmp.height, limits.maxImageEdge)
-    for (let shrink = 0; shrink < 4; shrink++) {
+    for (let shrink = 0; shrink < 6; shrink++) {
       const canvas = document.createElement('canvas')
       canvas.width = w
       canvas.height = h
@@ -65,14 +67,10 @@ export async function prepareImage(file, limits) {
         g.fillRect(0, 0, w, h)
       }
       g.drawImage(bmp, 0, 0, w, h)
-      for (const q of QUALITIES) {
-        let blob = await toBlob(canvas, type, q)
-        // A browser that cannot write WebP gives PNG back: JPEG then.
-        if (blob && blob.type !== type) {
-          type = 'image/jpeg'
-          blob = await toBlob(canvas, type, q)
-        }
-        if (blob && blob.size <= limits.maxImageBytes) return new File([blob], rename(file.name, type === 'image/webp' ? '.webp' : '.jpg'), { type })
+      // PNG has no quality: one try per size.
+      for (const q of type === 'image/png' ? [undefined] : QUALITIES) {
+        const blob = await toBlob(canvas, type, q)
+        if (blob && blob.size <= limits.maxImageBytes) return new File([blob], rename(file.name, type === 'image/png' ? '.png' : '.jpg'), { type })
       }
       w = Math.max(1, Math.round(w * 0.8))
       h = Math.max(1, Math.round(h * 0.8))

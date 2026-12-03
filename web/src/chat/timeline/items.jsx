@@ -40,12 +40,60 @@ const FOLD_AT_REM = 22 // folds only when it at least doubles what is shown (14.
 // (GET /api/attachments/{id}), to whoever may see the chat.
 const attachmentUrl = (a) => `/api/attachments/${encodeURIComponent(str(a?.id))}`
 
+// The hub answers no-store, so each image is fetched once and kept as an
+// object URL for the page's life (not re-requested on every render). A
+// refusal (404: gone, or no longer visible) is not kept: it is tried again
+// next time the message is drawn.
+const imageUrls = new Map() // id -> Promise<string>
+function imageUrl(a) {
+  const id = str(a?.id)
+  if (!imageUrls.has(id)) {
+    const p = fetch(attachmentUrl(a), { credentials: 'same-origin' })
+      .then((r) => (r.ok ? r.blob() : Promise.reject(new Error(String(r.status)))))
+      .then((b) => URL.createObjectURL(b))
+    p.catch(() => imageUrls.delete(id))
+    imageUrls.set(id, p)
+  }
+  return imageUrls.get(id)
+}
+function useImageUrl(a) {
+  const [url, setUrl] = useState('')
+  const [failed, setFailed] = useState(false)
+  useEffect(() => {
+    let live = true
+    imageUrl(a).then(
+      (u) => live && setUrl(u),
+      () => live && setFailed(true),
+    )
+    return () => {
+      live = false
+    }
+  }, [a?.id])
+  return { url, failed }
+}
+
+function Thumb({ image, onOpen }) {
+  const { url, failed } = useImageUrl(image)
+  if (failed)
+    return (
+      <span class="chat-attach-image" data-missing="true" title={str(image.name)}>
+        Image unavailable
+      </span>
+    )
+  return (
+    <button type="button" class="chat-attach-image" aria-label={`Open ${str(image.name) || 'image'}`} onClick={onOpen} disabled={!url}>
+      {url ? <img src={url} alt={str(image.name)} decoding="async" /> : <span class="chat-attach-image-wait" />}
+    </button>
+  )
+}
+
 function Viewer({ image, onClose }) {
+  const { url } = useImageUrl(image)
   const close = useRef(null)
   useLayoutEffect(() => close.current?.focus(), [])
   return createPortal(
     <div class="chat-viewer" role="dialog" aria-modal="true" aria-label={str(image.name) || 'Image'} onClick={onClose} onKeyDown={(e) => e.key === 'Escape' && onClose()}>
-      <img class="chat-viewer-img" src={attachmentUrl(image)} alt={str(image.name)} />
+      {url ? <img class="chat-viewer-img" src={url} alt={str(image.name)} /> : null}
       <button type="button" class="chat-viewer-close" ref={close} aria-label="Close" onClick={onClose}>
         ×
       </button>
@@ -56,6 +104,7 @@ function Viewer({ image, onClose }) {
 
 function Attachments({ list }) {
   const [shown, setShown] = useState(null)
+  const filesOn = useContext(TimelineCtx)?.filesOn === true
   if (!Array.isArray(list) || !list.length) return null
   const images = list.filter((a) => a?.kind === 'image' && a?.id)
   const files = list.filter((a) => !(a?.kind === 'image' && a?.id))
@@ -65,9 +114,7 @@ function Attachments({ list }) {
         <ul class="chat-attach-images">
           {images.map((a) => (
             <li key={a.id}>
-              <button type="button" class="chat-attach-image" aria-label={`Open ${str(a.name) || 'image'}`} onClick={() => setShown(a)}>
-                <img src={attachmentUrl(a)} alt={str(a.name)} loading="lazy" decoding="async" />
-              </button>
+              <Thumb image={a} onOpen={() => setShown(a)} />
             </li>
           ))}
         </ul>
@@ -76,7 +123,7 @@ function Attachments({ list }) {
         <ul class="chat-attachments">
           {files.map((a, i) => (
             <li key={a?.id ?? i} class="chat-chip" title={str(a?.name)}>
-              {a?.id ? (
+              {a?.id && filesOn ? (
                 <a class="chat-chip-name" href={attachmentUrl(a)} target="_blank" rel="noopener noreferrer">
                   {str(a?.name) || 'file'}
                 </a>

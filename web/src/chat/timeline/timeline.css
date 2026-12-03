@@ -195,3 +195,17 @@
   color: #fff;
   font-size: 24px;
 }
+.chat .chat-attach-image-wait {
+  display: block;
+  width: 120px;
+  height: 90px;
+}
+.chat .chat-attach-image[data-missing='true'] {
+  display: grid;
+  place-items: center;
+  width: 120px;
+  height: 90px;
+  font-size: 12px;
+  opacity: 0.7;
+  cursor: default;
+}

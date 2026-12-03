@@ -4,7 +4,8 @@
 // played through Playwright's routeWebSocket: hello, the shell, thread
 // snapshots, and a message that runs and streams its answer.
 
-export const HELLO = { commandStatus: true, planMode: false, steer: false, queueEdit: false, attachments: false, approveHere: true, approval: 'here', deleteThread: true, models: ['default', 'opus', 'sonnet', 'haiku'] }
+export const ATTACH_LIMITS = { maxAttachments: 100, maxImageBytes: 3500000, maxImageEdge: 2048, maxInlineBytes: 20971520, maxThreadBytes: 268435456, unsentTtlSeconds: 86400, imageTypes: ['image/png', 'image/jpeg', 'image/gif'], files: false }
+export const HELLO = { login: 'owner@example.com', nodeRole: 'person', commandStatus: true, planMode: false, steer: false, queueEdit: false, attachments: false, approveHere: true, approval: 'here', deleteThread: true, models: ['default', 'opus', 'sonnet', 'haiku'] }
 
 const T0 = 1764655200000
 
@@ -137,10 +138,16 @@ export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.nam
     const bytes = buf.subarray(start, end > start ? end : buf.length)
     if (uploadDelay) await new Promise((r) => setTimeout(r, uploadDelay))
     const refuse = hub.uploadRefuse[name]
+    // Images only (limits.files false); WebP refused (chat-attach contract).
+    if (!refuse && (kind === 'file' || !/^image\/(png|jpeg|gif)$/.test(mime))) {
+      const code = mime === 'image/webp' ? 'webp' : mime.startsWith('image/') ? 'not_an_image' : 'files_off'
+      return json(route, 415, { error: `refused: ${code}`, code })
+    }
     if (refuse === 'network') return route.abort('connectionreset')
-    if (refuse) return json(route, refuse === 'quota' ? 507 : 400, { error: `refused: ${refuse}`, code: refuse })
+    const STATUS = { quota: 507, too_large: 413, image_size: 422, unavailable: 503, not_found: 404, forbidden: 403, bad_request: 400, empty: 400 }
+    if (refuse) return json(route, STATUS[refuse] ?? 415, { error: `refused: ${refuse}`, code: refuse })
     if (!hub.threads.some((t) => t.id === threadId)) return json(route, 404, { error: 'not found', code: 'not_found' })
-    const ref = { id: `att_${hub.uploads.length + 1}`, name, mime, size: bytes.length, kind: kind === 'image' ? 'image' : 'file' }
+    const ref = { id: `att_${hub.uploads.length + 1}`, name, mime, size: bytes.length, kind: 'image' }
     hub.uploads.push({ threadId, ...ref })
     hub.uploadBytes.set(ref.id, { mime, bytes: Buffer.from(bytes) })
     return json(route, 201, ref)
@@ -149,7 +156,8 @@ export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.nam
     const id = decodeURIComponent(new URL(route.request().url()).pathname.split('/').pop())
     const got = hub.uploadBytes.get(id)
     if (!got) return route.fulfill({ status: 404, body: '' })
-    return route.fulfill({ status: 200, contentType: got.mime, body: got.bytes })
+    hub.downloads = (hub.downloads ?? 0) + 1
+    return route.fulfill({ status: 200, contentType: got.mime, headers: { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' }, body: got.bytes })
   })
 
   // DELETE /api/threads/{id} (chat-core-b11): 204; the shell drops it and an

@@ -5,10 +5,12 @@
 // hub's AttachmentRef), or failed (its reason; tap to retry). A send waits
 // for the uploads still running and is blocked only by a failed one.
 //
-// Against the hub's contract (release-0.4 chat_attach.go): POST
-// /api/threads/{id}/attachments, multipart, one file (and "kind"), answers
-// 201 with {id, name, mime, size, kind, inline?} or a refusal {error, code};
-// message.send names the ids; the hello says attachments and its limits.
+// Against the hub's contract (chat-attach, docs/chat/progress/attachments.md):
+// POST /api/threads/{id}/attachments, multipart, one file part (and
+// kind=image), same-origin with cookies, answers 201 {id, name, mime, size,
+// kind} or a refusal {error, code}; message.send names the ids; the hello
+// says attachments and its limits. Images only in this release
+// (limits.files false): a file gets a tile that says so and never uploads.
 // The page's own copy of the limits is only a first check: the hub decides.
 
 export const CONCURRENCY = 3
@@ -20,19 +22,31 @@ export function limitsFrom(caps) {
     maxAttachments: l.maxAttachments ?? 100,
     maxImageBytes: l.maxImageBytes ?? 3_500_000,
     maxImageEdge: l.maxImageEdge ?? 2048,
+    maxThreadBytes: l.maxThreadBytes ?? 256 * 1024 * 1024,
+    files: l.files === true,
     maxFileBytes: l.maxFileBytes ?? 50 * 1024 * 1024,
     maxMessageFiles: l.maxMessageFiles ?? 100 * 1024 * 1024,
-    imageTypes: Array.isArray(l.imageTypes) && l.imageTypes.length ? l.imageTypes : ['image/png', 'image/jpeg', 'image/webp', 'image/gif'],
+    imageTypes: Array.isArray(l.imageTypes) && l.imageTypes.length ? l.imageTypes : ['image/png', 'image/jpeg', 'image/gif'],
   }
 }
 
-/** "image" when the page sends it as an image (after fitting), else "file". */
+// Images the page converts before upload (to JPEG, or PNG with transparency).
+const CONVERTED = ['image/heic', 'image/heif', 'image/webp', 'image/avif', 'image/bmp']
+
+/** "image" when the page sends it as an image (converted if need be), else "file". */
 export function kindOf(file, limits) {
   const t = String(file?.type || '').toLowerCase()
-  if (limits.imageTypes.includes(t)) return 'image'
-  if (t === 'image/heic' || t === 'image/heif' || /\.(heic|heif)$/i.test(file?.name || '')) return 'image' // converted to JPEG first
+  if (limits.imageTypes.includes(t) || CONVERTED.includes(t)) return 'image'
+  if (/\.(heic|heif)$/i.test(file?.name || '')) return 'image' // iOS may leave the type empty
   return 'file'
 }
+
+/** What the picker offers: images (with the ones converted here) while files are off. */
+export function pickerAccept(limits) {
+  return limits.files ? undefined : [...limits.imageTypes, ...CONVERTED, '.heic', '.heif'].join(',')
+}
+
+export const FILES_OFF = 'Files are not supported yet; only images can be attached.'
 
 const mb = (n) => `${Math.round((n / 1024 / 1024) * 10) / 10} MB`
 
@@ -56,7 +70,7 @@ export function planIntake(existing, files, limits) {
       refused.push({ file, words: `“${file.name}” is empty.` })
       continue
     }
-    if (kind === 'file') {
+    if (kind === 'file' && limits.files) {
       if (file.size > limits.maxFileBytes) {
         refused.push({ file, words: `“${file.name}” is ${mb(file.size)}; files can be up to ${mb(limits.maxFileBytes)}.` })
         continue
@@ -74,32 +88,50 @@ export function planIntake(existing, files, limits) {
 }
 
 const CODE_WORDS = {
-  too_large: 'It is over the size limit.',
+  too_large: 'It is over 3.5 MB, the most an image can be.',
   empty: 'It is empty.',
+  files_off: FILES_OFF,
+  webp: 'WebP images are not taken yet; send it as PNG or JPEG.',
   not_an_image: 'It is not an image the agent can read.',
   type_mismatch: 'Its contents are not the kind of image its name says.',
   bad_image: 'The image cannot be read.',
   image_size: 'The image is too large in pixels.',
-  svg_not_image: 'An SVG can only be sent as a file.',
-  heic: 'HEIC photos must be converted first.',
+  svg_not_image: 'SVG drawings cannot be sent as images.',
+  heic: 'HEIC photos must be converted first; this browser could not.',
   quota: 'This chat (or Papaya) has no room for more attachments.',
   bad_request: 'The upload was not accepted.',
-  unavailable: 'Attachments are off or Papaya is busy; try again.',
-  forbidden: 'You may not attach files to this chat.',
-  not_found: 'This chat is gone.',
+  unavailable: 'Papaya is busy or attachments are off right now; try again.',
+  forbidden: 'You may not attach images to this chat.',
+  not_found: 'This chat is gone, or you can no longer see it.',
 }
 
 /** A failed upload's reason, in words. */
 export function refusalWords(status, code, message) {
-  if (status === 0) return 'Papaya could not be reached; tap to try again.'
+  if (status === 0) return 'Papaya could not be reached; try again.'
   return CODE_WORDS[code] || message || `The upload failed (${status}).`
 }
+
+/** Whether trying the same upload again can work (not reached, busy, switched off). */
+export function retryable(status, code) {
+  if (code === 'quota' || status === 507) return false // no room: trying again cannot help
+  return status === 0 || status === 429 || status >= 500 || code === 'unavailable'
+}
+
+const busy = (a) => a.status === 'queued' || a.status === 'preparing' || a.status === 'uploading'
 
 /** Whether a message may be sent now, must wait, or is blocked (by a failed upload). */
 export function sendState(items) {
   if (items.some((a) => a.status === 'failed')) return 'blocked'
-  if (items.some((a) => a.status === 'preparing' || a.status === 'uploading')) return 'wait'
+  if (items.some(busy)) return 'wait'
   return 'ready'
+}
+
+const previewOf = (file) => {
+  try {
+    return file instanceof Blob ? URL.createObjectURL(file) : ''
+  } catch {
+    return ''
+  }
 }
 
 let seq = 0
@@ -173,7 +205,7 @@ export function createAttachments({ upload = xhrUpload, prepare = async (f) => f
         file = await prepare(item.file, lim)
       }
     } catch (e) {
-      set(threadId, k, { status: 'failed', error: String(e?.message || e || 'The image could not be prepared.') })
+      set(threadId, k, { status: 'failed', retryable: false, error: String(e?.message || e || 'The image could not be prepared.') })
       return
     }
     if (!items(threadId).some((a) => a.key === k)) return // removed meanwhile
@@ -181,7 +213,7 @@ export function createAttachments({ upload = xhrUpload, prepare = async (f) => f
     const { status, body } = await upload(threadId, file, item.kind, (p) => set(threadId, k, { progress: p }))
     if (!items(threadId).some((a) => a.key === k)) return
     if (status >= 200 && status < 300 && body?.id) set(threadId, k, { status: 'ready', progress: 1, ref: body })
-    else set(threadId, k, { status: 'failed', error: refusalWords(status, body?.code, body?.error) })
+    else set(threadId, k, { status: 'failed', retryable: retryable(status, body?.code), error: refusalWords(status, body?.code, body?.error) })
   }
   const enqueue = (threadId, k) => {
     queue.push({ threadId, key: k })
@@ -192,21 +224,27 @@ export function createAttachments({ upload = xhrUpload, prepare = async (f) => f
     add(threadId, files) {
       const lim = limits()
       const { accepted, refused } = planIntake(items(threadId), [...files], lim)
-      const added = accepted.map((file) => ({
-        key: key(),
-        file,
-        name: file.name || 'file',
-        size: file.size,
-        kind: kindOf(file, lim),
-        status: 'queued',
-        progress: 0,
-        ref: null,
-        error: '',
-        preview: kindOf(file, lim) === 'image' && globalThis.URL?.createObjectURL ? URL.createObjectURL(file) : '',
-      }))
+      const added = accepted.map((file) => {
+        const kind = kindOf(file, lim)
+        // A file while files are off: a tile that says so (remove it to send), never uploaded.
+        const off = kind === 'file' && !lim.files
+        return {
+          key: key(),
+          file,
+          name: file.name || 'file',
+          size: file.size,
+          kind,
+          status: off ? 'failed' : 'queued',
+          retryable: !off,
+          progress: 0,
+          ref: null,
+          error: off ? FILES_OFF : '',
+          preview: kind === 'image' ? previewOf(file) : '',
+        }
+      })
       byThread.set(threadId, [...items(threadId), ...added])
       notify(threadId)
-      for (const a of added) enqueue(threadId, a.key)
+      for (const a of added) if (a.status === 'queued') enqueue(threadId, a.key)
       return refused.map((r) => r.words)
     },
     remove(threadId, k) {
@@ -219,6 +257,7 @@ export function createAttachments({ upload = xhrUpload, prepare = async (f) => f
       notify(threadId)
     },
     retry(threadId, k) {
+      if (!items(threadId).find((a) => a.key === k)?.retryable) return
       set(threadId, k, { status: 'queued', error: '', progress: 0 })
       enqueue(threadId, k)
     },
@@ -227,7 +266,7 @@ export function createAttachments({ upload = xhrUpload, prepare = async (f) => f
     settled(threadId) {
       return new Promise((resolve) => {
         const check = () => {
-          if (sendState(items(threadId)) !== 'wait') {
+          if (!items(threadId).some(busy)) {
             off()
             resolve(items(threadId))
           }

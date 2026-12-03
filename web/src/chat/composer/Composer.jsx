@@ -31,7 +31,7 @@ import { modelGroups, currentProvider } from './modelGroups.js'
 import { Sheet } from '../sheet/Sheet.jsx'
 import { openThemeSheet } from '../sheet/ThemeSheet.jsx'
 import { createPortal } from 'preact/compat'
-import { createAttachments, limitsFrom, sendState } from './attachments.js'
+import { createAttachments, FILES_OFF, limitsFrom, pickerAccept, sendState } from './attachments.js'
 import { prepareImage } from './imagePrep.js'
 
 // One upload queue per page (per chat socket): attachments survive leaving a
@@ -64,12 +64,18 @@ function AttachmentStrip({ items, onRemove, onRetry }) {
         <li key={a.key} class="chat-attach-tile" data-status={a.status} data-kind={a.kind} title={a.error || a.name}>
           {a.preview ? <img class="chat-attach-thumb" src={a.preview} alt="" /> : <span class="chat-attach-file" aria-hidden="true">{(a.name.split('.').pop() || 'file').slice(0, 4).toUpperCase()}</span>}
           <span class="chat-sr">{a.name}</span>
+          {a.error === FILES_OFF ? <span class="chat-attach-note">Not supported yet</span> : null}
+          {a.status === 'failed' && !a.retryable && a.error !== FILES_OFF ? (
+            <span class="chat-attach-why" role="note" aria-label={`${a.name}: ${a.error}`}>
+              !
+            </span>
+          ) : null}
           {a.status === 'uploading' || a.status === 'preparing' || a.status === 'queued' ? (
             <span class="chat-attach-progress" role="status" aria-label={`${a.name}: uploading`}>
               {a.status === 'uploading' ? `${Math.round((a.progress || 0) * 100)}%` : '…'}
             </span>
           ) : null}
-          {a.status === 'failed' ? (
+          {a.status === 'failed' && a.retryable ? (
             <button type="button" class="chat-attach-retry" aria-label={`Retry ${a.name}: ${a.error}`} onClick={() => onRetry(a.key)}>
               ↻
             </button>
@@ -269,7 +275,8 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
     const list = [...(files ?? [])]
     if (!list.length) return
     const refused = uploads.add(threadId, list)
-    if (refused.length) setError(refused.join(' '))
+    const off = uploads.list(threadId).some((a) => a.error === FILES_OFF)
+    if (refused.length || off) setError([...refused, ...(off ? [FILES_OFF + ' Remove the file to send.'] : [])].join(' '))
   }
   const [error, setError] = useState('')
   const [stop, setStop] = useState(null) // { at, force, sent } while a stop is under way
@@ -862,6 +869,7 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
         ref={fileInput}
         type="file"
         multiple
+        accept={pickerAccept(limitsFrom(caps))}
         class="chat-sr"
         tabIndex={-1}
         aria-hidden="true"

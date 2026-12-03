@@ -1,14 +1,17 @@
 import { test, expect } from '@playwright/test'
-import { liveHub, threadOf, HELLO } from './live-hub.js'
+import { liveHub, threadOf, HELLO, ATTACH_LIMITS } from './live-hub.js'
 
-// Attachments as T3's (release-0.4): a file uploads the moment it is picked,
-// pasted or dropped, with its own progress; a failed one shows why and can be
-// retried or removed; a send waits for running uploads and is blocked only by
-// a failed one; message.send names the hub's ids; the sent message shows its
-// images as thumbnails (tap: full screen) and its files as chips. The
-// composer switches attachments on when the hello says attachments: true.
+// Attachments as T3's, to the hub's contract (chat-attach): an image uploads
+// the moment it is picked, pasted or dropped, with its own progress; a
+// refused one says why (retry only where trying again can work: not reached,
+// busy); a send waits for running uploads and is blocked by a failed one;
+// message.send names the hub's ids. Images only in this release
+// (limits.files false): the picker offers images, a file gets a tile that says
+// it is not supported and never uploads. Nothing is made WebP: transparency
+// goes up as PNG, the rest JPEG. Thumbnails are fetched once per id (the hub
+// answers no-store) and tap to full screen. It switches on with the hello.
 
-const ON = { ...HELLO, attachments: true }
+const ON = { ...HELLO, attachments: true, limits: ATTACH_LIMITS }
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64')
 const png = (name) => ({ name, mimeType: 'image/png', buffer: PNG })
 const txt = (name, body = 'hello notes\n') => ({ name, mimeType: 'text/plain', buffer: Buffer.from(body) })
@@ -29,46 +32,59 @@ async function desktop(page, opts = {}) {
 test.describe('desktop', () => {
   test.use({ viewport: { width: 1280, height: 820 } })
 
-  test('pick an image and a file: each uploads at once, the send names their ids, the message shows a thumbnail (full screen on tap) and a chip', async ({ page }) => {
+  test('pick an image and a file: the image uploads at once, the file says it is not supported and blocks the send until removed; the message shows the thumbnail (fetched once, full screen on tap)', async ({ page }) => {
     const hub = await desktop(page)
     const attach = view(page).locator('.chat-comp-attach')
     await expect(attach).not.toHaveAttribute('data-off', 'true')
+    // The picker offers images (and the ones converted here) only.
+    const accept = await view(page).locator('input[type=file]').getAttribute('accept')
+    expect(accept.split(',')).toEqual(expect.arrayContaining(['image/png', 'image/jpeg', 'image/gif', 'image/heic', '.heic']))
+    expect(accept).not.toContain('*')
     const chooser = page.waitForEvent('filechooser')
     await attach.click()
     await (await chooser).setFiles([png('shot.png'), txt('notes.txt')])
-    const tiles = view(page).locator('.chat-attach-tile')
-    await expect(tiles).toHaveCount(2)
-    await expect(tiles.nth(0)).toHaveAttribute('data-status', 'ready')
-    await expect(tiles.nth(1)).toHaveAttribute('data-status', 'ready')
-    // Both at once (they finish in either order); the send keeps the order they were picked in.
-    const id = (name) => hub.uploads.find((u) => u.name === name)?.id
-    expect(hub.uploads.find((u) => u.name === 'shot.png').kind).toBe('image')
-    expect(hub.uploads.find((u) => u.name === 'notes.txt').kind).toBe('file')
-    await view(page).locator('.chat-input').fill('Look at these')
+    const shot = view(page).locator('.chat-attach-tile', { hasText: 'shot.png' })
+    const notes = view(page).locator('.chat-attach-tile', { hasText: 'notes.txt' })
+    await expect(shot).toHaveAttribute('data-status', 'ready')
+    await expect(notes).toHaveAttribute('data-status', 'failed')
+    await expect(notes).toContainText('Not supported yet')
+    await expect(notes.getByRole('button', { name: /Retry/ })).toHaveCount(0)
+    await expect(view(page).getByRole('alert')).toContainText('Files are not supported yet')
+    expect(hub.uploads.map((u) => u.name)).toEqual(['shot.png']) // the file never went up
+    await view(page).locator('.chat-input').fill('Look at this')
+    await view(page).locator('.chat-input').press('Enter')
+    await expect(view(page).getByRole('alert')).toContainText('Retry or remove the attachment that failed.')
+    expect(sends(hub)).toHaveLength(0)
+    await notes.getByRole('button', { name: 'Remove notes.txt' }).click()
     await view(page).locator('.chat-input').press('Enter')
     await expect.poll(() => sends(hub).length).toBe(1)
-    expect(sends(hub)[0].attachments).toEqual([id('shot.png'), id('notes.txt')])
-    await expect(tiles).toHaveCount(0)
-    // The sent message: the image as a loaded thumbnail, the file as a link.
+    expect(sends(hub)[0].attachments).toEqual(['att_1'])
+    await expect(view(page).locator('.chat-attach-tile')).toHaveCount(0)
+    // The sent message: the image as a loaded thumbnail from an object URL.
     const thumb = view(page).locator('.chat-attach-image img')
     await expect(thumb).toBeVisible()
     await expect.poll(() => thumb.evaluate((i) => i.complete && i.naturalWidth)).toBe(1)
-    await expect(view(page).locator('.chat-attachments a', { hasText: 'notes.txt' })).toHaveAttribute('href', `/api/attachments/${id('notes.txt')}`)
+    expect(await thumb.getAttribute('src')).toMatch(/^blob:/)
     await view(page).locator('.chat-attach-image').click()
     const viewer = page.getByRole('dialog', { name: 'shot.png' })
-    await expect(viewer).toBeVisible()
+    await expect(viewer.locator('img')).toBeVisible()
     await page.keyboard.press('Escape')
     await expect(viewer).toHaveCount(0)
+    // Fetched once for the page's life (no-store on the hub), not per render.
+    expect(hub.downloads).toBe(1)
+    await expect(view(page).locator('.chat-attachments a')).toHaveCount(0) // no file links while files are off
   })
 
-  test('a refused upload says why, blocks the send until retried or removed; a dropped connection retries', async ({ page }) => {
-    const hub = await desktop(page, { uploadRefuse: { 'bad.png': 'bad_image', 'flaky.txt': 'network' } })
-    await view(page).locator('input[type=file]').setInputFiles([png('bad.png'), txt('flaky.txt')])
+  test('a refused upload says why and blocks the send until removed; one that could not reach Papaya retries', async ({ page }) => {
+    const hub = await desktop(page, { uploadRefuse: { 'bad.png': 'bad_image', 'flaky.png': 'network' } })
+    await view(page).locator('input[type=file]').setInputFiles([png('bad.png'), png('flaky.png')])
     const bad = view(page).locator('.chat-attach-tile', { hasText: 'bad.png' })
-    const flaky = view(page).locator('.chat-attach-tile', { hasText: 'flaky.txt' })
+    const flaky = view(page).locator('.chat-attach-tile', { hasText: 'flaky.png' })
     await expect(bad).toHaveAttribute('data-status', 'failed')
     await expect(flaky).toHaveAttribute('data-status', 'failed')
-    await expect(bad.getByRole('button', { name: /Retry bad\.png: The image cannot be read/ })).toBeVisible()
+    // A refusal that trying again cannot change: its reason, no retry.
+    await expect(bad.getByRole('note', { name: 'bad.png: The image cannot be read.' })).toBeVisible()
+    await expect(bad.getByRole('button', { name: /Retry/ })).toHaveCount(0)
     await expect(flaky.getByRole('button', { name: /could not be reached/ })).toBeVisible()
     await view(page).locator('.chat-input').fill('with files')
     await view(page).locator('.chat-input').press('Enter')
@@ -87,7 +103,7 @@ test.describe('desktop', () => {
 
   test('a send while uploads run waits for them, then goes with their ids', async ({ page }) => {
     const hub = await desktop(page, { uploadDelay: 1500 })
-    await view(page).locator('input[type=file]').setInputFiles([txt('a.txt'), txt('b.txt')])
+    await view(page).locator('input[type=file]').setInputFiles([png('a.png'), png('b.png')])
     await expect(view(page).locator('.chat-attach-tile[data-status="uploading"]')).toHaveCount(2)
     await view(page).locator('.chat-input').fill('when ready')
     await view(page).locator('.chat-input').press('Enter')
@@ -95,12 +111,12 @@ test.describe('desktop', () => {
     expect(sends(hub)).toHaveLength(0)
     await expect.poll(() => sends(hub).length, { timeout: 8000 }).toBe(1)
     const id = (name) => hub.uploads.find((u) => u.name === name)?.id
-    expect(sends(hub)[0].attachments).toEqual([id('a.txt'), id('b.txt')])
+    expect(sends(hub)[0].attachments).toEqual([id('a.png'), id('b.png')])
     expect(sends(hub)[0].text).toBe('when ready')
     await expect(view(page).locator('.chat-attach-waiting')).toHaveCount(0)
   })
 
-  test('paste and drop add files; a large image is fitted (JPEG, at most 2048 px) before it uploads', async ({ page }) => {
+  test('paste and drop add images; a large one is fitted (JPEG, at most 2048 px), one with transparency stays PNG, WebP is converted, nothing goes up as WebP', async ({ page }) => {
     const hub = await desktop(page)
     // Paste an image into the field.
     await view(page)
@@ -141,6 +157,29 @@ test.describe('desktop', () => {
     }, big.id)
     expect(Math.max(...dims)).toBe(2048)
     expect(dims[1]).toBe(1152)
+    // A big picture with see-through pixels goes up as PNG; a WebP as JPEG.
+    await view(page)
+      .locator('.chat')
+      .evaluate(async (el) => {
+        const make = async (w, h, type, clear) => {
+          const c = new OffscreenCanvas(w, h)
+          const g = c.getContext('2d')
+          g.fillStyle = '#3a6'
+          g.fillRect(0, 0, w, h)
+          if (clear) g.clearRect(0, 0, w / 2, h / 2)
+          return c.convertToBlob({ type })
+        }
+        const dt = new DataTransfer()
+        dt.items.add(new File([await make(2600, 1300, 'image/png', true)], 'logo.png', { type: 'image/png' }))
+        dt.items.add(new File([await make(400, 300, 'image/webp', false)], 'small.webp', { type: 'image/webp' }))
+        el.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }))
+      })
+    await expect(view(page).locator('.chat-attach-tile[data-status="ready"]')).toHaveCount(4, { timeout: 10_000 })
+    const logo = hub.uploads.find((u) => u.name.startsWith('logo'))
+    expect([logo.name, logo.mime]).toEqual(['logo.png', 'image/png'])
+    const small = hub.uploads.find((u) => u.name.startsWith('small'))
+    expect([small.name, small.mime]).toEqual(['small.jpg', 'image/jpeg'])
+    expect(hub.uploads.some((u) => u.mime === 'image/webp')).toBe(false)
   })
 
   test('off until the hello says attachments: then the + opens the picker', async ({ page }) => {
@@ -149,7 +188,7 @@ test.describe('desktop', () => {
     await expect(attach).toHaveAttribute('data-off', 'true')
     await attach.click()
     await expect(view(page).getByRole('alert')).toContainText('not switched on yet')
-    hub.sendHello({ attachments: true })
+    hub.sendHello({ attachments: true, limits: ATTACH_LIMITS })
     await expect(attach).not.toHaveAttribute('data-off', 'true')
     const chooser = page.waitForEvent('filechooser', { timeout: 3000 })
     await attach.click()
@@ -170,7 +209,7 @@ test.describe('phone', () => {
     const chooser = page.waitForEvent('filechooser')
     await view(page).locator('.chat-comp-attach').tap()
     await (await chooser).setFiles([png('one.png'), txt('two.txt'), png('three.png')])
-    await expect(view(page).locator('.chat-attach-tile[data-status="ready"]')).toHaveCount(3)
+    await expect(view(page).locator('.chat-attach-tile[data-status="ready"]')).toHaveCount(2)
     const m = await page.evaluate(() => {
       const r = (s) => document.querySelector(`.chat-host[data-active="true"] ${s}`).getBoundingClientRect()
       const strip = r('.chat-attach-strip')
@@ -183,7 +222,9 @@ test.describe('phone', () => {
     expect(m.strip.top).toBeGreaterThanOrEqual(m.form.top - 1)
     expect(Math.round(m.tile.width)).toBe(72)
     expect(m.hScroll).toBe(false)
-    await view(page).locator('.chat-attach-tile', { hasText: 'two.txt' }).getByRole('button', { name: 'Remove two.txt' }).tap()
+    const two = view(page).locator('.chat-attach-tile', { hasText: 'two.txt' })
+    await expect(two).toContainText('Not supported yet')
+    await two.getByRole('button', { name: 'Remove two.txt' }).tap()
     await expect(view(page).locator('.chat-attach-tile')).toHaveCount(2)
     // Files alone can be sent.
     await view(page).locator('.chat-send-circle').tap()

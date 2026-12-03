@@ -663,3 +663,28 @@
     grid-row: 4;
   }
 }
+/* A failed tile that cannot be retried (a file while files are off, a refused image): its reason on hover/tap. */
+.chat .chat-attach-why {
+  position: absolute;
+  left: 4px;
+  bottom: 4px;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--color-state-err, #ff5f56);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+}
+.chat .chat-attach-note {
+  position: absolute;
+  inset: auto 0 0;
+  padding: 2px 3px;
+  background: rgb(0 0 0 / 0.6);
+  color: #fff;
+  font-size: 9.5px;
+  line-height: 1.15;
+  text-align: center;
+}
