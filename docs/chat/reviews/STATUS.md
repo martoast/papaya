@@ -193,3 +193,5 @@ The [sidebar status contract and desktop/phone journey](interface-inventory.md#s
 [Linked terminal `5ccd769`](chat-infra-termcwd-5ccd769.md) remains under changes requested. Keep ordinary terminal fallback for the switch. The linked route still needs the original thread UID binding at first open and revocation of input on already-live linked PTYs.
 
 [Wiring `3da36e0`](chat-wire-r5-3da36e0.md) is accepted for merge. Main enablement still requires the exact release walkthrough, rollback rehearsal and verified owner-only effective accounts on the selected machines. [B11 `921c8e5`](chat-core-b11-921c8e5.md) needs changes to deletion authority and recovery. Linked terminal `5ccd769` remains under changes requested.
+
+[B12 attachments `e86967a`](chat-core-b12-e86967a.md) needs changes. Keep it out of the switch pending runner lease integration, a revocation boundary for the attachment bytes, and live HTTP authorization and cache fixes.
