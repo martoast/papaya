@@ -29,11 +29,19 @@ async function send(page, text) {
 }
 
 // Stop, then Force stop once it is offered (10 s later).
-async function stopThenForce(page) {
+async function stopThenForce(page, n) {
   await waitFor(page, 'run.interrupt')
   await stopButton(page).click()
   await waitFor(page, 'run.interrupt', true)
   await expect(stopping(page)).toBeDisabled()
+  // The hub has written the plain Stop's item (completed: it was ASKED for)
+  // and the thread is stopping; the process has not ended. The row says a
+  // stop was requested, the run's work is still live and unfolded, and
+  // nothing claims it stopped.
+  const asked = page.locator(`.chat-row[data-item-id="t_fs1/interrupt:o_${n === 3 ? 4 : n}"]`)
+  await expect(asked).toHaveText('Stop requested')
+  await expect(page.locator(`.chat-row[data-item-id="claude:tool:j${n}"]`)).toBeVisible()
+  await expect(page.locator('.chat-row[data-type="interrupt"]', { hasText: /stopped/i })).toHaveCount(0)
   await expect(forceButton(page)).toHaveCount(0)
   await page.clock.fastForward(10_000)
   await forceButton(page).click()
@@ -45,7 +53,7 @@ test('Force stop: accepted, then the outcome from the thread: exited, already en
 
   // 1. Accepted, then the process exits: the run ends stopped, no error.
   await send(page, 'Run the long job.')
-  await stopThenForce(page)
+  await stopThenForce(page, 1)
   await expect(page.getByRole('button', { name: 'Send' })).toBeVisible()
   await expect(page.locator('.chat-fold', { hasText: 'You stopped' }).first()).toBeVisible()
   await expect(errorBanner(page)).toHaveCount(0)
@@ -54,7 +62,7 @@ test('Force stop: accepted, then the outcome from the thread: exited, already en
   // not needed, the notice says why, and the composer offers Stop again (the
   // thread is running again), which works.
   await send(page, 'Run it again.')
-  await stopThenForce(page)
+  await stopThenForce(page, 2)
   await expect(interruptRow(page, 'Force stop not needed: the process had already ended')).toBeVisible()
   await expect(noticeRow(page, 'that process already ended')).toBeVisible()
   await expect(interruptRow(page, /^Stopping…$/)).toHaveCount(0)
@@ -70,7 +78,7 @@ test('Force stop: accepted, then the outcome from the thread: exited, already en
   // is refused by the hub with the same words: they are shown, and the stage
   // stays with nothing more to press until the process ends.
   await send(page, 'One more time.')
-  await stopThenForce(page)
+  await stopThenForce(page, 3)
   await expect(interruptRow(page, 'Force stopping…')).toBeVisible()
   await expect(stopping(page)).toBeDisabled()
   await page.clock.fastForward(10_000)

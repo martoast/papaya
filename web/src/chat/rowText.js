@@ -102,26 +102,32 @@ export function rowText(entry) {
 
 /**
  * The words of a stop's item, from its status (the hub's interrupt item):
- * - a Stop is written completed when it is asked: the agent was told to stop;
- *   the run's own end says when it did;
- * - a Force stop is running until its process ends (completed: done), or
- *   failed when that process had already ended (a notice beside it says so).
- * The process may also not confirm in time: the item stays running and a
- * notice says so. An item without a status (an older log) goes by `done`.
+ * - a plain Stop is written completed when it is ASKED for: "Stop requested".
+ *   Whether the agent stopped is the run's to say (its end folds the turn as
+ *   "You stopped after …"); a slow or ignored stop must not read as done;
+ * - a Force stop is running until its process ends (completed: done, "Force
+ *   stopped"), or failed when that process had already ended (a notice beside
+ *   it says so). The process may also not confirm in time: the item stays
+ *   running and a notice says so.
+ * An item without a status (an older log) goes by `done`.
  * @param {{status?: string, payload?: any}} entry
- * @param {{who?: boolean, owner?: string}} [opts] who: say who stopped it ("You stopped" when
- *   `by` is the thread's owner, else "Stopped by …")
+ * @param {{who?: boolean, owner?: string}} [opts] who: say who asked when it was not
+ *   the thread's owner ("Stop requested by …")
  * @returns {string}
  */
 export function interruptText(entry, { who = false, owner = '' } = {}) {
   const p = entry?.payload ?? {}
-  const status = entry?.status ?? (p.done ? 'completed' : 'running')
-  if (status === 'failed') return p.forced ? 'Force stop not needed: the process had already ended' : 'Stop did not take effect'
-  if (status === 'running' || status === 'pending') return p.forced ? 'Force stopping…' : 'Stopping…'
-  if (p.forced) return 'Force stopped'
-  if (!who) return 'Stopped'
   const by = str(p.by)
-  return by && by !== 'owner' && by !== 'you' && by !== owner ? `Stopped by ${by}` : 'You stopped'
+  const other = who && by && by !== 'owner' && by !== 'you' && by !== owner
+  if (!entry?.status) {
+    // An older log: done meant the stop took effect.
+    if (!p.done) return 'Stopping…'
+    if (p.forced) return 'Force stopped'
+    return other ? `Stopped by ${by}` : who ? 'You stopped' : 'Stopped'
+  }
+  if (entry.status === 'failed') return p.forced ? 'Force stop not needed: the process had already ended' : 'Stop did not take effect'
+  if (p.forced) return entry.status === 'completed' ? 'Force stopped' : 'Force stopping…'
+  return other ? `Stop requested by ${by}` : 'Stop requested'
 }
 
 /**
