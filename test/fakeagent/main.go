@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"os/signal"
 	"reflect"
 	"strconv"
@@ -30,6 +31,7 @@ type config struct {
 	crashAfter int // >0: exit with crashCode after emitting this many out lines
 	crashCode  int
 	hangStop   bool
+	descendant bool // start a child that lives on in the agent's process group
 	sessionID  string
 	permMode   string
 	model      string
@@ -59,6 +61,17 @@ type controlRespEnv struct {
 
 func main() {
 	cfg := parseConfig(os.Args[1:])
+	if cfg.descendant {
+		// A child in the agent's process group that outlives nothing by
+		// itself: it ends only when the group is signalled, as a tool an
+		// agent started would.
+		child := exec.Command("sleep", "3600")
+		if err := child.Start(); err != nil {
+			fmt.Fprintf(os.Stderr, "fakeagent: start the descendant: %v\n", err)
+			os.Exit(1)
+		}
+		go func() { _ = child.Wait() }()
+	}
 	code, err := run(cfg, os.Stdin, os.Stdout, os.Stderr)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "fakeagent: %v\n", err)
@@ -134,6 +147,8 @@ func parseConfig(args []string) config {
 			}
 		case "--hang-stop":
 			cfg.hangStop = true
+		case "--descendant":
+			cfg.descendant = true
 		case "--session-id", "--resume":
 			cfg.sessionID = nextVal()
 		case "--permission-mode":

@@ -284,6 +284,16 @@ type env struct {
 	adapter *fakeAdapter
 	ids     *idGen
 
+	// noBinaries: the hub has no papaya-runner to install (its
+	// BinaryProvider fails); installs counts the provider's calls.
+	noBinaries atomic.Bool
+	installs   atomic.Int64
+	// What the manager reported: threads deleted (Config.Deleted, which
+	// sends the sidebars' removal frame in a hub) and claim releases
+	// (Config.ReleaseThread).
+	deleted  []string
+	releases []string
+
 	freshMachine bool          // do not install papaya-runner before the test
 	idleClose    time.Duration // the manager's Config.IdleCloseAfter (0: its default)
 
@@ -345,10 +355,16 @@ func newEnv(t *testing.T, opts ...envOpt) *env {
 	})
 	t.Cleanup(pool.CloseAll)
 	e.client, err = runner.NewSSHClient(runner.SSHClientConfig{
-		Pool:           pool,
-		RemoteBinPath:  filepath.Join(dir, "bin", "papaya-runner"),
-		StateDir:       e.stateDir,
-		BinaryProvider: func(string, string) ([]byte, error) { return bins.runnerBytes, nil },
+		Pool:          pool,
+		RemoteBinPath: filepath.Join(dir, "bin", "papaya-runner"),
+		StateDir:      e.stateDir,
+		BinaryProvider: func(string, string) ([]byte, error) {
+			e.installs.Add(1)
+			if e.noBinaries.Load() {
+				return nil, errors.New("chatflow: this hub has no papaya-runner for the machine")
+			}
+			return bins.runnerBytes, nil
+		},
 	})
 	require.NoError(t, err)
 	e.runners = e.client
@@ -409,6 +425,17 @@ func (e *env) startManager() {
 		Backoff:  func(int) time.Duration { return 50 * time.Millisecond },
 		// Idle close runs on the system clock here: the real runner closes.
 		IdleCloseAfter: e.idleClose,
+		Deleted: func(id string) {
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			e.deleted = append(e.deleted, id)
+		},
+		ReleaseThread: func(_ context.Context, t agent.Thread) error {
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			e.releases = append(e.releases, t.ID)
+			return nil
+		},
 	})
 }
 
