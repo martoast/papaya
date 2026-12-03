@@ -268,8 +268,8 @@ type ChatOptions struct {
 	// thread manager must be given the same one. Nil: attachments are off.
 	Attachments *attach.Dir
 	// AttachmentsOn turns attachments on while the pilot switch
-	// (pilotAttachments) is off: for tests only, not wired to the
-	// environment, not for production until accepted.
+	// (pilotAttachments) is off: PAPAYA_CHAT_ATTACHMENTS, and tests. The
+	// owner's own choice on a single-person install until accepted.
 	AttachmentsOn bool
 	// NewSweepTicker makes the ticker on which unsent uploads are swept.
 	// Nil uses the system clock.

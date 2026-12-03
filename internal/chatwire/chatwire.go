@@ -79,7 +79,7 @@ type Options struct {
 	// switch for deleting chats either way.
 	DeleteThread *bool
 	// AttachmentsOn turns attachments on while the hub's switch is off
-	// (httpapi.ChatOptions.AttachmentsOn): for tests only.
+	// (httpapi.ChatOptions.AttachmentsOn): PAPAYA_CHAT_ATTACHMENTS, and tests.
 	AttachmentsOn bool
 
 	// Identify identifies machines (httpapi.ChatOptions.Identify). Nil takes

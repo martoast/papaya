@@ -136,6 +136,10 @@ type Config struct {
 	// hub's switch for deleting chats (httpapi pilotDeleteThread). Nil when
 	// the variable is unset or empty: the switch's own default.
 	ChatDelete *bool
+	// ChatAttachments is PAPAYA_CHAT_ATTACHMENTS: turns on image attachments
+	// in chat, which this release keeps off (httpapi pilotAttachments). The
+	// owner's own choice on a single-person install until accepted.
+	ChatAttachments bool
 }
 
 // ChatPilotSinglePerson is the single-person pilot of chat.
@@ -276,6 +280,9 @@ func loadFrom(get func(string) string) (*Config, error) {
 		bind(errors.New("PAPAYA_CHAT_IDLE_CLOSE must not be negative (0 turns idle close off)"))
 	}
 	if c.ChatLinkedTerminal, err = envBool(get, "PAPAYA_CHAT_LINKED_TERMINAL", false); err != nil {
+		bind(err)
+	}
+	if c.ChatAttachments, err = envBool(get, "PAPAYA_CHAT_ATTACHMENTS", false); err != nil {
 		bind(err)
 	}
 	if raw := strings.TrimSpace(get("PAPAYA_CHAT_DELETE")); raw != "" {
