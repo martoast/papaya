@@ -60,6 +60,10 @@ type Options struct {
 	// Targets opens the connections of chat work. Nil: no machine can be
 	// reached, so no thread can be created and no agent run.
 	Targets Dialer
+	// IdleCloseAfter is how long an idle agent process is kept before it is
+	// closed (threads.Config.IdleCloseAfter; config.Config.ChatIdleClose).
+	// Zero: the manager's default, 2 minutes; negative: never.
+	IdleCloseAfter time.Duration
 
 	// Identify identifies machines (httpapi.ChatOptions.Identify). Nil takes
 	// the tailnet node of the Server chat is enabled on.
@@ -236,7 +240,8 @@ func Open(o Options) (*Chat, error) {
 		NewID:    o.NewID,
 		Backoff:  o.Backoff,
 		// The hub's machines name the threads' machines in the sidebar.
-		MachineName: func(key string) (string, bool) { return c.MachineName(key) },
+		MachineName:    func(key string) (string, bool) { return c.MachineName(key) },
+		IdleCloseAfter: o.IdleCloseAfter,
 		// The hub's visibility rule, commit fence and dispatch fence.
 		Visible:    func(caller agent.Caller, t agent.Thread) bool { return c.Visible(caller, t) },
 		CommitGate: func(ctx context.Context) (func(), bool) { return c.CommitGate(ctx) },

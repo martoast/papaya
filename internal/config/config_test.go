@@ -497,3 +497,28 @@ func TestChatIsOffUnlessAskedFor(t *testing.T) {
 	_, err = loadFrom(env(e))
 	require.Error(t, err, "a value that is not a boolean is refused, not read as off")
 }
+
+// The chat's idle close is two minutes unless set; 0 turns it off, and what
+// is not a non-negative duration is refused rather than read as a default.
+func TestChatIdleClose(t *testing.T) {
+	cfg, err := loadFrom(env(base()))
+	require.NoError(t, err)
+	require.Equal(t, 2*time.Minute, cfg.ChatIdleClose)
+
+	e := base()
+	e["PAPAYA_CHAT_IDLE_CLOSE"] = "10m"
+	cfg, err = loadFrom(env(e))
+	require.NoError(t, err)
+	require.Equal(t, 10*time.Minute, cfg.ChatIdleClose)
+
+	e["PAPAYA_CHAT_IDLE_CLOSE"] = "0"
+	cfg, err = loadFrom(env(e))
+	require.NoError(t, err)
+	require.Zero(t, cfg.ChatIdleClose, "0 turns idle close off")
+
+	for _, bad := range []string{"-1m", "soon", "5"} {
+		e["PAPAYA_CHAT_IDLE_CLOSE"] = bad
+		_, err = loadFrom(env(e))
+		require.Error(t, err, "%q is refused", bad)
+	}
+}

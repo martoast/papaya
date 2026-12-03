@@ -117,6 +117,11 @@ type Config struct {
 	// exactly one authorised person, enforced while chat runs. PAPAYA_CHAT=1
 	// without it is a configuration error.
 	ChatPilot string
+	// ChatIdleClose is how long a chat agent's process may sit idle before
+	// the hub closes it (PAPAYA_CHAT_IDLE_CLOSE, a duration; default 2m).
+	// The next message resumes the conversation in a new process. 0 never
+	// closes an idle process.
+	ChatIdleClose time.Duration
 }
 
 // ChatPilotSinglePerson is the single-person pilot of chat.
@@ -247,6 +252,12 @@ func loadFrom(get func(string) string) (*Config, error) {
 		bind(err)
 	} else if c.DetachedTTL <= 0 {
 		bind(errors.New("PAPAYA_DETACHED_TTL must be positive"))
+	}
+
+	if c.ChatIdleClose, err = envDur(get, "PAPAYA_CHAT_IDLE_CLOSE", 2*time.Minute); err != nil {
+		bind(err)
+	} else if c.ChatIdleClose < 0 {
+		bind(errors.New("PAPAYA_CHAT_IDLE_CLOSE must not be negative (0 turns idle close off)"))
 	}
 
 	c.RunnerBinDir = strings.TrimSpace(get("PAPAYA_RUNNER_BIN_DIR"))

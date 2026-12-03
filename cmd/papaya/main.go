@@ -421,11 +421,16 @@ func enableChat(ctx context.Context, cfg *config.Config, api *httpapi.Server, se
 	if !cfg.Chat {
 		return nil, func() {}, nil
 	}
+	idle := cfg.ChatIdleClose
+	if idle == 0 {
+		idle = -1 // PAPAYA_CHAT_IDLE_CLOSE=0: never close an idle agent
+	}
 	chat, err := chatwire.Open(chatwire.Options{
-		StateDir:     cfg.StateDir,
-		Pilot:        cfg.ChatPilot,
-		RunnerBinDir: cfg.RunnerBinDir,
-		Targets:      pool,
+		StateDir:       cfg.StateDir,
+		Pilot:          cfg.ChatPilot,
+		RunnerBinDir:   cfg.RunnerBinDir,
+		Targets:        pool,
+		IdleCloseAfter: idle,
 	})
 	if err != nil {
 		return nil, nil, err
