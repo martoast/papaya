@@ -375,6 +375,14 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 		}
 		ack.RunID, ack.ItemID = runID, itemID
 	}
+	// The first message of a thread nobody named titles it (titleFrom), in
+	// this batch, so the title is committed with the message and reaches the
+	// sidebar as the thread's update. A later message never changes it; a
+	// person's name (thread.set name) is shown before it.
+	if r, ok := b.runs[ack.RunID]; ok && r.Ordinal == 1 && r.UserItemID == ack.ItemID &&
+		sender.Kind == agent.OriginHuman && b.t.Name == "" && b.t.Title == "" {
+		b.t.Title = titleFrom(cmd.Text)
+	}
 	// A message accepted in the thread answers for one that was not sent:
 	// the person has seen it and sent again (agent.AttentionNotSent).
 	b.unattend(agent.AttentionNotSent)
