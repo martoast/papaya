@@ -182,7 +182,8 @@ func TestAHiddenThreadAnswersAsAMissingOne(t *testing.T) {
 	if !errors.Is(errHidden, ErrNotFound) || !errors.Is(errMissing, ErrNotFound) || errHidden.Error() != errMissing.Error() {
 		t.Errorf("subscribe: hidden %v, missing %v", errHidden, errMissing)
 	}
-	if got := h.thread(th.ID); got.Title != "" {
+	// The title is the one alice's first message gave it.
+	if got := h.thread(th.ID); got.Title != "touch d.txt" {
 		t.Fatalf("a hidden thread was changed: %+v", got)
 	}
 	// The owner still sees it through the same manager.

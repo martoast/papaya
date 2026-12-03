@@ -355,7 +355,8 @@ func TestScopeIsNotFoundForOtherOwners(t *testing.T) {
 	if _, err := h.m.Subscribe(bg, bob, th.ID, nil); !errors.Is(err, ErrNotFound) {
 		t.Errorf("bob subscribe: %v", err)
 	}
-	if got := h.thread(th.ID); got.Title != "" || got.PendingRequestID != req.ID {
+	// The title is the one alice's first message gave it, not bob's.
+	if got := h.thread(th.ID); got.Title != "touch d.txt" || got.PendingRequestID != req.ID {
 		t.Fatalf("bob changed alice's thread: %+v", got)
 	}
 	// An admin sees and may answer.
