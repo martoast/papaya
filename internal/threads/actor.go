@@ -164,6 +164,9 @@ type connResult struct {
 	// outcome in startErr); an attach with a generation of its own follows.
 	reattach bool
 	startErr error
+	// refused: the hub's dispatch gate refused to launch an agent for the
+	// job's launch row (provision), with this reason; nothing was started.
+	refused string
 }
 
 // connJob is one attempt to reach the runner: start the agent (after making
@@ -185,6 +188,11 @@ type connJob struct {
 	// check: the session has no memory yet, so after reading hello the actor
 	// decides whether the log must be read from an earlier point.
 	check bool
+	// launch is the pending row a start is for: the first row addressed to
+	// no process in particular, the turn of the run that needs an agent.
+	// Its stored authorisation is what the dispatch gate judges the launch
+	// by (provision). Set exactly when start is.
+	launch store.OutboxEntry
 }
 
 // link is one attached runner connection with its reader and sender.
@@ -693,6 +701,9 @@ func (a *actor) connect() {
 	job.target = runner.Target{Host: a.thread.Machine, User: a.thread.SSHUser}
 	job.logID = a.thread.RunnerLogID
 	if job.start {
+		// The launch is judged by the authorisation of the row it is for.
+		// needProc says there is one.
+		job.launch = rows[slices.IndexFunc(rows, func(r store.OutboxEntry) bool { return r.Proc == "" })]
 		lt, opt := a.launchFor()
 		spec, err := a.adapter.LaunchSpec(lt, opt)
 		if err != nil {
@@ -762,7 +773,11 @@ func activeStatus(s agent.ThreadStatus) bool {
 func (a *actor) dial(job connJob) connResult {
 	rc, t := a.m.cfg.Runners, job.target
 	if !job.attach {
-		if err := a.provision(job); err != nil {
+		refused, err := a.provision(job)
+		switch {
+		case refused != "":
+			return connResult{job: job, refused: refused}
+		case err != nil:
 			return connResult{job: job, err: err}
 		}
 		return connResult{job: job, started: true}
@@ -781,21 +796,64 @@ func (a *actor) dial(job connJob) connResult {
 	default:
 		return connResult{job: job, conn: conn, hello: conn.Hello()}
 	}
-	startErr := a.provision(job)
+	refused, startErr := a.provision(job)
+	if refused != "" {
+		// Nothing was started and no runner exists: nothing to attach to.
+		return connResult{job: job, refused: refused}
+	}
 	return connResult{job: job, started: startErr == nil, reattach: true, startErr: startErr}
 }
 
 // provision makes sure the runner binary is on the machine and starts the
-// agent.
-func (a *actor) provision(job connJob) error {
+// agent for the run whose row job.launch is.
+//
+// Starting an agent acts on a person's behalf as much as writing their line
+// does: the process starts in the run's permission mode (with full access it
+// runs whatever its start-up does unasked). So a launch passes the hub's
+// dispatch gate with the launch row's stored authorisation (12 T7), ordered
+// against a revocation exactly as a write is: the gate is asked immediately
+// before Start and held until Start has returned, and the context is checked
+// after it, so an actor being shut down starts nothing. It is asked once
+// before EnsureBinary too, without holding it through the upload (which can
+// take long, and a revocation must not wait for it), so a refused run
+// installs nothing either. refused is the gate's reason when it refused:
+// nothing was started. Attach and replay never pass the gate: they are
+// read-only, and they decide whether a launch is needed at all.
+func (a *actor) provision(job connJob) (refused string, err error) {
 	rc, t := a.m.cfg.Runners, job.target
+	gate := a.m.cfg.DispatchGate
+	ask := func() (release func(), refused string) {
+		if gate == nil {
+			return func() {}, ""
+		}
+		d := dispatchInfo(t.Host, job.launch)
+		d.Launch = true
+		release, ok, reason := gate(a.ctx, d)
+		if !ok {
+			return nil, cmp.Or(reason, reasonUntrusted)
+		}
+		return release, ""
+	}
+	release, refused := ask()
+	if refused != "" {
+		return refused, nil
+	}
+	release()
 	if _, err := rc.EnsureBinary(a.ctx, t); err != nil {
-		return &provisionError{fmt.Errorf("prepare runner: %w", err)}
+		return "", &provisionError{fmt.Errorf("prepare runner: %w", err)}
+	}
+	release, refused = ask()
+	if refused != "" {
+		return refused, nil
+	}
+	defer release()
+	if err := a.ctx.Err(); err != nil {
+		return "", err
 	}
 	if err := rc.Start(a.ctx, t, job.spec); err != nil {
-		return &provisionError{fmt.Errorf("start agent: %w", err)}
+		return "", &provisionError{fmt.Errorf("start agent: %w", err)}
 	}
-	return nil
+	return "", nil
 }
 
 // agentRunning reports whether hello shows an agent process.
@@ -826,6 +884,19 @@ func attachPoint(h runner.RunnerFrame, runnerSeq int64) int64 {
 
 func (a *actor) handleConnResult(r connResult) {
 	a.connecting = false
+	if r.refused != "" {
+		// The launch was refused for its run's authorisation (or the
+		// machine): that run's row is settled and the run cancelled as a
+		// refused write is, and the next queued run is judged on its own
+		// when pump looks again.
+		a.startAsked, a.launchMode = false, ""
+		if err := a.refuseDispatch(r.job.launch, r.refused); err != nil {
+			a.fail(err)
+			return
+		}
+		a.pump()
+		return
+	}
 	if r.reattach {
 		if r.startErr != nil {
 			a.startAsked, a.launchMode = false, ""

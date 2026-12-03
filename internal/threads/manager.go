@@ -117,6 +117,12 @@ type Config struct {
 	// stopping is always allowed. ctx is the connection's. Nil dispatches as
 	// before.
 	//
+	// It is asked too before an agent process is started for a run
+	// (DispatchInfo.Launch), with the run's pending turn as the row, and held
+	// until runner Start has returned; a refusal starts nothing and settles
+	// that turn as a refused write (actor.go provision). ctx is then the
+	// actor's.
+	//
 	// It may block until a policy transition ends; the sender holds none of
 	// the manager's locks while it waits, and a transition must not wait on
 	// the manager while it holds the gate.
@@ -132,6 +138,10 @@ type DispatchInfo struct {
 	ThreadID string
 	RowID    string
 	Kind     string // turn | steer | respond | interrupt | set | mode | init
+	// Launch: the question is whether an agent process may be started for
+	// the row's run (runner Start), not whether the row may be written. The
+	// same rule answers both; the row is the run's pending turn.
+	Launch bool
 	// Authority, Policy, Login, Node and NotAfter: store.OutboxEntry's.
 	Authority string
 	Policy    int64

@@ -473,3 +473,85 @@ timing-sensitive runner test, a package this change does not touch), which
 passed when that package was run again alone; full run 3 clean (every
 package ok, `test/chatflow` ~41-44 s). `test/chatflow` 10 times under
 `-race`: `ok test/chatflow 394.723s`.
+
+## Fourth revision, answering reviews/chat-wire-618c51d.md
+
+### Blocking 1: a revoked queued run could still launch an agent
+
+The actor provisioned and started a process for a pending turn without
+asking whether the run's authority still held; only the turn's later write
+passed the dispatch gate. A full-access run whose session had ended could
+so start an agent with bypass permissions (and its start-up behaviour)
+before its message was withheld.
+
+**Where the gate sits** (`internal/threads/actor.go`, `provision`). A
+start is decided in `connect` only when a row addressed to no process in
+particular is pending (`needProc`); the job now carries the first such row
+(`connJob.launch`, the run's turn, read from the store, so after a restart
+it is the persisted row). `provision` asks `Config.DispatchGate` with that
+row's stored authorisation (`dispatchInfo`) and `DispatchInfo.Launch =
+true`:
+
+1. before `EnsureBinary`, released at once (a refused run installs
+   nothing; the upload is not done under the gate, so a revocation never
+   waits for it);
+2. immediately before `runner.Client.Start`, held until Start has returned,
+   then the actor's context is checked: an actor being shut down starts
+   nothing. This is the binding question, ordered against a revocation
+   exactly like a write (the hub's gate holds its policy lock's read side).
+
+On refusal nothing is started; `handleConnResult` settles the turn with
+`refuseDispatch`, the path of a refused write: the row undeliverable with
+the gate's reason, the notice "Your message was not sent: … Send it again
+from a device with an active session.", the run cancelled, and the next
+queued run is judged on its own authorisation when `pump` looks again.
+
+Read-only attach and replay never pass the gate: a job that may start first
+attaches, and only `runner.ErrNotFound` (no runner for the thread) leads to
+a launch; a runner already running is attached to, and a launch on a live
+connection is decided only after that connection replayed the log
+(`linkSynced`, part of the b10 fix). A launch no person's run is behind
+cannot happen: `connect` sets `start` only when a turn row is pending, and
+only turn batches write rows with no process (`batchWriter.Write`); a
+restart with nothing pending attaches to read and starts nothing
+(`TestLaunchGateJudgesEachQueuedRunAndStartsNothingUnasked`).
+
+The hub needs no change: `httpapi.Chat.DispatchGate` (machine checks, then
+`rowAuthority`) answers a launch as it answers the turn's write, and
+`chatwire`'s `BeforeDispatch` seam runs for launches too. `DispatchInfo`
+gained `Launch bool` only so a gate (or a test) can tell the two apart; the
+hub ignores it.
+
+### Tests
+
+- `internal/threads/launch_gate_test.go`
+  `TestLaunchGateRefusesARevokedFullAccessRun`, subtests "authority ended"
+  (policy version moved) and "hub restart" (the manager closed while the
+  launch is held, the version moved, a new manager resumed): a full-access
+  turn on a thread with no runner, the launch held at the gate just before
+  Start. Zero Start calls, the fake runner has no log (no process record),
+  the turn undeliverable with `ReasonMessageWithdrawn`, the run cancelled,
+  the notice; every launch question is the turn as stored (person, policy
+  1, login, node, deadline, machine); then a message under policy 2 starts
+  one process and completes.
+  `TestLaunchGateJudgesEachQueuedRunAndStartsNothingUnasked`: a run whose
+  sender's policy moved while its launch was held is cancelled and the
+  queued run behind it, under the current policy, starts and completes
+  (one Start in all); after the agent exits and the hub restarts, nothing
+  is launched and no launch question is asked.
+- `test/chatflow/hub_launch_test.go` `TestHubRevokedLaunchStartsNoAgent`,
+  through the real hub, real SSH and the real runner, papaya-runner absent
+  from the machine at the start: a full-access thread, a message, the hub
+  installs the runner, the second gate question (just before Start) held.
+  "session ended": the real `DELETE /api/chat/session`, release; "hub
+  restart": the hub stops while the launch is held (its gate refuses once
+  closing) and starts again (the start moves the policy version). Asserted
+  from the machine itself: the runner's state directory for the thread does
+  not exist (no runner, no log, no process record); the turn undeliverable
+  (withdrawn; in the restart case the closing hub's machine refusal or the
+  withdrawn reason), stored as person; the run cancelled; the notice. A
+  fresh session's message then starts the agent, runs to completion and is
+  in the runner's log, and the withdrawn turn is not.
+- Undo check: with the gate skipped in `provision`, the end-to-end test
+  fails (the run completed: an agent was launched) and both manager tests
+  fail; restored.
