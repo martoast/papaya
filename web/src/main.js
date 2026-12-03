@@ -2,7 +2,7 @@ import './style.css'
 
 import { api } from './api.js'
 import { TabManager, MAX_TABS } from './tabs.js'
-import { writeClipboard } from './terminal.js'
+import { writeClipboard, TerminalTab } from './terminal.js'
 import { wireUploads } from './upload.js'
 import { newSessionModal, confirmModal, searchOverlay } from './modal.js'
 import { VoiceRecorder, transcribe, micAvailable, micUnavailableReason } from './voice.js'
@@ -108,6 +108,10 @@ const workspaceFor = (id) => tabs.get(id)?.session?.workspace || ''
 
 function updateStatusLeft() {
   const tab = tabs.active
+  // The keypad sends terminal keys; under a chat tab it would do nothing, so it
+  // is not shown there (the mic stays: it says what it can do).
+  // A chat's own terminal in front takes the keypad, as a terminal tab does.
+  el('keypad').dataset.chat = tab?.kind === 'chat' && !tab.showsTerminal ? 'true' : 'false'
   if (!tab) {
     statusLeft.textContent = `0/${MAX_TABS} sessions`
     return
@@ -126,17 +130,36 @@ async function newSession() {
     return
   }
 
+  // With chat on, + is a new chat (the owner's ruling): pick the machine and go.
+  const chat = await chatReady
+  if (chat) {
+    await chat.live.newThread()
+    return
+  }
+  await newTerminal()
+}
+
+// A plain terminal, through the terminal dialog: + with chat off, and the
+// sidebar's "New terminal" with chat on.
+async function newTerminal() {
+  if (tabs.atLimit) {
+    notice(`maximum ${MAX_TABS} sessions`, 'error')
+    return
+  }
+
   const choice = await newSessionModal(el('overlays'))
   if (!choice) return
 
   // Size the PTY correctly from the start rather than opening at 80x24 and
   // immediately resizing.
   const active = tabs.active
-  const cols = active?.term.cols ?? 80
-  const rows = active?.term.rows ?? 24
+  const cols = active?.term?.cols ?? 80
+  const rows = active?.term?.rows ?? 24
 
   try {
-    adoptSession(await api.createSession({ ...choice, cols, rows }))
+    const session = await api.createSession({ ...choice, cols, rows })
+    adoptSession(session)
+    return session
   } catch (err) {
     notice(err.status === 429 ? `maximum ${MAX_TABS} sessions` : err.message, 'error')
   }
@@ -197,8 +220,8 @@ async function refreshResumable() {
 
 async function resume(w) {
   const active = tabs.active
-  const cols = active?.term.cols ?? 80
-  const rows = active?.term.rows ?? 24
+  const cols = active?.term?.cols ?? 80
+  const rows = active?.term?.rows ?? 24
 
   try {
     adoptSession(
@@ -229,6 +252,10 @@ function adoptLiveSessions(sessions) {
   const shown = new Set(tabs.all().map((t) => t.id))
   for (const s of sessions) {
     if (shown.has(s.id)) continue
+    if (s.thread) {
+      adoptChatTerminal(s)
+      continue
+    }
     tabs.add(s, { activate: false })
     if (view === 'grid') {
       gridView.addSession(s.id)
@@ -310,7 +337,7 @@ document.addEventListener('keydown', (e) => {
     case 'f': {
       e.preventDefault()
       const tab = tabs.active
-      if (tab) searchOverlay(el('overlays'), tab)
+      if (tab?.term) searchOverlay(el('overlays'), tab)
       break
     }
 
@@ -517,6 +544,12 @@ function setMicState(state) {
 
 async function startVoice() {
   if (!voiceEnabled || voice.isRecording) return
+  // Transcription types into a terminal session on the server; a chat
+  // composer needs the hub to return the text instead (not there yet).
+  if (tabs.active?.kind === 'chat') {
+    notice('Voice input in chat is not available yet', 'error')
+    return
+  }
   if (!tabs.active) {
     notice('open a session before recording', 'error')
     return
@@ -697,7 +730,8 @@ async function resync() {
     // Sessions the server still has only need their socket back — and need it
     // now, not at the end of a backoff interval that may be most of a minute.
     for (const tab of tabs.all()) {
-      if (live.has(tab.id)) tab.reconnectNow()
+      // A chat tab is not a server session: its socket reconnects regardless.
+      if (live.has(tab.id) || tab.kind === 'chat') tab.reconnectNow()
     }
 
     // Sessions it has forgotten cannot be reconnected at all; the id is gone.
@@ -705,8 +739,9 @@ async function resync() {
     // the remote workspace. If this list were ever wrong about a session being
     // gone — a truncated response, a proxy hiccup — closing would destroy the
     // very work this is trying to recover. Forgetting costs a reattach.
+    // A chat tab (tab.kind set) is not a server session: never forgotten here.
     for (const tab of tabs.all()) {
-      if (!live.has(tab.id)) tabs.forget(tab.id)
+      if (!live.has(tab.id) && !tab.kind) tabs.forget(tab.id)
     }
 
     // Sessions opened on another device show up in the shared list; show any
@@ -873,8 +908,8 @@ async function reattachRemembered(live, remembered = recallTabs()) {
   const runningKeys = new Set(running.map((w) => key(w.host, w.user, w.name)))
 
   const active = tabs.active
-  const cols = active?.term.cols ?? 80
-  const rows = active?.term.rows ?? 24
+  const cols = active?.term?.cols ?? 80
+  const rows = active?.term?.rows ?? 24
 
   let restored = 0
   for (const e of missing) {
@@ -907,7 +942,9 @@ async function restore() {
   try {
     const sessions = await api.listSessions()
     for (const s of sessions) {
-      tabs.add(s, { activate: false })
+      // A chat's own terminal goes back into its chat, not into a tab.
+      if (s.thread) adoptChatTerminal(s)
+      else tabs.add(s, { activate: false })
     }
 
     // Show what the server has straight away. Reattaching work it forgot can
@@ -1031,8 +1068,28 @@ async function initRole() {
     } catch {
       // No setup on this server: there is nothing to give out.
     }
+    // Only a hub with chat on has devices; asking one without it would only
+    // log a 404. The capabilities say which.
+    if (caps.chat === true) {
+      try {
+        const res = await fetch('/api/chat/devices', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
+        if (res.ok) el('devices-item').classList.remove('hidden')
+      } catch {
+        // The hub is unreachable: the item stays hidden until the next load.
+      }
+    }
   }
 }
+
+// Devices (chat): loaded only when opened. Shown to the admin when the hub
+// answers its device list, which it does only with chat on.
+const openDevicesPanel = () =>
+  import('./chat/devices/index.js')
+    .then((m) => m.openDevices(el('overlays')))
+    .catch((err) => notice(`could not open devices: ${err.message}`, 'error'))
+el('devices-item').addEventListener('click', openDevicesPanel)
+// An approval card on a device that could be enrolled links here.
+document.addEventListener('papaya:open-devices', openDevicesPanel)
 
 el('team-item').addEventListener('click', async () => {
   const res = await openTeam(el('overlays'))
@@ -1053,7 +1110,121 @@ el('settings').addEventListener('click', async () => {
   if (first && tabs.size === 0) openOn(first)
 })
 
-start()
+// Chat (production): only when the hub says chat is on is the chat module
+// loaded at all. Then the page opens one chat socket (chat/live.js), chat tabs
+// become a tab kind, and + starts a chat. A hub without chat loads none of it.
+// chatReady resolves with {live}, or null when chat is off.
+async function initChat() {
+  let caps
+  try {
+    caps = await api.capabilities()
+  } catch {
+    return null
+  }
+  if (caps?.chat !== true) return null
+  const m = await import('./chat/live.js')
+  const linked = caps.linkedTerminal === true
+  // With chat on, the empty main area starts a chat (+ is New chat); work
+  // still running out there is listed under it as before.
+  document.querySelector('#empty-state .lg-empty-title')?.replaceChildren('Start a chat')
+  document.querySelector('#empty-state .lg-empty-sub')?.replaceChildren('Pick a machine and go. Your chats and terminals are in the sidebar.')
+  el('empty-new')?.setAttribute('aria-label', 'New chat')
+  const live = m.startChat({
+    tabs,
+    overlays: el('overlays'),
+    adopt: (s, o) => adoptSession(s, o),
+    notice,
+    // The frame: the sidebar is the only navigation; the top bar's controls
+    // are offered by the sidebar's foot and the chat header's overflow.
+    surface: el('surface'),
+    sideMenu: () => sideMenu(),
+    headerMenu: () => headerMenu(),
+    closeTerminal: (id) => closeSession(id),
+    newTerminal: () => newTerminal(),
+    renameTerminal: async (id, name) => {
+      await api.patchSession(id, { name })
+      tabs.updateName(id, name)
+      tabs.get(id)?.markUserNamed?.(name)
+    },
+    // A chat's own terminal only where the hub offers it
+    // (capabilities.linkedTerminal; absent is off): without it no control
+    // opens one, and none is restored as a chat's.
+    terminals: linked
+      ? {
+          open: (req) => api.createChatTerminal(req),
+          make: (session, callbacks) => new TerminalTab(session, callbacks),
+          close: (session) => api.deleteSession(session.id),
+        }
+      : null,
+    // A machine not ready for chat: a plain terminal there, to set it up.
+    openSetupTerminal: async (host) => {
+      try {
+        adoptSession(await api.createSession({ host, cols: tabs.active?.term?.cols ?? 80, rows: tabs.active?.term?.rows ?? 24 }))
+      } catch (err) {
+        notice(err.message, 'error')
+      }
+    },
+  })
+  return { live, module: m, linked }
+}
+const fixtureMode = __PAPAYA_CHAT_FIXTURES__ && new URLSearchParams(location.search).has('chat-fixture') // eslint-disable-line no-undef
+// The top bar's controls, with chat on: the same buttons do the work (they
+// stay in the page, hidden with the bar); these lists offer them elsewhere.
+// Where each went: the tab strip → the sidebar's list; New (+) → the
+// sidebar's pen; Machines, Team, Devices, Themes, Add to Home Screen → the
+// sidebar's foot; Voice, Full screen, Attach, Balance (grid) → the chat
+// header's overflow.
+const shown = (id) => {
+  const b = el(id)
+  return !!b && !b.classList.contains('hidden')
+}
+function sideMenu() {
+  return [
+    { id: 'settings', label: 'Machines', onSelect: () => el('settings').click(), dot: shown('settings-dot') },
+    { id: 'devices', label: 'Devices', onSelect: () => el('devices-item').click(), hidden: !shown('devices-item') },
+    { id: 'team', label: 'Team', onSelect: () => el('team-item').click(), hidden: !shown('team-item') },
+    { id: 'themes', label: 'Themes', onSelect: () => el('themes-item').click(), hidden: !el('themes-item') },
+    { id: 'install', label: 'Add to Home Screen', onSelect: () => el('install-app').click(), hidden: !shown('install-app') },
+  ]
+}
+function headerMenu() {
+  return [
+    { id: 'voice', label: 'Voice input', onSelect: () => el('mic').click(), hidden: !shown('mic') },
+    { id: 'fullscreen', label: document.fullscreenElement ? 'Exit full screen' : 'Full screen', onSelect: () => el('fullscreen').click(), hidden: !shown('fullscreen') },
+    { id: 'attach', label: 'Attach a file', onSelect: () => el('attach').click(), hidden: !window.matchMedia('(pointer: coarse)').matches },
+    { id: 'balance', label: 'Even out the panels', onSelect: () => el('balance').click(), hidden: !shown('balance') },
+  ]
+}
+// A terminal session that belongs to a chat ({thread} set) is shown in that
+// chat, never as a tab of its own; where the hub has the chat's terminal off,
+// it is an ordinary terminal (listed, closable), never put into a chat.
+function adoptChatTerminal(session) {
+  chatReady.then((chat) => {
+    if (chat?.linked) chat.live.adoptTerminal(session)
+    else if (!tabs.get(session.id)) tabs.add(session, { activate: false })
+  })
+}
+document.addEventListener('papaya:chat-pane', () => updateStatusLeft())
+
+const chatReady = fixtureMode ? Promise.resolve(null) : initChat().catch((err) => {
+  notice(`chat could not start: ${err.message}`, 'error')
+  return null
+})
+
+// Test builds only: ?chat-fixture=<name> opens a chat tab playing a recorded
+// fixture (src/chat/devFixture.js), instead of the normal start or, with
+// &chat-shell=1, beside it. __PAPAYA_CHAT_FIXTURES__ is a build-time constant
+// (vite.config.js): false in a production build, where this branch and the
+// fixture code are not emitted at all.
+// eslint-disable-next-line no-undef
+if (__PAPAYA_CHAT_FIXTURES__ && new URLSearchParams(location.search).has('chat-fixture')) {
+  const chatParams = new URLSearchParams(location.search)
+  import('./chat/devFixture.js')
+    .then((m) => m.openFixtureTab(tabs, chatParams, { start }))
+    .catch((err) => notice(err.message, 'error'))
+} else {
+  start()
+}
 initVoice()
 initRole()
 

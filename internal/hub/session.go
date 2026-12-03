@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"strings"
@@ -44,10 +45,15 @@ type Session struct {
 	User      string
 	Owner     string
 	CreatedAt time.Time
+	// Thread is the optional chat thread ID this terminal was opened from.
+	Thread    string
+	target    string
+	targetUID string
 
 	hub       *Hub
 	uploadDir string
 	tmux      bool
+	cwd       string
 	ring      *Ring
 
 	cancel context.CancelFunc
@@ -153,6 +159,10 @@ type View struct {
 	Rows int `json:"rows"`
 	// Owner is set only when an admin is shown a teammate's tab: whose it is.
 	Owner string `json:"owner,omitempty"`
+	// Thread is the chat thread ID this terminal was opened from, if any.
+	Thread string `json:"thread,omitempty"`
+	// Cwd is the starting folder requested for this terminal, if any.
+	Cwd string `json:"cwd,omitempty"`
 }
 
 func (s *Session) View() View {
@@ -171,6 +181,8 @@ func (s *Session) View() View {
 		Theme:     s.theme,
 		Cols:      s.cols,
 		Rows:      s.rows,
+		Thread:    s.Thread,
+		Cwd:       s.cwd,
 	}
 }
 
@@ -186,9 +198,27 @@ func (s *Session) Name() string {
 	return s.name
 }
 
+// acquire obtains an SSH client for this session. Ordinary sessions use the
+// standard pool; chat-linked sessions MUST go through the hub's checked
+// LinkedAcquirer and fail closed if the target, effective UID, or claim check
+// fails or no acquirer is wired.
+func (s *Session) acquire(ctx context.Context) (*ssh.Client, func(), error) {
+	if s.Thread == "" {
+		return s.hub.pool.Acquire(ctx, s.Host, s.User)
+	}
+	if s.target == "" || s.targetUID == "" {
+		return nil, nil, fmt.Errorf("%w: missing persisted target identity", ErrLinkedRefused)
+	}
+	acq := s.hub.linkedAcquirer()
+	if acq == nil {
+		return nil, nil, fmt.Errorf("%w: no verified target acquirer wired", ErrLinkedRefused)
+	}
+	return acq(ctx, s.Owner, s.Thread, s.target, s.User, s.targetUID)
+}
+
 // run owns the whole SSH lifecycle for this session.
 func (s *Session) run(ctx context.Context) {
-	client, release, err := s.hub.pool.Acquire(ctx, s.Host, s.User)
+	client, release, err := s.acquire(ctx)
 	if err != nil {
 		s.fail("connect", err)
 		return
@@ -219,8 +249,13 @@ func (s *Session) run(ctx context.Context) {
 		workspace = s.hub.reserveWorkspace(s, label, userNamed)
 	}
 
-	pty, err := sshx.OpenPTY(client, cols, rows, sessionSink{s},
-		sshx.ShellCommandFor(s.tmux, workspace))
+	cmd, err := sshx.ShellCommandForCwd(s.tmux, workspace, s.cwd)
+	if err != nil {
+		s.releasePool()
+		s.fail("start shell", err)
+		return
+	}
+	pty, err := sshx.OpenPTY(client, cols, rows, sessionSink{s}, cmd)
 	if err != nil {
 		s.releasePool()
 		s.fail("start shell", err)
@@ -302,7 +337,11 @@ func (s *Session) reattach(ctx context.Context) (*ssh.Client, *sshx.PTY, bool) {
 			return nil, nil, false
 		}
 
-		client, release, err := s.hub.pool.Acquire(ctx, s.Host, s.User)
+		client, release, err := s.acquire(ctx)
+		if errors.Is(err, ErrLinkedRefused) {
+			s.fail("reconnect", err)
+			return nil, nil, false
+		}
 		if err == nil {
 			s.mu.Lock()
 			s.sshClient = client
@@ -447,7 +486,7 @@ func (s *Session) killRemoteWorkspace() {
 	// the pooled connection; acquiring keeps it alive for the kill. If it is
 	// already gone this dials again, which is the only way to clean up after a
 	// session whose transport died before the user closed the tab.
-	client, release, err := s.hub.pool.Acquire(ctx, s.Host, s.User)
+	client, release, err := s.acquire(ctx)
 	if err != nil {
 		log.Printf("session %s: cannot reach %s@%s to end tmux session %s, "+
 			"it is still running there: %v", s.ID, s.User, s.Host, name, err)
@@ -1068,7 +1107,7 @@ func (s *Session) remoteTmux(ctx context.Context, build func(workspace string) s
 
 	ctx, cancel := context.WithTimeout(ctx, sayTimeout)
 	defer cancel()
-	client, release, err := s.hub.pool.Acquire(ctx, s.Host, s.User)
+	client, release, err := s.acquire(ctx)
 	if err != nil {
 		return nil, err
 	}

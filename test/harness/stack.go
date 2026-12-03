@@ -362,6 +362,8 @@ type Session struct {
 	Workspace string    `json:"workspace"`
 	CreatedAt time.Time `json:"createdAt"`
 	Owner     string    `json:"owner"`
+	Thread    string    `json:"thread,omitempty"`
+	Cwd       string    `json:"cwd,omitempty"`
 }
 
 func (c *Client) do(method, path string, body any) (*http.Response, []byte) {
@@ -406,6 +408,12 @@ func (c *Client) CreateSessionRaw(host, name string, cols, rows int) (*http.Resp
 	return c.do(http.MethodPost, "/api/sessions", map[string]any{
 		"host": host, "name": name, "cols": cols, "rows": rows,
 	})
+}
+
+// CreateSessionBody posts an arbitrary JSON payload to POST /api/sessions.
+func (c *Client) CreateSessionBody(payload map[string]any) (*http.Response, []byte) {
+	c.t.Helper()
+	return c.do(http.MethodPost, "/api/sessions", payload)
 }
 
 func (c *Client) ListSessions() []Session {

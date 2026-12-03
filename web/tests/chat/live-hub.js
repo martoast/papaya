@@ -1,0 +1,277 @@
+// A stateful stand-in for the hub's chat routes, for the production entry
+// (src/chat/live.js): /api/capabilities with chat on, GET and POST
+// /api/threads (internal/httpapi/chat_http.go), and /ws/chat (chat_ws.go)
+// played through Playwright's routeWebSocket: hello, the shell, thread
+// snapshots, and a message that runs and streams its answer.
+
+export const HELLO = { commandStatus: true, planMode: false, steer: false, queueEdit: false, attachments: false, approveHere: true, approval: 'here', deleteThread: true, models: ['default', 'opus', 'sonnet', 'haiku'] }
+
+const T0 = 1764655200000
+
+export function threadOf({ id, name = '', machine = 'hub', cwd = '/home/dev/projects/demo', model = 'default', permMode = 'auto', status = 'idle', lastSeq = 0 }) {
+  return { id, owner: 'owner@example.com', name, title: '', machine, sshUser: 'dev', cwd, branch: '', agent: 'claude', model, permMode, nativeOpened: true, status, lastSeq, createdAt: T0, updatedAt: T0 }
+}
+
+/**
+ * @param {import('@playwright/test').Page} page
+ * @param {{machines?: object[], threads?: object[], createAnswers?: Array<{status: number, body: object}>, hello?: object}} o
+ */
+// The host picker's list (GET /api/hosts): a phone and a desktop with no
+// account set up, the hub with one, and an offline laptop.
+export const HOSTS = [
+  { name: 'phone', fqdn: '', user: '', online: true, known: true },
+  { name: 'desk', fqdn: '', user: '', online: true, known: true },
+  { name: 'hub', fqdn: '', user: 'dev', online: true, known: true },
+  { name: 'laptop', fqdn: '', user: 'dev', online: false, known: true },
+]
+
+export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.name, online: h.online })), hosts = HOSTS, threads = [], createAnswers = [], hello = HELLO, linkedTerminal = true, deleteAccepted = false, deleteOff = false } = {}) {
+  const hub = { sessions: 0, helloCount: 0, threads: threads.map((t) => ({ ...t })), items: new Map(), runs: new Map(), creates: [], commands: [], sockets: new Set(), shellSeq: 1, hello }
+  const json = (route, status, body) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
+
+  await page.route('**/api/capabilities', async (route) => {
+    const u = new URL(route.request().url())
+    u.hostname = '127.0.0.1'
+    const res = await route.fetch({ url: u.toString() })
+    json(route, 200, { ...(await res.json()), chat: true, ...(linkedTerminal ? { linkedTerminal: true } : {}) })
+  })
+  // This browser is enrolled. "Confirm it is you" mints a session: every
+  // connection opened after it gets a hello that says approving is on here.
+  await page.route('**/api/chat/devices', (route) =>
+    json(route, 200, { devices: [{ nodeId: 'nSELF', label: 'This browser', role: 'person', enrolledBy: 'owner@example.com', enrolledAt: T0 }], self: { nodeId: 'nSELF', enrolled: true, worker: false } }),
+  )
+  await page.route('**/api/chat/session', (route) => {
+    hub.sessions++
+    hub.hello = { ...hub.hello, approveHere: true, approval: 'here' }
+    return json(route, 200, { expiresAt: Date.now() + 12 * 3600_000 })
+  })
+
+  const toShell = (frame) => {
+    for (const ws of hub.sockets) if (ws.shell) ws.send(JSON.stringify(frame))
+  }
+  const toThread = (threadId, frame) => {
+    for (const ws of hub.sockets) if (ws.threads.has(threadId)) ws.send(JSON.stringify(frame))
+  }
+  const seqOf = new Map()
+  const event = (threadId, kind, payload) => {
+    const seq = (seqOf.get(threadId) ?? 0) + 1
+    seqOf.set(threadId, seq)
+    const t = hub.threads.find((x) => x.id === threadId)
+    if (t) t.lastSeq = seq
+    if (kind === 'item') {
+      const list = hub.items.get(threadId) ?? []
+      const at = list.findIndex((i) => i.id === payload.id)
+      if (at >= 0) list[at] = payload
+      else list.push(payload)
+      hub.items.set(threadId, list)
+    }
+    if (kind === 'run') {
+      const list = hub.runs.get(threadId) ?? []
+      const at = list.findIndex((r) => r.id === payload.id)
+      if (at >= 0) list[at] = payload
+      else list.push(payload)
+      hub.runs.set(threadId, list)
+    }
+    if (kind === 'thread' && t) Object.assign(t, payload)
+    toThread(threadId, { type: 'thread.event', threadId, seq, event: { kind, payload: kind === 'thread' ? { ...t } : payload } })
+  }
+  const shellThread = (t) => {
+    hub.shellSeq++
+    toShell({ type: 'shell.thread', seq: hub.shellSeq, thread: { ...t } })
+  }
+
+  await page.route('**/api/hosts', (route) => json(route, 200, hosts))
+  // A chat's own terminal (POST /api/sessions {thread}, the hub's route on
+  // chat-infra-termcwd): a real terminal on the dev server's test machine,
+  // returned with the thread, host, user and folder the hub resolves. The
+  // session list says which thread each belongs to.
+  hub.chatTerminals = new Map() // session id -> {thread, host, user, cwd}
+  hub.sessionCalls = []
+  await page.route('**/api/sessions', async (route) => {
+    const req = route.request()
+    const u = new URL(req.url())
+    u.hostname = '127.0.0.1'
+    if (req.method() === 'POST') {
+      const body = req.postDataJSON()
+      hub.sessionCalls.push(['POST', body])
+      if (!body.thread) return route.fallback()
+      const t = hub.threads.find((x) => x.id === body.thread)
+      const res = await route.fetch({ url: u.toString(), postData: JSON.stringify({ host: 'devbox-1', cols: body.cols, rows: body.rows }), headers: { ...req.headers(), 'content-type': 'application/json' } })
+      const session = await res.json()
+      const extra = { thread: body.thread, host: 'hub', user: t?.sshUser || 'dev', cwd: t?.cwd || '/home/dev' }
+      hub.chatTerminals.set(session.id, extra)
+      return json(route, 201, { ...session, ...extra })
+    }
+    if (req.method() === 'GET') {
+      const res = await route.fetch({ url: u.toString() })
+      const list = await res.json()
+      return json(route, 200, list.map((x) => (hub.chatTerminals.has(x.id) ? { ...x, ...hub.chatTerminals.get(x.id) } : x)))
+    }
+    return route.fallback()
+  })
+  await page.route('**/api/sessions/*', (route) => {
+    if (route.request().method() === 'DELETE') hub.sessionCalls.push(['DELETE', new URL(route.request().url()).pathname.split('/').pop()])
+    return route.fallback()
+  })
+
+  // DELETE /api/threads/{id} (chat-core-b11): 204; the shell drops it and an
+  // open subscription closes with not_found.
+  hub.deletes = []
+  await page.route('**/api/threads/*', async (route) => {
+    const req = route.request()
+    if (req.method() !== 'DELETE') return route.fallback()
+    const id = decodeURIComponent(new URL(req.url()).pathname.split('/').pop())
+    hub.deletes.push(id)
+    const at = hub.threads.findIndex((x) => x.id === id)
+    if (at < 0) return json(route, 404, { error: 'not found' })
+    // Deleting switched off on the hub (a page that still offers it is told so).
+    if (deleteOff) return json(route, 403, { error: 'Deleting chats is switched off on this Papaya.', code: 'delete_off' })
+    // Accepted, not finished (the machine's stop not yet confirmed): 202, and
+    // the shell lists the thread with attention {kind: 'deleting'} until
+    // hub.finishDelete(id).
+    if (deleteAccepted) {
+      const machine = hub.threads[at].machineName || hub.threads[at].machine
+      await json(route, 202, { status: 'deleting', machine })
+      hub.patch(id, { attention: { kind: 'deleting', text: `Deleting: waiting for ${machine}` } })
+      return
+    }
+    hub.threads.splice(at, 1)
+    await route.fulfill({ status: 204 })
+    hub.shellSeq++
+    toShell({ type: 'shell.removed', seq: hub.shellSeq, threadId: id })
+    toThread(id, { type: 'thread.closed', threadId: id, code: 'not_found' })
+  })
+
+  // A deletion the hub accepted earlier now done: the shell drops it.
+  hub.finishDelete = (id) => {
+    const at = hub.threads.findIndex((x) => x.id === id)
+    if (at >= 0) hub.threads.splice(at, 1)
+    hub.shellSeq++
+    toShell({ type: 'shell.removed', seq: hub.shellSeq, threadId: id })
+    toThread(id, { type: 'thread.closed', threadId: id, code: 'not_found' })
+  }
+
+  // A change to a thread as the hub would send it: one shell.thread frame.
+  hub.patch = (id, fields) => {
+    const t = hub.threads.find((x) => x.id === id)
+    for (const [k, v] of Object.entries(fields)) {
+      if (v === undefined) delete t[k]
+      else t[k] = v
+    }
+    shellThread(t)
+  }
+
+  await page.route('**/api/threads', async (route) => {
+    const req = route.request()
+    if (req.method() === 'GET') return json(route, 200, { seq: hub.shellSeq, threads: hub.threads, machines })
+    const body = req.postDataJSON()
+    hub.creates.push(body)
+    const answer = createAnswers.shift()
+    if (answer) return json(route, answer.status, answer.body)
+    // Above auto needs an approving session (createThread, errFullNeedsApprover).
+    if (body.permMode === 'full' && !hub.sessions) return json(route, 403, { error: 'full access needs an enrolled device with an active session' })
+    // The hub resolves an empty folder to the account's home.
+    const t = threadOf({ id: `t_new${hub.creates.length}`, name: body.name, machine: `node:${body.machine}`, cwd: body.cwd || '/home/dev', model: body.model, permMode: body.permMode })
+    hub.threads.unshift(t)
+    shellThread(t)
+    return json(route, 201, t)
+  })
+
+  // One run per message: the user message, running, streamed text, the answer, completed.
+  const run = async (threadId, command) => {
+    const runs = hub.runs.get(threadId) ?? []
+    const n = runs.length + 1
+    const runId = `${threadId}:r${n}`
+    const userId = `${threadId}/user:m${n}`
+    const pos = n * 1000
+    return {
+      ack: { type: 'ack', clientId: command.clientId, ok: true, runId, itemId: userId },
+      play: async () => {
+        event(threadId, 'item', { id: userId, threadId, runId, pos, type: 'user_message', status: 'completed', payload: { text: command.text, intent: 'turn', sender: { kind: 'human', login: 'owner@example.com' } }, updatedAt: T0 })
+        event(threadId, 'run', { id: runId, threadId, ordinal: n, userItemId: userId, status: 'running', origin: 'human', hop: 0, requestedAt: T0, startedAt: T0 })
+        event(threadId, 'thread', { status: 'running', activeRunId: runId })
+        const textId = `claude:msg_${n}:text:0`
+        const parts = ['Hello', 'Hello! How can I', 'Hello! How can I help today?']
+        for (const [i, text] of parts.entries()) {
+          await new Promise((r) => setTimeout(r, 120))
+          toThread(threadId, { type: 'thread.stream', threadId, itemId: textId, itemType: 'assistant_message', runId, pos: pos + 100, rev: i + 1, text })
+        }
+        event(threadId, 'item', { id: textId, threadId, runId, pos: pos + 100, type: 'assistant_message', status: 'completed', payload: { text: parts.at(-1), final: true }, startedAt: T0, completedAt: T0 + 1, updatedAt: T0 + 1 })
+        event(threadId, 'run', { id: runId, threadId, ordinal: n, userItemId: userId, status: 'completed', origin: 'human', hop: 0, requestedAt: T0, startedAt: T0, completedAt: T0 + 2000 })
+        event(threadId, 'thread', { status: 'idle', activeRunId: '', lastLine: parts.at(-1) })
+        const t = hub.threads.find((x) => x.id === threadId)
+        if (t) shellThread(t)
+      },
+    }
+  }
+
+  await page.routeWebSocket('**/ws/chat', (ws) => {
+    ws.shell = false
+    ws.threads = new Set()
+    hub.sockets.add(ws)
+    ws.onClose(() => hub.sockets.delete(ws))
+    hub.helloCount++
+    ws.send(JSON.stringify({ type: 'hello', capabilities: hub.hello }))
+    ws.onMessage(async (data) => {
+      const cmd = JSON.parse(String(data))
+      if (cmd.type === 'shell.subscribe') {
+        ws.shell = true
+        ws.send(JSON.stringify({ type: 'shell.snapshot', seq: hub.shellSeq, threads: hub.threads, machines }))
+        return
+      }
+      if (cmd.type === 'thread.subscribe') {
+        ws.threads.add(cmd.threadId)
+        const t = hub.threads.find((x) => x.id === cmd.threadId)
+        if (!t) {
+          ws.send(JSON.stringify({ type: 'thread.closed', threadId: cmd.threadId, code: 'not_found' }))
+          return
+        }
+        const seq = seqOf.get(cmd.threadId) ?? 0
+        ws.send(JSON.stringify({ type: 'thread.snapshot', threadId: t.id, seq, thread: { ...t }, runs: hub.runs.get(t.id) ?? [], items: hub.items.get(t.id) ?? [], requests: [] }))
+        ws.send(JSON.stringify({ type: 'thread.synced', threadId: t.id, seq }))
+        return
+      }
+      if (cmd.type === 'thread.unsubscribe') {
+        ws.threads.delete(cmd.threadId)
+        return
+      }
+      hub.commands.push(cmd)
+      if (cmd.type === 'message.send') {
+        const r = await run(cmd.threadId, cmd)
+        ws.send(JSON.stringify(r.ack))
+        r.play()
+        return
+      }
+      // Settle / unsettle (chat-core-b11): conflict while it works or waits.
+      if (cmd.type === 'thread.settle' || cmd.type === 'thread.unsettle') {
+        const t = hub.threads.find((x) => x.id === cmd.threadId)
+        if (cmd.type === 'thread.settle' && t && ['running', 'starting', 'waiting', 'stopping'].includes(t.status)) {
+          ws.send(JSON.stringify({ type: 'ack', clientId: cmd.clientId, ok: false, code: 'conflict', error: 'stop it first' }))
+          return
+        }
+        ws.send(JSON.stringify({ type: 'ack', clientId: cmd.clientId, ok: true }))
+        if (t) {
+          if (cmd.type === 'thread.settle') t.settledAt = Date.now()
+          else delete t.settledAt
+          shellThread(t)
+        }
+        return
+      }
+      if (cmd.type === 'thread.set') {
+        // Above auto needs an approving session (12 T1).
+        if (cmd.permMode === 'full' && !hub.sessions) {
+          ws.send(JSON.stringify({ type: 'ack', clientId: cmd.clientId, ok: false, code: 'forbidden', error: 'full access needs an enrolled device with an active session' }))
+          return
+        }
+        ws.send(JSON.stringify({ type: 'ack', clientId: cmd.clientId, ok: true }))
+        const { type, clientId, threadId, ...fields } = cmd
+        event(threadId, 'thread', fields)
+        const t = hub.threads.find((x) => x.id === threadId)
+        if (t) shellThread(t)
+        return
+      }
+      if (cmd.clientId) ws.send(JSON.stringify({ type: 'ack', clientId: cmd.clientId, ok: true }))
+    })
+  })
+  return hub
+}

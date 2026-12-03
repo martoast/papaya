@@ -219,15 +219,11 @@ export class VoiceRecorder {
   }
 }
 
-// transcribe posts the recording and returns the recognised text.
-// signal: aborting it cancels the transcription. The server types the text in
-// only after the transcription comes back, so an abort before then means
-// nothing is written.
-export async function transcribe(sessionId, blob, filename, signal) {
+async function postAudio(url, blob, filename, signal) {
   const form = new FormData()
   form.append('file', blob, filename)
 
-  const res = await fetch(`/api/transcribe?session=${encodeURIComponent(sessionId)}`, {
+  const res = await fetch(url, {
     method: 'POST',
     body: form,
     signal,
@@ -247,4 +243,18 @@ export async function transcribe(sessionId, blob, filename, signal) {
   }
 
   return res.json()
+}
+
+// transcribe posts the recording and returns the recognised text.
+// signal: aborting it cancels the transcription. The server types the text in
+// only after the transcription comes back, so an abort before then means
+// nothing is written.
+export function transcribe(sessionId, blob, filename, signal) {
+  return postAudio(`/api/transcribe?session=${encodeURIComponent(sessionId)}`, blob, filename, signal)
+}
+
+// transcribeThread posts the recording in text-only mode for a chat thread:
+// the hub returns { text } and types nothing into any terminal.
+export function transcribeThread(threadId, blob, filename, signal) {
+  return postAudio(`/api/transcribe?thread=${encodeURIComponent(threadId)}`, blob, filename, signal)
 }

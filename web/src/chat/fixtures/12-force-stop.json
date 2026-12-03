@@ -1,0 +1,1219 @@
+{
+ "about": "Forced stop, as the hub runs it: the command is answered 'accepted' at its decision, and the outcome arrives as thread events. Three runs: the process exits (the stop's item completes, the run ends interrupted); the process had already ended (the item fails, a notice says so, the thread is running again and Stop works again); no exit within 15 s (a warning notice and the thread's last error, the thread still stopping, then the exit 10 s later).",
+ "note": "Every _expect is exactly what the composer sends. A second Force stop after the 15 s notice is refused by the hub (conflict, the same words); the test drives that with the mock's refuseNext.",
+ "frames": [
+  {
+   "at": 0,
+   "frame": {
+    "type": "thread.snapshot",
+    "threadId": "t_fs1",
+    "seq": 0,
+    "thread": {
+     "id": "t_fs1",
+     "owner": "owner@example.com",
+     "name": "Robin",
+     "title": "Stop a stuck job",
+     "machine": "hub", "machineName": "hub",
+     "sshUser": "dev",
+     "cwd": "/home/dev/projects/demo",
+     "branch": "main",
+     "agent": "claude",
+     "model": "claude-opus-5-5",
+     "permMode": "supervised",
+     "nativeOpened": true,
+     "status": "idle",
+     "lastSeq": 0,
+     "contextTokens": 41200,
+     "contextWindow": 200000,
+     "createdAt": 1764655200000,
+     "updatedAt": 1764655200000
+    },
+    "runs": [],
+    "items": [],
+    "requests": []
+   }
+  },
+  {
+   "at": 0,
+   "frame": {
+    "type": "thread.synced",
+    "threadId": "t_fs1",
+    "seq": 0
+   }
+  },
+  {
+   "at": 300,
+   "frame": {
+    "type": "_expect",
+    "command": {
+     "type": "message.send",
+     "clientId": "c1",
+     "threadId": "t_fs1",
+     "text": "Run the long job.",
+     "mode": "auto"
+    }
+   }
+  },
+  {
+   "at": 310,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_fs1",
+    "seq": 1,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "t_fs1/user:m1",
+      "threadId": "t_fs1",
+      "runId": "r_1",
+      "pos": 1000100,
+      "type": "user_message",
+      "status": "completed",
+      "payload": {
+       "text": "Run the long job.",
+       "intent": "turn",
+       "sender": {
+        "kind": "human",
+        "login": "owner@example.com"
+       }
+      },
+      "updatedAt": 1764655200300
+     }
+    }
+   }
+  },
+  {
+   "at": 320,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_fs1",
+    "seq": 2,
+    "event": {
+     "kind": "run",
+     "payload": {
+      "id": "r_1",
+      "threadId": "t_fs1",
+      "ordinal": 1,
+      "userItemId": "t_fs1/user:m1",
+      "status": "running",
+      "origin": "human",
+      "hop": 0,
+      "requestedAt": 1764655200000,
+      "startedAt": 1764655200310
+     }
+    }
+   }
+  },
+  {
+   "at": 330,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_fs1",
+    "seq": 3,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_fs1",
+      "owner": "owner@example.com",
+      "name": "Robin",
+      "title": "Stop a stuck job",
+      "machine": "hub", "machineName": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "running",
+      "lastSeq": 3,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655200320,
+      "activeRunId": "r_1"
+     }
+    }
+   }
+  },
+  {
+   "at": 340,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_fs1",
+    "seq": 4,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:tool:j1",
+      "threadId": "t_fs1",
+      "runId": "r_1",
+      "pos": 1000200,
+      "type": "command",
+      "status": "running",
+      "payload": {
+       "input": "npm run long-job"
+      },
+      "updatedAt": 1764655200330,
+      "startedAt": 1764655200330
+     }
+    }
+   }
+  },
+  {
+   "at": 640,
+   "frame": {
+    "type": "_expect",
+    "command": {
+     "type": "run.interrupt",
+     "clientId": "c2",
+     "threadId": "t_fs1"
+    }
+   }
+  },
+  {
+   "at": 650,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_fs1",
+    "seq": 5,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "t_fs1/interrupt:o_1",
+      "threadId": "t_fs1",
+      "runId": "r_1",
+      "pos": 1000300,
+      "type": "interrupt",
+      "status": "completed",
+      "payload": {
+       "by": "owner@example.com"
+      },
+      "updatedAt": 1764655200640,
+      "startedAt": 1764655200640,
+      "completedAt": 1764655200640
+     }
+    }
+   }
+  },
+  {
+   "at": 660,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_fs1",
+    "seq": 6,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_fs1",
+      "owner": "owner@example.com",
+      "name": "Robin",
+      "title": "Stop a stuck job",
+      "machine": "hub", "machineName": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "stopping",
+      "lastSeq": 6,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655200650,
+      "activeRunId": "r_1"
+     }
+    }
+   }
+  },
+  {
+   "at": 960,
+   "frame": {
+    "type": "_expect",
+    "command": {
+     "type": "run.interrupt",
+     "clientId": "c3",
+     "threadId": "t_fs1",
+     "force": true
+    }
+   }
+  },
+  {
+   "at": 970,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_fs1",
+    "seq": 7,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "t_fs1/interrupt:force.p1",
+      "threadId": "t_fs1",
+      "runId": "r_1",
+      "pos": 1000400,
+      "type": "interrupt",
+      "status": "running",
+      "payload": {
+       "by": "owner@example.com",
+       "forced": true
+      },
+      "updatedAt": 1764655200960,
+      "startedAt": 1764655200960
+     }
+    }
+   }
+  },
+  {
+   "at": 1380,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_fs1",
+    "seq": 8,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "t_fs1/interrupt:force.p1",
+      "threadId": "t_fs1",
+      "runId": "r_1",
+      "pos": 1000400,
+      "type": "interrupt",
+      "status": "completed",
+      "payload": {
+       "by": "owner@example.com",
+       "forced": true,
+       "done": true
+      },
+      "updatedAt": 1764655201370,
+      "startedAt": 1764655200960,
+      "completedAt": 1764655201370
+     }
+    }
+   }
+  },
+  {
+   "at": 1390,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_fs1",
+    "seq": 9,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:tool:j1",
+      "threadId": "t_fs1",
+      "runId": "r_1",
+      "pos": 1000500,
+      "type": "command",
+      "status": "interrupted",
+      "payload": {
+       "input": "npm run long-job"
+      },
+      "updatedAt": 1764655201380,
+      "completedAt": 1764655201380
+     }
+    }
+   }
+  },
+  {
+   "at": 1400,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_fs1",
+    "seq": 10,
+    "event": {
+     "kind": "run",
+     "payload": {
+      "id": "r_1",
+      "threadId": "t_fs1",
+      "ordinal": 1,
+      "userItemId": "t_fs1/user:m1",
+      "status": "interrupted",
+      "origin": "human",
+      "hop": 0,
+      "requestedAt": 1764655200000,
+      "startedAt": 1764655200000,
+      "completedAt": 1764655201390
+     }
+    }
+   }
+  },
+  {
+   "at": 1410,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_fs1",
+    "seq": 11,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_fs1",
+      "owner": "owner@example.com",
+      "name": "Robin",
+      "title": "Stop a stuck job",
+      "machine": "hub", "machineName": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "idle",
+      "lastSeq": 11,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655201400
+     }
+    }
+   }
+  },
+  {
+   "at": 1710,
+   "frame": {
+    "type": "_expect",
+    "command": {
+     "type": "message.send",
+     "clientId": "c4",
+     "threadId": "t_fs1",
+     "text": "Run it again.",
+     "mode": "auto"
+    }
+   }
+  },
+  {
+   "at": 1720,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_fs1",
+    "seq": 12,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "t_fs1/user:m2",
+      "threadId": "t_fs1",
+      "runId": "r_2",
+      "pos": 1000600,
+      "type": "user_message",
+      "status": "completed",
+      "payload": {
+       "text": "Run it again.",
+       "intent": "turn",
+       "sender": {
+        "kind": "human",
+        "login": "owner@example.com"
+       }
+      },
+      "updatedAt": 1764655201710
+     }
+    }
+   }
+  },
+  {
+   "at": 1730,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_fs1",
+    "seq": 13,
+    "event": {
+     "kind": "run",
+     "payload": {
+      "id": "r_2",
+      "threadId": "t_fs1",
+      "ordinal": 2,
+      "userItemId": "t_fs1/user:m2",
+      "status": "running",
+      "origin": "human",
+      "hop": 0,
+      "requestedAt": 1764655200000,
+      "startedAt": 1764655201720
+     }
+    }
+   }
+  },
+  {
+   "at": 1740,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_fs1",
+    "seq": 14,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_fs1",
+      "owner": "owner@example.com",
+      "name": "Robin",
+      "title": "Stop a stuck job",
+      "machine": "hub", "machineName": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "running",
+      "lastSeq": 14,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655201730,
+      "activeRunId": "r_2"
+     }
+    }
+   }
+  },
+  {
+   "at": 1750,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_fs1",
+    "seq": 15,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:tool:j2",
+      "threadId": "t_fs1",
+      "runId": "r_2",
+      "pos": 1000700,
+      "type": "command",
+      "status": "running",
+      "payload": {
+       "input": "npm run long-job"
+      },
+      "updatedAt": 1764655201740,
+      "startedAt": 1764655201740
+     }
+    }
+   }
+  },
+  {
+   "at": 2050,
+   "frame": {
+    "type": "_expect",
+    "command": {
+     "type": "run.interrupt",
+     "clientId": "c5",
+     "threadId": "t_fs1"
+    }
+   }
+  },
+  {
+   "at": 2060,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_fs1",
+    "seq": 16,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "t_fs1/interrupt:o_2",
+      "threadId": "t_fs1",
+      "runId": "r_2",
+      "pos": 1000800,
+      "type": "interrupt",
+      "status": "completed",
+      "payload": {
+       "by": "owner@example.com"
+      },
+      "updatedAt": 1764655202050,
+      "startedAt": 1764655202050,
+      "completedAt": 1764655202050
+     }
+    }
+   }
+  },
+  {
+   "at": 2070,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_fs1",
+    "seq": 17,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_fs1",
+      "owner": "owner@example.com",
+      "name": "Robin",
+      "title": "Stop a stuck job",
+      "machine": "hub", "machineName": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "stopping",
+      "lastSeq": 17,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655202060,
+      "activeRunId": "r_2"
+     }
+    }
+   }
+  },
+  {
+   "at": 2370,
+   "frame": {
+    "type": "_expect",
+    "command": {
+     "type": "run.interrupt",
+     "clientId": "c6",
+     "threadId": "t_fs1",
+     "force": true
+    }
+   }
+  },
+  {
+   "at": 2380,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_fs1",
+    "seq": 18,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "t_fs1/interrupt:force.p2",
+      "threadId": "t_fs1",
+      "runId": "r_2",
+      "pos": 1000900,
+      "type": "interrupt",
+      "status": "running",
+      "payload": {
+       "by": "owner@example.com",
+       "forced": true
+      },
+      "updatedAt": 1764655202370,
+      "startedAt": 1764655202370
+     }
+    }
+   }
+  },
+  {
+   "at": 2590,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_fs1",
+    "seq": 19,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "t_fs1/interrupt:force.p2",
+      "threadId": "t_fs1",
+      "runId": "r_2",
+      "pos": 1000900,
+      "type": "interrupt",
+      "status": "failed",
+      "payload": {
+       "by": "owner@example.com",
+       "forced": true
+      },
+      "updatedAt": 1764655202580,
+      "startedAt": 1764655202370,
+      "completedAt": 1764655202580
+     }
+    }
+   }
+  },
+  {
+   "at": 2600,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_fs1",
+    "seq": 20,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "t_fs1/notice:stopstale:p2",
+      "threadId": "t_fs1",
+      "runId": "r_2",
+      "pos": 1001000,
+      "type": "notice",
+      "status": "completed",
+      "payload": {
+       "level": "info",
+       "text": "that process already ended"
+      },
+      "updatedAt": 1764655202590,
+      "startedAt": 1764655202590,
+      "completedAt": 1764655202590
+     }
+    }
+   }
+  },
+  {
+   "at": 2610,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_fs1",
+    "seq": 21,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_fs1",
+      "owner": "owner@example.com",
+      "name": "Robin",
+      "title": "Stop a stuck job",
+      "machine": "hub", "machineName": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "running",
+      "lastSeq": 21,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655202600,
+      "activeRunId": "r_2"
+     }
+    }
+   }
+  },
+  {
+   "at": 2910,
+   "frame": {
+    "type": "_expect",
+    "command": {
+     "type": "run.interrupt",
+     "clientId": "c7",
+     "threadId": "t_fs1"
+    }
+   }
+  },
+  {
+   "at": 2920,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_fs1",
+    "seq": 22,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "t_fs1/interrupt:o_3",
+      "threadId": "t_fs1",
+      "runId": "r_2",
+      "pos": 1001100,
+      "type": "interrupt",
+      "status": "completed",
+      "payload": {
+       "by": "owner@example.com"
+      },
+      "updatedAt": 1764655202910,
+      "startedAt": 1764655202910,
+      "completedAt": 1764655202910
+     }
+    }
+   }
+  },
+  {
+   "at": 2930,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_fs1",
+    "seq": 23,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_fs1",
+      "owner": "owner@example.com",
+      "name": "Robin",
+      "title": "Stop a stuck job",
+      "machine": "hub", "machineName": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "stopping",
+      "lastSeq": 23,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655202920,
+      "activeRunId": "r_2"
+     }
+    }
+   }
+  },
+  {
+   "at": 2940,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_fs1",
+    "seq": 24,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:tool:j2",
+      "threadId": "t_fs1",
+      "runId": "r_2",
+      "pos": 1001200,
+      "type": "command",
+      "status": "interrupted",
+      "payload": {
+       "input": "npm run long-job"
+      },
+      "updatedAt": 1764655202930,
+      "completedAt": 1764655202930
+     }
+    }
+   }
+  },
+  {
+   "at": 2950,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_fs1",
+    "seq": 25,
+    "event": {
+     "kind": "run",
+     "payload": {
+      "id": "r_2",
+      "threadId": "t_fs1",
+      "ordinal": 2,
+      "userItemId": "t_fs1/user:m2",
+      "status": "interrupted",
+      "origin": "human",
+      "hop": 0,
+      "requestedAt": 1764655200000,
+      "startedAt": 1764655200000,
+      "completedAt": 1764655202940
+     }
+    }
+   }
+  },
+  {
+   "at": 2960,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_fs1",
+    "seq": 26,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_fs1",
+      "owner": "owner@example.com",
+      "name": "Robin",
+      "title": "Stop a stuck job",
+      "machine": "hub", "machineName": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "idle",
+      "lastSeq": 26,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655202950
+     }
+    }
+   }
+  },
+  {
+   "at": 3260,
+   "frame": {
+    "type": "_expect",
+    "command": {
+     "type": "message.send",
+     "clientId": "c8",
+     "threadId": "t_fs1",
+     "text": "One more time.",
+     "mode": "auto"
+    }
+   }
+  },
+  {
+   "at": 3270,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_fs1",
+    "seq": 27,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "t_fs1/user:m3",
+      "threadId": "t_fs1",
+      "runId": "r_3",
+      "pos": 1001300,
+      "type": "user_message",
+      "status": "completed",
+      "payload": {
+       "text": "One more time.",
+       "intent": "turn",
+       "sender": {
+        "kind": "human",
+        "login": "owner@example.com"
+       }
+      },
+      "updatedAt": 1764655203260
+     }
+    }
+   }
+  },
+  {
+   "at": 3280,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_fs1",
+    "seq": 28,
+    "event": {
+     "kind": "run",
+     "payload": {
+      "id": "r_3",
+      "threadId": "t_fs1",
+      "ordinal": 3,
+      "userItemId": "t_fs1/user:m3",
+      "status": "running",
+      "origin": "human",
+      "hop": 0,
+      "requestedAt": 1764655200000,
+      "startedAt": 1764655203270
+     }
+    }
+   }
+  },
+  {
+   "at": 3290,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_fs1",
+    "seq": 29,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_fs1",
+      "owner": "owner@example.com",
+      "name": "Robin",
+      "title": "Stop a stuck job",
+      "machine": "hub", "machineName": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "running",
+      "lastSeq": 29,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655203280,
+      "activeRunId": "r_3"
+     }
+    }
+   }
+  },
+  {
+   "at": 3300,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_fs1",
+    "seq": 30,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:tool:j3",
+      "threadId": "t_fs1",
+      "runId": "r_3",
+      "pos": 1001400,
+      "type": "command",
+      "status": "running",
+      "payload": {
+       "input": "npm run long-job"
+      },
+      "updatedAt": 1764655203290,
+      "startedAt": 1764655203290
+     }
+    }
+   }
+  },
+  {
+   "at": 3600,
+   "frame": {
+    "type": "_expect",
+    "command": {
+     "type": "run.interrupt",
+     "clientId": "c9",
+     "threadId": "t_fs1"
+    }
+   }
+  },
+  {
+   "at": 3610,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_fs1",
+    "seq": 31,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "t_fs1/interrupt:o_4",
+      "threadId": "t_fs1",
+      "runId": "r_3",
+      "pos": 1001500,
+      "type": "interrupt",
+      "status": "completed",
+      "payload": {
+       "by": "owner@example.com"
+      },
+      "updatedAt": 1764655203600,
+      "startedAt": 1764655203600,
+      "completedAt": 1764655203600
+     }
+    }
+   }
+  },
+  {
+   "at": 3620,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_fs1",
+    "seq": 32,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_fs1",
+      "owner": "owner@example.com",
+      "name": "Robin",
+      "title": "Stop a stuck job",
+      "machine": "hub", "machineName": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "stopping",
+      "lastSeq": 32,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655203610,
+      "activeRunId": "r_3"
+     }
+    }
+   }
+  },
+  {
+   "at": 3920,
+   "frame": {
+    "type": "_expect",
+    "command": {
+     "type": "run.interrupt",
+     "clientId": "c10",
+     "threadId": "t_fs1",
+     "force": true
+    }
+   }
+  },
+  {
+   "at": 3930,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_fs1",
+    "seq": 33,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "t_fs1/interrupt:force.p3",
+      "threadId": "t_fs1",
+      "runId": "r_3",
+      "pos": 1001600,
+      "type": "interrupt",
+      "status": "running",
+      "payload": {
+       "by": "owner@example.com",
+       "forced": true
+      },
+      "updatedAt": 1764655203920,
+      "startedAt": 1764655203920
+     }
+    }
+   }
+  },
+  {
+   "at": 18940,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_fs1",
+    "seq": 34,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_fs1",
+      "owner": "owner@example.com",
+      "name": "Robin",
+      "title": "Stop a stuck job",
+      "machine": "hub", "machineName": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "stopping",
+      "lastSeq": 34,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655218930,
+      "activeRunId": "r_3",
+      "lastError": "Papaya asked the machine to stop the agent's process and got no confirmation that it ended. Nothing more is sent to that process.",
+      "lastErrorClass": "unknown"
+     }
+    }
+   }
+  },
+  {
+   "at": 18950,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_fs1",
+    "seq": 35,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "t_fs1/notice:stop:p3",
+      "threadId": "t_fs1",
+      "runId": "r_3",
+      "pos": 1001700,
+      "type": "notice",
+      "status": "completed",
+      "payload": {
+       "level": "warn",
+       "text": "Papaya asked the machine to stop the agent's process and got no confirmation that it ended. Nothing more is sent to that process."
+      },
+      "updatedAt": 1764655218940,
+      "startedAt": 1764655218940,
+      "completedAt": 1764655218940
+     }
+    }
+   }
+  },
+  {
+   "at": 28960,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_fs1",
+    "seq": 36,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "t_fs1/interrupt:force.p3",
+      "threadId": "t_fs1",
+      "runId": "r_3",
+      "pos": 1001600,
+      "type": "interrupt",
+      "status": "completed",
+      "payload": {
+       "by": "owner@example.com",
+       "forced": true,
+       "done": true
+      },
+      "updatedAt": 1764655228950,
+      "startedAt": 1764655203920,
+      "completedAt": 1764655228950
+     }
+    }
+   }
+  },
+  {
+   "at": 28970,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_fs1",
+    "seq": 37,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:tool:j3",
+      "threadId": "t_fs1",
+      "runId": "r_3",
+      "pos": 1001800,
+      "type": "command",
+      "status": "interrupted",
+      "payload": {
+       "input": "npm run long-job"
+      },
+      "updatedAt": 1764655228960,
+      "completedAt": 1764655228960
+     }
+    }
+   }
+  },
+  {
+   "at": 28980,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_fs1",
+    "seq": 38,
+    "event": {
+     "kind": "run",
+     "payload": {
+      "id": "r_3",
+      "threadId": "t_fs1",
+      "ordinal": 3,
+      "userItemId": "t_fs1/user:m3",
+      "status": "interrupted",
+      "origin": "human",
+      "hop": 0,
+      "requestedAt": 1764655200000,
+      "startedAt": 1764655200000,
+      "completedAt": 1764655228970
+     }
+    }
+   }
+  },
+  {
+   "at": 28990,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_fs1",
+    "seq": 39,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_fs1",
+      "owner": "owner@example.com",
+      "name": "Robin",
+      "title": "Stop a stuck job",
+      "machine": "hub", "machineName": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "idle",
+      "lastSeq": 39,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655228980,
+      "lastError": "Papaya asked the machine to stop the agent's process and got no confirmation that it ended. Nothing more is sent to that process.",
+      "lastErrorClass": "unknown"
+     }
+    }
+   }
+  }
+ ]
+}

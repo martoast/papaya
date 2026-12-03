@@ -262,6 +262,35 @@ func (n *Node) Owner(ctx context.Context) (string, error) {
 	return OwnerOf(st), nil
 }
 
+// OwnerStatus reads the owning user's login, and whether the status settles
+// it (OwnerKnown).
+func (n *Node) OwnerStatus(ctx context.Context) (owner string, known bool, err error) {
+	st, err := n.lc.Status(ctx)
+	if err != nil {
+		return "", false, err
+	}
+	owner, known = OwnerKnown(st)
+	return owner, known, nil
+}
+
+// OwnerKnown is OwnerOf, and whether the status settles the owner: a tagged
+// node belongs to no person (known, ""), a node whose user the status lists
+// belongs to that user. A status that shows neither (no self node yet, or a
+// self node whose user profile has not arrived) does not say yet: right after
+// the node comes up the tailnet may not have sent it.
+func OwnerKnown(st *ipnstate.Status) (owner string, known bool) {
+	if st == nil || st.Self == nil {
+		return "", false
+	}
+	if st.Self.Tags != nil && st.Self.Tags.Len() > 0 {
+		return "", true
+	}
+	if u, ok := st.User[st.Self.UserID]; ok && u.LoginName != "" {
+		return u.LoginName, true
+	}
+	return "", false
+}
+
 // OwnerOf extracts the owning user's login from a status.
 func OwnerOf(st *ipnstate.Status) string {
 	if st == nil || st.Self == nil {

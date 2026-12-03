@@ -1,0 +1,335 @@
+// Package chatwire builds Papaya chat from its real parts: the SQLite store,
+// the thread manager, the Claude adapter, the hub-side runner client and the
+// hub's chat routes (internal/httpapi). cmd/papaya calls it when chat is
+// switched on; the end-to-end tests (test/chatflow) call the same functions,
+// with test seams in Options, so they exercise this wiring and not a copy.
+//
+// The one rule it exists to keep: every runner operation for a thread runs on
+// a connection verified against the thread's recorded machine identity. The
+// runner client is built with a TransportAcquirer backed by Chat.DialTarget
+// and with no pool of its own, so it has no way to open an SSH connection by
+// host name (a thread's machine is a verified identity key, never a name).
+package chatwire
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+
+	"github.com/martoast/papaya/internal/agent"
+	"github.com/martoast/papaya/internal/agent/claude"
+	"github.com/martoast/papaya/internal/config"
+	"github.com/martoast/papaya/internal/httpapi"
+	"github.com/martoast/papaya/internal/runner"
+	"github.com/martoast/papaya/internal/runnerbin"
+	"github.com/martoast/papaya/internal/sshx"
+	"github.com/martoast/papaya/internal/store"
+	"github.com/martoast/papaya/internal/threads"
+	"github.com/martoast/papaya/internal/version"
+)
+
+// Dialer opens the SSH connections of chat work, each checked by the
+// per-connection verifier Chat.DialTarget installs, and reports connections
+// that die. *sshx.Pool is one.
+type Dialer interface {
+	httpapi.TargetDialer
+	AddOnDeath(fn sshx.DeathFunc) func()
+}
+
+// Options build the chat of one hub. StateDir, Pilot, RunnerBinDir and
+// Targets are the production inputs; every other field is a test seam whose
+// zero value is the production behaviour.
+type Options struct {
+	// StateDir is the hub's state directory: the store is
+	// <StateDir>/chat/papaya.db, with StateDir as its trusted root.
+	StateDir string
+	// Pilot is the deployment's chat mode (config.Config.ChatPilot). Only
+	// config.ChatPilotSinglePerson gets the real account resolver; any other
+	// value keeps the hub's built-in resolver, which refuses every creation.
+	Pilot string
+	// RunnerBinDir holds the pre-built papaya-runner binaries uploaded to
+	// machines (config.Config.RunnerBinDir; "" is runnerbin.DefaultDir).
+	RunnerBinDir string
+	// Targets opens the connections of chat work. Nil: no machine can be
+	// reached, so no thread can be created and no agent run.
+	Targets Dialer
+	// ChatMachines is PAPAYA_CHAT_MACHINES (config.Config.ChatMachines): the
+	// ceiling on the machines chat may run on; nil when it is not set
+	// (httpapi.ChatOptions.ChatMachines).
+	ChatMachines []string
+	// IdleCloseAfter is how long an idle agent process is kept before it is
+	// closed (threads.Config.IdleCloseAfter; config.Config.ChatIdleClose).
+	// Zero: the manager's default, 2 minutes; negative: never.
+	IdleCloseAfter time.Duration
+	// LinkedTerminal is PAPAYA_CHAT_LINKED_TERMINAL
+	// (config.Config.ChatLinkedTerminal; httpapi.ChatOptions.LinkedTerminal):
+	// for testing only, not for production until accepted.
+	LinkedTerminal bool
+	// DeleteThread is PAPAYA_CHAT_DELETE (config.Config.ChatDelete;
+	// httpapi.ChatOptions.DeleteThread): when set, it overrides the hub's
+	// switch for deleting chats either way.
+	DeleteThread *bool
+
+	// Identify identifies machines (httpapi.ChatOptions.Identify). Nil takes
+	// the tailnet node of the Server chat is enabled on.
+	Identify httpapi.HostIdentifier
+	// Adapter replaces the Claude adapter (the tests' fake agent). It is
+	// still wrapped in the pilot's launch rules.
+	Adapter agent.Adapter
+	// BinaryProvider replaces the binaries of RunnerBinDir.
+	BinaryProvider func(goos, goarch string) ([]byte, error)
+	// RemoteBinPath and RemoteStateDir replace papaya-runner's default
+	// locations on the machines ($HOME/.local/...).
+	RemoteBinPath, RemoteStateDir string
+	// Now is the clock of the chat and the manager. Nil: the system clock.
+	Now func() time.Time
+	// Backoff, NewID: threads.Config's. Nil: the manager's defaults.
+	Backoff func(attempt int) time.Duration
+	NewID   func(prefix string) string
+	// NewVerifyTicker: httpapi.ChatOptions'. Nil: the system clock.
+	NewVerifyTicker func(d time.Duration) httpapi.Ticker
+	// BeforeDispatch runs on the thread manager's sender just before it asks
+	// the dispatch gate about a runner write (Chat.DispatchGate), with the
+	// thread's machine: a test holds a write there. Nil: nothing.
+	BeforeDispatch func(machine string)
+	// AgentExecutable is the agent command the readiness probe at thread
+	// creation looks for on the machine (runner.SSHClient.ReadyOn): what
+	// the adapter's launch spec starts. Empty: "claude", the Claude
+	// adapter's.
+	AgentExecutable string
+}
+
+// Chat is the chat of one hub, wired.
+type Chat struct {
+	Chat    *httpapi.Chat
+	Store   *store.SQLite
+	Manager *threads.Manager
+	Runner  *runner.SSHClient
+
+	closeOnce sync.Once
+	closeErr  error
+}
+
+// errPlanInPilot is the launch refusal of a thread in plan mode: the pilot
+// offers no plan mode (the hub refuses it at creation and on thread.set; this
+// is the last check, at the launch).
+var errPlanInPilot = errors.New("plan mode is not available in the chat pilot")
+
+// pilotAdapter is the agent adapter with the pilot's launch rules: a thread
+// starts in the mode it holds, which is autonomous (auto) unless the person
+// chose otherwise (docs/chat/11-accounts-models.md 11.7: threads.CreateThread
+// stores auto for an empty mode), and never in plan mode.
+type pilotAdapter struct{ agent.Adapter }
+
+func (p pilotAdapter) LaunchSpec(t agent.Thread, opt agent.LaunchOptions) (runner.Spec, error) {
+	if t.PermMode == agent.ModePlan {
+		return runner.Spec{}, errPlanInPilot
+	}
+	return p.Adapter.LaunchSpec(t, opt)
+}
+
+// targetAcquirer is the runner client's only source of SSH connections:
+// every one comes from dial (Chat.DialTarget), checked against the verified
+// identity the target names.
+type targetAcquirer struct {
+	dial   func(ctx context.Context, target, user string) (*httpapi.TargetConn, error)
+	deaths func(fn sshx.DeathFunc) func()
+}
+
+func (a targetAcquirer) Acquire(ctx context.Context, t runner.Target) (*ssh.Client, func(), error) {
+	conn, err := a.dial(ctx, t.Host, t.User)
+	if err != nil {
+		return nil, nil, err
+	}
+	if conn.Client == nil {
+		conn.Close()
+		return nil, nil, fmt.Errorf("chat: no connection to %s", conn.Host)
+	}
+	return conn.Client, conn.Close, nil
+}
+
+func (a targetAcquirer) AddOnDeath(fn sshx.DeathFunc) func() {
+	if a.deaths == nil {
+		return func() {}
+	}
+	return a.deaths(fn)
+}
+
+// accounts is the pilot's account resolver: the effective uid of the
+// connection's account, looked up fresh by the runner client on that very
+// connection (checked by DialTarget against the verified identity), so the
+// claim's key is the verified machine identity and the normalised uid.
+type accounts struct{ rc *runner.SSHClient }
+
+func (a accounts) EffectiveUser(ctx context.Context, conn *httpapi.TargetConn) (string, error) {
+	id, err := a.rc.ResolveEffectiveIdentityOn(ctx, conn.Client, runner.Target{Host: conn.Target, User: conn.User})
+	if err != nil {
+		return "", err
+	}
+	return id.UID, nil
+}
+
+// HomeDir resolves conn.User's home folder on the checked connection
+// (runner.SSHClient.HomeDirOn).
+func (a accounts) HomeDir(ctx context.Context, conn *httpapi.TargetConn) (string, error) {
+	return a.rc.HomeDirOn(ctx, conn.Client)
+}
+
+// preparer checks, on the checked connection, that papaya-runner is on the
+// machine or that this hub has a binary for the machine's platform, that it
+// can be installed there, and that the agent can be found there
+// (runner.SSHClient.ReadyOn), so an unusable machine is reported when the
+// thread is created rather than after the first message.
+type preparer struct {
+	rc       *runner.SSHClient
+	agentExe string
+}
+
+func (p preparer) PrepareTarget(ctx context.Context, conn *httpapi.TargetConn) error {
+	if err := p.rc.BinaryAvailableOn(ctx, conn.Client); err != nil {
+		return err
+	}
+	return p.rc.ReadyOn(ctx, conn.Client, p.agentExe)
+}
+
+// Open opens the store (its migrations run as it opens), builds the runner
+// client, the thread manager and the hub's Chat, and starts nothing: no
+// thread is resumed and no request served until Start.
+func Open(o Options) (*Chat, error) {
+	if o.Now == nil {
+		o.Now = time.Now
+	}
+	root, err := filepath.Abs(o.StateDir)
+	if err != nil {
+		return nil, fmt.Errorf("chat: state directory: %w", err)
+	}
+	st, err := store.OpenSQLiteWithOptions(filepath.Join(root, "chat", "papaya.db"), store.SQLiteOptions{TrustedRoot: root})
+	if err != nil {
+		return nil, fmt.Errorf("chat: open store: %w", err)
+	}
+
+	// c is set below, before any of these can run: nothing reaches the
+	// manager or the runner client before Start.
+	var c *httpapi.Chat
+	acq := targetAcquirer{dial: func(ctx context.Context, target, user string) (*httpapi.TargetConn, error) {
+		return c.DialTarget(ctx, target, user)
+	}}
+	if o.Targets != nil {
+		acq.deaths = o.Targets.AddOnDeath
+	}
+	provider := o.BinaryProvider
+	if provider == nil {
+		provider = runnerbin.DirProvider(o.RunnerBinDir)
+	}
+	rc, err := runner.NewSSHClient(runner.SSHClientConfig{
+		Acquirer:        acq,
+		ExpectedVersion: version.Version,
+		RemoteBinPath:   o.RemoteBinPath,
+		StateDir:        o.RemoteStateDir,
+		BinaryProvider:  provider,
+	})
+	if err != nil {
+		st.Close()
+		return nil, fmt.Errorf("chat: runner client: %w", err)
+	}
+
+	ad := o.Adapter
+	if ad == nil {
+		ad = claude.Adapter{}
+	}
+	m := threads.New(threads.Config{
+		Store:    st,
+		Adapters: map[string]agent.Adapter{agent.KindClaude: pilotAdapter{ad}},
+		Runners:  rc,
+		Now:      func() int64 { return o.Now().UnixMilli() },
+		NewID:    o.NewID,
+		Backoff:  o.Backoff,
+		// The hub's machines: their names and quarantines, for the sidebar.
+		Machine:        func(key string) threads.MachineState { return c.MachineState(key) },
+		IdleCloseAfter: o.IdleCloseAfter,
+		// A deleted thread's account claim is the hub's to release.
+		ReleaseThread: func(ctx context.Context, t agent.Thread) error { return c.ReleaseThread(ctx, t) },
+		// A deletion that completed later (a retry, a start, an operator's
+		// forget) leaves the open sidebars too.
+		Deleted: func(id string) { c.ThreadRemoved(id) },
+		// The hub's visibility rule, commit fence and dispatch fence.
+		Visible:    func(caller agent.Caller, t agent.Thread) bool { return c.Visible(caller, t) },
+		CommitGate: func(ctx context.Context) (func(), bool) { return c.CommitGate(ctx) },
+		DispatchGate: func(ctx context.Context, d threads.DispatchInfo) (func(), bool, string) {
+			if o.BeforeDispatch != nil {
+				o.BeforeDispatch(d.Machine)
+			}
+			return c.DispatchGate(ctx, d)
+		},
+	})
+
+	c = httpapi.NewChat(chatOptions(o, filepath.Join(root, "chat"), st, m, rc))
+	return &Chat{Chat: c, Store: st, Manager: m, Runner: rc}, nil
+}
+
+// chatOptions are the hub's chat options: the real account resolver and the
+// runner-binary check only in the single-person pilot.
+func chatOptions(o Options, chatDir string, st store.Store, m *threads.Manager, rc *runner.SSHClient) httpapi.ChatOptions {
+	co := httpapi.ChatOptions{
+		Store: st, Manager: m, Now: o.Now, Identify: o.Identify,
+		StateDir: chatDir, NewVerifyTicker: o.NewVerifyTicker, ChatMachines: o.ChatMachines,
+		LinkedTerminal: o.LinkedTerminal,
+		DeleteThread:   o.DeleteThread,
+	}
+	if o.Targets != nil {
+		co.Targets = o.Targets
+	}
+	if o.Pilot == config.ChatPilotSinglePerson {
+		co.Accounts = accounts{rc}
+		co.Prepare = preparer{rc: rc, agentExe: cmp.Or(o.AgentExecutable, "claude")}
+	}
+	return co
+}
+
+// Start turns chat on for api and then resumes the threads that were
+// working, in that order: EnableChat marks every machine identity loaded from
+// disk as not yet verified in this process (approvals paused, no dial for
+// work) and starts its verification before anything is served, so a resumed
+// thread reaches its machine only once that machine answered as recorded.
+// Account claims a previous process left without their thread are reported
+// (a journal that cannot be read is logged and kept for the next start).
+func (w *Chat) Start(ctx context.Context, api *httpapi.Server) error {
+	// First of all: every person session of the previous process ended with
+	// it, so authority recorded before this start (a pending outbox row's
+	// policy version) must not read as current (12 T7).
+	if err := w.Chat.StartPolicyEpoch(ctx); err != nil {
+		return fmt.Errorf("chat: start: %w", err)
+	}
+	api.EnableChat(w.Chat)
+	if _, err := w.Chat.CheckClaims(ctx); err != nil {
+		// Kept in the journal and tried again at the next start.
+		log.Printf("chat: check stranded account claims: %v", err)
+	}
+	rctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	if err := w.Manager.Resume(rctx); err != nil {
+		return fmt.Errorf("chat: resume threads: %w", err)
+	}
+	return nil
+}
+
+// Close shuts chat down in order: it ends every chat socket and the
+// verifier, then closes the thread manager, which leaves every agent and
+// runner on its machine running (a new hub re-attaches), then closes the
+// store. The caller stops accepting requests first. Safe to call more than
+// once.
+func (w *Chat) Close() error {
+	w.closeOnce.Do(func() {
+		err := w.Chat.Close()
+		w.Manager.Close()
+		w.closeErr = errors.Join(err, w.Store.Close())
+	})
+	return w.closeErr
+}

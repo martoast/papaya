@@ -1,0 +1,144 @@
+// Package claude drives Claude Code over its stream-json protocol
+// (docs/chat/02-protocols.md sections 2.1 and 2.1b).
+package claude
+
+import (
+	"crypto/rand"
+	"fmt"
+
+	"github.com/martoast/papaya/internal/agent"
+	"github.com/martoast/papaya/internal/runner"
+)
+
+// Adapter implements agent.Adapter for Claude Code.
+type Adapter struct{}
+
+func (Adapter) Kind() string { return agent.KindClaude }
+
+// NewSessionID returns a random UUID, the form --session-id requires.
+func (Adapter) NewSessionID() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		// crypto/rand does not fail on supported platforms; an all-zero id
+		// would be refused by the CLI as already in use, which is visible.
+		return "00000000-0000-4000-8000-000000000000"
+	}
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+func (Adapter) Capabilities() agent.Caps {
+	return agent.Caps{
+		Steer: true, Interrupt: true, Resume: true, Images: true, Documents: true,
+		Subagents: true, Plans: true, Questions: true,
+		LiveModelSwitch: true, LiveModeSwitch: true, MCP: true,
+	}
+}
+
+// nativeMode maps Papaya's permission modes to Claude Code's.
+func nativeMode(mode string) (string, error) {
+	switch mode {
+	case agent.ModeSupervised, "":
+		return "default", nil
+	case agent.ModeAcceptEdits:
+		return "acceptEdits", nil
+	case agent.ModeAuto:
+		return "auto", nil
+	case agent.ModeFull:
+		return "bypassPermissions", nil
+	case agent.ModePlan:
+		return "plan", nil
+	}
+	return "", fmt.Errorf("claude: unknown permission mode %q", mode)
+}
+
+// papayaMode is the reverse of nativeMode; unknown native modes map to "".
+func papayaMode(native string) string {
+	switch native {
+	case "default", "manual":
+		return agent.ModeSupervised
+	case "acceptEdits":
+		return agent.ModeAcceptEdits
+	case "auto":
+		return agent.ModeAuto
+	case "bypassPermissions":
+		return agent.ModeFull
+	case "plan":
+		return agent.ModePlan
+	}
+	return ""
+}
+
+// unsetEnv are variables a new agent must not inherit: they would make it
+// believe it is running inside another agent or terminal multiplexer.
+var unsetEnv = []string{
+	"CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_PID",
+	"CLAUDE_EFFORT", "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN",
+	"CLAUDE_CODE_BRIDGE_SESSION_ID", "CLAUDE_CODE_CHILD_NOTES_DIR",
+	"CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_CODE_EXECPATH",
+	"TMUX", "TMUX_PANE", "STY", "ZELLIJ", "ZELLIJ_SESSION_NAME", "ZELLIJ_PANE_ID",
+}
+
+// LaunchSpec builds the runner spec that starts or resumes the thread's agent.
+// The first launch passes --session-id; once a turn has been stored
+// (NativeOpened) every launch passes --resume. That choice never depends on
+// whether a process happens to be alive (docs/chat/06 section 6.2).
+func (Adapter) LaunchSpec(t agent.Thread, opt agent.LaunchOptions) (runner.Spec, error) {
+	if t.NativeSessionID == "" {
+		return runner.Spec{}, fmt.Errorf("claude: thread %s has no session id", t.ID)
+	}
+	if t.Cwd == "" {
+		return runner.Spec{}, fmt.Errorf("claude: thread %s has no folder", t.ID)
+	}
+	mode, err := nativeMode(t.PermMode)
+	if err != nil {
+		return runner.Spec{}, err
+	}
+	if t.PermMode == agent.ModeFull && !opt.AllowFullAccess {
+		// Full access is never implied by a stored mode alone: the caller must
+		// have checked that this thread's owner may run it here.
+		return runner.Spec{}, fmt.Errorf("claude: full access for thread %s needs explicit authorization", t.ID)
+	}
+	argv := []string{
+		"claude",
+		"--output-format", "stream-json",
+		"--input-format", "stream-json",
+		"--verbose",
+		"--include-partial-messages",
+		"--permission-prompt-tool", "stdio",
+		"--permission-mode", mode,
+	}
+	if t.NativeOpened {
+		argv = append(argv, "--resume", t.NativeSessionID)
+	} else {
+		argv = append(argv, "--session-id", t.NativeSessionID)
+	}
+	if t.Model != "" {
+		argv = append(argv, "--model", t.Model)
+	}
+	if opt.AllowFullAccess {
+		argv = append(argv, "--allow-dangerously-skip-permissions")
+	}
+	for _, d := range opt.AddDirs {
+		argv = append(argv, "--add-dir", d)
+	}
+	env := map[string]string{"CLAUDE_CODE_ENTRYPOINT": "papaya"}
+	if t.Account != "" {
+		env["CLAUDE_CONFIG_DIR"] = t.Account
+	}
+	return runner.Spec{
+		Thread:       t.ID,
+		Agent:        agent.KindClaude,
+		Argv:         argv,
+		Cwd:          t.Cwd,
+		Env:          env,
+		UnsetEnv:     unsetEnv,
+		IdleCloseSec: runner.DefaultIdleCloseSec,
+	}, nil
+}
+
+// NewSession wraps one thread's stream.
+func (Adapter) NewSession(t agent.Thread, w agent.Writer) agent.Session {
+	return newSession(t, w)
+}

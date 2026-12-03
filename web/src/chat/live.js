@@ -1,0 +1,391 @@
+// The production entry of chat: loaded by main.js only when /api/capabilities
+// says chat is on, so a hub without chat never loads any of this.
+//
+// - One ChatSocket to /ws/chat for the page. connection.js keeps it open on
+//   the page's shared reconnect policy, and every chat tab shares it.
+// - Tab kind 'chat' (ChatTab on that socket, the hub's item and history
+//   loaders by default).
+// - + starts a chat: the machine list in a sheet (or at once with one
+//   machine). The threads are listed in every chat window's sidebar.
+// - The open chat tabs, remembered in this browser and put back on a reload
+//   (each only while the hub still lists its thread).
+
+import { h, render } from 'preact'
+import { createSocket } from './socket.js'
+import { ChatTab } from './tab.js'
+import { chatPage } from './index.js'
+import { NewThread, fetchHosts, startOn } from './sidebar/NewThread.jsx'
+import { lastMachine, machineChoices } from './sidebar/newThread.js'
+import { tabIdFor, sessionFor, recallChatTabs, rememberChatTabs, recentThreads, recallSelected, rememberSelected, rememberThreadMachine, machineNameOf } from './liveState.js'
+import { PageSidebar } from './sidebar/PageSidebar.jsx'
+import { createFrame } from './frame.js'
+import { isDeleting } from './sidebar/navModel.js'
+import { hasMachineKey } from './machineName.js'
+
+export { tabIdFor, sessionFor, recallChatTabs, rememberChatTabs, recentThreads } from './liveState.js'
+
+function socketUrl(loc = location) {
+  return `${loc.protocol === 'https:' ? 'wss' : 'ws'}://${loc.host}/ws/chat`
+}
+
+/**
+ * Starts chat on the page.
+ * @param {{tabs: import('../tabs.js').TabManager, overlays: HTMLElement,
+ *   adopt?: (session: object, o?: {activate?: boolean}) => void, notice?: (msg: string, kind?: string) => void,
+ *   surface?: HTMLElement|null, sideMenu?: () => object[], headerMenu?: () => object[], closeTerminal?: ((id: string) => void)|null}} o
+ *   surface: the page's main surface; with it, the page gets its frame (frame.js) and the
+ *   sidebar is the only navigation (one chat shown at a time, no tab strip). sideMenu: the
+ *   page's controls for the sidebar's foot; headerMenu: those for the chat header's overflow.
+ */
+export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), notice = () => {}, storage = globalThis.localStorage, surface = null, sideMenu = () => [], headerMenu = () => [], closeTerminal = null, terminals = null, openSetupTerminal = null, renameTerminal = null, newTerminal = null }) {
+  const socket = createSocket({ url: socketUrl() })
+  const page = chatPage(socket)
+  const frame = surface ? createFrame({ surface, storage }) : null
+  const side = frame?.side ?? null
+  const nav = !!side
+  const menu = headerMenu
+  const threadById = (id) => page.store.selectShell().threads.find((t) => t.id === id) ?? null
+  // A thread chosen in a chat window's own list opens in its own tab.
+  const openById = (id) => {
+    const t = threadById(id)
+    if (t && !deleting(t)) openThread(t)
+  }
+  // Chats whose deletion the hub accepted but has not finished (a 202): kept
+  // here from the answer until the shell drops them, so the row is muted at
+  // once; the shell's own marker covers a reload and the other devices.
+  const deletingHere = new Set()
+  const deleting = (t) => isDeleting(t, (x) => deletingHere.has(x.id))
+  // Chat terminals the hub lists, by thread, until their chat's tab exists.
+  const pendingTerminals = new Map()
+  const attachPending = (tab) => {
+    const pending = pendingTerminals.get(tab.session.threadId)
+    if (pending) {
+      pendingTerminals.delete(tab.session.threadId)
+      queueMicrotask(() => tab.attachTerminal(pending))
+    }
+    return tab
+  }
+
+  /** A chat's own terminal session (from the session list): into its chat when that is open. */
+  function adoptTerminal(session) {
+    const tab = tabs.get(tabIdFor(session.thread))
+    if (tab?.attachTerminal) tab.attachTerminal(session)
+    else pendingTerminals.set(session.thread, session)
+  }
+  // Phone: the sidebar is the home screen; a chat or terminal opens over it.
+  const setView = (v) => {
+    if (!nav) return
+    document.body.dataset.view = v
+    document.body.dataset.main = tabs.active?.kind === 'chat' ? 'chat' : tabs.active ? 'terminal' : ''
+  }
+  // A terminal on a phone has no chat header: a way back to the list.
+  if (surface) {
+    const back = document.createElement('button')
+    back.type = 'button'
+    back.className = 'side-back'
+    back.textContent = '‹ Chats'
+    back.addEventListener('click', () => setView('home'))
+    surface.append(back)
+  }
+  tabs.registerKind(
+    'chat',
+    (session, callbacks) =>
+      attachPending(new ChatTab(session, { ...callbacks, socket, openThread: openById, navOutside: nav, onHome: nav ? () => setView('home') : null, menu: nav ? menu : null, terminals })),
+  )
+
+  /** What the main area shows: a thread id or a terminal's id. */
+  const selected = () => {
+    const a = tabs.active
+    return a ? (a.kind === 'chat' ? a.session.threadId : a.id) : ''
+  }
+
+  /** Opens the thread's chat (one at a time with the page's sidebar), or brings it forward. */
+  function openThread(thread, { focus = true, machineName = '', activate = true } = {}) {
+    if (machineName) rememberThreadMachine(thread.id, machineName, storage)
+    const session = sessionFor(thread, machineName || machineNameOf(thread, storage))
+    // One chat at a time: the other chats' tabs go (their threads stay in the store).
+    if (nav && activate) for (const t of tabs.all()) if (t.kind === 'chat' && t.id !== session.id) tabs.close(t.id)
+    const existing = tabs.get(session.id)
+    if (existing) {
+      if (activate) tabs.activate(session.id)
+    } else if (tabs.atLimit) {
+      notice('maximum sessions open', 'error')
+      return null
+    } else adopt(session, { activate })
+    const tab = tabs.get(session.id)
+    if (activate && nav) {
+      rememberSelected(thread.id, storage)
+      setView('main')
+      renderSide()
+    }
+    if (focus && activate) requestAnimationFrame(() => tab?.focus())
+    return tab
+  }
+
+  function openTerminal(id) {
+    tabs.activate(id)
+    setView('main')
+    renderSide()
+  }
+
+  // A command's refusal in words, for the sidebar's notice line.
+  const refused = (what) => (err) => {
+    throw { words: `Could not ${what}: ${err?.ack?.error || err?.message || err?.code || 'no answer'}` }
+  }
+  // The row actions (17.3): rename, settle, unsettle, mark unread, delete,
+  // the chat's terminal, and the page's terminals.
+  const actions = {
+    rename: (id, name) => socket.send({ type: 'thread.set', threadId: id, name }).catch(refused('rename it')),
+    settle: (id) => socket.send({ type: 'thread.settle', threadId: id }).catch(refused('settle it')),
+    unsettle: (id) => socket.send({ type: 'thread.unsettle', threadId: id }).catch(refused('unsettle it')),
+    markUnread: (id) => {
+      const t = threadById(id)
+      if (t) page.unread.markUnread(t)
+    },
+    del: async (id) => {
+      let res
+      try {
+        res = await fetch(`/api/threads/${encodeURIComponent(id)}`, { method: 'DELETE', credentials: 'same-origin' })
+      } catch {
+        throw { words: 'Could not delete it: Papaya could not be reached.' }
+      }
+      if (res.status === 202) {
+        // Accepted, not finished: the row stays, muted, until the hub
+        // finishes; the chat's view closes (it cannot be opened now).
+        let body = null
+        try {
+          body = await res.json()
+        } catch {
+          body = null
+        }
+        deletingHere.add(id)
+        const t = threadById(id)
+        // The thread's machine name; the answer's own field only when it is a name, never a key.
+        const machine = (t ? machineNameOf(t, storage) : '') || [body?.machineName, body?.machine].find((m) => typeof m === 'string' && m && !hasMachineKey(m)) || ''
+        leave(id)
+        renderSide()
+        return { pending: true, machine }
+      }
+      if (!res.ok) {
+        let body = null
+        try {
+          body = await res.json()
+        } catch {
+          body = null
+        }
+        // Deleting is switched off on this hub: its own words.
+        if (body?.code === 'delete_off') throw { words: body.error || 'Deleting chats is switched off on this Papaya.' }
+        throw { words: `Could not delete it: ${body?.error || `refused (${res.status})`}` }
+      }
+      leave(id)
+    },
+    isDeleting: (id) => deleting(threadById(id)),
+    // Delete is offered only when the hub's hello says deleting is on
+    // (capabilities.deleteThread; absent is off).
+    canDelete: () => socket.capabilities?.()?.deleteThread === true,
+    terminal: terminals
+      ? (id) => {
+          const t = threadById(id)
+          const tab = t && openThread(t)
+          tab?.openTerminal?.()
+        }
+      : null,
+    renameTerminal,
+    newTerminal: newTerminal
+      ? async () => {
+          const session = await newTerminal()
+          if (session?.id) openTerminal(session.id)
+        }
+      : null,
+  }
+
+  // A chat that is gone (deleted here or elsewhere): its view closes and the
+  // next chat in the list is shown.
+  function leave(id) {
+    const tab = tabs.get(tabIdFor(id))
+    if (!tab) return
+    const wasShown = tabs.active === tab
+    tabs.close(tab.id)
+    if (!wasShown) return
+    const next = [...page.store.selectShell().threads].filter((t) => t.id !== id && !t.archivedAt && !t.settledAt && !deleting(t)).sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))[0]
+    if (next) openThread(next, { focus: false })
+    else setView('home')
+    renderSide()
+  }
+  // Only a chat the shell listed and then dropped is gone (a new one is open
+  // before the shell lists it).
+  const listed = new Set()
+  page.store.subscribeShell(() => {
+    if (page.store.selectShell().seq === null) return
+    for (const t of page.store.selectShell().threads) listed.add(t.id)
+    for (const id of deletingHere) if (!threadById(id)) deletingHere.delete(id)
+    for (const t of tabs.all()) {
+      const id = t.kind === 'chat' ? t.session.threadId : null
+      if (id && listed.has(id) && !threadById(id)) {
+        listed.delete(id)
+        leave(id)
+      } else if (id && deleting(threadById(id))) leave(id) // deleting elsewhere: not openable
+    }
+  })
+
+  // The page's sidebar.
+  function renderSide() {
+    if (!side) return
+    render(
+      h(PageSidebar, {
+        store: page.store,
+        unread: page.unread,
+        getSelected: selected,
+        onOpen: openById,
+        onNew: () => newThread(),
+        terminals: () =>
+          tabs
+            .all()
+            .filter((t) => !t.kind)
+            .map((t) => ({ id: t.id, name: t.session.name || '', host: t.session.host || '', state: t.state || '', attention: !!t.attention })),
+        onOpenTerminal: openTerminal,
+        onCloseTerminal: (id) => closeTerminal?.(id),
+        machineName: (t) => machineNameOf(t, storage),
+        menu: sideMenu,
+        onToggle: frame ? () => frame.toggle() : null,
+        connection: page.connection,
+        actions,
+        approval: () => socket.capabilities?.()?.approval ?? 'here',
+      }),
+      side,
+    )
+  }
+  if (nav) {
+    socket.watchCapabilities?.(() => renderSide())
+    document.body.dataset.nav = 'side'
+    setView('home')
+    renderSide()
+  }
+
+  // After a reload: with the page's sidebar, the chat that was shown; else
+  // the chat tabs that were open. Once the hub's shell says which threads
+  // still exist; remembering starts only after that.
+  const remembered = recallChatTabs(storage)
+  const wasSelected = recallSelected(storage)
+  let restored = false
+  const restore = () => {
+    if (restored || page.store.selectShell().seq === null) return
+    restored = true
+    offShell()
+    if (nav) {
+      const t = wasSelected && threadById(wasSelected)
+      if (t && !deleting(t)) openThread(t, { focus: false })
+      return
+    }
+    for (const e of remembered) {
+      const t = threadById(e.threadId)
+      if (t && !tabs.atLimit) openThread(t, { machineName: e.host === 'chat' ? '' : e.host, activate: !tabs.active, focus: false })
+    }
+    setInterval(() => rememberChatTabs(tabs.all(), storage), 1000)
+  }
+  const offShell = page.store.subscribeShell(restore)
+  restore()
+
+  // The shell's machines once the hub has sent them (at most a few seconds).
+  const shellReady = () =>
+    new Promise((resolve) => {
+      if (page.store.selectShell().seq !== null) return resolve()
+      const t = setTimeout(done, 3000)
+      const off = page.store.subscribeShell(() => page.store.selectShell().seq !== null && done())
+      function done() {
+        clearTimeout(t)
+        off()
+        resolve()
+      }
+    })
+
+  /**
+   * Starts a chat: with one machine a chat can start on, at once; otherwise
+   * the machine list in a sheet over the page. Resolves with the thread, or null.
+   */
+  async function newThread() {
+    const [hosts] = await Promise.all([fetchHosts().catch(() => null), shellReady()])
+    const choices = machineChoices(page.store.selectShell().machines ?? [], hosts, lastMachine(storage))
+    const usable = choices.filter((c) => !c.reason)
+    if (usable.length === 1) {
+      try {
+        const { thread, body } = await startOn(usable[0].name, { storage })
+        openThread(thread, { machineName: body.machine })
+        return thread
+      } catch (err) {
+        return sheet({ words: err?.words || 'The chat could not be started.', machine: usable[0].name, notReady: err?.code === 'machine_not_ready' })
+      }
+    }
+    return sheet(null)
+  }
+
+  /** The machine list in a sheet (a bottom sheet with a grabber on a phone). */
+  function sheet(refusal) {
+    return new Promise((resolve) => {
+      const root = document.createElement('div')
+      root.className = 'chat-new-overlay'
+      root.dataset.modal = 'new-chat'
+      const sheetEl = document.createElement('div')
+      sheetEl.className = 'chat-new-sheet'
+      sheetEl.setAttribute('role', 'dialog')
+      sheetEl.setAttribute('aria-modal', 'true')
+      sheetEl.setAttribute('aria-labelledby', 'chat-new-title')
+      const grabber = document.createElement('div')
+      grabber.className = 'chat-new-grabber'
+      grabber.setAttribute('aria-hidden', 'true')
+      const body = document.createElement('div')
+      sheetEl.append(grabber, body)
+      root.appendChild(sheetEl)
+      const opener = document.activeElement
+      let done = false
+      const finish = (thread) => {
+        if (done) return
+        done = true
+        render(null, body)
+        root.remove()
+        document.removeEventListener('keydown', stopKeys, true)
+        if (!thread && opener?.isConnected) opener.focus?.()
+        resolve(thread)
+      }
+      // Keys stay in the sheet: the terminal or chat underneath never sees them.
+      const stopKeys = (e) => {
+        if (!root.contains(e.target)) return
+        e.stopPropagation()
+        if (e.key === 'Escape' && !e.repeat) {
+          e.preventDefault()
+          finish(null)
+        }
+      }
+      document.addEventListener('keydown', stopKeys, true)
+      root.addEventListener('click', (e) => {
+        if (e.target === root) finish(null)
+      })
+      overlays.appendChild(root)
+      render(
+        h(NewThread, {
+          store: page.store,
+          socket,
+          storage,
+          refusal,
+          openSetupTerminal: openSetupTerminal
+            ? (host) => {
+                finish(null)
+                openSetupTerminal(host)
+              }
+            : null,
+          onClose: () => finish(null),
+          onCreated: (thread, created) => {
+            finish(thread)
+            openThread(thread, { machineName: created?.machine ?? '' })
+          },
+        }),
+        body,
+      )
+    })
+  }
+
+  /** The threads to offer under + now. */
+  const threads = () => recentThreads(page.store.selectShell().threads)
+
+  return { socket, store: page.store, connection: page.connection, openThread, newThread, threads, adoptTerminal }
+}

@@ -52,6 +52,42 @@ type Settings struct {
 	// limited to their own machines. Empty means papaya behaves exactly as it
 	// always has: only the configured users, with full access.
 	Team []Member `json:"team,omitempty"`
+	// Devices are the tailnet nodes enrolled as a person's own devices for
+	// chat: only a request from one of them can ever approve what an agent
+	// asks (docs/chat/12-review-resolutions.md T1). Empty means none is.
+	Devices []Device `json:"devices,omitempty"`
+	// Bootstrap records how the first device may be, or was, enrolled
+	// (bootstrap.go). Nil on an install that never enrolled one.
+	Bootstrap *Bootstrap `json:"bootstrap,omitempty"`
+	// MachineIDs are the verified identities of the machines Papaya runs work
+	// on, by the host as Papaya dials it (machineid.go).
+	MachineIDs []MachineID `json:"machineIds,omitempty"`
+	// ChatMachines are the configured machines (by Machine.Name) chat may
+	// run on, as the admin selected them; ChatMachinesChosen says a
+	// selection was saved at all (an empty one allows none). The hub's
+	// environment can cap it (PAPAYA_CHAT_MACHINES); the default when neither
+	// is set is the hub's (internal/httpapi chat_machines.go).
+	ChatMachines       []string `json:"chatMachines,omitempty"`
+	ChatMachinesChosen bool     `json:"chatMachinesChosen,omitempty"`
+}
+
+// settingsVersion is written with every save. 2 added Devices; 3 added
+// Bootstrap and MachineIDs. A file written by an earlier version reads the
+// same, with nothing enrolled or verified; one with devices counts as having
+// used its bootstrap.
+const settingsVersion = 3
+
+// Device roles. Only a person's device is ever enrolled: a worker is what
+// every node is until then, so it needs no entry.
+const DevicePerson = "person"
+
+// Device is one enrolled tailnet node, by its stable node id.
+type Device struct {
+	NodeID     string `json:"nodeId"`
+	Label      string `json:"label"`
+	Role       string `json:"role"`
+	EnrolledBy string `json:"enrolledBy"`
+	EnrolledAt int64  `json:"enrolledAt"` // unix milliseconds
 }
 
 // Member is a teammate: a tailnet identity (a login name such as
@@ -73,7 +109,7 @@ type Store struct {
 // Open reads the settings at path. A missing file is a fresh install, not an
 // error.
 func Open(path string) (*Store, error) {
-	st := &Store{path: path, s: Settings{Version: 1}}
+	st := &Store{path: path, s: Settings{Version: settingsVersion}}
 	raw, err := os.ReadFile(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -97,12 +133,24 @@ func (st *Store) Get() Settings {
 // Update applies fn and saves the result. The file is replaced atomically, so
 // a crash mid-write leaves the previous version intact rather than half a file.
 func (st *Store) Update(fn func(*Settings)) error {
+	return st.update(func(s *Settings) error {
+		fn(s)
+		return nil
+	})
+}
+
+// update is Update for a change that can be refused: when fn returns an
+// error nothing is saved. The check and the change happen under one lock, so
+// a decision fn makes from the settings still holds when they are saved.
+func (st *Store) update(fn func(*Settings) error) error {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 
 	next := clone(st.s)
-	fn(&next)
-	next.Version = 1
+	if err := fn(&next); err != nil {
+		return err
+	}
+	next.Version = settingsVersion
 
 	raw, err := json.MarshalIndent(next, "", "  ")
 	if err != nil {
@@ -194,7 +242,23 @@ func clone(s Settings) Settings {
 	if len(out.Team) == 0 {
 		out.Team = nil
 	}
+	out.Devices = append([]Device(nil), s.Devices...)
+	if s.Bootstrap != nil {
+		b := *s.Bootstrap
+		out.Bootstrap = &b
+	}
+	out.MachineIDs = append([]MachineID(nil), s.MachineIDs...)
+	out.ChatMachines = append([]string(nil), s.ChatMachines...)
 	return out
+}
+
+// SetChatMachines saves the selection of machines chat may run on (names
+// of configured machines, as the caller resolved them).
+func (st *Store) SetChatMachines(names []string) error {
+	return st.Update(func(s *Settings) {
+		s.ChatMachines = append([]string(nil), names...)
+		s.ChatMachinesChosen = true
+	})
 }
 
 // AccountResolver combines the three places a host's remote account can come
@@ -220,6 +284,13 @@ func AccountResolver(explicit, chosen func(string) string, fallback string) func
 
 // ErrInvalidTeam is returned by SetTeam for a team that cannot be saved.
 var ErrInvalidTeam = errors.New("invalid team")
+
+// TeamSize is the number of team members, without copying the settings.
+func (st *Store) TeamSize() int {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return len(st.s.Team)
+}
 
 // Team returns a copy of the team.
 func (st *Store) Team() []Member {
@@ -369,4 +440,115 @@ func PruneTeam(s *Settings) {
 		}
 		s.Team[i].Machines = keep
 	}
+}
+
+// Errors from the device calls.
+var (
+	// ErrInvalidDevice: the node id or label cannot be stored.
+	ErrInvalidDevice = errors.New("invalid device")
+	// ErrNotFirstDevice: an enrolment allowed only as the first device came
+	// when a device was already enrolled.
+	ErrNotFirstDevice = errors.New("a device is already enrolled")
+)
+
+// MaxDevices bounds the enrolled devices, so the list a request is checked
+// against stays small.
+const MaxDevices = 64
+
+// ValidNodeID reports whether id looks like a tailnet stable node id: 1 to
+// 64 letters, digits, '-', '_' or '.'. It keeps anything else (a path, a
+// newline for a log line) out of the settings file.
+func ValidNodeID(id string) bool {
+	if id == "" || len(id) > 64 {
+		return false
+	}
+	for _, r := range id {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_', r == '.':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// Devices returns a copy of the enrolled devices.
+func (st *Store) Devices() []Device {
+	return st.Get().Devices
+}
+
+// Device returns the enrolled device with this node id. The id is compared
+// exactly: node ids are opaque and case matters.
+func (st *Store) Device(nodeID string) (Device, bool) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if nodeID == "" {
+		return Device{}, false
+	}
+	for _, d := range st.s.Devices {
+		if d.NodeID == nodeID {
+			return d, true
+		}
+	}
+	return Device{}, false
+}
+
+// EnrollDevice enrols d as a person's device, or relabels it when it is
+// enrolled already. With firstOnly, it succeeds only while no device at all
+// is enrolled (the bootstrap of the first device), decided under the same
+// lock as the save, so two first enrolments cannot both succeed. Who may
+// enrol is the caller's to check.
+func (st *Store) EnrollDevice(d Device, firstOnly bool) error {
+	if !ValidNodeID(d.NodeID) {
+		return fmt.Errorf("%w: %q is not a tailnet node id", ErrInvalidDevice, d.NodeID)
+	}
+	d.Label = strings.TrimSpace(d.Label)
+	if d.Label == "" || len(d.Label) > 64 || strings.ContainsFunc(d.Label, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+		return fmt.Errorf("%w: a label is 1 to 64 printable characters", ErrInvalidDevice)
+	}
+	d.Role = DevicePerson
+	return st.update(func(s *Settings) error {
+		if firstOnly && len(s.Devices) > 0 {
+			return ErrNotFirstDevice
+		}
+		for i := range s.Devices {
+			if s.Devices[i].NodeID == d.NodeID {
+				s.Devices[i].Label = d.Label
+				return nil
+			}
+		}
+		if len(s.Devices) >= MaxDevices {
+			return fmt.Errorf("%w: at most %d devices", ErrInvalidDevice, MaxDevices)
+		}
+		s.Devices = append(s.Devices, d)
+		markConsumed(s, d.EnrolledBy, d.EnrolledAt)
+		return nil
+	})
+}
+
+// RemoveDevice removes the device with this node id and reports whether it
+// was enrolled.
+func (st *Store) RemoveDevice(nodeID string) (bool, error) {
+	removed := false
+	err := st.update(func(s *Settings) error {
+		keep := s.Devices[:0]
+		for _, d := range s.Devices {
+			if d.NodeID == nodeID {
+				removed = true
+				continue
+			}
+			keep = append(keep, d)
+		}
+		s.Devices = keep
+		if len(s.Devices) == 0 {
+			s.Devices = nil
+		}
+		if removed {
+			// A device existed, so the bootstrap was used: removing the last
+			// one must not reopen it.
+			markConsumed(s, "", 0)
+		}
+		return nil
+	})
+	return removed && err == nil, err
 }

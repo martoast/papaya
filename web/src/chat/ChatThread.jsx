@@ -1,0 +1,144 @@
+// One chat thread: the header, the timeline (timeline/Timeline.jsx) and the
+// composer (composer/Composer.jsx).
+//
+// Components take ids and read from the store. A row subscribes to its own
+// entry and re-renders only when that entry's object changes; no handler kept
+// in a long-lived place closes over a thread's item list. Every piece of
+// thread content is rendered as a text node.
+
+import { useEffect, useRef, useState } from 'preact/hooks'
+import { Timeline, useThreadValue } from './timeline/Timeline.jsx'
+import { Composer } from './composer/Composer.jsx'
+import { ChatHeader } from './header/ChatHeader.jsx'
+import { installTooltips } from './helpers/tooltip.js'
+import { createAnnouncer } from './helpers/announce.js'
+
+const selectThread = (store, threadId) => store.selectThread(threadId)
+
+/** This connection's capabilities from the hub's hello (all false until it arrives). */
+export function useCapabilities(socket) {
+  const APPROVAL = new Set(['here', 'confirm', 'enrol', 'other_device', 'paused'])
+  const read = () => {
+    const raw = socket?.capabilities?.() ?? {}
+    const approval = APPROVAL.has(raw.approval) ? raw.approval : raw.approveHere === true ? 'here' : null
+    return {
+      commandStatus: socket?.can?.('commandStatus') === true,
+      planMode: socket?.can?.('planMode') === true,
+      attachments: socket?.can?.('attachments') === true,
+      // Where this device stands on approving; null until a hello says.
+      approval,
+      approveHere: approval === 'here',
+      models: socket?.models?.() ?? [],
+    }
+  }
+  const [caps, setCaps] = useState(read)
+  useEffect(() => {
+    if (!socket?.watchCapabilities) return
+    setCaps(read())
+    return socket.watchCapabilities(() => setCaps(read()))
+  }, [socket])
+  return caps
+}
+
+/** The connection's phase: open, connecting, reconnecting or unreachable. */
+export function useConnectionPhase(connection) {
+  const [phase, setPhase] = useState(connection?.phase ?? 'open')
+  useEffect(() => {
+    if (!connection) return
+    setPhase(connection.phase)
+    return connection.subscribe(setPhase)
+  }, [connection])
+  return phase
+}
+
+/**
+ * One chat thread: header, timeline and composer, read from the store by id.
+ * @param {{store: ReturnType<import('./store.js').createStore>, threadId: string}} props
+ */
+export function ChatThread({
+  store,
+  threadId,
+  loadItem,
+  loadHistory,
+  socket,
+  outbox,
+  drafts,
+  requestsUi,
+  connection = null,
+  session = null,
+  onBack = null,
+  terminal = null,
+  menu = [],
+  onVoice = null,
+}) {
+  const phase = useConnectionPhase(connection)
+  const caps = useCapabilities(socket)
+  const stale = phase !== 'open'
+  const root = useRef(null)
+  useEffect(() => installTooltips(root.current), [])
+
+  // Screen-reader announcements for state changes (14.11).
+  const regionA = useRef(null)
+  const regionB = useRef(null)
+  const announcer = useRef(null)
+  useEffect(() => {
+    const a = createAnnouncer({ regions: [regionA.current, regionB.current] })
+    announcer.current = a
+    const moved = () => a.focusMoved()
+    document.addEventListener('focusin', moved)
+    return () => {
+      document.removeEventListener('focusin', moved)
+      a.dispose()
+    }
+  }, [])
+  const announce = useRef((text, kind) => announcer.current?.announce(text, kind)).current
+
+  // The connection, in words.
+  const lastPhase = useRef(phase)
+  useEffect(() => {
+    const before = lastPhase.current
+    lastPhase.current = phase
+    if (phase === before) return
+    if (phase === 'reconnecting') announce('Reconnecting', 'connection')
+    else if (phase === 'unreachable') announce('Papaya is not reachable', 'connection')
+    else if (phase === 'open' && before !== 'connecting') announce('Connected again', 'connection')
+  }, [phase])
+
+  // The thread's state, in words (what needs the person is an alert where it is drawn).
+  const thread = useThreadValue(store, threadId, selectThread)
+  const lastStatus = useRef(thread?.status)
+  useEffect(() => {
+    const before = lastStatus.current
+    const now = thread?.status
+    lastStatus.current = now
+    if (!before || !now || before === now) return
+    const words = {
+      running: before === 'starting' ? null : 'Working',
+      stopping: 'Stopping',
+      idle: before === 'stopping' ? 'Stopped' : 'Finished',
+      failed: 'Failed',
+      limited: 'Usage limit reached',
+    }[now]
+    if (words) announce(words, 'status')
+  }, [thread?.status])
+
+  return (
+    <section class="chat" data-thread-id={threadId} ref={root} data-stale={stale ? 'true' : undefined}>
+      <div class="chat-sr" aria-live="polite" ref={regionA} />
+      <div class="chat-sr" aria-live="polite" ref={regionB} />
+      <ChatHeader
+        store={store}
+        threadId={threadId}
+        onBack={onBack}
+        stale={stale}
+        approval={caps.approval}
+        session={session}
+        socket={socket}
+        terminal={terminal}
+        menu={menu}
+      />
+      <Timeline key={threadId} store={store} threadId={threadId} loadItem={loadItem} loadHistory={loadHistory} outbox={outbox} requestsUi={requestsUi} drafts={drafts} phase={phase} caps={caps} session={session} />
+      {socket ? <Composer key={`c:${threadId}`} store={store} threadId={threadId} socket={socket} outbox={outbox} drafts={drafts} requestsUi={requestsUi} announce={announce} caps={caps} session={session} onVoice={onVoice} /> : null}
+    </section>
+  )
+}

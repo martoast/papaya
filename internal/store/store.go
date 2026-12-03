@@ -1,0 +1,407 @@
+// Package store is the persistence contract of Papaya chat
+// (docs/chat/03-data-model.md). Drafted by Neon, 2026-12-01.
+package store
+
+import (
+	"context"
+	"errors"
+
+	"github.com/martoast/papaya/internal/agent"
+)
+
+var (
+	// ErrNotFound: the thread, run, item, request or row does not exist.
+	ErrNotFound = errors.New("store: not found")
+	// ErrConflict: the change contradicts what is stored (a duplicate id or
+	// name, a row for another thread, a cursor for another thread, a receipt
+	// with a different payload).
+	ErrConflict = errors.New("store: conflict")
+	// ErrExpired: a batch carried a commit-boundary deadline (Batch.NotAfter)
+	// and the store's clock, read inside the transaction, was past it. Nothing
+	// of the batch was written, its receipt included. It is distinct from
+	// ErrConflict: what was stored did not change, the caller's time ran out.
+	ErrExpired = errors.New("store: authority expired before the commit")
+)
+
+// ReplayOutcome says whether a replay from a cursor is complete.
+type ReplayOutcome int
+
+const (
+	ReplayOK ReplayOutcome = iota
+	ReplayOverflow
+	ReplayPruned
+)
+
+// Snapshot is a thread at one sequence number.
+type Snapshot struct {
+	Seq           int64
+	Thread        agent.Thread
+	Runs          []agent.Run
+	Items         []agent.Item
+	Requests      []agent.Request
+	HistoryCursor string
+}
+
+// ThreadFilter scopes ListThreads queries.
+type ThreadFilter struct {
+	// Owners limits results to these owners; empty returns all owners (admin).
+	Owners          []string
+	Machine         string
+	IncludeArchived bool
+	IncludeSettled  bool
+}
+
+// ThreadPatch updates mutable fields on a thread. Nil fields are left unchanged.
+type ThreadPatch struct {
+	Name             *string
+	Title            *string
+	Model            *string
+	Effort           *string
+	PermMode         *string
+	NativeSessionID  *string
+	NativeOpened     *bool
+	Status           *string
+	ActiveRunID      *string // pointer to "" clears the column
+	PendingRequestID *string
+	LastError        *string
+	LastErrorClass   *string
+	LimitResetAt     *int64
+	ContextTokens    *int
+	ContextWindow    *int
+	QueuedCount      *int
+	Phase            *string // "" clears it
+	Offline          *bool
+	PendingKind      *string
+	LastLine         *string
+	AttachGen        *int64  // last writer generation handed to the runner; only ever raised
+	RunnerLogID      *string // identity of the runner log this thread's RunnerSeq refers to
+	RunnerProc       *string // agent process the applied runner log shows running; "" clears it
+	DeletingAt       *int64  // when the thread's deletion began; never cleared
+	MachineName      *string
+	AttentionKind    *string // agent.Thread.Attention; "" clears it, with its text
+	AttentionText    *string
+	// The sidebar's view of the runs (agent.Thread): kept with the thread
+	// so a sidebar is read without its runs.
+	ActiveRunStartedAt *int64
+	LastRunStatus      *string
+	LastRunEndedAt     *int64
+	PinnedAt           *int64
+	SettledAt          *int64
+	ArchivedAt         *int64
+	UpdatedAt          int64
+}
+
+// Batch is applied atomically in a single SQLite transaction by CommitBatch.
+// This encodes 03-data-model.md §3.6: items, requests, runs, thread metadata,
+// events, and runner_seq advance together or not at all.
+type Batch struct {
+	Items            []agent.Item
+	Requests         []agent.Request
+	Runs             []agent.Run
+	ThreadPatch      *ThreadPatch
+	Events           []agent.Event // Seq is assigned on insert and returned
+	AdvanceRunnerSeq *int64        // if non-nil, sets threads.runner_seq = max(runner_seq, *AdvanceRunnerSeq)
+	Outbox           []OutboxEntry // lines for the agent caused by this change
+	Audit            []AuditEntry
+	// ExpectPending lists stored request ids that must still be undecided for
+	// this batch to apply: status pending AND no answer or answerer recorded.
+	// (A decision records the answer while the status stays pending until the
+	// agent is known to have received it, so "pending" alone would let a
+	// second decision through.) If any is not, nothing is applied and the error
+	// wraps ErrConflict. A decision on a request is committed with this set,
+	// in the same batch as its audit row and its outbox row, so the check and
+	// the change are one transaction and two answers can never both be
+	// recorded (docs/chat/12-review-resolutions.md T6).
+	ExpectPending []string
+	// ExpectProc, when set, must equal the stored Proc of every request in
+	// ExpectPending: a decision is for a request of one agent process, and a
+	// request whose process is unknown (empty) can never be answered.
+	ExpectProc string
+	// ExpectPolicy, when non-zero, must equal the current policy version: the
+	// caller was authorised under that version, and a revocation committed
+	// since makes the batch fail with ErrConflict rather than apply.
+	ExpectPolicy int64
+	// NotAfter, when non-zero, is the last moment (unix milliseconds) at which
+	// the batch may commit. The store reads its own clock inside the
+	// transaction, after every other check has been made and before anything
+	// is written; if that clock is past NotAfter the whole batch is refused
+	// with ErrExpired and nothing is written. Equal is allowed. A decision
+	// whose authority comes from a person session sets it to the session's
+	// end, so a session that expires by the clock alone (no policy change)
+	// between the decision and the commit cannot commit
+	// (docs/chat/12-review-resolutions.md T6).
+	NotAfter int64
+	// Receipt, when set, is stored with the batch: the record that a browser
+	// command was handled, and its result, exist exactly when its effects do.
+	// If a receipt with the same principal and client id is already stored the
+	// batch is not applied and the error wraps ErrConflict; the caller reads
+	// the stored one with GetReceipt.
+	Receipt *Receipt
+	// OutboxStates changes the state of existing outbox rows in the same
+	// transaction as whatever the batch records about them (a run started
+	// because its line was written, a request cancelled because its answer
+	// can no longer be delivered).
+	OutboxStates []OutboxState
+}
+
+// Rules every implementation enforces inside CommitBatch.
+//
+// Requests. A request is created once and what it asks never changes. An
+// upsert of an existing request may change Status and ResolvedAt, and may set
+// Answer and AnsweredBy when they are still empty. Kind, NativeID, Proc,
+// ThreadID, RunID, ItemID, Payload and CreatedAt are immutable: an upsert that
+// differs in any of them fails the batch with ErrConflict. An Answer or
+// AnsweredBy already stored is never cleared or replaced: an upsert carrying an
+// empty or different one keeps the stored value (the adapter's later "resolved"
+// update knows nothing of who decided). Proc is persisted and returned by
+// GetRequest, ListPendingRequests and Snapshot.
+//
+// A request's status moves only forward: pending -> resolved | cancelled |
+// expired | undeliverable. An upsert that would return a request to pending,
+// or change one final status into another, keeps the stored status (a late or
+// replayed projection must never reopen a decided request).
+//
+// Outbox rows are inserted in state pending only. They move only forward: pending -> sent | undeliverable | unknown,
+// and unknown -> sent (a late acknowledgement is a fact). Sent is final.
+// Undeliverable is final unless a later acknowledgement proves the line was
+// written after all, in which case it becomes sent. A change to sent must
+// carry the runner sequence of the logged line (SentSeq > 0): "sent" without
+// that evidence fails the batch. Any other transition, and any state change
+// for a row that does not exist, fails the batch, and with it everything else
+// in the batch. A row's authorisation (Authority, Policy, Login, Node,
+// NotAfter) is written with it and never changed, and so is a run's
+// (agent.Run Decider): an upsert of an existing run keeps the stored one.
+//
+// Durability. A batch that has returned without error survives a crash of the
+// hub and of the host: its outbox rows may already be on their way to a
+// runner. An implementation on SQLite therefore commits with
+// synchronous=FULL on its writer connection.
+
+// OutboxState is a change to one outbox row.
+type OutboxState struct {
+	ID      string
+	State   string // OutboxSent | OutboxUndeliverable | OutboxUnknown
+	SentSeq int64  // for OutboxSent: the runner sequence of the logged line
+	Reason  string // for OutboxUndeliverable
+}
+
+// Outbox states.
+const (
+	OutboxPending       = "pending"
+	OutboxSent          = "sent"
+	OutboxUndeliverable = "undeliverable"
+	// OutboxUnknown: logged by the runner, never confirmed written, and the
+	// process has since ended. Never re-sent automatically (12 R1).
+	OutboxUnknown = "unknown"
+)
+
+// OutboxEntry is one line for an agent. ID is the runner write id.
+type OutboxEntry struct {
+	ID        string
+	ThreadID  string
+	Kind      string // turn | steer | respond | interrupt | set | init
+	RequestID string // for respond: the request this answers
+	Line      []byte // JSON
+	Redact    []string
+	State     string
+	SentSeq   int64
+	Reason    string // why the row is undeliverable or its outcome unknown
+	Proc      string // agent process instance the line was addressed to
+	CreatedAt int64
+
+	// The authorisation the row was decided under (12 T7: every queued
+	// runner write carries the policy version it was authorised under and
+	// the principal it is for). The thread manager's sender passes it to the
+	// hub's dispatch gate when it takes the row from its queue, so a
+	// revocation that lands while the row waits can still cancel it, after
+	// a restart too.
+	//
+	// Authority says whether the row carries a person session's authority
+	// (AuthorityPerson: an approval, a raised mode, a message that may run
+	// with full access), carries none (AuthorityNone), or is not recorded
+	// (AuthorityUnknown: a row stored before these fields existed). Policy
+	// is the policy version the deciding caller was authorised under (0:
+	// no caller, a line the manager writes on its own). Login and Node are
+	// that caller's login and tailnet node. NotAfter is the end of the
+	// person session whose authority decided it (unix milliseconds, the
+	// last allowed moment, as Batch.NotAfter; 0: none). Stored as given.
+	Authority string
+	Policy    int64
+	Login     string
+	Node      string
+	NotAfter  int64
+}
+
+// Outbox authority (OutboxEntry.Authority).
+const (
+	// AuthorityUnknown: not recorded. A row stored before the store kept
+	// its authorisation reads so; the hub treats it as authority-bearing.
+	AuthorityUnknown = ""
+	// AuthorityNone: decided without a person session's authority (a
+	// caller who may not approve, or the manager itself).
+	AuthorityNone = "none"
+	// AuthorityPerson: decided with a person session's authority.
+	AuthorityPerson = "person"
+)
+
+// Receipt is the stored result of a browser command.
+type Receipt struct {
+	Principal   string
+	ClientID    string
+	PayloadHash string
+	ResultJSON  []byte
+	CreatedAt   int64
+}
+
+// AuditEntry records who did what. No message text, tool arguments or secrets.
+type AuditEntry struct {
+	At       int64
+	Actor    string // login, or "agent:<thread id>"
+	Role     string // owner | admin | member | agent
+	Action   string // e.g. thread.view, message.send, request.allow, team.change
+	ThreadID string
+	Target   string
+	Outcome  string // ok | denied | conflict
+	Policy   int64
+	Node     string
+}
+
+// AuditFilter scopes ListAudit. A teammate may read entries about their own
+// threads only; the caller enforces that.
+type AuditFilter struct {
+	ThreadID string
+	Owner    string
+	SinceMs  int64
+	Limit    int
+}
+
+// Store is the persistence contract used by internal/threads and internal/mcp.
+// All methods are safe for concurrent use.
+type Store interface {
+	Close() error
+
+	// --- Threads ---
+	CreateThread(ctx context.Context, t agent.Thread) error
+	GetThread(ctx context.Context, id string) (agent.Thread, error)
+	// GetThreadByName resolves a named agent for an owner (case-insensitive).
+	GetThreadByName(ctx context.Context, owner, name string) (agent.Thread, error)
+	ListThreads(ctx context.Context, f ThreadFilter) ([]agent.Thread, error)
+	// DeleteThread removes the thread and everything keyed to it: its runs,
+	// items, requests, events, outbox rows, read marks, attachments and the
+	// agent messages it sent or received. Audit entries are kept: they are
+	// the record of what was done. Receipts carry no thread and expire.
+	DeleteThread(ctx context.Context, id string) error
+	// DeleteThreadAudited is DeleteThread and AppendAudit(e) in one
+	// transaction: both happen or neither does. ErrNotFound (nothing
+	// written) when the thread does not exist.
+	DeleteThreadAudited(ctx context.Context, id string, e AuditEntry) error
+
+	// --- Per-user read state (multiplayer / teams) ---
+	MarkRead(ctx context.Context, threadID, user string, seq int64) error
+	GetReadSeqs(ctx context.Context, user string) (map[string]int64, error)
+
+	// --- The one write path for anything a browser can see ---
+	// Every change to a thread, its runs, items and requests goes through
+	// CommitBatch, together with the events that announce it and the outbox
+	// rows it causes. A change made any other way would have no sequence
+	// number and no committed thread.event, and a reconnecting browser could
+	// never learn of it (docs/chat/12-review-resolutions.md R1, R2). That is
+	// why there is no separate "create run", "edit queue" or "update thread":
+	// the thread manager builds those as batches.
+	// CommitBatch persists all mutations in one transaction, assigns Event.Seq,
+	// updates threads.last_seq, and advances runner_seq if requested.
+	CommitBatch(ctx context.Context, threadID string, b Batch) ([]agent.Event, error)
+
+	// Snapshot reads a thread as it is at one sequence number, in a single
+	// read view: the thread, its runs, its pending requests, the newest
+	// itemLimit items in (pos, id) order, the watermark Seq (the thread's last
+	// committed sequence) and the cursor for older items. A subscriber is sent
+	// exactly this, then events with a higher sequence (12 R2).
+	Snapshot(ctx context.Context, threadID string, itemLimit int) (Snapshot, error)
+
+	// --- Runs & Queue ---
+	GetRun(ctx context.Context, id string) (agent.Run, error)
+	ListRuns(ctx context.Context, threadID string) ([]agent.Run, error)
+	NextQueuedRun(ctx context.Context, threadID string) (agent.Run, bool, error)
+
+	// --- Items ---
+	// ListItems returns up to limit items in the total order (pos, id), newest
+	// last. before is an opaque cursor from a previous call ("" = the newest
+	// page); next is the cursor for the page before this one, "" when none.
+	ListItems(ctx context.Context, threadID string, limit int, before string) (items []agent.Item, next string, err error)
+	GetItem(ctx context.Context, id string) (agent.Item, error)
+
+	// --- Requests ---
+	GetRequest(ctx context.Context, id string) (agent.Request, error)
+	ListPendingRequests(ctx context.Context, threadID string) ([]agent.Request, error)
+
+	// --- Events (replay buffer) ---
+	AppendEvent(ctx context.Context, ev agent.Event) (agent.Event, error)
+	// ListEventsAfter returns the events of threadID ("" = all threads) with
+	// seq > afterSeq, in order. Replay has three outcomes, and a caller must
+	// tell them apart:
+	//   - ReplayOK: events is everything after the cursor (possibly empty: the
+	//     cursor is current);
+	//   - ReplayOverflow: there are more than maxCount events or maxBytes of
+	//     payload; send a snapshot;
+	//   - ReplayPruned: the cursor is older than what is still kept, so events
+	//     after it may be missing; send a snapshot. An empty result must never
+	//     be mistaken for this.
+	ListEventsAfter(ctx context.Context, threadID string, afterSeq int64, maxCount, maxBytes int) (events []agent.Event, outcome ReplayOutcome, err error)
+	PruneEventsBefore(ctx context.Context, cutoffMs int64) (int64, error)
+
+	// --- Outbox: everything the hub sends to an agent (12 R1) ---
+	// Outbox rows are added through Batch.Outbox, in the same transaction as
+	// the state change that caused them.
+	PendingOutbox(ctx context.Context, threadID string) ([]OutboxEntry, error)
+	// ListOutbox returns every row of a thread in insertion order, whatever
+	// its state. Outbox state changes go through Batch.OutboxStates.
+	ListOutbox(ctx context.Context, threadID string) ([]OutboxEntry, error)
+
+	// --- Command receipts: safe retry of browser commands (12 R1) ---
+	// GetReceipt returns the stored result of a command, if there is one.
+	// Receipts are written only through Batch.Receipt, or with PutReceipt for
+	// a command that was refused and so has no batch.
+	GetReceipt(ctx context.Context, principal, clientID string) (r Receipt, found bool, err error)
+	// PutReceipt stores the result of a refused command. If a receipt exists
+	// for (principal, clientID) it returns it with existed=true; when its
+	// payload hash differs, err wraps ErrConflict.
+	PutReceipt(ctx context.Context, r Receipt) (stored Receipt, existed bool, err error)
+	PruneReceiptsBefore(ctx context.Context, cutoffMs int64) (int64, error)
+
+	// --- Audit (12, teams) ---
+	AppendAudit(ctx context.Context, e AuditEntry) error
+	ListAudit(ctx context.Context, f AuditFilter) ([]AuditEntry, error)
+
+	// --- Policy and machine accounts (12 T3, T7) ---
+	// PolicyVersion rises on every change to team, machine grants or roles.
+	PolicyVersion(ctx context.Context) (int64, error)
+	BumpPolicyVersion(ctx context.Context) (int64, error)
+	// ClaimMachineAccount binds a machine account to owner. The key is the
+	// canonical machine id and the EFFECTIVE OS identity there (resolved on
+	// the machine), passed as sshUser: two names for one account are one
+	// claim (docs/chat/12-review-resolutions.md T3). It
+	// returns the current owner; claimed is false when someone else holds it.
+	ClaimMachineAccount(ctx context.Context, machine, sshUser, owner string) (current string, claimed bool, err error)
+	// ReleaseMachineAccounts removes every claim owner holds on machine and
+	// returns how many there were. The caller decides that none is still
+	// needed (no other thread of owner on machine, no claim being taken).
+	ReleaseMachineAccounts(ctx context.Context, machine, owner string) (int, error)
+	// MachineAccountOwner reports the owner holding the claim for (machine,
+	// sshUser), if any, without creating or modifying a claim.
+	MachineAccountOwner(ctx context.Context, machine, sshUser string) (owner string, ok bool, err error)
+
+	// --- Attachments ---
+	CreateAttachment(ctx context.Context, a agent.Attachment) error
+	GetAttachment(ctx context.Context, id string) (agent.Attachment, error)
+	MarkAttachmentSent(ctx context.Context, id, remotePath string) error
+
+	// --- Agent messages (Phase 3) ---
+	// CreateAgentMessage is idempotent on msg.RequestKey: if the key exists,
+	// returns the existing row with created=false.
+	CreateAgentMessage(ctx context.Context, m agent.AgentMessage) (msg agent.AgentMessage, created bool, err error)
+	GetAgentMessage(ctx context.Context, id string) (agent.AgentMessage, error)
+	UpdateAgentMessage(ctx context.Context, m agent.AgentMessage) error
+	ListOpenAgentMessages(ctx context.Context, toThread string) ([]agent.AgentMessage, error)
+	CountPairMessagesSince(ctx context.Context, threadA, threadB string, sinceMs int64) (int, error)
+}

@@ -1,0 +1,674 @@
+package threads
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/martoast/papaya/internal/agent"
+	"github.com/martoast/papaya/internal/store"
+)
+
+// needsSession reports whether deciding the command depends on the session
+// having replayed the runner log: an answer goes to a request the session
+// must know, a model or mode change goes to the agent only if a process is
+// running, and a forced stop names the process that runs. Such commands wait
+// until the actor has caught up.
+func needsSession(cmd agent.ClientCommand) bool {
+	return cmd.Type == agent.CmdRequestRespond || isForceStop(cmd) ||
+		(cmd.Type == agent.CmdThreadSet && (cmd.Model != nil || cmd.PermMode != nil))
+}
+
+func (a *actor) handleCmd(c cmdMsg) {
+	if a.broken != nil {
+		a.recordFailure()
+		c.reply <- nack(c.cmd, CodeBusy, "the thread stopped after a storage error; retry with the same clientId")
+		return
+	}
+	if !a.warm && needsSession(c.cmd) {
+		if len(a.parked) >= maxParked {
+			c.reply <- nack(c.cmd, CodeBusy, "the thread is catching up with its agent; retry")
+			return
+		}
+		a.parked = append(a.parked, c)
+		// Catching up needs the runner: a wait for it is cut short.
+		a.kick()
+		return
+	}
+	c.reply <- a.execute(c)
+	if a.wantRunner {
+		a.wantRunner = false
+		a.kick()
+	}
+	a.pump()
+}
+
+// execute decides a command and records its receipt (12 R1). A repeat is
+// found first and answered from its receipt, so it does nothing else even
+// when deciding it again would now give another answer (a second "allow"
+// finds the request already answered). A command that changes state commits
+// its receipt in the same batch as its effects, so the record that it was
+// handled exists exactly when its effects do; a refused command has no batch
+// and stores its receipt alone. A forced stop too is answered at its
+// decision, its receipt in the decision batch (forcestop.go).
+func (a *actor) execute(c cmdMsg) agent.Ack {
+	cmd := c.cmd
+	if !a.m.visible(c.caller, a.thread) {
+		return notFound(cmd)
+	}
+	hash, err := payloadHash(cmd)
+	if err != nil {
+		return nack(cmd, CodeInvalid, err.Error())
+	}
+	stored, found, err := a.store().GetReceipt(a.ctx, c.caller.Login, cmd.ClientID)
+	if err != nil {
+		return nack(cmd, CodeBusy, "could not read the command's receipt: "+err.Error())
+	}
+	if found {
+		return fromReceipt(cmd, stored, hash)
+	}
+	b := a.newBatch()
+	if cmd.Mutates() {
+		// The store refuses the batch if the policy moved since the caller
+		// was built (12 T7): a revocation that lands while this command
+		// waits or is decided cannot be crossed at the commit.
+		b.policy = c.caller.Policy
+		b.login, b.node = c.caller.Login, c.caller.Node
+		// A caller who may approve now may be deciding with that authority
+		// (an approval, a raised mode, a send that may run with full access).
+		// The session's end is then a commit-boundary deadline: a session
+		// that expires by the clock alone between this decision and the
+		// commit moves no policy version, so only the store's own clock at
+		// the commit can refuse it. MayApprove holds while now is before the
+		// expiry, so the last allowed commit is one millisecond before it.
+		b.notAfter = notAfterOf(c.caller, b.now)
+		// And its commit passes the hub's commit fence (Config.CommitGate),
+		// so a policy transition that could not raise the version (a
+		// quarantine whose bump failed) still stops it.
+		b.gated = true
+	}
+	if isForceStop(cmd) && !a.foreignLog {
+		return a.forceStop(c, b, hash)
+	}
+	return a.conclude(c, b, hash, a.decide(c, b))
+}
+
+// conclude records the decision ack of command c, decided in b: a refusal
+// stores its receipt alone, anything else commits b with the receipt.
+func (a *actor) conclude(c cmdMsg, b *batch, hash string, ack agent.Ack) agent.Ack {
+	cmd := c.cmd
+	ack.Type, ack.ClientID = agent.FrameAck, cmd.ClientID
+	if ack.Code == CodeBusy {
+		return ack // nothing was decided: a retry must be carried out, not answered from a receipt
+	}
+	rc, err := receiptOf(c, hash, ack, b.now)
+	if err != nil {
+		return nack(cmd, CodeInvalid, err.Error())
+	}
+	if !ack.OK {
+		return a.refuse(c, rc, ack)
+	}
+	ack, _ = a.commitWith(c, b, hash, rc, ack)
+	return ack
+}
+
+// commitDecided commits b, the decision of command c, with the receipt that
+// records ack as its answer. It reports whether b was committed; if not, the
+// answer to give instead (the forced stop's decision, forcestop.go).
+func (a *actor) commitDecided(c cmdMsg, b *batch, hash string, ack agent.Ack) (agent.Ack, bool) {
+	ack.Type, ack.ClientID = agent.FrameAck, c.cmd.ClientID
+	rc, err := receiptOf(c, hash, ack, b.now)
+	if err != nil {
+		return nack(c.cmd, CodeInvalid, err.Error()), false
+	}
+	return a.commitWith(c, b, hash, rc, ack)
+}
+
+// commitWith commits b with the receipt rc of answer ack, and maps a refused
+// commit to the answer every mutating command gets for it.
+func (a *actor) commitWith(c cmdMsg, b *batch, hash string, rc store.Receipt, ack agent.Ack) (agent.Ack, bool) {
+	cmd := c.cmd
+	b.receipt = &rc
+	if err := a.commit(b); err != nil {
+		if errors.Is(err, store.ErrExpired) {
+			// Refused without a receipt, so the retry, after the person
+			// confirms again, is decided afresh.
+			return nack(cmd, CodeForbidden, msgExpired), false
+		}
+		if errors.Is(err, errCommitRefused) {
+			// The hub's fence refused it (approvals are paused): nothing was
+			// stored, no receipt, so a retry once they resume is decided
+			// afresh, and the request stays pending.
+			return nack(cmd, CodeForbidden, msgPaused), false
+		}
+		if errors.Is(err, store.ErrConflict) {
+			return a.afterConflict(c, hash, b.now), false
+		}
+		// Nothing was stored, the receipt included: a retry with the same
+		// clientId is carried out normally.
+		return nack(cmd, CodeBusy, "the change could not be saved: "+err.Error()), false
+	}
+	if len(b.outbox) > 0 {
+		a.wantRunner = true // a line for the agent: a wait for the runner is cut short
+	}
+	return ack, true
+}
+
+// payloadHash identifies what a command asks, so a reused clientId with a
+// different command is told apart from a retry.
+func payloadHash(cmd agent.ClientCommand) (string, error) {
+	payload, err := json.Marshal(cmd)
+	if err != nil {
+		return "", fmt.Errorf("threads: hash command: %w", err)
+	}
+	sum := sha256.Sum256(payload)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func receiptOf(c cmdMsg, hash string, ack agent.Ack, now int64) (store.Receipt, error) {
+	result, err := json.Marshal(ack)
+	if err != nil {
+		return store.Receipt{}, fmt.Errorf("threads: encode the result: %w", err)
+	}
+	return store.Receipt{Principal: c.caller.Login, ClientID: c.cmd.ClientID, PayloadHash: hash, ResultJSON: result, CreatedAt: now}, nil
+}
+
+// fromReceipt answers a repeat: the first result for the same command, a
+// conflict for a different one under the same clientId.
+func fromReceipt(cmd agent.ClientCommand, r store.Receipt, hash string) agent.Ack {
+	if r.PayloadHash != hash {
+		return nack(cmd, CodeConflict, "this clientId was already used for a different command")
+	}
+	var first agent.Ack
+	if err := json.Unmarshal(r.ResultJSON, &first); err != nil {
+		return nack(cmd, CodeBusy, "the stored result of this command is unreadable: "+err.Error())
+	}
+	return first
+}
+
+// refuse stores the receipt of a command that was decided but not carried out.
+// If the same command was stored meanwhile (another hub), its answer wins.
+func (a *actor) refuse(c cmdMsg, rc store.Receipt, ack agent.Ack) agent.Ack {
+	stored, existed, err := a.store().PutReceipt(a.ctx, rc)
+	switch {
+	case errors.Is(err, store.ErrConflict):
+		return nack(c.cmd, CodeConflict, "this clientId was already used for a different command")
+	case err != nil:
+		return nack(c.cmd, CodeBusy, "could not record the command: "+err.Error())
+	case existed:
+		return fromReceipt(c.cmd, stored, rc.PayloadHash)
+	}
+	return ack
+}
+
+// afterConflict explains a batch the store refused as contradicting what it
+// holds. A receipt stored meanwhile means the same command won a race: its
+// answer is returned. A request answered meanwhile makes this answer
+// already_answered (12 T6), which is a refusal and gets its own receipt.
+func (a *actor) afterConflict(c cmdMsg, hash string, now int64) agent.Ack {
+	cmd := c.cmd
+	stored, found, err := a.store().GetReceipt(a.ctx, c.caller.Login, cmd.ClientID)
+	if err != nil {
+		return nack(cmd, CodeBusy, "could not read the command's receipt: "+err.Error())
+	}
+	if found {
+		return fromReceipt(cmd, stored, hash)
+	}
+	// A revocation committed after the caller was built: the command is
+	// refused without a receipt, so a retry with the same clientId is decided
+	// again for a caller built afresh.
+	if a.m.policyMoved(a.ctx, c.caller) {
+		return nack(cmd, CodeForbidden, msgPolicyMoved)
+	}
+	if cmd.Type == agent.CmdRequestRespond {
+		req, err := a.store().GetRequest(a.ctx, cmd.RequestID)
+		if err != nil {
+			return nack(cmd, CodeBusy, "could not read the request: "+err.Error())
+		}
+		if req.AnsweredBy != "" || len(req.Answer) > 0 || req.Status != agent.ReqPending {
+			ack := alreadyAnswered(cmd, req)
+			rc, err := receiptOf(c, hash, ack, now)
+			if err != nil {
+				return nack(cmd, CodeInvalid, err.Error())
+			}
+			return a.refuse(c, rc, ack)
+		}
+	}
+	return nack(cmd, CodeConflict, "the change contradicts what is stored; retry")
+}
+
+// msgExpired is the refusal of a change decided under a person session that
+// ended before it could be saved.
+const msgExpired = "your confirmation expired; confirm it is you and try again"
+
+// msgPaused is the refusal of a change the hub's commit fence refused:
+// approvals are paused install-wide (a quarantine that could not be
+// recorded), and nothing that carries a caller's authority commits.
+const msgPaused = "approvals are paused; try again"
+
+// errCommitRefused: Config.CommitGate refused a batch; nothing was written.
+var errCommitRefused = errors.New("threads: the commit was refused by the policy gate")
+
+// gatedCommit commits sb for threadID through Config.CommitGate when one is
+// set: the gate is taken immediately before CommitBatch and held until it
+// returns, so a policy transition is wholly before the commit (and refuses
+// it, by the gate or by ExpectPolicy) or wholly after it. The gate and the
+// store are given ctx.
+func (m *Manager) gatedCommit(ctx context.Context, threadID string, sb store.Batch) ([]agent.Event, error) {
+	if g := m.cfg.CommitGate; g != nil {
+		release, ok := g(ctx)
+		if !ok {
+			return nil, errCommitRefused
+		}
+		defer release()
+	}
+	return m.cfg.Store.CommitBatch(ctx, threadID, sb)
+}
+
+// msgPolicyMoved is the refusal of a change whose caller's authority was
+// revoked or changed while it was being decided.
+const msgPolicyMoved = "your access changed while this was being decided; retry"
+
+// notAfterOf is the commit-boundary deadline of a change caller decides at
+// nowMs: one millisecond before its person session ends when it may approve
+// (MayApprove holds strictly before the expiry), else none.
+func notAfterOf(caller agent.Caller, nowMs int64) int64 {
+	if caller.MayApprove(nowMs) {
+		return caller.SessionExpiresAt - 1
+	}
+	return 0
+}
+
+// policyMoved reports whether the store's policy version is no longer the
+// one c was authorised under. A caller with no version (0) was not
+// authorised against one. A failed read answers yes: unknown is refused.
+func (m *Manager) policyMoved(ctx context.Context, c agent.Caller) bool {
+	if c.Policy == 0 {
+		return false
+	}
+	v, err := m.cfg.Store.PolicyVersion(ctx)
+	return err != nil || v != c.Policy
+}
+
+func alreadyAnswered(cmd agent.ClientCommand, req agent.Request) agent.Ack {
+	ack := nack(cmd, CodeAlreadyAnswered, "this request has already been answered")
+	ack.By = req.AnsweredBy
+	return ack
+}
+
+func (a *actor) decide(c cmdMsg, b *batch) agent.Ack {
+	if a.foreignLog && c.cmd.Type != agent.CmdThreadSet && c.cmd.Type != agent.CmdThreadSettle && c.cmd.Type != agent.CmdThreadUnsettle {
+		return nack(c.cmd, CodeConflict, msgLogReplaced)
+	}
+	switch c.cmd.Type {
+	case agent.CmdMessageSend:
+		return a.decideSend(c, b)
+	case agent.CmdRunInterrupt:
+		return a.decideInterrupt(c, b)
+	case agent.CmdRequestRespond:
+		return a.decideRespond(c, b)
+	case agent.CmdThreadSet:
+		return a.decideSet(c, b)
+	case agent.CmdThreadSettle, agent.CmdThreadUnsettle:
+		return a.decideSettle(c, b)
+	}
+	return nack(c.cmd, CodeInvalid, c.cmd.Type+" is not a command for Do")
+}
+
+// decideSend starts a run, queues one, or steers the active run (03 section
+// 3.5). The run, its message and the line for the agent are one batch.
+func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
+	cmd := c.cmd
+	if len(cmd.Attachments) > 0 {
+		return nack(cmd, CodeInvalid, "attachments are not available yet")
+	}
+	// Using a thread that runs with full access is authority-bearing (12 T1):
+	// a worker machine, an agent or an expired session may not, and is
+	// refused before anything is written.
+	if b.t.PermMode == agent.ModeFull && !c.caller.MayApprove(b.now) {
+		return nack(cmd, CodeForbidden, "this thread runs with full access: send from an enrolled device, or lower the thread's permission mode first")
+	}
+	sm := senderMode(c.caller, b.now)
+	sender := agent.Sender{Kind: agent.OriginHuman, Login: c.caller.Login}
+	active := b.t.ActiveRunID
+	ack := agent.Ack{OK: true}
+	switch {
+	// A retired process gets nothing more: a steer for it becomes the next run.
+	case active != "" && cmd.Mode == agent.SendSteer && !a.retiredRunning():
+		msgID := a.m.cfg.NewID("m")
+		payload, err := marshal(agent.UserMessage{Text: cmd.Text, Intent: agent.IntentSteer, Steer: agent.SteerPending, Sender: sender})
+		if err != nil {
+			return nack(cmd, CodeInvalid, err.Error())
+		}
+		it := agent.Item{
+			ID: userItemID(a.id, msgID), RunID: active, Pos: b.managerPos(), Type: agent.ItemUserMessage,
+			Status: agent.ItemPending, Payload: payload, StartedAt: b.now, UpdatedAt: b.now,
+		}
+		b.putItem(it)
+		err = b.write(kindSteer, "", func() error {
+			return a.sess.Steer(agent.TurnInput{RunID: active, MessageID: msgID, Text: cmd.Text})
+		})
+		if err != nil {
+			return nack(cmd, CodeInvalid, err.Error())
+		}
+		b.steers = append(b.steers, steerRef{msgID: msgID, itemID: it.ID, runID: active, senderMode: sm})
+		ack.RunID, ack.ItemID = active, it.ID
+	case active != "":
+		runID, itemID, err := b.addRun(agent.RunQueued, len(b.queued())+1, cmd.Text, sender, sm, agent.IntentQueued, b.decider())
+		if err != nil {
+			return nack(cmd, CodeInvalid, err.Error())
+		}
+		ack.RunID, ack.ItemID = runID, itemID
+	default:
+		runID, itemID, err := b.addRun(agent.RunQueued, 0, cmd.Text, sender, sm, agent.IntentTurn, b.decider())
+		if err != nil {
+			return nack(cmd, CodeInvalid, err.Error())
+		}
+		if err := b.startRun(b.runs[runID]); err != nil {
+			return nack(cmd, CodeBusy, err.Error())
+		}
+		if r := b.runs[runID]; r.Status == agent.RunFailed {
+			return nack(cmd, CodeInvalid, r.Failure.Message)
+		}
+		ack.RunID, ack.ItemID = runID, itemID
+	}
+	// The first message of a thread nobody named titles it (titleFrom), in
+	// this batch, so the title is committed with the message and reaches the
+	// sidebar as the thread's update. A later message never changes it; a
+	// person's name (thread.set name) is shown before it.
+	if r, ok := b.runs[ack.RunID]; ok && r.Ordinal == 1 && r.UserItemID == ack.ItemID &&
+		sender.Kind == agent.OriginHuman && b.t.Name == "" && b.t.Title == "" {
+		b.t.Title = titleFrom(cmd.Text)
+	}
+	// A message accepted in the thread answers for one that was not sent:
+	// the person has seen it and sent again (agent.AttentionNotSent).
+	b.unattend(agent.AttentionNotSent)
+	// A message to a settled thread brings it back.
+	b.t.SettledAt = 0
+	b.audit = append(b.audit, auditOf(c.caller, a.thread, b.now, cmd.Type, ack.RunID))
+	return ack
+}
+
+// msgSettleBusy refuses to settle a thread that still has work.
+const msgSettleBusy = "the thread is working, has messages waiting or a question open: stop it first"
+
+// decideSettle settles or unsettles the thread (agent.Thread.SettledAt). A
+// thread is settled only with nothing working, queued or waiting for an
+// answer; its agent, idle by then, is closed at once (idle.go). Settling a
+// settled thread, or unsettling one that is not, changes nothing and is
+// answered ok.
+func (a *actor) decideSettle(c cmdMsg, b *batch) agent.Ack {
+	cmd := c.cmd
+	if cmd.Type == agent.CmdThreadUnsettle {
+		b.t.SettledAt = 0
+	} else {
+		if b.t.ActiveRunID != "" || len(b.queued()) > 0 || b.t.PendingRequestID != "" {
+			return nack(cmd, CodeConflict, msgSettleBusy)
+		}
+		if b.t.SettledAt == 0 {
+			b.t.SettledAt = b.now
+		}
+	}
+	b.audit = append(b.audit, auditOf(c.caller, a.thread, b.now, cmd.Type, a.id))
+	return agent.Ack{OK: true}
+}
+
+// decideInterrupt asks the agent to stop the active run. The run ends when
+// the agent reports the turn over; with no run active there is nothing to do.
+// A forced stop never comes here: execute hands it to forceStop.
+func (a *actor) decideInterrupt(c cmdMsg, b *batch) agent.Ack {
+	cmd := c.cmd
+	active := b.t.ActiveRunID
+	if active == "" {
+		return agent.Ack{OK: true}
+	}
+	reqID := a.m.cfg.NewID("o")
+	payload, err := marshal(agent.Interrupt{By: c.caller.Login})
+	if err != nil {
+		return nack(cmd, CodeInvalid, err.Error())
+	}
+	it := agent.Item{
+		ID: interruptItemID(a.id, reqID), RunID: active, Pos: b.managerPos(), Type: agent.ItemInterrupt,
+		Status: agent.ItemCompleted, Payload: payload, StartedAt: b.now, CompletedAt: b.now, UpdatedAt: b.now,
+	}
+	b.putItem(it)
+	if err := b.write(kindInterrupt, "", func() error { return a.sess.Interrupt(reqID) }); err != nil {
+		return nack(cmd, CodeInvalid, err.Error())
+	}
+	b.t.Status = agent.ThreadStopping
+	b.audit = append(b.audit, auditOf(c.caller, a.thread, b.now, cmd.Type, active))
+	return agent.Ack{OK: true, RunID: active, ItemID: it.ID}
+}
+
+// raisesMode reports whether going from cur to next gives the agent more
+// authority (12 T6). Plan has rank 0, so leaving plan mode is a raise.
+func raisesMode(cur, next string) bool {
+	return agent.ModeRank(next) > agent.ModeRank(cur)
+}
+
+// decideSet changes thread settings. A model or mode change for a running
+// agent is sent to it, and the stored value follows only what the agent
+// confirms; with no agent running, the next launch uses the stored value.
+func (a *actor) decideSet(c cmdMsg, b *batch) agent.Ack {
+	cmd := c.cmd
+	if cmd.Effort != nil {
+		return nack(cmd, CodeInvalid, "the effort cannot be changed yet")
+	}
+	// A retired process is being stopped: the next one is launched with the
+	// stored value.
+	live := a.proc != "" && !a.retiredRunning()
+	if cmd.PermMode != nil && *cmd.PermMode != b.t.PermMode {
+		mode := *cmd.PermMode
+		if raisesMode(b.t.PermMode, mode) && !c.caller.MayApprove(b.now) {
+			return nack(cmd, CodeForbidden, "raising the permission mode needs a person on an enrolled device")
+		}
+		if live {
+			// One change at a time: what the agent confirms must be matched
+			// to what was asked (mode.go).
+			if a.mode.wait != nil {
+				return nack(cmd, CodeBusy, "a permission change is still waiting for the agent to confirm it; try again in a moment")
+			}
+			// The running message keeps its sender's ceiling: the agent is
+			// not raised above it in the middle of that run.
+			if run, ok := b.runs[b.t.ActiveRunID]; ok && agent.ModeRank(mode) > agent.ModeRank(ceiling(run)) {
+				return nack(cmd, CodeConflict, "the message the agent is working on was sent from a device that may not use "+mode+
+					"; raise the mode when it has finished")
+			}
+			id := modeRowID(a.m.cfg.NewID("o"), modeBySet, mode)
+			if err := b.write(kindSet, "", func() error { return a.sess.SetPermissionMode(id, mode) }); err != nil {
+				return nack(cmd, CodeInvalid, err.Error())
+			}
+			b.mode.wait = newModeChange(id, a.proc, b.t.PermMode)
+		} else {
+			b.t.PermMode = mode
+		}
+	}
+	if cmd.Model != nil && *cmd.Model != b.t.Model {
+		model := *cmd.Model
+		if live {
+			id := a.m.cfg.NewID("o")
+			if err := b.write(kindSet, "", func() error { return a.sess.SetModel(id, model) }); err != nil {
+				return nack(cmd, CodeInvalid, err.Error())
+			}
+		} else {
+			b.t.Model = model
+		}
+	}
+	if cmd.Title != nil {
+		b.t.Title = *cmd.Title
+	}
+	if cmd.Name != nil && *cmd.Name != b.t.Name {
+		if *cmd.Name != "" {
+			other, err := a.store().GetThreadByName(a.ctx, b.t.Owner, *cmd.Name)
+			switch {
+			case err == nil && other.ID != a.id:
+				return nack(cmd, CodeConflict, fmt.Sprintf("there is already an agent named %q", *cmd.Name))
+			case err != nil && !errors.Is(err, store.ErrNotFound):
+				return nack(cmd, CodeBusy, "could not check the name: "+err.Error())
+			}
+		}
+		b.t.Name = *cmd.Name
+	}
+	if cmd.Pinned != nil {
+		switch {
+		case *cmd.Pinned && b.t.PinnedAt == 0:
+			b.t.PinnedAt = b.now
+		case !*cmd.Pinned:
+			b.t.PinnedAt = 0
+		}
+	}
+	b.audit = append(b.audit, auditOf(c.caller, a.thread, b.now, cmd.Type, a.id))
+	return agent.Ack{OK: true}
+}
+
+// decideRespond is the decision transaction of 12 T6: the stored request, the
+// running process and the caller are checked, then one batch holds the record
+// of who answered and what, the check that the request is still undecided and
+// belongs to the process it was decided for (ExpectPending, ExpectProc), the
+// audit entry, the answer line for the agent and the command's receipt. The
+// request written is the stored one with only Answer and AnsweredBy added, so
+// what it asks is unchanged. It stays pending until the agent's side of the
+// log shows the answer delivered.
+func (a *actor) decideRespond(c cmdMsg, b *batch) agent.Ack {
+	cmd := c.cmd
+	req, err := b.getRequest(cmd.RequestID)
+	if errors.Is(err, store.ErrNotFound) || (err == nil && req.ThreadID != a.id) || (cmd.ThreadID != "" && cmd.ThreadID != a.id) {
+		return nack(cmd, CodeNotFound, "no such request")
+	}
+	if err != nil {
+		return nack(cmd, CodeBusy, err.Error())
+	}
+	if req.AnsweredBy != "" || len(req.Answer) > 0 || req.Status == agent.ReqResolved {
+		return alreadyAnswered(cmd, req)
+	}
+	if req.Status != agent.ReqPending {
+		return nack(cmd, CodeConflict, "this request is no longer open ("+req.Status+")")
+	}
+	if req.Proc == "" || req.Proc != a.proc {
+		return nack(cmd, CodeConflict, "the agent process that asked has ended")
+	}
+	if a.retiredRunning() {
+		return nack(cmd, CodeConflict, "the agent's process is being stopped and accepts no answers; send a message to continue in a new process")
+	}
+	if agent.AuthorityBearing(req.Kind) && !c.caller.MayApprove(b.now) {
+		return nack(cmd, CodeForbidden, "only a person on an enrolled device may answer this")
+	}
+	if err := cmd.FitsRequest(req.Kind); err != nil {
+		return nack(cmd, CodeInvalid, err.Error())
+	}
+	resp := agent.Response{Decision: cmd.Decision, Feedback: cmd.Feedback, Answers: cmd.Answers, By: c.caller.Login}
+	if err := b.write(kindRespond, req.ID, func() error { return a.sess.Respond(req.ID, req.Proc, resp) }); err != nil {
+		return respondRefusal(cmd, req, err)
+	}
+	if req.Answer, err = marshal(resp); err != nil {
+		return nack(cmd, CodeInvalid, err.Error())
+	}
+	req.AnsweredBy = c.caller.Login
+	b.putRequest(req)
+	b.expect, b.expProc = append(b.expect, req.ID), req.Proc
+	action := "request.answer"
+	if cmd.Decision != "" {
+		action = "request." + cmd.Decision
+	}
+	b.audit = append(b.audit, auditOf(c.caller, a.thread, b.now, action, req.ID))
+	return agent.Ack{OK: true, RunID: req.RunID, ItemID: req.ItemID}
+}
+
+// respondRefusal maps what the session's Respond refused with to the answer
+// the person gets. req is the stored request the decision was about.
+func respondRefusal(cmd agent.ClientCommand, req agent.Request, err error) agent.Ack {
+	switch {
+	case errors.Is(err, agent.ErrProcessRetired):
+		return nack(cmd, CodeConflict, "the agent broke the approval protocol and its process is being stopped; "+
+			"it accepts no answers. Send a message to continue in a new process.")
+	case errors.Is(err, agent.ErrRequestClosed) && req.AnsweredBy != "":
+		return alreadyAnswered(cmd, req)
+	case errors.Is(err, agent.ErrRequestClosed):
+		return nack(cmd, CodeConflict, "this request is no longer open")
+	}
+	return nack(cmd, CodeInvalid, err.Error())
+}
+
+// ---- subscriptions ----
+
+// handleSub registers a subscriber at watermark W, the thread's last
+// committed sequence (12 R2). The actor is the thread's only writer, so
+// nothing can commit between reading W and registering.
+func (a *actor) handleSub(r subReq) error {
+	if !r.resnap && !a.m.visible(r.caller, a.thread) {
+		return ErrNotFound
+	}
+	if a.broken != nil {
+		return fmt.Errorf("threads: the thread stopped after a storage error")
+	}
+	w := a.thread.LastSeq
+	var initial []any
+	if r.afterSeq != nil && *r.afterSeq <= w && !r.resnap {
+		// Only a complete replay may stand in for a snapshot: a cursor older
+		// than what is still kept (pruned) or a gap too large (overflow) gets
+		// a snapshot; an empty complete replay means the cursor is current.
+		evs, outcome, err := a.store().ListEventsAfter(a.ctx, a.id, *r.afterSeq, 128, 1<<20)
+		if err != nil {
+			return fmt.Errorf("threads: read events: %w", err)
+		}
+		if outcome == store.ReplayOK {
+			initial = make([]any, 0, len(evs))
+			for _, ev := range evs {
+				initial = append(initial, eventFrame(ev))
+			}
+		}
+	}
+	if initial == nil {
+		snap, err := a.store().Snapshot(a.ctx, a.id, 200)
+		if err != nil {
+			return fmt.Errorf("threads: snapshot: %w", err)
+		}
+		w = snap.Seq
+		initial = []any{agent.SnapshotFrame{
+			Type: agent.FrameThreadSnapshot, ThreadID: a.id, Seq: snap.Seq, Thread: snap.Thread,
+			Runs: snap.Runs, Items: snap.Items, Requests: snap.Requests, HistoryCursor: snap.HistoryCursor,
+		}}
+	}
+	r.sub.reset(initial, w)
+	a.subs[r.sub] = struct{}{}
+	return nil
+}
+
+func eventFrame(ev agent.Event) agent.EventFrame {
+	f := agent.EventFrame{Type: agent.FrameThreadEvent, ThreadID: ev.ThreadID, Seq: ev.Seq}
+	f.Event.Kind, f.Event.Payload = ev.Kind, ev.Payload
+	return f
+}
+
+// publish hands committed events to every subscriber, in commit order.
+func (a *actor) publish(evs []agent.Event) {
+	for _, ev := range evs {
+		f := eventFrame(ev)
+		size := len(ev.Payload) + frameOverhead
+		for s := range a.subs {
+			if !s.push(f, size, false) {
+				delete(a.subs, s)
+			}
+		}
+	}
+}
+
+// publishStreams sends text still streaming. It is never stored; Rev rises
+// per item so a browser can drop a stale frame (12 R2).
+func (a *actor) publishStreams(streams []agent.StreamUpdate) {
+	for _, st := range streams {
+		a.streamRev[st.ItemID]++
+		f := agent.StreamFrame{
+			Type: agent.FrameThreadStream, ThreadID: a.id, ItemID: st.ItemID, ItemType: st.Type,
+			RunID: a.thread.ActiveRunID, Pos: st.Pos, Rev: a.streamRev[st.ItemID], Text: st.Text,
+		}
+		for s := range a.subs {
+			if !s.push(f, len(st.Text)+frameOverhead, true) {
+				delete(a.subs, s)
+			}
+		}
+	}
+}

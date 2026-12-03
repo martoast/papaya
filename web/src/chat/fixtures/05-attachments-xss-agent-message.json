@@ -1,0 +1,619 @@
+{
+ "about": "A user message with an image, a file and a pasted-text file; a tool result carrying an image; an image the agent read; an answer containing HTML, a javascript: link and a remote image that must all be inert; then a message from another agent and the reply.",
+ "note": "Hand-written from the contract on 2026-12-01; to be replaced by frames generated from recorded sessions. \"at\" is milliseconds from the start.",
+ "frames": [
+  {
+   "at": 0,
+   "frame": {
+    "type": "thread.snapshot",
+    "threadId": "t_demo1",
+    "seq": 0,
+    "thread": {
+     "id": "t_demo1",
+     "owner": "owner@example.com",
+     "name": "Robin",
+     "title": "Fix the deploy script",
+     "machine": "hub", "machineName": "hub",
+     "sshUser": "dev",
+     "cwd": "/home/dev/projects/demo",
+     "branch": "main",
+     "agent": "claude",
+     "model": "claude-opus-5-5",
+     "permMode": "supervised",
+     "nativeOpened": true,
+     "status": "idle",
+     "lastSeq": 0,
+     "contextTokens": 41200,
+     "contextWindow": 200000,
+     "createdAt": 1764655200000,
+     "updatedAt": 1764655200000
+    },
+    "runs": [],
+    "items": [],
+    "requests": []
+   }
+  },
+  {
+   "at": 0,
+   "frame": {
+    "type": "thread.synced",
+    "threadId": "t_demo1",
+    "seq": 0
+   }
+  },
+  {
+   "at": 300,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 1,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "u1",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000000,
+      "type": "user_message",
+      "status": "completed",
+      "payload": {
+       "text": "Why does this page look broken? Data attached.",
+       "intent": "turn",
+       "sender": {
+        "kind": "human",
+        "login": "owner@example.com"
+       },
+       "attachments": [
+        {
+         "id": "a_1",
+         "name": "screenshot.webp",
+         "mime": "image/webp",
+         "size": 184220,
+         "kind": "image"
+        },
+        {
+         "id": "a_2",
+         "name": "orders.csv",
+         "mime": "text/csv",
+         "size": 20480,
+         "kind": "file"
+        },
+        {
+         "id": "a_3",
+         "name": "pasted-text.txt",
+         "mime": "text/plain;charset=utf-8",
+         "size": 48211,
+         "kind": "file"
+        }
+       ]
+      },
+      "updatedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 350,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 2,
+    "event": {
+     "kind": "run",
+     "payload": {
+      "id": "r_1",
+      "threadId": "t_demo1",
+      "ordinal": 1,
+      "userItemId": "u1",
+      "status": "running",
+      "origin": "human",
+      "hop": 0,
+      "requestedAt": 1764655200000,
+      "startedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 400,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 3,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_demo1",
+      "owner": "owner@example.com",
+      "name": "Robin",
+      "title": "Fix the deploy script",
+      "machine": "hub", "machineName": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "running",
+      "lastSeq": 0,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655200000,
+      "activeRunId": "r_1"
+     }
+    }
+   }
+  },
+  {
+   "at": 1200,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 4,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:tool:toolu_20",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000100,
+      "type": "file_read",
+      "status": "completed",
+      "payload": {
+       "path": "/home/dev/.local/state/papaya/attachments/t_demo1/a_2-orders.csv"
+      },
+      "updatedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 2700,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 5,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:tool:toolu_21",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000200,
+      "type": "tool",
+      "status": "completed",
+      "payload": {
+       "name": "screenshot",
+       "server": "colibri",
+       "input": {
+        "url": "http://localhost:3000/orders"
+       },
+       "output": "Captured 1280x800",
+       "images": [
+        {
+         "id": "a_9",
+         "name": "capture-1.png",
+         "mime": "image/png",
+         "size": 90211,
+         "kind": "image"
+        }
+       ]
+      },
+      "updatedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 3300,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 6,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:tool:toolu_22",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000300,
+      "type": "file_read",
+      "status": "completed",
+      "payload": {
+       "path": "/home/dev/projects/demo/storage/chart.png",
+       "isImage": true
+      },
+      "updatedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 3600,
+   "frame": {
+    "type": "thread.stream",
+    "threadId": "t_demo1",
+    "itemId": "claude:msg_20:text:0",
+    "itemType": "assistant_message",
+    "runId": "r_1",
+    "pos": 1000400,
+    "rev": 1,
+    "text": "The table overflows because of a fixed width."
+   }
+  },
+  {
+   "at": 3900,
+   "frame": {
+    "type": "thread.stream",
+    "threadId": "t_demo1",
+    "itemId": "claude:msg_20:text:0",
+    "itemType": "assistant_message",
+    "runId": "r_1",
+    "pos": 1000400,
+    "rev": 2,
+    "text": "The table overflows because of a fixed width.\n\nThe page source contains this, which must show as text and never run:"
+   }
+  },
+  {
+   "at": 4200,
+   "frame": {
+    "type": "thread.stream",
+    "threadId": "t_demo1",
+    "itemId": "claude:msg_20:text:0",
+    "itemType": "assistant_message",
+    "runId": "r_1",
+    "pos": 1000400,
+    "rev": 3,
+    "text": "The table overflows because of a fixed width.\n\nThe page source contains this, which must show as text and never run:"
+   }
+  },
+  {
+   "at": 4500,
+   "frame": {
+    "type": "thread.stream",
+    "threadId": "t_demo1",
+    "itemId": "claude:msg_20:text:0",
+    "itemType": "assistant_message",
+    "runId": "r_1",
+    "pos": 1000400,
+    "rev": 4,
+    "text": "The table overflows because of a fixed width.\n\nThe page source contains this, which must show as text and never run:\n\n<script>alert(1)</script>\n<img src=x onerror=alert(2)>"
+   }
+  },
+  {
+   "at": 4800,
+   "frame": {
+    "type": "thread.stream",
+    "threadId": "t_demo1",
+    "itemId": "claude:msg_20:text:0",
+    "itemType": "assistant_message",
+    "runId": "r_1",
+    "pos": 1000400,
+    "rev": 5,
+    "text": "The table overflows because of a fixed width.\n\nThe page source contains this, which must show as text and never run:\n\n<script>alert(1)</script>\n<img src=x onerror=alert(2)>\n\n[a link](javascript:alert(3)) and ![remote](https://example.com/pixel.png)"
+   }
+  },
+  {
+   "at": 5100,
+   "frame": {
+    "type": "thread.stream",
+    "threadId": "t_demo1",
+    "itemId": "claude:msg_20:text:0",
+    "itemType": "assistant_message",
+    "runId": "r_1",
+    "pos": 1000400,
+    "rev": 6,
+    "text": "The table overflows because of a fixed width.\n\nThe page source contains this, which must show as text and never run:\n\n<script>alert(1)</script>\n<img src=x onerror=alert(2)>\n\n[a link](javascript:alert(3)) and ![remote](https://example.com/pixel.png)"
+   }
+  },
+  {
+   "at": 5400,
+   "frame": {
+    "type": "thread.stream",
+    "threadId": "t_demo1",
+    "itemId": "claude:msg_20:text:0",
+    "itemType": "assistant_message",
+    "runId": "r_1",
+    "pos": 1000400,
+    "rev": 7,
+    "text": "The table overflows because of a fixed width.\n\nThe page source contains this, which must show as text and never run:\n\n<script>alert(1)</script>\n<img src=x onerror=alert(2)>\n\n[a link](javascript:alert(3)) and ![remote](https://example.com/pixel.png)\n\nFix: `resources/css/orders.css:12`."
+   }
+  },
+  {
+   "at": 5500,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 7,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:msg_20:text:0",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000400,
+      "type": "assistant_message",
+      "status": "completed",
+      "payload": {
+       "text": "The table overflows because of a fixed width.\n\nThe page source contains this, which must show as text and never run:\n\n<script>alert(1)</script>\n<img src=x onerror=alert(2)>\n\n[a link](javascript:alert(3)) and ![remote](https://example.com/pixel.png)\n\nFix: `resources/css/orders.css:12`.\n",
+       "final": true
+      },
+      "updatedAt": 1764655200000,
+      "startedAt": 1764655200000,
+      "completedAt": 1764655205400
+     }
+    }
+   }
+  },
+  {
+   "at": 5550,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 8,
+    "event": {
+     "kind": "run",
+     "payload": {
+      "id": "r_1",
+      "threadId": "t_demo1",
+      "ordinal": 1,
+      "userItemId": "u1",
+      "status": "completed",
+      "origin": "human",
+      "hop": 0,
+      "requestedAt": 1764655200000,
+      "startedAt": 1764655200000,
+      "completedAt": 1764655205500
+     }
+    }
+   }
+  },
+  {
+   "at": 5560,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 9,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_demo1",
+      "owner": "owner@example.com",
+      "name": "Robin",
+      "title": "Fix the deploy script",
+      "machine": "hub", "machineName": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "idle",
+      "lastSeq": 0,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 8560,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 10,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "m_7:in",
+      "threadId": "t_demo1",
+      "runId": "r_2",
+      "pos": 2000000,
+      "type": "user_message",
+      "status": "completed",
+      "payload": {
+       "text": "Do you have the November order export? I need the path.",
+       "intent": "turn",
+       "sender": {
+        "kind": "agent",
+        "name": "Atlas",
+        "threadId": "t_atlas",
+        "machine": "the workstation", "machineName": "the workstation"
+       },
+       "agentMessageId": "m_7",
+       "expectReply": true
+      },
+      "updatedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 8570,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 11,
+    "event": {
+     "kind": "run",
+     "payload": {
+      "id": "r_2",
+      "threadId": "t_demo1",
+      "ordinal": 2,
+      "userItemId": "m_7:in",
+      "status": "running",
+      "origin": "agent",
+      "senderThreadId": "t_atlas",
+      "senderMode": "supervised",
+      "hop": 1,
+      "agentMessageId": "m_7",
+      "requestedAt": 1764655200000,
+      "startedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 8580,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 12,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_demo1",
+      "owner": "owner@example.com",
+      "name": "Robin",
+      "title": "Fix the deploy script",
+      "machine": "hub", "machineName": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "running",
+      "lastSeq": 0,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655200000,
+      "activeRunId": "r_2"
+     }
+    }
+   }
+  },
+  {
+   "at": 11080,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 13,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:tool:toolu_30",
+      "threadId": "t_demo1",
+      "runId": "r_2",
+      "pos": 2000100,
+      "type": "tool",
+      "status": "completed",
+      "payload": {
+       "name": "papaya_reply",
+       "server": "papaya",
+       "input": {
+        "messageId": "m_7",
+        "text": "Yes: ~/exports/orders-2026-11.csv on hub."
+       },
+       "output": "ok"
+      },
+      "updatedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 11280,
+   "frame": {
+    "type": "thread.stream",
+    "threadId": "t_demo1",
+    "itemId": "claude:msg_30:text:0",
+    "itemType": "assistant_message",
+    "runId": "r_2",
+    "pos": 2000200,
+    "rev": 1,
+    "text": "Replied to Atlas with the path."
+   }
+  },
+  {
+   "at": 11380,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 14,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:msg_30:text:0",
+      "threadId": "t_demo1",
+      "runId": "r_2",
+      "pos": 2000200,
+      "type": "assistant_message",
+      "status": "completed",
+      "payload": {
+       "text": "Replied to Atlas with the path.\n",
+       "final": true
+      },
+      "updatedAt": 1764655200000,
+      "startedAt": 1764655200000,
+      "completedAt": 1764655211280
+     }
+    }
+   }
+  },
+  {
+   "at": 11390,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 15,
+    "event": {
+     "kind": "run",
+     "payload": {
+      "id": "r_2",
+      "threadId": "t_demo1",
+      "ordinal": 2,
+      "userItemId": "m_7:in",
+      "status": "completed",
+      "origin": "agent",
+      "senderThreadId": "t_atlas",
+      "senderMode": "supervised",
+      "hop": 1,
+      "agentMessageId": "m_7",
+      "requestedAt": 1764655200000,
+      "startedAt": 1764655200000,
+      "completedAt": 1764655211380
+     }
+    }
+   }
+  },
+  {
+   "at": 11400,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 16,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_demo1",
+      "owner": "owner@example.com",
+      "name": "Robin",
+      "title": "Fix the deploy script",
+      "machine": "hub", "machineName": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "idle",
+      "lastSeq": 0,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655200000
+     }
+    }
+   }
+  }
+ ]
+}

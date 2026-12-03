@@ -1,0 +1,447 @@
+{
+ "about": "The sidebar: three agents (one on an offline machine waiting for approval) and tasks on two machines in every status, one settled; Robin and Echo have conversations; then Echo finishes unseen and the queue task resumes.",
+ "note": "Thread snapshots for t_robin and t_echo arrive with the shell so switching between them shows content. The live updates exercise unread and status changes.",
+ "frames": [
+  {
+   "at": 0,
+   "frame": {
+    "type": "shell.snapshot",
+    "seq": 20,
+    "threads": [
+     {
+      "id": "t_robin",
+      "owner": "owner@example.com",
+      "name": "Robin",
+      "title": "Fix the deploy script",
+      "machine": "hub", "machineName": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "idle",
+      "lastSeq": 6,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764654600000,
+      "lastLine": "The deploy now skips unchanged commits.",
+      "pinnedAt": 1764655200000
+     },
+     {
+      "id": "t_atlas",
+      "owner": "owner@example.com",
+      "name": "Atlas",
+      "title": "Order export",
+      "machine": "workstation", "machineName": "workstation",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "waiting",
+      "lastSeq": 9,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764654900000,
+      "lastLine": "Wants to run: php artisan migrate",
+      "pendingKind": "approval",
+      "pendingRequestId": "q_9",
+      "activeRunId": "r_9",
+      "offline": true,
+      "pinnedAt": 1764655200000
+     },
+     {
+      "id": "t_echo",
+      "owner": "owner@example.com",
+      "name": "Echo",
+      "title": "Timeline scrubbing",
+      "machine": "laptop", "machineName": "laptop",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "running",
+      "lastSeq": 4,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655140000,
+      "lastLine": "Profiling the decoder…",
+      "activeRunId": "r_2",
+      "pinnedAt": 1764655200000
+     },
+     {
+      "id": "t_queue",
+      "owner": "owner@example.com",
+      "name": "",
+      "title": "Why is the queue slow",
+      "machine": "hub", "machineName": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "limited",
+      "lastSeq": 3,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655080000,
+      "lastLine": "Usage limit reached",
+      "limitResetAt": 1764660600000
+     },
+     {
+      "id": "t_php",
+      "owner": "owner@example.com",
+      "name": "",
+      "title": "Bump PHP to 8.4",
+      "machine": "hub", "machineName": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "failed",
+      "lastSeq": 5,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764654960000,
+      "lastLine": "composer install failed"
+     },
+     {
+      "id": "t_rename",
+      "owner": "owner@example.com",
+      "name": "",
+      "title": "Rename the export job",
+      "machine": "hub", "machineName": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "idle",
+      "lastSeq": 7,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764651600000,
+      "lastLine": "Renamed in 4 files."
+     },
+     {
+      "id": "t_old",
+      "owner": "owner@example.com",
+      "name": "",
+      "title": "Old cleanup",
+      "machine": "hub", "machineName": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "idle",
+      "lastSeq": 2,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764648000000,
+      "lastLine": "Removed the old logs.",
+      "settledAt": 1764648000000
+     },
+     {
+      "id": "t_scrub",
+      "owner": "owner@example.com",
+      "name": "",
+      "title": "Profile the scrubber",
+      "machine": "laptop", "machineName": "laptop",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "waiting",
+      "lastSeq": 3,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655170000,
+      "lastLine": "Which build should I profile?",
+      "pendingKind": "question",
+      "pendingRequestId": "q_3",
+      "activeRunId": "r_3"
+     }
+    ],
+    "machines": [
+     {
+      "name": "hub",
+      "online": true,
+      "agents": {
+       "claude": "2.1.334"
+      }
+     },
+     {
+      "name": "workstation",
+      "online": false,
+      "lastSeen": 1764637200000
+     },
+     {
+      "name": "laptop",
+      "online": true,
+      "agents": {
+       "claude": "2.1.334",
+       "codex": "0.98.0"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "at": 0,
+   "frame": {
+    "type": "thread.snapshot",
+    "threadId": "t_robin",
+    "seq": 6,
+    "thread": {
+     "id": "t_robin",
+     "owner": "owner@example.com",
+     "name": "Robin",
+     "title": "Fix the deploy script",
+     "machine": "hub", "machineName": "hub",
+     "sshUser": "dev",
+     "cwd": "/home/dev/projects/demo",
+     "branch": "main",
+     "agent": "claude",
+     "model": "claude-opus-5-5",
+     "permMode": "supervised",
+     "nativeOpened": true,
+     "status": "idle",
+     "lastSeq": 6,
+     "contextTokens": 41200,
+     "contextWindow": 200000,
+     "createdAt": 1764655200000,
+     "updatedAt": 1764654600000,
+     "lastLine": "The deploy now skips unchanged commits.",
+     "pinnedAt": 1764655200000
+    },
+    "runs": [
+     {
+      "id": "t_robin:r1",
+      "threadId": "t_robin",
+      "ordinal": 1,
+      "userItemId": "t_robin:u1",
+      "status": "completed",
+      "origin": "human",
+      "hop": 0,
+      "requestedAt": 1764655200000,
+      "startedAt": 1764655200000,
+      "completedAt": 1764655242000
+     }
+    ],
+    "items": [
+     {
+      "id": "t_robin:u1",
+      "threadId": "t_robin",
+      "runId": "t_robin:r1",
+      "pos": 1000000,
+      "type": "user_message",
+      "status": "completed",
+      "payload": {
+       "text": "Why does the deploy rebuild every time?",
+       "intent": "turn",
+       "sender": {
+        "kind": "human",
+        "login": "owner@example.com"
+       }
+      },
+      "updatedAt": 1764655200000
+     },
+     {
+      "id": "t_robin:a1",
+      "threadId": "t_robin",
+      "runId": "t_robin:r1",
+      "pos": 1000100,
+      "type": "assistant_message",
+      "status": "completed",
+      "payload": {
+       "text": "It compared the wrong commit. **Fixed**: the deploy now skips unchanged commits.",
+       "final": true
+      },
+      "updatedAt": 1764655200000
+     }
+    ],
+    "requests": []
+   }
+  },
+  {
+   "at": 0,
+   "frame": {
+    "type": "thread.synced",
+    "threadId": "t_robin",
+    "seq": 6
+   }
+  },
+  {
+   "at": 0,
+   "frame": {
+    "type": "thread.snapshot",
+    "threadId": "t_echo",
+    "seq": 4,
+    "thread": {
+     "id": "t_echo",
+     "owner": "owner@example.com",
+     "name": "Echo",
+     "title": "Timeline scrubbing",
+     "machine": "laptop", "machineName": "laptop",
+     "sshUser": "dev",
+     "cwd": "/home/dev/projects/demo",
+     "branch": "main",
+     "agent": "claude",
+     "model": "claude-opus-5-5",
+     "permMode": "supervised",
+     "nativeOpened": true,
+     "status": "running",
+     "lastSeq": 4,
+     "contextTokens": 41200,
+     "contextWindow": 200000,
+     "createdAt": 1764655200000,
+     "updatedAt": 1764655140000,
+     "lastLine": "Profiling the decoder…",
+     "activeRunId": "r_2",
+     "pinnedAt": 1764655200000
+    },
+    "runs": [
+     {
+      "id": "t_echo:r1",
+      "threadId": "t_echo",
+      "ordinal": 1,
+      "userItemId": "t_echo:u1",
+      "status": "completed",
+      "origin": "human",
+      "hop": 0,
+      "requestedAt": 1764655200000,
+      "startedAt": 1764655200000,
+      "completedAt": 1764655242000
+     }
+    ],
+    "items": [
+     {
+      "id": "t_echo:u1",
+      "threadId": "t_echo",
+      "runId": "t_echo:r1",
+      "pos": 1000000,
+      "type": "user_message",
+      "status": "completed",
+      "payload": {
+       "text": "Why does the scrubber drop frames?",
+       "intent": "turn",
+       "sender": {
+        "kind": "human",
+        "login": "owner@example.com"
+       }
+      },
+      "updatedAt": 1764655200000
+     },
+     {
+      "id": "t_echo:a1",
+      "threadId": "t_echo",
+      "runId": "t_echo:r1",
+      "pos": 1000100,
+      "type": "assistant_message",
+      "status": "completed",
+      "payload": {
+       "text": "The decoder seeks to the previous keyframe on every move. Profiling it now.",
+       "final": true
+      },
+      "updatedAt": 1764655200000
+     }
+    ],
+    "requests": []
+   }
+  },
+  {
+   "at": 0,
+   "frame": {
+    "type": "thread.synced",
+    "threadId": "t_echo",
+    "seq": 4
+   }
+  },
+  {
+   "at": 1500,
+   "frame": {
+    "type": "shell.thread",
+    "seq": 21,
+    "thread": {
+     "id": "t_echo",
+     "owner": "owner@example.com",
+     "name": "Echo",
+     "title": "Timeline scrubbing",
+     "machine": "laptop", "machineName": "laptop",
+     "sshUser": "dev",
+     "cwd": "/home/dev/projects/demo",
+     "branch": "main",
+     "agent": "claude",
+     "model": "claude-opus-5-5",
+     "permMode": "supervised",
+     "nativeOpened": true,
+     "status": "idle",
+     "lastSeq": 8,
+     "contextTokens": 41200,
+     "contextWindow": 200000,
+     "createdAt": 1764655200000,
+     "updatedAt": 1764655201500,
+     "lastLine": "Done. The scrubber no longer drops frames.",
+     "pinnedAt": 1764655200000
+    }
+   }
+  },
+  {
+   "at": 1800,
+   "frame": {
+    "type": "shell.thread",
+    "seq": 22,
+    "thread": {
+     "id": "t_queue",
+     "owner": "owner@example.com",
+     "name": "",
+     "title": "Why is the queue slow",
+     "machine": "hub", "machineName": "hub",
+     "sshUser": "dev",
+     "cwd": "/home/dev/projects/demo",
+     "branch": "main",
+     "agent": "claude",
+     "model": "claude-opus-5-5",
+     "permMode": "supervised",
+     "nativeOpened": true,
+     "status": "running",
+     "lastSeq": 4,
+     "contextTokens": 41200,
+     "contextWindow": 200000,
+     "createdAt": 1764655200000,
+     "updatedAt": 1764655201800,
+     "lastLine": "Resumed after the limit reset.",
+     "activeRunId": "r_4"
+    }
+   }
+  }
+ ]
+}

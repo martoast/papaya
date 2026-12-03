@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/martoast/papaya/internal/runnerbin"
 )
 
 // Config is the fully validated runtime configuration.
@@ -100,7 +102,44 @@ type Config struct {
 	InsecureSkipHostKey bool
 
 	DetachedTTL time.Duration
+
+	// RunnerBinDir is the directory containing pre-built papaya-runner binaries
+	// (papaya-runner-<os>-<arch>) that the hub uploads via EnsureBinary.
+	// Defaults to runnerbin.DefaultDir ("/usr/local/share/papaya/runners").
+	RunnerBinDir string
+
+	// Chat turns on the chat interface for coding agents (PAPAYA_CHAT=1):
+	// its store under the state directory, its routes and its socket. Off,
+	// nothing of it exists: no route, no store, no file.
+	Chat bool
+	// ChatPilot is the deployment's explicit choice of how chat may run
+	// (PAPAYA_CHAT_PILOT). This version knows one mode, ChatPilotSinglePerson:
+	// exactly one authorised person, enforced while chat runs. PAPAYA_CHAT=1
+	// without it is a configuration error.
+	ChatPilot string
+	// ChatMachines is PAPAYA_CHAT_MACHINES: the machines (names as
+	// configured, comma-separated) chat may ever run on, a ceiling the
+	// admin's selection cannot exceed. Nil when the variable is unset or
+	// empty (no ceiling).
+	ChatMachines []string
+	// ChatIdleClose is how long a chat agent's process may sit idle before
+	// the hub closes it (PAPAYA_CHAT_IDLE_CLOSE, a duration; default 2m).
+	// The next message resumes the conversation in a new process. 0 never
+	// closes an idle process.
+	ChatIdleClose time.Duration
+	// ChatLinkedTerminal is PAPAYA_CHAT_LINKED_TERMINAL: turns on the
+	// terminal opened for a chat, which this release keeps off
+	// (httpapi pilotLinkedTerminal). For testing only: not for production
+	// until accepted.
+	ChatLinkedTerminal bool
+	// ChatDelete is PAPAYA_CHAT_DELETE (1 or 0): overrides, either way, the
+	// hub's switch for deleting chats (httpapi pilotDeleteThread). Nil when
+	// the variable is unset or empty: the switch's own default.
+	ChatDelete *bool
 }
+
+// ChatPilotSinglePerson is the single-person pilot of chat.
+const ChatPilotSinglePerson = "single-person"
 
 // Load reads configuration from the process environment.
 func Load() (*Config, error) {
@@ -195,6 +234,18 @@ func loadFrom(get func(string) string) (*Config, error) {
 	if c.Tmux, err = envBool(get, "PAPAYA_TMUX", false); err != nil {
 		bind(err)
 	}
+	if c.Chat, err = envBool(get, "PAPAYA_CHAT", false); err != nil {
+		bind(err)
+	}
+	c.ChatPilot = strings.TrimSpace(get("PAPAYA_CHAT_PILOT"))
+	switch {
+	case c.ChatPilot != "" && c.ChatPilot != ChatPilotSinglePerson:
+		bind(fmt.Errorf("PAPAYA_CHAT_PILOT=%q: the only mode is %q", c.ChatPilot, ChatPilotSinglePerson))
+	case c.Chat && c.ChatPilot == "":
+		bind(fmt.Errorf("PAPAYA_CHAT=1 needs PAPAYA_CHAT_PILOT=%s: chat runs only as the single-person pilot in this version", ChatPilotSinglePerson))
+	}
+
+	c.ChatMachines = csvList(get("PAPAYA_CHAT_MACHINES"))
 
 	// OpenAI caps audio uploads at 25 MB, so a larger local limit would only
 	// buy a slower failure.
@@ -217,6 +268,32 @@ func loadFrom(get func(string) string) (*Config, error) {
 		bind(err)
 	} else if c.DetachedTTL <= 0 {
 		bind(errors.New("PAPAYA_DETACHED_TTL must be positive"))
+	}
+
+	if c.ChatIdleClose, err = envDur(get, "PAPAYA_CHAT_IDLE_CLOSE", 2*time.Minute); err != nil {
+		bind(err)
+	} else if c.ChatIdleClose < 0 {
+		bind(errors.New("PAPAYA_CHAT_IDLE_CLOSE must not be negative (0 turns idle close off)"))
+	}
+	if c.ChatLinkedTerminal, err = envBool(get, "PAPAYA_CHAT_LINKED_TERMINAL", false); err != nil {
+		bind(err)
+	}
+	if raw := strings.TrimSpace(get("PAPAYA_CHAT_DELETE")); raw != "" {
+		switch raw {
+		case "1":
+			on := true
+			c.ChatDelete = &on
+		case "0":
+			off := false
+			c.ChatDelete = &off
+		default:
+			bind(fmt.Errorf("PAPAYA_CHAT_DELETE: %q is not 1 or 0", raw))
+		}
+	}
+
+	c.RunnerBinDir = strings.TrimSpace(get("PAPAYA_RUNNER_BIN_DIR"))
+	if c.RunnerBinDir == "" {
+		c.RunnerBinDir = runnerbin.DefaultDir
 	}
 
 	// No TS_AUTHKEY is not an error any more: papaya prints a "Sign in with
@@ -421,6 +498,10 @@ func firstNonEmpty(vals ...string) string {
 func (c *Config) OwnerOnly() bool {
 	return len(c.AllowedUsers) == 0 && len(c.AllowedTags) == 0
 }
+
+// ChatDBPath is where the chat store lives: always under the state
+// directory, never a path from a request.
+func (c *Config) ChatDBPath() string { return filepath.Join(c.StateDir, "chat", "papaya.db") }
 
 // SettingsPath is where choices made in the setup screen are kept.
 func (c *Config) SettingsPath() string { return filepath.Join(c.StateDir, "settings.json") }

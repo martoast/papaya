@@ -1,0 +1,592 @@
+{
+ "about": "A retried API error, a queued message, a steer that is delivered, a compaction divider, a stop, the queued run starting, and a usage limit.",
+ "note": "Hand-written from the contract on 2026-12-01; to be replaced by frames generated from recorded sessions. \"at\" is milliseconds from the start.",
+ "frames": [
+  {
+   "at": 0,
+   "frame": {
+    "type": "thread.snapshot",
+    "threadId": "t_demo1",
+    "seq": 0,
+    "thread": {
+     "id": "t_demo1",
+     "owner": "owner@example.com",
+     "name": "Robin",
+     "title": "Fix the deploy script",
+     "machine": "hub", "machineName": "hub",
+     "sshUser": "dev",
+     "cwd": "/home/dev/projects/demo",
+     "branch": "main",
+     "agent": "claude",
+     "model": "claude-opus-5-5",
+     "permMode": "supervised",
+     "nativeOpened": true,
+     "status": "idle",
+     "lastSeq": 0,
+     "contextTokens": 41200,
+     "contextWindow": 200000,
+     "createdAt": 1764655200000,
+     "updatedAt": 1764655200000
+    },
+    "runs": [],
+    "items": [],
+    "requests": []
+   }
+  },
+  {
+   "at": 0,
+   "frame": {
+    "type": "thread.synced",
+    "threadId": "t_demo1",
+    "seq": 0
+   }
+  },
+  {
+   "at": 300,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 1,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "u1",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000000,
+      "type": "user_message",
+      "status": "completed",
+      "payload": {
+       "text": "Refactor the billing module.",
+       "intent": "turn",
+       "sender": {
+        "kind": "human",
+        "login": "owner@example.com"
+       }
+      },
+      "updatedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 350,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 2,
+    "event": {
+     "kind": "run",
+     "payload": {
+      "id": "r_1",
+      "threadId": "t_demo1",
+      "ordinal": 1,
+      "userItemId": "u1",
+      "status": "running",
+      "origin": "human",
+      "hop": 0,
+      "requestedAt": 1764655200000,
+      "startedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 400,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 3,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_demo1",
+      "owner": "owner@example.com",
+      "name": "Robin",
+      "title": "Fix the deploy script",
+      "machine": "hub", "machineName": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "running",
+      "lastSeq": 0,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655200000,
+      "activeRunId": "r_1"
+     }
+    }
+   }
+  },
+  {
+   "at": 1900,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 4,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:retry:1",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000100,
+      "type": "error",
+      "status": "running",
+      "payload": {
+       "class": "api",
+       "message": "Overloaded",
+       "retry": {
+        "attempt": 1,
+        "max": 10,
+        "delayMs": 8000
+       }
+      },
+      "updatedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 9900,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 5,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:retry:1",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000100,
+      "type": "error",
+      "status": "completed",
+      "payload": {
+       "class": "api",
+       "message": "Overloaded",
+       "retry": {
+        "attempt": 1,
+        "max": 10,
+        "delayMs": 8000
+       }
+      },
+      "updatedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 10900,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 6,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "u2",
+      "threadId": "t_demo1",
+      "runId": "r_2",
+      "pos": 2000000,
+      "type": "user_message",
+      "status": "pending",
+      "payload": {
+       "text": "Also update the README when you are done.",
+       "intent": "queued",
+       "sender": {
+        "kind": "human",
+        "login": "owner@example.com"
+       }
+      },
+      "updatedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 10910,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 7,
+    "event": {
+     "kind": "run",
+     "payload": {
+      "id": "r_2",
+      "threadId": "t_demo1",
+      "ordinal": 2,
+      "userItemId": "u2",
+      "status": "queued",
+      "queuePos": 1,
+      "origin": "human",
+      "hop": 0,
+      "requestedAt": 1764655210900
+     }
+    }
+   }
+  },
+  {
+   "at": 12910,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 8,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "u3",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000150,
+      "type": "user_message",
+      "status": "pending",
+      "payload": {
+       "text": "Keep the public method names as they are.",
+       "intent": "steer",
+       "steer": "pending",
+       "sender": {
+        "kind": "human",
+        "login": "owner@example.com"
+       }
+      },
+      "updatedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 14110,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 9,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "u3",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000150,
+      "type": "user_message",
+      "status": "completed",
+      "payload": {
+       "text": "Keep the public method names as they are.",
+       "intent": "steer",
+       "steer": "delivered",
+       "sender": {
+        "kind": "human",
+        "login": "owner@example.com"
+       }
+      },
+      "updatedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 17110,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 10,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:compact:1",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000200,
+      "type": "compaction",
+      "status": "completed",
+      "payload": {
+       "beforeTokens": 182000,
+       "afterTokens": 24000,
+       "trigger": "auto"
+      },
+      "updatedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 19110,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 11,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "papaya:interrupt:r_1",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000300,
+      "type": "interrupt",
+      "status": "running",
+      "payload": {
+       "by": "owner@example.com"
+      },
+      "updatedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 19120,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 12,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_demo1",
+      "owner": "owner@example.com",
+      "name": "Robin",
+      "title": "Fix the deploy script",
+      "machine": "hub", "machineName": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "stopping",
+      "lastSeq": 0,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655200000,
+      "activeRunId": "r_1"
+     }
+    }
+   }
+  },
+  {
+   "at": 20920,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 13,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "papaya:interrupt:r_1",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000300,
+      "type": "interrupt",
+      "status": "completed",
+      "payload": {
+       "by": "owner@example.com",
+       "done": true
+      },
+      "updatedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 20930,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 14,
+    "event": {
+     "kind": "run",
+     "payload": {
+      "id": "r_1",
+      "threadId": "t_demo1",
+      "ordinal": 1,
+      "userItemId": "u1",
+      "status": "interrupted",
+      "origin": "human",
+      "hop": 0,
+      "requestedAt": 1764655200000,
+      "startedAt": 1764655200000,
+      "completedAt": 1764655220920
+     }
+    }
+   }
+  },
+  {
+   "at": 20940,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 15,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_demo1",
+      "owner": "owner@example.com",
+      "name": "Robin",
+      "title": "Fix the deploy script",
+      "machine": "hub", "machineName": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "idle",
+      "lastSeq": 0,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655200000,
+      "queuedCount": 1,
+      "lastLine": "You stopped after 21 s"
+     }
+    }
+   }
+  },
+  {
+   "at": 23940,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 16,
+    "event": {
+     "kind": "run",
+     "payload": {
+      "id": "r_2",
+      "threadId": "t_demo1",
+      "ordinal": 2,
+      "userItemId": "u2",
+      "status": "running",
+      "origin": "human",
+      "hop": 0,
+      "requestedAt": 1764655200000,
+      "startedAt": 1764655220940
+     }
+    }
+   }
+  },
+  {
+   "at": 23950,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 17,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_demo1",
+      "owner": "owner@example.com",
+      "name": "Robin",
+      "title": "Fix the deploy script",
+      "machine": "hub", "machineName": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "running",
+      "lastSeq": 0,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655200000,
+      "activeRunId": "r_2"
+     }
+    }
+   }
+  },
+  {
+   "at": 26450,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 18,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:limit:r_2",
+      "threadId": "t_demo1",
+      "runId": "r_2",
+      "pos": 2000100,
+      "type": "error",
+      "status": "failed",
+      "payload": {
+       "class": "usage_limit",
+       "message": "5-hour limit reached",
+       "resetAt": 1764660600000
+      },
+      "updatedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 26460,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 19,
+    "event": {
+     "kind": "run",
+     "payload": {
+      "id": "r_2",
+      "threadId": "t_demo1",
+      "ordinal": 2,
+      "userItemId": "u2",
+      "status": "failed",
+      "origin": "human",
+      "hop": 0,
+      "requestedAt": 1764655200000,
+      "failure": {
+       "class": "usage_limit",
+       "message": "5-hour limit reached",
+       "resetAt": 1764660600000
+      }
+     }
+    }
+   }
+  },
+  {
+   "at": 26470,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 20,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_demo1",
+      "owner": "owner@example.com",
+      "name": "Robin",
+      "title": "Fix the deploy script",
+      "machine": "hub", "machineName": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "limited",
+      "lastSeq": 0,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655200000,
+      "limitResetAt": 1764660600000,
+      "lastError": "5-hour limit reached",
+      "lastErrorClass": "usage_limit"
+     }
+    }
+   }
+  }
+ ]
+}

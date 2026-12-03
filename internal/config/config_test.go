@@ -461,3 +461,107 @@ func TestLegacySettingNamesStillWork(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "new-name", cfg.Hostname, "the new name wins")
 }
+
+func TestRunnerBinDirDefaultAndOverride(t *testing.T) {
+	e := base()
+	cfg, err := loadFrom(env(e))
+	require.NoError(t, err)
+	require.Equal(t, "/usr/local/share/papaya/runners", cfg.RunnerBinDir)
+
+	e["PAPAYA_RUNNER_BIN_DIR"] = "/opt/custom/runners"
+	cfg, err = loadFrom(env(e))
+	require.NoError(t, err)
+	require.Equal(t, "/opt/custom/runners", cfg.RunnerBinDir)
+}
+
+func TestChatIsOffUnlessAskedFor(t *testing.T) {
+	cfg, err := loadFrom(env(base()))
+	require.NoError(t, err)
+	require.False(t, cfg.Chat, "chat must be off by default")
+
+	e := base()
+	e["PAPAYA_CHAT"] = "1"
+	_, err = loadFrom(env(e))
+	require.Error(t, err, "chat must be selected as the single-person pilot")
+	e["PAPAYA_CHAT_PILOT"] = "team"
+	_, err = loadFrom(env(e))
+	require.Error(t, err, "an unknown mode is refused")
+	e["PAPAYA_CHAT_PILOT"] = "single-person"
+	cfg, err = loadFrom(env(e))
+	require.NoError(t, err)
+	require.True(t, cfg.Chat)
+	require.Equal(t, ChatPilotSinglePerson, cfg.ChatPilot)
+	require.Equal(t, filepath.Join(cfg.StateDir, "chat", "papaya.db"), cfg.ChatDBPath())
+
+	e["PAPAYA_CHAT"] = "maybe"
+	_, err = loadFrom(env(e))
+	require.Error(t, err, "a value that is not a boolean is refused, not read as off")
+}
+
+// The chat's idle close is two minutes unless set; 0 turns it off, and what
+// is not a non-negative duration is refused rather than read as a default.
+func TestChatIdleClose(t *testing.T) {
+	cfg, err := loadFrom(env(base()))
+	require.NoError(t, err)
+	require.Equal(t, 2*time.Minute, cfg.ChatIdleClose)
+
+	e := base()
+	e["PAPAYA_CHAT_IDLE_CLOSE"] = "10m"
+	cfg, err = loadFrom(env(e))
+	require.NoError(t, err)
+	require.Equal(t, 10*time.Minute, cfg.ChatIdleClose)
+
+	e["PAPAYA_CHAT_IDLE_CLOSE"] = "0"
+	cfg, err = loadFrom(env(e))
+	require.NoError(t, err)
+	require.Zero(t, cfg.ChatIdleClose, "0 turns idle close off")
+
+	for _, bad := range []string{"-1m", "soon", "5"} {
+		e["PAPAYA_CHAT_IDLE_CLOSE"] = bad
+		_, err = loadFrom(env(e))
+		require.Error(t, err, "%q is refused", bad)
+	}
+}
+
+// The linked terminal is off unless PAPAYA_CHAT_LINKED_TERMINAL turns it on
+// (for testing only: not for production until accepted).
+func TestChatLinkedTerminal(t *testing.T) {
+	cfg, err := loadFrom(env(base()))
+	require.NoError(t, err)
+	require.False(t, cfg.ChatLinkedTerminal)
+
+	e := base()
+	e["PAPAYA_CHAT_LINKED_TERMINAL"] = "1"
+	cfg, err = loadFrom(env(e))
+	require.NoError(t, err)
+	require.True(t, cfg.ChatLinkedTerminal)
+
+	e["PAPAYA_CHAT_LINKED_TERMINAL"] = "maybe"
+	_, err = loadFrom(env(e))
+	require.Error(t, err)
+}
+
+// PAPAYA_CHAT_DELETE overrides the hub's deletion switch either way; unset,
+// the switch keeps its own default.
+func TestChatDelete(t *testing.T) {
+	cfg, err := loadFrom(env(base()))
+	require.NoError(t, err)
+	require.Nil(t, cfg.ChatDelete)
+
+	e := base()
+	e["PAPAYA_CHAT_DELETE"] = "1"
+	cfg, err = loadFrom(env(e))
+	require.NoError(t, err)
+	require.NotNil(t, cfg.ChatDelete)
+	require.True(t, *cfg.ChatDelete)
+
+	e["PAPAYA_CHAT_DELETE"] = "0"
+	cfg, err = loadFrom(env(e))
+	require.NoError(t, err)
+	require.NotNil(t, cfg.ChatDelete)
+	require.False(t, *cfg.ChatDelete)
+
+	e["PAPAYA_CHAT_DELETE"] = "yes"
+	_, err = loadFrom(env(e))
+	require.Error(t, err)
+}

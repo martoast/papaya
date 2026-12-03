@@ -35,6 +35,10 @@ export const api = {
 
   deleteSession: (id) => request('DELETE', `/api/sessions/${id}`),
 
+  // A chat's own terminal: the hub resolves the machine, account and start
+  // folder from the thread (POST /api/sessions {thread, cols, rows}).
+  createChatTerminal: ({ thread, cols, rows }) => request('POST', '/api/sessions', { thread, cols, rows }),
+
   listHosts: () => request('GET', '/api/hosts'),
 
   // Remote workspaces still running that no tab is showing — what papaya left

@@ -34,7 +34,12 @@ const (
 	keepaliveTimeout = 45 * time.Second
 )
 
-type clientKey struct{ Host, User string }
+// clientKey names one pooled connection. Verified is the identity a verified
+// acquisition was checked against (AcquireVerified); "" for an ordinary one.
+// The two never share a connection: a connection is checked when it is
+// established, so one dialled without the check can never be handed to a
+// caller that needs it.
+type clientKey struct{ Host, User, Verified string }
 
 type pooledClient struct {
 	client   *ssh.Client
@@ -47,6 +52,19 @@ type pooledClient struct {
 	// of opening a second connection to the same host.
 	ready chan struct{}
 	err   error
+}
+
+// DeathFunc is invoked when a pooled connection dies underneath its users.
+//
+// The dead client is passed because (host, user) does not identify a
+// connection: a replacement may already have been dialed for the same pair,
+// and its sessions are healthy. Only sessions actually using this client
+// should be closed.
+type DeathFunc func(host, user string, client *ssh.Client, err error)
+
+type deathListener struct {
+	id uint64
+	fn DeathFunc
 }
 
 // Pool multiplexes tabs onto shared SSH connections.
@@ -64,11 +82,52 @@ type Pool struct {
 	// the hub can mark every dependent session closed. A tab must never show a
 	// live cursor on a dead connection. Set before first use.
 	//
-	// The dead client is passed because (host, user) does not identify a
-	// connection: a replacement may already have been dialed for the same pair,
-	// and its sessions are healthy. Only sessions actually using this client
-	// should be closed.
+	// New callers should prefer AddOnDeath so multiple subsystems (terminals,
+	// chat threads) can observe the same pool without overwriting each other.
 	OnDeath func(host, user string, client *ssh.Client, err error)
+
+	deathMu        sync.Mutex
+	nextDeathID    uint64
+	deathListeners []deathListener
+}
+
+// SetOnDeath sets OnDeath under the pool's lock, for a caller that sets it
+// while connections may already be pooled (a terminal hub built on a pool
+// in use).
+func (p *Pool) SetOnDeath(fn func(host, user string, client *ssh.Client, err error)) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.OnDeath = fn
+}
+
+// AddOnDeath registers a listener invoked whenever a pooled connection dies.
+// Callbacks execute serially after OnDeath and must return promptly.
+// The returned function unregisters the listener and is safe to call more than
+// once; a callback already in an in-flight notification snapshot may still run
+// once after removal.
+func (p *Pool) AddOnDeath(fn DeathFunc) func() {
+	if fn == nil {
+		return func() {}
+	}
+	p.deathMu.Lock()
+	p.nextDeathID++
+	id := p.nextDeathID
+	p.deathListeners = append(p.deathListeners, deathListener{id: id, fn: fn})
+	p.deathMu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			p.deathMu.Lock()
+			defer p.deathMu.Unlock()
+			for i, l := range p.deathListeners {
+				if l.id == id {
+					p.deathListeners = append(p.deathListeners[:i], p.deathListeners[i+1:]...)
+					return
+				}
+			}
+		})
+	}
 }
 
 func NewPool(d Dialer, cfg Config) *Pool {
@@ -93,7 +152,29 @@ func NewPool(d Dialer, cfg Config) *Pool {
 // entry rather than dialing a second connection, and a concurrent Release cannot
 // take the count to zero underneath a connection that is about to be handed out.
 func (p *Pool) Acquire(ctx context.Context, host, user string) (*ssh.Client, func(), error) {
-	k := clientKey{host, user}
+	return p.acquire(ctx, clientKey{Host: host, User: user}, nil)
+}
+
+// errNoVerifier refuses a verified acquisition without its verifier.
+var errNoVerifier = errors.New("a verified connection needs an identity and a verifier")
+
+// AcquireVerified is Acquire for a connection that must be checked against
+// a verified identity: verify (see ConnVerifier) runs on the connection when
+// it is established, before it is returned to anyone, and a refusal closes
+// it and fails the acquisition with an *EndpointRefusedError. id names the
+// identity verify checks against: connections are pooled per (host, user,
+// id) and never shared with ordinary ones, so every connection this returns
+// passed verify for id. Callers that pass no verifier use Acquire, which is
+// unchanged.
+func (p *Pool) AcquireVerified(ctx context.Context, host, user, id string, verify ConnVerifier) (*ssh.Client, func(), error) {
+	if id == "" || verify == nil {
+		return nil, nil, errNoVerifier
+	}
+	return p.acquire(ctx, clientKey{Host: host, User: user, Verified: id}, verify)
+}
+
+func (p *Pool) acquire(ctx context.Context, k clientKey, verify ConnVerifier) (*ssh.Client, func(), error) {
+	host, user := k.Host, k.User
 
 	p.mu.Lock()
 	if pc, ok := p.clients[k]; ok {
@@ -106,7 +187,7 @@ func (p *Pool) Acquire(ctx context.Context, host, user string) (*ssh.Client, fun
 	p.clients[k] = pc
 	p.mu.Unlock()
 
-	c, err := Dial(ctx, p.dialer, host, user, p.cfg)
+	c, err := DialVerified(ctx, p.dialer, host, user, p.cfg, verify)
 
 	p.mu.Lock()
 	if err != nil {
@@ -278,10 +359,20 @@ func (p *Pool) watch(k clientKey, pc *pooledClient) {
 			close(pc.keepStop)
 		}
 	}
+	// Read under the lock: SetOnDeath may replace it while a connection of
+	// an earlier user of the pool dies.
+	onDeath := p.OnDeath
 	p.mu.Unlock()
 
-	if p.OnDeath != nil {
-		p.OnDeath(k.Host, k.User, pc.client, err)
+	if onDeath != nil {
+		onDeath(k.Host, k.User, pc.client, err)
+	}
+
+	p.deathMu.Lock()
+	listeners := append([]deathListener(nil), p.deathListeners...)
+	p.deathMu.Unlock()
+	for _, l := range listeners {
+		l.fn(k.Host, k.User, pc.client, err)
 	}
 }
 
@@ -297,7 +388,7 @@ func (p *Pool) Len() int {
 func (p *Pool) Refs(host, user string) int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if pc, ok := p.clients[clientKey{host, user}]; ok {
+	if pc, ok := p.clients[clientKey{Host: host, User: user}]; ok {
 		return pc.refs
 	}
 	return 0
