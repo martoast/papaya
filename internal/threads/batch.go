@@ -911,6 +911,11 @@ func (a *actor) commit(b *batch) error {
 	if len(evs) > 0 {
 		a.thread.LastSeq = evs[len(evs)-1].Seq
 	}
+	if touched || len(sb.Outbox) > 0 || sb.Receipt != nil {
+		// Something happened on the thread: its idle time starts again
+		// (idle.go). The runner's bookkeeping alone is not activity.
+		a.noteActivity(b.now)
+	}
 	a.thread.RunnerSeq = advance
 	if a.thread.RunnerSeq >= a.quietSeq {
 		a.resetQuiet()
@@ -993,7 +998,7 @@ func (a *actor) resetQuiet() {
 // announced.
 func threadChanged(old, cur agent.Thread) bool {
 	cur.UpdatedAt, cur.LastSeq, cur.RunnerSeq = old.UpdatedAt, old.LastSeq, old.RunnerSeq
-	cur.AttachGen, cur.RunnerLogID = old.AttachGen, old.RunnerLogID
+	cur.AttachGen, cur.RunnerLogID, cur.RunnerProc = old.AttachGen, old.RunnerLogID, old.RunnerProc
 	return old != cur
 }
 
@@ -1028,6 +1033,7 @@ func diffPatch(old, cur agent.Thread) *store.ThreadPatch {
 	str(&p.PendingKind, old.PendingKind, cur.PendingKind)
 	str(&p.LastLine, old.LastLine, cur.LastLine)
 	str(&p.RunnerLogID, old.RunnerLogID, cur.RunnerLogID)
+	str(&p.RunnerProc, old.RunnerProc, cur.RunnerProc)
 	str(&p.MachineName, old.MachineName, cur.MachineName)
 	str(&p.LastRunStatus, string(old.LastRunStatus), string(cur.LastRunStatus))
 	flag := func(dst **bool, o, c bool) {

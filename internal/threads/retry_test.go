@@ -187,7 +187,7 @@ func retryWaits(h *harness) []time.Duration {
 	var out []time.Duration
 	for _, t := range h.timers.timers {
 		switch t.d {
-		case quietFlushWait, 30 * time.Second, defaultStopConfirmTimeout:
+		case quietFlushWait, 30 * time.Second, defaultStopConfirmTimeout, defaultIdleCloseAfter:
 		default:
 			out = append(out, t.d)
 		}

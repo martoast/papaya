@@ -446,6 +446,17 @@ type actor struct {
 	forced     *forcedStop
 	stopTimer  Timer
 	stopTimerC <-chan time.Time
+
+	// Idle close (idle.go). idleEpoch counts activity on the thread and
+	// idleAt is when the latest happened (unix ms); the timer is armed for
+	// one epoch (idleFor), and idleDone is the link and epoch the idle
+	// time was last dealt with for (a hint sent, or the thread found busy).
+	idleEpoch uint64
+	idleAt    int64
+	idleTimer Timer
+	idleC     <-chan time.Time
+	idleFor   uint64
+	idleDone  idleMark
 }
 
 func newActor(m *Manager, t agent.Thread, ad agent.Adapter) *actor {
@@ -455,7 +466,7 @@ func newActor(m *Manager, t agent.Thread, ad agent.Adapter) *actor {
 		cmds: make(chan cmdMsg), names: make(chan nameMsg), subReqs: make(chan subReq), frames: make(chan frameMsg),
 		sendRes: make(chan sendResult, 1), stopRes: make(chan stopResult, 1), connRes: make(chan connResult, 1),
 		thread: t, subs: map[*Subscription]struct{}{}, streamRev: map[string]int{},
-		logged: map[string]logRec{}, runnerErrs: map[string]bool{},
+		logged: map[string]logRec{}, runnerErrs: map[string]bool{}, idleAt: t.UpdatedAt,
 	}
 	a.sess = ad.NewSession(t, batchWriter{a})
 	return a
@@ -535,7 +546,12 @@ func (a *actor) run() {
 		case <-a.quietC:
 			a.quietTimer, a.quietC = nil, nil
 			a.flushQuiet()
+		case <-a.idleC:
+			a.idleTimer, a.idleC = nil, nil
+			a.idleDue()
 		}
+		// Whatever just happened may have made the thread idle or busy.
+		a.syncIdle()
 	}
 }
 
@@ -550,6 +566,7 @@ func (a *actor) shutdown() {
 		a.modeTimer.Stop()
 	}
 	a.stopStopTimer()
+	a.stopIdleTimer()
 	a.dropLink()
 	a.bg.Wait()
 	for _, c := range a.parked {
@@ -570,7 +587,7 @@ func (a *actor) load() error {
 	if err != nil {
 		return err
 	}
-	a.thread = t
+	a.thread, a.idleAt = t, t.UpdatedAt
 	runs, err := a.store().ListRuns(a.ctx, a.id)
 	if err != nil {
 		return err
@@ -731,6 +748,10 @@ func (a *actor) connect() {
 			a.pump()
 			return
 		}
+		// The hub measures the idle time itself and hints the runner only
+		// once it has passed (idle.go): the runner's own wait after the hint
+		// is only a grace for a line produced right then.
+		spec.IdleCloseSec = idleGraceSec
 		job.spec = spec
 		a.startAsked, a.launchMode = true, lt.PermMode
 	}
@@ -932,6 +953,7 @@ func (a *actor) handleConnResult(r connResult) {
 		if !r.job.start && r.job.startErr == nil && errors.Is(r.err, runner.ErrNotFound) {
 			a.attempt = 0
 			a.proc = ""
+			a.forgetProc()
 			if a.thread.ActiveRunID != "" {
 				// The machine has no runner state for the thread any more
 				// (a reboot that lost it, or a removal): the run can never
@@ -1016,6 +1038,7 @@ func (a *actor) logReplaced(logID string) {
 	b := a.newBatch()
 	b.keepStatus = true
 	b.t.Status, b.t.LastError, b.t.LastErrorClass = agent.ThreadFailed, msgLogReplaced, agent.FailUnknown
+	b.t.RunnerProc = "" // nothing of that log is followed, its process included
 	b.putItem(b.notice(noticeID(a.id, "log", logID), b.managerPos(), "warn", msgLogReplaced))
 	if err := a.commit(b); err != nil {
 		a.fail(err)
@@ -1340,6 +1363,15 @@ func (a *actor) applyLine(f runner.RunnerFrame) {
 	}
 	a.applied = line.Seq
 	replay := line.Seq <= a.thread.RunnerSeq
+	if !replay {
+		// A line the hub had not applied is activity (idle.go). One read
+		// while catching up happened when the runner logged it, not now.
+		at := a.m.now()
+		if !a.linkSynced {
+			at = min(at, line.Time)
+		}
+		a.noteActivity(at)
+	}
 	b := a.newBatch()
 	var marks []mark
 	// A process that broke the approval protocol is fenced before anything
@@ -1577,6 +1609,9 @@ func (a *actor) applyLine(f runner.RunnerFrame) {
 		return
 	}
 	b.streams = append(b.streams, streamsOf(a.sess.Flush(line.Time))...)
+	// The process the log shows running, as of this line, is stored with it:
+	// after a restart it says which idle threads still hold one (idle.go).
+	b.t.RunnerProc = a.proc
 	seq := line.Seq
 	b.advance = &seq
 	if err := a.commit(b); err != nil {
@@ -1843,7 +1878,12 @@ func (a *actor) handleSendResult(r sendResult) {
 			a.fail(err)
 			return
 		}
-	case errors.Is(r.err, runner.ErrStaleProcess):
+	case errors.Is(r.err, runner.ErrStaleProcess), errors.Is(r.err, runner.ErrClosing):
+		// ErrClosing: the runner is closing the process (an idle close, or a
+		// stop) and refused the line before logging it, so it never reaches
+		// the dying process. Like a stale refusal, the log's exit record
+		// decides what follows: a turn goes to the next process, a row
+		// addressed to this one is settled by its exit (idle.go).
 		switch {
 		case r.row.Proc != "" && r.row.Proc != a.proc:
 			if err := a.settle([]mark{{row: r.row, state: store.OutboxUndeliverable, reason: reasonStale}}); err != nil {

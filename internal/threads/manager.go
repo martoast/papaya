@@ -127,6 +127,11 @@ type Config struct {
 	// the manager's locks while it waits, and a transition must not wait on
 	// the manager while it holds the gate.
 	DispatchGate func(ctx context.Context, d DispatchInfo) (release func(), ok bool, reason string)
+	// IdleCloseAfter is how long a thread's agent process may sit idle
+	// before it is closed (idle.go); the next message resumes the session
+	// in a new process. Zero means 2 minutes; a negative value never closes
+	// an idle process. The timers are made with NewTimer.
+	IdleCloseAfter time.Duration
 	// MachineName, when set, is the display name the hub has configured for
 	// a machine, by the verified identity key a thread runs on
 	// (agent.Thread.Machine); ok false when the hub has none for it now.
@@ -266,6 +271,9 @@ func New(cfg Config) *Manager {
 	if cfg.NewTimer == nil {
 		cfg.NewTimer = func(d time.Duration) Timer { return sysTimer{time.NewTimer(d)} }
 	}
+	if cfg.IdleCloseAfter == 0 {
+		cfg.IdleCloseAfter = defaultIdleCloseAfter
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Manager{cfg: cfg, ctx: ctx, cancel: cancel, actors: map[string]*actor{}}
 }
@@ -284,14 +292,17 @@ func (m *Manager) now() int64 { return m.cfg.Now() }
 
 // Resume starts the actor of every thread that was working when the hub
 // stopped: an active status, or agent lines still waiting in the outbox. Each
-// reattaches to its runner and replays the log (01 "Failure cases").
+// reattaches to its runner and replays the log (01 "Failure cases"). So does
+// an idle thread whose agent process may still run, while idle close is on:
+// that process is closed once its idle time, counted from the last activity
+// stored, has passed (idle.go).
 func (m *Manager) Resume(ctx context.Context) error {
 	ts, err := m.cfg.Store.ListThreads(ctx, store.ThreadFilter{IncludeArchived: true, IncludeSettled: true})
 	if err != nil {
 		return fmt.Errorf("threads: list threads: %w", err)
 	}
 	for _, t := range ts {
-		working := activeStatus(t.Status)
+		working := activeStatus(t.Status) || (t.RunnerProc != "" && m.cfg.IdleCloseAfter > 0)
 		if !working {
 			rows, err := m.cfg.Store.PendingOutbox(ctx, t.ID)
 			if err != nil {
