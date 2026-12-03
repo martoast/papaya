@@ -252,6 +252,16 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
       if (text.includes('\n') || inner > lh * 1.5) setExpanded(true)
     }
   }, [text])
+  // On a touch screen a tap on the feed puts the keyboard away (T3, 18.5).
+  useEffect(() => {
+    const feed = root.current?.closest('.chat')?.querySelector('.chat-scroll')
+    if (!feed) return
+    const away = (e) => {
+      if (e.pointerType === 'touch' && document.activeElement === area.current && !e.target.closest('button, a, input, textarea, select')) area.current?.blur()
+    }
+    feed.addEventListener('pointerdown', away)
+    return () => feed.removeEventListener('pointerdown', away)
+  }, [threadId])
   // The chat's settings sheet on a phone: the model (by provider) and the mode.
   const [settingsOpen, setSettingsOpen] = useState(false)
 

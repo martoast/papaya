@@ -51,10 +51,11 @@ test('one flat list: line 1 project + time or status, line 2 title, line 3 machi
   assert.equal([...nav.rows, ...nav.working, ...nav.settled].some((r) => r.id === 'e' || r.id === 'f'), false)
 })
 
-test('working chats go to the Working shelf, except the one shown; read and working rows recede', () => {
+test('working chats stay in the one list with their status (no Working shelf); read and working rows recede', () => {
   const shell = { threads: [t('w1', { status: 'running' }), t('w2', { status: 'running' }), t('i', {}), t('q', { status: 'waiting', pendingKind: 'question' })] }
   const nav = buildNav(shell, { now: NOW, selected: 'w2', isUnread: (x) => x.id === 'i' })
-  assert.deepEqual(nav.working.map((r) => r.id), ['w1'])
+  assert.deepEqual(nav.working, [])
+  assert.ok(nav.rows.some((r) => r.id === 'w1' && r.word === 'Working'))
   const byId = Object.fromEntries(nav.rows.map((r) => [r.id, r]))
   assert.equal(byId.w2.word, 'Working')
   assert.equal(byId.w2.dim, false) // the open row never recedes

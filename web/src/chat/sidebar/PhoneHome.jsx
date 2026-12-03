@@ -6,7 +6,7 @@
 //
 // - Chats: two-line rows (20 px badge, the title wrapping to two lines, the
 //   time or status at the right; the machine on line 2), working rows recede,
-//   Working and Settled shelves. Swipe left for Settle (a full swipe commits,
+//   working ones among them with their status (no Working shelf), a Settled shelf. Swipe left for Settle (a full swipe commits,
 //   then a 5 s Undo toast); long-press for the row's menu.
 // - Terminals: the open terminal sessions, New terminal, and the workspaces
 //   that outlived the page (Resume, Resume all).
@@ -356,7 +356,6 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
   }
   const [searching, setSearching] = useState(false)
   const [query, setQuery] = useState('')
-  const [workingOpen, setWorkingOpen] = useState(false)
   const [settledOpen, setSettledOpen] = useState(false)
   const [settledShown, setSettledShown] = useState(10)
   const [openRow, setOpenRow] = useState(null)
@@ -516,13 +515,6 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
             <PhoneRow {...rowProps(r)} />
           ))}
         </ul>
-        {shown.working.length ? (
-          <Shelf id="working" label="Working" count={shown.working.length} open={workingOpen} onToggle={() => setWorkingOpen((o) => !o)}>
-            {shown.working.map((r) => (
-              <PhoneRow {...rowProps(r)} />
-            ))}
-          </Shelf>
-        ) : null}
         {shown.settled.length ? (
           <Shelf id="settled" label="Settled" count={shown.settled.length} open={settledOpen} onToggle={() => setSettledOpen((o) => !o)}>
             {shown.settled.slice(0, settledShown).map((r) => (

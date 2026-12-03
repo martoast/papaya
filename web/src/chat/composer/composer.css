@@ -392,6 +392,25 @@
   }
 }
 
+/* The keyboard up on a phone (keypad.js pins the page to the visible
+   viewport and sets html.kb-open and --vvh): the composer sits on the keys,
+   without the home indicator's inset; cards pinned above it (an approval, a
+   question) cap themselves so they never cross the header, and scroll
+   inside (T3 derivePendingUserInputMaxHeight, 18-mobile 18.5). */
+@media (max-width: 767px) {
+  html.kb-open .chat .chat-composer-area {
+    padding-bottom: 6px;
+  }
+  .chat .chat-banners {
+    max-height: calc(var(--vvh, 100dvh) * 0.42);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  html.kb-open .chat .chat-banners {
+    max-height: calc(var(--vvh, 100dvh) * 0.32);
+  }
+}
+
 @keyframes chat-controls-in {
   from {
     opacity: 0;

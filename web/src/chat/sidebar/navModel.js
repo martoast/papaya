@@ -6,8 +6,8 @@
 //   2. the title: the chat's name, else the hub's title from the first
 //      message, else "New chat" with its time;
 //   3. the machine's name and, at the right, the agent's kind.
-// Open chats first by newest activity; working chats in a collapsed
-// "Working" shelf, settled ones in "Settled", both at the bottom. Read and
+// Chats by newest activity, working ones among them with their status (the
+// owner: no Working shelf); settled ones in "Settled" at the bottom. Read and
 // working rows recede (17.3). Pure, tested in Node.
 
 // The status a row shows in place of its time (17.3), by our statuses.
@@ -179,11 +179,11 @@ export function buildNav(shell, { deleting = () => false, isUnread = () => false
   }
   const newest = (a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? -1 : 1)
   const all = threads.map(toRow).filter((r) => matches(r, q))
-  const isWorking = (r) => r.status === 'working' || r.status === 'setup'
   return {
-    // A chat being deleted stays in the list, muted, until it is gone.
-    rows: all.filter((r) => !r.settled && (!isWorking(r) || r.id === selected)).sort(newest),
-    working: all.filter((r) => !r.settled && isWorking(r) && r.id !== selected).sort(newest),
+    // One list (the owner): working chats stay in it with their status, no
+    // Working shelf. A chat being deleted stays, muted, until it is gone.
+    rows: all.filter((r) => !r.settled).sort(newest),
+    working: [],
     settled: all.filter((r) => r.settled).sort(newest),
     needsYou: all.filter((r) => r.needsYou).length,
   }
