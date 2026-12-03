@@ -46,9 +46,33 @@ export function toRecord(state, now = Date.now()) {
   return { id: state.threadId, savedAt: now, seq: state.seq, chars, frame }
 }
 
-/** Which records to drop to keep the newest `keep`. */
+// The record beside the copies that says whose they are.
+const WHO = '__who'
+
+/** Which records to drop to keep the newest `keep` (never the owner record). */
 export function overflow(records, keep = KEEP) {
-  return [...records].sort((a, b) => b.savedAt - a.savedAt).slice(keep).map((r) => r.id)
+  return [...records].filter((r) => r.id !== WHO).sort((a, b) => b.savedAt - a.savedAt).slice(keep).map((r) => r.id)
+}
+
+/**
+ * Whether the copies must all go for this login: they were written under
+ * another one (a different person on this browser). An unknown login decides
+ * nothing; the first known login is just recorded.
+ */
+export const mismatch = (stored, login) => !!(login && stored && stored !== login)
+
+/** Drops every copy (Settings › Clear saved chats, a new login, a revoked device). */
+export function clearAll() {
+  return tx('readwrite', (s) => s.clear())
+}
+
+/** Records whose copies these are; a different login clears them first. */
+export async function owner(login) {
+  if (!login) return false
+  const rec = await tx('readonly', (s) => s.get(WHO))
+  if (mismatch(rec?.login, login)) await clearAll()
+  if (rec?.login !== login) await tx('readwrite', (s) => s.put({ id: WHO, login, savedAt: 0 }))
+  return mismatch(rec?.login, login)
 }
 
 let dbp = null
