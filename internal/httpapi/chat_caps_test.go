@@ -258,7 +258,9 @@ func TestApproveHereFollowsTheCallerOnAnOpenSocket(t *testing.T) {
 	}
 	setMachines(true)
 	tick <- f.clock.Now()
-	require.Equal(t, pilotCaps(agent.ApprovalOtherDevice), w.nextHello().Capabilities)
+	// The new machine is identified outside the gate (hotfix 0.4.1): the
+	// socket may say paused until it is, then a worker.
+	require.Equal(t, pilotCaps(agent.ApprovalOtherDevice), w.helloAfterPaused().Capabilities)
 
 	// No longer a machine: a person device again, its session still live.
 	setMachines(false)

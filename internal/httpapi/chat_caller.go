@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/martoast/papaya/internal/agent"
+	"github.com/martoast/papaya/internal/runner"
 	"github.com/martoast/papaya/internal/setup"
 	"github.com/martoast/papaya/internal/store"
 	"github.com/martoast/papaya/internal/tsnode"
@@ -107,11 +108,92 @@ func (s *Server) callerOf(ctx context.Context, f connFacts, token []byte) (agent
 // authorise is the one way an authority is built by a caller that does not
 // hold the gate: every socket frame, every queued command as it starts, the
 // hello recomputation, the HTTP routes and a session's mint go through it.
+//
+// Nothing dials under the gate (hotfix 0.4.1). An HTTP route first
+// identifies, with no gate held, the machines Papaya runs work on that have
+// no record yet (identifyFirst), so a machine is still identified the first
+// time it is needed; a socket (authoriseGated) never waits for that: its
+// hello and frames ask for it in the background.
 func (s *Server) authorise(ctx context.Context, f connFacts, token []byte) (authority, error) {
+	s.identifyFirst(ctx)
+	return s.buildUnderGate(ctx, f, token)
+}
+
+// authoriseGated is authorise for a socket: it waits on nothing but the
+// gate, and leaves any first identification to the background.
+func (s *Server) authoriseGated(ctx context.Context, f connFacts, token []byte) (authority, error) {
+	s.identifyFirstLater()
+	return s.buildUnderGate(ctx, f, token)
+}
+
+func (s *Server) buildUnderGate(ctx context.Context, f connFacts, token []byte) (authority, error) {
 	c := s.chat
 	c.readGate(f.login)
 	defer c.gate.RUnlock()
 	return s.authoriseLocked(ctx, f, token)
+}
+
+// firstIdentifications are the machines Papaya runs work on that have no
+// recorded identity and may be identified now: not latched, not waiting out
+// the backoff of a failed identification, not being identified already.
+func (s *Server) firstIdentifications() []string {
+	c := s.chat
+	hosts, _ := s.sessionMachines()
+	var out []string
+	for _, h := range uniq(hosts) {
+		if isTargetKey(h) {
+			continue
+		}
+		if _, had := s.recordedID(h); had || c.isLatched(h) || c.waitingRetry(h) {
+			continue
+		}
+		c.ids.mu.Lock()
+		busy := c.ids.inflight[h]
+		c.ids.mu.Unlock()
+		if !busy {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
+// identifyFirst identifies, inline and with no gate held, each of
+// firstIdentifications (at most verifyTimeout each); it does not wait for
+// an identification already running. A machine chat may run on is trusted
+// once identified; one chat may not run on is identified only so that the
+// node it is can be recognised as a worker (12 T1): it never pauses
+// anything, and the verifier never dials it (chat_restart.go).
+func (s *Server) identifyFirst(ctx context.Context) {
+	c := s.chat
+	for _, h := range s.firstIdentifications() {
+		s.verifyHost(ctx, h, verifyNew)
+	}
+	if c.verifyFlipped.Swap(false) {
+		c.nudgeAll()
+	}
+}
+
+// identifyFirstLater runs identifyFirst in the background when it has
+// anything to do and is not running already; open sockets are nudged when
+// it records something.
+func (s *Server) identifyFirstLater() {
+	c := s.chat
+	if len(s.firstIdentifications()) == 0 || !c.firstBusy.CompareAndSwap(false, true) {
+		return
+	}
+	c.sockMu.Lock()
+	if c.closing {
+		c.sockMu.Unlock()
+		c.firstBusy.Store(false)
+		return
+	}
+	c.bg.Add(1)
+	c.sockMu.Unlock()
+	go func() {
+		defer c.bg.Done()
+		defer c.firstBusy.Store(false)
+		s.identifyFirst(c.ctx)
+	}()
 }
 
 // callerOfLocked is callerOf for a caller that already holds the gate, on
@@ -129,6 +211,8 @@ func (s *Server) callerOfLocked(ctx context.Context, f connFacts, token []byte) 
 // the node now hosts work, whether approvals are paused, the session and the
 // policy version.
 func (s *Server) authoriseLocked(ctx context.Context, f connFacts, token []byte) (authority, error) {
+	// The gate is held: nothing below may dial (identify refuses).
+	ctx = runner.WithGateHeld(ctx)
 	a, err := s.buildAuthority(ctx, f, token)
 	if h := s.chat.callerBuilt; h != nil {
 		h(f.login, a.caller, err)
@@ -532,6 +616,8 @@ func (s *Server) enrolDevice(w http.ResponseWriter, r *http.Request) {
 	}
 
 	c := s.chat
+	// Identified now, outside the gate: nothing dials under it.
+	s.identifyFirst(r.Context())
 	c.writeGate()
 	defer c.gate.Unlock()
 	a, err := s.authoriseLocked(r.Context(), f, sessionToken(r))
@@ -664,6 +750,8 @@ func (s *Server) removeDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	nodeID := r.PathValue("nodeId")
 	c := s.chat
+	// Identified now, outside the gate: nothing dials under it.
+	s.identifyFirst(r.Context())
 	c.writeGate()
 	defer c.gate.Unlock()
 	a, err := s.authoriseLocked(r.Context(), f, sessionToken(r))

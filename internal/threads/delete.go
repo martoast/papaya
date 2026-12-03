@@ -266,7 +266,7 @@ func (m *Manager) markDeleting(ctx context.Context, caller agent.Caller, threadI
 	case errors.Is(err, store.ErrExpired):
 		return fmt.Errorf("%w: %s", ErrForbidden, msgExpired)
 	case errors.Is(err, errCommitRefused):
-		return fmt.Errorf("%w: %s", ErrForbidden, msgPaused)
+		return fmt.Errorf("%w: %s", ErrForbidden, refusedMsg(err))
 	case m.policyMoved(ctx, caller):
 		return fmt.Errorf("%w: %s", ErrForbidden, msgPolicyMoved)
 	}

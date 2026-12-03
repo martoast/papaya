@@ -142,7 +142,7 @@ func (a *actor) commitWith(c cmdMsg, b *batch, hash string, rc store.Receipt, ac
 			// The hub's fence refused it (approvals are paused): nothing was
 			// stored, no receipt, so a retry once they resume is decided
 			// afresh, and the request stays pending.
-			return nack(cmd, CodeForbidden, msgPaused), false
+			return nack(cmd, CodeForbidden, refusedMsg(err)), false
 		}
 		if errors.Is(err, store.ErrConflict) {
 			return a.afterConflict(c, hash, b.now), false
@@ -252,6 +252,42 @@ const msgPaused = "approvals are paused; try again"
 // errCommitRefused: Config.CommitGate refused a batch; nothing was written.
 var errCommitRefused = errors.New("threads: the commit was refused by the policy gate")
 
+// CommitInfo is what Config.CommitGate may learn about the batch it fences,
+// from its context (CommitInfoFrom): the thread, and whether the batch
+// carries a person session's authority (an outbox row decided with it: an
+// answer, a raised mode, a message that may run with full access; or a
+// commit deadline taken from the session). A gate that refuses may set
+// Refusal: the words the command is refused with instead of msgPaused.
+type CommitInfo struct {
+	Thread    string
+	Authority bool
+	Refusal   string
+}
+
+type commitInfoKey struct{}
+
+// CommitInfoFrom returns the batch description gatedCommit put in ctx.
+func CommitInfoFrom(ctx context.Context) (*CommitInfo, bool) {
+	info, ok := ctx.Value(commitInfoKey{}).(*CommitInfo)
+	return info, ok
+}
+
+// commitRefusedError is errCommitRefused with the gate's words.
+type commitRefusedError struct{ msg string }
+
+func (e commitRefusedError) Error() string { return errCommitRefused.Error() + ": " + e.msg }
+
+func (e commitRefusedError) Is(target error) bool { return target == errCommitRefused }
+
+// refusedMsg is what a command refused by the commit gate is told.
+func refusedMsg(err error) string {
+	var r commitRefusedError
+	if errors.As(err, &r) && r.msg != "" {
+		return r.msg
+	}
+	return msgPaused
+}
+
 // gatedCommit commits sb for threadID through Config.CommitGate when one is
 // set: the gate is taken immediately before CommitBatch and held until it
 // returns, so a policy transition is wholly before the commit (and refuses
@@ -259,8 +295,17 @@ var errCommitRefused = errors.New("threads: the commit was refused by the policy
 // store are given ctx.
 func (m *Manager) gatedCommit(ctx context.Context, threadID string, sb store.Batch) ([]agent.Event, error) {
 	if g := m.cfg.CommitGate; g != nil {
-		release, ok := g(ctx)
+		info := &CommitInfo{Thread: threadID, Authority: sb.NotAfter != 0}
+		for _, o := range sb.Outbox {
+			if o.Authority == store.AuthorityPerson {
+				info.Authority = true
+			}
+		}
+		release, ok := g(context.WithValue(ctx, commitInfoKey{}, info))
 		if !ok {
+			if info.Refusal != "" {
+				return nil, commitRefusedError{info.Refusal}
+			}
 			return nil, errCommitRefused
 		}
 		defer release()

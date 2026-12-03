@@ -171,9 +171,13 @@ const WORK = {
   command: { icon: '$', verb: (e, live) => (live ? 'Running' : 'Ran'), target: (p) => firstLine(p.description) || firstLine(p.input), code: true },
   file_change: {
     icon: '±',
-    verb: (e) => ({ create: 'Created', delete: 'Deleted' })[e.payload?.kind] ?? 'Edited',
+    // Waiting for approval, nothing is written yet: "Wants to create …".
+    verb: (e) =>
+      e.status === 'waiting'
+        ? ({ create: 'Wants to create', delete: 'Wants to delete' })[e.payload?.kind] ?? 'Wants to edit'
+        : ({ create: 'Created', delete: 'Deleted' })[e.payload?.kind] ?? 'Edited',
     target: (p) => str(p.path),
-    extra: (p) => `+${num(p.additions)} −${num(p.deletions)}`,
+    extra: (p, e) => (e?.status === 'waiting' ? '' : `+${num(p.additions)} −${num(p.deletions)}`),
   },
   file_read: { icon: '▤', verb: (e, live) => (live ? 'Reading' : 'Read'), target: (p) => (p.range ? `${str(p.path)} ${str(p.range)}` : str(p.path)) },
   search: {
@@ -250,7 +254,7 @@ function WorkRow({ entry }) {
   const p = entry.payload ?? {}
   const live = entry.status === 'running' || entry.status === 'pending'
   const failed = entry.status === 'failed' || p.failed === true || (Number.isInteger(p.exitCode) && p.exitCode !== 0)
-  const extra = kind.extra?.(p) ?? ''
+  const extra = kind.extra?.(p, entry) ?? ''
   return (
     <div class="chat-work" data-live={live ? 'true' : undefined}>
       <Toggle open={open} onToggle={() => setOpen(!open)} class="chat-work-line">

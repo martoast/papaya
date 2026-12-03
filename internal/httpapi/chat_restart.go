@@ -31,7 +31,8 @@ import (
 //   - Start-up verification. A record read from disk is evidence of what a
 //     previous process saw, not of what answers now. Every hub starts with
 //     every configured machine that has a record "not yet verified in this
-//     run" (Chat.startPending, and the absence from Chat.runVerified): that
+//     run" (Chat.startPending, and the absence from Chat.runVerified),
+//     among the machines chat may run on (see below): that
 //     pauses approvals install-wide (hello `paused`, a session mint refused
 //     with `paused`, the commit gate refuses) and refuses new work on that
 //     machine. The seed is applied under the gate's write side before the
@@ -53,6 +54,32 @@ import (
 //     is removed once the quarantine is durably recorded, or the host is
 //     accepted or removed. If the marker cannot be written either, the live
 //     hub keeps its latch and start-up verification covers the restart.
+//
+// Only machines chat may run on (hotfix 0.4.1). Chat's verification and
+// everything that follows from it install-wide concern the configured
+// machines chat may run on NOW (chatScope: the selection within the
+// ceiling, chat_machines.go), and nothing else. A configured machine chat is
+// not allowed on, or a host that is no setup machine (PAPAYA_HOSTS, a
+// terminal tab's host), is never dialled by the verifier or by a caller's
+// check, is never start pending, and its latch, pending state or missing
+// record never pauses approvals, shuts the commit gate, or refuses dispatch
+// or launch on another machine. It still runs work (terminals), so a node it
+// was ever recorded as is treated as a worker (machineStanding). The scope is
+// read from the settings on every check: a machine added to the selection is
+// identified then (the next caller's check asks the verifier for a pass, and
+// the selection change asks for one too) and matters until it is verified; a
+// machine removed from it stops mattering at once, its record, latch and
+// marker kept for if it is selected again. The reviewer's rule ("while any
+// configured target is unverified, refuse new work on that target and
+// disable approvals across the install") was written when every configured
+// machine could run chat; it is kept, for the machines that can.
+//
+// Nothing dials under the gate. Every identification (a dial and a WhoIs,
+// up to verifyTimeout) runs with no side of the gate held; the gate is taken
+// only to compare-and-record the result (the refresh, the quarantine, the
+// record generation check). A caller built under the gate reads recorded
+// state only (recordedStanding) and asks the verifier for a pass;
+// identify refuses a context marked as holding the gate.
 //
 // The way out when a machine cannot be verified. While approvals are
 // paused no session can be confirmed, so nothing that needs an approving
@@ -227,32 +254,50 @@ func (c *Chat) pendingHosts() []string {
 	return out
 }
 
-// seedStartup marks every configured machine that has a recorded identity as
-// not yet verified in this run, and returns the hosts the verifier must check
-// at once: those, and every host a quarantine marker latched. It runs once,
-// from EnableChat, under the write side and before the hub serves. When the
-// machine list cannot be read in full, every recorded host is marked (the
-// pass drops the ones found not configured).
-func (s *Server) seedStartup() []string {
-	c := s.chat
-	hosts, complete := s.sessionMachines()
-	var all []string
-	if !complete {
-		if st := s.store(); st != nil {
-			for _, m := range st.MachineIDs() {
-				all = append(all, m.Host)
-			}
+// chatScope is the set of hosts, by their most precise name, that chat
+// verifies: the configured machines chat may run on now (see "Only machines
+// chat may run on" above). Read fresh on every call.
+func (s *Server) chatScope() map[string]bool {
+	out := map[string]bool{}
+	st := s.store()
+	if st == nil || s.chat == nil {
+		return out
+	}
+	allowed := s.chatAllowed()
+	for _, m := range st.Get().Machines {
+		if allowed[m.Name] {
+			out[preciseName(m.Name, m.FQDN)] = true
 		}
 	}
+	return out
+}
+
+// scopeHosts is chatScope, sorted.
+func (s *Server) scopeHosts() []string {
+	scope := s.chatScope()
+	out := make([]string, 0, len(scope))
+	for h := range scope {
+		out = append(out, h)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// seedStartup marks every configured machine chat may run on that has a
+// recorded identity as not yet verified in this run, and returns the hosts
+// the verifier must check at once: those, and every such host a quarantine
+// marker latched. It runs once, from EnableChat, under the write side and
+// before the hub serves.
+func (s *Server) seedStartup() []string {
+	c := s.chat
+	scope := s.scopeHosts()
+	inScope := s.chatScope()
 	// Not writeGate: its test seam is for transitions a test drives, and
 	// nothing else can hold the gate yet.
 	c.gate.Lock()
 	defer c.gate.Unlock()
 	var start []string
-	for _, h := range uniq(append(hosts, all...)) {
-		if isTargetKey(h) {
-			continue
-		}
+	for _, h := range scope {
 		if _, ok := s.recordedID(h); !ok {
 			continue
 		}
@@ -263,7 +308,7 @@ func (s *Server) seedStartup() []string {
 	}
 	c.latchMu.Lock()
 	for h := range c.latch {
-		if !strings.HasPrefix(h, "!") {
+		if !strings.HasPrefix(h, "!") && inScope[h] {
 			start = append(start, h)
 		}
 	}
@@ -280,6 +325,9 @@ func (s *Server) startupVerify(ctx context.Context, start []string) {
 	for _, h := range start {
 		if ctx.Err() != nil {
 			return
+		}
+		if !s.chatScope()[h] {
+			continue // no longer a machine chat may run on
 		}
 		snap := s.snapRecord(h)
 		if c.trusted(h, snap.rec, snap.had) {

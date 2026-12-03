@@ -235,6 +235,8 @@ func (s *Server) putChatMachines(w http.ResponseWriter, r *http.Request) {
 	}
 
 	c := s.chat
+	// Identified now, outside the gate: nothing dials under it.
+	s.identifyFirst(r.Context())
 	c.writeGate()
 	defer c.gate.Unlock()
 	a, err := s.authoriseLocked(r.Context(), f, sessionToken(r))
@@ -291,5 +293,10 @@ func (s *Server) putChatMachines(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Printf("chat: %s set the machines chat may run on: %v", f.login, names)
+	// A machine added is identified now, outside the gate; one removed
+	// stopped mattering with the save (chat_restart.go). Open sockets learn
+	// either at once.
+	c.kickVerifier()
+	c.nudgeAll()
 	writeJSON(w, http.StatusOK, s.chatMachinesView())
 }

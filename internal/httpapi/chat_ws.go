@@ -221,12 +221,13 @@ func (k *chatSocket) run() {
 
 // caller builds the agent.Caller of this connection now, and brings the
 // hello frame's approval state up to date with it. Every caller rebuild of
-// the socket goes through here, and so through Server.authorise: the caller
+// the socket goes through here, and so through Server.authoriseGated (never
+// a machine dial, hotfix 0.4.1): the caller
 // and the approval state are one authority, captured under the gate's read
 // side.
 func (k *chatSocket) caller() (agent.Caller, scope, error) {
 	n := k.rebuilds.Add(1)
-	a, err := k.s.authorise(k.ctx, k.facts, k.token)
+	a, err := k.s.authoriseGated(k.ctx, k.facts, k.token)
 	if err != nil {
 		// Unknown is not a change: the command that needed the caller is
 		// refused, and the next rebuild decides.

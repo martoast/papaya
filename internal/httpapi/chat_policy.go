@@ -119,6 +119,8 @@ func (s *Server) chatPolicyBarrier(next http.Handler) http.Handler {
 			writeError(w, http.StatusConflict, errPilotSecondPerson)
 			return
 		}
+		// Identified now, outside the gate: nothing dials under it.
+		s.identifyFirst(r.Context())
 		c.writeGate()
 		defer c.gate.Unlock()
 		if personOnlyChanges[key] && !s.mayChangePolicy(r) {

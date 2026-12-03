@@ -497,7 +497,7 @@ func (m *Manager) CreateThread(ctx context.Context, caller agent.Caller, spec Th
 		return agent.Thread{}, fmt.Errorf("%w: %s", ErrForbidden, msgExpired)
 	}
 	if errors.Is(err, errCommitRefused) {
-		return agent.Thread{}, fmt.Errorf("%w: %s", ErrForbidden, msgPaused)
+		return agent.Thread{}, fmt.Errorf("%w: %s", ErrForbidden, refusedMsg(err))
 	}
 	if m.policyMoved(dctx, caller) {
 		return agent.Thread{}, fmt.Errorf("%w: %s", ErrForbidden, msgPolicyMoved)
