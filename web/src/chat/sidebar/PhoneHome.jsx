@@ -92,6 +92,7 @@ function PhoneRow({ row, now, onOpen, act, openRow, setOpenRow, onMenu, renaming
     if (!b) return
     b.style.transition = animate ? 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)' : 'none'
     b.style.transform = x ? `translateX(${x}px)` : ''
+    li.current?.toggleAttribute('data-swiping', !!x)
   }
   const commit = () => {
     try {
