@@ -266,7 +266,7 @@ func (k *chatSocket) hello() bool {
 // decided.
 func (k *chatSocket) approvalLocked(approval string) bool {
 	k.helloSent, k.approval = true, approval
-	return k.send(HelloFrame{Type: frameHello, Capabilities: chatCapabilities(approval)})
+	return k.send(HelloFrame{Type: frameHello, Capabilities: chatCapabilities(approval, k.c.attachmentsOn())})
 }
 
 // watchApproval rebuilds the caller on a slow ticker, and at once when its
@@ -340,7 +340,7 @@ func (k *chatSocket) handle(raw []byte) bool {
 		// caller is on the team when it is written.
 		return k.sendProtected(k.commandStatus(caller, cmd.ClientID), "", nil, gen)
 	}
-	if nack := unavailable(cmd); nack != nil {
+	if nack := unavailable(cmd, k.c.attachmentsOn()); nack != nil {
 		return k.send(*nack)
 	}
 	return k.enqueue(sc, cmd)

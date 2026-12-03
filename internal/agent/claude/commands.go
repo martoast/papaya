@@ -38,82 +38,126 @@ func (s *session) Initialize(id string, opt agent.LaunchOptions) error {
 	return s.control(id, "initialize", f, nil)
 }
 
-func (s *session) userLine(in agent.TurnInput, priority string) (json.RawMessage, error) {
+// userLine builds a user message: images first as base64 image blocks (PDFs
+// as document blocks), then the text, as verified in 02 section 2.1b. Every
+// attachment with a path on the machine adds a line naming it to the text.
+// redact points at every inline data field, so the runner's log never holds
+// the bytes.
+//
+// The size budget is on the whole serialized line, text and envelope
+// included (12 R5). An inline attachment that also has a path is dropped to
+// its path line when it does not fit; one with no path (an image the hub
+// sends inline only) cannot be dropped, so the message is refused instead,
+// before anything is written.
+func (s *session) userLine(in agent.TurnInput, priority string) (json.RawMessage, []string, error) {
 	if in.MessageID == "" {
-		return nil, fmt.Errorf("claude: a message needs an id")
+		return nil, nil, fmt.Errorf("claude: a message needs an id")
+	}
+	type inline struct {
+		block   map[string]any
+		encoded int // base64 length of the bytes, whether present or a placeholder
+		stub    int // what the line holds for them now
+		path    bool
 	}
 	text := in.Text
-	var blocks []map[string]any
-	inline := 0
+	var blocks []inline
 	for _, a := range in.Attachments {
-		kind := "file"
-		if a.Kind == "image" {
-			kind = "image"
+		kind := agent.AttachFile
+		if a.Kind == agent.AttachImage {
+			kind = agent.AttachImage
 		}
-		text += fmt.Sprintf("\n[Attached %s %q is saved at: %s]", kind, a.Name, a.RemotePath)
-		if len(a.Data) == 0 {
+		if a.RemotePath != "" {
+			text += fmt.Sprintf("\n[Attached %s %q is saved at: %s]", kind, a.Name, a.RemotePath)
+		}
+		var data string
+		var encoded int
+		switch {
+		case len(a.Data) > 0:
+			data = base64.StdEncoding.EncodeToString(a.Data)
+			encoded = len(data)
+		case a.Placeholder != "" && a.Size > 0:
+			data = a.Placeholder
+			encoded = base64.StdEncoding.EncodedLen(int(a.Size))
+		default:
+			if a.RemotePath == "" {
+				return nil, nil, fmt.Errorf("claude: attachment %q has neither bytes nor a path", a.Name)
+			}
 			continue
 		}
-		enc := base64.StdEncoding.EncodeToString(a.Data)
-		if inline+len(enc) > agent.MaxInlineEncodedSize {
-			continue // over the budget: the path line above is all the agent gets
-		}
-		inline += len(enc)
 		typ := "image"
 		if strings.HasPrefix(a.Mime, "application/pdf") {
 			typ = "document"
 		}
-		blocks = append(blocks, map[string]any{"type": typ, "source": map[string]any{"type": "base64", "media_type": a.Mime, "data": enc}})
+		blocks = append(blocks, inline{
+			block:   map[string]any{"type": typ, "source": map[string]any{"type": "base64", "media_type": a.Mime, "data": data}},
+			encoded: encoded, stub: len(data), path: a.RemotePath != "",
+		})
 	}
-	var content any = text
-	if len(blocks) > 0 {
-		content = append(blocks, map[string]any{"type": "text", "text": text})
-	}
-	m := map[string]any{
-		"type": "user", "uuid": in.MessageID, "parent_tool_use_id": nil,
-		"message": map[string]any{"role": "user", "content": content},
-	}
-	if priority != "" {
-		m["priority"] = priority
-	}
-	// The budget is on the whole serialized line, text and envelope included
-	// (12 R5). Drop inline blocks from the end until it fits; each dropped
-	// attachment keeps its path line in the text.
-	line := mustJSON(m)
-	for len(line) > agent.MaxInlineEncodedSize && len(blocks) > 0 {
-		blocks = blocks[:len(blocks)-1]
-		if len(blocks) == 0 {
-			m["message"] = map[string]any{"role": "user", "content": text}
-		} else {
-			m["message"] = map[string]any{"role": "user", "content": append(append([]map[string]any{}, blocks...), map[string]any{"type": "text", "text": text})}
+	build := func() (json.RawMessage, []string, int) {
+		var content any = text
+		var redact []string
+		grow := 0
+		if len(blocks) > 0 {
+			list := make([]map[string]any, 0, len(blocks)+1)
+			for i, b := range blocks {
+				list = append(list, b.block)
+				redact = append(redact, fmt.Sprintf("/message/content/%d/source/data", i))
+				grow += b.encoded - b.stub
+			}
+			// An empty text block is refused by the Messages API: a message
+			// of images alone carries none.
+			if text != "" {
+				list = append(list, map[string]any{"type": "text", "text": text})
+			}
+			content = list
 		}
-		line = mustJSON(m)
+		m := map[string]any{
+			"type": "user", "uuid": in.MessageID, "parent_tool_use_id": nil,
+			"message": map[string]any{"role": "user", "content": content},
+		}
+		if priority != "" {
+			m["priority"] = priority
+		}
+		line := mustJSON(m)
+		return line, redact, len(line) + grow
 	}
-	if len(line) > agent.MaxInlineEncodedSize {
+	line, redact, size := build()
+	for size > agent.MaxInlineEncodedSize && len(blocks) > 0 {
+		last := blocks[len(blocks)-1]
+		if !last.path {
+			return nil, nil, fmt.Errorf("claude: the images of this message are %d bytes encoded, over the %d limit; send fewer or smaller images",
+				size, agent.MaxInlineEncodedSize)
+		}
+		// Over the budget: the path line already in the text is all the
+		// agent gets of this one.
+		blocks = blocks[:len(blocks)-1]
+		line, redact, size = build()
+	}
+	if size > agent.MaxInlineEncodedSize {
 		// the text and the path lines alone are over the budget: refuse, so the
 		// caller rejects the message before anything is written
-		return nil, fmt.Errorf("claude: the message is %d bytes, over the %d limit", len(line), agent.MaxInlineEncodedSize)
+		return nil, nil, fmt.Errorf("claude: the message is %d bytes, over the %d limit", size, agent.MaxInlineEncodedSize)
 	}
-	return line, nil
+	return line, redact, nil
 }
 
 // StartTurn sends a user message that opens a turn.
 func (s *session) StartTurn(in agent.TurnInput) error {
-	line, err := s.userLine(in, "")
+	line, redact, err := s.userLine(in, "")
 	if err != nil {
 		return err
 	}
-	return s.w.Write(in.MessageID, line, nil)
+	return s.w.Write(in.MessageID, line, redact)
 }
 
 // Steer sends a message into the running turn. "next" lets tool calls in
 // flight finish; "now" would cancel them.
 func (s *session) Steer(in agent.TurnInput) error {
-	line, err := s.userLine(in, "next")
+	line, redact, err := s.userLine(in, "next")
 	if err != nil {
 		return err
 	}
-	return s.w.Write(in.MessageID, line, nil)
+	return s.w.Write(in.MessageID, line, redact)
 }
 
 func (s *session) Interrupt(id string) error { return s.control(id, "interrupt", nil, nil) }

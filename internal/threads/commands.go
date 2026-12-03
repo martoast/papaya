@@ -322,9 +322,6 @@ func (a *actor) decide(c cmdMsg, b *batch) agent.Ack {
 // 3.5). The run, its message and the line for the agent are one batch.
 func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 	cmd := c.cmd
-	if len(cmd.Attachments) > 0 {
-		return nack(cmd, CodeInvalid, "attachments are not available yet")
-	}
 	// Using a thread that runs with full access is authority-bearing (12 T1):
 	// a worker machine, an agent or an expired session may not, and is
 	// refused before anything is written.
@@ -337,6 +334,8 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 	ack := agent.Ack{OK: true}
 	switch {
 	// A retired process gets nothing more: a steer for it becomes the next run.
+	case active != "" && cmd.Mode == agent.SendSteer && !a.retiredRunning() && len(cmd.Attachments) > 0:
+		return nack(cmd, CodeInvalid, "attachments cannot be sent into a running turn yet; send the message without steering to queue it")
 	case active != "" && cmd.Mode == agent.SendSteer && !a.retiredRunning():
 		msgID := a.m.cfg.NewID("m")
 		payload, err := marshal(agent.UserMessage{Text: cmd.Text, Intent: agent.IntentSteer, Steer: agent.SteerPending, Sender: sender})
@@ -361,11 +360,17 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 		if err != nil {
 			return nack(cmd, CodeInvalid, err.Error())
 		}
+		if refused := a.withAttachments(c, b, itemID); refused != nil {
+			return *refused
+		}
 		ack.RunID, ack.ItemID = runID, itemID
 	default:
 		runID, itemID, err := b.addRun(agent.RunQueued, 0, cmd.Text, sender, sm, agent.IntentTurn, b.decider())
 		if err != nil {
 			return nack(cmd, CodeInvalid, err.Error())
+		}
+		if refused := a.withAttachments(c, b, itemID); refused != nil {
+			return *refused
 		}
 		if err := b.startRun(b.runs[runID]); err != nil {
 			return nack(cmd, CodeBusy, err.Error())
@@ -406,6 +411,25 @@ func (a *actor) decideSettle(c cmdMsg, b *batch) agent.Ack {
 	}
 	b.audit = append(b.audit, auditOf(c.caller, a.thread, b.now, cmd.Type, a.id))
 	return agent.Ack{OK: true}
+}
+
+// withAttachments decides the attachments of message.send c for its user
+// item itemID in b: the item lists them and b claims them. nil when the
+// message has none or they are accepted.
+func (a *actor) withAttachments(c cmdMsg, b *batch, itemID string) *agent.Ack {
+	if len(c.cmd.Attachments) == 0 {
+		return nil
+	}
+	refs, claims, refused := a.attachmentsOf(c, itemID)
+	if refused != nil {
+		return refused
+	}
+	if err := b.attachTo(itemID, refs); err != nil {
+		ack := nack(c.cmd, CodeInvalid, err.Error())
+		return &ack
+	}
+	b.claims = append(b.claims, claims...)
+	return nil
 }
 
 // decideInterrupt asks the agent to stop the active run. The run ends when

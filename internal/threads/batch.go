@@ -88,7 +88,8 @@ type batch struct {
 	seen   map[entity]bool
 
 	outbox  []store.OutboxEntry
-	states  []store.OutboxState // changes of existing outbox rows, committed with the rest
+	states  []store.OutboxState     // changes of existing outbox rows, committed with the rest
+	claims  []store.AttachmentClaim // uploads a message of this batch refers to (attachments.go)
 	audit   []store.AuditEntry
 	expect  []string       // requests that must still be undecided (12 T6)
 	expProc string         // the process every expected request must belong to
@@ -719,7 +720,12 @@ func (b *batch) startRun(run agent.Run) error {
 	dec := run.Decider
 	b.rowAuth = &dec
 	err = b.write(kindTurn, "", func() error {
-		return b.a.sess.StartTurn(agent.TurnInput{RunID: run.ID, MessageID: msgOfItem(b.a.id, run.UserItemID), Text: um.Text})
+		msgID := msgOfItem(b.a.id, run.UserItemID)
+		atts, err := b.a.sentAttachments(msgID, um.Attachments, b.claims)
+		if err != nil {
+			return err
+		}
+		return b.a.sess.StartTurn(agent.TurnInput{RunID: run.ID, MessageID: msgID, Text: um.Text, Attachments: atts})
 	})
 	b.rowAuth = nil
 	if err != nil {
@@ -860,7 +866,7 @@ func (a *actor) commit(b *batch) error {
 	sb := store.Batch{
 		ThreadPatch: patch, Outbox: b.outbox, Audit: b.audit,
 		ExpectPending: b.expect, ExpectProc: b.expProc, Receipt: b.receipt, OutboxStates: b.states,
-		ExpectPolicy: b.policy, NotAfter: b.notAfter,
+		ExpectPolicy: b.policy, NotAfter: b.notAfter, Attachments: b.claims,
 	}
 	for _, e := range b.order {
 		var payload any
@@ -896,7 +902,7 @@ func (a *actor) commit(b *batch) error {
 		sb.Events = append(sb.Events, agent.Event{ThreadID: a.id, Kind: agent.EventThread, Payload: raw, At: b.now})
 	}
 	if len(sb.Events) == 0 && len(sb.Outbox) == 0 && len(sb.Audit) == 0 && len(sb.OutboxStates) == 0 &&
-		sb.Receipt == nil && sb.ThreadPatch == nil {
+		sb.Receipt == nil && sb.ThreadPatch == nil && len(sb.Attachments) == 0 {
 		a.adoptMode(b.mode)
 		a.publishStreams(b.streams)
 		if b.advance != nil {

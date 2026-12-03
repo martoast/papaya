@@ -3,7 +3,10 @@ package threads
 import (
 	"context"
 	"errors"
+	"io"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -153,5 +156,84 @@ func TestDeleteMeetsAQuarantineOutsideTheGate(t *testing.T) {
 	}
 	if _, err := h.st.GetThread(context.Background(), th.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("the thread is still stored: %v", err)
+	}
+}
+
+// fakeAttachDir is an Attachments with only the machine's directory: what a
+// launch asks of it. The directory call records whether it was made with a
+// context marked as holding the gate.
+type fakeAttachDir struct {
+	mu        sync.Mutex
+	dirs      int
+	underGate int
+}
+
+func (f *fakeAttachDir) Open(string) (io.ReadCloser, error) { return nil, errors.New("no files here") }
+
+func (f *fakeAttachDir) RemoteDir(ctx context.Context, _ runner.Target, threadID string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.dirs++
+	if runner.GateHeld(ctx) {
+		f.underGate++
+		return "", runner.ErrAcquireUnderGate
+	}
+	return "/state/attachments/" + threadID, nil
+}
+
+func (f *fakeAttachDir) Place(context.Context, runner.Target, string, string, int64, io.Reader) error {
+	return errors.New("no files here")
+}
+
+func (f *fakeAttachDir) Unplace(context.Context, runner.Target, string, string) error { return nil }
+
+// The thread's attachments directory is added to every launch, the one that
+// resumes the thread after an idle close included, and the launch spec
+// rebuilt with it keeps the idle grace the hub gives the runner (release
+// 0.4: chat-core-b12's launch flag on chat-core-b11's idle close). The
+// directory is made with no gate held.
+func TestEveryLaunchGetsTheAttachmentsDirAndTheIdleGrace(t *testing.T) {
+	h := idleHarness(t)
+	g := &fakeDispatchGate{}
+	rr := newRetargetRunner(h.r, g)
+	att := &fakeAttachDir{}
+	h.m.Close()
+	h.dispatchGate = g.admit
+	m := New(Config{
+		Store: h.st, Adapters: map[string]agent.Adapter{agent.KindClaude: h.adapter}, Runners: gateRunner{rr},
+		Now: func() int64 { return testNow + h.clock.Load() }, NewID: h.newID,
+		Backoff:        func(int) time.Duration { return h.backoff },
+		NewTimer:       h.timers.newTimer,
+		DispatchGate:   h.dispatchGate,
+		IdleCloseAfter: h.idleClose,
+		Attachments:    att,
+	})
+	h.t.Cleanup(m.Close)
+	h.m = m
+
+	th := idleThread(t, h)
+	closeIdle(t, h, th.ID, 1)
+	h.send(th.ID, "again")
+	h.waitIdle(th.ID, 2)
+
+	h.r.mu.Lock()
+	specs := slices.Clone(h.r.specs)
+	h.r.mu.Unlock()
+	if len(specs) != 2 {
+		t.Fatalf("%d launches, want 2 (the first and the resume)", len(specs))
+	}
+	want := "--add-dir /state/attachments/" + th.ID
+	for i, sp := range specs {
+		if !strings.Contains(strings.Join(sp.Argv, " "), want) {
+			t.Fatalf("launch %d has no %q: %q", i+1, want, sp.Argv)
+		}
+		if sp.IdleCloseSec != idleGraceSec {
+			t.Fatalf("launch %d: idle grace %d s, want %d s", i+1, sp.IdleCloseSec, idleGraceSec)
+		}
+	}
+	att.mu.Lock()
+	defer att.mu.Unlock()
+	if att.dirs != 2 || att.underGate != 0 {
+		t.Fatalf("directory made %d times (%d under the gate), want 2 (0)", att.dirs, att.underGate)
 	}
 }

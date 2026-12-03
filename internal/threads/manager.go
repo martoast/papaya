@@ -144,6 +144,19 @@ type Config struct {
 	// leaves the store (delete.go). It must be safe to repeat, and must not
 	// wait on the manager.
 	ReleaseThread func(ctx context.Context, t agent.Thread) error
+	// RemoveAttachments, when set, removes the hub's stored attachments of a
+	// thread being deleted (their records and files), after its agent is
+	// stopped and its runner state (with the machine's attachments
+	// directory) removed, before the thread leaves the store (delete.go). It
+	// must be safe to repeat. A failure is audited and does not stop the
+	// deletion: the store's DeleteThread removes the records anyway, and
+	// the hub's sweeper removes stored files that have no record.
+	RemoveAttachments func(ctx context.Context, threadID string) error
+	// Attachments carries the attachments of messages to their agents
+	// (attachments.go): the hub's stored bytes and the thread's machine.
+	// Nil: a message with attachments is refused, and agents are launched
+	// without an attachments directory.
+	Attachments Attachments
 }
 
 // DispatchInfo is what the dispatch gate is asked about: one outbox row at
@@ -460,6 +473,15 @@ func (m *Manager) Do(ctx context.Context, caller agent.Caller, cmd agent.ClientC
 		}
 		threadID = req.ThreadID
 	}
+	// Preparing attachments may reach the machine: it happens here, on the
+	// caller's goroutine, never in the actor.
+	var prep *sendPrep
+	if cmd.Type == agent.CmdMessageSend && len(cmd.Attachments) > 0 {
+		var refused *agent.Ack
+		if prep, refused = m.prepareSend(ctx, caller, cmd); refused != nil {
+			return *refused
+		}
+	}
 	// One retry: an actor that ended itself after a store failure is replaced
 	// by a fresh one that replays the log (see actor.fail).
 	for attempt := 0; attempt < 2; attempt++ {
@@ -472,7 +494,7 @@ func (m *Manager) Do(ctx context.Context, caller agent.Caller, cmd agent.ClientC
 		}
 		reply := make(chan agent.Ack, 1)
 		select {
-		case a.cmds <- cmdMsg{caller: caller, cmd: cmd, reply: reply}:
+		case a.cmds <- cmdMsg{caller: caller, cmd: cmd, reply: reply, prep: prep}:
 		case <-a.done:
 			continue
 		case <-ctx.Done():

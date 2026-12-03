@@ -21,7 +21,7 @@ import (
 	"github.com/martoast/papaya/internal/agent"
 )
 
-const currentSchemaVersion = 4
+const currentSchemaVersion = 5
 
 // SQLite implements Store backed by a single WAL-mode SQLite file using the
 // pure-Go modernc.org/sqlite driver (docs/chat/03-data-model.md §3.2,
@@ -631,6 +631,18 @@ UPDATE threads SET
 		ORDER BY r.completed_at DESC, r.ordinal DESC LIMIT 1), 0);
 `
 
+// schemaV5 adds what an attachment needs to be checked and claimed: the
+// declared media type (Mime is the sniffed one), the hash of the stored
+// bytes, and the message and client id that claimed it (AttachmentClaim).
+const schemaV5 = `
+ALTER TABLE attachments ADD COLUMN declared_mime TEXT NOT NULL DEFAULT '';
+ALTER TABLE attachments ADD COLUMN sha256 TEXT NOT NULL DEFAULT '';
+ALTER TABLE attachments ADD COLUMN message_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE attachments ADD COLUMN client_id TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS idx_attachments_thread ON attachments(thread_id, created_at, id);
+CREATE INDEX IF NOT EXISTS idx_attachments_unclaimed ON attachments(message_id, created_at, id);
+`
+
 func migrate(db *sql.DB) error {
 	tx, err := db.Begin()
 	if err != nil {
@@ -676,6 +688,16 @@ func migrate(db *sql.DB) error {
 		// the agent process last seen running. Forward only.
 		if _, err := tx.Exec(schemaV4); err != nil {
 			return fmt.Errorf("migrate to v4: %w", err)
+		}
+	}
+	if version < 5 {
+		// v5: attachment checks and claims (chat-core-b12, written as its
+		// v4 in parallel with the v4 above; renumbered when both were
+		// merged, release-0.4). An attachment stored before has no claim and
+		// no hash; none was ever sent (the feature did not exist), so the
+		// sweeper removing it loses nothing.
+		if _, err := tx.Exec(schemaV5); err != nil {
+			return fmt.Errorf("migrate to v5: %w", err)
 		}
 	}
 	if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", currentSchemaVersion)); err != nil {
@@ -1267,6 +1289,25 @@ func (s *SQLite) CommitBatch(ctx context.Context, threadID string, b Batch) ([]a
 		}
 		if err != nil {
 			return nil, err
+		}
+	}
+
+	// Claim the message's attachments inside this transaction: an upload is
+	// either swept or referred to, never both, and never by two messages
+	// (unless the same command is resent).
+	for _, c := range b.Attachments {
+		if c.ID == "" || c.MessageID == "" || c.Owner == "" {
+			return nil, fmt.Errorf("%w: incomplete attachment claim", ErrConflict)
+		}
+		res, err := tx.ExecContext(ctx, `
+			UPDATE attachments SET message_id = ?, client_id = ?, remote_path = ?, sent = 1
+			WHERE id = ? AND thread_id = ? AND owner = ? AND (message_id = '' OR (client_id != '' AND client_id = ?))`,
+			c.MessageID, c.ClientID, c.RemotePath, c.ID, threadID, c.Owner, c.ClientID)
+		if err != nil {
+			return nil, err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			return nil, fmt.Errorf("%w: attachment %s cannot be claimed", ErrConflict, c.ID)
 		}
 	}
 
@@ -2272,10 +2313,10 @@ func (s *SQLite) CreateAttachment(ctx context.Context, a agent.Attachment) error
 	_, err := s.writer.ExecContext(ctx, `
 		INSERT INTO attachments (
 			id, thread_id, owner, name, mime, size, kind, inline_flag,
-			path, remote_path, sent, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			path, remote_path, sent, created_at, declared_mime, sha256, message_id, client_id
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		a.ID, a.ThreadID, a.Owner, a.Name, a.Mime, a.Size, a.Kind, boolToInt(a.Inline),
-		a.Path, a.RemotePath, boolToInt(a.Sent), a.CreatedAt,
+		a.Path, a.RemotePath, boolToInt(a.Sent), a.CreatedAt, a.DeclaredMime, a.SHA256, a.MessageID, a.ClientID,
 	)
 	if isConstraintErr(err) {
 		return ErrConflict
@@ -2283,26 +2324,88 @@ func (s *SQLite) CreateAttachment(ctx context.Context, a agent.Attachment) error
 	return err
 }
 
-func (s *SQLite) GetAttachment(ctx context.Context, id string) (agent.Attachment, error) {
+const attachmentCols = `id, thread_id, owner, name, mime, size, kind, inline_flag,
+	path, remote_path, sent, created_at, declared_mime, sha256, message_id, client_id`
+
+func scanAttachment(r rowScanner) (agent.Attachment, error) {
 	var a agent.Attachment
 	var inlineFlag, sent int
-	err := s.reader.QueryRowContext(ctx, `
-		SELECT id, thread_id, owner, name, mime, size, kind, inline_flag,
-		       path, remote_path, sent, created_at
-		FROM attachments WHERE id = ?`, id,
-	).Scan(
+	err := r.Scan(
 		&a.ID, &a.ThreadID, &a.Owner, &a.Name, &a.Mime, &a.Size, &a.Kind, &inlineFlag,
-		&a.Path, &a.RemotePath, &sent, &a.CreatedAt,
+		&a.Path, &a.RemotePath, &sent, &a.CreatedAt, &a.DeclaredMime, &a.SHA256, &a.MessageID, &a.ClientID,
 	)
+	a.Inline = inlineFlag != 0
+	a.Sent = sent != 0
+	return a, err
+}
+
+func (s *SQLite) GetAttachment(ctx context.Context, id string) (agent.Attachment, error) {
+	a, err := scanAttachment(s.reader.QueryRowContext(ctx, `SELECT `+attachmentCols+` FROM attachments WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return agent.Attachment{}, ErrNotFound
 	}
 	if err != nil {
 		return agent.Attachment{}, err
 	}
-	a.Inline = inlineFlag != 0
-	a.Sent = sent != 0
 	return a, nil
+}
+
+func (s *SQLite) ListAttachments(ctx context.Context, f AttachmentFilter) ([]agent.Attachment, error) {
+	q := `SELECT ` + attachmentCols + ` FROM attachments WHERE 1 = 1`
+	var args []any
+	if f.ThreadID != "" {
+		q += ` AND thread_id = ?`
+		args = append(args, f.ThreadID)
+	}
+	if f.UnclaimedBefore != 0 {
+		q += ` AND message_id = '' AND created_at < ?`
+		args = append(args, f.UnclaimedBefore)
+	}
+	q += ` ORDER BY created_at, id`
+	rows, err := s.reader.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []agent.Attachment
+	for rows.Next() {
+		a, err := scanAttachment(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+func (s *SQLite) DeleteAttachment(ctx context.Context, id string, unclaimedOnly bool) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	q := `DELETE FROM attachments WHERE id = ?`
+	if unclaimedOnly {
+		q += ` AND message_id = ''`
+	}
+	res, err := s.writer.ExecContext(ctx, q, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		return nil
+	}
+	var exists int
+	if err := s.writer.QueryRowContext(ctx, `SELECT 1 FROM attachments WHERE id = ?`, id).Scan(&exists); errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	} else if err != nil {
+		return err
+	}
+	return fmt.Errorf("%w: attachment %s is referred to by a message", ErrConflict, id)
+}
+
+func (s *SQLite) AttachmentBytes(ctx context.Context, threadID string) (thread, total int64, err error) {
+	err = s.reader.QueryRowContext(ctx,
+		`SELECT COALESCE(SUM(CASE WHEN thread_id = ? THEN size ELSE 0 END), 0), COALESCE(SUM(size), 0) FROM attachments`,
+		threadID).Scan(&thread, &total)
+	return thread, total, err
 }
 
 func (s *SQLite) MarkAttachmentSent(ctx context.Context, id, remotePath string) error {

@@ -494,6 +494,19 @@ func (s *Store) CommitBatch(_ context.Context, threadID string, b store.Batch) (
 		}
 	}
 
+	// The attachment claims (store.Batch.Attachments), checked against the
+	// store as it is before the batch.
+	claimed := make([]agent.Attachment, 0, len(b.Attachments))
+	for _, c := range b.Attachments {
+		a, ok := s.attachments[c.ID]
+		if c.ID == "" || c.MessageID == "" || c.Owner == "" || !ok || a.ThreadID != threadID || a.Owner != c.Owner ||
+			(a.MessageID != "" && (a.ClientID == "" || a.ClientID != c.ClientID)) {
+			return nil, fmt.Errorf("%w: attachment %q cannot be claimed", store.ErrConflict, c.ID)
+		}
+		a.MessageID, a.ClientID, a.RemotePath, a.Sent = c.MessageID, c.ClientID, c.RemotePath, true
+		claimed = append(claimed, a)
+	}
+
 	// The deadline again, after every check of the batch and immediately
 	// before it is applied, as the SQLite store does before its commit: the
 	// last point at which the batch can still be refused whole. The apply
@@ -505,6 +518,9 @@ func (s *Store) CommitBatch(_ context.Context, threadID string, b store.Batch) (
 	}
 
 	// Everything is valid: apply.
+	for _, a := range claimed {
+		s.attachments[a.ID] = a
+	}
 	for _, it := range items {
 		s.items[it.ID] = it
 	}
@@ -1134,6 +1150,57 @@ func (s *Store) MarkAttachmentSent(_ context.Context, id, remotePath string) err
 	a.Sent, a.RemotePath = true, remotePath
 	s.attachments[id] = a
 	return nil
+}
+
+// ListAttachments implements store.Store.
+func (s *Store) ListAttachments(_ context.Context, f store.AttachmentFilter) ([]agent.Attachment, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []agent.Attachment
+	for _, a := range s.attachments {
+		if f.ThreadID != "" && a.ThreadID != f.ThreadID {
+			continue
+		}
+		if f.UnclaimedBefore != 0 && (a.MessageID != "" || a.CreatedAt >= f.UnclaimedBefore) {
+			continue
+		}
+		out = append(out, a)
+	}
+	slices.SortFunc(out, func(x, y agent.Attachment) int {
+		if c := cmp.Compare(x.CreatedAt, y.CreatedAt); c != 0 {
+			return c
+		}
+		return cmp.Compare(x.ID, y.ID)
+	})
+	return out, nil
+}
+
+// DeleteAttachment implements store.Store.
+func (s *Store) DeleteAttachment(_ context.Context, id string, unclaimedOnly bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a, ok := s.attachments[id]
+	if !ok {
+		return notFound("attachment", id)
+	}
+	if unclaimedOnly && a.MessageID != "" {
+		return fmt.Errorf("%w: attachment %q is referred to by a message", store.ErrConflict, id)
+	}
+	delete(s.attachments, id)
+	return nil
+}
+
+// AttachmentBytes implements store.Store.
+func (s *Store) AttachmentBytes(_ context.Context, threadID string) (thread, total int64, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, a := range s.attachments {
+		total += a.Size
+		if a.ThreadID == threadID {
+			thread += a.Size
+		}
+	}
+	return thread, total, nil
 }
 
 // --- Agent messages ---

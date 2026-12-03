@@ -1025,17 +1025,14 @@ func (c *SSHClient) Stop(ctx context.Context, t Target, threadID string, force b
 	return nil
 }
 
-// RemoveState removes the per-thread state directory on t.
+// RemoveState removes the per-thread state directory on t, and the
+// thread's attachments directory with it (attachments.go).
 func (c *SSHClient) RemoveState(ctx context.Context, t Target, threadID string) error {
 	if err := validateThreadID(threadID); err != nil {
 		return err
 	}
-	stateBase := c.cfg.StateDir
-	if stateBase == "" {
-		stateBase = defaultRemoteState
-	}
-	threadDir := stateBase + "/threads/" + threadID
-	cmd := "rm -rf " + remotePathExpr(threadDir)
+	threadDir := c.stateBase() + "/threads/" + threadID
+	cmd := "rm -rf " + remotePathExpr(threadDir) + " " + remotePathExpr(c.attachmentDirOf(threadID))
 	_, stderr, err := c.execCapture(ctx, t, cmd, nil)
 	if err != nil {
 		return fmt.Errorf("runner: remove state %s: %w (%s)", threadID, err, strings.TrimSpace(string(stderr)))

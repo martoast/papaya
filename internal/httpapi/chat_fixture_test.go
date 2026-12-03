@@ -28,6 +28,7 @@ import (
 
 	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/agent/claude"
+	"github.com/martoast/papaya/internal/attach"
 	"github.com/martoast/papaya/internal/httpapi"
 	"github.com/martoast/papaya/internal/setup"
 	"github.com/martoast/papaya/internal/sshx"
@@ -124,6 +125,11 @@ type chatFix struct {
 	capsTickers chan chan time.Time
 	// verifyTicks ticks the chat's periodic re-verification of the machines.
 	verifyTicks chan time.Time
+	// machine is where the manager places attached files (opts.attachments);
+	// attachDir the hub's attachments directory; sweepTicks ticks the sweeper.
+	machine    *fakeMachine
+	attachDir  *attach.Dir
+	sweepTicks chan time.Time
 
 	mu      sync.Mutex
 	servers map[ident]*httptest.Server
@@ -164,6 +170,11 @@ type fixOpts struct {
 	// machines gives the manager the hub's state of its machines
 	// (Chat.MachineState), as internal/chatwire does.
 	machines bool
+	// attachments gives the hub an attachments directory and the manager a
+	// fake machine to place files on (chat_attach_test.go).
+	attachments bool
+	// gate, when set, is the manager's dispatch gate.
+	gate func(threads.DispatchInfo) (bool, string)
 }
 
 // fakeIdentify is the tailnet's answer for each host Papaya dials: a node
@@ -406,6 +417,7 @@ func newChatFix(t *testing.T, o fixOpts) *chatFix {
 		tickers:     make(chan chan time.Time, 64),
 		capsTickers: make(chan chan time.Time, 64),
 		verifyTicks: make(chan time.Time),
+		sweepTicks:  make(chan time.Time),
 		servers:     map[ident]*httptest.Server{},
 		admins:      admins,
 	}
@@ -425,7 +437,26 @@ func newChatFix(t *testing.T, o fixOpts) *chatFix {
 // settings and state directory: what a hub process does when it starts.
 func (f *chatFix) start() {
 	o := f.opts
+	var placer threads.Attachments
+	if o.attachments {
+		dir, err := attach.OpenDir(filepath.Join(f.stateDir, "attachments"))
+		require.NoError(f.t, err)
+		f.attachDir = dir
+		if f.machine == nil {
+			f.machine = &fakeMachine{files: map[string][]byte{}}
+		}
+		f.machine.dir = dir
+		placer = f.machine
+	}
+	var gate func(context.Context, threads.DispatchInfo) (func(), bool, string)
+	if o.gate != nil {
+		gate = func(_ context.Context, d threads.DispatchInfo) (func(), bool, string) {
+			ok, reason := o.gate(d)
+			return func() {}, ok, reason
+		}
+	}
 	cfg := threads.Config{
+		Attachments: placer, DispatchGate: gate,
 		Store: f.db, Adapters: map[string]agent.Adapter{agent.KindClaude: claude.Adapter{}}, Runners: f.runners,
 		Now:     func() int64 { return f.clock.Now().UnixMilli() },
 		NewID:   func(p string) string { return fmt.Sprintf("%s-%04d", p, f.ids.Add(1)) },
@@ -436,6 +467,8 @@ func (f *chatFix) start() {
 		CommitGate: func(ctx context.Context) (func(), bool) { return f.chat.CommitGate(ctx) },
 		// And the release of a deleted thread's account claim.
 		ReleaseThread: func(ctx context.Context, t agent.Thread) error { return f.chat.ReleaseThread(ctx, t) },
+		// And the removal of its stored attachments.
+		RemoveAttachments: func(ctx context.Context, threadID string) error { return f.chat.RemoveThreadAttachments(ctx, threadID) },
 	}
 	if o.machines {
 		cfg.Machine = func(key string) threads.MachineState { return f.chat.MachineState(key) }
@@ -470,7 +503,9 @@ func (f *chatFix) start() {
 			return manualTicker{c}
 		},
 		SocketQueueFrames: o.queueFrames, SocketQueueBytes: o.queueBytes,
-		ChatMachines: o.chatCeiling,
+		ChatMachines:   o.chatCeiling,
+		Attachments:    f.attachDir,
+		NewSweepTicker: func(time.Duration) httpapi.Ticker { return manualTicker{f.sweepTicks} },
 	})
 	if !o.onePerson {
 		httpapi.AllowManyPeople(f.chat)

@@ -90,6 +90,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -107,6 +108,8 @@ type cmdMsg struct {
 	caller agent.Caller
 	cmd    agent.ClientCommand
 	reply  chan agent.Ack
+	// prep: what Manager.Do prepared for a message with attachments.
+	prep *sendPrep
 }
 
 // machineMsg is the hub's state of the thread's machine
@@ -136,6 +139,12 @@ type sendJob struct {
 	link int64
 	row  store.OutboxEntry
 	proc string
+	// For a message with attachments (attachments.go): the images whose
+	// bytes go into the line, and the files placed on the machine first,
+	// at target.
+	inline []inlineRef
+	files  []fileRef
+	target runner.Target
 }
 
 type sendResult struct {
@@ -200,6 +209,10 @@ type connJob struct {
 	// Its stored authorisation is what the dispatch gate judges the launch
 	// by (provision). Set exactly when start is.
 	launch store.OutboxEntry
+	// launchThread and launchOpt are what spec was built from, so provision
+	// can build it again with the thread's attachments directory added.
+	launchThread agent.Thread
+	launchOpt    agent.LaunchOptions
 }
 
 // link is one attached runner connection with its reader and sender.
@@ -752,7 +765,7 @@ func (a *actor) connect() {
 		// once it has passed (idle.go): the runner's own wait after the hint
 		// is only a grace for a line produced right then.
 		spec.IdleCloseSec = idleGraceSec
-		job.spec = spec
+		job.spec, job.launchThread, job.launchOpt = spec, lt, opt
 		a.startAsked, a.launchMode = true, lt.PermMode
 	}
 	a.launch(job)
@@ -898,6 +911,28 @@ func (a *actor) provision(job connJob) (refused string, err error) {
 	defer lease.Close()
 	if _, err := lease.EnsureBinary(a.ctx); err != nil {
 		return "", &provisionError{fmt.Errorf("prepare runner: %w", err)}
+	}
+	// The agent may read the files attached to its messages: its private
+	// attachments directory is made now and added to what it may read. A
+	// machine where it cannot be made still gets its agent; a file attached
+	// later is refused at send, with the reason. Made at every launch, so
+	// the process that resumes a thread after an idle close gets it too.
+	// No gate is held here: RemoteDir acquires its own checked transport
+	// (it may quarantine), like the lease above, before question 2.
+	if att := a.m.cfg.Attachments; att != nil {
+		if dir, err := att.RemoteDir(a.ctx, t, a.id); err != nil {
+			a.m.cfg.Logf("threads: thread %s: attachments directory: %v", a.id, err)
+		} else {
+			opt := job.launchOpt
+			opt.AddDirs = append(slices.Clone(opt.AddDirs), dir)
+			spec, err := a.adapter.LaunchSpec(job.launchThread, opt)
+			if err != nil {
+				return "", &provisionError{fmt.Errorf("launch spec: %w", err)}
+			}
+			// The rebuilt spec keeps the idle grace connect gave it (idle.go).
+			spec.IdleCloseSec = job.spec.IdleCloseSec
+			job.spec = spec
+		}
 	}
 	release, refused = ask()
 	if refused != "" {
@@ -1116,6 +1151,57 @@ func (a *actor) installLink(conn runner.Conn) {
 func (a *actor) dispatch(ctx context.Context, l *link, job sendJob) (res sendResult, live bool) {
 	res = sendResult{link: l.id, row: job.row, proc: job.proc}
 	after := a.m.afterHandoff
+	line := job.row.Line
+	if len(job.inline) > 0 {
+		// The images' bytes go into the line only here, on their way out:
+		// the stored row never holds them (attachments.go).
+		full, err := inflate(line, job.inline, a.m.cfg.Attachments)
+		if err != nil {
+			res.refused = reasonAttachPrefix + "an image " + err.Error()
+			return res, true
+		}
+		line = full
+	}
+	var placed []string
+	if len(job.files) > 0 {
+		// The files are placed before the line is written, so the agent
+		// finds them when it reads the message. The gate is asked first, so
+		// a message it refuses places nothing; it is not held through the
+		// copy, and is asked again below and held through the write.
+		if gate := a.m.cfg.DispatchGate; gate != nil {
+			release, ok, reason := gate(ctx, dispatchInfo(l.machine, job.row))
+			if !ok {
+				if after != nil {
+					after(job.row.ID, false)
+				}
+				res.refused = cmp.Or(reason, reasonUntrusted)
+				return res, true
+			}
+			release()
+		}
+		var err error
+		placed, err = placeFiles(ctx, a.m.cfg.Attachments, job.target, a.id, job.files)
+		switch {
+		case err == nil:
+		case errors.Is(err, errAttachChanged), errors.Is(err, errAttachMissing), errors.Is(err, runner.ErrUnsafeDestination):
+			a.unplace(job.target, placed)
+			res.refused = reasonAttachPrefix + err.Error()
+			return res, true
+		default:
+			// The machine could not be reached or the copy broke off: tried
+			// again like a failed write, placing the files afresh.
+			a.unplace(job.target, placed)
+			res.err = fmt.Errorf("place attachments: %w", err)
+			return res, true
+		}
+		defer func() {
+			// Not written after all (refused, withheld, or the link went):
+			// a message that is not sent leaves no file on the machine.
+			if res.refused != "" || res.withheld || !live {
+				a.unplace(job.target, placed)
+			}
+		}()
+	}
 	if gate := a.m.cfg.DispatchGate; gate != nil {
 		// The row's own stored authorisation goes with the question
 		// (12 T7): a revocation since its decision refuses it here.
@@ -1143,7 +1229,7 @@ func (a *actor) dispatch(ctx context.Context, l *link, job sendJob) (res sendRes
 		// Under the gate: Conn.Write sends on the attachment's own channel
 		// and acquires nothing; the mark makes any acquisition refuse
 		// rather than wait for a quarantine (provision, lock order).
-		res.seq, res.err = l.conn.Write(runner.WithGateHeld(ctx), job.proc, job.row.ID, job.row.Line, job.row.Redact)
+		res.seq, res.err = l.conn.Write(runner.WithGateHeld(ctx), job.proc, job.row.ID, line, job.row.Redact)
 	}
 	return res, true
 }
@@ -1829,8 +1915,22 @@ func (a *actor) pump() {
 				continue // the turn now waits for the change, which goes first
 			}
 		}
+		job := sendJob{link: a.link.id, row: *next, proc: a.proc, target: runner.Target{Host: a.thread.Machine, User: a.thread.SSHUser}}
+		inl, files, problem, err := a.rowAttachments(*next)
+		if err != nil {
+			a.fail(err)
+			return
+		}
+		if problem != "" {
+			if err := a.refuseDispatch(*next, problem); err != nil {
+				a.fail(err)
+				return
+			}
+			continue
+		}
+		job.inline, job.files = inl, files
 		a.inflight = next
-		a.link.jobs <- sendJob{link: a.link.id, row: *next, proc: a.proc}
+		a.link.jobs <- job
 		return
 	}
 }
@@ -2034,7 +2134,11 @@ func (a *actor) refuseDispatch(row store.OutboxEntry, reason string) error {
 		what = "A line for the agent"
 	}
 	next := " New commands work again once the machine is verified."
-	if reason != reasonUntrusted {
+	switch {
+	case reason == reasonUntrusted:
+	case strings.HasPrefix(reason, reasonAttachPrefix):
+		next = " Attach the files again and send it again."
+	default:
 		next = " Send it again from a device with an active session."
 	}
 	b.putItem(b.notice(noticeID(a.id, "untrusted", row.ID), b.managerPos(), "warn", what+" was not sent: "+reason+"."+next))

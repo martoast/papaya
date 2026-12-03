@@ -16,7 +16,10 @@ package threads
 //     process that does not end, does not block the deletion: it is recorded
 //     in the audit trail as unresolved.
 //  3. The runner's state for the thread is removed from the machine
-//     (runner.Client.RemoveState), on the same terms.
+//     (runner.Client.RemoveState, which removes the thread's attachments
+//     directory there too), on the same terms; then the hub's stored
+//     attachments of the thread, records and files
+//     (Config.RemoveAttachments), on the same terms.
 //  4. The hub releases what it keeps for the thread (Config.ReleaseThread:
 //     its machine-account claim when no other thread needs it). A failure
 //     here stops the deletion before anything is lost: the thread stays
@@ -136,6 +139,11 @@ func (m *Manager) deleteThread(ctx context.Context, threadID string, by store.Au
 	}
 	if err := m.cfg.Runners.RemoveState(ctx, target, threadID); err != nil && !errors.Is(err, runner.ErrNotFound) {
 		unresolved = append(unresolved, "its runner state could not be removed: "+err.Error())
+	}
+	if m.cfg.RemoveAttachments != nil {
+		if err := m.cfg.RemoveAttachments(ctx, threadID); err != nil {
+			unresolved = append(unresolved, "its attachments on the hub could not all be removed: "+err.Error())
+		}
 	}
 	for _, why := range unresolved {
 		m.cfg.Logf("threads: deleting %s: %s", threadID, why)

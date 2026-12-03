@@ -265,3 +265,59 @@ func TestReleaseMachineAccounts(t *testing.T) {
 	require.False(t, ok)
 	require.Equal(t, "alice", cur, "a claim on another machine stays")
 }
+
+// A database at v3 (the version in the field) migrates through both v4 (the
+// sidebar fields, chat-core-b11) and v5 (attachment checks and claims,
+// chat-core-b12, written as its v4 in parallel and renumbered at release
+// 0.4), in that order, in one transaction: a thread and an attachment
+// stored at v3 read back with the new fields at their defaults. No database
+// at either branch's own v4 exists outside development builds, so no other
+// starting point is supported.
+func TestMigrationFromV3AppliesV4ThenV5(t *testing.T) {
+	require.Equal(t, 5, currentSchemaVersion)
+	root := t.TempDir()
+	dir := filepath.Join(root, "db")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	require.NoError(t, os.Chmod(dir, 0o700))
+	path := filepath.Join(dir, "papaya.db")
+
+	raw, err := sql.Open("sqlite", "file:"+path)
+	require.NoError(t, err)
+	for _, q := range []string{schemaV1, schemaV2, schemaV3, "PRAGMA user_version = 3",
+		`INSERT INTO threads (id, owner, machine, status) VALUES ('t1', 'alice', 'node:n1', 'idle')`,
+		`INSERT INTO attachments (id, thread_id, owner, name, mime, size, kind, inline_flag, path, remote_path, sent, created_at)
+			VALUES ('a1', 't1', 'alice', 'notes.txt', 'text/plain', 3, 'file', 0, 'a1', '', 0, 5)`,
+	} {
+		_, err = raw.Exec(q)
+		require.NoError(t, err, q)
+	}
+	require.NoError(t, raw.Close())
+	require.NoError(t, os.Chmod(path, 0o600))
+
+	s, err := OpenSQLiteWithOptions(path, SQLiteOptions{TrustedRoot: root})
+	require.NoError(t, err)
+	defer s.Close()
+	var userVer int
+	require.NoError(t, s.writer.QueryRow("PRAGMA user_version").Scan(&userVer))
+	require.Equal(t, 5, userVer)
+
+	ctx := context.Background()
+	th, err := s.GetThread(ctx, "t1")
+	require.NoError(t, err)
+	require.Zero(t, th.DeletingAt)
+	require.Empty(t, th.LastRunStatus)
+	a, err := s.GetAttachment(ctx, "a1")
+	require.NoError(t, err)
+	require.Equal(t, "t1", a.ThreadID)
+	require.Empty(t, a.SHA256)
+	require.Empty(t, a.MessageID)
+	require.Empty(t, a.DeclaredMime)
+	all, err := s.ListAttachments(ctx, AttachmentFilter{ThreadID: "t1"})
+	require.NoError(t, err)
+	require.Len(t, all, 1)
+	for _, idx := range []string{"idx_attachments_thread", "idx_attachments_unclaimed"} {
+		var n int
+		require.NoError(t, s.writer.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?`, idx).Scan(&n))
+		require.Equal(t, 1, n, idx)
+	}
+}
