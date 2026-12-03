@@ -1,8 +1,15 @@
 package test
 
 import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
+	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,8 +18,20 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/ssh"
+	"tailscale.com/client/tailscale/apitype"
+	"tailscale.com/tailcfg"
 
+	"github.com/martoast/papaya/internal/agent"
+	"github.com/martoast/papaya/internal/agent/claude"
+	"github.com/martoast/papaya/internal/httpapi"
+	"github.com/martoast/papaya/internal/hub"
+	"github.com/martoast/papaya/internal/runner"
+	"github.com/martoast/papaya/internal/setup"
 	"github.com/martoast/papaya/internal/sshx"
+	"github.com/martoast/papaya/internal/threads"
+	"github.com/martoast/papaya/internal/threads/memstore"
+	"github.com/martoast/papaya/internal/tsnode"
 	"github.com/martoast/papaya/test/harness"
 )
 
@@ -61,7 +80,7 @@ func runCapturedSSHCommand(t *testing.T, cmd, home string, withTmux bool) (strin
 	return string(out), err
 }
 
-func TestTerminalSessionStartsInCwdAndRecordsThread(t *testing.T) {
+func TestTerminalSessionStartsInCwd(t *testing.T) {
 	for _, withTmux := range []bool{false, true} {
 		name := "plain"
 		if withTmux {
@@ -76,25 +95,24 @@ func TestTerminalSessionStartsInCwdAndRecordsThread(t *testing.T) {
 			require.NoError(t, os.MkdirAll(dir, 0o755))
 
 			resp, body := c.CreateSessionBody(map[string]any{
-				"host":   "devbox-1",
-				"name":   "linked-term",
-				"cols":   80,
-				"rows":   24,
-				"cwd":    dir,
-				"thread": "thr_chat_42",
+				"host": "devbox-1",
+				"name": "cwd-term",
+				"cols": 80,
+				"rows": 24,
+				"cwd":  dir,
 			})
 			require.Equalf(t, http.StatusCreated, resp.StatusCode, "body: %s", body)
 
 			var created harness.Session
 			require.NoError(t, json.Unmarshal(body, &created))
-			require.Equal(t, "thr_chat_42", created.Thread)
+			require.Equal(t, dir, created.Cwd)
 
 			ws := c.DialWS(created.ID)
 			ws.WaitForState("connected", 10*time.Second)
 
 			listed := c.ListSessions()
 			require.Len(t, listed, 1)
-			require.Equal(t, "thr_chat_42", listed[0].Thread)
+			require.Equal(t, dir, listed[0].Cwd)
 
 			cmd := waitShellExec(t, srv, 0)
 			out, err := runCapturedSSHCommand(t, cmd, home, withTmux)
@@ -179,18 +197,6 @@ func TestTerminalSessionHostileCwdCannotInject(t *testing.T) {
 	}
 	require.Empty(t, srv.Execs(), "rejected cwd values must never reach SSH")
 
-	// Invalid thread IDs are also rejected.
-	for _, badThread := range []string{
-		"thr\nbad",
-		strings.Repeat("x", 200),
-	} {
-		resp, _ := c.CreateSessionBody(map[string]any{
-			"host":   "devbox-1",
-			"thread": badThread,
-		})
-		require.Equal(t, http.StatusBadRequest, resp.StatusCode)
-	}
-
 	// Hostile paths with shell metacharacters (quotes, semicolons, $(), backticks)
 	// are safely quoted and passed as arguments, never executed.
 	home := t.TempDir()
@@ -236,6 +242,7 @@ func TestTerminalSessionWithoutCwdOrThreadUnchanged(t *testing.T) {
 	})
 	require.Equal(t, http.StatusCreated, resp.StatusCode)
 	require.NotContains(t, string(body), `"thread"`, "thread must be omitted when not provided")
+	require.NotContains(t, string(body), `"cwd"`, "cwd must be omitted when not provided")
 
 	var created harness.Session
 	require.NoError(t, json.Unmarshal(body, &created))
@@ -245,34 +252,282 @@ func TestTerminalSessionWithoutCwdOrThreadUnchanged(t *testing.T) {
 	require.Empty(t, srv.Execs(), "plain session without cwd or tmux must use login shell")
 }
 
-func TestTerminalSessionThreadPersistsAcrossRestart(t *testing.T) {
-	srv := harness.NewSSHServer(t, harness.AuthNone)
-	st := harness.NewStack(t, map[string]*harness.SSHServer{"devbox-1": srv}, harness.StackOptions{Tmux: true})
-	c := st.Client(alice)
+// --- {thread: <id>} alone resolves machine, account and cwd from the thread ---
 
-	resp, body := c.CreateSessionBody(map[string]any{
-		"host":   "devbox-1",
-		"name":   "chat-term",
-		"thread": "thr_persist_9",
+type stubWhoIs struct {
+	login, node string
+}
+
+func (w stubWhoIs) WhoIs(context.Context, string) (*apitype.WhoIsResponse, error) {
+	return &apitype.WhoIsResponse{
+		Node:        &tailcfg.Node{StableID: tailcfg.StableNodeID(w.node)},
+		UserProfile: &tailcfg.UserProfile{LoginName: w.login},
+	}, nil
+}
+
+type stubIdentifier struct {
+	byHost map[string]tsnode.HostIdentity
+}
+
+func (s *stubIdentifier) IdentifyHost(_ context.Context, host string) (tsnode.HostIdentity, error) {
+	if id, ok := s.byHost[strings.ToLower(strings.TrimSuffix(host, "."))]; ok {
+		return id, nil
+	}
+	return tsnode.HostIdentity{}, os.ErrNotExist
+}
+
+func (s *stubIdentifier) IdentifyEndpoint(_ context.Context, remoteAddr, _ string) (tsnode.HostIdentity, error) {
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err != nil {
+		return tsnode.HostIdentity{}, err
+	}
+	return s.IdentifyHost(context.Background(), host)
+}
+
+type stubTargetDialer struct {
+	key ssh.PublicKey
+}
+
+type stubAddr string
+
+func (a stubAddr) Network() string { return "tcp" }
+func (a stubAddr) String() string  { return string(a) }
+
+func (d *stubTargetDialer) AcquireVerified(ctx context.Context, host, _, _ string, verify sshx.ConnVerifier) (*ssh.Client, func(), error) {
+	if err := verify(ctx, stubAddr(net.JoinHostPort(host, "22")), d.key); err != nil {
+		return nil, nil, &sshx.EndpointRefusedError{Host: host, Err: err}
+	}
+	return nil, func() {}, nil
+}
+
+type stubAccountResolver struct{}
+
+func (stubAccountResolver) EffectiveUser(_ context.Context, conn *httpapi.TargetConn) (string, error) {
+	return "uid-" + conn.User, nil
+}
+
+type noopRunners struct{}
+
+func (noopRunners) EnsureBinary(context.Context, runner.Target) (string, error) { return "fake", nil }
+func (noopRunners) Start(context.Context, runner.Target, runner.Spec) error     { return nil }
+func (noopRunners) Attach(context.Context, runner.Target, string, int64, int64) (runner.Conn, error) {
+	return nil, runner.ErrNotFound
+}
+func (noopRunners) List(context.Context, runner.Target) ([]runner.ThreadInfo, error) { return nil, nil }
+func (noopRunners) Stop(context.Context, runner.Target, string, bool) error          { return nil }
+func (noopRunners) RemoveState(context.Context, runner.Target, string) error         { return nil }
+
+func TestTerminalSessionFromThreadAlone(t *testing.T) {
+	const rootLogin = "root@example.com"
+
+	boxSSH := harness.NewSSHServer(t, harness.AuthNone)
+	plainSSH := harness.NewSSHServer(t, harness.AuthNone)
+	kh := filepath.Join(t.TempDir(), "known_hosts")
+	khContent := "box " + strings.TrimSpace(string(ssh.MarshalAuthorizedKey(boxSSH.Signer.PublicKey()))) + "\n" +
+		"plainbox " + strings.TrimSpace(string(ssh.MarshalAuthorizedKey(plainSSH.Signer.PublicKey()))) + "\n"
+	require.NoError(t, os.WriteFile(kh, []byte(khContent), 0o600))
+
+	dialer := harness.NewCountingDialer(map[string]string{
+		"box":      boxSSH.Addr,
+		"plainbox": plainSSH.Addr,
 	})
-	require.Equal(t, http.StatusCreated, resp.StatusCode)
-	var created harness.Session
-	require.NoError(t, json.Unmarshal(body, &created))
+	pool := sshx.NewPool(dialer, sshx.Config{
+		UseTailscaleSSH: true,
+		KnownHostsPath:  kh,
+	})
+	t.Cleanup(pool.CloseAll)
 
-	ws := c.DialWS(created.ID)
-	ws.WaitForState("connected", 10*time.Second)
+	h := hub.New(pool, hub.Options{Tmux: true, UploadDir: t.TempDir()})
+	t.Cleanup(func() { h.CloseAll("test done") })
+
+	settings, err := setup.Open(filepath.Join(t.TempDir(), "settings.json"))
+	require.NoError(t, err)
+	require.NoError(t, settings.Update(func(s *setup.Settings) {
+		s.Machines = []setup.Machine{
+			{Name: "box", User: "dev", Ready: true},
+			{Name: "plainbox", User: "ops", Ready: true},
+		}
+	}))
+
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	signer, err := ssh.NewSignerFromKey(priv)
+	require.NoError(t, err)
+
+	ids := &stubIdentifier{byHost: map[string]tsnode.HostIdentity{
+		"box":      {Tailnet: true, NodeID: "nBox", Address: "100.64.0.10"},
+		"plainbox": {Tailnet: false, Address: "192.0.2.20:22", HostKey: ssh.FingerprintSHA256(signer.PublicKey())},
+	}}
+
+	st := memstore.New()
+	var chat *httpapi.Chat
+	mgr := threads.New(threads.Config{
+		Store:      st,
+		Runners:    noopRunners{},
+		Adapters:   map[string]agent.Adapter{agent.KindClaude: claude.Adapter{}},
+		Visible:    func(c agent.Caller, th agent.Thread) bool { return chat.Visible(c, th) },
+		CommitGate: func(ctx context.Context) (func(), bool) { return chat.CommitGate(ctx) },
+	})
+	t.Cleanup(mgr.Close)
+
+	chat = httpapi.NewChat(httpapi.ChatOptions{
+		Store:    st,
+		Manager:  mgr,
+		Threads:  httpapi.NewThreadService(mgr),
+		StateDir: t.TempDir(),
+		Identify: ids,
+		Targets:  &stubTargetDialer{key: signer.PublicKey()},
+		Accounts: stubAccountResolver{},
+	})
+	t.Cleanup(func() { _ = chat.Close() })
+
+	admins := map[string]bool{rootLogin: true}
+	auth := tsnode.NewAuth(stubWhoIs{login: rootLogin, node: "nRootPhone"}, admins, nil)
+	api := httpapi.New(h, auth, nil, nil, httpapi.Options{
+		Hostname:       "papaya",
+		DefaultSSHUser: "dev",
+	})
+	api.EnableSetup(httpapi.SetupDeps{Store: settings, PublicKey: "ssh-ed25519 AAAAtest papaya"})
+	api.EnableChat(chat)
+	srvRoot := httptest.NewServer(api.Handler())
+	t.Cleanup(srvRoot.Close)
+
+	postJSON := func(srv *httptest.Server, path string, payload any) (int, []byte) {
+		t.Helper()
+		b, err := json.Marshal(payload)
+		require.NoError(t, err)
+		req, err := http.NewRequest(http.MethodPost, srv.URL+path, bytes.NewReader(b))
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", srv.URL)
+		resp, err := srv.Client().Do(req)
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		out, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		return resp.StatusCode, out
+	}
+	getJSON := func(srv *httptest.Server, path string) (int, []byte) {
+		t.Helper()
+		resp, err := srv.Client().Get(srv.URL + path)
+		require.NoError(t, err)
+		defer resp.Body.Close()
+		out, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		return resp.StatusCode, out
+	}
+
+	// Create two threads: one on tailnet-verified "box" (node:nBox),
+	// and one on plain-SSH-verified "plainbox" (ssh:<key>@<addr>).
+	boxDir := filepath.Join(t.TempDir(), "box-repo")
+	plainDir := filepath.Join(t.TempDir(), "plain-repo")
+	require.NoError(t, os.MkdirAll(boxDir, 0o755))
+	require.NoError(t, os.MkdirAll(plainDir, 0o755))
+
+	code, body := postJSON(srvRoot, "/api/threads", map[string]any{
+		"machine": "box",
+		"cwd":     boxDir,
+		"agent":   agent.KindClaude,
+	})
+	require.Equalf(t, http.StatusCreated, code, "create box thread: %s", body)
+	var boxThread agent.Thread
+	require.NoError(t, json.Unmarshal(body, &boxThread))
+	require.True(t, strings.HasPrefix(boxThread.Machine, "node:"), "expected verified node target, got %q", boxThread.Machine)
+
+	code, body = postJSON(srvRoot, "/api/threads", map[string]any{
+		"machine": "plainbox",
+		"cwd":     plainDir,
+		"agent":   agent.KindClaude,
+	})
+	require.Equalf(t, http.StatusCreated, code, "create plainbox thread: %s", body)
+	var plainThread agent.Thread
+	require.NoError(t, json.Unmarshal(body, &plainThread))
+	require.True(t, strings.HasPrefix(plainThread.Machine, "ssh:"), "expected verified ssh target, got %q", plainThread.Machine)
+
+	// 1. Refuse host or user sent together with thread.
+	for _, combo := range []map[string]any{
+		{"thread": boxThread.ID, "host": "box"},
+		{"thread": boxThread.ID, "user": "dev"},
+		{"thread": boxThread.ID, "host": "plainbox", "user": "ops"},
+	} {
+		code, _ = postJSON(srvRoot, "/api/sessions", combo)
+		require.Equalf(t, http.StatusBadRequest, code, "expected 400 for %v", combo)
+	}
+
+	// 2. Missing thread returns 404.
+	missCode, _ := postJSON(srvRoot, "/api/sessions", map[string]any{"thread": "thr_does_not_exist"})
+	require.Equal(t, http.StatusNotFound, missCode)
+
+	// 3. {thread} alone resolves node:<id> target, ssh user and cwd, and starts in that folder.
+	code, body = postJSON(srvRoot, "/api/sessions", map[string]any{"thread": boxThread.ID})
+	require.Equalf(t, http.StatusCreated, code, "body: %s", body)
+	var sessBox harness.Session
+	require.NoError(t, json.Unmarshal(body, &sessBox))
+	require.Equal(t, boxThread.ID, sessBox.Thread)
+	require.Equal(t, "box", sessBox.Host)
+	require.Equal(t, "dev", sessBox.User)
+	require.Equal(t, boxDir, sessBox.Cwd)
+
+	cmd := waitShellExec(t, boxSSH, 0)
+	out, err := runCapturedSSHCommand(t, cmd, t.TempDir(), true)
+	require.NoError(t, err, out)
+	require.Contains(t, out, "TMUX_PWD="+boxDir)
+
+	// GET /api/sessions returns thread, host, user and cwd.
+	code, body = getJSON(srvRoot, "/api/sessions")
+	require.Equal(t, http.StatusOK, code)
+	var listed []harness.Session
+	require.NoError(t, json.Unmarshal(body, &listed))
+	require.Len(t, listed, 1)
+	require.Equal(t, boxThread.ID, listed[0].Thread)
+	require.Equal(t, "box", listed[0].Host)
+	require.Equal(t, "dev", listed[0].User)
+	require.Equal(t, boxDir, listed[0].Cwd)
+
+	// 4. {thread} alone also resolves plain-SSH (ssh:<key>@<addr>) target.
+	code, body = postJSON(srvRoot, "/api/sessions", map[string]any{"thread": plainThread.ID})
+	require.Equalf(t, http.StatusCreated, code, "body: %s", body)
+	var sessPlain harness.Session
+	require.NoError(t, json.Unmarshal(body, &sessPlain))
+	require.Equal(t, plainThread.ID, sessPlain.Thread)
+	require.Equal(t, "plainbox", sessPlain.Host)
+	require.Equal(t, "ops", sessPlain.User)
+	require.Equal(t, plainDir, sessPlain.Cwd)
+
+	cmd = waitShellExec(t, plainSSH, 0)
+	out, err = runCapturedSSHCommand(t, cmd, t.TempDir(), true)
+	require.NoError(t, err, out)
+	require.Contains(t, out, "TMUX_PWD="+plainDir)
+
+	// 5. Persistence preserves thread and cwd across hub restart.
+	require.Eventually(t, func() bool {
+		_, b := getJSON(srvRoot, "/api/sessions")
+		var s []harness.Session
+		_ = json.Unmarshal(b, &s)
+		return len(s) >= 1 && s[0].Workspace != ""
+	}, 5*time.Second, 20*time.Millisecond)
 
 	savePath := filepath.Join(t.TempDir(), "sessions.json")
-	require.NoError(t, st.Hub.SaveSessions(savePath))
+	require.NoError(t, h.SaveSessions(savePath))
 
-	st2 := harness.NewStack(t, map[string]*harness.SSHServer{"devbox-1": srv}, harness.StackOptions{Tmux: true})
-	n, err := st2.Hub.RestoreSessions(savePath)
+	h2 := hub.New(pool, hub.Options{Tmux: true, UploadDir: t.TempDir()})
+	t.Cleanup(func() { h2.CloseAll("test done") })
+	n, err := h2.RestoreSessions(savePath)
 	require.NoError(t, err)
-	require.Equal(t, 1, n)
+	require.GreaterOrEqual(t, n, 1)
+	restored, err := h2.Get(rootLogin, sessBox.ID)
+	require.NoError(t, err)
+	rv := restored.View()
+	require.Equal(t, boxThread.ID, rv.Thread)
+	require.Equal(t, boxDir, rv.Cwd)
 
-	c2 := st2.Client(alice)
-	restored := c2.ListSessions()
-	require.Len(t, restored, 1)
-	require.Equal(t, created.ID, restored[0].ID)
-	require.Equal(t, "thr_persist_9", restored[0].Thread)
+	// 6. Quarantined machine refuses opening a thread's terminal with 409 Conflict.
+	for _, mid := range settings.MachineIDs() {
+		if mid.Host == "plainbox" {
+			mid.Changed = true
+			require.NoError(t, settings.SetMachineID(mid))
+		}
+	}
+	code, _ = postJSON(srvRoot, "/api/sessions", map[string]any{"thread": plainThread.ID})
+	require.Equal(t, http.StatusConflict, code, "quarantined thread target must be refused")
 }

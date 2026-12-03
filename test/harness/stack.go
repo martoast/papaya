@@ -363,6 +363,7 @@ type Session struct {
 	CreatedAt time.Time `json:"createdAt"`
 	Owner     string    `json:"owner"`
 	Thread    string    `json:"thread,omitempty"`
+	Cwd       string    `json:"cwd,omitempty"`
 }
 
 func (c *Client) do(method, path string, body any) (*http.Response, []byte) {

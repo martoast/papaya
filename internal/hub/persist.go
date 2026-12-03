@@ -43,6 +43,7 @@ type savedSession struct {
 	CreatedAt time.Time `json:"createdAt"`
 	Theme     string    `json:"theme,omitempty"`
 	Thread    string    `json:"thread,omitempty"`
+	Cwd       string    `json:"cwd,omitempty"`
 }
 
 // snapshot lists the tabs worth restoring: open, with a tmux workspace.
@@ -61,7 +62,7 @@ func (h *Hub) snapshot() []savedSession {
 			out = append(out, savedSession{
 				ID: s.ID, Owner: s.Owner, Host: s.Host, User: s.User,
 				Name: s.name, UserNamed: s.userNamed, Order: s.order,
-				Workspace: s.tmuxName, Cols: s.cols, Rows: s.rows, CreatedAt: s.CreatedAt, Theme: s.theme, Thread: s.Thread,
+				Workspace: s.tmuxName, Cols: s.cols, Rows: s.rows, CreatedAt: s.CreatedAt, Theme: s.theme, Thread: s.Thread, Cwd: s.cwd,
 			})
 		}
 		s.mu.Unlock()
@@ -164,6 +165,10 @@ func (h *Hub) restore(sv savedSession) bool {
 	if validateThreadID(thread) != nil {
 		thread = ""
 	}
+	cwd := sv.Cwd
+	if sshx.ValidateCwd(cwd) != nil {
+		cwd = ""
+	}
 
 	h.mu.Lock()
 	if _, dup := h.sessions[sv.ID]; dup {
@@ -201,6 +206,7 @@ func (h *Hub) restore(sv savedSession) bool {
 		cols:      cols,
 		rows:      rows,
 		tmux:      true,
+		cwd:       cwd,
 		adopt:     sv.Workspace,
 		tmuxName:  sv.Workspace,
 	}

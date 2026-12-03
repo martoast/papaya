@@ -65,7 +65,52 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	req.Thread = strings.TrimSpace(req.Thread)
 	req.Host = strings.TrimSpace(req.Host)
+	req.User = strings.TrimSpace(req.User)
+
+	if req.Thread != "" {
+		// A chat-linked terminal resolves its machine, account and starting
+		// folder from the thread itself so a caller can never point it at
+		// another machine or account.
+		if req.Host != "" || req.User != "" {
+			writeError(w, http.StatusBadRequest, "host and user must not be set when thread is given")
+			return
+		}
+		if s.chat == nil || s.chat.opts.Store == nil {
+			writeError(w, http.StatusNotFound, notFoundBody)
+			return
+		}
+		t, found, err := s.visibleThread(r.Context(), sc, req.Thread)
+		if err != nil {
+			log.Printf("session for thread %s: %v", req.Thread, err)
+			writeError(w, http.StatusInternalServerError, "could not read the thread")
+			return
+		}
+		if !found {
+			writeError(w, http.StatusNotFound, notFoundBody)
+			return
+		}
+		if isTargetKey(t.Machine) {
+			rec, err := s.targetRecord(t.Machine)
+			if err != nil {
+				writeError(w, http.StatusConflict, err.Error())
+				return
+			}
+			req.Host = rec.Host
+		} else {
+			req.Host = strings.TrimSpace(t.Machine)
+		}
+		if req.Host == "" {
+			writeError(w, http.StatusConflict, "thread has no machine")
+			return
+		}
+		req.User = strings.TrimSpace(t.SSHUser)
+		if req.Cwd == "" && t.Cwd != "~" {
+			req.Cwd = t.Cwd
+		}
+	}
+
 	if req.Host == "" {
 		writeError(w, http.StatusBadRequest, "host is required")
 		return
@@ -73,13 +118,13 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 	// A member may open a tab only on their own machines, as the account that
 	// machine is set up with. The host they named is replaced by the machine's
 	// own name, which is what is dialled.
-	if host, acct, msg, ok := s.memberTarget(sc, req.Host, strings.TrimSpace(req.User)); !ok {
+	if host, acct, msg, ok := s.memberTarget(sc, req.Host, req.User); !ok {
 		writeError(w, http.StatusForbidden, msg)
 		return
 	} else if sc.member {
 		req.Host, req.User = host, acct
 	}
-	if req.User = strings.TrimSpace(req.User); req.User == "" {
+	if req.User == "" {
 		req.User = s.sshUserFor(req.Host)
 	}
 	if req.User == "" {
@@ -103,7 +148,7 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 
 	sess, err := s.hub.CreateWithOptions(user, req.Host, req.User, req.Name, req.Cols, req.Rows, hub.CreateOptions{
 		Cwd:    req.Cwd,
-		Thread: strings.TrimSpace(req.Thread),
+		Thread: req.Thread,
 	})
 	switch {
 	case errors.Is(err, hub.ErrTooManySessions):

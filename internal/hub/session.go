@@ -158,6 +158,8 @@ type View struct {
 	Owner string `json:"owner,omitempty"`
 	// Thread is the chat thread ID this terminal was opened from, if any.
 	Thread string `json:"thread,omitempty"`
+	// Cwd is the starting folder requested for this terminal, if any.
+	Cwd string `json:"cwd,omitempty"`
 }
 
 func (s *Session) View() View {
@@ -177,6 +179,7 @@ func (s *Session) View() View {
 		Cols:      s.cols,
 		Rows:      s.rows,
 		Thread:    s.Thread,
+		Cwd:       s.cwd,
 	}
 }
 
