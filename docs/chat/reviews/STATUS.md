@@ -211,3 +211,5 @@ Main is live on the [reduced release](switch-tonight.md#main-switch-outcome) bui
 [Inline attachments `5ebe9a9`](chat-attach-5ebe9a9.md) needs changes. Machine-side transfer and lease blockers are closed. Keep activation off pending bounded download handoff, rollback proof, and real agent/browser evidence.
 
 [Runner hotfix slice through `9534efb`](hotfix-0.4.1-9534efb.md) needs changes for fail-closed descriptor sanitization. Startup retry `477e984` and both test changes pass inspection. The reattach diagnostic is in place and its intermittent timeout is still open.
+
+[Hub authority fixes `60b520b`](hub-review-fixes-60b520b.md) need changes. Fresh approvals fail closed during worker identification, but earlier authority can still commit or dispatch after terminal worker eligibility changes. Deferred quarantine reconciliation must reject stale latch evidence.
