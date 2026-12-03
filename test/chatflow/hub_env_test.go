@@ -318,6 +318,7 @@ func (h *hubEnv) start() {
 		Backoff:        func(int) time.Duration { return 50 * time.Millisecond },
 		NewID:          h.ids.next,
 		IdleCloseAfter: h.idleClose,
+		AttachmentsOn:  true,
 		Now:            func() time.Time { return time.Now().Add(time.Duration(h.skew.Load())) },
 		// The readiness probe at creation looks for the agent the fake
 		// adapter starts.

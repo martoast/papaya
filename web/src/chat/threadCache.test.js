@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { toRecord, overflow, mismatch, MAX_CHARS } from './threadCache.js'
+import { toRecord, overflow, mismatch, MAX_CHARS, ENABLED, load, save, paint, owner, forget, clearAll, purge } from './threadCache.js'
 
 const base = (over = {}) => ({
   threadId: 't_1',
@@ -49,4 +49,37 @@ test('the copies are whose they were written under: another login clears them; t
   assert.equal(mismatch('a@example.com', ''), false)
   const recs = [{ id: '__who', savedAt: 0 }, ...Array.from({ length: 21 }, (_, i) => ({ id: `t${i}`, savedAt: i + 1 }))]
   assert.deepEqual(overflow(recs), ['t0'])
+})
+
+test('off (Sol): nothing is opened, read or written; clearing and every load only delete the database', async () => {
+  assert.equal(ENABLED, false)
+  const calls = []
+  const prev = globalThis.indexedDB
+  globalThis.indexedDB = {
+    open: (...a) => {
+      calls.push(['open', ...a])
+      throw new Error('must not open')
+    },
+    deleteDatabase: (name) => {
+      calls.push(['delete', name])
+      const req = {}
+      setTimeout(() => req.onsuccess?.(), 0)
+      return req
+    },
+  }
+  try {
+    const settled = { thread: { id: 't', status: 'idle' }, seq: 3, runs: [], items: [], requests: [] }
+    assert.equal(await load('t'), null)
+    assert.equal(await save(settled), false)
+    assert.equal(await owner('someone@example.com'), false)
+    await forget('t')
+    const store = { selectThreadState: () => null, apply: () => assert.fail('a copy must never be applied') }
+    assert.equal(await paint(store, 't'), false)
+    assert.deepEqual(calls, []) // never opened: opening would create it again
+    assert.equal(await clearAll(), true)
+    assert.equal(await purge(), true)
+    assert.deepEqual(calls, [['delete', 'papaya-chat-cache'], ['delete', 'papaya-chat-cache']])
+  } finally {
+    globalThis.indexedDB = prev
+  }
 })

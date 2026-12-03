@@ -110,7 +110,36 @@ const (
 	MaxInlineEncodedSize = 20 << 20 // base64 bytes of inline images and PDFs per message
 	MaxImageBytes        = 3_500_000
 	MaxFileBytes         = 50 << 20
+	// MaxImageEdge is the longest image edge the hub accepts. The page
+	// resizes to 2000 px before upload (04 section 4.5); the hub decodes an
+	// image to check it, so this also bounds the memory of that check.
+	MaxImageEdge = 2048
+	// MaxAttachmentIDLen bounds one attachment id in a command.
+	MaxAttachmentIDLen = 64
 )
+
+// ImageTypes are the media types the hub accepts as images, as sniffed from
+// the bytes, each fully decoded at upload. SVG, HEIC/HEIF and WebP are not
+// among them (the page converts HEIC and WebP before upload, 04 section 4.5;
+// WebP waits for a full decoder).
+var ImageTypes = []string{"image/png", "image/jpeg", "image/gif"}
+
+// AttachmentLimits are the attachment limits the page applies before it
+// uploads, sent in the hello frame so it never hard-codes them. The hub
+// enforces every one of them itself.
+type AttachmentLimits struct {
+	MaxAttachments   int      `json:"maxAttachments"`   // per message
+	MaxImageBytes    int64    `json:"maxImageBytes"`    // per image, after the page's compression
+	MaxImageEdge     int      `json:"maxImageEdge"`     // longest edge, pixels
+	MaxInlineBytes   int64    `json:"maxInlineBytes"`   // base64 bytes of the images of one message, line included
+	MaxThreadBytes   int64    `json:"maxThreadBytes"`   // everything uploaded to one thread
+	UnsentTTLSeconds int64    `json:"unsentTtlSeconds"` // an upload no message refers to is deleted after this
+	ImageTypes       []string `json:"imageTypes"`
+	// Files: anything that is not an image may be attached. False for now:
+	// the hub refuses it (415, code files_off), so the page offers images
+	// only.
+	Files bool `json:"files"`
+}
 
 // Validate checks the shape of a command. It does not check permissions or
 // that the ids exist: the thread manager does that against current policy.
@@ -146,6 +175,16 @@ func (c ClientCommand) Validate() error {
 		}
 		if len(c.Attachments) > MaxAttachments {
 			return invalid("more than %d attachments", MaxAttachments)
+		}
+		seen := make(map[string]bool, len(c.Attachments))
+		for _, id := range c.Attachments {
+			if id == "" || len(id) > MaxAttachmentIDLen {
+				return invalid("an attachment id is empty or too long")
+			}
+			if seen[id] {
+				return invalid("attachment %q is listed twice", id)
+			}
+			seen[id] = true
 		}
 		switch c.Mode {
 		case "", SendAuto, SendQueue, SendSteer:
@@ -444,7 +483,8 @@ type Capabilities struct {
 	Steer bool `json:"steer"`
 	// QueueEdit: queue.edit is carried out.
 	QueueEdit bool `json:"queueEdit"`
-	// Attachments: message.send may carry attachments.
+	// Attachments: message.send may carry attachments, uploaded first with
+	// POST /api/threads/{id}/attachments.
 	Attachments bool `json:"attachments"`
 	// LinkedTerminal: a terminal may be opened for a chat (POST
 	// /api/sessions with {thread}); when false the hub refuses it (403,
@@ -454,6 +494,8 @@ type Capabilities struct {
 	// false the hub refuses it (403, code delete_off) and the page hides
 	// the control.
 	DeleteThread bool `json:"deleteThread"`
+	// Limits are the attachment limits, set exactly when Attachments is.
+	Limits *AttachmentLimits `json:"limits,omitempty"`
 	// ApproveHere: this caller, on this connection, may answer approvals now
 	// (Caller.MayApprove). The hub sends a new hello when it changes.
 	ApproveHere bool `json:"approveHere"`
@@ -463,6 +505,14 @@ type Capabilities struct {
 	Approval string `json:"approval"`
 	// Models are the model aliases the picker may offer.
 	Models []string `json:"models"`
+	// Login is the signed-in person's tailnet login for this socket, and
+	// NodeRole the role of the device it comes from (NodePerson: an enrolled
+	// device; NodeWorker: a machine that runs agents, or any device not
+	// enrolled), both from the caller the hub built for this hello. Both
+	// are "" in a hello sent before a caller could be built (approval
+	// "paused"); a new hello follows once it can.
+	Login    string `json:"login"`
+	NodeRole string `json:"nodeRole"`
 }
 
 // Why a caller may or may not answer approvals on this connection.

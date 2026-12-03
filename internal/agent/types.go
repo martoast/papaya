@@ -605,15 +605,34 @@ type AttachmentRef struct {
 }
 
 // Attachment is a file uploaded to the hub.
+//
+// Mime is the media type sniffed from the bytes, never the one the browser
+// declared (DeclaredMime, kept for the record only). Name is the original
+// name sanitised for display; it is never used as a path, on the hub or on
+// a machine.
 type Attachment struct {
 	AttachmentRef
-	ThreadID   string `json:"threadId,omitempty"`
-	Owner      string `json:"owner"`
-	Path       string `json:"-"` // on the hub
-	RemotePath string `json:"-"` // on the thread's machine, once sent
-	Sent       bool   `json:"sent"`
-	CreatedAt  int64  `json:"createdAt"`
+	ThreadID     string `json:"threadId,omitempty"`
+	Owner        string `json:"owner"`
+	DeclaredMime string `json:"-"`
+	SHA256       string `json:"sha256,omitempty"` // hex, of the stored bytes
+	Path         string `json:"-"`                // the hub's file name, under its attachments directory
+	RemotePath   string `json:"-"`                // on the thread's machine, for a file once a message refers to it
+	// MessageID is the user item that refers to the attachment ("" while
+	// none does: the upload may still be swept). ClientID is the client id
+	// of the message.send that claimed it, so a resend of that same command
+	// may claim it again.
+	MessageID string `json:"-"`
+	ClientID  string `json:"-"`
+	Sent      bool   `json:"sent"`
+	CreatedAt int64  `json:"createdAt"`
 }
+
+// Attachment kinds (AttachmentRef.Kind).
+const (
+	AttachImage = "image"
+	AttachFile  = "file"
+)
 
 // Agent message states (docs/chat/05-agent-to-agent.md).
 const (

@@ -8,6 +8,9 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -653,8 +656,36 @@ func (s *synthState) turn(userRaw json.RawMessage, userUUID string) []json.RawMe
 		} `json:"message"`
 	}
 	if json.Unmarshal(userRaw, &u) == nil {
-		if str, ok := u.Message.Content.(string); ok {
-			text = str
+		switch c := u.Message.Content.(type) {
+		case string:
+			text = c
+		case []any:
+			// Content blocks: the text, and a note for each image naming its
+			// media type, decoded size and hash, so a test can tell the
+			// agent received the very bytes (they never reach the logs).
+			var images []string
+			for _, b := range c {
+				m, _ := b.(map[string]any)
+				switch m["type"] {
+				case "text":
+					t, _ := m["text"].(string)
+					text += t
+				case "image", "document":
+					src, _ := m["source"].(map[string]any)
+					mt, _ := src["media_type"].(string)
+					data, _ := src["data"].(string)
+					raw, err := base64.StdEncoding.DecodeString(data)
+					if err != nil {
+						images = append(images, fmt.Sprintf("[%s %s undecodable]", m["type"], mt))
+						continue
+					}
+					sum := sha256.Sum256(raw)
+					images = append(images, fmt.Sprintf("[%s %s %d bytes sha256:%s]", m["type"], mt, len(raw), hex.EncodeToString(sum[:])))
+				}
+			}
+			if len(images) > 0 {
+				text = strings.Join(images, " ") + " " + text
+			}
 		}
 	}
 	if text == "" {

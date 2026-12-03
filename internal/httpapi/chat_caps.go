@@ -126,19 +126,20 @@ type HelloFrame = agent.HelloFrame
 type ChatCapabilities = agent.Capabilities
 
 // chatCapabilities is what the hub supports, with the approval state
-// (agent.Approval*) of the caller it is sent to. ApproveHere is true exactly
-// when it is agent.ApprovalHere.
-func chatCapabilities(approval string, linkedTerminal, deleteThread bool) ChatCapabilities {
+// (agent.Approval*) of the caller it is sent to, the pilot switches for the
+// linked terminal and deletion, and whether attachments are on for this hub
+// (Chat.attachmentsOn). ApproveHere is true exactly when it is
+// agent.ApprovalHere.
+func chatCapabilities(approval string, linkedTerminal, deleteThread, attachments bool) ChatCapabilities {
 	// Claude is the only agent a thread can be created for (createThread).
 	caps := claude.Adapter{}.Capabilities()
-	return ChatCapabilities{
+	c := ChatCapabilities{
 		CommandStatus: true,
 		PlanMode:      planModeAvailable(),
 		Steer:         caps.Steer && pilotSteer,
 		// The thread manager refuses queue.edit (threads.Manager.Do).
-		QueueEdit: false,
-		// No upload route exists, and the manager refuses attachments.
-		Attachments: false,
+		QueueEdit:   false,
+		Attachments: attachments,
 		ApproveHere: approval == agent.ApprovalHere,
 		Approval:    approval,
 		Models:      append([]string(nil), pilotModels...),
@@ -147,6 +148,10 @@ func chatCapabilities(approval string, linkedTerminal, deleteThread bool) ChatCa
 		// Deleting a chat: the pilot switch, or its override.
 		DeleteThread: deleteThread,
 	}
+	if attachments {
+		c.Limits = attachmentLimits()
+	}
+	return c
 }
 
 // planModeAvailable is the one check every entry point that could put a
@@ -167,8 +172,8 @@ const (
 // capabilities say the hub does not support, or nil. It is decided from the
 // command alone, before any thread is looked up or the manager is called,
 // so it reveals nothing and writes nothing (and so leaves no receipt).
-func unavailable(cmd agent.ClientCommand) *agent.Ack {
-	caps := chatCapabilities(agent.ApprovalPaused, false, false)
+func unavailable(cmd agent.ClientCommand, attachments bool) *agent.Ack {
+	caps := chatCapabilities(agent.ApprovalPaused, false, false, attachments)
 	msg := ""
 	switch {
 	case cmd.Type == agent.CmdThreadSet && cmd.PermMode != nil && *cmd.PermMode == agent.ModePlan && !caps.PlanMode:

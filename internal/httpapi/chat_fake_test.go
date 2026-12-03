@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/martoast/papaya/internal/runner"
@@ -23,6 +25,9 @@ type fakeRunners struct {
 	// deletion's calls (stop, remove, list) as "<call> <thread>".
 	unreachable bool
 	calls       []string
+	// received is every line written to an "agent", as it received it
+	// (before redaction), in order.
+	received []json.RawMessage
 }
 
 var errFakeUnreachable = errors.New("fake: machine unreachable")
@@ -178,7 +183,7 @@ func (c *fakeConn) Next(ctx context.Context) (runner.RunnerFrame, error) {
 	}
 }
 
-func (c *fakeConn) Write(_ context.Context, proc, id string, line json.RawMessage, _ []string) (int64, error) {
+func (c *fakeConn) Write(_ context.Context, proc, id string, line json.RawMessage, redact []string) (int64, error) {
 	c.r.mu.Lock()
 	defer c.r.mu.Unlock()
 	l := c.r.log(c.id)
@@ -188,7 +193,10 @@ func (c *fakeConn) Write(_ context.Context, proc, id string, line json.RawMessag
 	if l.proc == "" || proc != l.proc {
 		return 0, runner.ErrStaleProcess
 	}
-	seq := l.append(runner.Line{Src: runner.SrcHub, Line: bytes.Clone(line), ID: id, Proc: proc})
+	// The log keeps the line as the runner does: what redact names is
+	// replaced; the agent gets it whole.
+	c.r.received = append(c.r.received, bytes.Clone(line))
+	seq := l.append(runner.Line{Src: runner.SrcHub, Line: redactPointers(line, redact), ID: id, Proc: proc})
 	l.event(runner.Event{Event: runner.EventWritten, ID: id, Proc: proc})
 	l.written[id] = seq
 	if c.r.script != nil {
@@ -218,6 +226,64 @@ func (c *fakeConn) Stop(context.Context, string, bool) error {
 func (c *fakeConn) Close() error {
 	c.once.Do(func() { close(c.closed) })
 	return nil
+}
+
+// redactPointers replaces the values at the JSON Pointer paths with
+// "[redacted]", as papaya-runner does in its log (numeric segments index
+// arrays). A path that does not resolve is left alone.
+func redactPointers(line json.RawMessage, paths []string) json.RawMessage {
+	if len(paths) == 0 {
+		return bytes.Clone(line)
+	}
+	var doc any
+	if json.Unmarshal(line, &doc) != nil {
+		return bytes.Clone(line)
+	}
+	for _, p := range paths {
+		segs := strings.Split(strings.TrimPrefix(p, "/"), "/")
+		cur := doc
+		for i, seg := range segs {
+			last := i == len(segs)-1
+			switch v := cur.(type) {
+			case map[string]any:
+				if last {
+					if _, ok := v[seg]; ok {
+						v[seg] = "[redacted]"
+					}
+				} else {
+					cur = v[seg]
+				}
+			case []any:
+				n, err := strconv.Atoi(seg)
+				if err != nil || n < 0 || n >= len(v) {
+					cur = nil
+					continue
+				}
+				if last {
+					v[n] = "[redacted]"
+				} else {
+					cur = v[n]
+				}
+			}
+		}
+	}
+	out, err := json.Marshal(doc)
+	if err != nil {
+		return bytes.Clone(line)
+	}
+	return out
+}
+
+func (r *fakeRunners) receivedLines() []json.RawMessage {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]json.RawMessage(nil), r.received...)
+}
+
+func (r *fakeRunners) logLines(threadID string) []runner.Line {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]runner.Line(nil), r.log(threadID).lines...)
 }
 
 // ---- scripted agents ----

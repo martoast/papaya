@@ -484,9 +484,27 @@ func TestHelloFrameShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = `{"type":"hello","capabilities":{"commandStatus":true,"planMode":false,"steer":false,"queueEdit":false,"attachments":false,"linkedTerminal":false,"deleteThread":false,"approveHere":false,"approval":"other_device","models":[]}}`
+	const want = `{"type":"hello","capabilities":{"commandStatus":true,"planMode":false,"steer":false,"queueEdit":false,"attachments":false,"linkedTerminal":false,"deleteThread":false,"approveHere":false,"approval":"other_device","models":[],"login":"","nodeRole":""}}`
 	if string(b) != want {
 		t.Fatalf("hello frame:\n got %s\nwant %s", b, want)
+	}
+}
+
+// The caller's login and device role in the hello, as the page reads them.
+func TestHelloFrameCallerShape(t *testing.T) {
+	for role, want := range map[string]string{
+		NodePerson: `"login":"a@example.com","nodeRole":"person"`,
+		NodeWorker: `"login":"a@example.com","nodeRole":"worker"`,
+	} {
+		b, err := json.Marshal(HelloFrame{Type: FrameHello, Capabilities: Capabilities{Approval: ApprovalHere, ApproveHere: true,
+			Models: []string{}, Login: "a@example.com", NodeRole: role}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		full := `{"type":"hello","capabilities":{"commandStatus":false,"planMode":false,"steer":false,"queueEdit":false,"attachments":false,"linkedTerminal":false,"deleteThread":false,"approveHere":true,"approval":"here","models":[],` + want + `}}`
+		if string(b) != full {
+			t.Fatalf("hello frame (%s):\n got %s\nwant %s", role, b, full)
+		}
 	}
 }
 

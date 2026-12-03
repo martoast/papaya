@@ -90,6 +90,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -136,6 +137,9 @@ type sendJob struct {
 	link int64
 	row  store.OutboxEntry
 	proc string
+	// For a message with images (attachments.go): the stored bytes that go
+	// into the line, read and checked before the gate is asked.
+	inline []inlineRef
 }
 
 type sendResult struct {
@@ -1122,6 +1126,19 @@ func (a *actor) installLink(conn runner.Conn) {
 func (a *actor) dispatch(ctx context.Context, l *link, job sendJob) (res sendResult, live bool) {
 	res = sendResult{link: l.id, row: job.row, proc: job.proc}
 	after := a.m.afterHandoff
+	line := job.row.Line
+	if len(job.inline) > 0 {
+		// The images' bytes go into the line only here, on their way out:
+		// the stored row never holds them (attachments.go). They are read
+		// from the hub's disk and checked against the size and sha256
+		// recorded at upload BEFORE the gate is asked: no disk I/O under it.
+		full, err := inflate(line, job.inline, a.m.cfg.Attachments)
+		if err != nil {
+			res.refused = reasonAttachPrefix + "an image " + err.Error()
+			return res, true
+		}
+		line = full
+	}
 	if gate := a.m.cfg.DispatchGate; gate != nil {
 		// The row's own stored authorisation goes with the question
 		// (12 T7): a revocation since its decision refuses it here.
@@ -1149,7 +1166,7 @@ func (a *actor) dispatch(ctx context.Context, l *link, job sendJob) (res sendRes
 		// Under the gate: Conn.Write sends on the attachment's own channel
 		// and acquires nothing; the mark makes any acquisition refuse
 		// rather than wait for a quarantine (provision, lock order).
-		res.seq, res.err = l.conn.Write(runner.WithGateHeld(ctx), job.proc, job.row.ID, job.row.Line, job.row.Redact)
+		res.seq, res.err = l.conn.Write(runner.WithGateHeld(ctx), job.proc, job.row.ID, line, job.row.Redact)
 	}
 	return res, true
 }
@@ -1883,8 +1900,22 @@ func (a *actor) pump() {
 				continue // the turn now waits for the change, which goes first
 			}
 		}
+		job := sendJob{link: a.link.id, row: *next, proc: a.proc}
+		inl, problem, err := a.rowAttachments(*next)
+		if err != nil {
+			a.fail(err)
+			return
+		}
+		if problem != "" {
+			if err := a.refuseDispatch(*next, problem); err != nil {
+				a.fail(err)
+				return
+			}
+			continue
+		}
+		job.inline = inl
 		a.inflight = next
-		a.link.jobs <- sendJob{link: a.link.id, row: *next, proc: a.proc}
+		a.link.jobs <- job
 		return
 	}
 }
@@ -2088,7 +2119,11 @@ func (a *actor) refuseDispatch(row store.OutboxEntry, reason string) error {
 		what = "A line for the agent"
 	}
 	next := " New commands work again once the machine is verified."
-	if reason != reasonUntrusted {
+	switch {
+	case reason == reasonUntrusted:
+	case strings.HasPrefix(reason, reasonAttachPrefix):
+		next = " Attach the images again and send it again."
+	default:
 		next = " Send it again from a device with an active session."
 	}
 	b.putItem(b.notice(noticeID(a.id, "untrusted", row.ID), b.managerPos(), "warn", what+" was not sent: "+reason+"."+next))

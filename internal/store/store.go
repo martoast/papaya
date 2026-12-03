@@ -142,6 +142,34 @@ type Batch struct {
 	// because its line was written, a request cancelled because its answer
 	// can no longer be delivered).
 	OutboxStates []OutboxState
+	// Attachments are the uploads the batch's message refers to: each is
+	// claimed for that message in the same transaction as the message itself,
+	// so an upload is either swept or referred to, never both. Every claim
+	// must find its attachment in this thread, owned by Owner, and not
+	// claimed yet, or claimed by the same ClientID (a resend of the same
+	// command); otherwise nothing of the batch is applied and the error wraps
+	// ErrConflict.
+	Attachments []AttachmentClaim
+}
+
+// AttachmentClaim records that message MessageID (a user item id) refers to
+// attachment ID. RemotePath is where a file is placed on the thread's
+// machine ("" for an image sent inline).
+type AttachmentClaim struct {
+	ID         string
+	Owner      string
+	MessageID  string
+	ClientID   string
+	RemotePath string
+}
+
+// AttachmentFilter selects attachments for ListAttachments. ThreadID, when
+// set, keeps one thread's. UnclaimedBefore, when non-zero, keeps only those
+// no message refers to, created before it (unix milliseconds): what the
+// sweeper removes.
+type AttachmentFilter struct {
+	ThreadID        string
+	UnclaimedBefore int64
 }
 
 // Rules every implementation enforces inside CommitBatch.
@@ -395,6 +423,16 @@ type Store interface {
 	CreateAttachment(ctx context.Context, a agent.Attachment) error
 	GetAttachment(ctx context.Context, id string) (agent.Attachment, error)
 	MarkAttachmentSent(ctx context.Context, id, remotePath string) error
+	// ListAttachments returns the attachments f selects, oldest first.
+	ListAttachments(ctx context.Context, f AttachmentFilter) ([]agent.Attachment, error)
+	// DeleteAttachment removes the row of attachment id. With unclaimedOnly
+	// it removes it only while no message refers to it, and reports
+	// ErrConflict when one does (the sweeper racing a send). A missing row
+	// is ErrNotFound.
+	DeleteAttachment(ctx context.Context, id string, unclaimedOnly bool) error
+	// AttachmentBytes returns the bytes stored for threadID and for the
+	// whole hub, to enforce the totals on upload.
+	AttachmentBytes(ctx context.Context, threadID string) (thread, total int64, err error)
 
 	// --- Agent messages (Phase 3) ---
 	// CreateAgentMessage is idempotent on msg.RequestKey: if the key exists,

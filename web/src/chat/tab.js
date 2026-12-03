@@ -9,6 +9,7 @@
 // imports the terminal: the page passes `terminals` (how to open, make and
 // close one).
 
+import { isForeground, setForeground } from './foreground.js'
 import { mountChat, storeFor } from './index.js'
 import { heightAt, heightFor, layoutFor, rememberHeight, terminalRequest, clampHeight } from './termPane.js'
 
@@ -44,7 +45,9 @@ export class ChatTab {
    *   terminals?: Terminals|null, storage?: Storage}} options
    *   loaders default to the hub's API; openThread opens another thread in its own tab
    */
-  constructor(session, { socket, onStateChange, onRename, onNotice, loadItem, loadHistory, openThread = null, navOutside = false, onHome = null, menu = null, terminals = null, storage = globalThis.localStorage }) {
+  constructor(session, { socket, onStateChange, onRename, onNotice, loadItem, loadHistory, openThread = null, navOutside = false, onHome = null, menu = null, terminals = null, onFront = null, storage = globalThis.localStorage }) {
+    // Who is in front (foreground.js): the page's own rule when given (a phone's home), else this tab's state.
+    this.onFront = onFront ?? (() => (this.active ? setForeground(session.threadId) : isForeground(session.threadId) && setForeground(null)))
     this.session = session
     this.kind = 'chat'
     this.active = false
@@ -316,6 +319,8 @@ export class ChatTab {
   activate() {
     this.active = true
     this.el.dataset.active = 'true'
+    this.el.inert = false
+    this.onFront()
     // Shown first, then the held updates: what they check (seen, focus) sees an active page.
     this.unmount?.resume?.()
     if (this.term && ((this.layout === 'drawer' && !this.hidden) || this.pane === 'terminal')) this.term.activate()
@@ -324,8 +329,11 @@ export class ChatTab {
 
   deactivate() {
     this.active = false
+    // Not in front: it can neither answer nor be focused nor speak (Sol).
+    this.onFront()
     this.unmount?.pause?.()
     this.el.dataset.active = 'false'
+    this.el.inert = true
     this.term?.deactivate()
   }
 

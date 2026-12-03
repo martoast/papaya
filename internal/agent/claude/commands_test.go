@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -846,5 +847,58 @@ func TestInlineBudget(t *testing.T) {
 	}
 	if len(c.writes) != 0 {
 		t.Error("an over-budget message was written")
+	}
+}
+
+// The hub's form of an attachment message: an image travels as a placeholder
+// the sender replaces, at a spot named by a redact pointer, ahead of the
+// text (the Messages API image block verified in 02 section 2.1b); a file is
+// a path line in the text. Nothing of the image's bytes is in the line.
+func TestAttachmentLineWithPlaceholders(t *testing.T) {
+	c := &capture{}
+	s := newSession(agent.Thread{ID: "t"}, c)
+	ph := agent.InlinePlaceholder("m1", "att1")
+	in := agent.TurnInput{MessageID: "m1", Text: "what is this?", Attachments: []agent.SentAttachment{
+		{AttachmentRef: agent.AttachmentRef{ID: "att1", Name: "shot.png", Mime: "image/png", Size: 3000, Kind: agent.AttachImage, Inline: true}, Placeholder: ph},
+		{AttachmentRef: agent.AttachmentRef{ID: "att2", Name: "notes \"v2\".txt", Mime: "text/plain", Size: 12, Kind: agent.AttachFile}, RemotePath: "/home/dev/.local/state/papaya/attachments/t/att2-notes_v2_.txt"},
+	}}
+	if err := s.StartTurn(in); err != nil {
+		t.Fatal(err)
+	}
+	w := c.take(t)
+	if w.ID != "m1" || !slices.Equal(w.Redact, []string{"/message/content/0/source/data"}) {
+		t.Fatalf("write %q, redact %v", w.ID, w.Redact)
+	}
+	want := map[string]any{
+		"type": "user", "uuid": "m1", "parent_tool_use_id": nil,
+		"message": map[string]any{"role": "user", "content": []any{
+			map[string]any{"type": "image", "source": map[string]any{"type": "base64", "media_type": "image/png", "data": ph}},
+			map[string]any{"type": "text", "text": "what is this?\n[Attached file \"notes \\\"v2\\\".txt\" is saved at: /home/dev/.local/state/papaya/attachments/t/att2-notes_v2_.txt]"},
+		}},
+	}
+	if !reflect.DeepEqual(w.Line, want) {
+		got, _ := json.Marshal(w.Line)
+		exp, _ := json.Marshal(want)
+		t.Fatalf("line\n got %s\nwant %s", got, exp)
+	}
+
+	// Images alone: no empty text block, which the Messages API refuses.
+	if err := s.StartTurn(agent.TurnInput{MessageID: "m2", Attachments: in.Attachments[:1]}); err != nil {
+		t.Fatal(err)
+	}
+	content := dig(c.take(t).Line, "message", "content").([]any)
+	if len(content) != 1 || content[0].(map[string]any)["type"] != "image" {
+		t.Fatalf("an image-only message: %v", content)
+	}
+
+	// An inline-only image cannot fall back to a path: over the budget, the
+	// message is refused and nothing is written.
+	huge := agent.SentAttachment{AttachmentRef: agent.AttachmentRef{ID: "att3", Name: "big.png", Mime: "image/png", Size: agent.MaxInlineEncodedSize, Kind: agent.AttachImage, Inline: true},
+		Placeholder: agent.InlinePlaceholder("m3", "att3")}
+	if err := s.StartTurn(agent.TurnInput{MessageID: "m3", Text: "x", Attachments: []agent.SentAttachment{huge}}); err == nil {
+		t.Fatal("an over-budget inline image was accepted")
+	}
+	if len(c.writes) != 0 {
+		t.Fatal("an over-budget message was written")
 	}
 }

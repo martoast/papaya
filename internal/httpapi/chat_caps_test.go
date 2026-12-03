@@ -197,10 +197,11 @@ func TestThePilotRefusesPlanMode(t *testing.T) {
 
 // pilotCaps are the fixture's capabilities, whose deletion switch is on
 // unless a test turns it off (fixOpts.deleteOff).
-func pilotCaps(approval string) httpapi.ChatCapabilities {
+func pilotCaps(approval, login, nodeRole string) httpapi.ChatCapabilities {
 	return httpapi.ChatCapabilities{
 		CommandStatus: true, PlanMode: false, Steer: false, QueueEdit: false, Attachments: false, DeleteThread: true,
 		ApproveHere: approval == agent.ApprovalHere, Approval: approval, Models: []string{"default", "opus", "sonnet", "haiku"},
+		Login: login, NodeRole: nodeRole,
 	}
 }
 
@@ -214,15 +215,16 @@ func TestEveryConnectionStartsWithHello(t *testing.T) {
 		id     ident
 		cookie string
 		may    string
+		role   string
 	}{
-		{"an enrolled device with a live session", rootPhone, phone, agent.ApprovalHere},
-		{"the same device without its session", rootPhone, "", agent.ApprovalConfirm},
-		{"a machine Papaya runs work on", rootBox, "", agent.ApprovalOtherDevice},
-		{"a teammate's device that is not enrolled", alicePhone, "", agent.ApprovalOtherDevice},
-		{"the session cookie on another node, an admin's unenrolled device", rootDesk, phone, agent.ApprovalEnrol},
+		{"an enrolled device with a live session", rootPhone, phone, agent.ApprovalHere, agent.NodePerson},
+		{"the same device without its session", rootPhone, "", agent.ApprovalConfirm, agent.NodePerson},
+		{"a machine Papaya runs work on", rootBox, "", agent.ApprovalOtherDevice, agent.NodeWorker},
+		{"a teammate's device that is not enrolled", alicePhone, "", agent.ApprovalOtherDevice, agent.NodeWorker},
+		{"the session cookie on another node, an admin's unenrolled device", rootDesk, phone, agent.ApprovalEnrol, agent.NodeWorker},
 	} {
 		w := f.dial(c.id, dialOpts{cookie: c.cookie})
-		require.Equal(t, httpapi.HelloFrame{Type: "hello", Capabilities: pilotCaps(c.may)}, w.hello, c.name)
+		require.Equal(t, httpapi.HelloFrame{Type: "hello", Capabilities: pilotCaps(c.may, c.id.login, c.role)}, w.hello, c.name)
 		w.send(map[string]any{"type": agent.CmdPing})
 		require.Equal(t, agent.FramePong, w.next().Type, "%s: no second hello without a change", c.name)
 	}
@@ -260,12 +262,12 @@ func TestApproveHereFollowsTheCallerOnAnOpenSocket(t *testing.T) {
 	tick <- f.clock.Now()
 	// The new machine is identified outside the gate (hotfix 0.4.1): the
 	// socket may say paused until it is, then a worker.
-	require.Equal(t, pilotCaps(agent.ApprovalOtherDevice), w.helloAfterPaused().Capabilities)
+	require.Equal(t, pilotCaps(agent.ApprovalOtherDevice, root, agent.NodeWorker), w.helloAfterPaused().Capabilities)
 
 	// No longer a machine: a person device again, its session still live.
 	setMachines(false)
 	tick <- f.clock.Now()
-	require.Equal(t, pilotCaps(agent.ApprovalHere), w.nextHello().Capabilities)
+	require.Equal(t, pilotCaps(agent.ApprovalHere, root, agent.NodePerson), w.nextHello().Capabilities)
 
 	// A tick that changes nothing sends nothing: the next frame is the pong.
 	tick <- f.clock.Now()
@@ -277,9 +279,9 @@ func TestApproveHereFollowsTheCallerOnAnOpenSocket(t *testing.T) {
 	// answer.
 	f.clock.advance(12*time.Hour + time.Second)
 	tick <- f.clock.Now()
-	require.Equal(t, pilotCaps(agent.ApprovalConfirm), w.nextHello().Capabilities)
+	require.Equal(t, pilotCaps(agent.ApprovalConfirm, root, agent.NodePerson), w.nextHello().Capabilities)
 	phoneSock.send(map[string]any{"type": agent.CmdPing})
-	require.Equal(t, pilotCaps(agent.ApprovalConfirm), phoneSock.nextHello().Capabilities)
+	require.Equal(t, pilotCaps(agent.ApprovalConfirm, root, agent.NodePerson), phoneSock.nextHello().Capabilities)
 	require.Equal(t, agent.FramePong, phoneSock.next().Type)
 
 	// A session minted now is carried by the cookie of a new connection: the
@@ -322,4 +324,18 @@ func TestUnavailableCommandsAreRefusedAsInvalid(t *testing.T) {
 	// A plain send still goes through.
 	ack := w.sendAs("send-1", map[string]any{"type": agent.CmdMessageSend, "threadId": th.ID, "text": "go"})
 	require.True(t, ack.OK)
+}
+
+// The hello says who is signed in on this socket and the role of its
+// device, from the caller the hub built: an enrolled device is a person's,
+// a device not enrolled a worker's.
+func TestHelloSaysLoginAndNodeRole(t *testing.T) {
+	f := newChatFix(t, fixOpts{})
+	phone := f.bootstrap()
+	w := f.dial(rootPhone, dialOpts{cookie: phone})
+	require.Equal(t, root, w.hello.Capabilities.Login)
+	require.Equal(t, agent.NodePerson, w.hello.Capabilities.NodeRole)
+	w2 := f.dial(alicePhone, dialOpts{})
+	require.Equal(t, alice, w2.hello.Capabilities.Login)
+	require.Equal(t, agent.NodeWorker, w2.hello.Capabilities.NodeRole)
 }
