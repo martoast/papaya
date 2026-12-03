@@ -705,6 +705,11 @@ type harness struct {
 	commitGate func(context.Context) (func(), bool)
 	// dispatchGate is the manager's Config.DispatchGate (nil: none).
 	dispatchGate func(context.Context, DispatchInfo) (func(), bool, string)
+	// clock is how far, in milliseconds, the manager's clock has moved on
+	// from testNow.
+	clock atomic.Int64
+	// machineName is the manager's Config.MachineName (nil: none).
+	machineName func(string) (string, bool)
 }
 
 func newHarness(t *testing.T) *harness {
@@ -724,11 +729,12 @@ func (h *harness) newID(prefix string) string {
 func (h *harness) newManager() *Manager {
 	m := New(Config{
 		Store: h.st, Adapters: map[string]agent.Adapter{agent.KindClaude: h.adapter}, Runners: h.r,
-		Now: func() int64 { return testNow }, NewID: h.newID,
+		Now: func() int64 { return testNow + h.clock.Load() }, NewID: h.newID,
 		Backoff:      func(int) time.Duration { return h.backoff },
 		NewTimer:     h.timers.newTimer,
 		CommitGate:   h.commitGate,
 		DispatchGate: h.dispatchGate,
+		MachineName:  h.machineName,
 	})
 	h.t.Cleanup(m.Close)
 	return m

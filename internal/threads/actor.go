@@ -109,6 +109,13 @@ type cmdMsg struct {
 	reply  chan agent.Ack
 }
 
+// nameMsg is a new display name for the thread's machine
+// (Manager.RefreshMachineNames).
+type nameMsg struct {
+	name  string
+	reply chan error
+}
+
 type subReq struct {
 	sub      *Subscription
 	caller   agent.Caller
@@ -356,6 +363,7 @@ type actor struct {
 	done    chan struct{}
 
 	cmds    chan cmdMsg
+	names   chan nameMsg
 	subReqs chan subReq
 	frames  chan frameMsg
 	sendRes chan sendResult
@@ -444,7 +452,7 @@ func newActor(m *Manager, t agent.Thread, ad agent.Adapter) *actor {
 	ctx, cancel := context.WithCancel(m.ctx)
 	a := &actor{
 		m: m, id: t.ID, adapter: ad, ctx: ctx, cancel: cancel, done: make(chan struct{}),
-		cmds: make(chan cmdMsg), subReqs: make(chan subReq), frames: make(chan frameMsg),
+		cmds: make(chan cmdMsg), names: make(chan nameMsg), subReqs: make(chan subReq), frames: make(chan frameMsg),
 		sendRes: make(chan sendResult, 1), stopRes: make(chan stopResult, 1), connRes: make(chan connResult, 1),
 		thread: t, subs: map[*Subscription]struct{}{}, streamRev: map[string]int{},
 		logged: map[string]logRec{}, runnerErrs: map[string]bool{},
@@ -505,6 +513,8 @@ func (a *actor) run() {
 			return
 		case c := <-a.cmds:
 			a.handleCmd(c)
+		case n := <-a.names:
+			n.reply <- a.setMachineName(n.name)
 		case r := <-a.subReqs:
 			r.reply <- a.handleSub(r)
 		case f := <-a.frames:
@@ -551,8 +561,16 @@ func (a *actor) shutdown() {
 	close(a.done)
 }
 
-// load reads what the actor keeps in memory besides the thread.
+// load reads what the actor keeps in memory, the thread again included: a
+// change committed while no actor ran it (its machine's display name,
+// Manager.RefreshMachineNames) may be newer than the copy the actor was made
+// with.
 func (a *actor) load() error {
+	t, err := a.store().GetThread(a.ctx, a.id)
+	if err != nil {
+		return err
+	}
+	a.thread = t
 	runs, err := a.store().ListRuns(a.ctx, a.id)
 	if err != nil {
 		return err

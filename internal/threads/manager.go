@@ -127,6 +127,14 @@ type Config struct {
 	// the manager's locks while it waits, and a transition must not wait on
 	// the manager while it holds the gate.
 	DispatchGate func(ctx context.Context, d DispatchInfo) (release func(), ok bool, reason string)
+	// MachineName, when set, is the display name the hub has configured for
+	// a machine, by the verified identity key a thread runs on
+	// (agent.Thread.Machine); ok false when the hub has none for it now.
+	// The manager has no other way to learn it: the machines are the hub's
+	// (internal/httpapi). It is called when a thread is created and by
+	// RefreshMachineNames, never while the manager holds a lock a caller of
+	// the manager could be waiting on.
+	MachineName func(machine string) (name string, ok bool)
 }
 
 // DispatchInfo is what the dispatch gate is asked about: one outbox row at
@@ -346,6 +354,11 @@ func (m *Manager) CreateThread(ctx context.Context, caller agent.Caller, spec Th
 		Machine: spec.Machine, SSHUser: spec.SSHUser, Cwd: spec.Cwd, Agent: spec.Agent,
 		Account: spec.Account, Model: spec.Model, PermMode: mode,
 		NativeSessionID: ad.NewSessionID(), Status: agent.ThreadIdle, CreatedAt: now, UpdatedAt: now,
+	}
+	if m.cfg.MachineName != nil {
+		if name, ok := m.cfg.MachineName(spec.Machine); ok {
+			t.MachineName = name
+		}
 	}
 	if err := m.cfg.Store.CreateThread(ctx, t); err != nil {
 		if errors.Is(err, store.ErrConflict) {

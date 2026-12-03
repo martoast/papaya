@@ -772,9 +772,15 @@ func (b *batch) processStarted(opt agent.LaunchOptions) error {
 }
 
 // syncStatus derives the thread status from the active run while one is
-// open. "stopping" holds until the run ends.
+// open. "stopping" holds until the run ends. The sidebar's view of the runs
+// (the queue's length, how long the active run has been running, how the
+// last finished one ended) is derived here too, from the runs as this batch
+// leaves them, so it changes in the same commit as the runs it describes and
+// reaches a shell subscriber with that commit's thread event.
 func (b *batch) syncStatus() {
 	b.t.QueuedCount = len(b.queued())
+	b.t.ActiveRunStartedAt = b.runs[b.t.ActiveRunID].StartedAt // 0 with no active run
+	b.t.LastRunStatus, b.t.LastRunEndedAt = lastFinished(b.runs)
 	run, ok := b.runs[b.t.ActiveRunID]
 	if !ok || b.keepStatus || b.t.Status == agent.ThreadStopping {
 		return
@@ -789,6 +795,28 @@ func (b *batch) syncStatus() {
 	}
 }
 
+// lastFinished is the status and end time of the run that finished last
+// (completed, interrupted, failed or cancelled), or nothing when none has. A
+// tie on the end time goes to the later run: two runs can end in one batch
+// (a run ends and the next one fails as it starts).
+func lastFinished(runs map[string]agent.Run) (agent.RunStatus, int64) {
+	var last agent.Run
+	for _, r := range runs {
+		switch r.Status {
+		case agent.RunCompleted, agent.RunInterrupted, agent.RunFailed, agent.RunCancelled:
+		default:
+			continue
+		}
+		if r.CompletedAt > last.CompletedAt || (r.CompletedAt == last.CompletedAt && r.Ordinal > last.Ordinal) {
+			last = r
+		}
+	}
+	if last.CompletedAt == 0 {
+		return "", 0
+	}
+	return last.Status, last.CompletedAt
+}
+
 // ---- commit ----
 
 // commit stores the batch as one transaction with an event per changed row,
@@ -799,11 +827,15 @@ func (b *batch) syncStatus() {
 func (a *actor) commit(b *batch) error {
 	b.syncStatus()
 	visible := threadChanged(a.thread, b.t)
-	if visible {
+	// touched: the thread changed in a way that moves it in the sidebar
+	// (updated_at orders it). A new display name for its machine is shown
+	// but moves nothing: a machine renamed must not lift all its threads.
+	touched := threadTouched(a.thread, b.t)
+	if touched {
 		b.t.UpdatedAt = b.now
 	}
 	patch := diffPatch(a.thread, b.t)
-	if patch != nil && visible {
+	if patch != nil && touched {
 		patch.UpdatedAt = b.now
 	}
 	sb := store.Batch{
@@ -965,6 +997,13 @@ func threadChanged(old, cur agent.Thread) bool {
 	return old != cur
 }
 
+// threadTouched is threadChanged, less the machine's display name: what
+// counts as the thread being updated (agent.Thread.UpdatedAt).
+func threadTouched(old, cur agent.Thread) bool {
+	cur.MachineName = old.MachineName
+	return threadChanged(old, cur)
+}
+
 // diffPatch returns the stored fields that differ, or nil when none does.
 func diffPatch(old, cur agent.Thread) *store.ThreadPatch {
 	p := &store.ThreadPatch{}
@@ -989,6 +1028,8 @@ func diffPatch(old, cur agent.Thread) *store.ThreadPatch {
 	str(&p.PendingKind, old.PendingKind, cur.PendingKind)
 	str(&p.LastLine, old.LastLine, cur.LastLine)
 	str(&p.RunnerLogID, old.RunnerLogID, cur.RunnerLogID)
+	str(&p.MachineName, old.MachineName, cur.MachineName)
+	str(&p.LastRunStatus, string(old.LastRunStatus), string(cur.LastRunStatus))
 	flag := func(dst **bool, o, c bool) {
 		if o != c {
 			*dst, changed = &c, true
@@ -1005,6 +1046,8 @@ func diffPatch(old, cur agent.Thread) *store.ThreadPatch {
 	i64(&p.PinnedAt, old.PinnedAt, cur.PinnedAt)
 	i64(&p.SettledAt, old.SettledAt, cur.SettledAt)
 	i64(&p.ArchivedAt, old.ArchivedAt, cur.ArchivedAt)
+	i64(&p.ActiveRunStartedAt, old.ActiveRunStartedAt, cur.ActiveRunStartedAt)
+	i64(&p.LastRunEndedAt, old.LastRunEndedAt, cur.LastRunEndedAt)
 	i64(&p.AttachGen, old.AttachGen, cur.AttachGen)
 	num := func(dst **int, o, c int) {
 		if o != c {
