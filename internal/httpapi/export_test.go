@@ -108,3 +108,7 @@ func SetMarkerErr(c *Chat, f func(host string) error) {
 // PilotDeleteThread is the hub's own deletion switch (pilotDeleteThread),
 // what applies when PAPAYA_CHAT_DELETE is unset.
 const PilotDeleteThread = pilotDeleteThread
+
+// BackedOff reports whether host's last identification failed and its
+// backoff has not run out.
+func BackedOff(c *Chat, host string) bool { return c.waitingRetry(normHost(host)) }

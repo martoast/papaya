@@ -39,10 +39,12 @@ import (
 // (POST /api/chat/machines/verify {"accept": [...]}).
 //
 // The rule, chosen strict and simple: while ANY configured machine chat may
-// run on has no verified identity (it is quarantined), no device may
-// approve; otherwise a device is a worker exactly when its node id is the
-// verified (or, for a machine chat may not run on, any recorded) node id of a
-// configured machine (chat_restart.go, "Only machines chat may run on"). A quarantined machine also cannot have a thread
+// run on has no verified identity (it is quarantined), or any machine Papaya
+// runs work on has no known identity at all (never identified, or answering
+// differently from its record), no device may approve; otherwise a device is
+// a worker exactly when its node id is the verified (or, for a machine chat
+// may not run on, any recorded) node id of a configured machine
+// (chat_restart.go, "Only machines chat may run on"). A quarantined machine also cannot have a thread
 // created on it. Identities are verified when a machine is first needed
 // (outside the gate, retried with a backoff while it fails), again on every
 // verifyEvery tick and whenever the machine list is saved, and on demand
@@ -826,12 +828,24 @@ func (s *Server) machineStanding(ctx context.Context, f connFacts, throughQuaran
 			continue
 		}
 		if !scope[h] {
-			// A machine chat may not run on (chat_restart.go): never dialled
-			// by chat and no bearing on the pause. It still runs work (a
-			// terminal), so a node it was ever recorded as, verified in this
-			// run or not, is a worker: the safe direction.
-			if m, had := s.recordedID(h); had && m.NodeID != "" && m.NodeID == f.node {
+			// A machine chat may not run on (chat_restart.go): the verifier
+			// never dials it, and it is never start pending. It still runs
+			// work (a terminal), so a node it was ever recorded as, verified
+			// in this run or not, is a worker: the safe direction. Who it is
+			// must be known, though (hub review, blocking 1): with no record
+			// at all (never identified, its identification in flight or
+			// backed off), or answering differently from its record (Changed,
+			// latched), it might be the calling node, so approvals are
+			// paused, fail closed. It is identified outside the gate
+			// (identifyFirst, identifyFirstLater); nothing here dials.
+			m, had := s.recordedID(h)
+			if had && m.NodeID != "" && m.NodeID == f.node {
 				worker = true
+			}
+			latched := s.chat.isLatched(h)
+			known := had && !m.Changed && !latched
+			if !known && !(throughQuarantine && (m.Changed || latched)) {
+				paused = true
 			}
 			continue
 		}

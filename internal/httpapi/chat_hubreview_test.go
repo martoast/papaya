@@ -1,7 +1,9 @@
 package httpapi_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"testing"
@@ -16,6 +18,93 @@ import (
 )
 
 // Tests for the review of hotfix 0.4.1 (docs/chat/progress/hub-review-fixes.md).
+
+// phoneHost is a host Papaya opens terminals on that turns out to be the
+// root's enrolled phone.
+const phoneHost = "rootphone.tail0000.ts.net"
+
+// unhang ends host's hang so its next identification answers normally.
+func (f *fakeIdentify) unhang(host string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.hangs, host)
+}
+
+// ---- Blocking 1: unknown worker identity is fail closed ----
+
+// askUnlessPlain is askingAgent, except that a message whose text starts
+// with "plain-" is answered at once, as echoAgent does.
+func askUnlessPlain() func(json.RawMessage) []json.RawMessage {
+	ask, echo := askingAgent(), echoAgent()
+	return func(line json.RawMessage) []json.RawMessage {
+		if bytes.Contains(line, []byte("plain-")) {
+			return echo(line)
+		}
+		return ask(line)
+	}
+}
+
+// An enrolled node becomes a terminal-only execution target (a terminal tab
+// to a host chat may not run on, whose identity is the phone's node). While
+// that host's identification is stalled, and after it failed and is backed
+// off, the phone has no person authority: no approving hello, no session
+// minted, no approval dispatched. A plain message on a verified, selected
+// machine still commits and is sent. Once the host is identified as the
+// phone, the phone is a worker.
+func TestAnEnrolledNodeHostingTerminalWorkCannotApproveWhileUnidentified(t *testing.T) {
+	f := newChatFix(t, fixOpts{onePerson: true, script: askUnlessPlain()})
+	phone := f.bootstrap()
+	f.verifyAll(phone)
+	asked := f.createThread(rootPhone, phone, map[string]string{"machine": "box"})
+	plain := f.createThread(rootPhone, phone, map[string]string{"machine": "bobbox"})
+	w := f.dial(rootPhone, dialOpts{cookie: phone})
+	require.Equal(t, agent.ApprovalHere, w.hello.Capabilities.Approval)
+	req := w.pendingRequest(asked.ID)
+
+	f.ident.set(phoneHost, rootPhone.node)
+	entered, release := f.ident.hang(t, phoneHost)
+	f.terminals.add(root, phoneHost, "dev")
+
+	n := 0
+	check := func(stage string) {
+		t.Helper()
+		require.Equal(t, agent.ApprovalPaused, f.approval(rootPhone, phone), "%s: the hello", stage)
+		code, body, _ := f.call(rootPhone, "POST", "/api/chat/session", nil, "")
+		require.Equalf(t, http.StatusConflict, code, "%s: the mint: %s", stage, body)
+		n++
+		id := "respond-" + stage
+		w.send(map[string]any{"type": agent.CmdRequestRespond, "clientId": id, "requestId": req.ID, "decision": agent.DecideAllow})
+		ack := w.ack(id)
+		require.Falsef(t, ack.OK, "%s: the approval: %s", stage, ack.raw)
+		require.Equal(t, "forbidden", ack.Code, stage)
+		f.requireUnanswered(asked.ID, req.ID)
+		text := "plain-" + stage
+		ack = w.do(map[string]any{"type": agent.CmdMessageSend, "threadId": plain.ID, "text": text})
+		require.Truef(t, ack.OK, "%s: the plain send: %s", stage, ack.raw)
+		require.True(t, f.hubWrote(plain.ID, text), "%s: the plain send was dispatched", stage)
+	}
+
+	// Stalled: the socket's hello started the identification in the
+	// background; it hangs.
+	f.approval(rootPhone, phone)
+	waitFor(t, entered, "the terminal host's identification")
+	check("stalled")
+
+	// Failed and backed off.
+	release()
+	require.Eventually(t, func() bool { return httpapi.BackedOff(f.chat, phoneHost) }, 10*time.Second, 5*time.Millisecond)
+	check("backed-off")
+
+	// Identified once its backoff ran out: the phone is a worker now.
+	f.ident.unhang(phoneHost)
+	f.clock.advance(time.Minute)
+	code, body, _ := f.call(rootPhone, "POST", "/api/chat/session", nil, "")
+	require.Equalf(t, http.StatusForbidden, code, "%s", body)
+	require.Contains(t, string(body), `"worker"`)
+	require.Equal(t, agent.ApprovalOtherDevice, f.approval(rootPhone, phone))
+	ack := w.do(map[string]any{"type": agent.CmdMessageSend, "threadId": plain.ID, "text": "plain-after"})
+	require.Truef(t, ack.OK, "%s", ack.raw)
+}
 
 // ---- Blocking 2: a quarantine latch outlives a change of selection ----
 
@@ -96,6 +185,7 @@ func TestAQuarantineLatchOutlivesADeselection(t *testing.T) {
 	ok, why = admitted()
 	require.False(t, ok, "the queued answer's version is gone")
 	require.Equal(t, threads.ReasonApprovalWithdrawn, why)
+	require.Equal(t, agent.ApprovalPaused, f.approval(alicePhone, aliceSession), "spare answers as another node")
 }
 
 // Removal is a resolution of a latch only after the version boundary is

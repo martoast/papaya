@@ -226,12 +226,18 @@ func (f *chatFix) verifierPass() {
 // A configured machine chat is not allowed on, offline: the verifier never
 // dials it, approvals are not paused, a session is minted, a thread on an
 // allowed machine is created and a plain message there commits.
+//
+// Changed by the hub review (blocking 1): the machine was identified once
+// (its record names the node it is) before it went offline. One never
+// identified at all leaves who it is unknown, and that pauses approvals
+// (TestAnEnrolledNodeHostingTerminalWorkCannotApproveWhileUnidentified).
 func TestANotAllowedOfflineMachineHasNoBearing(t *testing.T) {
 	f := newChatFix(t, fixOpts{onePerson: true})
 	require.NoError(t, f.settings.SetChatMachines([]string{"box", "bobbox"}))
-	f.ident.setFail(spareHost, true) // offline
 
+	// Every machine with no record is identified; then spare goes offline.
 	phone := f.bootstrap()
+	f.ident.setFail(spareHost, true)
 	require.Equal(t, agent.ApprovalHere, f.approval(rootPhone, phone), "not paused")
 	require.True(t, f.commitGateOpen())
 	box := f.createThread(rootPhone, phone, map[string]string{"machine": "box"})

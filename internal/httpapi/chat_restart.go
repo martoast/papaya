@@ -61,15 +61,18 @@ import (
 // ceiling, chat_machines.go), and nothing else. A configured machine chat is
 // not allowed on, or a host that is no setup machine (PAPAYA_HOSTS, a
 // terminal tab's host), is never dialled by the verifier or by a caller's
-// check, is never start pending, and its latch, pending state or missing
-// record never pauses approvals, shuts the commit gate, or refuses dispatch
-// or launch on another machine. It still runs work (terminals), so a node it
-// was ever recorded as is treated as a worker (machineStanding). The scope is
+// check, is never start pending, and never refuses dispatch or launch on
+// another machine. It still runs work (terminals), so a node it was ever
+// recorded as is treated as a worker, and while it has no record at all, or
+// answers differently from its record, approvals are paused, since it might
+// be the calling node (machineStanding; hub review, blocking 1). It is
+// identified, outside the gate, the first time a caller needs it. A latch
+// holds whatever the selection says (heldHosts; hub review, blocking 2). The scope is
 // read from the settings on every check: a machine added to the selection is
 // identified then (the next caller's check asks the verifier for a pass, and
 // the selection change asks for one too) and matters until it is verified; a
-// machine removed from it stops mattering at once, its record, latch and
-// marker kept for if it is selected again. The reviewer's rule ("while any
+// machine removed from it stops pausing for want of a verification at once,
+// its record, latch and marker kept for if it is selected again. The reviewer's rule ("while any
 // configured target is unverified, refuse new work on that target and
 // disable approvals across the install") was written when every configured
 // machine could run chat; it is kept, for the machines that can.
