@@ -235,3 +235,120 @@ func TestParseSnapshot(t *testing.T) {
 	require.False(t, ok)
 	require.Contains(t, sshx.SnapshotCommand("tsterm-Henry", 500), "capture-pane -e -p -S -500")
 }
+
+func TestValidateCwd(t *testing.T) {
+	for _, ok := range []string{
+		"",
+		"/",
+		"/tmp",
+		"/home/tester/my project",
+		"/tmp/o'brien;dir",
+		"/" + strings.Repeat("a", sshx.MaxCwdLen-1),
+	} {
+		require.NoErrorf(t, sshx.ValidateCwd(ok), "expected %q to be valid", ok)
+	}
+	for _, bad := range []string{
+		"relative/path",
+		"../etc",
+		"~/projects",
+		"/tmp/a\nb",
+		"/tmp/a\rb",
+		"/tmp/a\x00b",
+		"/tmp/a\tb",
+		"/tmp/a\x1bb",
+		"/tmp/a\x7fb",
+		"/tmp/\xff",
+		"/" + strings.Repeat("a", sshx.MaxCwdLen),
+	} {
+		require.Errorf(t, sshx.ValidateCwd(bad), "expected %q to be rejected", bad)
+	}
+}
+
+func TestShellCommandForCwdEmptyUnchanged(t *testing.T) {
+	cmd, err := sshx.ShellCommandForCwd(false, "", "")
+	require.NoError(t, err)
+	require.Empty(t, cmd)
+
+	cmd, err = sshx.ShellCommandForCwd(true, "papaya-dev", "")
+	require.NoError(t, err)
+	require.Equal(t, sshx.ShellCommandFor(true, "papaya-dev"), cmd)
+}
+
+func TestShellCommandForCwdStartsFallsBackAndBlocksInjection(t *testing.T) {
+	home := t.TempDir()
+	target := t.TempDir() + "/sub 'dir';1"
+	require.NoError(t, os.MkdirAll(target, 0o755))
+	missing := t.TempDir() + "/does-not-exist"
+
+	// Stub shell and stub tmux so we can execute the generated command through
+	// a real POSIX sh and observe exact working directory and arguments.
+	binDir := t.TempDir()
+	fakeShell := binDir + "/fake-shell"
+	require.NoError(t, os.WriteFile(fakeShell, []byte("#!/bin/sh\necho SHELL_PWD=$(pwd)\n"), 0o755))
+	fakeTmux := binDir + "/tmux"
+	require.NoError(t, os.WriteFile(fakeTmux, []byte("#!/bin/sh\n[ \"$1\" = set ] && exit 0\necho TMUX_PWD=$(pwd)\necho TMUX_ARGS=$*\n"), 0o755))
+
+	runCmd := func(cmd string, withTmux bool) (string, error) {
+		c := exec.Command("sh", "-c", cmd)
+		pathEnv := "/usr/bin:/bin"
+		if withTmux {
+			pathEnv = binDir + ":" + pathEnv
+		}
+		c.Env = []string{
+			"HOME=" + home,
+			"SHELL=" + fakeShell,
+			"PATH=" + pathEnv,
+		}
+		out, err := c.CombinedOutput()
+		return string(out), err
+	}
+
+	// Existing folder (with space, single quote, and semicolon) without tmux.
+	cmd, err := sshx.ShellCommandForCwd(false, "", target)
+	require.NoError(t, err)
+	out, err := runCmd(cmd, false)
+	require.NoError(t, err, out)
+	require.Contains(t, out, "SHELL_PWD="+target)
+	require.NotContains(t, out, "folder not found")
+
+	// Existing folder with tmux.
+	cmd, err = sshx.ShellCommandForCwd(true, "papaya-dev", target)
+	require.NoError(t, err)
+	out, err = runCmd(cmd, true)
+	require.NoError(t, err, out)
+	require.Contains(t, out, "TMUX_PWD="+target)
+	require.Contains(t, out, "-c "+target)
+	require.NotContains(t, out, "folder not found")
+
+	// Missing folder falls back to home with a notice (both tmux and non-tmux).
+	for _, withTmux := range []bool{false, true} {
+		cmd, err := sshx.ShellCommandForCwd(withTmux, "papaya-dev", missing)
+		require.NoError(t, err)
+		out, err := runCmd(cmd, withTmux)
+		require.NoError(t, err, out)
+		require.Contains(t, out, "folder not found")
+		require.Contains(t, out, "starting in home")
+		if withTmux {
+			require.Contains(t, out, "TMUX_PWD="+home)
+			require.Contains(t, out, "-c "+home)
+		} else {
+			require.Contains(t, out, "SHELL_PWD="+home)
+		}
+	}
+
+	// Hostile paths cannot inject commands.
+	sentinel := t.TempDir() + "/pwned"
+	for _, hostile := range []string{
+		"/tmp/'; touch " + sentinel + "; '",
+		"/tmp/$(touch " + sentinel + ")",
+		"/tmp/`touch " + sentinel + "`",
+		"/tmp/a;touch " + sentinel,
+	} {
+		cmd, err := sshx.ShellCommandForCwd(true, "papaya-dev", hostile)
+		require.NoError(t, err)
+		out, err := runCmd(cmd, true)
+		require.NoError(t, err, out)
+		require.NoFileExists(t, sentinel, "hostile cwd %q must not execute", hostile)
+		require.Contains(t, out, "TMUX_PWD="+home)
+	}
+}

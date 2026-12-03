@@ -43,11 +43,13 @@ func (s *Server) listSessions(w http.ResponseWriter, r *http.Request) {
 }
 
 type createRequest struct {
-	Host string `json:"host"`
-	User string `json:"user"`
-	Name string `json:"name"`
-	Cols int    `json:"cols"`
-	Rows int    `json:"rows"`
+	Host   string `json:"host"`
+	User   string `json:"user"`
+	Name   string `json:"name"`
+	Cols   int    `json:"cols"`
+	Rows   int    `json:"rows"`
+	Cwd    string `json:"cwd,omitempty"`
+	Thread string `json:"thread,omitempty"`
 }
 
 func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
@@ -99,7 +101,10 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sess, err := s.hub.Create(user, req.Host, req.User, req.Name, req.Cols, req.Rows)
+	sess, err := s.hub.CreateWithOptions(user, req.Host, req.User, req.Name, req.Cols, req.Rows, hub.CreateOptions{
+		Cwd:    req.Cwd,
+		Thread: strings.TrimSpace(req.Thread),
+	})
 	switch {
 	case errors.Is(err, hub.ErrTooManySessions):
 		writeError(w, http.StatusTooManyRequests, "session limit reached")

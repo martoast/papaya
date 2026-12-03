@@ -44,10 +44,13 @@ type Session struct {
 	User      string
 	Owner     string
 	CreatedAt time.Time
+	// Thread is the optional chat thread ID this terminal was opened from.
+	Thread string
 
 	hub       *Hub
 	uploadDir string
 	tmux      bool
+	cwd       string
 	ring      *Ring
 
 	cancel context.CancelFunc
@@ -153,6 +156,8 @@ type View struct {
 	Rows int `json:"rows"`
 	// Owner is set only when an admin is shown a teammate's tab: whose it is.
 	Owner string `json:"owner,omitempty"`
+	// Thread is the chat thread ID this terminal was opened from, if any.
+	Thread string `json:"thread,omitempty"`
 }
 
 func (s *Session) View() View {
@@ -171,6 +176,7 @@ func (s *Session) View() View {
 		Theme:     s.theme,
 		Cols:      s.cols,
 		Rows:      s.rows,
+		Thread:    s.Thread,
 	}
 }
 
@@ -219,8 +225,13 @@ func (s *Session) run(ctx context.Context) {
 		workspace = s.hub.reserveWorkspace(s, label, userNamed)
 	}
 
-	pty, err := sshx.OpenPTY(client, cols, rows, sessionSink{s},
-		sshx.ShellCommandFor(s.tmux, workspace))
+	cmd, err := sshx.ShellCommandForCwd(s.tmux, workspace, s.cwd)
+	if err != nil {
+		s.releasePool()
+		s.fail("start shell", err)
+		return
+	}
+	pty, err := sshx.OpenPTY(client, cols, rows, sessionSink{s}, cmd)
 	if err != nil {
 		s.releasePool()
 		s.fail("start shell", err)
