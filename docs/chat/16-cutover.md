@@ -1,12 +1,13 @@
 # 16. Cutover: from the terminal version to chat
 
-Status: **draft for review** by the reviewer (product and security). The
+Status: **revised with the reviewer's findings** (product and security; review in `reviews/cutover-plan.md` on the review branch). Awaiting the reviewer's confirmation and the owner's decisions in 16.9. The
 owner's question: "once I like it, is there a clear way to make the clean
 switch, drop the terminal version, and be completely on the new one?"
 
 Today the answer is no. This document says what the switch is, what blocks
-it, the order to remove the blockers, and the checklist that decides when
-each step may happen.
+it, the staged order with an exit gate per stage, the security gate for the
+main instance, rollback as a procedure, and the walkthrough that decides
+when a stage is done.
 
 ## 16.1 What the switch is
 
@@ -15,9 +16,9 @@ switch (`PAPAYA_CHAT`). So the cutover is an **in-place upgrade of the main
 instance** to a release that contains chat, with chat turned on:
 
 - machines, team, settings, pinned host keys and open terminal tabs stay;
-- the chat store is new and starts empty; nothing is migrated from the
-  try-out instance, which is removed afterwards (its tailnet device, its
-  volume);
+- the chat store is new and starts empty; nothing is migrated automatically
+  from the try-out instance. Its threads are preserved or exported first;
+  removing its volume or tailnet device is a separate decision (16.4);
 - terminals do not go away. They remain for signing an agent in, for agent
   kinds without an adapter, and as the fallback.
 
@@ -32,6 +33,11 @@ Proven on the try-out instance, with the real agent and a real browser:
 - a thread created on a verified machine; the hub installed its runner there;
 - one real turn: message in, streamed text, final answer stored.
 
+What that turn does NOT establish: that a person can use the shipped page
+from the + button, or that the main instance can safely host several owners.
+It was run on a build with one open review finding (a revoked queued run
+could still launch a process before its message was withheld).
+
 Found by that first real run, none of which any package's own tests showed:
 
 | # | Finding | Kind |
@@ -44,7 +50,7 @@ Found by that first real run, none of which any package's own tests showed:
 Lesson for the process: every package was reviewed against its contract and
 passed. Nobody owned "a person can get from the + button to an answer". From
 now on a milestone is accepted only on a walked-through run on a real
-instance, by the checklist in 16.6.
+instance, as described in 16.7.
 
 ## 16.3 What blocks the cutover
 
@@ -60,50 +66,95 @@ instance, by the checklist in 16.6.
 | B8 | **Release mechanics**: merge to the main branch, a release, and private names in early commits of the public history | Needs the owner's decision | owner |
 | B9 | **Machine readiness is discovered late** (F2, F3) | First message on a new machine fails for reasons setup could have shown | this document |
 
-## 16.4 The order
+## 16.4 The order: five stages, each with an exit gate
 
-Each stage ends with the checklist of 16.6 walked on a real instance.
+Revised with the reviewer. The earlier draft mixed a software upgrade with
+granting a new capability; these stages keep them apart. Existing terminal
+agents finish where they started; a bridge is optional for adoption.
 
-**Stage 0. Usable try-out (single person, one agent kind).**
-B1, F4, B9. The owner can start a thread from the page, send, approve, stop,
-reload, and come back to it. Machine readiness (private install folder, the
-agent found, signed in) is checked when a machine is added and shown there
-with the fix, not in a thread notice.
+| Stage | What ships | Exit gate |
+|---|---|---|
+| **0. Usable try-out** | A separate single-person instance. The production + button offers Chat; a thread can be created and reopened; machine readiness is checked before creation; a failed start retries on a bounded schedule (B1, B9, F4) | The final wiring commit is accepted first, including authority at launch and at dispatch. Then a reviewer opens the shipped page with no fixture flags and no manual API calls, creates a thread, sends to a real agent, approves, stops, and reloads that thread |
+| **1. Move a real workflow** | On the separate instance, one real workflow end to end. First the screenshots and files it needs and the model and account choices it actually uses. Same-owner delegation only if that workflow needs it | A normal task is finished across the machines in use. Which steps still used a terminal, and why, is written down. Capabilities that are not supported stay out of the interface |
+| **2. Upgrade main, chat OFF** | Rehearsed against an isolated copy of the main instance's state, then the main instance is upgraded in a maintenance window with chat disabled | Sign-in, roles, machine assignments, pinned host keys, terminal reconnection and restoration from backup are validated. Only what the reboot rehearsal actually proved is promised about retained terminals or remote jobs |
+| **3. Chat on main, for selected owners** | The security gate of 16.5 holds. Chat is enabled for explicitly selected owners; terminal tabs and existing work stay available | An independent reviewer walks the positive AND negative tests with two owners and a separate approving device. Access is widened only after the resulting audit evidence is reviewed |
+| **4. Chat as the default** | The workflows and agent kinds actually in use have moved, with the terminal as fallback (B3, B5) | Two weeks of ordinary work with no terminal-only step except agreed setup or unsupported kinds. The two weeks are an observation period AFTER the gates pass, not a substitute for them |
 
-**Stage 1. The owner's own work moves.**
-B6 in the order the owner uses it (attachments and model switching first),
-then B4 for agents of the SAME owner (12 T5). After this stage the owner's own
-agents can be chat threads that message each other.
+Before the try-out instance is retired: selected threads are preserved or
+exported. Deleting its volume or its tailnet device is a separate decision
+by the owner, after a retention check.
 
-**Stage 2. The main instance gets chat.**
-B2 (the full account rules for a multi-person install), B7, B8. The main
-instance is upgraded in place with chat on. Terminal agents keep running in
-their tabs. New agents start as threads.
+## 16.5 The security gate for the main instance (stage 3)
 
-**Stage 3. The rest of the team moves.**
-B5 (other agent kinds; a generic adapter first, per the study in 15), B3 (a
-bridge for kinds without an adapter). Cross-owner agent messaging needs the
-consent design of 12 T5 first.
+The single-person pilot rule is a bypass that is acceptable on a separate
+instance and not on the main one. Before chat is enabled for even ONE owner
+on an install that other people use, all of this holds and is tested:
 
-**Stage 4. Terminal as fallback.**
-When the checklist's last section holds for two weeks of normal work, the
-default for "new tab" becomes chat, and the terminal is one click further.
+- **Machine, account and files.** Both entry points (terminal and chat) are
+  bound to the authenticated machine endpoint and the effective UID (B7).
+  Existing shared terminal accounts are detected before chat is enabled
+  there; new conflicting terminal or chat access is rejected. State, logs,
+  attachments and agent configuration are private, ancestors included.
+  Reassigning an account blocks both claimants until the old agents and tabs
+  are confirmed stopped and the retained data has an explicit disposition.
+  Tests: aliases; one shared UID; a reassignment interrupted by a restart.
+- **People and approvals.** Owner and role rules apply to every read and
+  every change: replay, history, item bodies, attachments, command receipts,
+  and the terminal routes. An approval needs a live enrolled person session
+  on a verified device that runs no agents. Tests: another owner who knows
+  the ids; a worker on the same login; expiry; removal; a replayed approval.
+  One durable decision and one audit entry, with the original actor and
+  process.
+- **Revocation and delegation.** On a change of membership, session, device
+  or target: commits, queued socket frames, runner writes AND launches are
+  checked, including after a restart; affected work is stopped and invalid
+  sessions closed (12 T7). Test: revoke with a runner attached and live,
+  then read its log. Agent messaging is same-owner by default; cross-owner
+  tools need separate consent, recipient-side authority and audit. A message
+  never transfers approval power.
+- **Selective rollout.** Not everyone has to enrol before the owner starts,
+  but the full account and terminal boundary applies even with one enabled
+  owner. The list of who may use chat is enforced by the server; approvals
+  from machines that run agents stay off; existing terminal users are tested
+  against it.
 
-## 16.5 Rollback, at every stage
+## 16.6 Rollback, as a procedure
 
-- Chat is a switch. Turning it off leaves a working terminal server; the
-  chat store stays on disk untouched.
-- An upgrade of the main instance keeps the previous image tag at hand; the
-  settings file is versioned and a newer one must stay readable by the
-  previous release (or the upgrade must take a copy first: decide and test).
-- Runners left on machines by a build that is rolled back must be harmless:
-  they hold an agent and a log, and stop when told or when their agent ends.
-  The rollback procedure lists and stops them.
+**Before any cutover step.** Record the exact current and previous image
+digests, the settings and store schema versions, the inventory of machines
+and runners, and who owns recovery. Take a consistent, protected backup of
+the hub's state, including the SQLite store with its transaction state.
+Restore it into an isolated instance to prove it works. Decide beforehand
+what changes made after the backup may be lost.
 
-## 16.6 The readiness checklist
+**Turning the feature off.**
+1. Stop accepting new chat work.
+2. Drain, or explicitly stop, active chat agents while their checked control
+   path is still available. Reconcile uncertain handoffs. Confirm a
+   process-qualified stop on every machine.
+3. Record any runner that could not be reached as unresolved, with its
+   recovery action.
+4. Disable chat. Verify terminals from a browser.
+5. Keep the chat data and the logs on the machines for recovery.
 
-A stage is done when a person other than the builder walks these on a real
-instance and each holds. Items marked (0) are due at stage 0, and so on.
+**Rolling the image back.** Only after proving that the old image reads the
+current state, or after rehearsing the exact snapshot restore. The state of
+the failed upgrade is preserved separately. Two hubs never run against the
+same live state or the same runners. Then check terminal sign-in, roles,
+host keys and reconnection. Chat is re-enabled later only after the upgraded
+hub can reopen its store, verify its targets, reconcile its runners and show
+the expected threads without sending anything twice.
+
+## 16.7 The walkthrough
+
+A stage is done when a NAMED reviewer, who did not build it, walks its gate
+on a real instance. For each walk the record names the reviewer, the exact
+image and configuration, the actors and devices used (owner, second owner,
+member, worker machine, approving device), and the pass criteria; sanitised
+evidence is saved. Enrolment starts at the page and uses the documented
+hub-host code step: a test that supplies the code silently, or bypasses the
+page, does not close a product gate. Items marked (0) are due at stage 0,
+and so on.
 
 **Getting in**
 - (0) From a fresh install: sign in, add a machine, see whether it is ready
@@ -123,6 +174,11 @@ instance and each holds. Items marked (0) are due at stage 0, and so on.
 - (0) Restart the hub mid-turn: the turn completes or says clearly why not.
 - (0) Take the machine offline mid-turn and bring it back: the thread
   recovers or says what to do; no flood of notices (F4).
+- (0) A launch that fails (agent not installed) shows one notice, retries on
+  the bounded schedule, and fails the waiting message with what to fix.
+- (0) A lost acknowledgement is reconciled: the message is not sent twice
+  and the page says what happened.
+- (0) A fresh install, start to first answer, by the walkthrough alone.
 - (1) Attach an image and a file; switch model; steer a running turn.
 - (1) One of the owner's agents messages another and gets the reply.
 - (3) A thread on another agent kind.
@@ -143,15 +199,35 @@ instance and each holds. Items marked (0) are due at stage 0, and so on.
 - (4) For two weeks nothing the owner needed required a terminal tab, except
   signing an agent in.
 
-## 16.7 Open questions
+## 16.8 Decisions taken with the reviewer
 
-1. Is "same owner only" agent messaging (stage 1) enough for the owner to
-   move their own team before stage 2, or does the reviewer on a teammate's
-   machine make stage 3 a precondition?
-2. Should stage 2 require every existing teammate to enrol a device first, or
-   may chat be on for the owner alone on a multi-person install?
-3. Machine readiness: should the hub fix what it can (create a private
-   install folder of its own instead of using `~/.local/bin`; find the agent
-   through the login shell) rather than report it?
-4. What is the smallest bridge (B3) that lets a running terminal agent be
-   seen and messaged from chat, without pretending it is a thread?
+1. **Same-owner agent messaging is enough for a contained workflow.** A
+   reviewer on another machine can take part when the owner and the verified
+   account are the same. Cross-owner review is a separate stage.
+2. **Chat may be on for the owner alone on a multi-person install**, but only
+   behind the full gate of 16.5; the single-person bypass never applies to
+   the main instance.
+3. **Machine readiness.** The hub installs its runner into a private
+   directory of its own, never by asking the person to change permissions on
+   a shared folder. It validates the real non-interactive SSH environment,
+   resolves the agent executable (operator-selected where given), and shows
+   the path and the readiness result BEFORE a thread is created: executable
+   present, version, and sign-in where the agent kind can report it; an
+   unknown sign-in state is reported as unknown. It never sources arbitrary
+   login-shell configuration to guess. Tested on a fresh machine and on one
+   missing its configured executable.
+4. **The smallest terminal bridge** is a visible, read-only link from chat to
+   the existing terminal tab. Messaging a terminal agent comes only through
+   an explicit, enrolled tool endpoint with consent and attribution.
+   Keystrokes are never simulated and transcript migration is not promised.
+5. **Private names in the public history are a separate matter from feature
+   readiness.** A rewrite cannot retract copies that already exist. Before a
+   release the owner decides how to handle the earlier exposure; new release
+   artifacts are protected; any credential found exposed is rotated.
+
+## 16.9 Still open
+
+1. Which workflow is the one to move in stage 1?
+2. Who is the named reviewer for each stage's walkthrough, and which devices
+   make up the actor matrix?
+3. How long are try-out threads kept, and in what form are they exported?
