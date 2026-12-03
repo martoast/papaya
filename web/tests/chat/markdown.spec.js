@@ -74,5 +74,6 @@ test('links from the model: external ones open in a new tab without opener; noth
       expect(rel).toBe('noopener noreferrer')
     }
   }
-  expect(await page.locator('.chat img').count()).toBe(0)
+  // No image from the model's text: the only one is the message's attachment, served by the hub.
+  expect(await page.locator('.chat img:not(.chat-attach-image img)').count()).toBe(0)
 })

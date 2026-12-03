@@ -894,8 +894,15 @@ func TestDetachAndReattach(t *testing.T) {
 		defer h.r.mu.Unlock()
 		return len(h.r.attaches) == attaches+3
 	})
+	var flags string
+	defer func() {
+		if t.Failed() {
+			t.Logf("Offline flags of the thread events since the break: %s", flags)
+		}
+	}()
 	waitFor(t, "the thread offline, then online again", func() bool {
-		return fmt.Sprint(offline()) == "[true false]"
+		flags = fmt.Sprint(offline())
+		return flags == "[true false]"
 	})
 	h.r.mu.Lock()
 	after, gens := h.r.attaches[len(h.r.attaches)-1], slices.Clone(h.r.gens)
