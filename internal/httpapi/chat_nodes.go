@@ -539,7 +539,66 @@ func (s *Server) VerifyMachines(ctx context.Context) []MachineStatus {
 	if applied || c.verifyFlipped.Swap(false) {
 		c.nudgeAll()
 	}
+	// Every change of the machine list (a rename included) is followed by
+	// a pass: the threads' machine names follow it here.
+	c.refreshMachineNames(ctx)
 	return out
+}
+
+// refreshMachineNames brings the threads' machine names in line with the
+// machines as configured and verified now (threads.Manager.RefreshMachineNames).
+// It holds none of the hub's locks: the manager commits through its actors.
+func (c *Chat) refreshMachineNames(ctx context.Context) {
+	if c.opts.Manager == nil {
+		return
+	}
+	if err := c.opts.Manager.RefreshMachineNames(ctx); err != nil && ctx.Err() == nil {
+		log.Printf("chat: refresh the machine names of threads: %v", err)
+	}
+}
+
+// MachineName is the display name configured on this hub for the machine
+// whose verified identity key is key (claimKey; agent.Thread.Machine): the
+// setup machine with that identity (the first by name, as canonicalTarget
+// chooses it), else the host it is configured as (PAPAYA_HOSTS, or a
+// terminal tab's host). ok is false when no configured machine has that
+// identity now, or its identity is quarantined: the thread then keeps the
+// name it last had. It is the thread manager's lookup
+// (threads.Config.MachineName): it reads recorded identities only, dials
+// nothing and takes neither the gate nor anything the manager holds.
+func (c *Chat) MachineName(key string) (string, bool) {
+	s := c.srv.Load()
+	if s == nil {
+		return "", false
+	}
+	return s.machineName(key)
+}
+
+func (s *Server) machineName(key string) (string, bool) {
+	is := func(h string) bool {
+		m, ok := s.recordedID(h)
+		return ok && !m.Changed && !s.chat.isLatched(h) && claimKey(m) == key
+	}
+	if st := s.store(); st != nil {
+		machines := st.Get().Machines
+		slices.SortFunc(machines, func(a, b setup.Machine) int { return cmp.Compare(a.Name, b.Name) })
+		for _, sm := range machines {
+			if is(preciseName(sm.Name, sm.FQDN)) {
+				return sm.Name, true
+			}
+		}
+	}
+	var hosts []string
+	hosts = append(hosts, s.opts.StaticHosts...)
+	for _, t := range s.terminals() {
+		hosts = append(hosts, t.Host)
+	}
+	for _, h := range hosts {
+		if is(s.preciseHost(h)) {
+			return normHost(h), true
+		}
+	}
+	return "", false
 }
 
 // workerNode reports whether the calling node must be treated as a worker:

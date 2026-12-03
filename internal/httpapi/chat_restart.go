@@ -293,6 +293,9 @@ func (s *Server) startupVerify(ctx context.Context, start []string) {
 	if applied || c.verifyFlipped.Swap(false) {
 		c.nudgeAll()
 	}
+	// The first pass also names the threads of machines the hub knew
+	// before this version kept a machine name.
+	c.refreshMachineNames(ctx)
 }
 
 // prunePending drops from the start-up state the hosts that are no longer

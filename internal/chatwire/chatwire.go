@@ -235,6 +235,8 @@ func Open(o Options) (*Chat, error) {
 		Now:      func() int64 { return o.Now().UnixMilli() },
 		NewID:    o.NewID,
 		Backoff:  o.Backoff,
+		// The hub's machines name the threads' machines in the sidebar.
+		MachineName: func(key string) (string, bool) { return c.MachineName(key) },
 		// The hub's visibility rule, commit fence and dispatch fence.
 		Visible:    func(caller agent.Caller, t agent.Thread) bool { return c.Visible(caller, t) },
 		CommitGate: func(ctx context.Context) (func(), bool) { return c.CommitGate(ctx) },
