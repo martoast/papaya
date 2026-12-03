@@ -2413,3 +2413,9 @@ body[data-nav='side'][data-view='home'] #dock,
 body[data-nav='side'][data-main='chat'] #dock:has(#keypad[data-chat='true']) {
   display: none !important;
 }
+@media (max-width: 767px) {
+  /* Full-bleed on a phone: the list's foot keeps clear of the home indicator. */
+  .nav-foot {
+    padding-bottom: max(8px, env(safe-area-inset-bottom));
+  }
+}

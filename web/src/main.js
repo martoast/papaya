@@ -224,17 +224,17 @@ async function resume(w) {
   const rows = active?.term?.rows ?? 24
 
   try {
-    adoptSession(
-      await api.resumeSession({
-        host: w.host,
-        user: w.user,
-        name: w.label,
-        workspace: w.name,
-        cols,
-        rows,
-      }),
-    )
+    const session = await api.resumeSession({
+      host: w.host,
+      user: w.user,
+      name: w.label,
+      workspace: w.name,
+      cols,
+      rows,
+    })
+    adoptSession(session)
     await refreshResumable()
+    return session
   } catch (err) {
     notice(err.status === 429 ? `maximum ${MAX_TABS} sessions` : err.message, 'error')
   }
@@ -1119,9 +1119,22 @@ async function initChat() {
   try {
     caps = await api.capabilities()
   } catch {
+    // Papaya not reachable at launch: the plain page, which says so.
+    delete document.documentElement.dataset.chat
     return null
   }
-  if (caps?.chat !== true) return null
+  // Remember the mode for the next launch's first paint (public/boot.js).
+  const chatOn = caps?.chat === true
+  try {
+    localStorage.setItem('papaya.chat.mode', chatOn ? 'on' : 'off')
+  } catch {
+    // no storage: every launch decides late, as before
+  }
+  if (!chatOn) {
+    delete document.documentElement.dataset.chat
+    return null
+  }
+  document.documentElement.dataset.chat = 'on'
   const m = await import('./chat/live.js')
   const linked = caps.linkedTerminal === true
   // With chat on, the empty main area starts a chat (+ is New chat); work
@@ -1140,6 +1153,14 @@ async function initChat() {
     sideMenu: () => sideMenu(),
     headerMenu: () => headerMenu(),
     closeTerminal: (id) => closeSession(id),
+    // The workspaces that outlived the page (a phone's Terminals tab).
+    resumable: {
+      list: () => api.listResumable(),
+      resume: (w) => resume(w),
+      resumeAll: async () => {
+        for (const w of await api.listResumable()) await resume(w)
+      },
+    },
     newTerminal: () => newTerminal(),
     renameTerminal: async (id, name) => {
       await api.patchSession(id, { name })
