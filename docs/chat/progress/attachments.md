@@ -1,7 +1,7 @@
 # Attachments on the hub, ported and revised
 
 Branch `chat-attach`, from `origin/main` at `8ac6111`. The B12 work
-(`origin/chat-core-b12`, tip `e86967a`, notes `henry-b12.md` there) ported
+(`origin/chat-core-b12`, tip `e86967a`, and its progress note) ported
 onto the released tree and revised for the review
 `reviews/chat-core-b12-e86967a.md` (CHANGES REQUESTED). The page is not part
 of this branch.
