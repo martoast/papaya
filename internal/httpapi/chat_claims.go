@@ -288,7 +288,11 @@ func (c *Chat) ReleaseThread(ctx context.Context, t agent.Thread) error {
 		return err
 	}
 	for _, o := range ts {
-		if o.ID != t.ID && o.Owner == t.Owner && o.Machine == t.Machine && o.DeletingAt == 0 {
+		// Another thread being deleted counts too: until its own deletion
+		// confirmed its machine's side, the claim protects what may run
+		// there (the manager releases deletions one at a time, so the last
+		// to leave sees no other).
+		if o.ID != t.ID && o.Owner == t.Owner && o.Machine == t.Machine {
 			return nil
 		}
 	}

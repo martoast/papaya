@@ -951,7 +951,7 @@ func (k *chatSocket) pollOnce(st *shellState) bool {
 		last[ev.ThreadID] = ev.Seq
 	}
 	for _, id := range order {
-		t, found, err := k.s.visibleThread(k.ctx, sc, id)
+		t, found, err := k.s.shellThread(k.ctx, sc, id)
 		if err != nil {
 			return true // the next poll reads these events again
 		}

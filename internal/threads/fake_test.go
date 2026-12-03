@@ -124,6 +124,17 @@ type fakeRunner struct {
 	// RemoveState fail). removed lists the threads whose state was removed.
 	unreachable bool
 	removed     []string
+	// The runner's own stop (Client.Stop: papaya-runner stop), which
+	// answers only once the agent's whole process group has drained.
+	// survivor: a descendant of the agent outlives it, so a graceful stop is
+	// not confirmed; a forced one kills it, unless stubborn. cliStops lists
+	// every call as "<thread>" or "<thread>/force".
+	survivor map[string]bool
+	stubborn bool
+	cliStops []string
+	// keepState: RemoveState answers success but the state stays (the
+	// runner's listing still shows the thread).
+	keepState bool
 }
 
 // fakeHint is one idle hint as the runner received it, and whether it was
@@ -228,11 +239,80 @@ func (r *fakeRunner) Attach(_ context.Context, _ runner.Target, threadID string,
 	return c, nil
 }
 
+// List lists the threads that have runner state.
 func (r *fakeRunner) List(context.Context, runner.Target) ([]runner.ThreadInfo, error) {
-	return nil, nil
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.unreachable {
+		return nil, errors.New("fake: machine unreachable")
+	}
+	var out []runner.ThreadInfo
+	for id, t := range r.threads {
+		if len(t.log) == 0 {
+			continue
+		}
+		info := runner.ThreadInfo{Thread: id, State: runner.StateStopped, LastSeq: int64(len(t.log))}
+		if t.proc != "" {
+			info.State = runner.StateRunning
+		}
+		out = append(out, info)
+	}
+	return out, nil
 }
 
-func (r *fakeRunner) Stop(context.Context, runner.Target, string, bool) error { return nil }
+// Stop is the runner's own stop: it stops what runs and answers success
+// only once nothing of the agent is left (survivor, stubborn).
+func (r *fakeRunner) Stop(_ context.Context, _ runner.Target, threadID string, force bool) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.unreachable {
+		return errors.New("fake: machine unreachable")
+	}
+	t, ok := r.threads[threadID]
+	if !ok || len(t.log) == 0 {
+		return runner.ErrNotFound
+	}
+	call := threadID
+	if force {
+		call += "/force"
+	}
+	r.cliStops = append(r.cliStops, call)
+	if t.proc != "" {
+		if r.holdStops {
+			return errors.New("fake: stop unconfirmed: the agent is still running")
+		}
+		reason := "exit"
+		if force {
+			reason = "killed"
+		}
+		t.exit(reason, 0)
+	}
+	if r.survivor[threadID] {
+		if !force || r.stubborn {
+			return errors.New("fake: stop unconfirmed: process group still active")
+		}
+		delete(r.survivor, threadID)
+	}
+	return nil
+}
+
+func (r *fakeRunner) cliStopsOf() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.cliStops)
+}
+
+func (r *fakeRunner) removedOf() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.removed)
+}
+
+func (r *fakeRunner) attachCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.attaches)
+}
 
 // RemoveState removes the thread's runner state: its log and process
 // records, as the real runner removes its directory.
@@ -243,7 +323,9 @@ func (r *fakeRunner) RemoveState(_ context.Context, _ runner.Target, threadID st
 		return errors.New("fake: machine unreachable")
 	}
 	r.removed = append(r.removed, threadID)
-	delete(r.threads, threadID)
+	if !r.keepState {
+		delete(r.threads, threadID)
+	}
 	return nil
 }
 

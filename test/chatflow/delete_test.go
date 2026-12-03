@@ -33,7 +33,9 @@ func TestDeleteEndToEnd(t *testing.T) {
 	marker := filepath.Join(e.project, "kept.txt")
 	require.NoError(t, os.WriteFile(marker, []byte("the agent's work"), 0o600))
 
-	require.NoError(t, e.mgr.DeleteThread(e.ctx, robin, th.ID))
+	out, err := e.mgr.DeleteThread(e.ctx, robin, th.ID)
+	require.NoError(t, err)
+	require.True(t, out.Done, "the deletion did not complete: %+v", out)
 
 	dir := filepath.Join(e.stateDir, "threads", th.ID)
 	_, err = os.Stat(dir)
@@ -50,5 +52,6 @@ func TestDeleteEndToEnd(t *testing.T) {
 	require.ErrorIs(t, err, store.ErrNotFound)
 	_, err = os.Stat(marker)
 	require.NoError(t, err, "a file in the project folder was touched")
-	require.ErrorIs(t, e.mgr.DeleteThread(e.ctx, robin, th.ID), threads.ErrNotFound)
+	_, err = e.mgr.DeleteThread(e.ctx, robin, th.ID)
+	require.ErrorIs(t, err, threads.ErrNotFound)
 }

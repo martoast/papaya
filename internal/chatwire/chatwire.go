@@ -248,6 +248,9 @@ func Open(o Options) (*Chat, error) {
 		IdleCloseAfter: o.IdleCloseAfter,
 		// A deleted thread's account claim is the hub's to release.
 		ReleaseThread: func(ctx context.Context, t agent.Thread) error { return c.ReleaseThread(ctx, t) },
+		// A deletion that completed later (a retry, a start, an operator's
+		// forget) leaves the open sidebars too.
+		Deleted: func(id string) { c.ThreadRemoved(id) },
 		// The hub's visibility rule, commit fence and dispatch fence.
 		Visible:    func(caller agent.Caller, t agent.Thread) bool { return c.Visible(caller, t) },
 		CommitGate: func(ctx context.Context) (func(), bool) { return c.CommitGate(ctx) },

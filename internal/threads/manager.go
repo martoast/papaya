@@ -144,6 +144,16 @@ type Config struct {
 	// leaves the store (delete.go). It must be safe to repeat, and must not
 	// wait on the manager.
 	ReleaseThread func(ctx context.Context, t agent.Thread) error
+	// Deleted, when set, is told that a thread's deletion completed and the
+	// thread has left the store, however it completed: within the request
+	// that asked for it, on a later retry, at a start, or after an operator
+	// forgot its runner (delete.go). The hub removes the thread from open
+	// sidebars. It must not wait on the manager.
+	Deleted func(threadID string)
+	// DeleteBackoff is the wait before attempt n+1 (n >= 1) of a deletion
+	// that could not complete (delete.go). Nil waits deleteRetryBase,
+	// doubling up to deleteRetryCap. The waits are made with NewTimer.
+	DeleteBackoff func(attempt int) time.Duration
 }
 
 // DispatchInfo is what the dispatch gate is asked about: one outbox row at
@@ -239,11 +249,19 @@ type Manager struct {
 
 	mu     sync.Mutex
 	actors map[string]*actor
-	// deleting are the threads being deleted, each with a channel closed
-	// when its deletion ends (delete.go). No actor starts for one.
-	deleting map[string]chan struct{}
-	closed   bool
-	wg       sync.WaitGroup // one per actor goroutine and resumed deletion
+	// deleting are the threads whose deletion is being carried out, each
+	// with its job (delete.go). No actor starts for one.
+	deleting map[string]*deleteJob
+	// markMu orders the marking of deletions (delete.go): one at a time,
+	// so a thread is marked once. Taken before the commit gate, never
+	// under it, and never with mu held.
+	markMu sync.Mutex
+	// releaseMu makes a deletion's claim release and its removal from the
+	// store one step against every other deletion's (delete.go): of the
+	// owner's last threads on a machine, the last to leave releases.
+	releaseMu sync.Mutex
+	closed    bool
+	wg        sync.WaitGroup // one per actor goroutine and resumed deletion
 
 	// Test seams around the last handoff of an outbox row to Conn.Write; nil
 	// in production. beforeHandoff runs on the sender goroutine just before
@@ -281,8 +299,11 @@ func New(cfg Config) *Manager {
 	if cfg.IdleCloseAfter == 0 {
 		cfg.IdleCloseAfter = defaultIdleCloseAfter
 	}
+	if cfg.DeleteBackoff == nil {
+		cfg.DeleteBackoff = deleteBackoff
+	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Manager{cfg: cfg, ctx: ctx, cancel: cancel, actors: map[string]*actor{}, deleting: map[string]chan struct{}{}}
+	return &Manager{cfg: cfg, ctx: ctx, cancel: cancel, actors: map[string]*actor{}, deleting: map[string]*deleteJob{}}
 }
 
 // Close stops every thread actor and waits for all of their goroutines.

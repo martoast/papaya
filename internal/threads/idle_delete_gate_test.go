@@ -2,7 +2,6 @@ package threads
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -124,10 +123,11 @@ func TestIdleCloseResumeIsAnOrdinaryGatedLaunch(t *testing.T) {
 }
 
 // A deletion whose machine now answers as another endpoint: the deletion's
-// attach (and its state removal) acquire with no gate held, so the
-// quarantine they meet takes the gate's write side without a lock cycle. The
-// deletion completes with the runner recorded unresolved, nothing was
-// acquired under the gate, and a policy transition completes promptly.
+// attach acquires with no gate held, so the quarantine it meets takes the
+// gate's write side without a lock cycle. The machine's side cannot be
+// confirmed, so the deletion stays pending (the thread marked, its runner
+// state kept, the wait audited), nothing was acquired under the gate, and a
+// policy transition completes promptly.
 func TestDeleteMeetsAQuarantineOutsideTheGate(t *testing.T) {
 	h := newHarness(t)
 	g := &fakeDispatchGate{}
@@ -136,22 +136,28 @@ func TestDeleteMeetsAQuarantineOutsideTheGate(t *testing.T) {
 	th := idleThread(t, h)
 
 	rr.retarget()
+	var out DeleteOutcome
 	var err error
-	within(t, 10*time.Second, "the deletion", func() { err = h.m.DeleteThread(context.Background(), alice, th.ID) })
+	within(t, 10*time.Second, "the deletion", func() { out, err = h.m.DeleteThread(context.Background(), alice, th.ID) })
 	if err != nil {
 		t.Fatal(err)
+	}
+	if out.Done {
+		t.Fatal("the deletion completed without confirming the machine's side")
 	}
 	_, q, under, _ := rr.stats()
 	if q != 1 || under != 0 {
 		t.Fatalf("quarantines %d, acquisitions under the gate %d (want 1, 0)", q, under)
 	}
 	assertGateUsable(t, g)
-	storeIsEmptyOf(t, h, th.ID)
 	got := deleteAudit(t, h, th.ID)
-	if !slices.Contains(got, "thread.delete.runner/unresolved/alice") || got[len(got)-1] != "thread.delete/ok/alice" {
+	if !slices.Contains(got, "thread.delete.runner/unresolved/alice") || slices.Contains(got, "thread.delete/ok/alice") {
 		t.Fatalf("audit %q", got)
 	}
-	if _, err := h.st.GetThread(context.Background(), th.ID); !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("the thread is still stored: %v", err)
+	if stored, err := h.st.GetThread(context.Background(), th.ID); err != nil || stored.DeletingAt == 0 {
+		t.Fatalf("the thread is not kept marked: %+v, %v", stored, err)
+	}
+	if got := h.r.removedOf(); len(got) != 0 {
+		t.Fatalf("runner state removed for %q", got)
 	}
 }

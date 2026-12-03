@@ -442,6 +442,11 @@ func (c *Chat) nudgeAll() {
 // deleted thread's events go with it, so the sidebar poll cannot find the
 // change in the store; each poller sends the removal at its next tick, if
 // it showed the thread.
+// ThreadRemoved tells every open sidebar that thread id is gone: the thread
+// manager's threads.Config.Deleted, for a deletion that completed after its
+// request was answered.
+func (c *Chat) ThreadRemoved(id string) { c.threadRemoved(id) }
+
 func (c *Chat) threadRemoved(id string) {
 	c.sockMu.Lock()
 	defer c.sockMu.Unlock()

@@ -19,6 +19,24 @@ type fakeRunners struct {
 	mu      sync.Mutex
 	threads map[string]*fakeLog
 	script  func(line json.RawMessage) []json.RawMessage
+	// unreachable: every call to the machine fails. calls records the
+	// deletion's calls (stop, remove, list) as "<call> <thread>".
+	unreachable bool
+	calls       []string
+}
+
+var errFakeUnreachable = errors.New("fake: machine unreachable")
+
+func (r *fakeRunners) setUnreachable(v bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.unreachable = v
+}
+
+func (r *fakeRunners) callsOf() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.calls...)
 }
 
 type fakeLog struct {
@@ -77,6 +95,9 @@ func (r *fakeRunners) Start(_ context.Context, _ runner.Target, spec runner.Spec
 func (r *fakeRunners) Attach(_ context.Context, _ runner.Target, threadID string, afterSeq, _ int64) (runner.Conn, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.unreachable {
+		return nil, errFakeUnreachable
+	}
 	l, ok := r.threads[threadID]
 	if !ok || len(l.lines) == 0 {
 		return nil, runner.ErrNotFound
@@ -85,10 +106,34 @@ func (r *fakeRunners) Attach(_ context.Context, _ runner.Target, threadID string
 }
 
 func (r *fakeRunners) List(context.Context, runner.Target) ([]runner.ThreadInfo, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, "list")
+	if r.unreachable {
+		return nil, errFakeUnreachable
+	}
 	return nil, nil
 }
-func (r *fakeRunners) Stop(context.Context, runner.Target, string, bool) error  { return nil }
-func (r *fakeRunners) RemoveState(context.Context, runner.Target, string) error { return nil }
+
+func (r *fakeRunners) Stop(_ context.Context, _ runner.Target, id string, _ bool) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, "stop "+id)
+	if r.unreachable {
+		return errFakeUnreachable
+	}
+	return nil
+}
+
+func (r *fakeRunners) RemoveState(_ context.Context, _ runner.Target, id string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, "remove "+id)
+	if r.unreachable {
+		return errFakeUnreachable
+	}
+	return nil
+}
 
 type fakeConn struct {
 	r      *fakeRunners

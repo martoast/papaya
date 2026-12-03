@@ -82,8 +82,23 @@ func (s *Server) visibleThread(ctx context.Context, sc scope, id string) (agent.
 	return t, true, nil
 }
 
+// shellThread resolves a thread id for the sidebar: as visibleThread, but a
+// thread being deleted is found (it is listed, as being deleted, until it is
+// gone; nothing else may reach it).
+func (s *Server) shellThread(ctx context.Context, sc scope, id string) (agent.Thread, bool, error) {
+	t, err := s.chat.opts.Store.GetThread(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return agent.Thread{}, false, nil
+	}
+	if err != nil {
+		return agent.Thread{}, false, err
+	}
+	return t, s.chatSees(sc, t), nil
+}
+
 // sidebar is what the shell snapshot and GET /api/threads show: the threads
 // sc may see, newest activity first, and the watermark the list was read at.
+// Threads being deleted are among them (agent.AttentionDeleting).
 func (s *Server) sidebar(ctx context.Context, sc scope) ([]agent.Thread, int64, error) {
 	all, err := s.chat.opts.Store.ListThreads(ctx, storeAllThreads)
 	if err != nil {
@@ -96,7 +111,9 @@ func (s *Server) sidebar(ctx context.Context, sc scope) ([]agent.Thread, int64, 
 	out := []agent.Thread{}
 	for _, t := range all {
 		seq = max(seq, t.LastSeq)
-		if t.ArchivedAt == 0 && t.DeletingAt == 0 && s.chatSees(sc, t) {
+		// A thread being deleted stays listed (its attention says so)
+		// until it is gone.
+		if t.ArchivedAt == 0 && s.chatSees(sc, t) {
 			out = append(out, t)
 		}
 	}
@@ -154,13 +171,23 @@ func (s *Server) listThreads(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, ThreadList{Seq: seq, Threads: ts, Machines: s.machinesFor(r)})
 }
 
-// deleteThread is DELETE /api/threads/{id}: the thread's agent is stopped,
-// its runner state on the machine removed, its account claim released when
-// no other thread needs it, and the thread with everything recorded for it
-// leaves the store (threads.Manager.DeleteThread; files the agent wrote are
-// never touched). It answers once that is done. A thread the caller may not
-// see answers exactly as a missing one, and so does a second delete. Every
-// open sidebar is told the thread is gone.
+// deleteThread is DELETE /api/threads/{id}, for the thread's owner only
+// (threads.Manager.DeleteThread): the thread is marked deleting with the
+// caller's authority, its agent stopped and the stop confirmed, its runner
+// state on the machine removed and the removal confirmed, its account claim
+// released when no other thread needs it, and the thread with everything
+// recorded for it leaves the store (files the agent wrote are never
+// touched). Answers:
+//
+//	204                   the deletion completed within the request; every
+//	                      open sidebar is told the thread is gone
+//	202 DeletePending     accepted, not finished: a step waits (the machine
+//	                      cannot be reached, the stop or the removal is not
+//	                      confirmed yet); the hub retries, and the sidebar
+//	                      lists the thread as being deleted until it is gone
+//	404                   missing, not the caller's own, or already deleted
+//	403 {"error"}         the caller's access changed or ended while it
+//	                      was being decided (nothing was changed)
 func (s *Server) deleteThread(w http.ResponseWriter, r *http.Request) {
 	f, ok := factsOf(r)
 	if !ok {
@@ -178,18 +205,33 @@ func (s *Server) deleteThread(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "threads cannot be deleted by this hub")
 		return
 	}
-	err = c.opts.Manager.DeleteThread(r.Context(), caller, id)
+	out, err := c.opts.Manager.DeleteThread(r.Context(), caller, id)
 	switch {
 	case errors.Is(err, threads.ErrNotFound):
 		writeError(w, http.StatusNotFound, "no such thread")
 		return
+	case errors.Is(err, threads.ErrForbidden):
+		writeError(w, http.StatusForbidden, strings.TrimPrefix(err.Error(), threads.ErrForbidden.Error()+": "))
+		return
+	case r.Context().Err() != nil:
+		return // the caller went away; the deletion carries on
 	case err != nil:
 		log.Printf("chat: delete thread %s: %v", id, err)
-		writeError(w, http.StatusInternalServerError, "the thread could not be deleted completely; try again")
+		writeError(w, http.StatusInternalServerError, "the thread could not be deleted; try again")
+		return
+	case !out.Done:
+		writeJSON(w, http.StatusAccepted, DeletePending{Status: "deleting", Machine: out.Machine, Text: out.Status})
 		return
 	}
 	c.threadRemoved(id)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// DeletePending is the body of a 202 answer to DELETE /api/threads/{id}.
+type DeletePending struct {
+	Status  string `json:"status"`            // "deleting"
+	Machine string `json:"machine,omitempty"` // what it waits for; "" when the hub retries on its own
+	Text    string `json:"text"`              // what the sidebar shows, e.g. "Deleting: waiting for <machine>"
 }
 
 // createThreadRequest is the body of POST /api/threads.
