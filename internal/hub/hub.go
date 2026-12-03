@@ -94,7 +94,7 @@ func New(pool *sshx.Pool, opts Options) *Hub {
 	}
 
 	// A dead connection must not leave tabs looking alive.
-	pool.OnDeath = h.onClientDeath
+	pool.SetOnDeath(h.onClientDeath)
 	return h
 }
 

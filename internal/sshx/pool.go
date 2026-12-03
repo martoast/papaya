@@ -91,6 +91,15 @@ type Pool struct {
 	deathListeners []deathListener
 }
 
+// SetOnDeath sets OnDeath under the pool's lock, for a caller that sets it
+// while connections may already be pooled (a terminal hub built on a pool
+// in use).
+func (p *Pool) SetOnDeath(fn func(host, user string, client *ssh.Client, err error)) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.OnDeath = fn
+}
+
 // AddOnDeath registers a listener invoked whenever a pooled connection dies.
 // Callbacks execute serially after OnDeath and must return promptly.
 // The returned function unregisters the listener and is safe to call more than
@@ -350,10 +359,13 @@ func (p *Pool) watch(k clientKey, pc *pooledClient) {
 			close(pc.keepStop)
 		}
 	}
+	// Read under the lock: SetOnDeath may replace it while a connection of
+	// an earlier user of the pool dies.
+	onDeath := p.OnDeath
 	p.mu.Unlock()
 
-	if p.OnDeath != nil {
-		p.OnDeath(k.Host, k.User, pc.client, err)
+	if onDeath != nil {
+		onDeath(k.Host, k.User, pc.client, err)
 	}
 
 	p.deathMu.Lock()
