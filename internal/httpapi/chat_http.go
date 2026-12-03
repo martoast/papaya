@@ -256,6 +256,10 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 	uid, home, code, err := s.resolveAccount(ctx, target, acct, req.Cwd == "")
 	if err != nil {
 		log.Printf("chat: refused a thread on %s: %v", canon, err)
+		if errors.As(err, new(errNotReady)) {
+			writeRefusal(w, code, refusalMachineNotReady, err.Error())
+			return
+		}
 		writeError(w, code, err.Error())
 		return
 	}
@@ -385,11 +389,19 @@ func (s *Server) resolveAccount(ctx context.Context, target, acct string, wantHo
 	}
 	if p := s.chat.opts.Prepare; p != nil {
 		if err := p.PrepareTarget(ctx, conn); err != nil {
-			return "", "", http.StatusServiceUnavailable, fmt.Errorf("chat cannot run on %s: %w", conn.Host, err)
+			return "", "", http.StatusServiceUnavailable, errNotReady{fmt.Errorf("chat cannot run on %s: %w", conn.Host, err)}
 		}
 	}
 	return uid, home, 0, nil
 }
+
+// errNotReady is a refusal of ChatOptions.Prepare: the machine is reached
+// and the account known, but chat work cannot run there until the person
+// fixes what the message says.
+type errNotReady struct{ err error }
+
+func (e errNotReady) Error() string { return e.err.Error() }
+func (e errNotReady) Unwrap() error { return e.err }
 
 // clipText bounds what a machine said before it goes into a message.
 func clipText(s string, n int) string {

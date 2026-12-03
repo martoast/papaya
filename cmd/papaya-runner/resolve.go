@@ -36,11 +36,9 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
-)
 
-// agentSearchDirs are the places looked in after PATH, "~/" meaning the
-// runner's HOME, in this order.
-var agentSearchDirs = []string{"~/.local/bin", "~/bin", "~/.claude/local", "/usr/local/bin", "/opt/homebrew/bin"}
+	"github.com/martoast/papaya/internal/runner"
+)
 
 // resolveAgent returns the absolute path of the executable to start for the
 // spec's argv[0], or an error a person can act on. pathEnv is the PATH to
@@ -50,6 +48,11 @@ func resolveAgent(name, pathEnv, home string) (string, error) {
 		return "", errors.New("the launch spec names no agent executable")
 	}
 	if filepath.IsAbs(name) {
+		// The hub chose it: used as given, but a path that cannot run is
+		// said so now rather than as exec's error.
+		if info, err := os.Stat(name); err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+			return "", fmt.Errorf("%s is not an executable file on this machine", name)
+		}
 		return name, nil
 	}
 	if strings.ContainsRune(name, '/') {
@@ -60,7 +63,7 @@ func resolveAgent(name, pathEnv, home string) (string, error) {
 		return p, nil
 	}
 	var skipped []string
-	for _, d := range agentSearchDirs {
+	for _, d := range runner.AgentSearchDirs {
 		dir, ok := expandHome(d, home)
 		if !ok {
 			continue
@@ -75,8 +78,7 @@ func resolveAgent(name, pathEnv, home string) (string, error) {
 		}
 		return cand, nil
 	}
-	msg := fmt.Sprintf("%s was not found on this machine: looked in PATH and %s. Install it, or put it on the PATH of a non-interactive SSH login",
-		name, strings.Join(agentSearchDirs, ", "))
+	msg := runner.AgentNotFound(name)
 	if len(skipped) > 0 {
 		msg += "; skipped as unsafe: " + strings.Join(skipped, "; ")
 	}

@@ -21,7 +21,15 @@ import (
 )
 
 const (
-	defaultRemoteBinPath   = "$HOME/.local/bin/papaya-runner"
+	// defaultRemoteBinPath is a folder of Papaya's own, made 0700 at every
+	// level it creates. ~/.local/bin is shared with the account's other
+	// tools and commonly 0755 or 0775, which the install's rule (a private
+	// parent, no ancestor writable by others) rightly refuses; a person must
+	// not have to chmod their bin folder for chat to work (16-cutover.md F2).
+	// A runner installed at the old place by an earlier build is not used
+	// any more and can be deleted: running runners are found by their state
+	// directory's sockets, which do not depend on where the binary is.
+	defaultRemoteBinPath   = "$HOME/.local/share/papaya/bin/papaya-runner"
 	defaultRemoteState     = "$HOME/.local/state/papaya"
 	defaultWriteTimeout    = 35 * time.Second
 	defaultStartTimeout    = 30 * time.Second
@@ -105,7 +113,7 @@ type SSHClientConfig struct {
 	Pool            *sshx.Pool
 	ExpectedVersion string
 	// RemoteBinPath is the path to papaya-runner on the remote host.
-	// Defaults to "$HOME/.local/bin/papaya-runner".
+	// Defaults to "$HOME/.local/share/papaya/bin/papaya-runner".
 	RemoteBinPath string
 	// StateDir, when non-empty, is passed via --state-dir to papaya-runner and
 	// used by RemoveState. Defaults to "$HOME/.local/state/papaya".
@@ -540,19 +548,54 @@ func (c *SSHClient) EnsureBinary(ctx context.Context, t Target) (string, error) 
 		return "", fmt.Errorf("runner: empty binary for %s/%s", goos, goarch)
 	}
 
-	// Validate the entire directory chain (no symlink ancestors, no group/world-
-	// writable ancestors unless root-owned sticky like /tmp, immediate parent
-	// owned by effective user with 0700), refuse existing non-regular-file
-	// destinations (directories, symlinks, FIFOs, devices), and create the temp
-	// file exclusively under umask 077 before streaming bytes.
-	binExpr := remotePathExpr(c.cfg.RemoteBinPath)
-	uploadCmd := fmt.Sprintf(
-		`set -eu
+	// Validate the entire directory chain (installChecks), create the
+	// missing folders 0700, require the immediate parent to be the user's
+	// with 0700, refuse existing non-regular-file destinations (directories,
+	// symlinks, FIFOs, devices), and create the temp file exclusively under
+	// umask 077 before streaming bytes.
+	uploadCmd := installChecks(remotePathExpr(c.cfg.RemoteBinPath)) + `mkdir -p -m 0700 "$dir"
+if [ ! -d "$dir" ] || [ -L "$dir" ]; then echo "unsafe destination: parent is not a directory" >&2; exit 1; fi
+if [ ! -O "$dir" ]; then echo "unsafe destination: parent not owned by user" >&2; exit 1; fi
+mode=$(ls -ld "$dir" | awk '{print $1}')
+case "$mode" in
+  d???------*) ;;
+  *) echo "unsafe destination: parent permissions $mode" >&2; exit 1 ;;
+esac
+tmp=$(mktemp "$dir/.papaya-runner.XXXXXX")
+trap 'rm -f "$tmp"' EXIT
+cat > "$tmp"
+chmod 0700 "$tmp"
+mv -f "$tmp" "$bin"
+trap - EXIT`
+	if _, ustderr, err := c.execCaptureOnClient(ctx, sshClient, uploadCmd, binBytes); err != nil {
+		return "", fmt.Errorf("runner: atomic upload failed: %w (%s)", err, strings.TrimSpace(string(ustderr)))
+	}
+
+	vr, err := c.probeVersionOnClient(ctx, sshClient)
+	if err != nil {
+		return "", fmt.Errorf("runner: verify uploaded binary: %w", err)
+	}
+	if c.cfg.ExpectedVersion != "" && vr.Version != c.cfg.ExpectedVersion {
+		return "", fmt.Errorf("runner: uploaded binary version %q != expected %q", vr.Version, c.cfg.ExpectedVersion)
+	}
+	return vr.Version, nil
+}
+
+// installChecks is the shell preamble shared by the upload and the readiness
+// probe: it sets bin and dir and refuses an install location that cannot be
+// made safe, changing nothing. Every existing ancestor of the folder (and the
+// folder itself) must be a real directory (no symlink) not writable by group
+// or others, except a root-owned sticky one such as /tmp; one inside $HOME
+// must also be owned by the user. umask 077 makes every folder mkdir -p
+// creates afterwards 0700. An existing folder must be the user's with 0700,
+// and an existing binary path must be a regular file. Each refusal names the
+// exact path.
+func installChecks(binExpr string) string {
+	return `set -eu
 umask 077
-bin=%s
+bin=` + binExpr + `
 dir=$(dirname "$bin")
-if [ -L "$dir" ]; then echo "unsafe destination: parent is symlink" >&2; exit 1; fi
-# Check existing ancestors before mkdir -p creates missing leaf components.
+if [ -L "$dir" ]; then echo "unsafe destination: parent $dir is a symlink" >&2; exit 1; fi
 cur="$dir"
 while [ "$cur" != "/" ] && [ "$cur" != "." ]; do
   if [ -L "$cur" ]; then echo "unsafe destination: ancestor $cur is symlink" >&2; exit 1; fi
@@ -568,41 +611,102 @@ while [ "$cur" != "/" ] && [ "$cur" != "." ]; do
         esac
         ;;
     esac
+    case "$cur" in
+      "$HOME"|"$HOME"/*)
+        if [ ! -O "$cur" ]; then echo "unsafe destination: ancestor $cur not owned by user" >&2; exit 1; fi ;;
+    esac
   fi
   next=$(dirname "$cur")
   if [ "$next" = "$cur" ]; then break; fi
   cur="$next"
 done
-mkdir -p -m 0700 "$dir"
-if [ ! -d "$dir" ] || [ -L "$dir" ]; then echo "unsafe destination: parent is not a directory" >&2; exit 1; fi
-if [ ! -O "$dir" ]; then echo "unsafe destination: parent not owned by user" >&2; exit 1; fi
-mode=$(ls -ld "$dir" | awk '{print $1}')
-case "$mode" in
-  d???------*) ;;
-  *) echo "unsafe destination: parent permissions $mode" >&2; exit 1 ;;
-esac
-if [ -L "$bin" ]; then echo "unsafe destination: binary path is symlink" >&2; exit 1; fi
-if [ -e "$bin" ] && [ ! -f "$bin" ]; then echo "unsafe destination: binary path is not a regular file" >&2; exit 1; fi
-tmp=$(mktemp "$dir/.papaya-runner.XXXXXX")
-trap 'rm -f "$tmp"' EXIT
-cat > "$tmp"
-chmod 0700 "$tmp"
-mv -f "$tmp" "$bin"
-trap - EXIT`,
-		binExpr,
-	)
-	if _, ustderr, err := c.execCaptureOnClient(ctx, sshClient, uploadCmd, binBytes); err != nil {
-		return "", fmt.Errorf("runner: atomic upload failed: %w (%s)", err, strings.TrimSpace(string(ustderr)))
-	}
+if [ -d "$dir" ]; then
+  if [ ! -O "$dir" ]; then echo "unsafe destination: $dir not owned by user" >&2; exit 1; fi
+  mode=$(ls -ld "$dir" | awk '{print $1}')
+  case "$mode" in
+    d???------*) ;;
+    *) echo "unsafe destination: $dir has permissions $mode, not drwx------" >&2; exit 1 ;;
+  esac
+fi
+if [ -L "$bin" ]; then echo "unsafe destination: $bin is a symlink" >&2; exit 1; fi
+if [ -e "$bin" ] && [ ! -f "$bin" ]; then echo "unsafe destination: $bin is not a regular file" >&2; exit 1; fi
+`
+}
 
-	vr, err := c.probeVersionOnClient(ctx, sshClient)
-	if err != nil {
-		return "", fmt.Errorf("runner: verify uploaded binary: %w", err)
+// readyTimeout bounds the readiness probe at thread creation (ReadyOn).
+const readyTimeout = 5 * time.Second
+
+// ReadyOn tells, on a connection the caller already holds and has checked,
+// whether chat work can start on the machine, before a thread is created:
+// papaya-runner can be installed where EnsureBinary puts it (installChecks,
+// changing nothing), and the agent executable agentExe can be found as the
+// runner will look for it at start (cmd/papaya-runner resolve.go). When the
+// expected runner is there it answers itself (papaya-runner resolve); when
+// not, a short sh probe looks on PATH and in the same places for an
+// executable file. That probe does not judge ownership and permissions as
+// the runner does; a candidate the runner then refuses still fails the first
+// start, with the runner's reason. The error says what to fix. Bounded by
+// readyTimeout in all.
+func (c *SSHClient) ReadyOn(ctx context.Context, sshClient *ssh.Client, agentExe string) error {
+	if sshClient == nil {
+		return errors.New("runner: no connection to check the machine on")
 	}
-	if c.cfg.ExpectedVersion != "" && vr.Version != c.cfg.ExpectedVersion {
-		return "", fmt.Errorf("runner: uploaded binary version %q != expected %q", vr.Version, c.cfg.ExpectedVersion)
+	ctx, cancel := context.WithTimeout(ctx, readyTimeout)
+	defer cancel()
+	if _, stderr, err := c.execCaptureOnClient(ctx, sshClient, installChecks(remotePathExpr(c.cfg.RemoteBinPath))+"exit 0", nil); err != nil {
+		why := strings.TrimSpace(string(stderr))
+		if why == "" {
+			why = err.Error()
+		}
+		return fmt.Errorf("papaya-runner cannot be installed there (%s); make that folder private to the account (owned by it, not writable by group or others)", why)
 	}
-	return vr.Version, nil
+	if vr, err := c.probeVersionOnClient(ctx, sshClient); err == nil && vr.Version != "" &&
+		(c.cfg.ExpectedVersion == "" || vr.Version == c.cfg.ExpectedVersion) {
+		out, stderr, err := c.execCaptureOnClient(ctx, sshClient, c.runnerCmdPrefix()+" resolve "+shellQuote(agentExe), nil)
+		if err != nil {
+			why := strings.TrimPrefix(strings.TrimSpace(string(stderr)), "papaya-runner: ")
+			if why == "" {
+				why = err.Error()
+			}
+			return errors.New(why)
+		}
+		var resp struct {
+			Path string `json:"path"`
+		}
+		if json.Unmarshal(bytes.TrimSpace(out), &resp) != nil || resp.Path == "" {
+			return fmt.Errorf("runner: unexpected resolve output %q", strings.TrimSpace(string(out)))
+		}
+		return nil
+	} else if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	out, _, err := c.execCaptureOnClient(ctx, sshClient, findAgentScript(agentExe), nil)
+	if err != nil || !strings.HasPrefix(strings.TrimSpace(string(out)), "/") {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return errors.New(AgentNotFound(agentExe))
+	}
+	return nil
+}
+
+// findAgentScript looks for an executable file named name on PATH, then in
+// AgentSearchDirs, printing the first it finds. It runs no rc file.
+func findAgentScript(name string) string {
+	dirs := make([]string, len(AgentSearchDirs))
+	for i, d := range AgentSearchDirs {
+		dirs[i] = remotePathExpr(strings.Replace(d, "~/", "$HOME/", 1))
+	}
+	return `name=` + shellQuote(name) + `
+case "$name" in
+  /*) if [ -f "$name" ] && [ -x "$name" ]; then printf '%s\n' "$name"; exit 0; fi; exit 3 ;;
+esac
+p=$(command -v "$name" 2>/dev/null || true)
+case "$p" in /*) printf '%s\n' "$p"; exit 0 ;; esac
+for d in ` + strings.Join(dirs, " ") + `; do
+  if [ -f "$d/$name" ] && [ -x "$d/$name" ]; then printf '%s\n' "$d/$name"; exit 0; fi
+done
+exit 3`
 }
 
 func (c *SSHClient) resolveIdentityOnClient(ctx context.Context, sshClient *ssh.Client, t Target) (AccountIdentity, error) {

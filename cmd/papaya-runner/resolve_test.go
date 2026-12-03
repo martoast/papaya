@@ -118,8 +118,13 @@ func TestResolveAgentNotFoundSaysWhereItLooked(t *testing.T) {
 }
 
 func TestResolveAgentAbsoluteAndBadNames(t *testing.T) {
-	if got, err := resolveAgent("/opt/agents/claude", "", ""); err != nil || got != "/opt/agents/claude" {
+	abs := filepath.Join(t.TempDir(), "claude")
+	writeExe(t, abs, 0o755)
+	if got, err := resolveAgent(abs, "", ""); err != nil || got != abs {
 		t.Fatalf("absolute: %q, %v", got, err)
+	}
+	if _, err := resolveAgent("/nonexistent-papaya-test/claude", "", ""); err == nil || !strings.Contains(err.Error(), "is not an executable file on this machine") {
+		t.Fatalf("a missing absolute path: %v", err)
 	}
 	for _, bad := range []string{"", "./claude", "bin/claude"} {
 		if _, err := resolveAgent(bad, "/usr/bin", ""); err == nil {

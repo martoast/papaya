@@ -15,6 +15,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 )
 
 const (
@@ -256,6 +257,18 @@ type Conn interface {
 
 	// Close detaches from the runner without stopping the agent.
 	Close() error
+}
+
+// AgentSearchDirs are the places papaya-runner looks for the agent after
+// PATH, "~/" meaning the account's HOME, in order (cmd/papaya-runner
+// resolve.go). The hub's readiness probe looks in the same places.
+var AgentSearchDirs = []string{"~/.local/bin", "~/bin", "~/.claude/local", "/usr/local/bin", "/opt/homebrew/bin"}
+
+// AgentNotFound is what a person is told when the agent executable name is
+// nowhere the runner looks.
+func AgentNotFound(name string) string {
+	return name + " was not found on this machine: looked in PATH and " + strings.Join(AgentSearchDirs, ", ") +
+		". Install it, or put it on the PATH of a non-interactive SSH login"
 }
 
 // Target identifies a machine and SSH account to run commands on.

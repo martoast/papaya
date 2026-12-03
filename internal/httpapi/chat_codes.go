@@ -30,6 +30,11 @@ const (
 	// it may. Trying again will not help until one ends, so the page says to
 	// end a session on another device first.
 	refusalTooManySessions = "too_many_sessions"
+	// refusalMachineNotReady: a thread creation refused because chat work
+	// cannot run on the machine yet (POST /api/threads; ChatOptions.Prepare):
+	// papaya-runner cannot be installed there, or the agent cannot be found
+	// there. The words say what to fix on which machine.
+	refusalMachineNotReady = "machine_not_ready"
 	// refusalForbidden: anything else (not an admin, not on the team, no
 	// page Origin, a malformed request, no such device).
 	refusalForbidden = "forbidden"
