@@ -23,3 +23,7 @@ Walk the exact built release on an isolated instance before the switch, using a 
 8. With chat off, open and reconnect an existing terminal. Walk backup restoration and rollback against the staged copy. Verify a removed teammate cannot reconnect or open a new shell on the release instance.
 
 This walkthrough supplements the [interaction inventory and status gate](interface-inventory.md). New thread status, idle-close, settle/delete and attachment candidates still need their exact-SHA reviews. An unreviewed late change does not inherit an earlier verdict.
+
+## Candidate update
+
+Wiring `3da36e0` closes the two wiring findings above and is accepted for merge. Machine selection is enforced in the hub, but selected machines still need verified owner-only SSH account access under the actual release configuration. Linked terminal `5ccd769` and B11 deletion `921c8e5` remain held. [Wiring verdict](chat-wire-r5-3da36e0.md) · [Linked terminal verdict](chat-infra-termcwd-5ccd769.md) · [B11 verdict](chat-core-b11-921c8e5.md)

@@ -191,3 +191,5 @@ The [sidebar status contract and desktop/phone journey](interface-inventory.md#s
 [Main-instance switch review](switch-tonight.md) records the current holds on wiring `d039b30` and linked terminal `cb3eed8`, verification of effective single-person access, rollback, and the release-branch walkthrough.
 
 [Linked terminal `5ccd769`](chat-infra-termcwd-5ccd769.md) remains under changes requested. Keep ordinary terminal fallback for the switch. The linked route still needs the original thread UID binding at first open and revocation of input on already-live linked PTYs.
+
+[Wiring `3da36e0`](chat-wire-r5-3da36e0.md) is accepted for merge. Main enablement still requires the exact release walkthrough, rollback rehearsal and verified owner-only effective accounts on the selected machines. [B11 `921c8e5`](chat-core-b11-921c8e5.md) needs changes to deletion authority and recovery. Linked terminal `5ccd769` remains under changes requested.
