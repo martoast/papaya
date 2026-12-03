@@ -600,3 +600,9 @@ html[data-chat='on'][data-backdrop='on'] .ph-li:not([data-open]):not([data-swipi
     background: var(--color-surface-0, #08090d);
   }
 }
+
+/* Behind the status bar of a home-screen app (black-translucent) is the page
+   itself: the theme's surface, from the tokens, so it follows every change. */
+html[data-chat='on'] {
+  background-color: var(--color-surface-0, #08090d);
+}
