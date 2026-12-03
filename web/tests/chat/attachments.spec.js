@@ -182,6 +182,39 @@ test.describe('desktop', () => {
     expect(hub.uploads.some((u) => u.mime === 'image/webp')).toBe(false)
   })
 
+  test('a refused send gives the images back with the text; refused naming an image (conflict), that one is marked "Upload again", goes up again and the send goes', async ({ page }) => {
+    const hub = await desktop(page)
+    await view(page).locator('input[type=file]').setInputFiles([png('a.png'), png('b.png')])
+    await expect(view(page).locator('.chat-attach-tile[data-status="ready"]')).toHaveCount(2)
+    hub.sendRefusals.push({ code: 'invalid', error: 'over the inline budget' })
+    await view(page).locator('.chat-input').fill('two pictures')
+    await view(page).locator('.chat-input').press('Enter')
+    // Refused: the text and both images are back, still uploaded.
+    await expect(view(page).locator('.chat-input')).toHaveValue('two pictures')
+    await expect(view(page).locator('.chat-attach-tile[data-status="ready"]')).toHaveCount(2)
+    const id = (name) => hub.uploads.find((u) => u.name === name)?.id
+    // Sent again; refused naming b.png (claimed by another message).
+    hub.sendRefusals.push({ code: 'conflict', error: 'sent with another message', attachments: [id('b.png')] })
+    await view(page).locator('.chat-input').press('Enter')
+    const b = view(page).locator('.chat-attach-tile', { hasText: 'b.png' })
+    await expect(b).toHaveAttribute('data-status', 'stale')
+    await expect(view(page).locator('.chat-attach-tile', { hasText: 'a.png' })).toHaveAttribute('data-status', 'ready')
+    await expect(view(page).locator('.chat-input')).toHaveValue('two pictures')
+    // Sending now says what to do, and sends nothing.
+    await view(page).locator('.chat-input').press('Enter')
+    await expect(view(page).getByRole('alert')).toContainText('Upload the marked image again, or remove it.')
+    const before = hub.uploads.length
+    await b.getByRole('button', { name: 'Upload again: b.png' }).click()
+    await expect(b).toHaveAttribute('data-status', 'ready')
+    expect(hub.uploads.length).toBe(before + 1) // from the kept blob, as a new upload
+    const fresh = hub.uploads.at(-1).id
+    await view(page).locator('.chat-input').press('Enter')
+    await expect.poll(() => sends(hub).length).toBe(3) // two refused, then this one (the blocked Enter sent nothing)
+    await expect(view(page).locator('.chat-attach-image img')).toHaveCount(2)
+    expect(sends(hub).at(-1).attachments).toEqual([id('a.png'), fresh])
+    await expect(view(page).locator('.chat-attach-tile')).toHaveCount(0)
+  })
+
   test('off until the hello says attachments: then the + opens the picker', async ({ page }) => {
     const hub = await desktop(page, { hello: { ...HELLO, attachments: false } })
     const attach = view(page).locator('.chat-comp-attach')

@@ -123,6 +123,7 @@ export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.nam
   hub.uploads = [] // {threadId, id, name, mime, size, kind}
   hub.uploadRefuse = { ...uploadRefuse } // a test may change it (the connection comes back)
   hub.uploadBytes = new Map()
+  hub.sendRefusals = []
   await page.route('**/api/threads/*/attachments', async (route) => {
     const req = route.request()
     if (req.method() !== 'POST') return route.fallback()
@@ -292,6 +293,12 @@ export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.nam
       }
       hub.commands.push(cmd)
       if (cmd.type === 'message.send') {
+        // A test can queue refusals: {code, error, attachments?}, one per send.
+        const no = hub.sendRefusals?.shift()
+        if (no) {
+          ws.send(JSON.stringify({ type: 'ack', clientId: cmd.clientId, ok: false, ...no }))
+          return
+        }
         const r = await run(cmd.threadId, cmd)
         ws.send(JSON.stringify(r.ack))
         r.play()

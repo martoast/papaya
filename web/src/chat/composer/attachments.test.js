@@ -98,3 +98,44 @@ test('uploads start on add, three at a time; ready refs are taken for the send i
   )
   assert.deepEqual(a.list('t1'), [])
 })
+
+test('a send holds its images: released when accepted; restored as tiles when refused, stale ones to upload again (from the kept blob, or picked again)', async () => {
+  const up = []
+  const a = createAttachments({
+    limits: () => limitsFrom({ limits: HELLO_LIMITS }),
+    upload: async (threadId, file) => {
+      up.push(file.name)
+      return { status: 201, body: { id: `att_${up.length}`, name: file.name, kind: 'image', size: file.size } }
+    },
+  })
+  a.add('t', [png('x.png'), png('y.png')])
+  await tick()
+  await a.settled('t')
+  const sent = a.take('t')
+  assert.deepEqual(sent.map((r) => r.id), ['att_1', 'att_2'])
+  assert.deepEqual(a.list('t'), [])
+  a.add('t', [png('later.png')]) // typed/added since
+  await tick()
+  await a.settled('t')
+  a.restore('t', sent, ['att_2'])
+  const back = a.list('t')
+  assert.deepEqual(back.map((x) => [x.name, x.status]), [['x.png', 'ready'], ['y.png', 'stale'], ['later.png', 'ready']])
+  assert.equal(back[0].ref.id, 'att_1')
+  assert.equal(sendState(back), 'blocked')
+  assert.equal(a.reupload('t', back[1].key), true) // the kept blob goes up again, as a new upload
+  await tick()
+  await a.settled('t')
+  const y = a.list('t').find((x) => x.name === 'y.png')
+  assert.deepEqual([y.status, y.ref.id], ['ready', 'att_4'])
+  assert.equal(sendState(a.list('t')), 'ready')
+  // After a reload the page has only the refs: a stale one is picked again.
+  a.restore('t2', [{ id: 'att_9', name: 'old.png', kind: 'image', size: 3 }], ['att_9'])
+  const old = a.list('t2')[0]
+  assert.deepEqual([old.status, old.file], ['stale', null])
+  assert.equal(a.reupload('t2', old.key), false)
+  // Accepted: released, nothing comes back.
+  const more = a.take('t')
+  a.release(more)
+  a.restore('t3', more, [])
+  assert.equal(a.list('t3')[0].file, null) // the hold was let go
+})

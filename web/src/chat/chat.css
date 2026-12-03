@@ -2197,9 +2197,11 @@ body[data-nav='side'][data-side='closed'] .side-edge:focus-visible {
     z-index: 8;
     min-height: 44px;
     padding: 0 0.75rem;
-    border: 1px solid var(--nav-hairline);
-    border-radius: 8px;
-    background: var(--color-surface-1, #121318);
+    /* Glass capsules on the theme, as the chat page's (no solid chips). */
+    border: 0;
+    border-radius: 22px;
+    background: color-mix(in srgb, var(--nav-text) 12%, transparent);
+    box-shadow: inset 0 0.5px 0 color-mix(in srgb, var(--nav-text) 18%, transparent);
     color: var(--nav-text);
     font: inherit;
     font-size: 14px;
@@ -2433,9 +2435,10 @@ body[data-nav='side'][data-main='chat'] #dock:has(#keypad[data-chat='true']) {
     z-index: 8;
     width: 44px;
     height: 44px;
-    border: 1px solid var(--nav-hairline);
+    border: 0;
     border-radius: 50%;
-    background: var(--color-surface-1, #121318);
+    background: color-mix(in srgb, var(--nav-text) 12%, transparent);
+    box-shadow: inset 0 0.5px 0 color-mix(in srgb, var(--nav-text) 18%, transparent);
     color: var(--nav-text);
   }
 }

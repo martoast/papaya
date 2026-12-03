@@ -121,7 +121,7 @@ const busy = (a) => a.status === 'queued' || a.status === 'preparing' || a.statu
 
 /** Whether a message may be sent now, must wait, or is blocked (by a failed upload). */
 export function sendState(items) {
-  if (items.some((a) => a.status === 'failed')) return 'blocked'
+  if (items.some((a) => a.status === 'failed' || a.status === 'stale')) return 'blocked'
   if (items.some(busy)) return 'wait'
   return 'ready'
 }
@@ -169,6 +169,7 @@ export function xhrUpload(threadId, file, kind, onProgress) {
  */
 export function createAttachments({ upload = xhrUpload, prepare = async (f) => f, limits = () => limitsFrom(null) } = {}) {
   const byThread = new Map() // threadId -> items
+  const held = new Map() // ref id -> the item it was sent from (its blob), until the send is accepted
   const listeners = new Map()
   const running = new Set()
   const queue = []
@@ -275,15 +276,66 @@ export function createAttachments({ upload = xhrUpload, prepare = async (f) => f
         check()
       })
     },
-    /** Takes the ready refs for a send and empties the thread's list. */
+    /**
+     * Takes the ready refs for a send and empties the thread's list. The
+     * items (their blobs) are held until the send is accepted (release) or
+     * refused (restore), so nothing the person picked disappears.
+     */
     take(threadId) {
-      const refs = items(threadId)
-        .filter((a) => a.status === 'ready')
-        .map((a) => a.ref)
-      for (const a of items(threadId)) if (a.preview) URL.revokeObjectURL?.(a.preview)
+      const ready = items(threadId).filter((a) => a.status === 'ready' && a.ref?.id)
+      for (const a of ready) held.set(a.ref.id, a)
+      for (const a of items(threadId)) if (a.preview && !ready.includes(a)) URL.revokeObjectURL?.(a.preview)
       byThread.set(threadId, [])
       notify(threadId)
-      return refs
+      return ready.map((a) => a.ref)
+    },
+    /** The send carrying these refs was accepted: their blobs go. */
+    release(refs = []) {
+      for (const r of refs) {
+        const a = held.get(r?.id)
+        if (a?.preview) URL.revokeObjectURL?.(a.preview)
+        held.delete(r?.id)
+      }
+    },
+    /**
+     * A refused send's images come back as tiles, in front of anything added
+     * since: ready (their uploads still stand), or, for the ids in stale (the
+     * hub no longer takes them: not_found, conflict), "Upload again" — from
+     * the kept blob, or picked again when the page no longer has it.
+     */
+    restore(threadId, refs = [], stale = []) {
+      const back = refs
+        .filter((r) => r?.id)
+        .map((r) => {
+          const a = held.get(r.id)
+          held.delete(r.id)
+          const gone = stale.includes(r.id)
+          return {
+            key: key(),
+            file: a?.file ?? null,
+            name: a?.name ?? r.name ?? 'image',
+            size: a?.size ?? r.size ?? 0,
+            kind: a?.kind ?? r.kind ?? 'image',
+            status: gone ? 'stale' : 'ready',
+            retryable: false,
+            progress: gone ? 0 : 1,
+            ref: gone ? null : r,
+            error: gone ? (a?.file ? 'Upload it again to send it.' : 'Pick it again to send it.') : '',
+            preview: a?.preview ?? '',
+          }
+        })
+      if (!back.length) return
+      byThread.set(threadId, [...back, ...items(threadId)])
+      notify(threadId)
+    },
+    /** Uploads a stale tile again from its kept blob; false when there is none (pick it again). */
+    reupload(threadId, k) {
+      const a = items(threadId).find((x) => x.key === k)
+      if (!a || a.status !== 'stale') return false
+      if (!a.file) return false
+      set(threadId, k, { status: 'queued', error: '', progress: 0, ref: null, retryable: true })
+      enqueue(threadId, k)
+      return true
     },
     subscribe(threadId, fn) {
       if (!listeners.has(threadId)) listeners.set(threadId, new Set())
