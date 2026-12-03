@@ -19,6 +19,12 @@
   z-index: 5;
 }
 
+/* When the sidebar is collapsed, a 28px toggle sits at top-left 12px over the
+   main area (17.1): pad the header's left side to clear it cleanly. */
+body[data-side='closed'] .chat .chat-header {
+  padding-left: 52px;
+}
+
 .chat .chat-head-ident {
   display: flex;
   align-items: center;
@@ -260,6 +266,7 @@
 
 /* Phone layout (<= 640px or when onBack is shown): matches 17.6 & hero phone */
 .chat .chat-header[data-phone='true'],
+body[data-side='closed'] .chat .chat-header[data-phone='true'],
 .chat-shell[data-narrow='true'] .chat .chat-header {
   gap: 0.5rem;
   padding: 0 12px;

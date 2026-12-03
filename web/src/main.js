@@ -1104,10 +1104,49 @@ async function initChat() {
   }
   if (caps?.chat !== true) return null
   const m = await import('./chat/live.js')
-  const live = m.startChat({ tabs, overlays: el('overlays'), adopt: (s, o) => adoptSession(s, o), notice })
+  const live = m.startChat({
+    tabs,
+    overlays: el('overlays'),
+    adopt: (s, o) => adoptSession(s, o),
+    notice,
+    // The frame: the sidebar is the only navigation; the top bar's controls
+    // are offered by the sidebar's foot and the chat header's overflow.
+    surface: el('surface'),
+    sideMenu: () => sideMenu(),
+    headerMenu: () => headerMenu(),
+    closeTerminal: (id) => closeSession(id),
+  })
   return { live, module: m }
 }
 const fixtureMode = __PAPAYA_CHAT_FIXTURES__ && new URLSearchParams(location.search).has('chat-fixture') // eslint-disable-line no-undef
+// The top bar's controls, with chat on: the same buttons do the work (they
+// stay in the page, hidden with the bar); these lists offer them elsewhere.
+// Where each went: the tab strip → the sidebar's list; New (+) → the
+// sidebar's pen; Machines, Team, Devices, Themes, Add to Home Screen → the
+// sidebar's foot; Voice, Full screen, Attach, Balance (grid) → the chat
+// header's overflow.
+const shown = (id) => {
+  const b = el(id)
+  return !!b && !b.classList.contains('hidden')
+}
+function sideMenu() {
+  return [
+    { id: 'settings', label: 'Machines', onSelect: () => el('settings').click(), dot: shown('settings-dot') },
+    { id: 'devices', label: 'Devices', onSelect: () => el('devices-item').click(), hidden: !shown('devices-item') },
+    { id: 'team', label: 'Team', onSelect: () => el('team-item').click(), hidden: !shown('team-item') },
+    { id: 'themes', label: 'Themes', onSelect: () => el('themes-item').click(), hidden: !el('themes-item') },
+    { id: 'install', label: 'Add to Home Screen', onSelect: () => el('install-app').click(), hidden: !shown('install-app') },
+  ]
+}
+function headerMenu() {
+  return [
+    { id: 'voice', label: 'Voice input', onSelect: () => el('mic').click(), hidden: !shown('mic') },
+    { id: 'fullscreen', label: document.fullscreenElement ? 'Exit full screen' : 'Full screen', onSelect: () => el('fullscreen').click(), hidden: !shown('fullscreen') },
+    { id: 'attach', label: 'Attach a file', onSelect: () => el('attach').click(), hidden: !window.matchMedia('(pointer: coarse)').matches },
+    { id: 'balance', label: 'Even out the panels', onSelect: () => el('balance').click(), hidden: !shown('balance') },
+  ]
+}
+
 const chatReady = fixtureMode ? Promise.resolve(null) : initChat().catch((err) => {
   notice(`chat could not start: ${err.message}`, 'error')
   return null

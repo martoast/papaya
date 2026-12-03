@@ -49,3 +49,64 @@ export function rememberChatTabs(tabs, storage = globalThis.localStorage) {
 export function recentThreads(threads, n = 8) {
   return [...(threads ?? [])].filter((t) => !t.archivedAt).sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0)).slice(0, n)
 }
+
+// The chat (or terminal) shown in the main area, in this browser.
+const SELECTED = 'papaya.chat.selected.v1'
+
+/** The thread id last shown, or ''. */
+export function recallSelected(storage = globalThis.localStorage) {
+  try {
+    const v = storage?.getItem(SELECTED)
+    return typeof v === 'string' ? v : ''
+  } catch {
+    return ''
+  }
+}
+
+/** Remembers the thread shown ('' for none). */
+export function rememberSelected(threadId, storage = globalThis.localStorage) {
+  try {
+    if (threadId) storage?.setItem(SELECTED, threadId)
+    else storage?.removeItem?.(SELECTED)
+  } catch {
+    // Private mode or a full quota: a reload then shows no chat.
+  }
+}
+
+// The machine name each chat was started on from this browser, until the hub
+// names it on the thread itself (a thread carries its machine's identity key).
+const MACHINES = 'papaya.chat.threadMachines.v1'
+
+function readMachines(storage) {
+  try {
+    const v = JSON.parse(storage?.getItem(MACHINES) ?? '{}')
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : {}
+  } catch {
+    return {}
+  }
+}
+
+/** Remembers the machine name a chat was started on. */
+export function rememberThreadMachine(threadId, name, storage = globalThis.localStorage) {
+  try {
+    const all = readMachines(storage)
+    all[threadId] = name
+    storage?.setItem(MACHINES, JSON.stringify(all))
+  } catch {
+    // The name is then unknown, which shows nothing rather than a key.
+  }
+}
+
+/**
+ * The name a thread's machine goes by: the hub's when it sends one, the one
+ * remembered here, or the machine field when it is a name; never an identity
+ * key ('' then).
+ */
+export function machineNameOf(thread, storage = globalThis.localStorage) {
+  if (!thread) return ''
+  if (typeof thread.machineName === 'string' && thread.machineName) return thread.machineName
+  const remembered = readMachines(storage)[thread.id]
+  if (typeof remembered === 'string' && remembered) return remembered
+  const m = String(thread.machine || '')
+  return m && !m.startsWith('node:') ? m : ''
+}

@@ -19,7 +19,7 @@ export class ChatTab {
    *   loadItem?: Function, loadHistory?: Function, openThread?: ((threadId: string) => void)|null}} options
  *   loaders default to the hub's API; openThread opens another thread in its own tab
    */
-  constructor(session, { socket, onStateChange, onRename, loadItem, loadHistory, openThread = null }) {
+  constructor(session, { socket, onStateChange, onRename, loadItem, loadHistory, openThread = null, navOutside = false, onHome = null, menu = null }) {
     this.session = session
     this.kind = 'chat'
     this.active = false
@@ -54,6 +54,9 @@ export class ChatTab {
       socket,
       threadId: session.threadId,
       openThread,
+      navOutside,
+      onHome,
+      menu,
       ...(loadItem ? { loadItem } : {}),
       ...(loadHistory ? { loadHistory } : {}),
     })

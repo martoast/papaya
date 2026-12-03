@@ -329,6 +329,8 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
     )
   }
 
+  // Full access needs an approving session (12 T1). Why this device cannot, in the list:
+  const FULL_NEEDS = { confirm: 'needs Confirm it is you', enrol: 'needs this device enrolled', paused: 'approvals paused', other_device: 'from an enrolled device' }
   // Full access needs an approving session (12 T1). Chosen without one, it
   // is not sent: the composer offers Confirm it is you (or says what else is
   // needed) and switches once the new hello says approving is on here.
@@ -569,7 +571,7 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
               >
                 {permModes(can, thread?.permMode).map(([v, label]) => (
                   <option key={v} value={v}>
-                    {v === 'full' && !approvingHere ? `${label} · needs Confirm it is you` : label}
+                    {v === 'full' && !approvingHere ? `${label} · ${FULL_NEEDS[caps?.approval] ?? FULL_NEEDS.other_device}` : label}
                   </option>
                 ))}
               </select>

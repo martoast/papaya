@@ -16,7 +16,9 @@ import { ChatTab } from './tab.js'
 import { chatPage } from './index.js'
 import { NewThread, fetchHosts, startOn } from './sidebar/NewThread.jsx'
 import { lastMachine, machineChoices } from './sidebar/newThread.js'
-import { sessionFor, recallChatTabs, rememberChatTabs, recentThreads } from './liveState.js'
+import { sessionFor, recallChatTabs, rememberChatTabs, recentThreads, recallSelected, rememberSelected, rememberThreadMachine, machineNameOf } from './liveState.js'
+import { PageSidebar } from './sidebar/PageSidebar.jsx'
+import { createFrame } from './frame.js'
 
 export { tabIdFor, sessionFor, recallChatTabs, rememberChatTabs, recentThreads } from './liveState.js'
 
@@ -27,22 +29,58 @@ function socketUrl(loc = location) {
 /**
  * Starts chat on the page.
  * @param {{tabs: import('../tabs.js').TabManager, overlays: HTMLElement,
- *   adopt?: (session: object, o?: {activate?: boolean}) => void, notice?: (msg: string, kind?: string) => void}} o
+ *   adopt?: (session: object, o?: {activate?: boolean}) => void, notice?: (msg: string, kind?: string) => void,
+ *   surface?: HTMLElement|null, sideMenu?: () => object[], headerMenu?: () => object[], closeTerminal?: ((id: string) => void)|null}} o
+ *   surface: the page's main surface; with it, the page gets its frame (frame.js) and the
+ *   sidebar is the only navigation (one chat shown at a time, no tab strip). sideMenu: the
+ *   page's controls for the sidebar's foot; headerMenu: those for the chat header's overflow.
  */
-export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), notice = () => {}, storage = globalThis.localStorage }) {
+export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), notice = () => {}, storage = globalThis.localStorage, surface = null, sideMenu = () => [], headerMenu = () => [], closeTerminal = null }) {
   const socket = createSocket({ url: socketUrl() })
   const page = chatPage(socket)
+  const frame = surface ? createFrame({ surface, storage }) : null
+  const side = frame?.side ?? null
+  const nav = !!side
+  const menu = headerMenu
   const threadById = (id) => page.store.selectShell().threads.find((t) => t.id === id) ?? null
-  // A thread chosen in a chat window's sidebar opens in its own tab.
+  // A thread chosen in a chat window's own list opens in its own tab.
   const openById = (id) => {
     const t = threadById(id)
     if (t) openThread(t)
   }
-  tabs.registerKind('chat', (session, callbacks) => new ChatTab(session, { ...callbacks, socket, openThread: openById }))
+  // Phone: the sidebar is the home screen; a chat or terminal opens over it.
+  const setView = (v) => {
+    if (!nav) return
+    document.body.dataset.view = v
+    document.body.dataset.main = tabs.active?.kind === 'chat' ? 'chat' : tabs.active ? 'terminal' : ''
+  }
+  // A terminal on a phone has no chat header: a way back to the list.
+  if (surface) {
+    const back = document.createElement('button')
+    back.type = 'button'
+    back.className = 'side-back'
+    back.textContent = '‹ Chats'
+    back.addEventListener('click', () => setView('home'))
+    surface.append(back)
+  }
+  tabs.registerKind(
+    'chat',
+    (session, callbacks) =>
+      new ChatTab(session, { ...callbacks, socket, openThread: openById, navOutside: nav, onHome: nav ? () => setView('home') : null, menu: nav ? menu : null }),
+  )
 
-  /** Opens the thread's chat tab, or brings the open one forward. */
+  /** What the main area shows: a thread id or a terminal's id. */
+  const selected = () => {
+    const a = tabs.active
+    return a ? (a.kind === 'chat' ? a.session.threadId : a.id) : ''
+  }
+
+  /** Opens the thread's chat (one at a time with the page's sidebar), or brings it forward. */
   function openThread(thread, { focus = true, machineName = '', activate = true } = {}) {
-    const session = sessionFor(thread, machineName)
+    if (machineName) rememberThreadMachine(thread.id, machineName, storage)
+    const session = sessionFor(thread, machineName || machineNameOf(thread, storage))
+    // One chat at a time: the other chats' tabs go (their threads stay in the store).
+    if (nav && activate) for (const t of tabs.all()) if (t.kind === 'chat' && t.id !== session.id) tabs.close(t.id)
     const existing = tabs.get(session.id)
     if (existing) {
       if (activate) tabs.activate(session.id)
@@ -51,19 +89,66 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
       return null
     } else adopt(session, { activate })
     const tab = tabs.get(session.id)
+    if (activate && nav) {
+      rememberSelected(thread.id, storage)
+      setView('main')
+      renderSide()
+    }
     if (focus && activate) requestAnimationFrame(() => tab?.focus())
     return tab
   }
 
-  // After a reload: the chat tabs that were open, once the hub's shell says
-  // which threads still exist. Remembering starts only after that, so the
-  // list is not overwritten before it is read.
+  function openTerminal(id) {
+    tabs.activate(id)
+    setView('main')
+    renderSide()
+  }
+
+  // The page's sidebar.
+  function renderSide() {
+    if (!side) return
+    render(
+      h(PageSidebar, {
+        store: page.store,
+        unread: page.unread,
+        getSelected: selected,
+        onOpen: openById,
+        onNew: () => newThread(),
+        terminals: () =>
+          tabs
+            .all()
+            .filter((t) => !t.kind)
+            .map((t) => ({ id: t.id, name: t.session.name || '', host: t.session.host || '', state: t.state || '', attention: !!t.attention })),
+        onOpenTerminal: openTerminal,
+        onCloseTerminal: (id) => closeTerminal?.(id),
+        machineName: (t) => machineNameOf(t, storage),
+        menu: sideMenu,
+        onToggle: frame ? () => frame.toggle() : null,
+      }),
+      side,
+    )
+  }
+  if (nav) {
+    document.body.dataset.nav = 'side'
+    setView('home')
+    renderSide()
+  }
+
+  // After a reload: with the page's sidebar, the chat that was shown; else
+  // the chat tabs that were open. Once the hub's shell says which threads
+  // still exist; remembering starts only after that.
   const remembered = recallChatTabs(storage)
+  const wasSelected = recallSelected(storage)
   let restored = false
   const restore = () => {
     if (restored || page.store.selectShell().seq === null) return
     restored = true
     offShell()
+    if (nav) {
+      const t = wasSelected && threadById(wasSelected)
+      if (t) openThread(t, { focus: false })
+      return
+    }
     for (const e of remembered) {
       const t = threadById(e.threadId)
       if (t && !tabs.atLimit) openThread(t, { machineName: e.host === 'chat' ? '' : e.host, activate: !tabs.active, focus: false })

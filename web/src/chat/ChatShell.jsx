@@ -118,6 +118,35 @@ export function ChatShell(props) {
     }
   }, [current, narrow, view])
 
+  // The page's own sidebar navigates (chat/live.js, PageSidebar): this shell
+  // shows the one chat, with a way back to the list on a phone.
+  if (props.navOutside) {
+    return (
+      <div class="chat-shell" ref={root} data-nav="outside">
+        {current ? (
+          <div class="chat-main">
+            <ChatThread
+              key={current}
+              store={store}
+              threadId={current}
+              loadItem={props.loadItem}
+              loadHistory={props.loadHistory}
+              socket={props.socket}
+              outbox={props.outbox}
+              drafts={props.drafts}
+              requestsUi={props.requestsUi}
+              connection={props.connection}
+              session={props.session}
+              onBack={narrow && props.onHome ? props.onHome : null}
+              terminal={props.terminal ?? null}
+              menu={props.menu ?? null}
+            />
+          </div>
+        ) : null}
+      </div>
+    )
+  }
+
   const shows = narrow ? view : panel === 'new' ? 'new' : 'thread'
   return (
     <div class="chat-shell" ref={root} data-narrow={narrow ? 'true' : undefined} data-view={narrow ? view : undefined}>

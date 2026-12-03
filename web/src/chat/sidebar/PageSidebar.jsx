@@ -1,0 +1,264 @@
+// The page's sidebar with chat on: the only navigation (the owner's ruling),
+// laid out as T3's (docs/chat/17-layout.md 17.2-17.3). Top to bottom:
+//   - the header (52 px, shared with the main header's height): the toggle
+//     and the app's name;
+//   - the search row: a 32 px search field and a 28 px New chat button;
+//   - the list, the only part that scrolls: card rows of three lines
+//     (navModel.js); at the bottom, shelves: Terminals (the page's terminal
+//     sessions, open), Working and Settled (collapsed);
+//   - the footer: 32 px buttons for the page's controls (the old top bar's).
+// Choosing a row shows it in the main area. On a phone the sidebar is the
+// home screen; a chat or terminal opens full screen with a way back.
+
+import { useEffect, useReducer, useState } from 'preact/hooks'
+import { buildNav } from './navModel.js'
+
+function useShell(store) {
+  const [, bump] = useReducer((n) => n + 1, 0)
+  useEffect(() => store.subscribeShell(bump), [store])
+  return store.selectShell()
+}
+
+function useTick(ms) {
+  const [, bump] = useReducer((n) => n + 1, 0)
+  useEffect(() => {
+    const t = setInterval(bump, ms)
+    return () => clearInterval(t)
+  }, [ms])
+}
+
+function useUnread(unread) {
+  const [, bump] = useReducer((n) => n + 1, 0)
+  useEffect(() => unread?.subscribe(bump), [unread])
+}
+
+// Shelves remember whether they are open, in this browser.
+function useShelf(key, initial) {
+  const [open, setOpen] = useState(() => {
+    try {
+      const v = globalThis.localStorage?.getItem(`papaya.nav.${key}`)
+      return v === null || v === undefined ? initial : v === '1'
+    } catch {
+      return initial
+    }
+  })
+  const toggle = () =>
+    setOpen((o) => {
+      try {
+        globalThis.localStorage?.setItem(`papaya.nav.${key}`, o ? '0' : '1')
+      } catch {
+        // kept for this page only
+      }
+      return !o
+    })
+  return [open, toggle]
+}
+
+const KIND = { claude: '✳', codex: '◎' }
+
+const Icon = {
+  toggle: (
+    <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+      <rect x="2" y="2.5" width="12" height="11" rx="2" />
+      <path d="M6 2.5v11" />
+    </svg>
+  ),
+  search: (
+    <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+      <circle cx="7" cy="7" r="4.5" />
+      <path d="m10.5 10.5 3 3" />
+    </svg>
+  ),
+  pen: (
+    <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+      <path d="M8 2.5H3.5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1V8" />
+      <path d="m12 2 2 2-6 6H6V8z" />
+    </svg>
+  ),
+  machine: (
+    <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+      <rect x="2" y="3" width="12" height="8" rx="1.5" />
+      <path d="M6 13.5h4M8 11v2.5" />
+    </svg>
+  ),
+  terminal: (
+    <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+      <rect x="1.5" y="2.5" width="13" height="11" rx="2" />
+      <path d="m4.5 6 2 2-2 2M8 10h3.5" />
+    </svg>
+  ),
+}
+
+function ChatRow({ row, selected, onOpen }) {
+  return (
+    <li class="nav-li">
+      <button
+        type="button"
+        class="nav-card"
+        data-status={row.status}
+        data-recede={row.recede && !selected ? 'true' : undefined}
+        data-dim={row.dim && !selected ? 'true' : undefined}
+        aria-current={selected ? 'page' : undefined}
+        onClick={() => onOpen(row.id)}
+      >
+        <span class="nav-line nav-line-1">
+          <span class="nav-project">
+            {row.project ? (
+              <span class="nav-badge" aria-hidden="true">
+                {row.badge}
+              </span>
+            ) : null}
+            <span class="nav-project-name">{row.project}</span>
+          </span>
+          {row.word ? (
+            <span class="nav-status" data-status={row.status}>
+              <span class="nav-status-dot" aria-hidden="true" />
+              {row.word}
+            </span>
+          ) : (
+            <span class="nav-time">{row.age}</span>
+          )}
+        </span>
+        <span class="nav-line nav-title">{row.title}</span>
+        <span class="nav-line nav-line-3">
+          <span class="nav-machine">
+            {row.machine ? Icon.machine : null}
+            {row.machine}
+          </span>
+          <span class="nav-kind" title={row.kind}>
+            {KIND[row.kind] ?? '•'}
+          </span>
+        </span>
+      </button>
+    </li>
+  )
+}
+
+function SlimRow({ row, selected, onOpen }) {
+  return (
+    <li class="nav-li">
+      <button type="button" class="nav-slim" aria-current={selected ? 'page' : undefined} onClick={() => onOpen(row.id)}>
+        <span class="nav-badge nav-badge-slim" aria-hidden="true">
+          {row.badge}
+        </span>
+        <span class="nav-slim-title">{row.title}</span>
+        <span class="nav-time">{row.word || row.age}</span>
+      </button>
+    </li>
+  )
+}
+
+function TerminalRow({ term, selected, onOpen, onClose }) {
+  return (
+    <li class="nav-li nav-term">
+      <button type="button" class="nav-slim" data-state={term.state} aria-current={selected ? 'page' : undefined} onClick={() => onOpen(term.id)}>
+        <span class="nav-term-icon" aria-hidden="true">
+          {Icon.terminal}
+        </span>
+        <span class="nav-slim-title">{term.name || term.host}</span>
+        {term.attention ? <span class="nav-attention" aria-label="needs you" /> : <span class="nav-time">{term.host}</span>}
+      </button>
+      <button type="button" class="nav-term-close" aria-label={`Close ${term.name || term.host}`} title="Close" onClick={() => onClose(term.id)}>
+        ×
+      </button>
+    </li>
+  )
+}
+
+function Shelf({ id, label, count, open, onToggle, children }) {
+  return (
+    <section class="nav-shelf" data-shelf={id}>
+      <button type="button" class="nav-shelf-head" aria-expanded={open ? 'true' : 'false'} onClick={onToggle}>
+        <span>{label}</span>
+        <span class="nav-shelf-count">{count}</span>
+        <span class="nav-chevron" aria-hidden="true">
+          {open ? '⌄' : '›'}
+        </span>
+      </button>
+      {open ? <ul class="nav-list">{children}</ul> : null}
+    </section>
+  )
+}
+
+/**
+ * @param {{store: object, unread?: object, getSelected: () => string, onOpen: (threadId: string) => void, onNew: () => void,
+ *   terminals: () => Array<{id: string, name: string, host: string, state: string, attention: boolean}>,
+ *   onOpenTerminal: (id: string) => void, onCloseTerminal: (id: string) => void,
+ *   machineName: (thread: object) => string, menu: () => Array<{id: string, label: string, onSelect: () => void, hidden?: boolean, dot?: boolean}>,
+ *   onToggle?: () => void}} props
+ */
+export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, terminals, onOpenTerminal, onCloseTerminal, machineName, menu, onToggle }) {
+  const shell = useShell(store)
+  useUnread(unread)
+  useTick(1000) // the terminals' states and the ages
+  const selected = getSelected()
+  const [query, setQuery] = useState('')
+  const [termsOpen, toggleTerms] = useShelf('terminals', true)
+  const [workingOpen, toggleWorking] = useShelf('working', false)
+  const [settledOpen, toggleSettled] = useShelf('settled', false)
+  const nav = buildNav(shell, { isUnread: (t) => unread?.isUnread(t) ?? false, machineName, query, selected })
+  const terms = terminals().filter((t) => !query || `${t.name} ${t.host}`.toLowerCase().includes(query.trim().toLowerCase()))
+  const items = menu().filter((m) => !m.hidden)
+  const empty = shell.seq !== null && !nav.rows.length && !nav.working.length && !nav.settled.length && !terms.length
+  return (
+    <nav class="nav" aria-label="Chats">
+      <div class="nav-head">
+        {onToggle ? (
+          <button type="button" class="nav-icon nav-toggle" aria-label="Hide the sidebar" title="Hide the sidebar (Ctrl+B)" onClick={onToggle}>
+            {Icon.toggle}
+          </button>
+        ) : null}
+        <span class="nav-app">Papaya</span>
+      </div>
+      <div class="nav-search-row">
+        <label class="nav-search">
+          {Icon.search}
+          <input type="search" placeholder="Search" aria-label="Search chats" value={query} onInput={(e) => setQuery(e.currentTarget.value)} onKeyDown={(e) => e.key === 'Escape' && setQuery('')} />
+        </label>
+        <button type="button" class="nav-icon nav-new" aria-label="New chat" title="New chat" onClick={onNew}>
+          {Icon.pen}
+        </button>
+      </div>
+      <div class="nav-scroll">
+        {shell.seq === null && !nav.rows.length ? <p class="nav-empty">Loading…</p> : null}
+        {empty ? <p class="nav-empty">{query ? 'Nothing matches.' : 'No chats yet. Start one with the pen above.'}</p> : null}
+        <ul class="nav-list">
+          {nav.rows.map((r) => (
+            <ChatRow key={r.id} row={r} selected={r.id === selected} onOpen={onOpen} />
+          ))}
+        </ul>
+        <div class="nav-shelves">
+          {terms.length ? (
+            <Shelf id="terminals" label="Terminals" count={terms.length} open={termsOpen} onToggle={toggleTerms}>
+              {terms.map((t) => (
+                <TerminalRow key={t.id} term={t} selected={t.id === selected} onOpen={onOpenTerminal} onClose={onCloseTerminal} />
+              ))}
+            </Shelf>
+          ) : null}
+          {nav.working.length ? (
+            <Shelf id="working" label="Working" count={nav.working.length} open={workingOpen} onToggle={toggleWorking}>
+              {nav.working.map((r) => (
+                <SlimRow key={r.id} row={r} selected={r.id === selected} onOpen={onOpen} />
+              ))}
+            </Shelf>
+          ) : null}
+          {nav.settled.length ? (
+            <Shelf id="settled" label="Settled" count={nav.settled.length} open={settledOpen} onToggle={toggleSettled}>
+              {nav.settled.map((r) => (
+                <SlimRow key={r.id} row={r} selected={r.id === selected} onOpen={onOpen} />
+              ))}
+            </Shelf>
+          ) : null}
+        </div>
+      </div>
+      <div class="nav-foot">
+        {items.map((m) => (
+          <button key={m.id} type="button" class="nav-foot-btn" data-menu={m.id} title={m.label} onClick={m.onSelect}>
+            {m.label}
+            {m.dot ? <span class="nav-dot" aria-label="needs attention" /> : null}
+          </button>
+        ))}
+      </div>
+    </nav>
+  )
+}
