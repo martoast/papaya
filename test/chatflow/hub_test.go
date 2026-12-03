@@ -111,6 +111,22 @@ func TestHubFirstRun(t *testing.T) {
 		"socket order: message %d, first stream %d, final answer %d, run end %d", userAt, streamAt, finalAt, endAt)
 	require.Equal(t, text, mustPayload[agent.UserMessage](t, v.items[a.ItemID]).Text)
 
+	// The first message titled the thread, as the sidebar is served.
+	code, body, _ := h.call(phone, "GET", "/api/threads", nil, cookie)
+	require.Equalf(t, http.StatusOK, code, "%s", body)
+	var list struct {
+		Threads []agent.Thread `json:"threads"`
+	}
+	require.NoError(t, json.Unmarshal(body, &list))
+	var listed agent.Thread
+	for _, lt := range list.Threads {
+		if lt.ID == th.ID {
+			listed = lt
+		}
+	}
+	require.Equal(t, th.ID, listed.ID, "the thread is listed")
+	require.Equal(t, text, listed.Title, "the thread is titled from its first message")
+
 	// The hub installed papaya-runner from its binaries directory.
 	got, err := os.ReadFile(h.remoteBin)
 	require.NoError(t, err)
