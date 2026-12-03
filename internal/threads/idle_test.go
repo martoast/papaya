@@ -269,15 +269,26 @@ func TestIdleNeverClosesABusyThread(t *testing.T) {
 	})
 }
 
-// waitAnswered waits until the agent's answer to the model change has been
-// applied: it is the last line the change brings, so the thread is quiet
-// after. The scripted agent answers without confirming the model, which the
-// thread notes (batch.control).
+// waitAnswered waits until the agent's answer to the model change, the last
+// line the change brings, has been committed (the stored runner cursor is at
+// the end of the log; the scripted agent answers without confirming the
+// model, which the thread notes), and the row is settled; then until the
+// actor has finished handling that line, timers included (a subscription is
+// answered by the actor's loop after it). The commit is visible before the
+// actor re-arms its idle timer for it, and a timer fired in between would be
+// replaced and its firing lost. Nothing happens on the thread after that, so
+// the idle timer armed next is the one that stays.
 func waitAnswered(t *testing.T, h *harness, threadID string) {
 	t.Helper()
 	waitFor(t, "the model change answered", func() bool {
-		return pendingRows(h, threadID) == 0 && len(noticesOf(h, threadID, "control")) == 1
+		return h.thread(threadID).RunnerSeq == int64(len(h.r.logOf(threadID))) &&
+			pendingRows(h, threadID) == 0 && len(noticesOf(h, threadID, "control")) == 1
 	})
+	sub, err := h.m.Subscribe(context.Background(), alice, threadID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub.Close()
 }
 
 func closeOnce(c chan struct{}) {
