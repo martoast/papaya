@@ -144,6 +144,29 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
       }, 1500),
     )
   }
+  // The copies belong to one person on one enrolled device: another login
+  // (the hello's login when the hub sends it, else the owner the threads in
+  // the shell share), or this device no longer enrolled, clears them all.
+  let cacheWho = ''
+  const checkWho = () => {
+    const threads = page.store.selectShell().threads ?? []
+    const owners = new Set(threads.map((t) => t.owner).filter(Boolean))
+    const login = socket.capabilities?.()?.login || (owners.size === 1 ? [...owners][0] : '')
+    if (login && login !== cacheWho) {
+      cacheWho = login
+      threadCache.owner(login)
+    }
+  }
+  page.store.subscribeShell(checkWho)
+  let wasEnrolled = null
+  socket.watchCapabilities?.((caps) => {
+    const a = caps?.approval
+    if (!a) return
+    const enrolled = a === 'here' || a === 'confirm' || a === 'paused'
+    if (wasEnrolled === true && !enrolled) threadCache.clearAll()
+    wasEnrolled = enrolled
+    checkWho()
+  })
   const watchForCache = (id) => {
     if (watched.has(id)) return
     watched.add(id)
@@ -323,7 +346,8 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
             .map((t) => ({ id: t.id, name: t.session.name || '', host: t.session.host || '', state: t.state || '', attention: !!t.attention })),
         onCloseTerminal: (id) => closeTerminal?.(id),
         machineName: (t) => machineNameOf(t, storage),
-        menu: sideMenu,
+        // Settings: the page's, then clearing this device's saved chats.
+        menu: () => [...sideMenu(), { id: 'clear-cache', label: 'Clear saved chats on this device', onSelect: () => threadCache.clearAll() }],
         onToggle: frame ? () => frame.toggle() : null,
         connection: page.connection,
         actions,

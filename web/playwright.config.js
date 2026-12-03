@@ -1,6 +1,8 @@
 import { defineConfig, devices } from '@playwright/test'
 
-const PORT = 8099
+// The dev server's port: PAPAYA_TEST_PORT, else 8099 (specs that build their
+// own URL read the same variable).
+const PORT = Number(process.env.PAPAYA_TEST_PORT || 8099)
 
 export default defineConfig({
   testDir: './tests',

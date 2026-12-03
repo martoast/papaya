@@ -595,7 +595,18 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
         <ul class="ph-group">
           {settings.map((m) => (
             <li key={m.id}>
-              <button type="button" class="ph-setting" data-menu={m.id} onClick={m.id === 'themes' ? openThemeSheet : m.onSelect}>
+              <button
+                type="button"
+                class="ph-setting"
+                data-menu={m.id}
+                onClick={
+                  m.id === 'themes'
+                    ? openThemeSheet
+                    : m.id === 'clear-cache'
+                      ? () => Promise.resolve(m.onSelect()).then(() => say('Saved chats cleared on this device'))
+                      : m.onSelect
+                }
+              >
                 <span>{m.id === 'themes' ? 'Appearance' : m.label}</span>
                 {m.dot ? <span class="ph-attention" aria-label="needs attention" /> : null}
                 <span class="ph-setting-chevron" aria-hidden="true">

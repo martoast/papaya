@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { toRecord, overflow, MAX_CHARS } from './threadCache.js'
+import { toRecord, overflow, mismatch, MAX_CHARS } from './threadCache.js'
 
 const base = (over = {}) => ({
   threadId: 't_1',
@@ -40,4 +40,13 @@ test('withheld items are left out; the newest 20 are kept', () => {
   assert.deepEqual(r.frame.items.map((i) => i.id), ['u1'])
   const recs = Array.from({ length: 23 }, (_, i) => ({ id: `t${i}`, savedAt: i }))
   assert.deepEqual(overflow(recs).sort(), ['t0', 't1', 't2'])
+})
+
+test('the copies are whose they were written under: another login clears them; the owner record is never trimmed', () => {
+  assert.equal(mismatch('a@example.com', 'b@example.com'), true)
+  assert.equal(mismatch('a@example.com', 'a@example.com'), false)
+  assert.equal(mismatch(undefined, 'a@example.com'), false)
+  assert.equal(mismatch('a@example.com', ''), false)
+  const recs = [{ id: '__who', savedAt: 0 }, ...Array.from({ length: 21 }, (_, i) => ({ id: `t${i}`, savedAt: i + 1 }))]
+  assert.deepEqual(overflow(recs), ['t0'])
 })

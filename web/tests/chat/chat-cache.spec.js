@@ -71,3 +71,41 @@ test('a deleted chat\'s copy goes', async ({ page }) => {
   hub.finishDelete('t_a')
   await expect.poll(() => cached(page).then((r) => !!r), { timeout: 6000 }).toBe(false)
 })
+
+async function savedAlpha(page) {
+  await page.goto('/healthz')
+  await page.evaluate(() => {
+    localStorage.clear()
+    indexedDB.deleteDatabase('papaya-chat-cache')
+  })
+  const hub = await liveHub(page, { threads: threads() })
+  hub.items.set('t_a', items)
+  hub.runs.set('t_a', [{ id: 'r_1', status: 'completed', startedAt: T0 - 60_000, completedAt: T0 - 58_000 }])
+  await page.goto('/')
+  await page.locator('.ph-row', { hasText: 'Alpha' }).tap()
+  await expect.poll(() => cached(page).then((r) => !!r), { timeout: 6000 }).toBe(true)
+  return hub
+}
+
+test('Settings: Clear saved chats on this device', async ({ page }) => {
+  await savedAlpha(page)
+  await page.locator('.chat-host[data-active="true"]').getByRole('button', { name: 'Back to chats' }).tap()
+  await page.getByRole('button', { name: 'Settings', exact: true }).tap()
+  await page.locator('.ph-setting[data-menu="clear-cache"]').tap()
+  await expect(page.locator('.ph-toast')).toContainText('Saved chats cleared on this device')
+  await expect.poll(() => cached(page).then((r) => !!r), { timeout: 4000 }).toBe(false)
+})
+
+test('another login on this browser: the copies go', async ({ page }) => {
+  await savedAlpha(page)
+  await page.unrouteAll({ behavior: 'ignoreErrors' })
+  await liveHub(page, { threads: [{ ...threads()[0], owner: 'someone.else@example.com' }] })
+  await page.reload()
+  await expect.poll(() => cached(page).then((r) => !!r), { timeout: 6000 }).toBe(false)
+})
+
+test('this device no longer enrolled (a hello that says enrol): the copies go', async ({ page }) => {
+  const hub = await savedAlpha(page)
+  hub.sendHello({ approveHere: false, approval: 'enrol' })
+  await expect.poll(() => cached(page).then((r) => !!r), { timeout: 6000 }).toBe(false)
+})

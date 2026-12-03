@@ -151,6 +151,12 @@ export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.nam
     toThread(id, { type: 'thread.closed', threadId: id, code: 'not_found' })
   }
 
+  // A new hello on every open socket (as the hub sends when a device's state changes).
+  hub.sendHello = (caps) => {
+    hub.hello = { ...hub.hello, ...caps }
+    for (const ws of hub.sockets) ws.send(JSON.stringify({ type: 'hello', capabilities: hub.hello }))
+  }
+
   // A change to a thread as the hub would send it: one shell.thread frame.
   hub.patch = (id, fields) => {
     const t = hub.threads.find((x) => x.id === id)
