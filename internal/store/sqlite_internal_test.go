@@ -128,3 +128,56 @@ func TestRunDeciderMigrationFromV2(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, agent.Decider{}, r.Decider, "a run from before the upgrade has no recorded decider")
 }
+
+// A database at schema v3, before a thread kept the sidebar's view of its
+// runs, its machine's display name and the process its log last showed
+// running, opens at the current version: the run fields are filled from the
+// stored runs as the manager would have kept them (the active run's start;
+// the run that finished last, interrupted and cancelled included), the name
+// and the process are empty, and the thread reads back as such.
+func TestThreadSidebarMigrationFromV3(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "db")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	require.NoError(t, os.Chmod(dir, 0o700))
+	path := filepath.Join(dir, "papaya.db")
+
+	raw, err := sql.Open("sqlite", "file:"+path)
+	require.NoError(t, err)
+	for _, q := range []string{schemaV1, schemaV2, schemaV3, "PRAGMA user_version = 3",
+		`INSERT INTO threads (id, owner, machine, status, active_run_id) VALUES ('t1', 'alice', 'node:n1', 'running', 'r4')`,
+		`INSERT INTO threads (id, owner, machine, status) VALUES ('t2', 'alice', 'node:n1', 'idle')`,
+		// t1: a completed run, then an interrupted one that ended later, a
+		// running one, and a queued one.
+		`INSERT INTO runs (id, thread_id, ordinal, status, started_at, completed_at) VALUES ('r1', 't1', 1, 'completed', 10, 20)`,
+		`INSERT INTO runs (id, thread_id, ordinal, status, started_at, completed_at) VALUES ('r2', 't1', 2, 'interrupted', 30, 40)`,
+		`INSERT INTO runs (id, thread_id, ordinal, status, started_at) VALUES ('r4', 't1', 4, 'running', 50)`,
+		`INSERT INTO runs (id, thread_id, ordinal, status, queue_pos) VALUES ('r5', 't1', 5, 'queued', 1)`,
+	} {
+		_, err = raw.Exec(q)
+		require.NoError(t, err, q)
+	}
+	require.NoError(t, raw.Close())
+	require.NoError(t, os.Chmod(path, 0o600))
+
+	s, err := OpenSQLiteWithOptions(path, SQLiteOptions{TrustedRoot: root})
+	require.NoError(t, err)
+	defer s.Close()
+	var userVer int
+	require.NoError(t, s.writer.QueryRow("PRAGMA user_version").Scan(&userVer))
+	require.Equal(t, currentSchemaVersion, userVer)
+
+	ctx := context.Background()
+	t1, err := s.GetThread(ctx, "t1")
+	require.NoError(t, err)
+	require.Equal(t, int64(50), t1.ActiveRunStartedAt)
+	require.Equal(t, agent.RunInterrupted, t1.LastRunStatus, "the run that finished last, interrupted or not")
+	require.Equal(t, int64(40), t1.LastRunEndedAt)
+	require.Empty(t, t1.MachineName)
+	require.Empty(t, t1.RunnerProc)
+	t2, err := s.GetThread(ctx, "t2")
+	require.NoError(t, err)
+	require.Zero(t, t2.ActiveRunStartedAt)
+	require.Empty(t, t2.LastRunStatus)
+	require.Zero(t, t2.LastRunEndedAt)
+}

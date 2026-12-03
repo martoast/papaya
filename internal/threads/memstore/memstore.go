@@ -210,6 +210,13 @@ func applyPatch(t agent.Thread, p store.ThreadPatch) agent.Thread {
 	set(&t.PendingKind, p.PendingKind)
 	set(&t.LastLine, p.LastLine)
 	set(&t.RunnerLogID, p.RunnerLogID)
+	set(&t.RunnerProc, p.RunnerProc)
+	set(&t.MachineName, p.MachineName)
+	set(&t.ActiveRunStartedAt, p.ActiveRunStartedAt)
+	if p.LastRunStatus != nil {
+		t.LastRunStatus = agent.RunStatus(*p.LastRunStatus)
+	}
+	set(&t.LastRunEndedAt, p.LastRunEndedAt)
 	// The attach generation must rise on every attach, also across hub
 	// restarts, so the runner can tell the newest writer; a lower value is a
 	// stale writer and is ignored.

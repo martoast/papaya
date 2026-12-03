@@ -1340,3 +1340,46 @@ func TestRunDeciderRoundTripAndWriteOnce(t *testing.T) {
 	require.Equal(t, agent.RunStarting, runs[0].Status)
 	require.Equal(t, dec, runs[0].Decider)
 }
+
+// The sidebar fields and the last running process survive a reopen as the
+// thread was created with them and as every patch sets them; a patch that
+// leaves one out leaves it alone.
+func TestThreadSidebarFieldsRoundTrip(t *testing.T) {
+	s, dbPath := openTestDB(t)
+	require.NoError(t, s.CreateThread(ctx, agent.Thread{ID: "t1", Owner: "alice", Machine: "node:n1", MachineName: "desk",
+		Status: agent.ThreadIdle, LastRunStatus: agent.RunFailed, LastRunEndedAt: 5}))
+	th, err := s.GetThread(ctx, "t1")
+	require.NoError(t, err)
+	require.Equal(t, "desk", th.MachineName)
+	require.Equal(t, agent.RunFailed, th.LastRunStatus)
+	require.Equal(t, int64(5), th.LastRunEndedAt)
+
+	_, err = updateThread(t, s, "t1", store.ThreadPatch{
+		MachineName: ptr("laptop"), RunnerProc: ptr("run1.2"), ActiveRunStartedAt: ptr(int64(70)),
+		LastRunStatus: ptr(string(agent.RunInterrupted)), LastRunEndedAt: ptr(int64(60)),
+	})
+	require.NoError(t, err)
+	require.NoError(t, s.Close())
+
+	s2, err := openTrusted(dbPath)
+	require.NoError(t, err)
+	t.Cleanup(func() { s2.Close() })
+	th, err = s2.GetThread(ctx, "t1")
+	require.NoError(t, err)
+	require.Equal(t, "laptop", th.MachineName)
+	require.Equal(t, "run1.2", th.RunnerProc)
+	require.Equal(t, int64(70), th.ActiveRunStartedAt)
+	require.Equal(t, agent.RunInterrupted, th.LastRunStatus)
+	require.Equal(t, int64(60), th.LastRunEndedAt)
+
+	th, err = updateThread(t, s2, "t1", store.ThreadPatch{Title: ptr("x"), RunnerProc: ptr(""), ActiveRunStartedAt: ptr(int64(0))})
+	require.NoError(t, err)
+	require.Equal(t, "laptop", th.MachineName)
+	require.Empty(t, th.RunnerProc)
+	require.Zero(t, th.ActiveRunStartedAt)
+	require.Equal(t, agent.RunInterrupted, th.LastRunStatus)
+	list, err := s2.ListThreads(ctx, store.ThreadFilter{})
+	require.NoError(t, err)
+	require.Len(t, list, 1)
+	require.Equal(t, th, list[0], "a listed thread reads as the thread itself")
+}

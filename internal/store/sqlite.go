@@ -21,7 +21,7 @@ import (
 	"github.com/martoast/papaya/internal/agent"
 )
 
-const currentSchemaVersion = 3
+const currentSchemaVersion = 4
 
 // SQLite implements Store backed by a single WAL-mode SQLite file using the
 // pure-Go modernc.org/sqlite driver (docs/chat/03-data-model.md §3.2,
@@ -603,6 +603,29 @@ ALTER TABLE runs ADD COLUMN decider_node TEXT NOT NULL DEFAULT '';
 ALTER TABLE runs ADD COLUMN decider_not_after INTEGER NOT NULL DEFAULT 0;
 `
 
+// schemaV4 adds the sidebar's view of a thread's runs, its machine's
+// display name and the agent process its runner log last showed running
+// (agent.Thread). A thread stored at v3 gets its run fields from its runs
+// here, as the manager would have kept them; its machine name stays empty
+// until the hub resolves it, and no process is assumed to run.
+const schemaV4 = `
+ALTER TABLE threads ADD COLUMN machine_name TEXT NOT NULL DEFAULT '';
+ALTER TABLE threads ADD COLUMN runner_proc TEXT NOT NULL DEFAULT '';
+ALTER TABLE threads ADD COLUMN active_run_started_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE threads ADD COLUMN last_run_status TEXT NOT NULL DEFAULT '';
+ALTER TABLE threads ADD COLUMN last_run_ended_at INTEGER NOT NULL DEFAULT 0;
+UPDATE threads SET active_run_started_at = COALESCE(
+	(SELECT r.started_at FROM runs r WHERE r.thread_id = threads.id AND r.id = threads.active_run_id), 0)
+	WHERE active_run_id != '';
+UPDATE threads SET
+	last_run_status = COALESCE((SELECT r.status FROM runs r WHERE r.thread_id = threads.id
+		AND r.status IN ('completed', 'interrupted', 'failed', 'cancelled') AND r.completed_at > 0
+		ORDER BY r.completed_at DESC, r.ordinal DESC LIMIT 1), ''),
+	last_run_ended_at = COALESCE((SELECT r.completed_at FROM runs r WHERE r.thread_id = threads.id
+		AND r.status IN ('completed', 'interrupted', 'failed', 'cancelled') AND r.completed_at > 0
+		ORDER BY r.completed_at DESC, r.ordinal DESC LIMIT 1), 0);
+`
+
 func migrate(db *sql.DB) error {
 	tx, err := db.Begin()
 	if err != nil {
@@ -641,6 +664,13 @@ func migrate(db *sql.DB) error {
 		// lines written when it starts are judged by its sender's.
 		if _, err := tx.Exec(schemaV3); err != nil {
 			return fmt.Errorf("migrate to v3: %w", err)
+		}
+	}
+	if version < 4 {
+		// v4: the sidebar's view of the runs, the machine's display name and
+		// the agent process last seen running. Forward only.
+		if _, err := tx.Exec(schemaV4); err != nil {
+			return fmt.Errorf("migrate to v4: %w", err)
 		}
 	}
 	if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", currentSchemaVersion)); err != nil {
@@ -702,13 +732,15 @@ func (s *SQLite) CreateThread(ctx context.Context, t agent.Thread) error {
 			pending_request_id, pending_kind, last_error, last_error_class,
 			limit_reset_at, offline, last_seq, runner_seq, attach_gen, runner_log_id,
 			context_tokens, context_window, parent_thread_id, last_line, queued_count,
-			pinned_at, settled_at, archived_at, created_at, updated_at
+			pinned_at, settled_at, archived_at, created_at, updated_at,
+			machine_name, runner_proc, active_run_started_at, last_run_status, last_run_ended_at
 		) VALUES (
 			?, ?, ?, ?, ?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?,
 			?, ?, ?, ?,
 			?, ?, ?, ?, ?, ?,
+			?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?
 		)`,
@@ -719,6 +751,7 @@ func (s *SQLite) CreateThread(ctx context.Context, t agent.Thread) error {
 		t.LimitResetAt, boolToInt(t.Offline), t.LastSeq, t.RunnerSeq, t.AttachGen, t.RunnerLogID,
 		t.ContextTokens, t.ContextWindow, t.ParentThreadID, t.LastLine, t.QueuedCount,
 		t.PinnedAt, t.SettledAt, t.ArchivedAt, t.CreatedAt, t.UpdatedAt,
+		t.MachineName, t.RunnerProc, t.ActiveRunStartedAt, string(t.LastRunStatus), t.LastRunEndedAt,
 	)
 	if isConstraintErr(err) {
 		return ErrConflict
@@ -733,7 +766,8 @@ const threadCols = `
 	pending_request_id, pending_kind, last_error, last_error_class,
 	limit_reset_at, offline, last_seq, runner_seq, attach_gen, runner_log_id,
 	context_tokens, context_window, parent_thread_id, last_line, queued_count,
-	pinned_at, settled_at, archived_at, created_at, updated_at`
+	pinned_at, settled_at, archived_at, created_at, updated_at,
+	machine_name, runner_proc, active_run_started_at, last_run_status, last_run_ended_at`
 
 type rowScanner interface {
 	Scan(dest ...any) error
@@ -742,7 +776,7 @@ type rowScanner interface {
 func scanThread(r rowScanner) (agent.Thread, error) {
 	var t agent.Thread
 	var nativeOpened, offline int
-	var status string
+	var status, lastRunStatus string
 	err := r.Scan(
 		&t.ID, &t.Owner, &t.Name, &t.Title, &t.Machine, &t.SSHUser, &t.Cwd, &t.WorktreePath, &t.Branch,
 		&t.Agent, &t.Account, &t.Model, &t.Effort, &t.PermMode, &t.Access,
@@ -751,10 +785,12 @@ func scanThread(r rowScanner) (agent.Thread, error) {
 		&t.LimitResetAt, &offline, &t.LastSeq, &t.RunnerSeq, &t.AttachGen, &t.RunnerLogID,
 		&t.ContextTokens, &t.ContextWindow, &t.ParentThreadID, &t.LastLine, &t.QueuedCount,
 		&t.PinnedAt, &t.SettledAt, &t.ArchivedAt, &t.CreatedAt, &t.UpdatedAt,
+		&t.MachineName, &t.RunnerProc, &t.ActiveRunStartedAt, &lastRunStatus, &t.LastRunEndedAt,
 	)
 	if err != nil {
 		return agent.Thread{}, err
 	}
+	t.LastRunStatus = agent.RunStatus(lastRunStatus)
 	t.NativeOpened = nativeOpened != 0
 	t.Offline = offline != 0
 	t.Status = agent.ThreadStatus(status)
@@ -1299,7 +1335,9 @@ func (s *SQLite) CommitBatch(ctx context.Context, threadID string, b Batch) ([]a
 				last_seq = ?, runner_seq = ?, attach_gen = ?, runner_log_id = ?,
 				context_tokens = ?, context_window = ?, last_line = ?,
 				queued_count = ?, pinned_at = ?, settled_at = ?,
-				archived_at = ?, updated_at = ?
+				archived_at = ?, updated_at = ?,
+				machine_name = ?, runner_proc = ?, active_run_started_at = ?,
+				last_run_status = ?, last_run_ended_at = ?
 			WHERE id = ?`,
 			th.Name, th.Title, th.Model, th.Effort, th.PermMode,
 			th.NativeSessionID, boolToInt(th.NativeOpened), string(th.Status), th.Phase,
@@ -1308,7 +1346,9 @@ func (s *SQLite) CommitBatch(ctx context.Context, threadID string, b Batch) ([]a
 			th.LastSeq, th.RunnerSeq, th.AttachGen, th.RunnerLogID,
 			th.ContextTokens, th.ContextWindow, th.LastLine,
 			th.QueuedCount, th.PinnedAt, th.SettledAt,
-			th.ArchivedAt, th.UpdatedAt, th.ID,
+			th.ArchivedAt, th.UpdatedAt,
+			th.MachineName, th.RunnerProc, th.ActiveRunStartedAt,
+			string(th.LastRunStatus), th.LastRunEndedAt, th.ID,
 		)
 		if isConstraintErr(err) {
 			return nil, ErrConflict
@@ -1420,6 +1460,21 @@ func applyThreadPatch(t *agent.Thread, p ThreadPatch) {
 	}
 	if p.RunnerLogID != nil {
 		t.RunnerLogID = *p.RunnerLogID
+	}
+	if p.RunnerProc != nil {
+		t.RunnerProc = *p.RunnerProc
+	}
+	if p.MachineName != nil {
+		t.MachineName = *p.MachineName
+	}
+	if p.ActiveRunStartedAt != nil {
+		t.ActiveRunStartedAt = *p.ActiveRunStartedAt
+	}
+	if p.LastRunStatus != nil {
+		t.LastRunStatus = agent.RunStatus(*p.LastRunStatus)
+	}
+	if p.LastRunEndedAt != nil {
+		t.LastRunEndedAt = *p.LastRunEndedAt
 	}
 	if p.PinnedAt != nil {
 		t.PinnedAt = *p.PinnedAt

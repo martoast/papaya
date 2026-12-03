@@ -75,10 +75,17 @@ type ThreadPatch struct {
 	LastLine         *string
 	AttachGen        *int64  // last writer generation handed to the runner; only ever raised
 	RunnerLogID      *string // identity of the runner log this thread's RunnerSeq refers to
-	PinnedAt         *int64
-	SettledAt        *int64
-	ArchivedAt       *int64
-	UpdatedAt        int64
+	RunnerProc       *string // agent process the applied runner log shows running; "" clears it
+	MachineName      *string
+	// The sidebar's view of the runs (agent.Thread): kept with the thread
+	// so a sidebar is read without its runs.
+	ActiveRunStartedAt *int64
+	LastRunStatus      *string
+	LastRunEndedAt     *int64
+	PinnedAt           *int64
+	SettledAt          *int64
+	ArchivedAt         *int64
+	UpdatedAt          int64
 }
 
 // Batch is applied atomically in a single SQLite transaction by CommitBatch.
