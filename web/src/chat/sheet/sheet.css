@@ -1,0 +1,91 @@
+/* The bottom sheet (Sheet.jsx). */
+.sheet-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: flex-end;
+  background: rgb(0 0 0 / 0.4);
+  animation: sheet-fade 200ms ease-out;
+}
+.sheet {
+  --sheet-bg: #17181d;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 640px;
+  margin: 0 auto;
+  height: calc(var(--sheet-detent, 0.65) * 100dvh);
+  max-height: calc(100dvh - env(safe-area-inset-top) - 8px);
+  border-radius: 16px 16px 0 0;
+  background: var(--sheet-bg);
+  box-shadow: 0 -10px 40px rgb(0 0 0 / 0.5);
+  color: var(--color-text-hi, #f2f2f7);
+  transition:
+    transform 320ms cubic-bezier(0.32, 0.72, 0, 1),
+    height 320ms cubic-bezier(0.32, 0.72, 0, 1);
+  animation: sheet-rise 380ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+.sheet[data-full='true'] {
+  height: calc(100dvh - env(safe-area-inset-top) - 8px);
+}
+.sheet-handle {
+  flex-shrink: 0;
+  padding: 6px 16px 4px;
+  touch-action: none;
+  cursor: grab;
+}
+.sheet-grabber {
+  display: block;
+  width: 36px;
+  height: 5px;
+  margin: 0 auto 6px;
+  border-radius: 3px;
+  background: rgb(255 255 255 / 0.25);
+}
+.sheet-head {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+}
+.sheet-title {
+  flex: 1 1 auto;
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+}
+.sheet-action {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  color: var(--color-accent, #ff9447);
+  font: inherit;
+  font-size: 16px;
+  font-weight: 600;
+}
+.sheet-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 0 calc(16px + env(safe-area-inset-bottom));
+}
+@keyframes sheet-rise {
+  from {
+    transform: translateY(100%);
+  }
+}
+@keyframes sheet-fade {
+  from {
+    background: rgb(0 0 0 / 0);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sheet,
+  .sheet-layer {
+    animation: none;
+    transition: none;
+  }
+}

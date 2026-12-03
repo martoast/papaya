@@ -27,6 +27,9 @@ import { RequestBanner } from '../requests/RequestCard.jsx'
 import { ApprovalGate } from '../requests/ApprovalGate.jsx'
 import { VoiceButton } from './VoiceButton.jsx'
 import { modelName } from './modelName.js'
+import { modelGroups, currentProvider } from './modelGroups.js'
+import { Sheet } from '../sheet/Sheet.jsx'
+import { createPortal } from 'preact/compat'
 import { threadMachineName } from '../machineName.js'
 import { insertTranscript } from './voiceInsert.js'
 
@@ -127,10 +130,34 @@ function AttachPlusIcon() {
   )
 }
 
-function SparkleIcon() {
+// The provider's mark (T3 shows the provider's logo in the composer and the
+// picker's groups): Claude's spark, Codex's knot, Gemini's star. Our own
+// simple glyphs, not the companies' artwork.
+export function ProviderMark({ provider = 'claude', size = 16 }) {
+  if (provider === 'openai')
+    return (
+      <svg class="chat-provider-mark" data-provider="openai" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true">
+        <path d="M12 3.5 19.4 7.75v8.5L12 20.5l-7.4-4.25v-8.5z" />
+        <path d="M12 3.5v8.5l7.4 4.25M12 12l-7.4 4.25" />
+      </svg>
+    )
+  if (provider === 'gemini')
+    return (
+      <svg class="chat-provider-mark" data-provider="gemini" width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+        <path d="M12 2c.6 5.2 4.8 9.4 10 10-5.2.6-9.4 4.8-10 10-.6-5.2-4.8-9.4-10-10 5.2-.6 9.4-4.8 10-10z" />
+      </svg>
+    )
   return (
-    <svg class="chat-pick-sparkle" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+    <svg class="chat-provider-mark chat-pick-sparkle" data-provider="claude" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
       <path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6L5.6 18.4" />
+    </svg>
+  )
+}
+
+function ChevronDown() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="m6 9 6 6 6-6" />
     </svg>
   )
 }
@@ -207,13 +234,26 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
     [drafts, threadId],
   )
 
-  // The text area grows with its content, up to 40% of the view.
+  // The text area grows with its content, up to 40% of the view (4 lines on a phone, composer.css).
+  // On a phone the pill is one row while the text is short; past about 1.5
+  // lines it expands: the text on top, the controls in a row under it (T3,
+  // 18-mobile 18.5). It stays expanded until the field is empty.
+  const [expanded, setExpanded] = useState(false)
   useLayoutEffect(() => {
     const el = area.current
     if (!el) return
     el.style.height = 'auto'
     el.style.height = `${Math.min(el.scrollHeight, Math.round(window.innerHeight * 0.4))}px`
+    if (!text) setExpanded(false)
+    else if (!expanded) {
+      const cs = getComputedStyle(el)
+      const lh = parseFloat(cs.lineHeight) || 22
+      const inner = el.scrollHeight - (parseFloat(cs.paddingTop) || 0) - (parseFloat(cs.paddingBottom) || 0)
+      if (text.includes('\n') || inner > lh * 1.5) setExpanded(true)
+    }
   }, [text])
+  // The chat's settings sheet on a phone: the model (by provider) and the mode.
+  const [settingsOpen, setSettingsOpen] = useState(false)
 
   useEffect(
     () =>
@@ -296,6 +336,8 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
     setText('')
     drafts.clear(threadId)
     recallAt.current = -1
+    // On a touch screen the keyboard goes down after a send (T3, 18.5).
+    if (coarse()) area.current?.blur()
   }
 
   const requestStop = (force) => {
@@ -456,6 +498,9 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
   const live = online && !closed // controls that send commands
   const model = picking.model ?? thread?.model ?? ''
   const permMode = picking.permMode ?? thread?.permMode ?? 'supervised'
+  const groups = modelGroups(caps?.models ?? [], thread?.model ?? '', caps?.providers ?? null)
+  const provider = currentProvider(caps?.models ?? [], model, caps?.providers ?? null)
+  const modelLabel = model ? groups.flatMap((g) => g.models).find((m) => m.id === model)?.label || modelName(model) : 'Default'
   const stopping = stop !== null || status === 'stopping'
   const name = thread ? chatTitle(thread) : 'New chat'
 
@@ -499,6 +544,7 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
       <Queue store={store} threadId={threadId} runs={runs} />
       <form
         class="chat-composer"
+        data-expanded={expanded ? 'true' : 'false'}
         onSubmit={(e) => {
           e.preventDefault()
           send()
@@ -526,6 +572,7 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
           </div>
         ) : null}
         <div class="chat-composer-bar">
+          {/* Left, after +: the model (and on desktop the mode), as the owner asked; nothing centred. */}
           <span class="chat-composer-left">
             <button
               type="button"
@@ -542,11 +589,23 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
                 <AttachPlusIcon />
               </span>
             </button>
-          </span>
-          <span class="chat-composer-right">
+            {/* Phone: the provider's mark (and the model's name once expanded) opens the chat's settings sheet. */}
+            <button
+              type="button"
+              class="chat-model-btn"
+              aria-label={`Model: ${modelLabel}. Chat settings`}
+              aria-haspopup="dialog"
+              disabled={!live}
+              onPointerDown={keepFocus}
+              onClick={() => setSettingsOpen(true)}
+            >
+              <ProviderMark provider={provider} />
+              <span class="chat-model-name">{modelLabel}</span>
+              <ChevronDown />
+            </button>
             <label class="chat-pick chat-pick-model-wrap">
               <span class="chat-sr">Model</span>
-              <SparkleIcon />
+              <ProviderMark provider={provider} size={14} />
               <select
                 class="chat-pick-model"
                 value={model}
@@ -555,11 +614,24 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
                 data-tip-key="model"
                 onChange={(e) => change('model', e.currentTarget.value)}
               >
-                {modelOptions(thread?.model, caps?.models ?? []).map(([v, label]) => (
-                  <option key={v} value={v}>
-                    {label}
-                  </option>
-                ))}
+                <option value="">Default</option>
+                {groups.length > 1
+                  ? groups.map((g) => (
+                      <optgroup key={g.provider} label={g.label}>
+                        {g.models.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.label}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ))
+                  : modelOptions(thread?.model, caps?.models ?? [])
+                      .filter(([v]) => v !== '')
+                      .map(([v, label]) => (
+                        <option key={v} value={v}>
+                          {label}
+                        </option>
+                      ))}
               </select>
               {thread?.effort ? <span class="chat-meta">· {label(thread.effort)}</span> : null}
             </label>
@@ -579,6 +651,8 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
                 ))}
               </select>
             </label>
+          </span>
+          <span class="chat-composer-right">
             <VoiceButton
               threadId={threadId}
               disabled={closed !== null}
@@ -631,6 +705,73 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
           </span>
         </div>
       </form>
+      {settingsOpen
+        ? createPortal(
+            <Sheet
+              open={settingsOpen}
+              onClose={() => setSettingsOpen(false)}
+              title="Chat settings"
+              detent={0.7}
+              action={{ label: 'Done', onSelect: () => setSettingsOpen(false) }}
+            >
+              <div class="chat-settings">
+                <h3 class="chat-settings-label">Model</h3>
+                <ul class="chat-settings-list" role="radiogroup" aria-label="Model">
+                  <li>
+                    <button type="button" role="radio" aria-checked={!model ? 'true' : 'false'} class="chat-settings-row" disabled={picking.model !== undefined} onClick={() => change('model', '')}>
+                      <span>Default</span>
+                      {!model ? <span class="chat-settings-check" aria-hidden="true">✓</span> : null}
+                    </button>
+                  </li>
+                </ul>
+                {groups.map((g) => (
+                  <section key={g.provider} class="chat-settings-group" data-provider={g.provider}>
+                    <h4 class="chat-settings-provider">
+                      <ProviderMark provider={g.provider} size={15} />
+                      {g.label}
+                    </h4>
+                    <ul class="chat-settings-list" role="radiogroup" aria-label={`${g.label} models`}>
+                      {g.models.map((m) => (
+                        <li key={m.id}>
+                          <button type="button" role="radio" aria-checked={model === m.id ? 'true' : 'false'} class="chat-settings-row" disabled={picking.model !== undefined} onClick={() => change('model', m.id)}>
+                            <span>{m.label}</span>
+                            {model === m.id ? <span class="chat-settings-check" aria-hidden="true">✓</span> : null}
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                ))}
+                <h3 class="chat-settings-label">Permissions</h3>
+                <ul class="chat-settings-list" role="radiogroup" aria-label="Permission mode">
+                  {permModes(can, thread?.permMode).map(([v, name]) => (
+                    <li key={v}>
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={permMode === v ? 'true' : 'false'}
+                        class="chat-settings-row"
+                        disabled={picking.permMode !== undefined}
+                        onClick={() => {
+                          pickMode(v)
+                          // Full access that this device cannot approve: the composer says what is needed.
+                          if (v === 'full' && !approvingHere) setSettingsOpen(false)
+                        }}
+                      >
+                        <span>
+                          {name}
+                          {v === 'full' && !approvingHere ? <span class="chat-settings-need"> · {FULL_NEEDS[caps?.approval] ?? FULL_NEEDS.other_device}</span> : null}
+                        </span>
+                        {permMode === v ? <span class="chat-settings-check" aria-hidden="true">✓</span> : null}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </Sheet>,
+            document.body,
+          )
+        : null}
     </div>
   )
 }
