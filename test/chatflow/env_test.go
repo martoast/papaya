@@ -174,6 +174,14 @@ func (c gatedClient) Attach(ctx context.Context, t runner.Target, threadID strin
 	return gatedConn{Conn: conn, gate: c.gate}, nil
 }
 
+// Lease is the real client's: a launch runs Start on a transport leased
+// before the policy gate (runner.Lease), and a wrapper that hid it would
+// leave the manager a lease that acquires under the gate, which the client
+// refuses (runner.ErrAcquireUnderGate).
+func (c gatedClient) Lease(ctx context.Context, t runner.Target) (runner.Lease, error) {
+	return runner.LeaseOf(ctx, c.Client, t)
+}
+
 type gatedConn struct {
 	runner.Conn
 	gate *writeGate

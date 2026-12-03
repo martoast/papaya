@@ -104,7 +104,16 @@ func (r *retargetRunner) EnsureBinary(ctx context.Context, t runner.Target) (str
 	if err := r.acquire(ctx); err != nil {
 		return "", err
 	}
-	return r.fakeRunner.EnsureBinary(ctx, t)
+	v, err := r.fakeRunner.EnsureBinary(ctx, t)
+	// The same retarget point for a manager that installs without a lease
+	// (so a regression to per-call acquisition meets the retarget too).
+	r.mu.Lock()
+	after := r.afterEnsure
+	r.mu.Unlock()
+	if err == nil && after != nil {
+		after(&retargetLease{r: r, t: t})
+	}
+	return v, err
 }
 
 func (r *retargetRunner) Start(ctx context.Context, t runner.Target, spec runner.Spec) error {
@@ -272,11 +281,11 @@ func TestLaunchRetargetQuarantinesOutsideTheGate(t *testing.T) {
 			th := h.create(echoAgent())
 			h.send(th.ID, "go")
 
-			within(t, 15*time.Second, "the launch meeting the retarget", func() {
-				waitFor(t, "the quarantine recorded", func() bool {
-					_, q, _, _ := rr.stats()
-					return q > 0
-				})
+			// waitFor's own deadline bounds this: a launch stuck in a lock
+			// cycle never records the quarantine.
+			waitFor(t, "the quarantine recorded", func() bool {
+				_, q, _, _ := rr.stats()
+				return q > 0
 			})
 			dials, q, under, leaseStarts := rr.stats()
 			if q != 1 {
@@ -330,11 +339,9 @@ func TestDispatchRetargetQuarantinesOutsideTheGate(t *testing.T) {
 
 	rr.retarget()
 	second := h.send(th.ID, "second")
-	within(t, 15*time.Second, "the write meeting the retarget", func() {
-		waitFor(t, "the quarantine recorded", func() bool {
-			_, q, _, _ := rr.stats()
-			return q > 0
-		})
+	waitFor(t, "the quarantine recorded", func() bool {
+		_, q, _, _ := rr.stats()
+		return q > 0
 	})
 	_, q, under, _ := rr.stats()
 	if q != 1 {
