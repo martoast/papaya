@@ -349,7 +349,9 @@ func TestSSHClientStartAttachWriteListStopRemoveState(t *testing.T) {
 	require.NoError(t, os.Chmod(workDir, 0o700))
 
 	remoteBin := filepath.Join(workDir, "papaya-runner")
-	fakeAgentPath := filepath.Join(workDir, "fakeagent.sh")
+	// The agent passes papaya-runner's trusted-executable rule only outside
+	// the sticky, world-writable /tmp (trustedTemp).
+	fakeAgentPath := filepath.Join(trustedTemp(t), "fakeagent.sh")
 	stateDir := filepath.Join(workDir, "state")
 	projectDir := filepath.Join(workDir, "proj")
 	require.NoError(t, os.MkdirAll(stateDir, 0o700))

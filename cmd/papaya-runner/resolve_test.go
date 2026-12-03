@@ -26,19 +26,65 @@ func writeExe(t *testing.T, path string, mode os.FileMode) {
 	}
 }
 
+// trustedTemp makes a private folder for one test under the account's own
+// home folder. The trusted-executable rule refuses anything under a folder
+// other accounts can write to, and the system temp folder (/tmp, sticky and
+// world-writable) is one, so the tests' executables cannot live there.
+func trustedTemp(t *testing.T) string {
+	t.Helper()
+	base, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatalf("no home folder to make test files in: %v", err)
+	}
+	d, err := os.MkdirTemp(base, ".papaya-resolve-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(d) })
+	if err := os.Chmod(d, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	probe := filepath.Join(d, "probe")
+	writeExe(t, probe, 0o755)
+	if why := trustedExecutable(probe); why != "" {
+		t.Fatalf("these tests need a home folder whose folders are this account's or root's and not writable by others: %s", why)
+	}
+	return d
+}
+
 // home makes a private HOME for one test.
 func home(t *testing.T) string {
 	t.Helper()
-	h := filepath.Join(t.TempDir(), "home", "dev")
+	h := filepath.Join(trustedTemp(t), "home", "dev")
 	if err := os.MkdirAll(h, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return h
 }
 
+func mkdirMode(t *testing.T, dir string, mode os.FileMode) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func symlink(t *testing.T, target, link string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(link), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestResolveAgentFoundInPATH(t *testing.T) {
 	h := home(t)
-	bin := filepath.Join(t.TempDir(), "tools")
+	bin := filepath.Join(trustedTemp(t), "tools")
 	writeExe(t, filepath.Join(bin, "claude"), 0o755)
 	// One in ~/.local/bin too: PATH comes first.
 	writeExe(t, filepath.Join(h, ".local", "bin", "claude"), 0o755)
@@ -77,6 +123,38 @@ func TestResolveAgentFollowsASafeSymlink(t *testing.T) {
 	}
 }
 
+// The layout of a normal per-user install: a home folder of mode 0750 or
+// 0755, ~/.local/bin 0755 with the agent a (relative) symlink into
+// ~/.local/share/..., and a system bin folder (0755) holding a second
+// symlink to the first. Both pass, by name on PATH and by absolute path.
+func TestResolveAgentNormalInstallLayoutPasses(t *testing.T) {
+	for _, homeMode := range []os.FileMode{0o750, 0o755} {
+		h := home(t)
+		mkdirMode(t, h, homeMode)
+		real := filepath.Join(h, ".local", "share", "claude", "versions", "2.1.0")
+		writeExe(t, real, 0o755)
+		for _, d := range []string{".local", ".local/share", ".local/share/claude", ".local/share/claude/versions"} {
+			mkdirMode(t, filepath.Join(h, d), 0o755)
+		}
+		userBin := filepath.Join(h, ".local", "bin")
+		mkdirMode(t, userBin, 0o755)
+		symlink(t, "../share/claude/versions/2.1.0", filepath.Join(userBin, "claude"))
+		sysBin := filepath.Join(trustedTemp(t), "usr", "local", "bin")
+		mkdirMode(t, sysBin, 0o755)
+		symlink(t, filepath.Join(userBin, "claude"), filepath.Join(sysBin, "claude"))
+
+		if got, err := resolveAgent("claude", "", h); err != nil || got != filepath.Join(userBin, "claude") {
+			t.Fatalf("home %v, ~/.local/bin: got %q, %v", homeMode, got, err)
+		}
+		if got, err := resolveAgent("claude", sysBin, ""); err != nil || got != filepath.Join(sysBin, "claude") {
+			t.Fatalf("home %v, the system bin folder on PATH: got %q, %v", homeMode, got, err)
+		}
+		if got, err := resolveAgent(filepath.Join(sysBin, "claude"), "", ""); err != nil {
+			t.Fatalf("home %v, by absolute path: got %q, %v", homeMode, got, err)
+		}
+	}
+}
+
 // A candidate anyone else could have replaced is skipped, and the next place
 // is looked in: a group-writable file, and a file in a group-writable folder.
 func TestResolveAgentSkipsAGroupWritableCandidate(t *testing.T) {
@@ -101,10 +179,149 @@ func TestResolveAgentSkipsAGroupWritableCandidate(t *testing.T) {
 	if err == nil {
 		t.Fatal("an unsafe candidate was accepted")
 	}
-	for _, s := range []string{"skipped as unsafe", filepath.Join(h, ".local", "bin", "claude") + " (writable by group or others)", "folder " + shared + " is writable by group or others"} {
+	local := filepath.Join(h, ".local", "bin", "claude")
+	for _, s := range []string{
+		"claude was found on this machine but cannot be started safely: ",
+		local + " (" + local + " is writable by group or others (mode -rwxrwxr-x); run chmod go-w " + local + ")",
+		filepath.Join(shared, "claude") + " (the folder " + shared + " is writable by group or others (mode -rwxrwxr-x); run chmod go-w " + shared + ", or install the agent elsewhere)",
+		"the file and every folder above it must be owned by this account or root and not writable by group or others",
+	} {
 		if !strings.Contains(err.Error(), s) {
 			t.Fatalf("the error %q does not say %q", err, s)
 		}
+	}
+}
+
+// A hit on PATH passes the same rule as any other candidate: a writable file
+// on PATH, and a file in a PATH folder writable by others, are skipped and
+// the search goes on to the next PATH entry and then the fixed places.
+func TestResolveAgentSkipsAnUntrustedPATHCandidate(t *testing.T) {
+	h := home(t)
+	root := trustedTemp(t)
+	writable := filepath.Join(root, "a")
+	writeExe(t, filepath.Join(writable, "claude"), 0o757)
+	open := filepath.Join(root, "b")
+	writeExe(t, filepath.Join(open, "claude"), 0o755)
+	mkdirMode(t, open, 0o777)
+	want := filepath.Join(h, ".local", "bin", "claude")
+	writeExe(t, want, 0o755)
+	got, err := resolveAgent("claude", writable+":"+open, h)
+	if err != nil || got != want {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	// With nothing trusted, the error names both and why.
+	if err := os.Remove(want); err != nil {
+		t.Fatal(err)
+	}
+	_, err = resolveAgent("claude", writable+":"+open, h)
+	if err == nil {
+		t.Fatal("an untrusted PATH candidate was accepted")
+	}
+	for _, s := range []string{filepath.Join(writable, "claude") + " (", "is writable by group or others", "the folder " + open + " is writable by group or others"} {
+		if !strings.Contains(err.Error(), s) {
+			t.Fatalf("the error %q does not say %q", err, s)
+		}
+	}
+}
+
+// The whole chain counts: a candidate whose parent, or grandparent, is
+// writable by others is skipped, and so is one under a sticky
+// world-writable folder (other accounts can create names there).
+func TestResolveAgentChecksEveryFolderAbove(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		which string // the folder made unsafe, relative to the root
+		mode  os.FileMode
+		says  string
+	}{
+		{"parent writable by others", "g/p", 0o757, "is writable by group or others"},
+		{"grandparent writable by others", "g", 0o777, "is writable by group or others"},
+		{"grandparent group-writable", "g", 0o775, "is writable by group or others"},
+		{"sticky world-writable grandparent", "g", 0o777 | os.ModeSticky, "shared with every account (sticky and world-writable)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := trustedTemp(t)
+			exe := filepath.Join(root, "g", "p", "claude")
+			writeExe(t, exe, 0o755)
+			mkdirMode(t, filepath.Join(root, "g"), 0o755)
+			mkdirMode(t, filepath.Join(root, "g", "p"), 0o755)
+			bad := filepath.Join(root, tc.which)
+			if err := os.Chmod(bad, tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			_, err := resolveAgent("claude", filepath.Dir(exe), "")
+			if err == nil {
+				t.Fatal("accepted")
+			}
+			if !strings.Contains(err.Error(), "the folder "+bad+" is ") || !strings.Contains(err.Error(), tc.says) {
+				t.Fatalf("the error %q does not name %s as %q", err, bad, tc.says)
+			}
+			if _, err := resolveAgent(exe, "", ""); err == nil || !strings.Contains(err.Error(), exe+" cannot be started: the folder "+bad) {
+				t.Fatalf("by absolute path: %v", err)
+			}
+		})
+	}
+}
+
+// Symlinks are followed and every folder the resolution passes through is
+// checked: a link in a trusted folder pointing into a folder writable by
+// others is refused, and so is a link sitting in such a folder that points
+// at a trusted file (whoever can write its folder can replace the link), and
+// a chain of links whose middle hop is in such a folder.
+func TestResolveAgentSymlinkIntoAnUntrustedFolder(t *testing.T) {
+	root := trustedTemp(t)
+	untrusted := filepath.Join(root, "shared")
+	mkdirMode(t, untrusted, 0o777)
+	trusted := filepath.Join(root, "safe")
+	mkdirMode(t, trusted, 0o755)
+
+	writeExe(t, filepath.Join(untrusted, "real"), 0o755)
+	symlink(t, filepath.Join(untrusted, "real"), filepath.Join(trusted, "into"))
+	writeExe(t, filepath.Join(trusted, "real"), 0o755)
+	symlink(t, filepath.Join(trusted, "real"), filepath.Join(untrusted, "hop"))
+	symlink(t, filepath.Join(untrusted, "hop"), filepath.Join(trusted, "chain"))
+	symlink(t, filepath.Join(trusted, "real"), filepath.Join(untrusted, "fromhere"))
+
+	for _, p := range []string{filepath.Join(trusted, "into"), filepath.Join(trusted, "chain"), filepath.Join(untrusted, "fromhere")} {
+		why := trustedExecutable(p)
+		if !strings.Contains(why, "the folder "+untrusted+" is writable by group or others") {
+			t.Fatalf("%s: %q", p, why)
+		}
+	}
+	if why := trustedExecutable(filepath.Join(trusted, "real")); why != "" {
+		t.Fatalf("the trusted file itself: %q", why)
+	}
+	// A link loop is refused, not followed for ever.
+	symlink(t, filepath.Join(trusted, "loop2"), filepath.Join(trusted, "loop1"))
+	symlink(t, filepath.Join(trusted, "loop1"), filepath.Join(trusted, "loop2"))
+	if why := trustedExecutable(filepath.Join(trusted, "loop1")); !strings.Contains(why, "too many symbolic links") {
+		t.Fatalf("a loop: %q", why)
+	}
+}
+
+// A file or folder owned by another account is refused (root can make one).
+func TestResolveAgentRefusesAnotherAccountsFile(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("making a file owned by another account needs root")
+	}
+	root := trustedTemp(t)
+	exe := filepath.Join(root, "d", "claude")
+	writeExe(t, exe, 0o755)
+	mkdirMode(t, filepath.Dir(exe), 0o755)
+	if err := os.Chown(exe, 4242, 4242); err != nil {
+		t.Fatal(err)
+	}
+	if why := trustedExecutable(exe); why != exe+" is owned by uid 4242, not by this account or root" {
+		t.Fatalf("a file: %q", why)
+	}
+	if err := os.Chown(exe, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(filepath.Dir(exe), 4242, 4242); err != nil {
+		t.Fatal(err)
+	}
+	if why := trustedExecutable(exe); why != "the folder "+filepath.Dir(exe)+" is owned by uid 4242, not by this account or root" {
+		t.Fatalf("a folder: %q", why)
 	}
 }
 
@@ -118,13 +335,20 @@ func TestResolveAgentNotFoundSaysWhereItLooked(t *testing.T) {
 }
 
 func TestResolveAgentAbsoluteAndBadNames(t *testing.T) {
-	abs := filepath.Join(t.TempDir(), "claude")
+	abs := filepath.Join(trustedTemp(t), "claude")
 	writeExe(t, abs, 0o755)
 	if got, err := resolveAgent(abs, "", ""); err != nil || got != abs {
 		t.Fatalf("absolute: %q, %v", got, err)
 	}
-	if _, err := resolveAgent("/nonexistent-papaya-test/claude", "", ""); err == nil || !strings.Contains(err.Error(), "is not an executable file on this machine") {
+	if _, err := resolveAgent("/nonexistent-papaya-test/claude", "", ""); err == nil ||
+		err.Error() != "/nonexistent-papaya-test/claude was not found on this machine" {
 		t.Fatalf("a missing absolute path: %v", err)
+	}
+	// An absolute path in the spec passes the same rule as a found one.
+	writable := filepath.Join(trustedTemp(t), "claude")
+	writeExe(t, writable, 0o775)
+	if _, err := resolveAgent(writable, "", ""); err == nil || !strings.Contains(err.Error(), "is writable by group or others") {
+		t.Fatalf("a writable absolute path: %v", err)
 	}
 	for _, bad := range []string{"", "./claude", "bin/claude"} {
 		if _, err := resolveAgent(bad, "/usr/bin", ""); err == nil {

@@ -50,7 +50,16 @@ var bins struct {
 }
 
 func TestMain(m *testing.M) {
-	dir, err := os.MkdirTemp("", "chatflow-bin-")
+	// Under the account's home folder, not the system temp folder:
+	// papaya-runner starts only an executable whose every folder is the
+	// account's or root's and not writable by others, and /tmp is shared
+	// (sticky, world-writable).
+	base, err := os.UserHomeDir()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "chatflow: home folder:", err)
+		os.Exit(1)
+	}
+	dir, err := os.MkdirTemp(base, ".chatflow-bin-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "chatflow: temp dir:", err)
 		os.Exit(1)

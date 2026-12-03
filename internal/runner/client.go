@@ -638,80 +638,72 @@ if [ -e "$bin" ] && [ ! -f "$bin" ]; then echo "unsafe destination: $bin is not 
 `
 }
 
-// readyTimeout bounds the readiness probe at thread creation (ReadyOn).
-const readyTimeout = 5 * time.Second
+// readyTimeout bounds each short command of the readiness probe at thread
+// creation (ReadyOn); readyInstallTimeout bounds the install it may make (an
+// upload of the runner binary over the machine's link).
+const (
+	readyTimeout        = 5 * time.Second
+	readyInstallTimeout = 2 * time.Minute
+)
 
 // ReadyOn tells, on a connection the caller already holds and has checked,
 // whether chat work can start on the machine, before a thread is created:
-// papaya-runner can be installed where EnsureBinary puts it (installChecks,
-// changing nothing), and the agent executable agentExe can be found as the
-// runner will look for it at start (cmd/papaya-runner resolve.go). When the
-// expected runner is there it answers itself (papaya-runner resolve); when
-// not, a short sh probe looks on PATH and in the same places for an
-// executable file. That probe does not judge ownership and permissions as
-// the runner does; a candidate the runner then refuses still fails the first
-// start, with the runner's reason. The error says what to fix. Bounded by
-// readyTimeout in all.
+// papaya-runner can be installed where EnsureBinary puts it, and the agent
+// executable agentExe passes the runner's own resolution, the one a start
+// applies (cmd/papaya-runner resolve.go: the trusted-executable rule over
+// the spec's path, PATH and the fixed places).
+//
+// Readiness and launch must never disagree (reviews/chat-wire-d039b30.md,
+// blocking 2), so the verdict on the agent is always papaya-runner's own
+// (papaya-runner resolve), never an approximation. When the runner is not
+// installed yet, ReadyOn installs it first, exactly as the first launch
+// would (EnsureBinary on this connection: the install location checked, an
+// exclusive temp file in Papaya's private folder, an atomic rename, the
+// version verified; nothing is done when the expected version is already
+// there), and then asks it. The install starts nothing and is idempotent;
+// it is the step the thread's first message would take anyway, made earlier.
+// If it cannot be made, the machine is not ready and the error says why.
+// The error says what to fix.
 func (c *SSHClient) ReadyOn(ctx context.Context, sshClient *ssh.Client, agentExe string) error {
 	if sshClient == nil {
 		return errors.New("runner: no connection to check the machine on")
 	}
-	ctx, cancel := context.WithTimeout(ctx, readyTimeout)
-	defer cancel()
-	if _, stderr, err := c.execCaptureOnClient(ctx, sshClient, installChecks(remotePathExpr(c.cfg.RemoteBinPath))+"exit 0", nil); err != nil {
+	cctx, cancel := context.WithTimeout(ctx, readyTimeout)
+	_, stderr, err := c.execCaptureOnClient(cctx, sshClient, installChecks(remotePathExpr(c.cfg.RemoteBinPath))+"exit 0", nil)
+	cancel()
+	if err != nil {
 		why := strings.TrimSpace(string(stderr))
 		if why == "" {
 			why = err.Error()
 		}
 		return fmt.Errorf("papaya-runner cannot be installed there (%s); make that folder private to the account (owned by it, not writable by group or others)", why)
 	}
-	if vr, err := c.probeVersionOnClient(ctx, sshClient); err == nil && vr.Version != "" &&
-		(c.cfg.ExpectedVersion == "" || vr.Version == c.cfg.ExpectedVersion) {
-		out, stderr, err := c.execCaptureOnClient(ctx, sshClient, c.runnerCmdPrefix()+" resolve "+shellQuote(agentExe), nil)
-		if err != nil {
-			why := strings.TrimPrefix(strings.TrimSpace(string(stderr)), "papaya-runner: ")
-			if why == "" {
-				why = err.Error()
-			}
-			return errors.New(why)
-		}
-		var resp struct {
-			Path string `json:"path"`
-		}
-		if json.Unmarshal(bytes.TrimSpace(out), &resp) != nil || resp.Path == "" {
-			return fmt.Errorf("runner: unexpected resolve output %q", strings.TrimSpace(string(out)))
-		}
-		return nil
-	} else if ctx.Err() != nil {
-		return ctx.Err()
+	ictx, cancel := context.WithTimeout(ctx, readyInstallTimeout)
+	_, err = c.ensureBinaryOn(ictx, sshClient)
+	cancel()
+	if err != nil {
+		return fmt.Errorf("papaya-runner could not be installed there: %w", err)
 	}
-	out, _, err := c.execCaptureOnClient(ctx, sshClient, findAgentScript(agentExe), nil)
-	if err != nil || !strings.HasPrefix(strings.TrimSpace(string(out)), "/") {
-		if ctx.Err() != nil {
-			return ctx.Err()
+	rctx, cancel := context.WithTimeout(ctx, readyTimeout)
+	defer cancel()
+	out, stderr, err := c.execCaptureOnClient(rctx, sshClient, c.runnerCmdPrefix()+" resolve "+shellQuote(agentExe), nil)
+	if err != nil {
+		if rctx.Err() != nil {
+			return fmt.Errorf("runner: the agent check did not answer: %w", rctx.Err())
 		}
-		return errors.New(AgentNotFound(agentExe))
+		why := strings.TrimPrefix(strings.TrimSpace(string(stderr)), "papaya-runner: ")
+		if why == "" {
+			why = err.Error()
+		}
+		return errors.New(why)
+	}
+	var resp struct {
+		Path string `json:"path"`
+	}
+	if json.Unmarshal(bytes.TrimSpace(out), &resp) != nil || resp.Path == "" {
+		return fmt.Errorf("runner: unexpected resolve output %q", strings.TrimSpace(string(out)))
 	}
 	return nil
-}
-
-// findAgentScript looks for an executable file named name on PATH, then in
-// AgentSearchDirs, printing the first it finds. It runs no rc file.
-func findAgentScript(name string) string {
-	dirs := make([]string, len(AgentSearchDirs))
-	for i, d := range AgentSearchDirs {
-		dirs[i] = remotePathExpr(strings.Replace(d, "~/", "$HOME/", 1))
-	}
-	return `name=` + shellQuote(name) + `
-case "$name" in
-  /*) if [ -f "$name" ] && [ -x "$name" ]; then printf '%s\n' "$name"; exit 0; fi; exit 3 ;;
-esac
-p=$(command -v "$name" 2>/dev/null || true)
-case "$p" in /*) printf '%s\n' "$p"; exit 0 ;; esac
-for d in ` + strings.Join(dirs, " ") + `; do
-  if [ -f "$d/$name" ] && [ -x "$d/$name" ]; then printf '%s\n' "$d/$name"; exit 0; fi
-done
-exit 3`
 }
 
 func (c *SSHClient) resolveIdentityOnClient(ctx context.Context, sshClient *ssh.Client, t Target) (AccountIdentity, error) {
