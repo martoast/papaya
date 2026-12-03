@@ -69,12 +69,13 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 	req.Host = strings.TrimSpace(req.Host)
 	req.User = strings.TrimSpace(req.User)
 
+	var linkedTarget, linkedUID string
 	if req.Thread != "" {
 		// A chat-linked terminal resolves its machine, account and starting
 		// folder from the thread itself so a caller can never point it at
-		// another machine or account.
-		if req.Host != "" || req.User != "" {
-			writeError(w, http.StatusBadRequest, "host and user must not be set when thread is given")
+		// another machine, account, or folder.
+		if req.Host != "" || req.User != "" || req.Cwd != "" {
+			writeError(w, http.StatusBadRequest, "host, user and cwd must not be set when thread is given")
 			return
 		}
 		if s.chat == nil || s.chat.opts.Store == nil {
@@ -91,22 +92,28 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, notFoundBody)
 			return
 		}
-		if isTargetKey(t.Machine) {
-			rec, err := s.targetRecord(t.Machine)
-			if err != nil {
-				writeError(w, http.StatusConflict, err.Error())
-				return
-			}
-			req.Host = rec.Host
-		} else {
-			req.Host = strings.TrimSpace(t.Machine)
-		}
-		if req.Host == "" {
-			writeError(w, http.StatusConflict, "thread has no machine")
+		// Visibility (e.g. an admin viewing a member's thread) never grants a
+		// shell as the thread owner's OS account. Refuse before any remote exec.
+		if t.Owner != sc.user {
+			writeError(w, http.StatusForbidden, "only the thread owner can open its linked terminal")
 			return
 		}
-		req.User = strings.TrimSpace(t.SSHUser)
-		if req.Cwd == "" && t.Cwd != "~" {
+		target := strings.TrimSpace(t.Machine)
+		acct := strings.TrimSpace(t.SSHUser)
+		if !isTargetKey(target) || acct == "" {
+			writeError(w, http.StatusConflict, "thread has no verified machine target")
+			return
+		}
+		host, uid, code, err := s.verifyLinkedTarget(r.Context(), sc.user, target, acct)
+		if err != nil {
+			writeError(w, code, err.Error())
+			return
+		}
+		linkedTarget = target
+		linkedUID = uid
+		req.Host = host
+		req.User = acct
+		if t.Cwd != "" && t.Cwd != "~" {
 			req.Cwd = t.Cwd
 		}
 	}
@@ -147,8 +154,10 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 	}
 
 	sess, err := s.hub.CreateWithOptions(user, req.Host, req.User, req.Name, req.Cols, req.Rows, hub.CreateOptions{
-		Cwd:    req.Cwd,
-		Thread: req.Thread,
+		Cwd:       req.Cwd,
+		Thread:    req.Thread,
+		Target:    linkedTarget,
+		TargetUID: linkedUID,
 	})
 	switch {
 	case errors.Is(err, hub.ErrTooManySessions):

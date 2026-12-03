@@ -3,8 +3,6 @@ package test
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
 	"encoding/json"
 	"io"
 	"net"
@@ -14,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -266,43 +265,71 @@ func (w stubWhoIs) WhoIs(context.Context, string) (*apitype.WhoIsResponse, error
 }
 
 type stubIdentifier struct {
+	mu     sync.Mutex
 	byHost map[string]tsnode.HostIdentity
+	byAddr map[string]string // remoteAddr -> host name
 }
 
 func (s *stubIdentifier) IdentifyHost(_ context.Context, host string) (tsnode.HostIdentity, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if id, ok := s.byHost[strings.ToLower(strings.TrimSuffix(host, "."))]; ok {
 		return id, nil
 	}
 	return tsnode.HostIdentity{}, os.ErrNotExist
 }
 
-func (s *stubIdentifier) IdentifyEndpoint(_ context.Context, remoteAddr, _ string) (tsnode.HostIdentity, error) {
-	host, _, err := net.SplitHostPort(remoteAddr)
+func (s *stubIdentifier) IdentifyEndpoint(ctx context.Context, remoteAddr, _ string) (tsnode.HostIdentity, error) {
+	s.mu.Lock()
+	host, ok := s.byAddr[remoteAddr]
+	s.mu.Unlock()
+	if ok {
+		return s.IdentifyHost(ctx, host)
+	}
+	h, _, err := net.SplitHostPort(remoteAddr)
 	if err != nil {
 		return tsnode.HostIdentity{}, err
 	}
-	return s.IdentifyHost(context.Background(), host)
+	return s.IdentifyHost(ctx, h)
 }
 
-type stubTargetDialer struct {
-	key ssh.PublicKey
+type poolTargetDialer struct {
+	pool *sshx.Pool
+	mu   sync.Mutex
+	// onAcquire, if set, runs once on the next AcquireVerified call and clears itself.
+	onAcquire func(host, user, id string)
 }
 
-type stubAddr string
-
-func (a stubAddr) Network() string { return "tcp" }
-func (a stubAddr) String() string  { return string(a) }
-
-func (d *stubTargetDialer) AcquireVerified(ctx context.Context, host, _, _ string, verify sshx.ConnVerifier) (*ssh.Client, func(), error) {
-	if err := verify(ctx, stubAddr(net.JoinHostPort(host, "22")), d.key); err != nil {
-		return nil, nil, &sshx.EndpointRefusedError{Host: host, Err: err}
+func (d *poolTargetDialer) AcquireVerified(ctx context.Context, host, user, id string, verify sshx.ConnVerifier) (*ssh.Client, func(), error) {
+	client, release, err := d.pool.AcquireVerified(ctx, host, user, id, verify)
+	d.mu.Lock()
+	fn := d.onAcquire
+	d.onAcquire = nil
+	d.mu.Unlock()
+	if fn != nil {
+		fn(host, user, id)
 	}
-	return nil, func() {}, nil
+	return client, release, err
 }
 
-type stubAccountResolver struct{}
+type stubAccountResolver struct {
+	mu        sync.Mutex
+	override  map[string]string // user -> uid
+	onResolve func(conn *httpapi.TargetConn)
+}
 
-func (stubAccountResolver) EffectiveUser(_ context.Context, conn *httpapi.TargetConn) (string, error) {
+func (a *stubAccountResolver) EffectiveUser(_ context.Context, conn *httpapi.TargetConn) (string, error) {
+	a.mu.Lock()
+	uid, ok := a.override[conn.User]
+	fn := a.onResolve
+	a.onResolve = nil
+	a.mu.Unlock()
+	if fn != nil {
+		fn(conn)
+	}
+	if ok {
+		return uid, nil
+	}
 	return "uid-" + conn.User, nil
 }
 
@@ -349,15 +376,16 @@ func TestTerminalSessionFromThreadAlone(t *testing.T) {
 		}
 	}))
 
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
-	require.NoError(t, err)
-	signer, err := ssh.NewSignerFromKey(priv)
-	require.NoError(t, err)
-
-	ids := &stubIdentifier{byHost: map[string]tsnode.HostIdentity{
-		"box":      {Tailnet: true, NodeID: "nBox", Address: "100.64.0.10"},
-		"plainbox": {Tailnet: false, Address: "192.0.2.20:22", HostKey: ssh.FingerprintSHA256(signer.PublicKey())},
-	}}
+	ids := &stubIdentifier{
+		byHost: map[string]tsnode.HostIdentity{
+			"box":      {Tailnet: true, NodeID: "nBox", Address: "100.64.0.10"},
+			"plainbox": {Tailnet: false, Address: "192.0.2.20:22", HostKey: ssh.FingerprintSHA256(plainSSH.Signer.PublicKey())},
+		},
+		byAddr: map[string]string{
+			boxSSH.Addr:   "box",
+			plainSSH.Addr: "plainbox",
+		},
+	}
 
 	st := memstore.New()
 	var chat *httpapi.Chat
@@ -370,14 +398,16 @@ func TestTerminalSessionFromThreadAlone(t *testing.T) {
 	})
 	t.Cleanup(mgr.Close)
 
+	targets := &poolTargetDialer{pool: pool}
+	accounts := &stubAccountResolver{override: map[string]string{}}
 	chat = httpapi.NewChat(httpapi.ChatOptions{
 		Store:    st,
 		Manager:  mgr,
 		Threads:  httpapi.NewThreadService(mgr),
 		StateDir: t.TempDir(),
 		Identify: ids,
-		Targets:  &stubTargetDialer{key: signer.PublicKey()},
-		Accounts: stubAccountResolver{},
+		Targets:  targets,
+		Accounts: accounts,
 	})
 	t.Cleanup(func() { _ = chat.Close() })
 
@@ -444,10 +474,11 @@ func TestTerminalSessionFromThreadAlone(t *testing.T) {
 	require.NoError(t, json.Unmarshal(body, &plainThread))
 	require.True(t, strings.HasPrefix(plainThread.Machine, "ssh:"), "expected verified ssh target, got %q", plainThread.Machine)
 
-	// 1. Refuse host or user sent together with thread.
+	// 1. Refuse host, user, or cwd sent together with thread.
 	for _, combo := range []map[string]any{
 		{"thread": boxThread.ID, "host": "box"},
 		{"thread": boxThread.ID, "user": "dev"},
+		{"thread": boxThread.ID, "cwd": "/tmp"},
 		{"thread": boxThread.ID, "host": "plainbox", "user": "ops"},
 	} {
 		code, _ = postJSON(srvRoot, "/api/sessions", combo)
@@ -521,7 +552,67 @@ func TestTerminalSessionFromThreadAlone(t *testing.T) {
 	require.Equal(t, boxThread.ID, rv.Thread)
 	require.Equal(t, boxDir, rv.Cwd)
 
-	// 6. Quarantined machine refuses opening a thread's terminal with 409 Conflict.
+	// 6. Account remap between lookup and dial fails closed with zero remote exec.
+	beforeBoxExecs := len(boxSSH.Execs())
+	accounts.mu.Lock()
+	accounts.onResolve = func(conn *httpapi.TargetConn) {
+		// Lookup resolved uid-dev; flip the remote UID immediately afterward so
+		// the session's dial sees a remapped account.
+		accounts.mu.Lock()
+		accounts.override["dev"] = "uid-remapped"
+		accounts.mu.Unlock()
+	}
+	accounts.mu.Unlock()
+
+	code, body = postJSON(srvRoot, "/api/sessions", map[string]any{"thread": boxThread.ID})
+	require.Equalf(t, http.StatusCreated, code, "body: %s", body)
+	var sessRemap harness.Session
+	require.NoError(t, json.Unmarshal(body, &sessRemap))
+
+	// Session must fail closed during dial without executing a shell command.
+	require.Eventually(t, func() bool {
+		s, err := h.Get(rootLogin, sessRemap.ID)
+		return err == nil && s.State() == hub.StateClosed
+	}, 5*time.Second, 20*time.Millisecond)
+	require.Equal(t, beforeBoxExecs, len(boxSSH.Execs()), "remapped account between lookup and dial must perform zero remote exec")
+	_, claimed, err := st.MachineAccountOwner(context.Background(), boxThread.Machine, "uid-remapped")
+	require.NoError(t, err)
+	require.False(t, claimed, "remapped UID must not be claimed")
+
+	// Restore account mapping for the retarget test.
+	accounts.mu.Lock()
+	delete(accounts.override, "dev")
+	accounts.mu.Unlock()
+
+	// 7. Retarget between lookup and dial fails closed with zero remote exec and quarantines the target.
+	// Drop pooled connections so the session's dial runs AcquireVerified fresh.
+	beforeRetargetExecs := len(boxSSH.Execs())
+	targets.mu.Lock()
+	targets.onAcquire = func(host, user, id string) {
+		// Lookup succeeded; now retarget "box" to a different node before the session dials.
+		pool.CloseAll()
+		ids.mu.Lock()
+		ids.byHost["box"] = tsnode.HostIdentity{Tailnet: true, NodeID: "nImpostor", Address: "100.64.0.99"}
+		ids.mu.Unlock()
+	}
+	targets.mu.Unlock()
+
+	code, body = postJSON(srvRoot, "/api/sessions", map[string]any{"thread": boxThread.ID})
+	require.Equalf(t, http.StatusCreated, code, "body: %s", body)
+	var sessRetarget harness.Session
+	require.NoError(t, json.Unmarshal(body, &sessRetarget))
+
+	require.Eventually(t, func() bool {
+		s, err := h.Get(rootLogin, sessRetarget.ID)
+		return err == nil && s.State() == hub.StateClosed
+	}, 5*time.Second, 20*time.Millisecond)
+	require.Equal(t, beforeRetargetExecs, len(boxSSH.Execs()), "retargeted endpoint between lookup and dial must perform zero remote exec")
+
+	// Subsequent attempt on the now-quarantined target is refused at lookup with 409 Conflict.
+	code, _ = postJSON(srvRoot, "/api/sessions", map[string]any{"thread": boxThread.ID})
+	require.Equal(t, http.StatusConflict, code, "quarantined thread target must be refused")
+
+	// 8. Quarantined plain-SSH machine also refuses opening a thread's terminal with 409 Conflict.
 	for _, mid := range settings.MachineIDs() {
 		if mid.Host == "plainbox" {
 			mid.Changed = true

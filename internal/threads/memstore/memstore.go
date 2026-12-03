@@ -1059,6 +1059,17 @@ func (s *Store) ClaimMachineAccount(_ context.Context, machine, sshUser, owner s
 	return cur, cur == owner, nil
 }
 
+// MachineAccountOwner implements store.Store without mutating claims.
+func (s *Store) MachineAccountOwner(_ context.Context, machine, sshUser string) (string, bool, error) {
+	if machine == "" || sshUser == "" {
+		return "", false, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur, ok := s.claims[claimKey{machine, sshUser}]
+	return cur, ok, nil
+}
+
 // --- Attachments ---
 
 // CreateAttachment implements store.Store. A duplicate id is store.ErrConflict.

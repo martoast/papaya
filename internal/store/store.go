@@ -329,6 +329,9 @@ type Store interface {
 	// claim (docs/chat/12-review-resolutions.md T3). It
 	// returns the current owner; claimed is false when someone else holds it.
 	ClaimMachineAccount(ctx context.Context, machine, sshUser, owner string) (current string, claimed bool, err error)
+	// MachineAccountOwner reports the owner holding the claim for (machine,
+	// sshUser), if any, without creating or modifying a claim.
+	MachineAccountOwner(ctx context.Context, machine, sshUser string) (owner string, ok bool, err error)
 
 	// --- Attachments ---
 	CreateAttachment(ctx context.Context, a agent.Attachment) error

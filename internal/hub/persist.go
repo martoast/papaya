@@ -43,6 +43,8 @@ type savedSession struct {
 	CreatedAt time.Time `json:"createdAt"`
 	Theme     string    `json:"theme,omitempty"`
 	Thread    string    `json:"thread,omitempty"`
+	Target    string    `json:"target,omitempty"`
+	TargetUID string    `json:"targetUid,omitempty"`
 	Cwd       string    `json:"cwd,omitempty"`
 }
 
@@ -62,7 +64,7 @@ func (h *Hub) snapshot() []savedSession {
 			out = append(out, savedSession{
 				ID: s.ID, Owner: s.Owner, Host: s.Host, User: s.User,
 				Name: s.name, UserNamed: s.userNamed, Order: s.order,
-				Workspace: s.tmuxName, Cols: s.cols, Rows: s.rows, CreatedAt: s.CreatedAt, Theme: s.theme, Thread: s.Thread, Cwd: s.cwd,
+				Workspace: s.tmuxName, Cols: s.cols, Rows: s.rows, CreatedAt: s.CreatedAt, Theme: s.theme, Thread: s.Thread, Target: s.target, TargetUID: s.targetUID, Cwd: s.cwd,
 			})
 		}
 		s.mu.Unlock()
@@ -193,6 +195,8 @@ func (h *Hub) restore(sv savedSession) bool {
 		Owner:     sv.Owner,
 		CreatedAt: sv.CreatedAt,
 		Thread:    thread,
+		target:    sv.Target,
+		targetUID: sv.TargetUID,
 		hub:       h,
 		uploadDir: h.opts.UploadDir,
 		ring:      NewRing(h.opts.RingSize),

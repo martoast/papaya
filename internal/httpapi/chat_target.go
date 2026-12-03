@@ -7,10 +7,13 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"net/http"
 	"slices"
+	"strings"
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/martoast/papaya/internal/hub"
 	"github.com/martoast/papaya/internal/setup"
 	"github.com/martoast/papaya/internal/sshx"
 	"github.com/martoast/papaya/internal/tsnode"
@@ -210,4 +213,80 @@ func (c *Chat) endpointIdentifier() EndpointIdentifier {
 		return e
 	}
 	return nil
+}
+
+// verifyLinkedTarget dials target as user over a checked connection
+// (dialTarget), resolves the remote effective OS identity on that connection,
+// and verifies without mutating that owner already holds the account claim for
+// (target, uid). It returns the dialled host name and verified effective UID.
+func (s *Server) verifyLinkedTarget(ctx context.Context, owner, target, user string) (host, uid string, status int, err error) {
+	if s.chat == nil || s.chat.opts.Store == nil || s.chat.opts.Targets == nil || s.chat.opts.Accounts == nil {
+		return "", "", http.StatusServiceUnavailable, errNoTargetDialer
+	}
+	conn, err := s.dialTarget(ctx, target, user)
+	if err != nil {
+		var q errQuarantined
+		if errors.As(err, &q) {
+			return "", "", http.StatusConflict, err
+		}
+		return "", "", http.StatusServiceUnavailable, err
+	}
+	defer conn.Close()
+
+	uid, err = s.chat.opts.Accounts.EffectiveUser(ctx, conn)
+	uid = strings.TrimSpace(uid)
+	if err == nil && uid == "" {
+		err = errors.New("the machine reported no identity for that account")
+	}
+	if err != nil {
+		return "", "", http.StatusServiceUnavailable, err
+	}
+
+	claimOwner, ok, err := s.chat.opts.Store.MachineAccountOwner(ctx, target, uid)
+	if err != nil {
+		return "", "", http.StatusInternalServerError, errors.New("could not verify the machine account claim")
+	}
+	if !ok || claimOwner != owner {
+		return "", "", http.StatusForbidden, errors.New("no valid account claim for this thread's machine account")
+	}
+	return conn.Host, uid, 0, nil
+}
+
+// acquireLinkedTarget is the hub.LinkedAcquirer used for every connection
+// opened by a chat-linked terminal (initial open, reconnect, and remote tmux
+// operations). It re-verifies thread ownership, dials through dialTarget (which
+// checks the endpoint on the connection and quarantines on mismatch), confirms
+// the effective OS UID on that connection still matches expectedUID, and
+// confirms owner still holds the account claim. Any mismatch fails closed.
+func (s *Server) acquireLinkedTarget(ctx context.Context, owner, threadID, target, user, expectedUID string) (*ssh.Client, func(), error) {
+	if s.chat == nil || s.chat.opts.Store == nil || s.chat.opts.Targets == nil || s.chat.opts.Accounts == nil {
+		return nil, nil, fmt.Errorf("%w: chat target dialer unavailable", hub.ErrLinkedRefused)
+	}
+	t, err := s.chat.opts.Store.GetThread(ctx, threadID)
+	if err != nil || t.Owner != owner || t.Machine != target || strings.TrimSpace(t.SSHUser) != user {
+		return nil, nil, fmt.Errorf("%w: thread ownership or target changed", hub.ErrLinkedRefused)
+	}
+	conn, err := s.dialTarget(ctx, target, user)
+	if err != nil {
+		var q errQuarantined
+		if errors.As(err, &q) {
+			return nil, nil, fmt.Errorf("%w: %v", hub.ErrLinkedRefused, err)
+		}
+		return nil, nil, err
+	}
+	uid, err := s.chat.opts.Accounts.EffectiveUser(ctx, conn)
+	uid = strings.TrimSpace(uid)
+	if err != nil || uid == "" || uid != expectedUID {
+		conn.Close()
+		if err != nil {
+			return nil, nil, fmt.Errorf("%w: could not confirm remote account identity: %v", hub.ErrLinkedRefused, err)
+		}
+		return nil, nil, fmt.Errorf("%w: remote account identity changed", hub.ErrLinkedRefused)
+	}
+	claimOwner, ok, err := s.chat.opts.Store.MachineAccountOwner(ctx, target, expectedUID)
+	if err != nil || !ok || claimOwner != owner {
+		conn.Close()
+		return nil, nil, fmt.Errorf("%w: account claim no longer held by owner", hub.ErrLinkedRefused)
+	}
+	return conn.Client, conn.Close, nil
 }
