@@ -94,7 +94,7 @@ test('from the approval card: Enrol this device → enrolled → Confirm it is y
   await expect.poll(() => page.evaluate(() => window.papayaChatMock.waitingFor?.requestId ?? null)).toBe('a_1')
   const card = page.locator('.chat-row[data-item-id="claude:approval:a1"] .chat-card')
   await expect(card.getByRole('button', { name: 'Enrol this device' })).toBeVisible()
-  await expect(page.locator('.chat-header .chat-enrol')).toBeVisible()
+  await expect(page.locator('.chat-row[data-item-id="claude:approval:a1"] .chat-enrol')).toBeVisible()
   await expect(page.locator('.chat-banner-request').getByRole('button', { name: 'Deny' })).toBeDisabled()
   await card.getByRole('button', { name: 'Enrol this device' }).click()
   const panel = page.locator('[data-modal="devices"]')

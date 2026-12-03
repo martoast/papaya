@@ -118,6 +118,35 @@ export function ChatShell(props) {
     }
   }, [current, narrow, view])
 
+  // The page's own sidebar navigates (chat/live.js, PageSidebar): this shell
+  // shows the one chat, with a way back to the list on a phone.
+  if (props.navOutside) {
+    return (
+      <div class="chat-shell" ref={root} data-nav="outside">
+        {current ? (
+          <div class="chat-main">
+            <ChatThread
+              key={current}
+              store={store}
+              threadId={current}
+              loadItem={props.loadItem}
+              loadHistory={props.loadHistory}
+              socket={props.socket}
+              outbox={props.outbox}
+              drafts={props.drafts}
+              requestsUi={props.requestsUi}
+              connection={props.connection}
+              session={props.session}
+              onBack={narrow && props.onHome ? props.onHome : null}
+              terminal={props.terminal ?? null}
+              menu={props.menu ?? null}
+            />
+          </div>
+        ) : null}
+      </div>
+    )
+  }
+
   const shows = narrow ? view : panel === 'new' ? 'new' : 'thread'
   return (
     <div class="chat-shell" ref={root} data-narrow={narrow ? 'true' : undefined} data-view={narrow ? view : undefined}>
@@ -126,7 +155,7 @@ export function ChatShell(props) {
           store={store}
           unread={unread}
           current={current}
-          onOpen={open}
+          onOpen={(id) => (props.openThread && id !== current ? props.openThread(id) : open(id))}
           onPrefetch={onPrefetch}
           onNew={openNew}
           newRef={newRef}
@@ -136,7 +165,15 @@ export function ChatShell(props) {
       ) : null}
       {shows === 'new' ? (
         <div class="chat-main">
-          <NewThread store={store} onClose={closeNew} />
+          <NewThread
+            store={store}
+            socket={props.socket}
+            onClose={closeNew}
+            onCreated={(t) => {
+              open(t.id)
+              requestAnimationFrame(() => root.current?.querySelector('[data-composer]')?.focus({ preventScroll: true }))
+            }}
+          />
         </div>
       ) : shows === 'thread' && current ? (
         <div class="chat-main">
@@ -152,6 +189,7 @@ export function ChatShell(props) {
             requestsUi={props.requestsUi}
             connection={props.connection}
             session={props.session}
+            terminal={props.terminal}
             onBack={narrow ? () => setView('home') : null}
           />
         </div>

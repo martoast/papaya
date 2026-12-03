@@ -103,6 +103,21 @@ export function storeFor(socket) {
   return attach(socket).store
 }
 
+/**
+ * The page's chat on a socket without a view yet: its store, subscribed to the
+ * shell (threads and machines), with its reconnect owner and session confirm.
+ * @param {import('./socket.js').ChatSocket} socket
+ */
+export function chatPage(socket) {
+  const entry = attach(socket)
+  entry.unread ??= createUnread()
+  if (!entry.shell) {
+    entry.shell = true
+    socket.subscribeShell(() => entry.store.selectShell().seq ?? undefined)
+  }
+  return entry
+}
+
 /** How many threads left behind keep their state for a quick way back. */
 export const KEEP_RECENT = 8
 
@@ -142,7 +157,7 @@ function holdings(entry, socket) {
  * @param {{socket: import('./socket.js').ChatSocket, threadId: string, loadItem?: Function|null, loadHistory?: Function|null}} options
  * @returns {(() => void) & {remount: () => void}} unmount: removes the view and lets go of its thread
  */
-export function mountChat(container, { socket, threadId, loadItem = fetchItem, loadHistory = fetchHistory }) {
+export function mountChat(container, { socket, threadId, loadItem = fetchItem, loadHistory = fetchHistory, openThread = null, navOutside = false, onHome = null, menu = null, terminal = null }) {
   const entry = holdings(attach(socket), socket)
   const { store, outbox, drafts, requestsUi, connection } = entry
   if (!entry.shell) {
@@ -166,6 +181,11 @@ export function mountChat(container, { socket, threadId, loadItem = fetchItem, l
     loadItem,
     loadHistory,
     initialThreadId: threadId,
+    openThread,
+    navOutside,
+    onHome,
+    menu,
+    terminal,
     // The shell tells which thread is shown; holding follows it.
     onShow: (id) => {
       if (id === current) return

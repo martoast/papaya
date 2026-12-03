@@ -86,6 +86,13 @@ const THREAD_FIXTURES = {
     runs: { r_1: 'interrupted', r_2: 'interrupted', r_3: 'interrupted' },
     requests: {},
   },
+  '14-undisclosed-thinking.json': {
+    status: 'idle',
+    seq: 6,
+    types: { assistant_message: 1, user_message: 1 },
+    runs: { r_1: 'completed' },
+    requests: {},
+  },
   '09-hostile-markdown.json': {
     status: 'idle',
     seq: 6,

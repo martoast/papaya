@@ -24,7 +24,7 @@ test('fold labels say how the turn ended', () => {
 test('a finished turn folds its work; the answer, errors, todos and notices stay', () => {
   const entries = [
     item('u', 'user_message'),
-    item('think', 'reasoning'),
+    item('think', 'reasoning', { payload: { text: 'Weighing the two scripts' } }),
     item('a1', 'assistant_message', { payload: { text: 'Let me look.' } }),
     item('c1', 'command'),
     item('c2', 'command'),
@@ -157,4 +157,12 @@ test('a queued run is left out of the timeline (it shows above the composer)', (
   const entries = [item('u', 'user_message'), item('q', 'user_message', { runId: 'r_2', payload: { intent: 'queued' } })]
   const rows = buildRows(entries, [run('running', { completedAt: 0 }), { id: 'r_2', status: 'queued', queuePos: 1 }])
   assert.deepEqual(kinds(rows), ['item:u', 'working:undefined'])
+})
+
+test('undisclosed thinking (no text, no body) shows nothing: a turn that was only an answer has no work line', () => {
+  const entries = [item('u2', 'user_message'), item('t2', 'reasoning'), item('a2', 'assistant_message', { payload: { text: 'Hi', final: true } })]
+  assert.deepEqual(kinds(buildRows(entries, [run('completed')])), ['item:u2', 'item:a2'])
+  // Thinking with a body to load still counts.
+  const withBody = [item('u3', 'user_message'), item('t3', 'reasoning', { bodyOmitted: true }), item('a3', 'assistant_message', { payload: { text: 'Hi', final: true } })]
+  assert.equal(kinds(buildRows(withBody, [run('completed')]))[1].startsWith('fold:'), true)
 })

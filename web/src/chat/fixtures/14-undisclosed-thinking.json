@@ -1,0 +1,261 @@
+{
+ "about": "Thinking the agent does not disclose (the shape of a real run): a reasoning stream with empty text that is never committed, then the streamed answer, the run completed. No reasoning item exists for the turn.",
+ "note": "After the run there must be no Thinking row and no work line: the turn was only an answer.",
+ "frames": [
+  {
+   "at": 0,
+   "frame": {
+    "type": "thread.snapshot",
+    "threadId": "t_th1",
+    "seq": 0,
+    "thread": {
+     "id": "t_th1",
+     "owner": "owner@example.com",
+     "name": "",
+     "title": "",
+     "machine": "hub",
+     "sshUser": "dev",
+     "cwd": "/home/dev",
+     "branch": "",
+     "agent": "claude",
+     "model": "claude-opus-5-5",
+     "permMode": "auto",
+     "nativeOpened": true,
+     "status": "idle",
+     "lastSeq": 0,
+     "contextTokens": 0,
+     "contextWindow": 200000,
+     "createdAt": 1764655200000,
+     "updatedAt": 1764655200000
+    },
+    "runs": [],
+    "items": [],
+    "requests": []
+   }
+  },
+  {
+   "at": 0,
+   "frame": {
+    "type": "thread.synced",
+    "threadId": "t_th1",
+    "seq": 0
+   }
+  },
+  {
+   "at": 200,
+   "frame": {
+    "type": "_expect",
+    "command": {
+     "type": "message.send",
+     "clientId": "c1",
+     "threadId": "t_th1",
+     "text": "say hello",
+     "mode": "auto"
+    }
+   }
+  },
+  {
+   "at": 250,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_th1",
+    "seq": 1,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "t_th1/user:m1",
+      "threadId": "t_th1",
+      "runId": "r_1",
+      "pos": 50,
+      "type": "user_message",
+      "status": "completed",
+      "payload": {
+       "text": "say hello",
+       "intent": "turn",
+       "sender": {
+        "kind": "human",
+        "login": "owner@example.com"
+       }
+      },
+      "updatedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 300,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_th1",
+    "seq": 2,
+    "event": {
+     "kind": "run",
+     "payload": {
+      "id": "r_1",
+      "threadId": "t_th1",
+      "ordinal": 1,
+      "userItemId": "t_th1/user:m1",
+      "status": "running",
+      "origin": "human",
+      "hop": 0,
+      "requestedAt": 1764655200000,
+      "startedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 350,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_th1",
+    "seq": 3,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_th1",
+      "owner": "owner@example.com",
+      "name": "",
+      "title": "",
+      "machine": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev",
+      "branch": "",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "auto",
+      "nativeOpened": true,
+      "status": "running",
+      "lastSeq": 3,
+      "contextTokens": 0,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655200000,
+      "activeRunId": "r_1"
+     }
+    }
+   }
+  },
+  {
+   "at": 450,
+   "frame": {
+    "type": "thread.stream",
+    "threadId": "t_th1",
+    "itemId": "t_th1/think:msg_1:0",
+    "itemType": "reasoning",
+    "runId": "r_1",
+    "pos": 1100,
+    "rev": 1,
+    "text": ""
+   }
+  },
+  {
+   "at": 1950,
+   "frame": {
+    "type": "thread.stream",
+    "threadId": "t_th1",
+    "itemId": "t_th1/msg:msg_1:1",
+    "itemType": "assistant_message",
+    "runId": "r_1",
+    "pos": 1200,
+    "rev": 1,
+    "text": "Hello! 👋 "
+   }
+  },
+  {
+   "at": 2050,
+   "frame": {
+    "type": "thread.stream",
+    "threadId": "t_th1",
+    "itemId": "t_th1/msg:msg_1:1",
+    "itemType": "assistant_message",
+    "runId": "r_1",
+    "pos": 1200,
+    "rev": 2,
+    "text": "Hello! 👋 What would you like to work on?"
+   }
+  },
+  {
+   "at": 2100,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_th1",
+    "seq": 4,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "t_th1/msg:msg_1:1",
+      "threadId": "t_th1",
+      "runId": "r_1",
+      "pos": 1200,
+      "type": "assistant_message",
+      "status": "completed",
+      "payload": {
+       "text": "Hello! 👋 What would you like to work on?",
+       "final": true
+      },
+      "startedAt": 1764655200001,
+      "completedAt": 1764655203000,
+      "updatedAt": 1764655203000
+     }
+    }
+   }
+  },
+  {
+   "at": 2150,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_th1",
+    "seq": 5,
+    "event": {
+     "kind": "run",
+     "payload": {
+      "id": "r_1",
+      "threadId": "t_th1",
+      "ordinal": 1,
+      "userItemId": "t_th1/user:m1",
+      "status": "completed",
+      "origin": "human",
+      "hop": 0,
+      "requestedAt": 1764655200000,
+      "startedAt": 1764655200000,
+      "completedAt": 1764655203000
+     }
+    }
+   }
+  },
+  {
+   "at": 2200,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_th1",
+    "seq": 6,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_th1",
+      "owner": "owner@example.com",
+      "name": "",
+      "title": "",
+      "machine": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev",
+      "branch": "",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "auto",
+      "nativeOpened": true,
+      "status": "idle",
+      "lastSeq": 6,
+      "contextTokens": 0,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655200000,
+      "activeRunId": "",
+      "lastLine": "Hello! 👋 What would you like to work on?"
+     }
+    }
+   }
+  }
+ ]
+}

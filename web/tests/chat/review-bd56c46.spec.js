@@ -81,8 +81,9 @@ test.describe('approving from this device', () => {
     await open(page, '10-requests', '&chat-caps=commandStatus,approval=confirm')
     await expect.poll(() => waitingId(page)).toBe('a_1')
     expect(await page.context().cookies()).toEqual([])
-    // The action is on the card and in the header; approving is off until then.
-    await expect(page.locator('.chat-header .chat-confirm')).toHaveText('Confirm it is you')
+    // The action is on the card, with its reason, never bare in the header; approving is off until then.
+    await expect(page.locator('.chat-header .chat-confirm')).toHaveCount(0)
+    await expect(page.locator('.chat-row[data-item-id="claude:approval:a1"] .chat-confirm')).toHaveText('Confirm it is you')
     await expect(page.locator('.chat-row[data-item-id="claude:approval:a1"] .chat-confirm')).toBeVisible()
     await expect(banner(page).getByRole('button', { name: 'Deny' })).toBeDisabled()
     // The hub will say "here" on the next connection.
@@ -106,9 +107,9 @@ test.describe('approving from this device', () => {
     await open(page, '10-requests', '&chat-caps=commandStatus,approval=confirm')
     await expect.poll(() => waitingId(page)).toBe('a_1')
     const before = await mock(page, () => window.papayaChatMock.received.filter((c) => c.type === 'thread.subscribe').length)
-    await page.locator('.chat-header .chat-confirm').click()
-    await expect(page.locator('.chat-header .chat-confirm')).toBeDisabled()
-    await expect(page.locator('.chat-header .chat-gate')).toContainText('This device is not enrolled.')
+    await page.locator('.chat-row[data-item-id="claude:approval:a1"] .chat-confirm').click()
+    await expect(page.locator('.chat-row[data-item-id="claude:approval:a1"] .chat-confirm')).toBeDisabled()
+    await expect(page.locator('.chat-row[data-item-id="claude:approval:a1"] .chat-gate')).toContainText('This device is not enrolled.')
     await expect(page.locator('.chat-row[data-item-id="claude:approval:a1"] .chat-confirm')).toBeDisabled()
     await page.waitForTimeout(500)
     expect(await mock(page, () => window.papayaChatMock.received.filter((c) => c.type === 'thread.subscribe').length)).toBe(before)

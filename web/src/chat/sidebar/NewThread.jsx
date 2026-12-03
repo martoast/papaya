@@ -1,23 +1,89 @@
-// The new-thread screen, a stub for now (U6): the machines from the shell
-// with what is installed on each. Starting a thread needs the hub's thread
-// routes; until then it says so. Esc or Close goes back, and focus returns
-// to what opened it (14.6).
+// Starting a chat (04 4.1, owner's ruling): pick the machine and go. A list
+// of the machines a chat can start on, the last one used first; the ones
+// that cannot are last, disabled, with a short reason. One tap starts the
+// chat at the home folder with the default model in Auto; the model, the
+// permissions and the name are changed in the chat itself. The hub's refusal
+// is one line under the list. Phone first (14.10): rows of at least 44 px,
+// nothing to type. Esc or Close goes back, and focus returns to what opened
+// it (14.6). Used in a chat window (the sidebar's New) and on its own from
+// the + menu (live.js, a sheet with a grabber on small screens).
 
-import { useEffect, useReducer, useRef } from 'preact/hooks'
+import { useEffect, useReducer, useRef, useState } from 'preact/hooks'
+import { createThread, lastMachine, machineChoices, rememberMachine, requestBody } from './newThread.js'
 
-const ago = (ms) => {
-  const m = Math.round((Date.now() - ms) / 60000)
-  if (m < 60) return `${m} min ago`
-  const h = Math.round(m / 60)
-  return h < 48 ? `${h} h ago` : `${Math.round(h / 24)} days ago`
+export const fetchHosts = async () => {
+  const res = await fetch('/api/hosts', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
+  if (!res.ok) throw new Error(String(res.status))
+  return res.json()
 }
 
-export function NewThread({ store, onClose }) {
+function useShellMachines(store) {
   const [, bump] = useReducer((n) => n + 1, 0)
   useEffect(() => store.subscribeShell(bump), [store])
-  const machines = store.selectShell().machines
+  return store.selectShell().machines ?? []
+}
+
+function useSocketOpen(socket) {
+  const [open, setOpen] = useState(() => !socket || socket.state === 'open')
+  useEffect(() => socket?.watchState?.((st) => setOpen(st === 'open')), [socket])
+  return open
+}
+
+function useHosts(loadHosts) {
+  const [hosts, setHosts] = useState(null)
+  const [done, setDone] = useState(false)
+  useEffect(() => {
+    let live = true
+    loadHosts()
+      .then((h) => live && setHosts(Array.isArray(h) ? h : null))
+      .catch(() => {})
+      .finally(() => live && setDone(true))
+    return () => {
+      live = false
+    }
+  }, [])
+  return { hosts, done }
+}
+
+/**
+ * Starts a chat on machine. Resolves with {thread, body} or rejects with
+ * {status, message, words} (newThread.js createThread).
+ */
+export async function startOn(machine, { create = createThread, storage = globalThis.localStorage } = {}) {
+  const body = requestBody(machine)
+  const thread = await create(body)
+  rememberMachine(machine, storage)
+  return { thread, body }
+}
+
+/**
+ * @param {{store: object, socket?: object, onClose: () => void, onCreated?: (thread: object, body: object) => void,
+ *   create?: (body: object) => Promise<object>, loadHosts?: () => Promise<object[]>, storage?: Storage,
+ *   refusal?: {words: string, machine?: string, notReady?: boolean}|null, openSetupTerminal?: ((host: string) => void)|null}} props
+ *   refusal: one already said (a start tried before the list showed); openSetupTerminal: a plain
+ *   terminal on a machine that is not ready for chat, to set it up
+ */
+export function NewThread({ store, socket = null, onClose, onCreated = () => {}, create = createThread, loadHosts = fetchHosts, storage = globalThis.localStorage, refusal: initialRefusal = null, openSetupTerminal = null }) {
+  const shell = useShellMachines(store)
+  const { hosts, done } = useHosts(loadHosts)
+  const connected = useSocketOpen(socket)
+  const choices = done ? machineChoices(shell, hosts, lastMachine(storage)) : []
+  const [busy, setBusy] = useState('')
+  const [refusal, setRefusal] = useState(initialRefusal) // {words, machine, notReady} or null
+
   const heading = useRef(null)
-  useEffect(() => heading.current?.focus({ preventScroll: true }), [])
+  const list = useRef(null)
+  // Focus: the first machine once the list is there (Enter starts it), else the heading.
+  const focused = useRef(false)
+  useEffect(() => {
+    if (focused.current) return
+    const first = list.current?.querySelector('button:not([disabled])')
+    if (first) {
+      focused.current = true
+      first.focus({ preventScroll: true })
+    } else heading.current?.focus({ preventScroll: true })
+  }, [choices.length])
+
   const onKey = (e) => {
     if (e.key === 'Escape' && !e.repeat) {
       e.preventDefault()
@@ -25,31 +91,59 @@ export function NewThread({ store, onClose }) {
       onClose()
     }
   }
+  const go = async (machine) => {
+    if (busy) return
+    setBusy(machine)
+    setRefusal(null)
+    try {
+      const { thread, body } = await startOn(machine, { create, storage })
+      onCreated(thread, body)
+    } catch (err) {
+      setRefusal({ words: err?.words || 'The chat could not be started.', machine, notReady: err?.code === 'machine_not_ready' })
+      setBusy('')
+    }
+  }
+
   return (
     <section class="chat-new" aria-labelledby="chat-new-title" onKeyDown={onKey}>
       <div class="chat-new-head">
         <h2 id="chat-new-title" class="chat-new-title" tabIndex={-1} ref={heading}>
-          New thread
+          Chat on which machine?
         </h2>
         <button type="button" class="chat-btn" onClick={onClose}>
           Close
         </button>
       </div>
-      <p class="chat-muted">Choose a machine. Starting a thread from here comes with the hub's thread routes; for now this lists what each machine has.</p>
-      <ul class="chat-new-machines">
-        {machines.map((m) => (
-          <li key={m.name} class="chat-new-machine" data-online={m.online ? 'true' : 'false'}>
-            <span class="chat-new-name">{m.name}</span>
-            <span class="chat-meta">
-              {m.online
-                ? Object.entries(m.agents ?? {})
-                    .map(([k, v]) => `${k} ${v}`)
-                    .join(' · ') || 'online'
-                : `offline${m.lastSeen ? ` · seen ${ago(m.lastSeen)}` : ''}`}
-            </span>
+      {!choices.length ? (
+        <p class="chat-muted" role="status">
+          {!connected && !shell.length ? 'Not connected to Papaya yet. The machines appear when it connects.' : 'Loading machines…'}
+        </p>
+      ) : null}
+      <ul class="chat-new-machines" ref={list} aria-labelledby="chat-new-title">
+        {choices.map((m) => (
+          <li key={m.name} class="chat-new-row">
+            <button type="button" class="chat-new-machine" disabled={!!m.reason || (busy && busy !== m.name)} aria-busy={busy === m.name ? 'true' : undefined} onClick={() => go(m.name)}>
+              <span class="chat-new-name">{m.name}</span>
+              <span class="chat-meta">{busy === m.name ? 'Starting…' : m.reason}</span>
+            </button>
+            {(m.reason === 'no account set up' || m.reason === 'terminal only') && openSetupTerminal ? (
+              <button type="button" class="chat-btn chat-new-setup" onClick={() => openSetupTerminal(m.name)}>
+                {m.reason === 'terminal only' ? 'Open terminal' : 'Open terminal to set up'}
+              </button>
+            ) : null}
           </li>
         ))}
       </ul>
+      {refusal ? (
+        <div class="chat-new-refused" role="alert">
+          <p class="chat-new-refusal">{refusal.words}</p>
+          {refusal.notReady && refusal.machine && openSetupTerminal ? (
+            <button type="button" class="chat-btn chat-new-setup" onClick={() => openSetupTerminal(refusal.machine)}>
+              Open terminal to set up
+            </button>
+          ) : null}
+        </div>
+      ) : null}
     </section>
   )
 }

@@ -8,7 +8,9 @@
 // - a thread.snapshot replaces the thread's state and drops every overlay;
 // - a thread.stream frame is an overlay, applied only while no committed item
 //   with that id exists and only if its rev is above the overlay's last rev;
-// - a committed item removes the overlay for its id for good.
+// - a committed item removes the overlay for its id for good;
+// - an overlay that is never committed (thinking the agent did not disclose)
+//   goes when its run's message is committed or the run ends.
 // Updates are immutable: a changed item is a new object, unchanged items keep
 // their identity, and any change replaces the items array.
 
@@ -114,6 +116,17 @@ function closedState(threadId, prev, code) {
   }
 }
 
+const ENDED_RUN = new Set(['completed', 'interrupted', 'failed', 'cancelled'])
+
+// The overlays without those that match; the same object when none does.
+function withoutOverlays(overlays, drop) {
+  const keys = Object.keys(overlays).filter((k) => drop(overlays[k]))
+  if (!keys.length) return overlays
+  const next = { ...overlays }
+  for (const k of keys) delete next[k]
+  return next
+}
+
 // Applies one committed event; returns the next state (seq set by the caller).
 function applyEvent(state, event) {
   const payload = event?.payload
@@ -122,12 +135,17 @@ function applyEvent(state, event) {
     case 'item': {
       if (typeof payload.id !== 'string') return state
       const items = upsert(state.items, payload, compareItems)
-      const overlays = withoutKey(state.overlays, payload.id)
+      let overlays = withoutKey(state.overlays, payload.id)
+      // Thinking the agent did not disclose streams but is never committed:
+      // its message has come, so the "Thinking…" overlay goes.
+      if (payload.type === 'assistant_message') overlays = withoutOverlays(overlays, (o) => o.runId === payload.runId && o.itemType === 'reasoning')
       return items === state.items && overlays === state.overlays ? state : { ...state, items, overlays }
     }
     case 'run': {
       const runs = upsert(state.runs, payload, compareRuns)
-      return runs === state.runs ? state : { ...state, runs }
+      // A finished run commits nothing more: what only streamed in it goes.
+      const overlays = ENDED_RUN.has(payload.status) ? withoutOverlays(state.overlays, (o) => o.runId === payload.id) : state.overlays
+      return runs === state.runs && overlays === state.overlays ? state : { ...state, runs, overlays }
     }
     case 'request': {
       const requests = upsert(state.requests, payload, keepOrder)

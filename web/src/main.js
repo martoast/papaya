@@ -2,7 +2,7 @@ import './style.css'
 
 import { api } from './api.js'
 import { TabManager, MAX_TABS } from './tabs.js'
-import { writeClipboard } from './terminal.js'
+import { writeClipboard, TerminalTab } from './terminal.js'
 import { wireUploads } from './upload.js'
 import { newSessionModal, confirmModal, searchOverlay } from './modal.js'
 import { VoiceRecorder, transcribe, micAvailable, micUnavailableReason } from './voice.js'
@@ -110,7 +110,8 @@ function updateStatusLeft() {
   const tab = tabs.active
   // The keypad sends terminal keys; under a chat tab it would do nothing, so it
   // is not shown there (the mic stays: it says what it can do).
-  el('keypad').dataset.chat = tab?.kind === 'chat' ? 'true' : 'false'
+  // A chat's own terminal in front takes the keypad, as a terminal tab does.
+  el('keypad').dataset.chat = tab?.kind === 'chat' && !tab.showsTerminal ? 'true' : 'false'
   if (!tab) {
     statusLeft.textContent = `0/${MAX_TABS} sessions`
     return
@@ -129,6 +130,23 @@ async function newSession() {
     return
   }
 
+  // With chat on, + is a new chat (the owner's ruling): pick the machine and go.
+  const chat = await chatReady
+  if (chat) {
+    await chat.live.newThread()
+    return
+  }
+  await newTerminal()
+}
+
+// A plain terminal, through the terminal dialog: + with chat off, and the
+// sidebar's "New terminal" with chat on.
+async function newTerminal() {
+  if (tabs.atLimit) {
+    notice(`maximum ${MAX_TABS} sessions`, 'error')
+    return
+  }
+
   const choice = await newSessionModal(el('overlays'))
   if (!choice) return
 
@@ -139,7 +157,9 @@ async function newSession() {
   const rows = active?.term?.rows ?? 24
 
   try {
-    adoptSession(await api.createSession({ ...choice, cols, rows }))
+    const session = await api.createSession({ ...choice, cols, rows })
+    adoptSession(session)
+    return session
   } catch (err) {
     notice(err.status === 429 ? `maximum ${MAX_TABS} sessions` : err.message, 'error')
   }
@@ -232,6 +252,10 @@ function adoptLiveSessions(sessions) {
   const shown = new Set(tabs.all().map((t) => t.id))
   for (const s of sessions) {
     if (shown.has(s.id)) continue
+    if (s.thread) {
+      adoptChatTerminal(s)
+      continue
+    }
     tabs.add(s, { activate: false })
     if (view === 'grid') {
       gridView.addSession(s.id)
@@ -918,7 +942,9 @@ async function restore() {
   try {
     const sessions = await api.listSessions()
     for (const s of sessions) {
-      tabs.add(s, { activate: false })
+      // A chat's own terminal goes back into its chat, not into a tab.
+      if (s.thread) adoptChatTerminal(s)
+      else tabs.add(s, { activate: false })
     }
 
     // Show what the server has straight away. Reattaching work it forgot can
@@ -1082,6 +1108,100 @@ el('settings').addEventListener('click', async () => {
   api.seenMachines().catch(() => {})
   el('settings-dot').classList.add('hidden')
   if (first && tabs.size === 0) openOn(first)
+})
+
+// Chat (production): only when the hub says chat is on is the chat module
+// loaded at all. Then the page opens one chat socket (chat/live.js), chat tabs
+// become a tab kind, and + starts a chat. A hub without chat loads none of it.
+// chatReady resolves with {live}, or null when chat is off.
+async function initChat() {
+  let caps
+  try {
+    caps = await api.capabilities()
+  } catch {
+    return null
+  }
+  if (caps?.chat !== true) return null
+  const m = await import('./chat/live.js')
+  // With chat on, the empty main area starts a chat (+ is New chat); work
+  // still running out there is listed under it as before.
+  document.querySelector('#empty-state .lg-empty-title')?.replaceChildren('Start a chat')
+  document.querySelector('#empty-state .lg-empty-sub')?.replaceChildren('Pick a machine and go. Your chats and terminals are in the sidebar.')
+  el('empty-new')?.setAttribute('aria-label', 'New chat')
+  const live = m.startChat({
+    tabs,
+    overlays: el('overlays'),
+    adopt: (s, o) => adoptSession(s, o),
+    notice,
+    // The frame: the sidebar is the only navigation; the top bar's controls
+    // are offered by the sidebar's foot and the chat header's overflow.
+    surface: el('surface'),
+    sideMenu: () => sideMenu(),
+    headerMenu: () => headerMenu(),
+    closeTerminal: (id) => closeSession(id),
+    newTerminal: () => newTerminal(),
+    renameTerminal: async (id, name) => {
+      await api.patchSession(id, { name })
+      tabs.updateName(id, name)
+      tabs.get(id)?.markUserNamed?.(name)
+    },
+    terminals: {
+      open: (req) => api.createChatTerminal(req),
+      make: (session, callbacks) => new TerminalTab(session, callbacks),
+      close: (session) => api.deleteSession(session.id),
+    },
+    // A machine not ready for chat: a plain terminal there, to set it up.
+    openSetupTerminal: async (host) => {
+      try {
+        adoptSession(await api.createSession({ host, cols: tabs.active?.term?.cols ?? 80, rows: tabs.active?.term?.rows ?? 24 }))
+      } catch (err) {
+        notice(err.message, 'error')
+      }
+    },
+  })
+  return { live, module: m }
+}
+const fixtureMode = __PAPAYA_CHAT_FIXTURES__ && new URLSearchParams(location.search).has('chat-fixture') // eslint-disable-line no-undef
+// The top bar's controls, with chat on: the same buttons do the work (they
+// stay in the page, hidden with the bar); these lists offer them elsewhere.
+// Where each went: the tab strip → the sidebar's list; New (+) → the
+// sidebar's pen; Machines, Team, Devices, Themes, Add to Home Screen → the
+// sidebar's foot; Voice, Full screen, Attach, Balance (grid) → the chat
+// header's overflow.
+const shown = (id) => {
+  const b = el(id)
+  return !!b && !b.classList.contains('hidden')
+}
+function sideMenu() {
+  return [
+    { id: 'settings', label: 'Machines', onSelect: () => el('settings').click(), dot: shown('settings-dot') },
+    { id: 'devices', label: 'Devices', onSelect: () => el('devices-item').click(), hidden: !shown('devices-item') },
+    { id: 'team', label: 'Team', onSelect: () => el('team-item').click(), hidden: !shown('team-item') },
+    { id: 'themes', label: 'Themes', onSelect: () => el('themes-item').click(), hidden: !el('themes-item') },
+    { id: 'install', label: 'Add to Home Screen', onSelect: () => el('install-app').click(), hidden: !shown('install-app') },
+  ]
+}
+function headerMenu() {
+  return [
+    { id: 'voice', label: 'Voice input', onSelect: () => el('mic').click(), hidden: !shown('mic') },
+    { id: 'fullscreen', label: document.fullscreenElement ? 'Exit full screen' : 'Full screen', onSelect: () => el('fullscreen').click(), hidden: !shown('fullscreen') },
+    { id: 'attach', label: 'Attach a file', onSelect: () => el('attach').click(), hidden: !window.matchMedia('(pointer: coarse)').matches },
+    { id: 'balance', label: 'Even out the panels', onSelect: () => el('balance').click(), hidden: !shown('balance') },
+  ]
+}
+// A terminal session that belongs to a chat ({thread} set) is shown in that
+// chat, never as a tab of its own.
+function adoptChatTerminal(session) {
+  chatReady.then((chat) => {
+    if (chat) chat.live.adoptTerminal(session)
+    else if (!tabs.get(session.id)) tabs.add(session, { activate: false })
+  })
+}
+document.addEventListener('papaya:chat-pane', () => updateStatusLeft())
+
+const chatReady = fixtureMode ? Promise.resolve(null) : initChat().catch((err) => {
+  notice(`chat could not start: ${err.message}`, 'error')
+  return null
 })
 
 // Test builds only: ?chat-fixture=<name> opens a chat tab playing a recorded

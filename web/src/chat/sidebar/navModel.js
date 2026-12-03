@@ -1,0 +1,181 @@
+// The page's sidebar with chat on (the owner's ruling: the sidebar is the only
+// navigation, laid out as T3's; docs/chat/17-layout.md 17.2-17.4). One flat
+// list of chats, each a three-line card:
+//   1. the project (the chat's folder: its badge and name, home is "~") and,
+//      at the right, the age ("24m") or the status that replaces it;
+//   2. the title: the chat's name, else the hub's title from the first
+//      message, else "New chat" with its time;
+//   3. the machine's name and, at the right, the agent's kind.
+// Open chats first by newest activity; working chats in a collapsed
+// "Working" shelf, settled ones in "Settled", both at the bottom. Read and
+// working rows recede (17.3). Pure, tested in Node.
+
+// The status a row shows in place of its time (17.3), by our statuses.
+const WORDS = {
+  connecting: 'Connecting',
+  reconnecting: 'Reconnecting',
+  offline: 'Offline',
+  approval: 'Approval',
+  answer: 'Input',
+  setup: 'Setting up',
+  working: 'Working',
+  limited: 'Limited',
+  failed: 'Failed',
+  unread: 'Done',
+}
+const NEEDS_YOU = new Set(['approval', 'answer', 'failed'])
+const ATTENTION = { quarantined: 'The machine is quarantined until an admin verifies it.', not_ready: 'The machine is not ready for chat.', not_sent: 'A message was not sent.' }
+const CONNECTION = { connecting: 'connecting', reconnecting: 'reconnecting', unreachable: 'offline' }
+const APPROVE_TIP = {
+  confirm: 'Needs approval. To approve from this device, Confirm it is you.',
+  enrol: 'Needs approval. This device is not enrolled to approve.',
+  paused: 'Needs approval. Approvals are paused until an admin verifies a machine.',
+  other_device: 'Needs approval. Approve from an enrolled device.',
+}
+
+/**
+ * The status of one chat, from the hub's thread (the shell's Thread) and this
+ * page's connection; true to the hub, never guessed. Which field drives each:
+ *   connecting / reconnecting / offline  this page's chat connection (connection.js phase);
+ *   offline                              thread.offline, or the machine offline in shell.machines
+ *                                        (an idle agent the hub closed, status 'stopped', is not a status:
+ *                                        the row keeps its age, or Done if unread);
+ *   approval / input                     thread.status 'waiting' + pendingKind (approval|plan / question);
+ *   setting up                           thread.status 'starting' (thread.phase says which step);
+ *   working                              thread.status 'running' | 'stopping', elapsed from
+ *                                        thread.activeRunStartedAt (ticked here, one frame per change);
+ *                                        thread.queued in the tooltip;
+ *   limited                              thread.status 'limited' (+ limitResetAt);
+ *   failed                               thread.status 'failed', only while there is news unseen;
+ *   done                                 idle (or stopped) with a result unseen (lastSeq past what was
+ *                                        seen), and thread.lastRunStatus 'completed' (when sent);
+ *   machine name                         thread.machineName (machineNameOf, liveState.js);
+ *   failed (attention)                   thread.attention {kind, text}, until the chat is opened.
+ * @returns {{status: string, tip: string}}
+ */
+export function chatStatus(t, { connection = 'open', machineOffline = false, isUnread = () => false, hasNew = () => false, approval = 'here', attentionSeen = () => false } = {}) {
+  const conn = CONNECTION[connection]
+  if (conn) return { status: conn, tip: conn === 'offline' ? 'Papaya cannot be reached.' : 'Papaya is reconnecting; the status is from before.' }
+  if (t.offline || machineOffline) return { status: 'offline', tip: 'The machine is offline.' }
+  // The hub's attention (quarantined | not_ready | not_sent): Failed's colour,
+  // its words as the tooltip, until the chat is opened.
+  if (t.attention?.kind && !attentionSeen(t)) return { status: 'failed', tip: t.attention.text || ATTENTION[t.attention.kind] || 'Needs a look.' }
+  if (t.status === 'waiting') {
+    if (t.pendingKind === 'question') return { status: 'answer', tip: 'Needs an answer.' }
+    return { status: 'approval', tip: approval === 'here' ? 'Needs approval.' : (APPROVE_TIP[approval] ?? APPROVE_TIP.other_device) }
+  }
+  const waiting = t.queuedCount
+  const queued = waiting ? ` ${waiting} queued.` : ''
+  if (t.status === 'starting') return { status: 'setup', tip: `Setting up${t.phase ? `: ${t.phase}` : ''}.${queued}` }
+  if (t.status === 'running' || t.status === 'stopping') return { status: 'working', tip: `${t.status === 'stopping' ? 'Stopping' : 'Working'}.${queued}` }
+  if (t.status === 'limited') return { status: 'limited', tip: 'Usage limit reached.' }
+  if (t.status === 'failed') return hasNew(t) ? { status: 'failed', tip: t.lastError || 'The last run failed.' } : { status: 'idle', tip: '' }
+  if (isUnread(t) && (!t.lastRunStatus || t.lastRunStatus === 'completed')) return { status: 'unread', tip: 'A new result.' }
+  return { status: 'idle', tip: '' }
+}
+
+/** "24m", "2h", "1d" (at least "1m"). */
+export function age(ms, now = Date.now()) {
+  const m = Math.max(1, Math.round((now - ms) / 60000))
+  if (m < 60) return `${m}m`
+  const h = Math.round(m / 60)
+  if (h < 24) return `${h}h`
+  return `${Math.round(h / 24)}d`
+}
+
+/** Two letters for a badge ("hp-prodesk" → "HP", "notes app" → "NA", "~" → "~"). */
+export function badge(name) {
+  if (name === '~') return '~'
+  const parts = String(name || '').split(/[^a-zA-Z0-9]+/).filter(Boolean)
+  if (!parts.length) return '··'
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase()
+  return (parts[0][0] + parts[1][0]).toUpperCase()
+}
+
+/** A folder with the account's home shortened to ~. */
+export function shortFolder(cwd, user = '') {
+  const c = String(cwd || '')
+  if (!c) return ''
+  for (const home of [user === 'root' ? '/root' : '', user ? `/home/${user}` : '', user ? `/Users/${user}` : ''].filter(Boolean)) {
+    if (c === home) return '~'
+    if (c.startsWith(`${home}/`)) return `~${c.slice(home.length)}`
+  }
+  return c
+}
+
+/** The project a chat is in: its folder's last part ("~" for the home folder). */
+export function projectOf(cwd, user = '') {
+  const short = shortFolder(cwd, user)
+  if (!short || short === '~') return short ? '~' : ''
+  const parts = short.split('/').filter(Boolean)
+  return parts[parts.length - 1] || short
+}
+
+const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+
+/** The title of a chat: its name, the hub's title, or "New chat" with its time. */
+export function chatTitle(t) {
+  return t.name || t.title || `New chat · ${clock(t.createdAt || t.updatedAt || Date.now())}`
+}
+
+/** Whether a row matches a search (title, project, machine, folder). */
+const matches = (row, q) => !q || [row.title, row.project, row.machine, row.folder].some((v) => String(v).toLowerCase().includes(q))
+
+/**
+ * @param {{threads: object[], machines?: object[]}} shell
+ * @param {{isUnread?: (t: object) => boolean, machineName?: (t: object) => string, now?: number, query?: string, selected?: string}} [o]
+ *   selected: the chat shown, which stays in the list while it works
+ *   machineName: the name a thread's machine goes by ('' when unknown: never the identity key)
+ * @returns {{rows: object[], working: object[], settled: object[]}}
+ */
+export function buildNav(shell, { isUnread = () => false, hasNew = () => false, attentionSeen = () => false, machineName = () => '', now = Date.now(), query = '', selected = '', connection = 'open', approval = 'here' } = {}) {
+  const threads = (Array.isArray(shell?.threads) ? shell.threads : []).filter((t) => !t.archivedAt && !t.parentId)
+  const offline = new Set((shell?.machines ?? []).filter((m) => m.online === false).map((m) => m.name))
+  const q = query.trim().toLowerCase()
+  const toRow = (t) => {
+    const machine = machineName(t) || ''
+    const { status, tip } = chatStatus(t, { connection, machineOffline: !!machine && offline.has(machine), isUnread, hasNew, approval, attentionSeen: (x) => x.id === selected || attentionSeen(x) })
+    const project = projectOf(t.cwd, t.sshUser)
+    const running = status === 'working' || status === 'setup'
+    return {
+      id: t.id,
+      project,
+      badge: project && project !== '~' ? badge(project) : '',
+      machine,
+      title: chatTitle(t),
+      name: t.name || '',
+      status,
+      word: WORDS[status] || '',
+      tip,
+      // Elapsed time after Working / Setting up, when the hub says when the run started.
+      since: running && Number.isFinite(t.activeRunStartedAt) ? t.activeRunStartedAt : 0,
+      age: age(t.updatedAt || t.createdAt || now, now),
+      needsYou: NEEDS_YOU.has(status),
+      // Read and running rows recede; the open row and rows that need the person never do (17.3).
+      recede: t.id !== selected && (status === 'idle' || running || status === 'offline' || status === 'connecting' || status === 'reconnecting'),
+      dim: t.id !== selected && running,
+      folder: shortFolder(t.cwd, t.sshUser),
+      kind: t.agent || 'claude',
+      updatedAt: t.updatedAt ?? 0,
+      settled: !!t.settledAt,
+    }
+  }
+  const newest = (a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? -1 : 1)
+  const all = threads.map(toRow).filter((r) => matches(r, q))
+  const isWorking = (r) => r.status === 'working' || r.status === 'setup'
+  return {
+    rows: all.filter((r) => !r.settled && (!isWorking(r) || r.id === selected)).sort(newest),
+    working: all.filter((r) => !r.settled && isWorking(r) && r.id !== selected).sort(newest),
+    settled: all.filter((r) => r.settled).sort(newest),
+    needsYou: all.filter((r) => r.needsYou).length,
+  }
+}
+
+/** "2m 14s", "1h 3m" for an elapsed time. */
+export function elapsed(ms) {
+  const s = Math.max(0, Math.floor(ms / 1000))
+  if (s < 60) return `${s}s`
+  const m = Math.floor(s / 60)
+  if (m < 60) return `${m}m ${s % 60}s`
+  return `${Math.floor(m / 60)}h ${m % 60}m`
+}
