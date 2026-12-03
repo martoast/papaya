@@ -198,6 +198,18 @@ export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.nam
     toThread(id, { type: 'thread.closed', threadId: id, code: 'not_found' })
   }
 
+  // Drops every socket and holds new ones silent: the page shows reconnecting
+  // until release() (which drops the held ones so they come back for real).
+  hub.held = []
+  hub.hold = () => {
+    hub.holding = true
+    for (const ws of [...hub.sockets]) ws.close()
+  }
+  hub.release = () => {
+    hub.holding = false
+    for (const ws of hub.held.splice(0)) ws.close()
+  }
+
   // A new hello on every open socket (as the hub sends when a device's state changes).
   hub.sendHello = (caps) => {
     hub.hello = { ...hub.hello, ...caps }
@@ -264,6 +276,11 @@ export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.nam
     hub.sockets.add(ws)
     ws.onClose(() => hub.sockets.delete(ws))
     hub.helloCount++
+    // Held (a test keeps the page reconnecting): no hello until released.
+    if (hub.holding) {
+      hub.held.push(ws)
+      return
+    }
     ws.send(JSON.stringify({ type: 'hello', capabilities: hub.hello }))
     ws.onMessage(async (data) => {
       const cmd = JSON.parse(String(data))

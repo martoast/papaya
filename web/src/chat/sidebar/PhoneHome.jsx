@@ -60,6 +60,7 @@ function Slot({ row, now }) {
     <span class="ph-status" data-status={row.status} title={row.tip || undefined}>
       {STATUS_ICON[row.status] ?? null}
       {working ? null : <span>{row.word}</span>}
+      {row.note ? <span class="ph-note" data-pending={row.pending || undefined}>· {row.note}</span> : null}
       {row.since ? <span class="ph-timer">{elapsed(now - row.since)}</span> : null}
     </span>
   )
@@ -186,7 +187,7 @@ function PhoneRow({ row, now, onOpen, act, openRow, setOpenRow, onMenu, renaming
         ref={body}
         data-status={row.status}
         data-recede={receding ? 'true' : undefined}
-        aria-label={`${row.title}${row.word ? `, ${row.word}` : ''}`}
+        aria-label={row.spoken || `${row.title}${row.word ? `, ${row.word}` : ''}`}
         aria-haspopup="menu"
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}

@@ -105,10 +105,11 @@ test('one chat through every status: the slot says it, with its icon, elapsed ti
   hub.patch('t_walk', { status: 'stopped' })
   await expectSlot(page, { age: '1m' })
 
-  // 11. Offline: muted, overrides the rest.
+  // 11. Offline: the state, with the approval it was waiting for kept beside it (Sol).
   hub.patch('t_walk', { status: 'waiting', pendingKind: 'approval', offline: true })
   await expectSlot(page, { word: 'Offline' })
-  await expect(slot(page)).toHaveAttribute('title', 'The machine is offline.')
+  await expect(slot(page)).toHaveAttribute('title', 'The machine is offline. It was waiting for approval.')
+  await expect(slot(page)).toContainText('· Approval')
 
   // 12. Back: what the hub says now.
   hub.patch('t_walk', { offline: undefined })

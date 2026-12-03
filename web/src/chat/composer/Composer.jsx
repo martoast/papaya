@@ -53,7 +53,21 @@ function AttachmentStrip({ items, onRemove, onRetry, onAgain }) {
     <ul class="chat-attach-strip" aria-label="Attachments">
       {items.map((a) => (
         <li key={a.key} class="chat-attach-tile" data-status={a.status} data-kind={a.kind} title={a.error || a.name}>
-          {a.preview ? <img class="chat-attach-thumb" src={a.preview} alt="" /> : <span class="chat-attach-file" aria-hidden="true">{(a.name.split('.').pop() || 'file').slice(0, 4).toUpperCase()}</span>}
+          {a.preview ? (
+            <img
+              class="chat-attach-thumb"
+              src={a.preview}
+              alt=""
+              // A picture this browser cannot draw (a HEIC on a desktop): its kind instead of a broken image.
+              onError={(e) => {
+                e.currentTarget.hidden = true
+                e.currentTarget.nextElementSibling?.removeAttribute('hidden')
+              }}
+            />
+          ) : null}
+          <span class="chat-attach-file" aria-hidden="true" hidden={a.preview ? true : undefined}>
+            {(a.name.split('.').pop() || 'file').slice(0, 4).toUpperCase()}
+          </span>
           <span class="chat-sr">{a.name}</span>
           {a.error === FILES_OFF ? <span class="chat-attach-note">Not supported yet</span> : null}
           {a.status === 'failed' && !a.retryable && a.error !== FILES_OFF ? (
@@ -275,6 +289,18 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
     if (refused.length || off) setError([...refused, ...(off ? [FILES_OFF + ' Remove the file to send.'] : [])].join(' '))
   }
   const [error, setError] = useState('')
+  // A refused upload says why where a finger can read it (a tile's tooltip cannot be).
+  const failedSeen = useRef(new Set())
+  useEffect(() => {
+    const fresh = attached.filter((a) => a.status === 'failed' && a.error && a.error !== FILES_OFF && !failedSeen.current.has(a.key))
+    for (const a of attached) if (a.status !== 'failed') failedSeen.current.delete(a.key)
+    if (!fresh.length) return
+    for (const a of fresh) failedSeen.current.add(a.key)
+    // Every one that failed, not only the newest (they settle one after another).
+    const failed = attached.filter((a) => a.status === 'failed' && a.error && a.error !== FILES_OFF)
+    const filesOff = attached.some((a) => a.error === FILES_OFF) ? [FILES_OFF + ' Remove the file to send.'] : []
+    setError([...failed.map((a) => `${a.name}: ${a.error}`), ...filesOff].join(' '))
+  }, [attached])
   const [stop, setStop] = useState(null) // { at, force, sent } while a stop is under way
   const [picking, setPicking] = useState({}) // field -> value waiting for its ack
   const area = useRef(null)
@@ -357,6 +383,7 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
   }, [threadId])
   // The chat's settings sheet on a phone: the model (by provider) and the mode.
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const settingsOpener = useRef(null) // focus goes back here when the sheet closes (Sol)
 
   useEffect(
     () =>
@@ -754,6 +781,7 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
               aria-label={`Model: ${modelLabel}. Chat settings`}
               aria-haspopup="dialog"
               disabled={!live}
+              ref={settingsOpener}
               onPointerDown={keepFocus}
               onClick={() => setSettingsOpen(true)}
             >
@@ -890,6 +918,7 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
               open={settingsOpen}
               onClose={() => setSettingsOpen(false)}
               title="Chat settings"
+              opener={settingsOpener}
               detent={0.7}
               action={{ label: 'Done', onSelect: () => setSettingsOpen(false) }}
             >

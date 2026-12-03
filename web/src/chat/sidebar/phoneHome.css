@@ -656,3 +656,12 @@
     backdrop-filter: none;
   }
 }
+/* A status's qualifier (Sol): "· paused", "· 2 queued"; a pending action kept through a reconnect in its own colour. */
+.ph-note {
+  margin-left: 3px;
+  color: var(--ph-muted);
+  font-weight: 500;
+}
+.ph-note[data-pending] {
+  color: var(--color-state-warn, #d29922);
+}
