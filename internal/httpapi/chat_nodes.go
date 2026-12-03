@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/martoast/papaya/internal/runner"
 	"github.com/martoast/papaya/internal/setup"
 	"github.com/martoast/papaya/internal/threads"
 	"github.com/martoast/papaya/internal/tsnode"
@@ -71,6 +72,9 @@ type HostIdentifier interface {
 // errNoIdentifier: the chat has no way to identify machines.
 var errNoIdentifier = errors.New("no way to identify machines (no tailnet node)")
 
+// errIdentifyUnderGate: an identification was asked with the gate held.
+var errIdentifyUnderGate = errors.New("a machine is never identified with the policy gate held")
+
 // identityCache holds what is not kept in the settings: the identities of a
 // Server with no settings file, and when each failed host may be tried
 // again.
@@ -79,6 +83,9 @@ type identityCache struct {
 	src   HostIdentifier
 	mem   map[string]setup.MachineID
 	retry map[string]time.Time
+	// inflight are the hosts being identified now: a caller that would
+	// identify one of them inline goes on without waiting for it.
+	inflight map[string]bool
 }
 
 func (c *Chat) identifier() HostIdentifier {
@@ -183,8 +190,8 @@ type verifyMode int
 
 const (
 	// verifyNew identifies only a host with no record, at most once per
-	// verifyRetry while it fails. It never changes a record, so it can run
-	// anywhere (under the gate too).
+	// verifyRetry while it fails. It never changes a record; it dials, so
+	// it never runs under the gate (identify refuses a marked context).
 	verifyNew verifyMode = iota
 	// verifyAgain identifies every host again: a record still answered the
 	// same way is refreshed; one answered differently is marked Changed
@@ -194,6 +201,12 @@ const (
 
 // identify asks the identifier about h.
 func (s *Server) identify(ctx context.Context, h string) (setup.MachineID, error) {
+	if runner.GateHeld(ctx) || readSideHeld(ctx) {
+		// Nothing dials while any side of the gate is held (hotfix 0.4.1):
+		// a dial takes seconds, and a waiting writer would stop every new
+		// reader behind it. A path that forgets fails here instead.
+		return setup.MachineID{}, errIdentifyUnderGate
+	}
 	src := s.chat.identifier()
 	if src == nil {
 		return setup.MachineID{}, errNoIdentifier
@@ -317,7 +330,18 @@ func (s *Server) verifyHost(ctx context.Context, h string, mode verifyMode) (set
 			return setup.MachineID{}, false
 		}
 	}
+	c.ids.mu.Lock()
+	if c.ids.inflight[h] {
+		// Another identification of h runs now; it records what it finds.
+		c.ids.mu.Unlock()
+		return old, c.trusted(h, old, had)
+	}
+	c.ids.inflight[h] = true
+	c.ids.mu.Unlock()
 	m, err := s.identify(ctx, h)
+	c.ids.mu.Lock()
+	delete(c.ids.inflight, h)
+	c.ids.mu.Unlock()
 	if err != nil {
 		c.ids.mu.Lock()
 		c.ids.retry[h] = now.Add(verifyRetry)
@@ -348,9 +372,8 @@ func (s *Server) verifyHost(ctx context.Context, h string, mode verifyMode) (set
 		return cur, false
 	case !had:
 		// The first record of h: created only if none appeared meanwhile. It
-		// may run under the read side (an authority build), so it does not
-		// take the write side; recMu orders it against every other writer,
-		// and no transition touches a host that has no record.
+		// does not take the write side; recMu orders it against every other
+		// writer, and no transition touches a host that has no record.
 		saved, err := s.saveRecordIf(h, &snap, m, true)
 		if err != nil {
 			log.Printf("chat: record the identity of %s: %v", h, err)
@@ -360,6 +383,9 @@ func (s *Server) verifyHost(ctx context.Context, h string, mode verifyMode) (set
 			cur, ok := s.recordedID(h)
 			return cur, c.trusted(h, cur, ok)
 		}
+		// Callers no longer identify inline under the gate, so an open
+		// socket may have said paused for want of this record: tell them.
+		c.verifyFlipped.Store(true)
 	case old.Changed:
 		// Quarantined: only an admin's acceptance leaves it, whatever this
 		// answer says.
@@ -501,11 +527,38 @@ func (c *Chat) latched() bool {
 
 // approvalsHeld reports whether approvals are off install-wide for a reason
 // kept in memory: the fail-closed latch holds a host, or a machine loaded
-// from disk at start is not yet verified in this run.
+// from disk at start is not yet verified in this run. Only machines chat may
+// run on count (chatScope, chat_restart.go); a special latch key (one
+// beginning with "!") always does.
 func (c *Chat) approvalsHeld() bool {
+	latched, pending := c.heldHosts()
+	return len(latched) > 0 || len(pending) > 0
+}
+
+// heldHosts are the hosts that hold approvals off install-wide now: those
+// held by the fail-closed latch (special keys included) and those still
+// pending their start-up verification, each among the machines chat may run
+// on now. Sorted.
+func (c *Chat) heldHosts() (latched, pending []string) {
+	var scope map[string]bool
+	if s := c.srv.Load(); s != nil {
+		scope = s.chatScope()
+	}
 	c.latchMu.Lock()
 	defer c.latchMu.Unlock()
-	return len(c.latch) > 0 || len(c.startPending) > 0
+	for h := range c.latch {
+		if strings.HasPrefix(h, "!") || scope[h] {
+			latched = append(latched, h)
+		}
+	}
+	for h := range c.startPending {
+		if scope[h] {
+			pending = append(pending, h)
+		}
+	}
+	slices.Sort(latched)
+	slices.Sort(pending)
+	return latched, pending
 }
 
 // MachineStatus is one configured machine and its identity, as
@@ -519,8 +572,8 @@ type MachineStatus struct {
 }
 
 // VerifyMachines applies the operator's queued requests (chat_restart.go),
-// then identifies every configured machine again, now, and reports each
-// one's identity. A machine that cannot be identified keeps the identity it
+// then identifies every configured machine chat may run on again, now, and
+// reports each one's identity. A machine that cannot be identified keeps the identity it
 // last proved in this run, or stays unverified or quarantined; one that
 // answers differently is quarantined (a policy change). When the pass made
 // any machine trusted that was not, every open socket is told at once.
@@ -528,12 +581,10 @@ func (s *Server) VerifyMachines(ctx context.Context) []MachineStatus {
 	c := s.chat
 	applied := s.applyOperatorRequests(ctx)
 	s.prunePending()
-	hosts, _ := s.sessionMachines()
+	hosts := s.scopeHosts()
 	out := make([]MachineStatus, 0, len(hosts))
-	for _, h := range uniq(hosts) {
-		if isTargetKey(h) {
-			continue // a thread's target: an identity, not a host to dial
-		}
+	for _, h := range hosts {
+		// Only machines chat may run on are dialled (chat_restart.go).
 		m, ok := s.verifyHost(ctx, h, verifyAgain)
 		out = append(out, MachineStatus{Host: h, Verified: ok, Changed: m.Changed, NodeID: m.NodeID, NotTailnet: m.NotTailnet})
 	}
@@ -657,6 +708,7 @@ func (s *Server) machineStanding(ctx context.Context, f connFacts, throughQuaran
 	if !complete {
 		paused = true
 	}
+	scope := s.chatScope()
 	for _, h := range uniq(hosts) {
 		if isTargetKey(h) {
 			// A thread's execution target is a verified identity already.
@@ -665,7 +717,17 @@ func (s *Server) machineStanding(ctx context.Context, f connFacts, throughQuaran
 			}
 			continue
 		}
-		m, ok := s.identityOf(ctx, h)
+		if !scope[h] {
+			// A machine chat may not run on (chat_restart.go): never dialled
+			// by chat and no bearing on the pause. It still runs work (a
+			// terminal), so a node it was ever recorded as, verified in this
+			// run or not, is a worker: the safe direction.
+			if m, had := s.recordedID(h); had && m.NodeID != "" && m.NodeID == f.node {
+				worker = true
+			}
+			continue
+		}
+		m, ok := s.recordedStanding(h)
 		if !ok && !(throughQuarantine && (m.Changed || s.chat.isLatched(h))) {
 			paused = true
 		}
@@ -674,6 +736,23 @@ func (s *Server) machineStanding(ctx context.Context, f connFacts, throughQuaran
 		}
 	}
 	return paused, worker
+}
+
+// recordedStanding is identityOf from what is recorded, with no
+// identification: it runs under the gate (an authority build), where nothing
+// may dial (hotfix 0.4.1). A host that is not trusted (no record, or a record
+// not confirmed in this run) asks the verifier for a pass, which identifies
+// it outside the gate; ok is false until it has.
+func (s *Server) recordedStanding(h string) (setup.MachineID, bool) {
+	c := s.chat
+	m, had := s.recordedID(h)
+	if c.trusted(h, m, had) {
+		return m, true
+	}
+	if !c.isLatched(h) && !(had && m.Changed) && !c.waitingRetry(h) {
+		c.kickVerifier()
+	}
+	return m, false
 }
 
 // sessionMachines lists, by their most precise name, the machines Papaya runs
@@ -782,8 +861,20 @@ func (s *Server) canonicalTarget(ctx context.Context, host string) (string, setu
 	if st := s.store(); st != nil {
 		machines := st.Get().Machines
 		slices.SortFunc(machines, func(a, b setup.Machine) int { return cmp.Compare(a.Name, b.Name) })
+		scope := s.chatScope()
 		for _, sm := range machines {
-			id, ok := s.identityOf(ctx, preciseName(sm.Name, sm.FQDN))
+			name := preciseName(sm.Name, sm.FQDN)
+			if !scope[name] {
+				// A machine chat may not run on is never identified for
+				// chat (chat_restart.go): its record names its node only
+				// when it is trusted in this run; otherwise it is passed
+				// over, and an offline one refuses nothing here.
+				if id, had := s.recordedID(name); s.chat.trusted(name, id, had) && id.NodeID == m.NodeID {
+					return sm.Name, m, nil
+				}
+				continue
+			}
+			id, ok := s.identityOf(ctx, name)
 			if !ok {
 				return "", m, errQuarantined{sm.Name}
 			}

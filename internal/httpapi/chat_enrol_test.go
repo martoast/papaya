@@ -116,6 +116,7 @@ func TestEnrolmentRefusalsCarryACode(t *testing.T) {
 func TestEnrolmentAndRemovalReachTheDevicesSocketsAtOnce(t *testing.T) {
 	f := newChatFix(t, fixOpts{})
 	laptop := ident{root, "nLaptop", "laptop"}
+	f.identifiedFirst()
 	w := f.dial(laptop, dialOpts{})
 	require.Equal(t, agent.ApprovalEnrol, w.hello.Capabilities.Approval)
 	require.Equal(t, agent.ApprovalOtherDevice, f.approval(alicePhone, ""), "a member cannot enrol")

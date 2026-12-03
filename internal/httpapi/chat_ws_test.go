@@ -118,6 +118,7 @@ func TestAnotherOwnersIDsAnswerAsMissing(t *testing.T) {
 
 func TestTheSocketDecodesStrictlyAndStaysUsable(t *testing.T) {
 	f := newChatFix(t, fixOpts{})
+	f.identifiedFirst()
 	w := f.dial(rootPhone, dialOpts{})
 
 	w.send(`{"type":"message.send","clientId":"c1","threadId":"t","text":"x","bogus":1}`)
@@ -256,6 +257,7 @@ func TestAtMost32ThreadSubscriptions(t *testing.T) {
 		f.putThread(agent.Thread{ID: fmt.Sprintf("t-%02d", i), Owner: root, Machine: "box", SSHUser: "dev", Cwd: "/w",
 			Agent: agent.KindClaude, PermMode: agent.ModeAuto, Status: agent.ThreadIdle})
 	}
+	f.identifiedFirst()
 	w := f.dial(rootPhone, dialOpts{})
 	for i := range 32 {
 		w.send(map[string]any{"type": agent.CmdThreadSubscribe, "threadId": fmt.Sprintf("t-%02d", i)})
@@ -304,6 +306,7 @@ func TestASlowSocketIsDroppedWithItsSubscriptions(t *testing.T) {
 		f.putThread(agent.Thread{ID: fmt.Sprintf("t-%02d", i), Owner: root, Title: title, Machine: "box", SSHUser: "dev",
 			Cwd: "/w", Agent: agent.KindClaude, PermMode: agent.ModeAuto, Status: agent.ThreadIdle})
 	}
+	f.identifiedFirst()
 	w := f.dial(rootPhone, dialOpts{rcvBuf: 4096})
 	w.send(map[string]any{"type": agent.CmdThreadSubscribe, "threadId": "t-00"})
 	require.Equal(t, agent.FrameThreadSnapshot, w.next().Type)

@@ -125,6 +125,9 @@ type Chat struct {
 	// claims is the journal of account claims not yet followed by their
 	// thread (chat_claims.go).
 	claims claimJournal
+	// firstBusy: a background first identification runs
+	// (identifyFirstLater).
+	firstBusy atomic.Bool
 	// The verifier: started once, kicked when the machines change.
 	verifyOnce sync.Once
 	kick       chan struct{}
@@ -384,6 +387,7 @@ func NewChat(o ChatOptions) *Chat {
 	c.ids.src = o.Identify
 	c.ids.mem = map[string]setup.MachineID{}
 	c.ids.retry = map[string]time.Time{}
+	c.ids.inflight = map[string]bool{}
 	c.claims.path = claimJournalPath(o.StateDir)
 	// A quarantine a previous process could not record in the settings but
 	// did mark beside them holds again, before anything can be asked

@@ -184,16 +184,29 @@ type fakeIdentify struct {
 	fail       map[string]bool
 	calls      map[string]int
 	holds      map[string]*identifyHold
+	hangs      map[string]*identifyHang
 	// endpointCalls counts the checks of established connections.
 	endpointCalls int
 }
 
-func (f *fakeIdentify) IdentifyHost(_ context.Context, host string) (tsnode.HostIdentity, error) {
+func (f *fakeIdentify) IdentifyHost(ctx context.Context, host string) (tsnode.HostIdentity, error) {
 	f.mu.Lock()
 	f.calls[host]++
 	h := f.holds[host]
 	delete(f.holds, host)
+	hg := f.hangs[host]
 	f.mu.Unlock()
+	if hg != nil {
+		// Offline: every identification waits until its deadline (or the
+		// test ends the hang), as a dial of an unreachable host does.
+		hg.once.Do(func() { close(hg.entered) })
+		select {
+		case <-ctx.Done():
+			return tsnode.HostIdentity{}, fmt.Errorf("dial %s: %w", host, ctx.Err())
+		case <-hg.release:
+			return tsnode.HostIdentity{}, fmt.Errorf("dial %s: no route", host)
+		}
+	}
 	if h != nil {
 		// Held: the answer is what the host says once the test releases it.
 		close(h.entered)
@@ -222,6 +235,30 @@ func (f *fakeIdentify) hold(t *testing.T, host string) (entered <-chan struct{},
 	f.holds[host] = h
 	f.mu.Unlock()
 	rel := func() { h.once.Do(func() { close(h.release) }) }
+	t.Cleanup(rel)
+	return h.entered, rel
+}
+
+// identifyHang makes every identification of one host hang.
+type identifyHang struct {
+	entered, release chan struct{}
+	once, rel        sync.Once
+}
+
+// hang makes every identification of host wait until its context ends (an
+// unreachable machine: each dial waits for its timeout), then fail. entered
+// is closed when the first one is waiting; release ends the hang for good
+// (also at the end of the test), every waiting and later identification
+// then failing at once.
+func (f *fakeIdentify) hang(t *testing.T, host string) (entered <-chan struct{}, release func()) {
+	h := &identifyHang{entered: make(chan struct{}), release: make(chan struct{})}
+	f.mu.Lock()
+	if f.hangs == nil {
+		f.hangs = map[string]*identifyHang{}
+	}
+	f.hangs[host] = h
+	f.mu.Unlock()
+	rel := func() { h.rel.Do(func() { close(h.release) }) }
 	t.Cleanup(rel)
 	return h.entered, rel
 }
