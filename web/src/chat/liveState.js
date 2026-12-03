@@ -2,12 +2,14 @@
 // for a thread, the open chat tabs remembered in this browser, and the threads
 // offered under +. Pure, so it is tested in Node.
 
+import { threadMachineName, hasMachineKey } from './machineName.js'
+
 /** The chat tab's id for a thread: one tab per thread on a page. */
 export const tabIdFor = (threadId) => `chat:${threadId}`
 
 // A thread's machine is its verified identity key (node:…), which says
 // nothing to a person; the name it was started on is kept when known.
-const machineLabel = (thread, name) => name || (String(thread.machine || '').startsWith('node:') ? '' : thread.machine || '')
+const machineLabel = (thread, name) => name || threadMachineName(thread)
 
 /** The session object of a chat tab for a thread (tabs.js). */
 export function sessionFor(thread, machineName = '') {
@@ -104,9 +106,8 @@ export function rememberThreadMachine(threadId, name, storage = globalThis.local
  */
 export function machineNameOf(thread, storage = globalThis.localStorage) {
   if (!thread) return ''
-  if (typeof thread.machineName === 'string' && thread.machineName) return thread.machineName
+  if (threadMachineName(thread)) return threadMachineName(thread)
   const remembered = readMachines(storage)[thread.id]
-  if (typeof remembered === 'string' && remembered) return remembered
-  const m = String(thread.machine || '')
-  return m && !m.startsWith('node:') ? m : ''
+  if (typeof remembered === 'string' && remembered && !hasMachineKey(remembered)) return remembered
+  return ''
 }

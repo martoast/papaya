@@ -219,52 +219,45 @@
   opacity: 0.9;
 }
 
-/* Phone layout (<= 640px): single compact rounded pill like T3 hero phone:
-   [+ attach] [growing textarea] [compact model] [round send/stop] */
+/* Phone layout (<= 640px), as T3's phone composer: the text field is the
+   full-width first row; the controls (+, model, mode, mic, send) are a
+   second row beneath it. The mode stays (compact): a phone can choose it,
+   with the same "needs …" marking in its list. */
 @media (max-width: 640px) {
   .chat .chat-composer-area {
     padding: 0 0.75rem max(0.625rem, env(safe-area-inset-bottom));
   }
 
   .chat .chat-composer {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    align-items: end;
-    gap: 0.25rem;
-    padding: 0.25rem 0.375rem;
-    border-radius: 1.5rem;
+    border-radius: 1.25rem;
   }
 
   .chat .chat-composer .chat-input {
-    grid-column: 2;
-    grid-row: 1;
+    width: 100%;
     min-height: 2.75rem;
-    padding: 0.5625rem 0.25rem;
-    font-size: 16px;
+    padding: 0.625rem 0.875rem 0.25rem;
+    font-size: 16px; /* no zoom on focus in iOS Safari */
+  }
+
+  .chat .chat-composer .chat-input::placeholder {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .chat .chat-composer .chat-full-need {
-    grid-column: 1 / -1;
-    grid-row: 2;
-    padding: 0.375rem 0.5rem;
+    padding: 0.375rem 0.75rem;
   }
 
   .chat .chat-composer-bar {
-    display: contents;
-  }
-
-  .chat .chat-composer-left {
-    grid-column: 1;
-    grid-row: 1;
-    align-self: end;
+    gap: 0.25rem;
+    padding: 0 0.375rem 0.375rem;
   }
 
   .chat .chat-composer-right {
-    grid-column: 3;
-    grid-row: 1;
-    align-self: end;
     gap: 0.125rem;
-    margin-left: 0;
+    flex: 1 1 auto;
+    justify-content: flex-end;
   }
 
   .chat .chat-attach-clip {
@@ -275,18 +268,22 @@
     display: inline-flex;
   }
 
-  .chat .chat-pick-mode-wrap {
-    display: none;
+  .chat .chat-pick {
+    min-width: 0;
+    flex: 0 1 auto;
   }
 
   .chat .chat-voice-wave {
     width: 32px;
   }
 
-  .chat .chat-pick .chat-pick-model {
-    max-width: 5.5rem;
+  .chat .chat-pick .chat-pick-model,
+  .chat .chat-pick .chat-pick-mode {
+    max-width: 5.25rem;
+    min-width: 0;
     padding-left: 0.25rem;
     font-size: 12px;
+    text-overflow: ellipsis;
   }
 }
 

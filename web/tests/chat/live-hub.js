@@ -4,7 +4,7 @@
 // played through Playwright's routeWebSocket: hello, the shell, thread
 // snapshots, and a message that runs and streams its answer.
 
-export const HELLO = { commandStatus: true, planMode: false, steer: false, queueEdit: false, attachments: false, approveHere: true, approval: 'here', models: ['default', 'opus', 'sonnet', 'haiku'] }
+export const HELLO = { commandStatus: true, planMode: false, steer: false, queueEdit: false, attachments: false, approveHere: true, approval: 'here', deleteThread: true, models: ['default', 'opus', 'sonnet', 'haiku'] }
 
 const T0 = 1764655200000
 
@@ -25,7 +25,7 @@ export const HOSTS = [
   { name: 'laptop', fqdn: '', user: 'dev', online: false, known: true },
 ]
 
-export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.name, online: h.online })), hosts = HOSTS, threads = [], createAnswers = [], hello = HELLO, linkedTerminal = true, deleteAccepted = false } = {}) {
+export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.name, online: h.online })), hosts = HOSTS, threads = [], createAnswers = [], hello = HELLO, linkedTerminal = true, deleteAccepted = false, deleteOff = false } = {}) {
   const hub = { sessions: 0, helloCount: 0, threads: threads.map((t) => ({ ...t })), items: new Map(), runs: new Map(), creates: [], commands: [], sockets: new Set(), shellSeq: 1, hello }
   const json = (route, status, body) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
 
@@ -124,6 +124,8 @@ export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.nam
     hub.deletes.push(id)
     const at = hub.threads.findIndex((x) => x.id === id)
     if (at < 0) return json(route, 404, { error: 'not found' })
+    // Deleting switched off on the hub (a page that still offers it is told so).
+    if (deleteOff) return json(route, 403, { error: 'Deleting chats is switched off on this Papaya.', code: 'delete_off' })
     // Accepted, not finished (the machine's stop not yet confirmed): 202, and
     // the shell lists the thread with attention {kind: 'deleting'} until
     // hub.finishDelete(id).

@@ -204,16 +204,46 @@ export function RequestControls({ ui, request, takeDraft, approval = null, sessi
 }
 
 /** The card in the timeline for an approval, plan or question item. */
+const selectPinned = (s, t) => s.selectPendingRequest(t)
+
+// On a phone the request waiting for an answer is answered in the card pinned
+// above the composer (RequestBanner); in the timeline it is one line that
+// brings that card into view, not a second full card.
+const WAITING_WORDS = { approval: 'Waiting for approval', question: 'Waiting for your answer', plan: 'Plan waiting for review' }
+function jumpToPinned(from) {
+  const host = from.closest('.chat-host') ?? from.closest('.chat') ?? document
+  const banner = host.querySelector('.chat-banner-request')
+  if (!banner) return
+  banner.scrollIntoView({ block: 'nearest' })
+  const target = [...banner.querySelectorAll('button, [tabindex]')].find((b) => !b.disabled)
+  if (target) target.focus({ preventScroll: true })
+  else {
+    banner.tabIndex = -1
+    banner.focus({ preventScroll: true })
+  }
+}
+
 export function RequestCard({ entry, ctx }) {
   const p = entry.payload ?? {}
   const request = useRequest(ctx.store, ctx.threadId, p.requestId)
+  const pinnedRequest = useThreadValue(ctx.store, ctx.threadId, selectPinned)
   const ui = useRequestsUi(ctx.requestsUi)
   useSettle(ui, request)
   const pending = request ? request.status === 'pending' : entry.status === 'waiting' || entry.status === 'pending'
   const ended = request ? endedText(request, entry) : ''
   const kind = entry.type
+  // This request is the one pinned above the composer (answered there on a phone).
+  const pinned = pending && !!request && !!ui && request === pinnedRequest
   return (
-    <div class={`chat-card chat-${kind}`} data-pending={pending ? 'true' : undefined} data-request-status={request?.status}>
+    <>
+      {pinned ? (
+        <button type="button" class="chat-req-jump" onClick={(e) => jumpToPinned(e.currentTarget)}>
+          <span class="chat-req-jump-dot" aria-hidden="true" />
+          <span>{WAITING_WORDS[kind] ?? 'Waiting for you'}</span>
+          {kind === 'approval' && p.title ? <span class="chat-req-jump-what">· {str(p.title)}</span> : null}
+        </button>
+      ) : null}
+    <div class={`chat-card chat-${kind}`} data-pending={pending ? 'true' : undefined} data-pinned={pinned ? 'true' : undefined} data-request-status={request?.status}>
       {kind === 'plan' ? (
         <>
           <p class="chat-card-title">Plan</p>
@@ -250,6 +280,7 @@ export function RequestCard({ entry, ctx }) {
         </p>
       )}
     </div>
+    </>
   )
 }
 

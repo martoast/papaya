@@ -13,7 +13,7 @@
      "owner": "owner@example.com",
      "name": "Robin",
      "title": "Check the CSP question from Atlas",
-     "machine": "hub",
+     "machine": "hub", "machineName": "hub",
      "sshUser": "dev",
      "cwd": "/home/dev/projects/demo",
      "branch": "main",
@@ -63,7 +63,7 @@
         "kind": "agent",
         "name": "Atlas",
         "threadId": "t_demo2",
-        "machine": "workstation"
+        "machine": "workstation", "machineName": "workstation"
        },
        "expectReply": true
       },
@@ -130,7 +130,7 @@
       "owner": "owner@example.com",
       "name": "Robin",
       "title": "Check the CSP question from Atlas",
-      "machine": "hub",
+      "machine": "hub", "machineName": "hub",
       "sshUser": "dev",
       "cwd": "/home/dev/projects/demo",
       "branch": "main",
@@ -445,7 +445,7 @@
       "owner": "owner@example.com",
       "name": "Robin",
       "title": "Check the CSP question from Atlas",
-      "machine": "hub",
+      "machine": "hub", "machineName": "hub",
       "sshUser": "dev",
       "cwd": "/home/dev/projects/demo",
       "branch": "main",

@@ -9,6 +9,8 @@
 //   as well as colour; a working row or a read idle row recedes.
 // - A thread on an offline machine is marked offline.
 
+import { threadMachineName } from '../machineName.js'
+
 export const STATUS = {
   approval: { rank: 0, label: 'Needs approval', needsYou: true },
   answer: { rank: 1, label: 'Needs an answer', needsYou: true },
@@ -48,7 +50,7 @@ function row(t, { isUnread, offlineMachines }) {
     id: t.id,
     name: t.name || '',
     title: t.title || (t.name ? '' : 'New thread'),
-    machine: t.machine || '',
+    machine: threadMachineName(t),
     status,
     label: statusLabel(status, t),
     needsYou: STATUS[status].needsYou,
@@ -82,6 +84,8 @@ export function buildSidebar(shell, { showSettled = false, isUnread = () => fals
   const groups = order
     .map((name) => ({
       machine: name,
+      // The heading: the machine's name, never its key.
+      label: threadMachineName(shown.find((t) => t.machine === name)) || (/^(node|ssh):/.test(name) ? 'A machine' : name),
       online: !offlineMachines.has(name),
       rows: shown
         .filter((t) => t.machine === name)

@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { liveHub, threadOf } from './live-hub.js'
+import { liveHub, threadOf, HELLO } from './live-hub.js'
 
 // The sidebar's row menu (RowActions.jsx; 17-layout.md 17.3), against the
 // stand-in of the hub's thread.settle / thread.unsettle and DELETE
@@ -220,4 +220,45 @@ test('the chat\'s terminal off (capabilities.linkedTerminal absent): no Terminal
   await expect(view.locator('.chat-pane-term')).toBeHidden()
   expect(hub.sessionCalls.filter(([m, b]) => m === 'POST' && b.thread)).toEqual([])
   await expect(page.locator('#side [data-shelf="terminals"]').getByRole('button', { name: 'New terminal' })).toBeVisible()
+})
+
+test('deleting off on the hub (capabilities.deleteThread absent): no Delete in the menu or the swipe, the Delete key does nothing; Settle stays', async ({ page }) => {
+  const { deleteThread, ...hello } = HELLO
+  const hub = await liveHub(page, { threads: threads(), hello })
+  await page.goto('/')
+  await row(page, 'Alpha').click({ button: 'right' })
+  await expect(menu(page).getByRole('menuitem')).toHaveText(['Terminal', 'Rename', 'Settle', 'Mark unread'])
+  await page.keyboard.press('Escape')
+  await row(page, 'Alpha').focus()
+  await page.keyboard.press('Delete')
+  await page.keyboard.press('Backspace')
+  await page.waitForTimeout(300)
+  await expect(page.getByRole('alertdialog')).toHaveCount(0)
+  expect(hub.deletes).toEqual([])
+})
+
+test('a hub that refuses with delete_off: its words, the row stays', async ({ page }) => {
+  const hub = await liveHub(page, { threads: threads(), deleteOff: true })
+  await page.goto('/')
+  await row(page, 'Bravo').click({ button: 'right' })
+  await menu(page).getByRole('menuitem', { name: 'Delete' }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete' }).click()
+  await expect(page.locator('#side .nav-notice')).toContainText('Deleting chats is switched off on this Papaya.')
+  await expect(row(page, 'Bravo')).toBeVisible()
+  expect(hub.deletes).toEqual(['t_b'])
+})
+
+test.describe('phone, deleting off', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true })
+  test('a swipe offers Settle only', async ({ page }) => {
+    const { deleteThread, ...hello } = HELLO
+    await liveHub(page, { threads: threads(), hello })
+    await page.goto('/')
+    const r = await row(page, 'Bravo').boundingBox()
+    const y = r.y + r.height / 2
+    await row(page, 'Bravo').dispatchEvent('pointerdown', { pointerType: 'touch', clientX: r.x + r.width - 20, clientY: y, isPrimary: true })
+    await row(page, 'Bravo').dispatchEvent('pointermove', { pointerType: 'touch', clientX: r.x + r.width - 120, clientY: y + 2, isPrimary: true })
+    await row(page, 'Bravo').dispatchEvent('pointerup', { pointerType: 'touch', clientX: r.x + r.width - 120, clientY: y + 2, isPrimary: true })
+    await expect(page.locator('#side .nav-swipe').getByRole('button')).toHaveText(['Settle'])
+  })
 })

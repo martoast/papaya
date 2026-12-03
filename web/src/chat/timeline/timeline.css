@@ -85,6 +85,15 @@
   color: var(--chat-text);
 }
 
+/* A stopped text-only turn: the outcome alone, where the toggle's words sit. */
+.chat .chat-fold-plain .chat-fold-outcome {
+  display: inline-block;
+  padding: 0.25rem 0.5rem 0.25rem 1.25rem;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--chat-text-muted);
+}
+
 .chat .chat-group .chat-toggle,
 .chat .chat-work-line {
   align-items: center;

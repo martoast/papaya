@@ -149,4 +149,26 @@ test.describe('touch', () => {
     )
     expect(small).toBe(0)
   })
+
+  test('one card, not two: the waiting request is answered in the card above the composer; the timeline has one line that brings it into view', async ({ page }) => {
+    await open(page)
+    await expect.poll(() => waitingId(page)).toBe('a_1')
+    await page.addStyleTag({ content: '.chat-row { content-visibility: visible !important; }' })
+    const visibleCards = () => page.evaluate(() => [...document.querySelectorAll('.chat-card[data-pending="true"], .chat-banner-request')].filter((e) => e.getClientRects().length).length)
+    expect(await visibleCards()).toBe(1)
+    await expect(page.locator('.chat-banner-request')).toBeVisible()
+    const jump = page.locator('.chat-req-jump')
+    await expect(jump).toBeVisible()
+    await expect(jump).toContainText('Waiting for approval')
+    expect((await jump.boundingBox()).height).toBeGreaterThanOrEqual(44)
+    await jump.tap()
+    await expect.poll(() => page.evaluate(() => !!document.activeElement?.closest('.chat-banner-request'))).toBe(true)
+  })
+})
+
+test('desktop keeps the full card in the timeline (no jump line)', async ({ page }) => {
+  await open(page)
+  await expect.poll(() => waitingId(page)).toBe('a_1')
+  await expect(page.locator('.chat-req-jump')).toBeHidden()
+  await expect(page.locator('.chat-card[data-pending="true"]').first()).toBeVisible()
 })

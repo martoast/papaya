@@ -12,7 +12,9 @@ test('a chat tab is one per thread, named after it, on the machine name it was s
   assert.deepEqual(sessionFor({ id: 't_1', name: 'Echo', machine: 'node:abc', sshUser: 'dev' }, 'hub'), { id: 'chat:t_1', kind: 'chat', threadId: 't_1', name: 'Echo', host: 'hub', user: 'dev' })
   // The verified identity key says nothing to a person: not shown.
   assert.equal(sessionFor({ id: 't_1', machine: 'node:abc' }).host, 'chat')
-  assert.equal(sessionFor({ id: 't_1', machine: 'laptop' }).host, 'laptop')
+  // Only the hub's machineName names it; the machine field never does.
+  assert.equal(sessionFor({ id: 't_1', machine: 'laptop' }).host, 'chat')
+  assert.equal(sessionFor({ id: 't_1', machine: 'node:abc', machineName: 'laptop' }).host, 'laptop')
   assert.equal(sessionFor({ id: 't_1', title: 'Fix it' }).name, 'Fix it')
   assert.equal(sessionFor({ id: 't_1' }).name, 'Chat')
 })

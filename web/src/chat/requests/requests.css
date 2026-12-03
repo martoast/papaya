@@ -110,3 +110,43 @@
     font-size: 14px;
   }
 }
+
+/* The request pinned above the composer, on a phone (< 768 px): one line in
+   the timeline that brings the pinned card into view, not a second card. */
+.chat .chat-req-jump {
+  display: none;
+}
+@media (max-width: 767px) {
+  .chat .chat-card[data-pinned='true'] {
+    display: none;
+  }
+  .chat .chat-req-jump {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    max-width: 100%;
+    min-height: 44px;
+    padding: 0 0.75rem;
+    border: 1px solid rgb(210 153 34 / 0.45);
+    border-radius: 0.75rem;
+    background: rgb(210 153 34 / 0.08);
+    color: var(--chat-text);
+    font: inherit;
+    font-size: 14px;
+    text-align: left;
+    cursor: pointer;
+  }
+  .chat .chat-req-jump-dot {
+    flex-shrink: 0;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--chat-status-waiting, #d29922);
+  }
+  .chat .chat-req-jump-what {
+    overflow: hidden;
+    color: var(--chat-text-muted);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}

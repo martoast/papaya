@@ -14,7 +14,8 @@
 //   ("You stopped after 40 s", "Failed after 9 s"). Never folded: the final
 //   answer, errors, approvals and questions still pending, todo lists,
 //   notices, the checkpoint and compaction dividers. A steer starts a new
-//   part, folded on its own.
+//   part, folded on its own. A stopped or failed run keeps its line even
+//   when nothing folds under it (a text-only answer): count 0, not openable.
 // - While a run is active and nothing in it is live (streaming text, a
 //   running item, a pending request), a "Working for" row follows it.
 
@@ -189,7 +190,10 @@ function runRows(run, entries, ctx, out) {
       ;(neverFolds(e, k === answer) ? kept : hidden).push(e)
     })
     if (user) out.push({ kind: 'item', key: user.id, id: user.id, depth: 0 })
-    if (hidden.length) {
+    // A stopped or failed turn says so even when it was only text (nothing to
+    // fold): its line then has no steps to open.
+    const ended = last && finished && run.status !== 'completed'
+    if (hidden.length || ended) {
       const key = `f:${run?.id ?? 'none'}:${index}`
       const isOpen = open.has(key)
       out.push({

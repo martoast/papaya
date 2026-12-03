@@ -26,6 +26,8 @@ import { chatTitle } from '../sidebar/navModel.js'
 import { RequestBanner } from '../requests/RequestCard.jsx'
 import { ApprovalGate } from '../requests/ApprovalGate.jsx'
 import { VoiceButton } from './VoiceButton.jsx'
+import { modelName } from './modelName.js'
+import { threadMachineName } from '../machineName.js'
 import { insertTranscript } from './voiceInsert.js'
 
 export const FORCE_AFTER_MS = 10_000
@@ -58,7 +60,7 @@ const label = (m) => m.charAt(0).toUpperCase() + m.slice(1)
 /** The model picker's options: Default, the hello's models, and the thread's own model. */
 export function modelOptions(current, models = []) {
   const list = [['', 'Default'], ...models.map((m) => [m, label(m)])]
-  if (current && !list.some(([v]) => v === current)) list.splice(1, 0, [current, current])
+  if (current && !list.some(([v]) => v === current)) list.splice(1, 0, [current, modelName(current)])
   return list
 }
 
@@ -470,7 +472,7 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
       <div class="chat-banners">
         {offline ? (
           <p class="chat-banner chat-banner-muted" role="status">
-            {thread?.machine || 'The machine'} is offline. Messages wait until it is back.
+            {threadMachineName(thread) || 'The machine'} is offline. Messages wait until it is back.
           </p>
         ) : null}
         {notConnected ? (

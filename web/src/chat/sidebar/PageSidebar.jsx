@@ -137,20 +137,22 @@ const DELETE_TEXT = 'Delete this chat? Its history is removed. Files the agent w
 
 // The actions of a chat row (as T3's menu, 17.3): Terminal, Rename, Settle or
 // Unsettle, Mark unread, Delete; swipe: Settle and Delete.
+// Delete only when the hub has deleting on (act.del is null otherwise): no
+// menu item, no swipe button, no Delete key.
 function chatActions(row, act) {
   const settle = row.settled ? { id: 'unsettle', label: 'Unsettle', onSelect: () => act.unsettle(row) } : { id: 'settle', label: 'Settle', onSelect: () => act.settle(row) }
-  const del = { id: 'delete', label: 'Delete', danger: true, onSelect: () => act.del(row) }
+  const del = act.del ? { id: 'delete', label: 'Delete', danger: true, onSelect: () => act.del(row) } : null
   return {
     items: [
       ...(act.terminal ? [{ id: 'terminal', label: 'Terminal', onSelect: () => act.terminal(row) }] : []),
       { id: 'rename', label: 'Rename', onSelect: () => {} },
       settle,
       { id: 'unread', label: 'Mark unread', onSelect: () => act.markUnread(row) },
-      del,
+      ...(del ? [del] : []),
     ],
-    swipe: [settle, del],
+    swipe: del ? [settle, del] : [settle],
     rename: { value: row.name || '', onSave: (name) => act.rename(row, name) },
-    confirm: { text: DELETE_TEXT, action: 'Delete', onConfirm: () => act.del(row) },
+    confirm: del ? { text: DELETE_TEXT, action: 'Delete', onConfirm: () => act.del(row) } : null,
   }
 }
 
@@ -201,7 +203,7 @@ function ChatRow({ row, selected, onOpen, now, act }) {
         >
           <span class="nav-line nav-line-1">
             <span class="nav-project">
-              {row.project ? (
+              {row.badge ? (
                 <span class="nav-badge" aria-hidden="true">
                   {row.badge}
                 </span>
@@ -233,9 +235,13 @@ function SlimRow({ row, selected, onOpen, act }) {
     <RowActions label={row.title} {...a}>
       {(rowProps) => (
         <button type="button" class="nav-slim" aria-current={selected ? 'page' : undefined} onClick={() => onOpen(row.id)} {...rowProps}>
-          <span class="nav-badge nav-badge-slim" aria-hidden="true">
-            {row.badge}
-          </span>
+          {row.badge ? (
+            <span class="nav-badge nav-badge-slim" aria-hidden="true">
+              {row.badge}
+            </span>
+          ) : (
+            <span class="nav-badge-slim nav-badge-none" aria-hidden="true" />
+          )}
           <span class="nav-slim-title">{row.title}</span>
           <StatusSlot row={row} now={Date.now()} />
         </button>
@@ -325,7 +331,7 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
     settle: (row) => tried(actions.settle?.(row.id), () => say(`Settled “${row.title}”.`, () => tried(actions.unsettle?.(row.id), () => setNotice(null)))),
     unsettle: (row) => tried(actions.unsettle?.(row.id)),
     markUnread: (row) => actions.markUnread?.(row.id),
-    del: (row) => tried(actions.del?.(row.id), (r) => say(r?.pending ? `Deleting “${row.title}”${r.machine ? ` · waiting for ${r.machine}` : ''}.` : `Deleted “${row.title}”.`)),
+    del: actions.canDelete?.() === true ? (row) => tried(actions.del?.(row.id), (r) => say(r?.pending ? `Deleting “${row.title}”${r.machine ? ` · waiting for ${r.machine}` : ''}.` : `Deleted “${row.title}”.`)) : null,
     terminal: actions.terminal ? (row) => actions.terminal(row.id) : null,
   }
   const now = Date.now()
