@@ -209,3 +209,5 @@ Main is live on the [reduced release](switch-tonight.md#main-switch-outcome) bui
 [Hotfix continuation `54fc9b6`](hotfix-0.4.1-54fc9b6.md) needs changes for 0.4.2. Hold persistent transcript cache and hidden-page auto-answer. The earlier policy gate findings remain open. Terminal mouse targeting and theme startup changes have no blocking finding by inspection.
 
 [Inline attachments `5ebe9a9`](chat-attach-5ebe9a9.md) needs changes. Machine-side transfer and lease blockers are closed. Keep activation off pending bounded download handoff, rollback proof, and real agent/browser evidence.
+
+[Runner hotfix slice through `9534efb`](hotfix-0.4.1-9534efb.md) needs changes for fail-closed descriptor sanitization. Startup retry `477e984` and both test changes pass inspection. The reattach diagnostic is in place and its intermittent timeout is still open.
