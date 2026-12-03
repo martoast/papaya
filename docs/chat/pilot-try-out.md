@@ -187,6 +187,13 @@ agent as that person. So:
 What the hub does, and what the machine needs, as wired in `internal/chatwire`
 (the same wiring the end-to-end tests in `test/chatflow` drive):
 
+- **Only the configured account.** A thread runs as the SSH account
+  configured for its machine in Papaya's settings (the one its terminals
+  use), never as another login: a creation that names any other account
+  (root included) is refused before the machine is contacted (`403`, code
+  `account_not_allowed`, naming the machine). Selecting a machine for chat
+  therefore selects that one account; keep it private to you (no other
+  person's keys or logins on it) before you allow the machine.
 - **The account.** Creating a thread resolves the account's effective uid by
   running `id -u` over a connection checked against the machine's verified
   identity, and claims that account (verified identity + uid) for you.

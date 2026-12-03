@@ -39,6 +39,10 @@ const (
 	// {thread}) is off in this release (pilotLinkedTerminal). Ordinary
 	// terminals are not affected.
 	refusalLinkedTerminalOff = "linked_terminal_off"
+	// refusalAccountNotAllowed: a thread creation named an SSH account other
+	// than the one configured for the machine (POST /api/threads, the
+	// single-person pilot: Server.pilotAccount). The words name the machine.
+	refusalAccountNotAllowed = "account_not_allowed"
 	// refusalForbidden: anything else (not an admin, not on the team, no
 	// page Origin, a malformed request, no such device).
 	refusalForbidden = "forbidden"
