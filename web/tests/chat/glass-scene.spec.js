@@ -17,7 +17,7 @@ const items = [
 test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
 
 test('a scene shows through the list and the chat', async ({ page }) => {
-  const hub = await liveHub(page, { threads: threads(), linkedTerminal: false })
+  const hub = await liveHub(page, { threads: threads(), linkedTerminal: false, hosts: [{ name: 'devbox-1', fqdn: '', user: 'tester', online: true, known: true }] })
   hub.items.set('t_a', items)
   hub.runs.set('t_a', [{ id: 'r_1', status: 'completed', startedAt: T0 - 90_000, completedAt: T0 - 70_000 }])
   await page.goto('/')
@@ -35,6 +35,15 @@ test('a scene shows through the list and the chat', async ({ page }) => {
   await page.locator('.ph-row', { hasText: 'Release notes' }).tap()
   await page.waitForTimeout(1200)
   await page.screenshot({ path: 'test-results/glass/chat-390.png' })
+  // The same scene behind a terminal, for comparison.
+  await page.locator('.chat-host[data-active="true"]').getByRole('button', { name: 'Back to chats' }).tap()
+  await page.getByRole('button', { name: 'Terminals', exact: true }).tap()
+  await page.locator('.ph-new-term').tap()
+  await page.selectOption('#modal-host', 'devbox-1')
+  await page.locator('[data-act="connect"]').tap()
+  await page.locator('.term-host[data-active="true"]').waitFor()
+  await page.waitForTimeout(1500)
+  await page.screenshot({ path: 'test-results/glass/terminal-390.png' })
   // The dev server keeps the owner's theme: put it back for the specs after this one.
   await page.evaluate(() => fetch('/api/themes/active', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'default' }) }))
 })

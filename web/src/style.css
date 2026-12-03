@@ -546,11 +546,20 @@ html[data-chat='on'][data-backdrop='on'] body[data-nav='side']:not([data-main='t
 html[data-chat='on'][data-backdrop='on'] body[data-nav='side'][data-view='home'] #stack {
   background: transparent;
 }
+/* The same tint the terminal wears over the scene (the theme's colour at
+   the theme's own strength, no blur), so a chat shows the theme exactly as a
+   terminal does (the owner). */
 html[data-chat='on'][data-backdrop='on'] .chat-host,
 html[data-chat='on'][data-backdrop='on'] .side {
-  background-color: color-mix(in srgb, var(--color-surface-0, #08090d) 58%, transparent);
-  -webkit-backdrop-filter: blur(22px) saturate(1.4);
-  backdrop-filter: blur(22px) saturate(1.4);
+  background-color: color-mix(in srgb, var(--color-term-bg) var(--papaya-term-pct, 82%), transparent);
+}
+/* What sits inside a chat page paints nothing of its own over the scene. */
+html[data-chat='on'][data-backdrop='on'] .chat-host .chat,
+html[data-chat='on'][data-backdrop='on'] .chat-host .chat-pane-chat,
+html[data-chat='on'][data-backdrop='on'] .chat-host .chat-scroll,
+html[data-chat='on'][data-backdrop='on'] .chat-host .chat-scroll-wrap,
+html[data-chat='on'][data-backdrop='on'] .chat-host .chat-main {
+  background: transparent;
 }
 html[data-chat='on'][data-backdrop='on'] .ph,
 html[data-chat='on'][data-backdrop='on'] .ph-row,
@@ -569,8 +578,6 @@ html[data-chat='on'][data-backdrop='on'] .ph-li:not([data-open]):not([data-swipi
 @media (prefers-reduced-transparency: reduce) {
   html[data-chat='on'][data-backdrop='on'] .chat-host,
   html[data-chat='on'][data-backdrop='on'] .side {
-    background-color: var(--color-surface-0, #08090d);
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
+    background-color: var(--color-term-bg);
   }
 }

@@ -99,7 +99,7 @@ test.describe('phone', () => {
 
 test.describe('glass over a theme scene', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
-  test('with a scene on, the list and the chat are frosted glass and the stack is see-through; without one they are solid', async ({ page }) => {
+  test('with a scene on, the list and the chat wear the terminal\'s tint (no blur) and the stack is see-through; without one they are solid', async ({ page }) => {
     await clean(page)
     await liveHub(page, { threads: threads() })
     await page.goto('/')
@@ -108,21 +108,34 @@ test.describe('glass over a theme scene', () => {
       page.evaluate(() => {
         const side = getComputedStyle(document.querySelector('.side'))
         const host = document.querySelector('.chat-host[data-active="true"]')
+        // What a terminal wears over the scene, for comparison.
+        const probe = document.createElement('div')
+        probe.className = 'term-host'
+        probe.style.position = 'fixed'
+        document.body.append(probe)
+        const term = getComputedStyle(probe).backgroundColor
+        probe.remove()
         return {
-          side: side.backdropFilter || side.webkitBackdropFilter || 'none',
-          sideAlpha: side.backgroundColor,
-          host: host ? getComputedStyle(host).backdropFilter : null,
+          side: side.backgroundColor,
+          sideBlur: side.backdropFilter || 'none',
+          host: host ? getComputedStyle(host).backgroundColor : null,
+          hostBlur: host ? getComputedStyle(host).backdropFilter || 'none' : null,
+          term,
           stack: getComputedStyle(document.getElementById('stack')).backgroundColor,
         }
       })
-    expect((await look()).side).toBe('none')
+    const plain = await look()
     await page.evaluate(() => (document.documentElement.dataset.backdrop = 'on'))
     const home = await look()
-    expect(home.side).toContain('blur')
+    expect(home.side).not.toBe(plain.side)
+    expect(home.side).toBe(home.term)
+    expect(home.sideBlur).toBe('none')
     expect(home.stack).toBe('rgba(0, 0, 0, 0)')
     await page.locator('#side .ph-row', { hasText: 'Alpha' }).tap()
     await expect(page.locator('.chat-host[data-active="true"]')).toBeVisible()
-    expect((await look()).host).toContain('blur')
+    const chat = await look()
+    expect(chat.host).toBe(chat.term)
+    expect(chat.hostBlur).toBe('none')
   })
 })
 
