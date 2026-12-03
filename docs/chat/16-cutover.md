@@ -225,6 +225,28 @@ and so on.
    release the owner decides how to handle the earlier exposure; new release
    artifacts are protected; any credential found exposed is rotated.
 
+6. **Starting is one tap** (the owner, on the first real try): + means a new
+   chat; the only choice is the machine. The chat starts in the account's
+   home folder, on the default model, in the most autonomous mode that needs
+   no extra step. Model, mode, name and folder are changed inside the chat.
+   Designed for a phone first.
+7. **The terminal leaves the front door.** On a hub with chat on, a new
+   terminal is opened from inside a chat (same machine and account, starting
+   in the chat's folder, linked to it), or from a machine's row when that
+   machine cannot run a chat yet ("Open terminal to set up"). Existing
+   terminal tabs stay listed and reopenable; with chat off nothing changes.
+   For review: a terminal and a chat on one account is the shared-account
+   question of 16.5, here for the same owner.
+
+8. **Layout of a chat and its terminal.** On a desktop a split view, chat and
+   terminal side by side; on a phone two tabs, Chat and Terminal, to switch
+   between.
+9. **Agents and the linked terminal** (the owner wants agents to be able to
+   use the terminal the person opened, for example to install things). Not
+   decided: it is a design question with the reviewer, because text typed
+   into a terminal runs with no approval, may meet a password prompt, and
+   outlives the turn. It needs the agent tools of 12 T4, which are not wired.
+
 ## 16.9 Still open
 
 1. Which workflow is the one to move in stage 1?
