@@ -139,6 +139,27 @@ requires an enrolled person device with an active session.
   ORDER BY id DESC
   LIMIT 10;
   ```
+- **A deletion that waits (`papaya chat-thread forget`):** Deleting a chat
+  removes it only once its machine confirms each step: the agent stopped and
+  every process of it ended, the runner's state removed. While the machine
+  cannot be reached (or a step is not confirmed) the chat stays in the sidebar
+  as "Deleting: waiting for <machine>", keeps its account claim and is retried
+  (at least every two minutes, at once when you delete it again, and at every
+  start). For a machine that will not come back, an operator on the hub host
+  can tell Papaya to forget the chat's runner there and delete its records:
+
+  ```sh
+  docker compose -f deploy/docker-compose.chat-pilot.yml exec papaya-chat papaya chat-thread forget <thread id>
+  ```
+
+  It is refused for a chat that is not being deleted. The request is recorded
+  in the audit trail (`action = 'thread.delete.forget'`, `outcome =
+  'requested'`, `actor = 'operator'`); the hub applies it at the deletion's
+  next attempt and records `thread.delete.runner`/`forgotten`, then
+  `thread.delete.step`/`claim_released` and `thread.delete`/`ok`. Anything
+  still running for that chat on the machine is no longer tracked by Papaya:
+  stop it there by hand. The thread id is the `thread_id` of the
+  `thread.delete` audit row with `outcome = 'started'`.
 
 ## 5. Starting a thread on a machine
 

@@ -29,6 +29,7 @@ import (
 	"github.com/martoast/papaya/internal/sshx"
 	chatstore "github.com/martoast/papaya/internal/store"
 	"github.com/martoast/papaya/internal/themes"
+	"github.com/martoast/papaya/internal/threads"
 	"github.com/martoast/papaya/internal/tlsx"
 	"github.com/martoast/papaya/internal/transcribe"
 	"github.com/martoast/papaya/internal/tsnode"
@@ -43,6 +44,9 @@ func main() {
 	}
 	if len(os.Args) > 1 && os.Args[1] == "chat-machine" {
 		os.Exit(machineCommand(os.Args[2:], os.Stdout, os.Stderr))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "chat-thread" {
+		os.Exit(threadCommand(os.Args[2:], os.Stdout, os.Stderr))
 	}
 	var (
 		addr        = flag.String("addr", ":80", "tailnet listen address")
@@ -565,6 +569,77 @@ func queueMachineRequests(stateDir, action string, machines []string, now time.T
 		fmt.Fprintf(stdout, "Queued: %s %s.\n", action, m)
 	}
 	fmt.Fprintln(stdout, "Papaya applies it at its next machine check: restart Papaya to apply it now, or it is applied within 10 minutes.")
+	return 0
+}
+
+// threadCommand is `papaya chat-thread forget THREAD...`, run by an operator
+// on the hub host. It is the way out for a thread whose deletion waits on a
+// machine that will not come back (unreachable, retired, reinstalled):
+// forget records, in the audit trail, the operator's request to forget the
+// thread's runner on its machine and delete the thread's records. The hub
+// applies it at the deletion's next attempt (it retries at least every two
+// minutes, at once when the owner deletes the thread again, and at start):
+// it skips the machine's steps, releases the account claim and deletes the
+// records. Whatever still runs on that machine for the thread (an agent, its
+// runner, their files) is no longer known to Papaya and must be dealt with
+// on the machine by hand. Only a thread whose deletion was asked for can be
+// forgotten.
+func threadCommand(args []string, stdout, stderr io.Writer) int {
+	if len(args) < 2 || args[0] != "forget" {
+		fmt.Fprintln(stderr, "usage: papaya chat-thread forget THREAD...")
+		return 2
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		fmt.Fprintf(stderr, "configuration invalid:\n%v\n", err)
+		return 1
+	}
+	return forgetThreads(cfg.StateDir, args[1:], time.Now(), stdout, stderr)
+}
+
+// forgetThreads records the operator's forget request for each thread under
+// stateDir.
+func forgetThreads(stateDir string, ids []string, now time.Time, stdout, stderr io.Writer) int {
+	root, err := filepath.Abs(stateDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "papaya chat-thread: %v\n", err)
+		return 1
+	}
+	st, err := chatstore.OpenSQLiteWithOptions(filepath.Join(root, "chat", "papaya.db"), chatstore.SQLiteOptions{TrustedRoot: root})
+	if err != nil {
+		fmt.Fprintf(stderr, "papaya chat-thread: open the chat store: %v\n", err)
+		return 1
+	}
+	defer st.Close()
+	ctx := context.Background()
+	for _, id := range ids {
+		t, err := st.GetThread(ctx, id)
+		if errors.Is(err, chatstore.ErrNotFound) {
+			fmt.Fprintf(stderr, "papaya chat-thread: %s: no such thread (already deleted?)\n", id)
+			return 1
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "papaya chat-thread: %s: %v\n", id, err)
+			return 1
+		}
+		if t.DeletingAt == 0 {
+			fmt.Fprintf(stderr, "papaya chat-thread: %s is not being deleted: delete it in Papaya first; only a deletion that waits can be forgotten\n", id)
+			return 1
+		}
+		if err := st.AppendAudit(ctx, chatstore.AuditEntry{
+			At: now.UnixMilli(), Actor: "operator", Role: "operator", Action: threads.AuditDeleteForget,
+			ThreadID: id, Target: t.Machine, Outcome: threads.OutcomeRequested,
+		}); err != nil {
+			fmt.Fprintf(stderr, "papaya chat-thread: %s: record the request in the audit trail: %v\n", id, err)
+			return 1
+		}
+		machine := t.MachineName
+		if machine == "" {
+			machine = t.Machine
+		}
+		fmt.Fprintf(stdout, "Recorded: forget the runner of %s on %s and delete its records.\n", id, machine)
+	}
+	fmt.Fprintln(stdout, "Papaya applies it at the deletion's next attempt: within two minutes, at once if the thread is deleted again in Papaya, or at its next start. Anything still running for the thread on that machine is no longer tracked; stop it there by hand.")
 	return 0
 }
 

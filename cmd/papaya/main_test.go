@@ -17,10 +17,12 @@ import (
 	"tailscale.com/client/tailscale/apitype"
 	"tailscale.com/tailcfg"
 
+	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/config"
 	"github.com/martoast/papaya/internal/httpapi"
 	"github.com/martoast/papaya/internal/setup"
 	"github.com/martoast/papaya/internal/store"
+	"github.com/martoast/papaya/internal/threads"
 	"github.com/martoast/papaya/internal/tsnode"
 )
 
@@ -163,4 +165,40 @@ func TestTheOperatorCommandQueuesMachineRequests(t *testing.T) {
 	require.Equal(t, 1, queueMachineRequests(state, httpapi.OperatorAccept, []string{"a b"}, now, &out, &errOut))
 	require.Contains(t, errOut.String(), "not a machine name")
 	require.Equal(t, 2, machineCommand([]string{"forget", "spare"}, &out, &errOut), "an unknown action")
+}
+
+// `papaya chat-thread forget` records the operator's request in the audit
+// trail, for a thread whose deletion was asked for only; the hub's side is
+// tested in internal/threads (TestDeleteForgottenByTheOperator).
+func TestTheOperatorCommandForgetsADeletionsRunner(t *testing.T) {
+	state := t.TempDir()
+	now := time.UnixMilli(1_800_000_000_000)
+	ctx := context.Background()
+	st, err := store.OpenSQLiteWithOptions(filepath.Join(state, "chat", "papaya.db"), store.SQLiteOptions{TrustedRoot: state})
+	require.NoError(t, err)
+	for _, id := range []string{"t-live", "t-gone"} {
+		require.NoError(t, st.CreateThread(ctx, agent.Thread{ID: id, Owner: "admin@example.com", Machine: "m1", MachineName: "box",
+			SSHUser: "dev", Cwd: "/w", Agent: agent.KindClaude, PermMode: agent.ModeAuto, Status: agent.ThreadIdle, CreatedAt: 1, UpdatedAt: 1}))
+	}
+	at := now.UnixMilli()
+	_, err = st.CommitBatch(ctx, "t-gone", store.Batch{ThreadPatch: &store.ThreadPatch{DeletingAt: &at}})
+	require.NoError(t, err)
+	require.NoError(t, st.Close())
+
+	var out, errOut strings.Builder
+	require.Equal(t, 1, forgetThreads(state, []string{"t-live"}, now, &out, &errOut), "a thread not being deleted")
+	require.Contains(t, errOut.String(), "not being deleted")
+	errOut.Reset()
+	require.Equal(t, 1, forgetThreads(state, []string{"t-none"}, now, &out, &errOut), "a missing thread")
+	require.Equal(t, 0, forgetThreads(state, []string{"t-gone"}, now, &out, &errOut), errOut.String())
+	require.Contains(t, out.String(), "forget the runner of t-gone on box")
+
+	st, err = store.OpenSQLiteWithOptions(filepath.Join(state, "chat", "papaya.db"), store.SQLiteOptions{TrustedRoot: state})
+	require.NoError(t, err)
+	defer st.Close()
+	audit, err := st.ListAudit(ctx, store.AuditFilter{})
+	require.NoError(t, err)
+	require.Len(t, audit, 1, "only the deleting thread's request is recorded")
+	require.Equal(t, store.AuditEntry{At: at, Actor: "operator", Role: "operator", Action: threads.AuditDeleteForget,
+		ThreadID: "t-gone", Target: "m1", Outcome: threads.OutcomeRequested}, audit[0])
 }
