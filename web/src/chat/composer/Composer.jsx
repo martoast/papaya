@@ -588,10 +588,15 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
             <button
               type="button"
               class="chat-comp-icon chat-comp-attach"
-              disabled={!can('attachments') || closed !== null}
-              aria-label="Attach file"
+              disabled={closed !== null}
+              data-off={can('attachments') ? undefined : 'true'}
+              aria-label={can('attachments') ? 'Attach file' : 'Attach file (not switched on yet)'}
               data-tip={can('attachments') ? 'Attach file' : 'Attachments are not available yet'}
               onPointerDown={keepFocus}
+              onClick={() => {
+                // Not switched on by the hub yet: a tap says so (on a phone a tooltip is never seen).
+                if (!can('attachments')) setError('Attaching files to a chat is not switched on yet on this Papaya. For now, attach the file in a terminal on that machine and give the agent its path.')
+              }}
             >
               <span class="chat-attach-clip">
                 <AttachClipIcon />

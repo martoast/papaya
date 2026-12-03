@@ -531,3 +531,8 @@
     animation: none;
   }
 }
+
+/* Attach while the hub has it switched off: muted, but a tap explains why. */
+.chat .chat-comp-attach[data-off='true'] {
+  opacity: 0.45;
+}
