@@ -175,3 +175,5 @@ Wiring [`618c51d`](chat-wire-618c51d.md) closes the live-attachment revocation c
 The [revised cutover plan](cutover-plan.md) at `3066f92` is accepted as the plan. Deployment gates still require evidence. Stop and delivery UI `6289078` is merged by integration head `59fd7f0`. The next wiring revision and production chat entry are still outstanding.
 
 The one-tap chat and linked terminal direction is accepted in the [cutover review](cutover-plan.md). The [agent-terminal design](agent-terminal.md) recommends agent command-tool output alongside a human-only linked shell for the first version. Interactive agent operations require a separate reviewed scope.
+
+The [agent-terminal design](agent-terminal.md#prompts-takeover-and-stop) now treats human-only password entry and resuming the original command as fixed. Supported prompts require a trusted private I/O path. Unsupported prompts fail closed.
