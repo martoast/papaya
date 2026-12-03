@@ -738,6 +738,34 @@ func (c *SSHClient) BinaryAvailableOn(ctx context.Context, sshClient *ssh.Client
 	return nil
 }
 
+// homeDirTimeout bounds the home folder lookup: it is one tiny command.
+const homeDirTimeout = 5 * time.Second
+
+// HomeDirOn returns the home folder of the account sshClient is logged in
+// as, as the machine reports it, on a connection the caller already holds
+// and has checked. `cd` with no argument goes to $HOME, which sshd sets from
+// the account's passwd entry on Linux and macOS alike, and `pwd -P` prints
+// it with symlinks resolved. It runs under sh explicitly, whatever the
+// account's login shell, and reads no shell configuration (sh -c is not
+// interactive). The result is returned as printed (one line, trimmed); the
+// caller decides whether it is usable.
+func (c *SSHClient) HomeDirOn(ctx context.Context, sshClient *ssh.Client) (string, error) {
+	if sshClient == nil {
+		return "", errors.New("runner: no connection to look the home folder up on")
+	}
+	ctx, cancel := context.WithTimeout(ctx, homeDirTimeout)
+	defer cancel()
+	out, stderr, err := c.execCaptureOnClient(ctx, sshClient, `sh -c 'cd && pwd -P'`, nil)
+	if err != nil {
+		return "", fmt.Errorf("runner: look up the home folder: %w (%s)", err, strings.TrimSpace(string(stderr)))
+	}
+	home := strings.TrimSpace(string(out))
+	if home == "" || strings.ContainsAny(home, "\n\r\x00") {
+		return "", fmt.Errorf("runner: unexpected home folder output %q", home)
+	}
+	return home, nil
+}
+
 // InvalidateEffectiveIdentity drops any cached effective identity for t.
 func (c *SSHClient) InvalidateEffectiveIdentity(t Target) {
 	key := idCacheKey{machine: canonicalMachine(t.Host), user: t.User}

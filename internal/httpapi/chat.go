@@ -235,6 +235,10 @@ type AccountResolver interface {
 	// EffectiveUser returns a stable identity (the uid) of conn.User on
 	// conn's machine, or an error when it cannot be known.
 	EffectiveUser(ctx context.Context, conn *TargetConn) (uid string, err error)
+	// HomeDir returns the home folder of conn.User on conn's machine, as
+	// the machine reports it: a thread created with no folder opens there.
+	// The caller checks that it is absolute.
+	HomeDir(ctx context.Context, conn *TargetConn) (string, error)
 }
 
 // TargetPreparer checks, over a connection DialTarget checked, that chat work
@@ -251,6 +255,10 @@ type TargetPreparer interface {
 type unresolvedAccounts struct{}
 
 func (unresolvedAccounts) EffectiveUser(_ context.Context, conn *TargetConn) (string, error) {
+	return "", fmt.Errorf("cannot resolve the account on %s yet", conn.Host)
+}
+
+func (unresolvedAccounts) HomeDir(_ context.Context, conn *TargetConn) (string, error) {
 	return "", fmt.Errorf("cannot resolve the account on %s yet", conn.Host)
 }
 

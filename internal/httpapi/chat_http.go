@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -178,8 +179,13 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 	}
 	req.Machine, req.SSHUser, req.Cwd = strings.TrimSpace(req.Machine), strings.TrimSpace(req.SSHUser), strings.TrimSpace(req.Cwd)
 	switch {
-	case req.Machine == "" || req.Cwd == "":
-		writeError(w, http.StatusBadRequest, "machine and cwd are required")
+	case req.Machine == "":
+		writeError(w, http.StatusBadRequest, "machine is required")
+		return
+	case req.Cwd != "" && !path.IsAbs(req.Cwd):
+		// An empty folder means the account's home there (resolveAccount);
+		// a relative one would depend on where the agent happens to start.
+		writeError(w, http.StatusBadRequest, "cwd must be an absolute path, or empty for the account's home folder")
 		return
 	case req.Agent != agent.KindClaude:
 		writeError(w, http.StatusBadRequest, "agent must be claude")
@@ -247,7 +253,7 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 	// sent. When the identity cannot be resolved nothing is created and
 	// nothing is claimed: falling back to the typed name would let a second
 	// name escape its owner.
-	uid, code, err := s.resolveAccount(ctx, target, acct)
+	uid, home, code, err := s.resolveAccount(ctx, target, acct, req.Cwd == "")
 	if err != nil {
 		log.Printf("chat: refused a thread on %s: %v", canon, err)
 		writeError(w, code, err.Error())
@@ -317,8 +323,9 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 	c.addThreadHost(target)
 	// The read side is held here: the manager's commit gate must not take it
 	// again (Chat.CommitGate).
+	cwd := cmp.Or(req.Cwd, home)
 	t, err := c.opts.Threads.CreateThread(withReadSideHeld(ctx), caller, threads.ThreadSpec{
-		Name: req.Name, Machine: target, SSHUser: acct, Cwd: req.Cwd, Agent: req.Agent, Model: req.Model, PermMode: req.PermMode,
+		Name: req.Name, Machine: target, SSHUser: acct, Cwd: cwd, Agent: req.Agent, Model: req.Model, PermMode: req.PermMode,
 	})
 	if err != nil {
 		c.claimFailed(ctx, p)
@@ -345,17 +352,18 @@ const (
 )
 
 // resolveAccount resolves the effective identity of acct on target over a
-// checked connection (DialTarget) and, on the same connection, asks
-// ChatOptions.Prepare whether chat work can run there. code is the HTTP
+// checked connection (DialTarget), its home folder too when wantHome (a
+// thread created with no folder opens there), and, on the same connection,
+// asks ChatOptions.Prepare whether chat work can run there. code is the HTTP
 // status of a refusal: 409 for a quarantined target, 503 otherwise.
-func (s *Server) resolveAccount(ctx context.Context, target, acct string) (uid string, code int, err error) {
+func (s *Server) resolveAccount(ctx context.Context, target, acct string, wantHome bool) (uid, home string, code int, err error) {
 	conn, err := s.dialTarget(ctx, target, acct)
 	if err != nil {
 		var q errQuarantined
 		if errors.As(err, &q) {
-			return "", http.StatusConflict, err
+			return "", "", http.StatusConflict, err
 		}
-		return "", http.StatusServiceUnavailable, err
+		return "", "", http.StatusServiceUnavailable, err
 	}
 	defer conn.Close()
 	uid, err = s.chat.opts.Accounts.EffectiveUser(ctx, conn)
@@ -363,14 +371,32 @@ func (s *Server) resolveAccount(ctx context.Context, target, acct string) (uid s
 		err = errors.New("the machine reported no identity for that account")
 	}
 	if err != nil {
-		return "", http.StatusServiceUnavailable, err
+		return "", "", http.StatusServiceUnavailable, err
+	}
+	if wantHome {
+		home, err = s.chat.opts.Accounts.HomeDir(ctx, conn)
+		if err == nil && !path.IsAbs(home) {
+			err = fmt.Errorf("the machine reported %q, not an absolute path", clipText(home, 200))
+		}
+		if err != nil {
+			return "", "", http.StatusServiceUnavailable,
+				fmt.Errorf("cannot find the home folder of %s on %s: %w; choose a folder for the thread", acct, conn.Host, err)
+		}
 	}
 	if p := s.chat.opts.Prepare; p != nil {
 		if err := p.PrepareTarget(ctx, conn); err != nil {
-			return "", http.StatusServiceUnavailable, fmt.Errorf("chat cannot run on %s: %w", conn.Host, err)
+			return "", "", http.StatusServiceUnavailable, fmt.Errorf("chat cannot run on %s: %w", conn.Host, err)
 		}
 	}
-	return uid, 0, nil
+	return uid, home, 0, nil
+}
+
+// clipText bounds what a machine said before it goes into a message.
+func clipText(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n]) + "…"
+	}
+	return s
 }
 
 // threadTarget applies the machine and account rules of terminal tabs,

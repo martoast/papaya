@@ -89,7 +89,7 @@ func (s *Server) sharedAccount(ctx context.Context, owner, canon, target, acct, 
 		if user == acct {
 			return fmt.Sprintf(errSharedAccount, canon)
 		}
-		other, _, err := s.resolveAccount(ctx, target, user)
+		other, _, _, err := s.resolveAccount(ctx, target, user, false)
 		if err != nil || other == uid {
 			return fmt.Sprintf(errSharedAccount, canon)
 		}

@@ -26,6 +26,7 @@ type scriptedMachine struct {
 	unameS  string
 	unameM  string
 	uid     string
+	home    string // what the home folder lookup prints; "" fails it
 	execs   []string
 }
 
@@ -33,7 +34,7 @@ func (m *scriptedMachine) handle(_ string, cmd string, ch ssh.Channel, req *ssh.
 	_ = req.Reply(true, nil)
 	m.mu.Lock()
 	m.execs = append(m.execs, cmd)
-	version, s, mach, uid := m.version, m.unameS, m.unameM, m.uid
+	version, s, mach, uid, home := m.version, m.unameS, m.unameM, m.uid, m.home
 	m.mu.Unlock()
 	switch {
 	case strings.HasSuffix(strings.TrimSpace(cmd), " version"):
@@ -48,6 +49,14 @@ func (m *scriptedMachine) handle(_ string, cmd string, ch ssh.Channel, req *ssh.
 		sendExitStatus(ch, 0)
 	case cmd == "id -u":
 		_, _ = io.WriteString(ch, uid+"\n")
+		sendExitStatus(ch, 0)
+	case cmd == `sh -c 'cd && pwd -P'`:
+		if home == "" {
+			_, _ = io.WriteString(ch.Stderr(), "sh: cd: HOME not set\n")
+			sendExitStatus(ch, 2)
+			return
+		}
+		_, _ = io.WriteString(ch, home+"\n")
 		sendExitStatus(ch, 0)
 	default:
 		sendExitStatus(ch, 1)
@@ -170,4 +179,29 @@ func TestBinaryAvailableOnSaysWhyNot(t *testing.T) {
 		require.NoError(t, err)
 		require.ErrorContains(t, client.BinaryAvailableOn(ctx, heldConn(t, m)), "no runner binaries")
 	})
+}
+
+func TestHomeDirOnUsesTheGivenConnection(t *testing.T) {
+	m := &scriptedMachine{home: "/home/dev"}
+	conn := heldConn(t, m)
+	acq := &refusingAcquirer{}
+	client, err := runner.NewSSHClient(runner.SSHClientConfig{Acquirer: acq})
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	home, err := client.HomeDirOn(ctx, conn)
+	require.NoError(t, err)
+	require.Equal(t, "/home/dev", home)
+	require.Equal(t, []string{`sh -c 'cd && pwd -P'`}, m.commands())
+	require.Zero(t, acq.n.Load(), "no other connection may be acquired")
+
+	m.mu.Lock()
+	m.home = ""
+	m.mu.Unlock()
+	_, err = client.HomeDirOn(ctx, conn)
+	require.ErrorContains(t, err, "HOME not set")
+
+	_, err = client.HomeDirOn(ctx, nil)
+	require.Error(t, err)
 }

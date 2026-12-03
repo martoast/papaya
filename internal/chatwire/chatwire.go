@@ -154,6 +154,12 @@ func (a accounts) EffectiveUser(ctx context.Context, conn *httpapi.TargetConn) (
 	return id.UID, nil
 }
 
+// HomeDir resolves conn.User's home folder on the checked connection
+// (runner.SSHClient.HomeDirOn).
+func (a accounts) HomeDir(ctx context.Context, conn *httpapi.TargetConn) (string, error) {
+	return a.rc.HomeDirOn(ctx, conn.Client)
+}
+
 // preparer checks, on the checked connection, that papaya-runner is on the
 // machine or that this hub has a binary for the machine's platform.
 type preparer struct{ rc *runner.SSHClient }
