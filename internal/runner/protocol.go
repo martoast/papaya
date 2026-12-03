@@ -112,6 +112,9 @@ type Event struct {
 	Code   int    `json:"code,omitempty"`
 	Stderr string `json:"stderr,omitempty"` // tail, capped
 	Error  string `json:"error,omitempty"`
+	// Exe is the agent executable a start record ran, as an absolute path
+	// when the runner resolved a bare name (cmd/papaya-runner resolve.go).
+	Exe string `json:"exe,omitempty"`
 }
 
 // RunnerFrame is a message sent from papaya-runner to the hub over attach stdout.
