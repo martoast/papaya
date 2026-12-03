@@ -344,7 +344,12 @@ window.addEventListener('message', (e) => {
   }
 })
 
-async function load() {
+// load fetches the owner's theme and wears it. Only a theme that changed
+// while the page runs (a "theme" event) gets the reveal: startup and the
+// event stream's every (re)open apply it at once. The reveal blocks input
+// while it runs (a view transition), and the stream reopens at every launch
+// and wake, so it used to cover the page for 1.2 s each time.
+async function load({ animate = false } = {}) {
   readBase()
   let view
   try {
@@ -362,7 +367,7 @@ async function load() {
   const names = new Set([...tabThemes.values()].filter(Boolean))
   await Promise.all([...names].map(ensureView))
   current = null
-  await applyActive()
+  await applyActive({ animate })
   window.dispatchEvent(new Event('papaya:theme'))
 }
 
@@ -376,7 +381,7 @@ function listen() {
     } catch {
       return
     }
-    if (ev.type === 'theme') load()
+    if (ev.type === 'theme') load({ animate: true })
     else if (ev.type === 'cue') toFrame({ papaya: 'host', type: 'event', event: { type: 'cue', name: String(ev.name || '') } })
     else if (ev.type === 'say') toFrame({ papaya: 'host', type: 'event', event: { type: 'say', from: String(ev.from || ''), to: String(ev.to || '') } })
   }
