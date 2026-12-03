@@ -167,17 +167,22 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
         return { pending: true, machine }
       }
       if (!res.ok) {
-        let why = ''
+        let body = null
         try {
-          why = (await res.json())?.error || ''
+          body = await res.json()
         } catch {
-          why = ''
+          body = null
         }
-        throw { words: `Could not delete it: ${why || `refused (${res.status})`}` }
+        // Deleting is switched off on this hub: its own words.
+        if (body?.code === 'delete_off') throw { words: body.error || 'Deleting chats is switched off on this Papaya.' }
+        throw { words: `Could not delete it: ${body?.error || `refused (${res.status})`}` }
       }
       leave(id)
     },
     isDeleting: (id) => deleting(threadById(id)),
+    // Delete is offered only when the hub's hello says deleting is on
+    // (capabilities.deleteThread; absent is off).
+    canDelete: () => socket.capabilities?.()?.deleteThread === true,
     terminal: terminals
       ? (id) => {
           const t = threadById(id)
@@ -251,6 +256,7 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
     )
   }
   if (nav) {
+    socket.watchCapabilities?.(() => renderSide())
     document.body.dataset.nav = 'side'
     setView('home')
     renderSide()
