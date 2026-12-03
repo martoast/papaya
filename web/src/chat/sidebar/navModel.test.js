@@ -10,7 +10,7 @@ test('ages, badges, folders and projects as the row shows them', () => {
   assert.equal(age(NOW - 24 * 60_000, NOW), '24m')
   assert.equal(age(NOW - 2 * 3600_000, NOW), '2h')
   assert.equal(age(NOW - 26 * 3600_000, NOW), '1d')
-  assert.equal(badge('hp-prodesk'), 'HP')
+  assert.equal(badge('web-store'), 'WS')
   assert.equal(badge('notes app'), 'NA')
   assert.equal(badge('~'), '~')
   assert.equal(shortFolder('/home/dev', 'dev'), '~')
