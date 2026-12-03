@@ -798,3 +798,37 @@ Without it the manager fell back to a lease that acquires per call, and
 the guard refused that acquisition under the gate (the start failed with
 `runner.ErrAcquireUnderGate` in `TestNoApprovalDispatchedAfterRetirement`):
 the guard working as intended against a wrapper that hid the lease.
+
+### Commands and results (fifth revision)
+
+All runs in the prescribed container form (`golang:1.26`, `--cpus 1.5`,
+load checked before each run), at the final commit of the code.
+
+- Full run (`gofmt -l`, `go build ./...`, `go vet`, `go test -race
+  -count=1 ./internal/... ./cmd/... ./test/chatflow/...`, `go test
+  ./test/arch/...`): run 1 clean (gofmt empty, 21 packages ok); run 2
+  failed once in `internal/threads` `TestDetachAndReattach` ("timed out
+  waiting for the thread offline, then online again"), a test of the
+  reattach path this revision does not touch (no launch, no gate in its
+  harness); it then passed 30 times in a row under `-race`, and run 3 was
+  clean (21 packages ok). Recorded as an intermittent failure not
+  investigated here.
+- Deadlock tests 100 times under `-race`: `go test -race -count=100 -run
+  'TestLaunchRetarget|TestDispatchRetarget|TestNoLeaseUnderTheGate'
+  ./internal/threads/`: ok. `TestHubRetargetBetweenInstallAndLaunch` 20
+  times under `-race`: ok.
+- Terminal voice tests unchanged: `go test -run Voice ./test/`: ok.
+- Undo check for A: with `provision` put back to `rc.EnsureBinary` /
+  `rc.Start` per call and without the marks, the retarget tests deadlock:
+  the wait's deadline fails the test and the package then hangs in the
+  manager's cleanup until the test binary's timeout (`panic: test timed out
+  after 2m0s`, stacks in `launch_lease_test.go`). Restored.
+
+### Not done (fifth revision)
+
+- No browser walkthrough; the page does not yet use `agent.Machine.chat`,
+  `GET/PUT /api/chat/machines` or the transcription text mode.
+- The install location check (`installChecks`) still accepts a root-owned
+  sticky ancestor for papaya-runner's own folder (unchanged); only the agent
+  executable rule was tightened.
+- `TestDetachAndReattach` failed once under load (above); not investigated.
