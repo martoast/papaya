@@ -183,3 +183,5 @@ Wiring [`d039b30`](chat-wire-d039b30.md) remains under changes requested. The st
 The [interface inventory and journey gate](interface-inventory.md) is ready. Production entry [`8912cbd`](chat-ui-5-8912cbd.md) needs changes to the shared navigation shell, creation lifecycle, machine names, and unready-machine recovery.
 
 [Linked terminal `cb3eed8`](chat-infra-termcwd-cb3eed8.md) needs changes to enforce same-owner, same-verified-account access at terminal open and reconnect. [Process-group test synchronization `598bc58`](chat-infra-flake3-598bc58.md) is accepted.
+
+The interface inventory uses the source-backed layout checklist at `f5b3fc8`. Machine labels go on desktop line 3 and phone line 2. The linked terminal is a desktop bottom drawer and a full-screen phone page.
