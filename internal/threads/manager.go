@@ -154,6 +154,10 @@ type Config struct {
 	// that could not complete (delete.go). Nil waits deleteRetryBase,
 	// doubling up to deleteRetryCap. The waits are made with NewTimer.
 	DeleteBackoff func(attempt int) time.Duration
+	// Attachments gives the sender the hub's stored bytes of the images
+	// a message carries (attachments.go). Nil: a message with attachments
+	// is refused.
+	Attachments Attachments
 }
 
 // DispatchInfo is what the dispatch gate is asked about: one outbox row at
