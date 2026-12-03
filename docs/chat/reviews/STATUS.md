@@ -203,3 +203,5 @@ The [sidebar status contract and desktop/phone journey](interface-inventory.md#s
 [Release `68f6988`](release-0.4b-68f6988.md) closes the missing-executable regression. Ship with `PAPAYA_CHAT_DELETE=0`. Unobserved launches and missing metadata can still be mistaken for a confirmed drain.
 
 Main is live on the [reduced release](switch-tonight.md#main-switch-outcome) built from `68f6988`. Tailnet SSH policy and real owner approval remain open. The next feature reviews are deletion, linked terminals and attachments, in that order. Reproduce the intermittent reattach timeout in parallel since reconnect is already live.
+
+[Hotfix `c1c761b`](hotfix-0.4.1-c1c761b.md) needs changes before publication. The narrower startup pause is accepted in principle. Keep unknown terminal workers from gaining approval authority, and preserve the failed-quarantine fence until durable resolution.
