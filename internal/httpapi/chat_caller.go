@@ -11,6 +11,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/martoast/papaya/internal/agent"
@@ -151,16 +152,25 @@ func (s *Server) firstIdentifications() []string {
 }
 
 // identifyFirst identifies, inline and with no gate held, each of
-// firstIdentifications (at most verifyTimeout each); it does not wait for
-// an identification already running. A machine chat may run on is trusted
-// once identified; one chat may not run on is identified only so that the
-// node it is can be recognised as a worker (12 T1): it never pauses
-// anything, and the verifier never dials it (chat_restart.go).
+// firstIdentifications, all at once: each is bounded by verifyTimeout, so
+// the whole pass waits for one identification window however many machines
+// do not answer (hub review, SHOULD 1). It does not wait for an
+// identification already running. A machine chat may run on is trusted
+// once identified; one chat may not run on is identified so that the node
+// it is can be recognised as a worker (12 T1). Until it is (in flight,
+// failed, backed off), approvals stay paused (machineStanding); the
+// verifier never dials it (chat_restart.go).
 func (s *Server) identifyFirst(ctx context.Context) {
 	c := s.chat
+	var wg sync.WaitGroup
 	for _, h := range s.firstIdentifications() {
-		s.verifyHost(ctx, h, verifyNew)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s.verifyHost(ctx, h, verifyNew)
+		}()
 	}
+	wg.Wait()
 	if c.verifyFlipped.Swap(false) {
 		c.nudgeAll()
 	}
