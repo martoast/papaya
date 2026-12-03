@@ -97,6 +97,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -737,7 +738,9 @@ func (m *Manager) stopProc(ctx context.Context, conn runner.Conn, proc string) s
 // again first, and while that fails the deletion waits.
 func (m *Manager) removeForDelete(ctx context.Context, t agent.Thread, target runner.Target) *machineWait {
 	err := m.cfg.Runners.RemoveState(ctx, target, t.ID)
-	if errors.Is(err, runner.ErrRunnerMissing) {
+	if errors.Is(err, runner.ErrRunnerMissing) || (err != nil && strings.Contains(err.Error(), `unknown subcommand "remove"`)) {
+		// Missing, or a papaya-runner older than its remove subcommand:
+		// the normal install path puts the hub's own version there.
 		if ierr := m.reinstallFor(ctx, t, target); ierr != nil {
 			return waitNotInstalled(fmt.Errorf("%w; installing it again failed: %v", err, ierr))
 		}

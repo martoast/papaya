@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/martoast/papaya/internal/agent"
+	"github.com/martoast/papaya/internal/runner"
 	"github.com/martoast/papaya/internal/store"
 )
 
@@ -115,6 +116,8 @@ func TestDeleteANeverRunThreadWithNoState(t *testing.T) {
 	}
 	mustDelete(h, alice, th.ID)
 	storeIsEmptyOf(t, h, th.ID)
+	// Deleted is called as the deletion's job ends, after its answer.
+	waitFor(t, "the removal reported", func() bool { deleted, _ := d.counts(); return len(deleted) == 1 })
 	if deleted, releases := d.counts(); !slices.Equal(deleted, []string{th.ID}) || releases != 1 {
 		t.Fatalf("deleted %q, %d releases", deleted, releases)
 	}
@@ -226,4 +229,47 @@ func TestDeleteCommitsItsEndWithTheRecords(t *testing.T) {
 	if n != 1 {
 		t.Fatalf("%d ok entries: %q", n, deleteAudit(t, h, th.ID))
 	}
+}
+
+// A papaya-runner older than its remove subcommand: the hub installs its
+// own version through the normal path and removes with it.
+func TestDeleteWithARunnerOlderThanRemove(t *testing.T) {
+	h := newHarness(t)
+	d := &deletions{}
+	withDeletions(h, d)
+	th := idleThread(t, h)
+	old := &oldRunner{fakeRunner: h.r}
+	h.m.Close()
+	cfg := Config{
+		Store: h.st, Adapters: map[string]agent.Adapter{agent.KindClaude: h.adapter}, Runners: old,
+		Now: func() int64 { return testNow + h.clock.Load() }, NewID: h.newID,
+		NewTimer: h.timers.newTimer, CommitGate: h.commitGate, DispatchGate: h.dispatchGate, Machine: h.machine,
+	}
+	d.wire(&cfg)
+	h.m = New(cfg)
+	t.Cleanup(h.m.Close)
+	mustDelete(h, alice, th.ID)
+	if !old.upgraded {
+		t.Fatal("the runner was not installed again")
+	}
+	storeIsEmptyOf(t, h, th.ID)
+}
+
+// oldRunner answers remove as a runner without the subcommand does until
+// EnsureBinary installs the current one.
+type oldRunner struct {
+	*fakeRunner
+	upgraded bool
+}
+
+func (r *oldRunner) EnsureBinary(ctx context.Context, tg runner.Target) (string, error) {
+	r.upgraded = true
+	return r.fakeRunner.EnsureBinary(ctx, tg)
+}
+
+func (r *oldRunner) RemoveState(ctx context.Context, tg runner.Target, threadID string) error {
+	if !r.upgraded {
+		return errors.New(`runner: remove state ` + threadID + `: Process exited with status 1 (papaya-runner: unknown subcommand "remove")`)
+	}
+	return r.fakeRunner.RemoveState(ctx, tg, threadID)
 }
