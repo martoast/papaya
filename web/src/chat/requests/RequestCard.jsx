@@ -14,6 +14,7 @@
 //   received says so; a refused answer names why (a device that may not
 //   approve, someone who already answered).
 
+import './requests.css'
 import { useCallback, useEffect, useReducer, useState } from 'preact/hooks'
 import { useThreadValue } from '../timeline/Timeline.jsx'
 import { useDelayed } from '../timeline/bits.jsx'
@@ -123,7 +124,7 @@ function ApprovalButtons({ ui, request, takeDraft, approval, session }) {
   return (
     <div class="chat-req-actions">
       {has('allow') ? (
-        <button type="button" class="chat-btn chat-btn-primary" disabled={busy || blocked('allow')} data-tip="Allow" data-tip-key="allow" onPointerDown={keepFocus} onClick={() => ui.decide(request, 'allow')}>
+        <button type="button" class="chat-btn chat-btn-primary chat-btn-approve" disabled={busy || blocked('allow')} data-tip="Allow" data-tip-key="allow" onPointerDown={keepFocus} onClick={() => ui.decide(request, 'allow')}>
           {label('allow', 'Allow')}
         </button>
       ) : null}
@@ -133,7 +134,7 @@ function ApprovalButtons({ ui, request, takeDraft, approval, session }) {
         </button>
       ) : null}
       {has('deny') ? (
-        <button type="button" class="chat-btn" disabled={busy || blocked('deny')} data-tip="Deny" data-tip-key="deny" onPointerDown={keepFocus} onClick={() => ui.decide(request, 'deny', takeDraft?.() ?? '')}>
+        <button type="button" class="chat-btn chat-btn-decline" disabled={busy || blocked('deny')} data-tip="Deny" data-tip-key="deny" onPointerDown={keepFocus} onClick={() => ui.decide(request, 'deny', takeDraft?.() ?? '')}>
           {label('deny', 'Deny')}
         </button>
       ) : null}
@@ -224,6 +225,7 @@ export function RequestCard({ entry, ctx }) {
         )
       ) : (
         <>
+          {pending ? <p class="chat-card-eyebrow">Approval needed</p> : null}
           <p class="chat-card-title">{str(p.title) || 'Approval'}</p>
           {p.detail ? <pre class="chat-pre chat-code">{str(p.detail)}</pre> : null}
           {p.reason ? <p class="chat-muted">{str(p.reason)}</p> : null}
