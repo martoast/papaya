@@ -43,13 +43,15 @@ import (
 // authority again there and re-checking the thread's visibility: a policy
 // transition (which takes the write side) is entirely before the commit, and
 // then refuses it, or entirely after it. Nothing but the local rename and the
-// store insert happens under the gate. The download checks again, before the
-// headers and before each chunk of at most 32 KiB, whether the policy
-// generation moved or the authority is older than downloadRecheck; if so it
-// builds the authority again (no gate held) and stops when the caller may no
-// longer see the attachment: before the headers, with a 404 and no byte of
-// it; after, by cutting the response. The last point at which a revocation
-// can still stop bytes is the check before the final chunk.
+// store insert happens under the gate. The download hands its headers and
+// each chunk of at most 32 KiB to the connection as one bounded write under
+// the gate's read side, admitted by a check made under that read side from
+// recorded state only, with a write deadline (guardedWriter). The last
+// cancellable point of each write is its admission: a revocation completed
+// before it means that write, and every later one, never happens; one that
+// starts after it waits for that one bounded write. Refused before the
+// headers, the answer is a 404 with no byte of the attachment; after, the
+// response is cut.
 //
 // An upload no message refers to within attach.UnsentTTL is removed by the
 // sweeper (SweepAttachments), and RemoveThreadAttachments removes a
@@ -377,7 +379,12 @@ func (s *Server) getAttachment(w http.ResponseWriter, r *http.Request) {
 	if h := c.beforeServe; h != nil {
 		h()
 	}
-	gw := &guardedWriter{w: w, check: s.downloadCheck(r, f, a.ID, gen, c.now())}
+	timeout := c.opts.SocketWriteTimeout
+	if timeout <= 0 {
+		timeout = defaultHandoffTimeout
+	}
+	gw := &guardedWriter{w: w, rc: http.NewResponseController(w), timeout: timeout,
+		check: s.downloadCheck(r, f, a.ID, gen, c.now()), c: c}
 	h := w.Header()
 	h.Set("X-Content-Type-Options", "nosniff")
 	// Private bytes: never kept by a browser or a proxy, for a full answer,
@@ -399,15 +406,22 @@ func (s *Server) getAttachment(w http.ResponseWriter, r *http.Request) {
 	}
 	// ServeContent answers ranges and conditional requests; the name is
 	// empty so it never guesses a type of its own. It writes through gw,
-	// which checks the authority before the headers and before every chunk.
+	// which hands the headers and every chunk to the connection under the
+	// gate's read side, each after its own check (guardedWriter).
 	http.ServeContent(gw, r, "", time.UnixMilli(a.CreatedAt), file)
 }
 
+// defaultHandoffTimeout bounds one bounded write of a download (the headers,
+// or one chunk) when ChatOptions.SocketWriteTimeout is zero: the longest a
+// stalled client can hold the gate's read side, and so delay a revocation.
+const defaultHandoffTimeout = 5 * time.Second
+
 // downloadCheck is the authority check of one download of attachment id,
-// authorised at generation gen at time at. It builds the authority again
-// (no gate held: it runs on the handler's goroutine) when the generation
-// moved or downloadRecheck passed, and reports whether the caller may still
-// read the attachment.
+// authorised at generation gen at time at. The caller holds the gate's read
+// side, so it reads recorded state only: when the generation moved or
+// downloadRecheck passed it builds the authority again with authoriseLocked
+// (which refuses to dial) and reads the attachment and its thread from the
+// store. It reports whether the caller may still read the attachment.
 func (s *Server) downloadCheck(r *http.Request, f connFacts, id string, gen int64, at time.Time) func() bool {
 	c := s.chat
 	return func() bool {
@@ -416,7 +430,7 @@ func (s *Server) downloadCheck(r *http.Request, f connFacts, id string, gen int6
 		if g == gen && now.Sub(at) < downloadRecheck {
 			return true
 		}
-		auth, err := s.authorise(r.Context(), f, sessionToken(r))
+		auth, err := s.authoriseLocked(r.Context(), f, sessionToken(r))
 		if err != nil {
 			return false
 		}
@@ -435,37 +449,89 @@ func (s *Server) downloadCheck(r *http.Request, f connFacts, id string, gen int6
 // errRevoked ends a download whose caller may no longer read it.
 var errRevoked = errors.New("chat: the caller may no longer read this attachment")
 
-// guardedWriter hands a download to the connection in chunks of at most
-// serveChunk bytes, asking check before the headers and before each chunk.
-// Refused before the headers, the answer becomes a 404 with no byte of the
-// attachment; refused later, the rest is never written (the connection is
-// cut, since the length was announced). It does not implement io.ReaderFrom,
-// so the copy goes through Write.
+// guardedWriter hands a download to the connection in bounded writes: the
+// headers (flushed on their own), then chunks of at most serveChunk bytes,
+// each read from disk before it is handed over (ServeContent fills the
+// buffer before it calls Write). Every bounded write is one handoff:
+//
+//   - take the gate's read side;
+//   - check the authority (downloadCheck: recorded state only, nothing is
+//     dialled and no other I/O is done under the gate);
+//   - refused: release the read side and write nothing more of the
+//     attachment. Before the headers the answer becomes a 404 with no byte
+//     of it; after, the response is cut (its length was announced);
+//   - admitted: set a write deadline (SocketWriteTimeout, 5 s by default),
+//     write and flush that one header block or chunk, clear the deadline and
+//     release the read side.
+//
+// The first body chunk is checked like every other one, so a revocation
+// that lands between the headers and the body stops the body.
+//
+// Linearisation point, and the last cancellable point of each write: its
+// admission, the check under the read side. A revocation takes the write
+// side, so it completes entirely before an admission (that write and every
+// later one never happen) or waits for the admitted write to return, which
+// the deadline bounds. The write side is never requested while the read
+// side is held. It does not implement io.ReaderFrom, so the copy goes
+// through Write.
 type guardedWriter struct {
-	w     http.ResponseWriter
-	check func() bool
-	// started: the headers went out after a check; fresh: no chunk was
-	// written since that check; dead: refused, nothing more is written.
-	started, fresh, dead bool
+	w       http.ResponseWriter
+	rc      *http.ResponseController
+	timeout time.Duration
+	check   func() bool
+	c       *Chat
+	// started: the headers were handed off; dead: refused, nothing more is
+	// written; n: handoffs attempted (0 is the headers).
+	started, dead bool
+	n             int
 }
 
 func (g *guardedWriter) Header() http.Header { return g.w.Header() }
+
+// handoff runs write, one bounded write to the connection, if the check
+// admits it under the gate's read side. ok is false when it was refused, and
+// then write did not run.
+func (g *guardedWriter) handoff(write func() error) (ok bool, err error) {
+	n := g.n
+	g.n++
+	if h := g.c.beforeServeHandoff; h != nil {
+		h(n)
+	}
+	g.c.gate.RLock()
+	defer g.c.gate.RUnlock()
+	if !g.check() {
+		return false, nil
+	}
+	if h := g.c.duringServeHandoff; h != nil {
+		h(n)
+	}
+	// A writer that does not support deadlines (ErrNotSupported) is not a
+	// network connection, and cannot stall.
+	_ = g.rc.SetWriteDeadline(time.Now().Add(g.timeout))
+	err = write()
+	_ = g.rc.SetWriteDeadline(time.Time{})
+	return true, err
+}
 
 func (g *guardedWriter) WriteHeader(code int) {
 	if g.started || g.dead {
 		return
 	}
-	if !g.check() {
-		g.dead = true
-		h := g.w.Header()
-		for _, k := range []string{"Content-Length", "Content-Range", "Content-Disposition", "ETag", "Last-Modified", "Accept-Ranges", "Content-Encoding"} {
-			h.Del(k)
-		}
-		writeRefusal(g.w, http.StatusNotFound, codeNotFound, notFoundBody)
+	ok, _ := g.handoff(func() error {
+		g.w.WriteHeader(code)
+		return g.flush()
+	})
+	if ok {
+		// A failed flush surfaces on the next write.
+		g.started = true
 		return
 	}
-	g.started, g.fresh = true, true
-	g.w.WriteHeader(code)
+	g.dead = true
+	h := g.w.Header()
+	for _, k := range []string{"Content-Length", "Content-Range", "Content-Disposition", "ETag", "Last-Modified", "Accept-Ranges", "Content-Encoding"} {
+		h.Del(k)
+	}
+	writeRefusal(g.w, http.StatusNotFound, codeNotFound, notFoundBody)
 }
 
 func (g *guardedWriter) Write(p []byte) (int, error) {
@@ -477,21 +543,34 @@ func (g *guardedWriter) Write(p []byte) (int, error) {
 	}
 	n := 0
 	for len(p) > 0 {
-		k := min(len(p), serveChunk)
-		if g.fresh {
-			g.fresh = false
-		} else if !g.check() {
+		chunk := p[:min(len(p), serveChunk)]
+		ok, err := g.handoff(func() error {
+			m, err := g.w.Write(chunk)
+			n += m
+			if err != nil {
+				return err
+			}
+			return g.flush()
+		})
+		if !ok {
 			g.dead = true
 			return n, errRevoked
 		}
-		m, err := g.w.Write(p[:k])
-		n += m
 		if err != nil {
 			return n, err
 		}
-		p = p[k:]
+		p = p[len(chunk):]
 	}
 	return n, nil
+}
+
+// flush hands what was written to the connection now, so the bytes leave
+// within the handoff that admitted them.
+func (g *guardedWriter) flush() error {
+	if err := g.rc.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return err
+	}
+	return nil
 }
 
 // disposition is a Content-Disposition with the display name, encoded as
