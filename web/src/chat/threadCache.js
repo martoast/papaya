@@ -9,6 +9,15 @@
 // The cached copy only paints a chat the store has nothing for; the hub's own
 // snapshot or events then replace it as usual.
 
+// OFF (Sol, review of 54fc9b6, blocking 1 and 2): no transcript is kept in
+// the browser. Every load deletes the database earlier builds left (purge);
+// every read and write below does nothing. The in-memory pages and
+// load-on-press stay. A redesign (speculative paint kept separate and
+// read-only until a fresh authorised snapshot replaces it, identity- and
+// eligibility-checked reads, a byte limit with atomic eviction, never a
+// replay base) comes only after Sol agrees its design note.
+export const ENABLED = false
+
 const DB = 'papaya-chat-cache'
 const STORE = 'threads'
 export const MAX_CHARS = 4_000_000
@@ -63,12 +72,29 @@ export const mismatch = (stored, login) => !!(login && stored && stored !== logi
 
 /** Drops every copy (Settings › Clear saved chats, a new login, a revoked device). */
 export function clearAll() {
+  if (!ENABLED) return purge()
   return tx('readwrite', (s) => s.clear())
+}
+
+/** Deletes the whole database (every load while the cache is off). Never throws. */
+export function purge() {
+  return new Promise((resolve) => {
+    try {
+      const req = globalThis.indexedDB?.deleteDatabase(DB)
+      if (!req) return resolve(false)
+      req.onsuccess = () => resolve(true)
+      req.onerror = () => resolve(false)
+      // Another tab of an older build holds it open: deleted once it closes.
+      req.onblocked = () => resolve(false)
+    } catch {
+      resolve(false)
+    }
+  })
 }
 
 /** Records whose copies these are; a different login clears them first. */
 export async function owner(login) {
-  if (!login) return false
+  if (!ENABLED || !login) return false
   const rec = await tx('readonly', (s) => s.get(WHO))
   if (mismatch(rec?.login, login)) await clearAll()
   if (rec?.login !== login) await tx('readwrite', (s) => s.put({ id: WHO, login, savedAt: 0 }))
@@ -77,6 +103,7 @@ export async function owner(login) {
 
 let dbp = null
 function db() {
+  if (!ENABLED) return Promise.resolve(null) // never opened (opening would create it again)
   if (dbp) return dbp
   dbp = new Promise((resolve) => {
     try {
@@ -113,12 +140,14 @@ function tx(mode, run) {
 
 /** The kept snapshot frame of a thread, or null. */
 export async function load(threadId) {
+  if (!ENABLED) return null
   const rec = await tx('readonly', (s) => s.get(threadId))
   return rec?.frame ?? null
 }
 
 /** Keeps a thread's state (when it may be kept), then trims to the newest KEEP. */
 export async function save(state) {
+  if (!ENABLED) return false
   const rec = toRecord(state)
   if (!rec) return false
   await tx('readwrite', (s) => s.put(rec))
@@ -130,6 +159,7 @@ export async function save(state) {
 
 /** Drops a thread's copy (deleted, quarantined, refused). */
 export function forget(threadId) {
+  if (!ENABLED) return Promise.resolve(null)
   return tx('readwrite', (s) => s.delete(threadId))
 }
 
@@ -138,7 +168,7 @@ export function forget(threadId) {
  * @param {{selectThreadState: Function, apply: Function}} store
  */
 export async function paint(store, threadId) {
-  if (store.selectThreadState(threadId)) return false
+  if (!ENABLED || store.selectThreadState(threadId)) return false
   const frame = await load(threadId)
   // Checked again: the hub's own snapshot may have arrived while reading.
   if (!frame || store.selectThreadState(threadId)) return false

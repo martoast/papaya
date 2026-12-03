@@ -10,11 +10,16 @@ import { initQuestion, pick, type, next, isLast, answers } from './question.js'
 export const ADVANCE_AFTER_MS = 250
 
 /**
- * @param {{socket: object, store?: object, newClientId?: () => string, timers?: {setTimeout: Function, clearTimeout: Function}}} o
+ * @param {{socket: object, store?: object, newClientId?: () => string, timers?: {setTimeout: Function, clearTimeout: Function},
+ *   isForeground?: (threadId: string) => boolean, watchForeground?: (fn: Function) => () => void, mayApprove?: () => boolean}} o
  *   store: read at the final send boundary, so nothing is answered for a
  *   request no longer pending or a thread that was closed.
+ *   isForeground: only the chat in front answers (Sol, 54fc9b6 blocking 3);
+ *   watchForeground: a chat leaving the front loses its pending auto-advance
+ *   (its pick is kept for its return); mayApprove: the current authority for
+ *   an approval or plan (the hello's approval is "here"), read at the send.
  */
-export function createRequestsUi({ socket, store = null, newClientId, timers = globalThis }) {
+export function createRequestsUi({ socket, store = null, newClientId, timers = globalThis, isForeground = () => true, watchForeground = null, mayApprove = () => true }) {
   const responder = createResponder({ socket, ...(newClientId ? { newClientId } : {}) })
   const questions = new Map() // requestId -> question state
   const advance = new Map() // requestId -> timer
@@ -22,9 +27,12 @@ export function createRequestsUi({ socket, store = null, newClientId, timers = g
 
   // The final send boundary: the request must still be pending in a thread
   // that is still open, as the store says now (not as a timer remembered it).
+  // And it must come from the chat in front, with the authority it needs now.
   const live = (request) => {
-    if (!store) return true
     const threadId = request.threadId ?? threadOf.get(request.id)
+    if (!isForeground(threadId)) return false
+    if (request.kind !== 'question' && !mayApprove()) return false
+    if (!store) return true
     const state = threadId ? store.selectThreadState(threadId) : null
     if (!state || state.closed) return false
     return store.selectRequest(threadId, request.id)?.status === 'pending'
@@ -35,6 +43,21 @@ export function createRequestsUi({ socket, store = null, newClientId, timers = g
     for (const fn of [...listeners]) fn()
   }
   responder.subscribe(notify)
+
+  // A chat that leaves the front: its auto-advance stops; the pick stays, and
+  // an explicit answer is needed after returning.
+  const hide = (threadId) => {
+    for (const [id, t] of threadOf) {
+      if (t !== threadId || !advance.has(id)) continue
+      timers.clearTimeout(advance.get(id))
+      advance.delete(id)
+    }
+  }
+  let shown = null
+  watchForeground?.((now) => {
+    if (shown && shown !== now) hide(shown)
+    shown = now
+  })
 
   const question = (request) => {
     if (request.threadId) threadOf.set(request.id, request.threadId)
@@ -82,6 +105,8 @@ export function createRequestsUi({ socket, store = null, newClientId, timers = g
           request.id,
           timers.setTimeout(() => {
             advance.delete(request.id)
+            // Hidden meanwhile: no advance, no answer (the pick waits for its return).
+            if (!isForeground(request.threadId ?? threadOf.get(request.id))) return
             forward(request)
           }, ADVANCE_AFTER_MS),
         )
@@ -96,6 +121,9 @@ export function createRequestsUi({ socket, store = null, newClientId, timers = g
 
     /** Next for a multi-select question (or submit on the last). */
     confirm: (request) => forward(request),
+
+    /** The chat left the front: its pending auto-advance stops (the pick is kept). */
+    hide,
 
     back(request) {
       const s = question(request)
