@@ -7,13 +7,11 @@
 // thread content is rendered as a text node.
 
 import { useEffect, useRef, useState } from 'preact/hooks'
-import { threadTitle, statusLabel } from './rowText.js'
-import { markVisibleAnimation } from './helpers/visibleAnimation.js'
 import { Timeline, useThreadValue } from './timeline/Timeline.jsx'
 import { Composer } from './composer/Composer.jsx'
+import { ChatHeader } from './header/ChatHeader.jsx'
 import { installTooltips } from './helpers/tooltip.js'
 import { createAnnouncer } from './helpers/announce.js'
-import { ApprovalGate } from './requests/ApprovalGate.jsx'
 
 const selectThread = (store, threadId) => store.selectThread(threadId)
 
@@ -26,6 +24,7 @@ export function useCapabilities(socket) {
     return {
       commandStatus: socket?.can?.('commandStatus') === true,
       planMode: socket?.can?.('planMode') === true,
+      attachments: socket?.can?.('attachments') === true,
       // Where this device stands on approving; null until a hello says.
       approval,
       approveHere: approval === 'here',
@@ -52,107 +51,26 @@ export function useConnectionPhase(connection) {
   return phase
 }
 
-// A thread's machine is its verified identity key (node:…), which says
-// nothing to a person: shown only when it is a name.
-const machineName = (m) => (m && !String(m).startsWith('node:') ? m : '')
-
-// The name, renamed in place (thread.set name). Enter saves, Esc cancels.
-function Title({ thread, threadId, socket }) {
-  const [editing, setEditing] = useState(false)
-  const [value, setValue] = useState('')
-  const [error, setError] = useState('')
-  const input = useRef(null)
-  const done = useRef(false) // Enter or Esc ended the edit: the blur that follows does nothing
-  useEffect(() => {
-    if (editing) input.current?.select()
-  }, [editing])
-  const start = () => {
-    done.current = false
-    setValue(thread?.name || '')
-    setError('')
-    setEditing(true)
-  }
-  const save = () => {
-    if (done.current) return
-    done.current = true
-    const name = value.trim()
-    setEditing(false)
-    if (!socket || name === (thread?.name || '')) return
-    socket.send({ type: 'thread.set', threadId, name }).catch((err) => setError(`Could not rename: ${err?.ack?.error || err?.message || err?.code}`))
-  }
-  if (editing) {
-    return (
-      <input
-        ref={input}
-        class="chat-title-edit"
-        aria-label="Chat name"
-        value={value}
-        maxLength={64}
-        onInput={(e) => setValue(e.currentTarget.value)}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter') {
-            e.preventDefault()
-            save()
-          } else if (e.key === 'Escape') {
-            e.preventDefault()
-            e.stopPropagation()
-            done.current = true
-            setEditing(false)
-          }
-        }}
-        onBlur={save}
-      />
-    )
-  }
-  return (
-    <>
-      <h2 class="chat-title">
-        <button type="button" class="chat-title-btn" onClick={socket ? start : undefined} aria-label={socket ? `Rename ${threadTitle(thread)}` : undefined} title={socket ? 'Rename' : undefined}>
-          {threadTitle(thread)}
-        </button>
-      </h2>
-      {error ? (
-        <span class="chat-title-error" role="alert">
-          {error}
-        </span>
-      ) : null}
-    </>
-  )
-}
-
-function Header({ store, threadId, onBack, stale, approval, session, socket }) {
-  const thread = useThreadValue(store, threadId, selectThread)
-  const dot = useRef(null)
-  useEffect(() => markVisibleAnimation(dot.current), [])
-  const machine = machineName(thread?.machine)
-  return (
-    <header class="chat-header">
-      {onBack ? (
-        <button type="button" class="chat-btn chat-back" onClick={onBack} aria-label="Back to chats">
-          ‹ Chats
-        </button>
-      ) : null}
-      <Title thread={thread} threadId={threadId} socket={socket} />
-      {machine ? <span class="chat-machine">{machine}</span> : null}
-      {thread?.cwd ? (
-        <span class="chat-folder" title={`Folder: ${thread.cwd}. Another folder: start another chat.`}>
-          {thread.cwd}
-        </span>
-      ) : null}
-      <span class="chat-status" data-status={thread?.status ?? 'loading'} data-offline={thread?.offline ? 'true' : undefined}>
-        <span class="chat-status-dot" ref={dot} aria-hidden="true" />
-        <span class="chat-status-text">{statusLabel(thread)}</span>
-        {stale ? <span class="chat-stale-mark">· not live</span> : null}
-      </span>
-    </header>
-  )
-}
-
 /**
- * One chat thread: header and timeline, read from the store by id.
+ * One chat thread: header, timeline and composer, read from the store by id.
  * @param {{store: ReturnType<import('./store.js').createStore>, threadId: string}} props
  */
-export function ChatThread({ store, threadId, loadItem, loadHistory, socket, outbox, drafts, requestsUi, connection = null, session = null, onBack = null }) {
+export function ChatThread({
+  store,
+  threadId,
+  loadItem,
+  loadHistory,
+  socket,
+  outbox,
+  drafts,
+  requestsUi,
+  connection = null,
+  session = null,
+  onBack = null,
+  terminal = null,
+  menu = [],
+  onVoice = null,
+}) {
   const phase = useConnectionPhase(connection)
   const caps = useCapabilities(socket)
   const stale = phase !== 'open'
@@ -208,9 +126,19 @@ export function ChatThread({ store, threadId, loadItem, loadHistory, socket, out
     <section class="chat" data-thread-id={threadId} ref={root} data-stale={stale ? 'true' : undefined}>
       <div class="chat-sr" aria-live="polite" ref={regionA} />
       <div class="chat-sr" aria-live="polite" ref={regionB} />
-      <Header store={store} threadId={threadId} onBack={onBack} stale={stale} approval={caps.approval} session={session} socket={socket} />
+      <ChatHeader
+        store={store}
+        threadId={threadId}
+        onBack={onBack}
+        stale={stale}
+        approval={caps.approval}
+        session={session}
+        socket={socket}
+        terminal={terminal}
+        menu={menu}
+      />
       <Timeline key={threadId} store={store} threadId={threadId} loadItem={loadItem} loadHistory={loadHistory} outbox={outbox} requestsUi={requestsUi} drafts={drafts} phase={phase} caps={caps} session={session} />
-      {socket ? <Composer key={`c:${threadId}`} store={store} threadId={threadId} socket={socket} outbox={outbox} drafts={drafts} requestsUi={requestsUi} announce={announce} caps={caps} session={session} /> : null}
+      {socket ? <Composer key={`c:${threadId}`} store={store} threadId={threadId} socket={socket} outbox={outbox} drafts={drafts} requestsUi={requestsUi} announce={announce} caps={caps} session={session} onVoice={onVoice} /> : null}
     </section>
   )
 }

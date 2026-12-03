@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { atEnd, spacerFor, FOLLOW_SLACK_PX, TURN_TOP_PX, JUMP_DELAY_MS } from './scroll.js'
+import { atEnd, spacerFor, shouldPinTurn, FOLLOW_SLACK_PX, TURN_TOP_PX, JUMP_DELAY_MS } from './scroll.js'
 
 test('the documented numbers: 48 px follow slack, 24 px turn top, 150 ms jump delay', () => {
   assert.deepEqual([FOLLOW_SLACK_PX, TURN_TOP_PX, JUMP_DELAY_MS], [48, 24, 150])
@@ -16,4 +16,11 @@ test('the spacer lets a new turn sit 24 px from the top, then shrinks to zero', 
   assert.equal(spacerFor(800, 100), 676)
   assert.equal(spacerFor(800, 776), 0)
   assert.equal(spacerFor(800, 5000), 0)
+})
+
+test('short conversations stay bottom-anchored until already overflowing', () => {
+  assert.equal(shouldPinTurn(false, true), false)
+  assert.equal(shouldPinTurn(false, false), false)
+  assert.equal(shouldPinTurn(true, false), false)
+  assert.equal(shouldPinTurn(true, true), true)
 })
