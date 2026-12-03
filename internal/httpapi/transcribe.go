@@ -53,13 +53,29 @@ func (s *Server) capabilities(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// transcribeAudio converts a recording to text and injects it at the shell
-// cursor, the same way an uploaded image's path is injected.
+// transcribeAudio converts a recording to text. It has two modes, chosen by
+// exactly one query parameter (400 when both or neither is given):
+//
+//   - ?session=<terminal session id>: the transcript is injected at that
+//     terminal's shell cursor, the same way an uploaded image's path is
+//     injected, and returned as {"text", "languages", "injected"};
+//   - ?thread=<chat thread id>: the transcript is only returned, as
+//     {"text": ...}, for the page to put in the thread's message box; nothing
+//     is injected or written anywhere (transcribeForThread).
 //
 // The audio streams through to the upstream API; it is never buffered here.
 func (s *Server) transcribeAudio(w http.ResponseWriter, r *http.Request) {
 	sc, ok := s.scopeOf(w, r)
 	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	if q.Has("session") == q.Has("thread") {
+		writeError(w, http.StatusBadRequest, "give exactly one of session (to type into a terminal) or thread (to get the text for a chat)")
+		return
+	}
+	if q.Has("thread") {
+		s.transcribeForThread(w, r, q.Get("thread"))
 		return
 	}
 	user := sc.user
@@ -157,6 +173,107 @@ func (s *Server) transcribeAudio(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeError(w, http.StatusBadRequest, "no audio part in request")
+}
+
+// transcribeForThread is the chat mode of POST /api/transcribe: the
+// transcript comes back as {"text": "..."} and nothing is injected into any
+// terminal or written to any thread. The rules are the terminal mode's (the
+// same multipart body and audio size limit, the same per-person rate limit,
+// the same key handling, and the Origin check every mutating route passes)
+// plus chat's: chat must be on (404 when it is not, as for any chat route on
+// a hub without chat), and the caller must be allowed to see the thread by
+// the chat visibility rule, a thread they may not see answering exactly as a
+// missing one (404), before anything is sent upstream.
+func (s *Server) transcribeForThread(w http.ResponseWriter, r *http.Request, threadID string) {
+	if s.chat == nil || s.chatOff() != "" {
+		writeError(w, http.StatusNotFound, notFoundBody)
+		return
+	}
+	f, ok := factsOf(r)
+	if !ok {
+		writeError(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	sc, err := s.scopeFor(f)
+	if err != nil {
+		writeError(w, http.StatusNotFound, notFoundBody)
+		return
+	}
+	if !s.transcriber.Enabled() {
+		writeError(w, http.StatusServiceUnavailable,
+			"voice transcription is not configured (set PAPAYA_OPENAI_API_KEY)")
+		return
+	}
+	if !s.transcribeLimit.allow(sc.user, time.Now()) {
+		log.Printf("rate limited: %s exceeded the transcription budget", sc.user)
+		writeError(w, http.StatusTooManyRequests,
+			"too many transcription requests, try again shortly")
+		return
+	}
+	t, found, err := s.visibleThread(r.Context(), sc, threadID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not read the thread")
+		return
+	}
+	if !found {
+		writeError(w, http.StatusNotFound, notFoundBody)
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, s.opts.MaxAudioBytes)
+	mr, err := r.MultipartReader()
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "expected a multipart body")
+		return
+	}
+	for {
+		part, err := mr.NextPart()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "malformed multipart body")
+			return
+		}
+		if part.FileName() == "" {
+			part.Close()
+			continue
+		}
+		res, err := s.transcriber.Transcribe(r.Context(), part.FileName(), part, s.keywordsFor(t.SSHUser))
+		part.Close()
+		if err != nil {
+			switch {
+			case errors.Is(err, transcribe.ErrNotConfigured):
+				writeError(w, http.StatusServiceUnavailable, "voice transcription is not configured")
+			case isTooLarge(err):
+				writeError(w, http.StatusRequestEntityTooLarge, "recording exceeds the audio size limit")
+			default:
+				log.Printf("transcription for thread %s failed: %v", t.ID, err)
+				writeError(w, http.StatusBadGateway, sanitizeUpstream(err))
+			}
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"text": res.Text})
+		return
+	}
+	writeError(w, http.StatusBadRequest, "no audio part in request")
+}
+
+// keywordsFor is the hint list of a chat transcription: the thread's account
+// and every configured host name, with short forms. (A thread's machine is a
+// verified identity key, not a name anyone says.)
+func (s *Server) keywordsFor(user string) []string {
+	words := make([]string, 0, len(s.opts.StaticHosts)*2+1)
+	if user != "" {
+		words = append(words, user)
+	}
+	words = append(words, s.opts.StaticHosts...)
+	for _, h := range s.opts.StaticHosts {
+		if i := strings.Index(h, "."); i > 0 {
+			words = append(words, h[:i])
+		}
+	}
+	return words
 }
 
 // transcriptionKeywords builds the per-request hint list: the session's own
