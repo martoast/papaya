@@ -13,13 +13,13 @@ const ELSEWHERE = 'Approve from your phone or another enrolled device'
 test('no hello: everything off; the picker offers only Default and the current model', async ({ page }) => {
   await open(page, '01-plain-answer', '&chat-caps=none')
   await expect.poll(() => mock(page, () => window.papayaChatMock.finished)).toBe(true)
-  expect(await page.locator('.chat-pick-model option').allTextContents()).toEqual(['Default', 'claude-opus-5-5'])
+  expect(await page.locator('.chat-pick-model option').allTextContents()).toEqual(['Default', 'Opus 5.5'])
   expect(await page.locator('.chat-pick-mode option').allTextContents()).not.toContain('Plan')
 })
 
 test('the pilot hello: models listed, no plan mode', async ({ page }) => {
   await open(page, '01-plain-answer')
-  await expect.poll(() => page.locator('.chat-pick-model option').allTextContents()).toEqual(['Default', 'claude-opus-5-5', 'Opus', 'Sonnet', 'Haiku'])
+  await expect.poll(() => page.locator('.chat-pick-model option').allTextContents()).toEqual(['Default', 'Opus 5.5', 'Opus', 'Sonnet', 'Haiku'])
   expect(await page.locator('.chat-pick-mode option').allTextContents()).toEqual(['Supervised', 'Accept edits', 'Auto', 'Full access'])
 })
 

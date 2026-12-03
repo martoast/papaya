@@ -20,6 +20,7 @@ import { tabIdFor, sessionFor, recallChatTabs, rememberChatTabs, recentThreads, 
 import { PageSidebar } from './sidebar/PageSidebar.jsx'
 import { createFrame } from './frame.js'
 import { isDeleting } from './sidebar/navModel.js'
+import { hasMachineKey } from './machineName.js'
 
 export { tabIdFor, sessionFor, recallChatTabs, rememberChatTabs, recentThreads } from './liveState.js'
 
@@ -159,7 +160,8 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
         }
         deletingHere.add(id)
         const t = threadById(id)
-        const machine = body?.machine || body?.machineName || (t ? machineNameOf(t, storage) : '')
+        // The thread's machine name; the answer's own field only when it is a name, never a key.
+        const machine = (t ? machineNameOf(t, storage) : '') || [body?.machineName, body?.machine].find((m) => typeof m === 'string' && m && !hasMachineKey(m)) || ''
         leave(id)
         renderSide()
         return { pending: true, machine }

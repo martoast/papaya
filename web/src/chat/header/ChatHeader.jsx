@@ -11,6 +11,7 @@ import { chatTitle } from '../sidebar/navModel.js'
 import { markVisibleAnimation } from '../helpers/visibleAnimation.js'
 import { useThreadValue } from '../timeline/Timeline.jsx'
 import { displayMachine, machineMonogram, phoneSubtitle } from './header.js'
+import { threadMachineName } from '../machineName.js'
 
 const selectThread = (store, threadId) => store.selectThread(threadId)
 
@@ -202,10 +203,11 @@ export function ChatHeader({
   const dot = useRef(null)
   useEffect(() => markVisibleAnimation(dot.current), [])
 
-  const machine = displayMachine(thread?.machine)
-  const monogram = machineMonogram(thread?.machine)
+  // The machine's name from the hub (never its key).
+  const machine = displayMachine(threadMachineName(thread))
+  const monogram = machineMonogram(machine)
   const folder = thread?.cwd || ''
-  const subtitle = phoneSubtitle(thread?.machine, thread?.cwd)
+  const subtitle = phoneSubtitle(machine, thread?.cwd)
   const visibleMenu = Array.isArray(menu) ? menu.filter((item) => item && !item.hidden) : []
   const hasActions = Boolean(terminal) || visibleMenu.length > 0
 

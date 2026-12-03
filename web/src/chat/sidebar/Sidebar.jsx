@@ -102,7 +102,7 @@ export function Sidebar({ store, unread, current, onOpen, onPrefetch, onNew, new
           {model.groups.map((g) => (
             <div key={g.machine} class="chat-side-group" data-offline={g.online ? undefined : 'true'}>
               <h4 class="chat-side-machine-head">
-                {g.machine}
+                {g.label}
                 {g.online ? '' : ' · offline'}
               </h4>
               {rows(g.rows)}
