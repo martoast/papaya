@@ -26,7 +26,7 @@ export const HOSTS = [
 ]
 
 export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.name, online: h.online })), hosts = HOSTS, threads = [], createAnswers = [], hello = HELLO, linkedTerminal = true, deleteAccepted = false, deleteOff = false } = {}) {
-  const hub = { sessions: 0, helloCount: 0, threads: threads.map((t) => ({ ...t })), items: new Map(), runs: new Map(), creates: [], commands: [], sockets: new Set(), shellSeq: 1, hello }
+  const hub = { sessions: 0, helloCount: 0, threads: threads.map((t) => ({ ...t })), items: new Map(), runs: new Map(), requests: new Map(), creates: [], commands: [], sockets: new Set(), shellSeq: 1, hello }
   const json = (route, status, body) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
 
   await page.route('**/api/capabilities', async (route) => {
@@ -227,7 +227,7 @@ export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.nam
           return
         }
         const seq = seqOf.get(cmd.threadId) ?? 0
-        ws.send(JSON.stringify({ type: 'thread.snapshot', threadId: t.id, seq, thread: { ...t }, runs: hub.runs.get(t.id) ?? [], items: hub.items.get(t.id) ?? [], requests: [] }))
+        ws.send(JSON.stringify({ type: 'thread.snapshot', threadId: t.id, seq, thread: { ...t }, runs: hub.runs.get(t.id) ?? [], items: hub.items.get(t.id) ?? [], requests: hub.requests.get(t.id) ?? [] }))
         ws.send(JSON.stringify({ type: 'thread.synced', threadId: t.id, seq }))
         return
       }
