@@ -75,7 +75,8 @@ func (s *Server) visibleThread(ctx context.Context, sc scope, id string) (agent.
 	if err != nil {
 		return agent.Thread{}, false, err
 	}
-	if !s.chatSees(sc, t) {
+	if !s.chatSees(sc, t) || t.DeletingAt != 0 {
+		// A thread being deleted is answered as missing already.
 		return agent.Thread{}, false, nil
 	}
 	return t, true, nil
@@ -95,7 +96,7 @@ func (s *Server) sidebar(ctx context.Context, sc scope) ([]agent.Thread, int64, 
 	out := []agent.Thread{}
 	for _, t := range all {
 		seq = max(seq, t.LastSeq)
-		if t.ArchivedAt == 0 && s.chatSees(sc, t) {
+		if t.ArchivedAt == 0 && t.DeletingAt == 0 && s.chatSees(sc, t) {
 			out = append(out, t)
 		}
 	}
@@ -151,6 +152,44 @@ func (s *Server) listThreads(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, ThreadList{Seq: seq, Threads: ts, Machines: s.machinesFor(r)})
+}
+
+// deleteThread is DELETE /api/threads/{id}: the thread's agent is stopped,
+// its runner state on the machine removed, its account claim released when
+// no other thread needs it, and the thread with everything recorded for it
+// leaves the store (threads.Manager.DeleteThread; files the agent wrote are
+// never touched). It answers once that is done. A thread the caller may not
+// see answers exactly as a missing one, and so does a second delete. Every
+// open sidebar is told the thread is gone.
+func (s *Server) deleteThread(w http.ResponseWriter, r *http.Request) {
+	f, ok := factsOf(r)
+	if !ok {
+		writeError(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	c := s.chat
+	caller, _, err := s.callerOf(r.Context(), f, sessionToken(r))
+	if err != nil {
+		writeError(w, http.StatusForbidden, "forbidden")
+		return
+	}
+	id := r.PathValue("id")
+	if c.opts.Manager == nil {
+		writeError(w, http.StatusServiceUnavailable, "threads cannot be deleted by this hub")
+		return
+	}
+	err = c.opts.Manager.DeleteThread(r.Context(), caller, id)
+	switch {
+	case errors.Is(err, threads.ErrNotFound):
+		writeError(w, http.StatusNotFound, "no such thread")
+		return
+	case err != nil:
+		log.Printf("chat: delete thread %s: %v", id, err)
+		writeError(w, http.StatusInternalServerError, "the thread could not be deleted completely; try again")
+		return
+	}
+	c.threadRemoved(id)
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // createThreadRequest is the body of POST /api/threads.

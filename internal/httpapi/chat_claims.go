@@ -12,11 +12,13 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/store"
 )
 
 // The account claim (docs/chat/12-review-resolutions.md T3), what this
-// version can and cannot make atomic.
+// version can and cannot make atomic. A claim is released when the owner's
+// last thread on the machine is deleted (ReleaseThread).
 //
 // store.Store has no call that creates a thread and claims its account in
 // one transaction, and none that releases a claim. So the claim is taken
@@ -257,6 +259,51 @@ func (c *Chat) reportStranded(ctx context.Context, p pendingClaim) {
 	if err := c.opts.Store.AppendAudit(context.WithoutCancel(ctx), e); err != nil {
 		log.Printf("chat: audit a stranded claim: %v", err)
 	}
+}
+
+// ReleaseThread releases the account claim of t, a thread being deleted
+// (threads.Config.ReleaseThread), when nothing else needs it: no other
+// thread of its owner on its machine, and no claim of theirs there being
+// taken now (the journal). A claim is keyed by the account's effective
+// identity, which a thread does not record, so every claim of the owner on
+// the machine goes together, and none while another of their threads is
+// there. The journal's lock is held throughout: a creation records its claim
+// in the journal (begin) before taking it, so it either is seen here and
+// keeps the claim, or begins after the release and claims afresh. Safe to
+// repeat.
+func (c *Chat) ReleaseThread(ctx context.Context, t agent.Thread) error {
+	j := &c.claims
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err := j.loadLocked(); err != nil {
+		return err
+	}
+	for _, p := range j.entries {
+		if p.Owner == t.Owner && p.Machine == t.Machine {
+			return nil
+		}
+	}
+	ts, err := c.opts.Store.ListThreads(ctx, store.ThreadFilter{Owners: []string{t.Owner}, Machine: t.Machine, IncludeArchived: true, IncludeSettled: true})
+	if err != nil {
+		return err
+	}
+	for _, o := range ts {
+		if o.ID != t.ID && o.Owner == t.Owner && o.Machine == t.Machine && o.DeletingAt == 0 {
+			return nil
+		}
+	}
+	n, err := c.opts.Store.ReleaseMachineAccounts(ctx, t.Machine, t.Owner)
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		e := store.AuditEntry{At: c.now().UnixMilli(), Actor: "papaya", Role: "hub", Action: "machine.claim.release",
+			ThreadID: t.ID, Target: t.Machine, Outcome: "ok"}
+		if err := c.opts.Store.AppendAudit(ctx, e); err != nil {
+			log.Printf("chat: audit a released claim: %v", err)
+		}
+	}
+	return nil
 }
 
 // claimFailed handles a creation that failed after its claim was taken: the

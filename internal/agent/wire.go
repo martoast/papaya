@@ -19,6 +19,12 @@ const (
 	CmdRunInterrupt      = "run.interrupt"
 	CmdRequestRespond    = "request.respond"
 	CmdThreadSet         = "thread.set"
+	// CmdThreadSettle puts a thread away (agent.Thread.SettledAt), and
+	// CmdThreadUnsettle brings it back. Only a thread with nothing working,
+	// queued or waiting is settled; its idle agent is closed at once. A
+	// thread is deleted with DELETE /api/threads/{id}, not by a command.
+	CmdThreadSettle      = "thread.settle"
+	CmdThreadUnsettle    = "thread.unsettle"
 	CmdQueueEdit         = "queue.edit"
 	CmdOutputSubscribe   = "output.subscribe"
 	CmdOutputUnsubscribe = "output.unsubscribe"
@@ -84,7 +90,7 @@ type ClientCommand struct {
 // Mutates reports whether the command changes state and so needs a ClientID.
 func (c ClientCommand) Mutates() bool {
 	switch c.Type {
-	case CmdMessageSend, CmdRunInterrupt, CmdRequestRespond, CmdThreadSet, CmdQueueEdit:
+	case CmdMessageSend, CmdRunInterrupt, CmdRequestRespond, CmdThreadSet, CmdQueueEdit, CmdThreadSettle, CmdThreadUnsettle:
 		return true
 	}
 	return false
@@ -126,7 +132,7 @@ func (c ClientCommand) Validate() error {
 			return invalid("command.status needs the clientId of the command it asks about")
 		}
 		return nil
-	case CmdThreadSubscribe, CmdThreadUnsubscribe:
+	case CmdThreadSubscribe, CmdThreadUnsubscribe, CmdThreadSettle, CmdThreadUnsettle:
 		return needThread()
 	case CmdMessageSend:
 		if err := needThread(); err != nil {

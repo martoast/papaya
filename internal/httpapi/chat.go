@@ -434,6 +434,20 @@ func (c *Chat) nudgeAll() {
 	}
 }
 
+// threadRemoved tells every open socket's sidebar that a thread is gone. A
+// deleted thread's events go with it, so the sidebar poll cannot find the
+// change in the store; each poller sends the removal at its next tick, if
+// it showed the thread.
+func (c *Chat) threadRemoved(id string) {
+	c.sockMu.Lock()
+	defer c.sockMu.Unlock()
+	for k := range c.open {
+		k.removedMu.Lock()
+		k.removed = append(k.removed, id)
+		k.removedMu.Unlock()
+	}
+}
+
 // Wait blocks until every chat socket has ended and all of its goroutines
 // (subscriptions, sidebar, pumps) have returned.
 func (c *Chat) Wait() { c.sockets.Wait() }
@@ -694,6 +708,7 @@ func (s *Server) chatRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/chat/machines/verify", s.chatOn(s.adminOnly(s.browserOnly(s.verifyMachinesRoute))))
 	mux.HandleFunc("POST /api/threads", s.chatOn(s.browserOnly(s.createThread)))
 	mux.HandleFunc("GET /api/threads", s.chatOn(s.listThreads))
+	mux.HandleFunc("DELETE /api/threads/{id}", s.chatOn(s.browserOnly(s.deleteThread)))
 	mux.HandleFunc("GET /api/threads/{id}/history", s.chatOn(s.threadHistory))
 	mux.HandleFunc("GET /api/items/{id}", s.chatOn(s.getItem))
 	mux.HandleFunc("GET /ws/chat", s.chatOn(s.serveChatWS))

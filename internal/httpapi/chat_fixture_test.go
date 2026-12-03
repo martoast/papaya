@@ -417,6 +417,8 @@ func (f *chatFix) start() {
 		Visible: func(c agent.Caller, t agent.Thread) bool { return f.chat.Visible(c, t) },
 		// And its commit fence.
 		CommitGate: func(ctx context.Context) (func(), bool) { return f.chat.CommitGate(ctx) },
+		// And the release of a deleted thread's account claim.
+		ReleaseThread: func(ctx context.Context, t agent.Thread) error { return f.chat.ReleaseThread(ctx, t) },
 	}
 	if o.machines {
 		cfg.Machine = func(key string) threads.MachineState { return f.chat.MachineState(key) }

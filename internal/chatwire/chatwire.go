@@ -242,6 +242,8 @@ func Open(o Options) (*Chat, error) {
 		// The hub's machines: their names and quarantines, for the sidebar.
 		Machine:        func(key string) threads.MachineState { return c.MachineState(key) },
 		IdleCloseAfter: o.IdleCloseAfter,
+		// A deleted thread's account claim is the hub's to release.
+		ReleaseThread: func(ctx context.Context, t agent.Thread) error { return c.ReleaseThread(ctx, t) },
 		// The hub's visibility rule, commit fence and dispatch fence.
 		Visible:    func(caller agent.Caller, t agent.Thread) bool { return c.Visible(caller, t) },
 		CommitGate: func(ctx context.Context) (func(), bool) { return c.CommitGate(ctx) },

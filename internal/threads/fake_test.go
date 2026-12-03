@@ -120,6 +120,10 @@ type fakeRunner struct {
 	// (without the lock) before a hint is judged.
 	hints  []fakeHint
 	onHint func(threadID string)
+	// unreachable: the machine cannot be reached at all (Attach and
+	// RemoveState fail). removed lists the threads whose state was removed.
+	unreachable bool
+	removed     []string
 }
 
 // fakeHint is one idle hint as the runner received it, and whether it was
@@ -208,6 +212,9 @@ func (r *fakeRunner) Attach(_ context.Context, _ runner.Target, threadID string,
 	defer r.mu.Unlock()
 	r.attaches = append(r.attaches, afterSeq)
 	r.gens = append(r.gens, gen)
+	if r.unreachable {
+		return nil, errors.New("fake: machine unreachable")
+	}
 	if r.failAtt > 0 {
 		r.failAtt--
 		return nil, errors.New("fake: machine unreachable")
@@ -227,7 +234,18 @@ func (r *fakeRunner) List(context.Context, runner.Target) ([]runner.ThreadInfo, 
 
 func (r *fakeRunner) Stop(context.Context, runner.Target, string, bool) error { return nil }
 
-func (r *fakeRunner) RemoveState(context.Context, runner.Target, string) error { return nil }
+// RemoveState removes the thread's runner state: its log and process
+// records, as the real runner removes its directory.
+func (r *fakeRunner) RemoveState(_ context.Context, _ runner.Target, threadID string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.unreachable {
+		return errors.New("fake: machine unreachable")
+	}
+	r.removed = append(r.removed, threadID)
+	delete(r.threads, threadID)
+	return nil
+}
 
 // exit ends the thread's agent process.
 func (r *fakeRunner) exit(threadID, reason string, code int) {

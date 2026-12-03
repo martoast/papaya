@@ -50,6 +50,9 @@ package threads
 // delivered to it exactly once. The run of a turn that never reached the
 // ended process is not failed by that exit (batch.processEnded).
 //
+// A settled thread (thread.settle) is closed the same way, at once rather
+// than after the idle time, whether or not idle close is on.
+//
 // What the person sees: nothing. The exit of an idle process has nothing open
 // to settle, so it carries no notice, error or run outcome; the thread keeps
 // its status, and no event is committed for it, so no sidebar row moves and
@@ -88,7 +91,7 @@ func (a *actor) noteActivity(at int64) {
 // idleReady reports whether the thread is idle as far as the actor's memory
 // tells: every condition at the top of this file but the store's outbox.
 func (a *actor) idleReady() bool {
-	return a.m.cfg.IdleCloseAfter > 0 && a.link != nil && a.linkSynced && a.warm &&
+	return (a.m.cfg.IdleCloseAfter > 0 || a.thread.SettledAt != 0) && a.link != nil && a.linkSynced && a.warm &&
 		a.proc != "" && !a.retiredRunning() && a.forced == nil &&
 		a.thread.ActiveRunID == "" && a.thread.QueuedCount == 0 && a.thread.PendingRequestID == "" &&
 		a.inflight == nil && len(a.logged) == 0 && a.hold == holdNone &&
@@ -113,7 +116,8 @@ func (a *actor) syncIdle() {
 	}
 	a.stopIdleTimer()
 	wait := a.m.cfg.IdleCloseAfter - time.Duration(a.m.now()-a.idleAt)*time.Millisecond
-	if wait <= 0 {
+	if wait <= 0 || a.thread.SettledAt != 0 {
+		// A settled thread's agent is closed at once (thread.settle).
 		a.idleDue()
 		return
 	}
