@@ -52,10 +52,79 @@ export function useConnectionPhase(connection) {
   return phase
 }
 
-function Header({ store, threadId, onBack, stale, approval, session }) {
+// A thread's machine is its verified identity key (node:…), which says
+// nothing to a person: shown only when it is a name.
+const machineName = (m) => (m && !String(m).startsWith('node:') ? m : '')
+
+// The name, renamed in place (thread.set name). Enter saves, Esc cancels.
+function Title({ thread, threadId, socket }) {
+  const [editing, setEditing] = useState(false)
+  const [value, setValue] = useState('')
+  const [error, setError] = useState('')
+  const input = useRef(null)
+  const done = useRef(false) // Enter or Esc ended the edit: the blur that follows does nothing
+  useEffect(() => {
+    if (editing) input.current?.select()
+  }, [editing])
+  const start = () => {
+    done.current = false
+    setValue(thread?.name || '')
+    setError('')
+    setEditing(true)
+  }
+  const save = () => {
+    if (done.current) return
+    done.current = true
+    const name = value.trim()
+    setEditing(false)
+    if (!socket || name === (thread?.name || '')) return
+    socket.send({ type: 'thread.set', threadId, name }).catch((err) => setError(`Could not rename: ${err?.ack?.error || err?.message || err?.code}`))
+  }
+  if (editing) {
+    return (
+      <input
+        ref={input}
+        class="chat-title-edit"
+        aria-label="Chat name"
+        value={value}
+        maxLength={64}
+        onInput={(e) => setValue(e.currentTarget.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault()
+            save()
+          } else if (e.key === 'Escape') {
+            e.preventDefault()
+            e.stopPropagation()
+            done.current = true
+            setEditing(false)
+          }
+        }}
+        onBlur={save}
+      />
+    )
+  }
+  return (
+    <>
+      <h2 class="chat-title">
+        <button type="button" class="chat-title-btn" onClick={socket ? start : undefined} aria-label={socket ? `Rename ${threadTitle(thread)}` : undefined} title={socket ? 'Rename' : undefined}>
+          {threadTitle(thread)}
+        </button>
+      </h2>
+      {error ? (
+        <span class="chat-title-error" role="alert">
+          {error}
+        </span>
+      ) : null}
+    </>
+  )
+}
+
+function Header({ store, threadId, onBack, stale, approval, session, socket }) {
   const thread = useThreadValue(store, threadId, selectThread)
   const dot = useRef(null)
   useEffect(() => markVisibleAnimation(dot.current), [])
+  const machine = machineName(thread?.machine)
   return (
     <header class="chat-header">
       {onBack ? (
@@ -63,8 +132,13 @@ function Header({ store, threadId, onBack, stale, approval, session }) {
           ‹ Chats
         </button>
       ) : null}
-      <h2 class="chat-title">{threadTitle(thread)}</h2>
-      {thread?.machine ? <span class="chat-machine">{thread.machine}</span> : null}
+      <Title thread={thread} threadId={threadId} socket={socket} />
+      {machine ? <span class="chat-machine">{machine}</span> : null}
+      {thread?.cwd ? (
+        <span class="chat-folder" title={`Folder: ${thread.cwd}. Another folder: start another chat.`}>
+          {thread.cwd}
+        </span>
+      ) : null}
       <span class="chat-status" data-status={thread?.status ?? 'loading'} data-offline={thread?.offline ? 'true' : undefined}>
         <span class="chat-status-dot" ref={dot} aria-hidden="true" />
         <span class="chat-status-text">{statusLabel(thread)}</span>
@@ -135,7 +209,7 @@ export function ChatThread({ store, threadId, loadItem, loadHistory, socket, out
     <section class="chat" data-thread-id={threadId} ref={root} data-stale={stale ? 'true' : undefined}>
       <div class="chat-sr" aria-live="polite" ref={regionA} />
       <div class="chat-sr" aria-live="polite" ref={regionB} />
-      <Header store={store} threadId={threadId} onBack={onBack} stale={stale} approval={caps.approval} session={session} />
+      <Header store={store} threadId={threadId} onBack={onBack} stale={stale} approval={caps.approval} session={session} socket={socket} />
       <Timeline key={threadId} store={store} threadId={threadId} loadItem={loadItem} loadHistory={loadHistory} outbox={outbox} requestsUi={requestsUi} drafts={drafts} phase={phase} caps={caps} session={session} />
       {socket ? <Composer key={`c:${threadId}`} store={store} threadId={threadId} socket={socket} outbox={outbox} drafts={drafts} requestsUi={requestsUi} announce={announce} caps={caps} session={session} /> : null}
     </section>

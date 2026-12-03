@@ -90,7 +90,8 @@ export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.nam
     if (answer) return json(route, answer.status, answer.body)
     // Above auto needs an approving session (createThread, errFullNeedsApprover).
     if (body.permMode === 'full' && !hub.sessions) return json(route, 403, { error: 'full access needs an enrolled device with an active session' })
-    const t = threadOf({ id: `t_new${hub.creates.length}`, name: body.name, machine: body.machine, cwd: body.cwd, model: body.model, permMode: body.permMode })
+    // The hub resolves an empty folder to the account's home.
+    const t = threadOf({ id: `t_new${hub.creates.length}`, name: body.name, machine: `node:${body.machine}`, cwd: body.cwd || '/home/dev', model: body.model, permMode: body.permMode })
     hub.threads.unshift(t)
     shellThread(t)
     return json(route, 201, t)
@@ -159,6 +160,19 @@ export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.nam
         const r = await run(cmd.threadId, cmd)
         ws.send(JSON.stringify(r.ack))
         r.play()
+        return
+      }
+      if (cmd.type === 'thread.set') {
+        // Above auto needs an approving session (12 T1).
+        if (cmd.permMode === 'full' && !hub.sessions) {
+          ws.send(JSON.stringify({ type: 'ack', clientId: cmd.clientId, ok: false, code: 'forbidden', error: 'full access needs an enrolled device with an active session' }))
+          return
+        }
+        ws.send(JSON.stringify({ type: 'ack', clientId: cmd.clientId, ok: true }))
+        const { type, clientId, threadId, ...fields } = cmd
+        event(threadId, 'thread', fields)
+        const t = hub.threads.find((x) => x.id === threadId)
+        if (t) shellThread(t)
         return
       }
       if (cmd.clientId) ws.send(JSON.stringify({ type: 'ack', clientId: cmd.clientId, ok: true }))

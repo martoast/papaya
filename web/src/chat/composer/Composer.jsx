@@ -23,6 +23,7 @@ import { installComposerFocus } from '../helpers/composerFocus.js'
 import { matches } from '../shortcuts.js'
 import { threadTitle } from '../rowText.js'
 import { RequestBanner } from '../requests/RequestCard.jsx'
+import { ApprovalGate } from '../requests/ApprovalGate.jsx'
 
 export const FORCE_AFTER_MS = 10_000
 export const STOP_GUARD_MS = 500
@@ -262,6 +263,26 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
     )
   }
 
+  // Full access needs an approving session (12 T1). Chosen without one, it
+  // is not sent: the composer offers Confirm it is you (or says what else is
+  // needed) and switches once the new hello says approving is on here.
+  const [wantFull, setWantFull] = useState(false)
+  const approvingHere = !caps?.approval || caps.approval === 'here'
+  const pickMode = (value) => {
+    if (value === 'full' && !approvingHere) {
+      setWantFull(true)
+      return
+    }
+    setWantFull(false)
+    change('permMode', value)
+  }
+  useEffect(() => {
+    if (wantFull && caps?.approval === 'here') {
+      setWantFull(false)
+      change('permMode', 'full')
+    }
+  }, [caps?.approval])
+
   const recall = () => {
     const mine = store
       .selectTimeline(threadId)
@@ -424,6 +445,15 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
           onKeyDown={onKeyDown}
           data-composer=""
         />
+        {wantFull && !approvingHere ? (
+          <div class="chat-full-need" role="status">
+            <span class="chat-meta">Full access needs this device to approve.</span>
+            <ApprovalGate approval={caps.approval} session={session} compact={caps.approval === 'confirm' || caps.approval === 'enrol'} />
+            <button type="button" class="chat-btn" onClick={() => setWantFull(false)}>
+              Not now
+            </button>
+          </div>
+        ) : null}
         <div class="chat-composer-bar">
           <label class="chat-pick">
             <span class="chat-sr">Model</span>
@@ -449,11 +479,11 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
               value={permMode}
               disabled={!live || picking.permMode !== undefined}
               data-tip="Permission mode"
-              onChange={(e) => change('permMode', e.currentTarget.value)}
+              onChange={(e) => pickMode(e.currentTarget.value)}
             >
               {permModes(can, thread?.permMode).map(([v, label]) => (
                 <option key={v} value={v}>
-                  {label}
+                  {v === 'full' && !approvingHere ? `${label} · needs Confirm it is you` : label}
                 </option>
               ))}
             </select>

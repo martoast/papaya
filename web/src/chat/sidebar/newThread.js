@@ -20,12 +20,15 @@ export function requestBody(machine) {
  * names the reason (missing runner, account, quarantine, single person).
  * @param {number} status
  * @param {string} message  the hub's {error}
+ * @param {string} [code]  the hub's {code}, when it gives one
  * @returns {string}
  */
-export function refusalWords(status, message = '') {
+export function refusalWords(status, message = '', code = '') {
   const said = (message || '').trim()
   const cap = said ? said[0].toUpperCase() + said.slice(1) : ''
   const end = cap && !/[.!?]$/.test(cap) ? `${cap}.` : cap
+  // The agent is not installed there, or its install folder is unsafe.
+  if (code === 'machine_not_ready') return `This machine is not ready for chat.${end ? ` ${end}` : ''}`
   switch (status) {
     case 503:
       // Chat is off, the runner is missing there, or the account could not be resolved.
@@ -71,7 +74,8 @@ export async function createThread(body, fetchImpl = globalThis.fetch) {
   }
   if (res.ok && data?.id) return data
   const message = typeof data?.error === 'string' ? data.error : ''
-  throw { status: res.status, message, words: refusalWords(res.status, message) }
+  const code = typeof data?.code === 'string' ? data.code : ''
+  throw { status: res.status, code, message, words: refusalWords(res.status, message, code) }
 }
 
 // The machine last used, in this browser.

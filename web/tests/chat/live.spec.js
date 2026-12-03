@@ -26,12 +26,11 @@ const TWO = [
 ]
 const BODY = { sshUser: '', cwd: '', agent: 'claude', name: '', model: 'default', permMode: 'auto' }
 
-test('one machine a chat can start on: + → Chat starts it at once (home folder, default model, Auto); its tab runs a message', async ({ page }) => {
+test('one machine a chat can start on: + starts it at once (home folder, default model, Auto); no terminal choice; its tab runs a message', async ({ page }) => {
   const hub = await liveHub(page)
   await page.goto('/')
   await page.locator('#new-tab').click()
-  await expect(page.getByRole('button', { name: 'Chat with an agent' })).toBeFocused()
-  await page.keyboard.press('Enter')
+  await expect(page.locator('[data-modal="new-session"]')).toHaveCount(0)
   const tab = page.locator('.chat-host[data-chat-tab-id="chat:t_new1"]')
   await expect(tab).toBeVisible()
   await expect(page.locator('[data-modal="new-chat"]')).toHaveCount(0)
@@ -52,7 +51,6 @@ test('several machines: a list, the last one used first, the rest last with why;
   await page.goto('/')
   const openList = async () => {
     await page.locator('#new-tab').click()
-    await page.getByRole('button', { name: 'Chat with an agent' }).click()
     const sheet = page.locator('[data-modal="new-chat"]')
     await expect(sheet.getByRole('heading', { name: 'Chat on which machine?' })).toBeVisible()
     return sheet
@@ -88,7 +86,6 @@ test.describe('phone', () => {
     const hub = await liveHub(page, { hosts: TWO })
     await page.goto('/')
     await page.locator('#new-tab').tap()
-    await page.getByRole('button', { name: 'Chat with an agent' }).tap()
     const sheet = page.locator('[data-modal="new-chat"] .chat-new-sheet')
     await expect(sheet).toBeVisible()
     await expect(sheet.locator('.chat-new-grabber')).toBeVisible()
@@ -104,47 +101,78 @@ test.describe('phone', () => {
   })
 })
 
-test('existing threads: listed under +, each opens (or focuses) its own tab, and open chat tabs come back after a reload', async ({ page }) => {
+test('existing threads: listed in a chat window, each opens (or focuses) its own tab; open chat tabs come back after a reload', async ({ page }) => {
   const hub = await liveHub(page, {
     threads: [threadOf({ id: 't_first', name: 'First real run', machine: 'node:abc' }), threadOf({ id: 't_second', name: 'Second' })],
   })
   hub.threads[0].updatedAt += 10 // the newest first
   await page.goto('/')
+  // + starts a chat (one machine): its window lists every thread.
   await page.locator('#new-tab').click()
-  const list = page.locator('[data-modal="new-kind"] [data-chat-threads]')
-  await expect(list.getByRole('button')).toHaveText(['First real run', 'Second'])
-  await list.getByRole('button', { name: 'First real run' }).click()
+  const fresh = page.locator('.chat-host[data-chat-tab-id="chat:t_new1"]')
+  await expect(fresh).toBeVisible()
+  await fresh.locator('.chat-side-row', { hasText: 'First real run' }).click()
   const first = page.locator('.chat-host[data-chat-tab-id="chat:t_first"]')
   await expect(first).toBeVisible()
   await expect(first.locator('.chat-input')).toBeFocused()
-
-  // From the chat window's own list, another thread opens in its own tab.
   await first.locator('.chat-side-row', { hasText: 'Second' }).click()
   const second = page.locator('.chat-host[data-chat-tab-id="chat:t_second"]')
   await expect(second).toBeVisible()
-  await expect(first).toBeHidden()
-  // Chosen again under +, an open thread is brought forward, not opened twice.
-  await page.locator('#new-tab').click()
-  await list.getByRole('button', { name: 'First real run' }).click()
+  // Chosen again, an open thread is brought forward, not opened twice.
+  await second.locator('.chat-side-row', { hasText: 'First real run' }).click()
   await expect(first).toBeVisible()
-  await expect(page.locator('.chat-host')).toHaveCount(2)
+  await expect(page.locator('.chat-host')).toHaveCount(3)
 
-  // A message, then a reload: both tabs are back, on the same threads, with what was said.
+  // A message, then a reload: the tabs are back, on the same threads, with what was said.
   await first.locator('.chat-input').fill('say hello')
   await first.locator('.chat-input').press('Enter')
   await expect(first.locator('.chat-md', { hasText: 'Hello! How can I help today?' })).toBeVisible()
   await page.waitForTimeout(1200) // the remembered list is written once a second
   await page.reload()
-  await expect(page.locator('.chat-host')).toHaveCount(2)
+  await expect(page.locator('.chat-host')).toHaveCount(3)
   await expect(page.locator('#tabs')).toContainText('First real run')
   await expect(page.locator('#tabs')).toContainText('Second')
   await page.locator('#tabs [data-tab-id="chat:t_first"]').click()
   await expect(page.locator('.chat-host[data-chat-tab-id="chat:t_first"] .chat-md', { hasText: 'Hello! How can I help today?' })).toBeVisible()
   // A thread the hub no longer lists is not put back.
-  hub.threads.splice(1, 1)
+  hub.threads.splice(hub.threads.findIndex((t) => t.id === 't_second'), 1)
   await page.reload()
-  await expect(page.locator('.chat-host')).toHaveCount(1)
-  await expect(page.locator('.chat-host[data-chat-tab-id="chat:t_first"]')).toHaveCount(1)
+  await expect(page.locator('.chat-host')).toHaveCount(2)
+  await expect(page.locator('.chat-host[data-chat-tab-id="chat:t_second"]')).toHaveCount(0)
+})
+
+test('in the chat: rename from the title (the tab follows), the folder in the header, Full access asks for Confirm it is you in place', async ({ page }) => {
+  const hub = await liveHub(page, { hello: { ...HELLO, approveHere: false, approval: 'confirm' } })
+  await page.goto('/')
+  await page.locator('#new-tab').click()
+  const tab = page.locator('.chat-host[data-chat-tab-id="chat:t_new1"]')
+  await expect(tab).toBeVisible()
+  // The folder the hub resolved (home), shown in the header.
+  await expect(tab.locator('.chat-folder')).toHaveText('/home/dev')
+  // The node key is not shown as the machine.
+  await expect(tab.locator('.chat-machine')).toHaveCount(0)
+
+  // Rename: the title, Enter; the hub applies it and the tab follows.
+  await tab.getByRole('button', { name: /^Rename / }).click()
+  await tab.getByRole('textbox', { name: 'Chat name' }).fill('Deploy check')
+  await tab.getByRole('textbox', { name: 'Chat name' }).press('Enter')
+  await expect(tab.locator('.chat-title')).toHaveText('Deploy check')
+  await expect(page.locator('#tabs [data-tab-id="chat:t_new1"]')).toContainText('Deploy check')
+  expect(hub.commands.filter((c) => c.type === 'thread.set').map(({ clientId, ...c }) => c)).toEqual([{ type: 'thread.set', threadId: 't_new1', name: 'Deploy check' }])
+
+  // Full access: marked, not sent while this device cannot approve; Confirm it is you in place, then it switches.
+  const mode = tab.locator('.chat-pick-mode')
+  await expect(mode.locator('option[value="full"]')).toHaveText('Full access · needs Confirm it is you')
+  await mode.selectOption('full')
+  await expect(tab.locator('.chat-full-need')).toContainText('Full access needs this device to approve.')
+  await expect(mode).toHaveValue('auto')
+  expect(hub.commands.filter((c) => c.type === 'thread.set' && c.permMode)).toEqual([])
+  await tab.locator('.chat-full-need').getByRole('button', { name: 'Confirm it is you' }).click()
+  await expect(mode).toHaveValue('full')
+  await expect(tab.locator('.chat-full-need')).toHaveCount(0)
+  expect(hub.sessions).toBe(1)
+  expect(hub.commands.filter((c) => c.type === 'thread.set' && c.permMode).map((c) => c.permMode)).toEqual(['full'])
+  await expect(mode.locator('option[value="full"]')).toHaveText('Full access')
 })
 
 test('Confirm it is you with chat on: the page socket reconnects and its hello turns approving on here', async ({ page }) => {

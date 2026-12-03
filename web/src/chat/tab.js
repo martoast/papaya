@@ -6,7 +6,7 @@
 // host }. TabManager builds this class through registerKind('chat', ...), so
 // the terminal code never imports the chat module.
 
-import { mountChat } from './index.js'
+import { mountChat, storeFor } from './index.js'
 
 // Socket state as the tab dot names it (tabs.js DOT_CLASS).
 const DOT = { connecting: 'connecting', open: 'connected', closed: 'closed' }
@@ -19,7 +19,7 @@ export class ChatTab {
    *   loadItem?: Function, loadHistory?: Function, openThread?: ((threadId: string) => void)|null}} options
  *   loaders default to the hub's API; openThread opens another thread in its own tab
    */
-  constructor(session, { socket, onStateChange, loadItem, loadHistory, openThread = null }) {
+  constructor(session, { socket, onStateChange, onRename, loadItem, loadHistory, openThread = null }) {
     this.session = session
     this.kind = 'chat'
     this.active = false
@@ -38,6 +38,18 @@ export class ChatTab {
       this.state = DOT[s] ?? 'connecting'
       onStateChange?.(this, this.state)
     })
+    // The tab is named after its thread, and follows a rename (or the title
+    // the hub gives it from the first message).
+    const store = storeFor(socket)
+    const follow = () => {
+      const t = store.selectThread(session.threadId)
+      const name = t?.name || t?.title
+      if (name && name !== this.session.name) {
+        this.session.name = name
+        onRename?.(this, name)
+      }
+    }
+    this.unfollow = store.subscribe(session.threadId, follow)
     this.unmount = mountChat(this.el, {
       socket,
       threadId: session.threadId,
@@ -94,6 +106,7 @@ export class ChatTab {
 
   dispose() {
     this.unwatch()
+    this.unfollow()
     this.unmount()
     this.el.remove()
   }

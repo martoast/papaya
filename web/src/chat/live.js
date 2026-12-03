@@ -5,8 +5,8 @@
 //   the page's shared reconnect policy, and every chat tab shares it.
 // - Tab kind 'chat' (ChatTab on that socket, the hub's item and history
 //   loaders by default).
-// - The + menu's choice between a terminal and a chat, with the threads to
-//   open, and the new-thread form on its own when no chat window is open.
+// - + starts a chat: the machine list in a sheet (or at once with one
+//   machine). The threads are listed in every chat window's sidebar.
 // - The open chat tabs, remembered in this browser and put back on a reload
 //   (each only while the hub still lists its thread).
 
@@ -169,79 +169,4 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
   const threads = () => recentThreads(page.store.selectShell().threads)
 
   return { socket, store: page.store, connection: page.connection, openThread, newThread, threads }
-}
-
-/**
- * The + menu with chat on: a terminal, a chat with an agent, or one of the
- * threads to open. Resolves with 'terminal', 'chat', {thread} or null.
- * @param {HTMLElement} overlays
- * @param {object[]} [threads]  recentThreads(...)
- */
-export function chooseKind(overlays, threads = []) {
-  return new Promise((resolve) => {
-    const root = document.createElement('div')
-    root.className = 'lg-scrim fixed inset-0 z-30 grid place-items-center'
-    root.dataset.modal = 'new-kind'
-    const make = (tag, cls, text) => {
-      const n = document.createElement(tag)
-      if (cls) n.className = cls
-      if (text) n.textContent = text
-      return n
-    }
-    const sheet = make('div', 'lg-sheet w-[min(22rem,calc(100vw-2rem))] p-5')
-    sheet.setAttribute('role', 'dialog')
-    sheet.setAttribute('aria-modal', 'true')
-    sheet.setAttribute('aria-labelledby', 'new-kind-title')
-    const title = make('h2', 'lg-sheet-title mb-4', 'New')
-    title.id = 'new-kind-title'
-    const list = make('div', 'grid gap-2')
-    const terminal = make('button', 'lg-pill-btn w-full', 'Terminal')
-    terminal.dataset.kind = 'terminal'
-    const chat = make('button', 'lg-pill-btn lg-pill-primary w-full', 'Chat with an agent')
-    chat.dataset.kind = 'chat'
-    list.append(terminal, chat)
-    sheet.append(title, list)
-    if (threads.length) {
-      const head = make('h3', 'text-xs text-text-lo mt-4 mb-2', 'Open a chat')
-      head.id = 'new-kind-threads'
-      const ul = make('ul', 'grid gap-1 max-h-64 overflow-y-auto')
-      ul.setAttribute('aria-labelledby', 'new-kind-threads')
-      ul.dataset.chatThreads = ''
-      threads.forEach((t, i) => {
-        const li = make('li')
-        const b = make('button', 'lg-pill-btn w-full text-left truncate')
-        b.dataset.thread = String(i)
-        b.textContent = t.name || t.title || 'Chat'
-        if (t.lastLine) b.title = t.lastLine
-        li.appendChild(b)
-        ul.appendChild(li)
-      })
-      sheet.append(head, ul)
-    }
-    root.appendChild(sheet)
-    let done = false
-    const finish = (v) => {
-      if (done) return
-      done = true
-      document.removeEventListener('keydown', onKey, true)
-      root.remove()
-      resolve(v)
-    }
-    const onKey = (e) => {
-      e.stopPropagation()
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        finish(null)
-      }
-    }
-    document.addEventListener('keydown', onKey, true)
-    root.addEventListener('click', (e) => {
-      const btn = e.target.closest?.('button')
-      if (btn?.dataset.kind) finish(btn.dataset.kind)
-      else if (btn?.dataset.thread) finish({ thread: threads[Number(btn.dataset.thread)] })
-      else if (e.target === root) finish(null)
-    })
-    overlays.appendChild(root)
-    chat.focus()
-  })
 }

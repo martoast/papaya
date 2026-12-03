@@ -13,6 +13,7 @@ test('every refusal of the hub is said in words, keeping its reason', () => {
   assert.equal(refusalWords(409, 'that account on that machine belongs to someone else; use another account'), 'That account on that machine belongs to someone else; use another account.')
   assert.equal(refusalWords(400, 'machine and cwd are required'), 'Machine and cwd are required.')
   assert.equal(refusalWords(0), 'The hub could not be reached. Check the connection and try again.')
+  assert.equal(refusalWords(503, 'claude is not installed for dev on hub', 'machine_not_ready'), 'This machine is not ready for chat. Claude is not installed for dev on hub.')
   assert.equal(refusalWords(500, 'could not create the thread'), 'The thread could not be created: Could not create the thread.')
 })
 
@@ -25,7 +26,9 @@ test('createThread posts the body and resolves with the thread, or rejects with 
   assert.deepEqual(await createThread(requestBody('hub'), ok), { id: 't_1' })
   assert.deepEqual(calls, [['/api/threads', 'POST', requestBody('hub')]])
   const refused = async () => ({ ok: false, status: 409, json: async () => ({ error: 'machine hub is quarantined' }) })
-  await assert.rejects(createThread(requestBody('hub'), refused), { status: 409, message: 'machine hub is quarantined', words: 'Machine hub is quarantined.' })
+  await assert.rejects(createThread(requestBody('hub'), refused), { status: 409, code: '', message: 'machine hub is quarantined', words: 'Machine hub is quarantined.' })
+  const notReady = async () => ({ ok: false, status: 503, json: async () => ({ error: 'the install folder is not safe', code: 'machine_not_ready' }) })
+  await assert.rejects(createThread(requestBody('hub'), notReady), { status: 503, code: 'machine_not_ready', words: 'This machine is not ready for chat. The install folder is not safe.' })
   const down = async () => {
     throw new TypeError('Failed to fetch')
   }
