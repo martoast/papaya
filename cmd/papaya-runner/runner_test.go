@@ -2143,6 +2143,18 @@ func TestStartReturnsPromptlyAndAgentInheritsOnlyStdioFDs(t *testing.T) {
 
 	startCmd := exec.CommandContext(ctx, bin, "--state-dir", stateDir, "start", "--thread", "t_fd_check", "--spec", "-")
 	startCmd.Stdin = bytes.NewReader(specBytes)
+	// The runner may itself inherit descriptors without close-on-exec from
+	// whatever started it (an SSH session, a CI job): fds 3 and 4 here. Fd 3
+	// is replaced by the daemon's ready pipe; fd 4 reaches the daemon as is,
+	// and must still not reach the agent.
+	inherited := make([]*os.File, 0, 2)
+	for range 2 {
+		r, w, err := os.Pipe()
+		require.NoError(t, err)
+		t.Cleanup(func() { r.Close(); w.Close() })
+		inherited = append(inherited, r)
+	}
+	startCmd.ExtraFiles = inherited
 	startOut, err := startCmd.CombinedOutput()
 	require.NoError(t, err, "papaya-runner start failed or timed out: %s", string(startOut))
 
