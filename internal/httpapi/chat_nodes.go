@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/martoast/papaya/internal/setup"
+	"github.com/martoast/papaya/internal/threads"
 	"github.com/martoast/papaya/internal/tsnode"
 )
 
@@ -540,42 +541,63 @@ func (s *Server) VerifyMachines(ctx context.Context) []MachineStatus {
 		c.nudgeAll()
 	}
 	// Every change of the machine list (a rename included) is followed by
-	// a pass: the threads' machine names follow it here.
-	c.refreshMachineNames(ctx)
+	// a pass, and so is a quarantine found on a dial (dialTarget): the
+	// threads' machine names and quarantine notes follow here.
+	c.refreshMachines(ctx)
 	return out
 }
 
-// refreshMachineNames brings the threads' machine names in line with the
-// machines as configured and verified now (threads.Manager.RefreshMachineNames).
-// It holds none of the hub's locks: the manager commits through its actors.
-func (c *Chat) refreshMachineNames(ctx context.Context) {
+// refreshMachines brings the threads' machine names and quarantine notes in
+// line with the machines as configured and verified now
+// (threads.Manager.RefreshMachines). It holds none of the hub's locks: the
+// manager commits through its actors.
+func (c *Chat) refreshMachines(ctx context.Context) {
 	if c.opts.Manager == nil {
 		return
 	}
-	if err := c.opts.Manager.RefreshMachineNames(ctx); err != nil && ctx.Err() == nil {
-		log.Printf("chat: refresh the machine names of threads: %v", err)
+	if err := c.opts.Manager.RefreshMachines(ctx); err != nil && ctx.Err() == nil {
+		log.Printf("chat: refresh the machines of threads: %v", err)
 	}
 }
 
-// MachineName is the display name configured on this hub for the machine
-// whose verified identity key is key (claimKey; agent.Thread.Machine): the
-// setup machine with that identity (the first by name, as canonicalTarget
-// chooses it), else the host it is configured as (PAPAYA_HOSTS, or a
-// terminal tab's host). ok is false when no configured machine has that
-// identity now, or its identity is quarantined: the thread then keeps the
-// name it last had. It is the thread manager's lookup
-// (threads.Config.MachineName): it reads recorded identities only, dials
+// MachineState is what this hub knows now about the machine whose verified
+// identity key is key (claimKey; agent.Thread.Machine). Its name is the
+// display name configured for it: the setup machine with that identity (the
+// first by name, as canonicalTarget chooses it), else the host it is
+// configured as (PAPAYA_HOSTS, or a terminal tab's host); "" when no
+// configured machine has that identity now with a clean record, and the
+// thread then keeps the name it last had. It is quarantined when any
+// recorded identity with that key is quarantined (Changed) or held by the
+// fail-closed latch. It is the thread manager's lookup
+// (threads.Config.Machine): it reads recorded identities only, dials
 // nothing and takes neither the gate nor anything the manager holds.
-func (c *Chat) MachineName(key string) (string, bool) {
+func (c *Chat) MachineState(key string) threads.MachineState {
 	s := c.srv.Load()
 	if s == nil {
-		return "", false
+		return threads.MachineState{}
 	}
-	return s.machineName(key)
+	return s.machineState(key)
 }
 
-func (s *Server) machineName(key string) (string, bool) {
-	is := func(h string) bool {
+func (s *Server) machineState(key string) threads.MachineState {
+	var out threads.MachineState
+	var all []setup.MachineID
+	if st := s.store(); st != nil {
+		all = st.MachineIDs()
+	} else {
+		c := s.chat
+		c.ids.mu.Lock()
+		for _, r := range c.ids.mem {
+			all = append(all, r)
+		}
+		c.ids.mu.Unlock()
+	}
+	for _, r := range all {
+		if claimKey(r) == key && (r.Changed || s.chat.isLatched(r.Host)) {
+			out.Quarantined = true
+		}
+	}
+	clean := func(h string) bool {
 		m, ok := s.recordedID(h)
 		return ok && !m.Changed && !s.chat.isLatched(h) && claimKey(m) == key
 	}
@@ -583,8 +605,9 @@ func (s *Server) machineName(key string) (string, bool) {
 		machines := st.Get().Machines
 		slices.SortFunc(machines, func(a, b setup.Machine) int { return cmp.Compare(a.Name, b.Name) })
 		for _, sm := range machines {
-			if is(preciseName(sm.Name, sm.FQDN)) {
-				return sm.Name, true
+			if clean(preciseName(sm.Name, sm.FQDN)) {
+				out.Name = sm.Name
+				return out
 			}
 		}
 	}
@@ -594,11 +617,12 @@ func (s *Server) machineName(key string) (string, bool) {
 		hosts = append(hosts, t.Host)
 	}
 	for _, h := range hosts {
-		if is(s.preciseHost(h)) {
-			return normHost(h), true
+		if clean(s.preciseHost(h)) {
+			out.Name = normHost(h)
+			return out
 		}
 	}
-	return "", false
+	return out
 }
 
 // workerNode reports whether the calling node must be treated as a worker:

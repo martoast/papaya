@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/store"
@@ -214,11 +217,10 @@ func TestMachineNameIsResolvedAndRefreshed(t *testing.T) {
 	h := newHarness(t)
 	names := map[string]string{"m1": "desk"}
 	var mu sync.Mutex
-	lookup := func(key string) (string, bool) {
+	lookup := func(key string) MachineState {
 		mu.Lock()
 		defer mu.Unlock()
-		n, ok := names[key]
-		return n, ok
+		return MachineState{Name: names[key]}
 	}
 	rename := func(key, name string) {
 		mu.Lock()
@@ -229,7 +231,7 @@ func TestMachineNameIsResolvedAndRefreshed(t *testing.T) {
 			names[key] = name
 		}
 	}
-	h.machineName = lookup
+	h.machine = lookup
 	h.m.Close()
 	h.m = h.newManager()
 	ctx := context.Background()
@@ -248,7 +250,7 @@ func TestMachineNameIsResolvedAndRefreshed(t *testing.T) {
 
 	h.clock.Add(1000)
 	rename("m1", "laptop")
-	if err := h.m.RefreshMachineNames(ctx); err != nil {
+	if err := h.m.RefreshMachines(ctx); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{busy.ID, quiet.ID} {
@@ -280,7 +282,7 @@ func TestMachineNameIsResolvedAndRefreshed(t *testing.T) {
 	// configured keeps its last name.
 	n := len(h.events(busy.ID))
 	rename("m1", "")
-	if err := h.m.RefreshMachineNames(ctx); err != nil {
+	if err := h.m.RefreshMachines(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if got := h.thread(busy.ID).MachineName; got != "laptop" {
@@ -288,5 +290,145 @@ func TestMachineNameIsResolvedAndRefreshed(t *testing.T) {
 	}
 	if len(h.events(busy.ID)) != n {
 		t.Fatal("a refresh that changed nothing committed an event")
+	}
+}
+
+// attentionFrames are the thread's attention as a shell subscriber gets it,
+// one per committed thread event, consecutive repeats left out.
+func attentionFrames(t *testing.T, h *harness, threadID string) []string {
+	t.Helper()
+	var out []string
+	for _, ev := range h.events(threadID) {
+		if ev.Kind != agent.EventThread {
+			continue
+		}
+		var th agent.Thread
+		if err := json.Unmarshal(ev.Payload, &th); err != nil {
+			t.Fatal(err)
+		}
+		if k := th.Attention.Kind; len(out) == 0 || out[len(out)-1] != k {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// What the person must see on a thread's row that is not a run status: one
+// thread walked through each kind, each set when its condition arises and
+// cleared when it no longer holds, every change a thread event in order, and
+// the persisted ones still there after a restart.
+//   - not_ready: the agent cannot be started (the F4 limit); cleared when an
+//     agent process starts;
+//   - not_sent: a message withdrawn before it was sent; cleared by the next
+//     message accepted in the thread;
+//   - quarantined: from the hub's state of the machine; cleared when the
+//     machine is verified again. It goes over the others.
+func TestSidebarAttentionFollowsTheThread(t *testing.T) {
+	h := newHarness(t)
+	fr := newFailRunner(h.r)
+	fr.startErr = func(int) error { return errNoClaude }
+	var refuse atomic.Bool
+	var mu sync.Mutex
+	quarantined := false
+	build := func() {
+		h.rebuild(func(c *Config) {
+			c.Runners = fr
+			c.Backoff = nil
+			c.Rand = func() float64 { return 0.5 }
+			c.DispatchGate = func(_ context.Context, d DispatchInfo) (func(), bool, string) {
+				if refuse.Load() && d.Kind == kindTurn {
+					return nil, false, ReasonMessageWithdrawn
+				}
+				return func() {}, true, ""
+			}
+			c.Machine = func(string) MachineState {
+				mu.Lock()
+				defer mu.Unlock()
+				return MachineState{Name: "desk", Quarantined: quarantined}
+			}
+		})
+	}
+	build()
+	ctx := context.Background()
+	th := h.create(echoAgent())
+	attention := func() agent.Attention { return h.thread(th.ID).Attention }
+	restart := func() {
+		t.Helper()
+		build()
+		if err := h.m.Resume(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// not_ready: the agent is not found, startFailLimit times.
+	h.send(th.ID, "one")
+	driveOutage(t, h, fr, []time.Duration{225 * ms, 450 * ms, 900 * ms, 1800 * ms})
+	waitFor(t, "the run failed", func() bool { return lastRun(h, th.ID).Status == agent.RunFailed })
+	if a := attention(); a.Kind != agent.AttentionNotReady || !strings.Contains(a.Text, "executable file not found") {
+		t.Fatalf("after the start failed: %+v", a)
+	}
+	waitFor(t, "the stopped connection dropped", func() bool { _, _, open := fr.counts(); return open == 0 })
+	restart()
+	if a := attention(); a.Kind != agent.AttentionNotReady {
+		t.Fatalf("after a restart: %+v", a)
+	}
+	// Fixed: the next message starts the agent.
+	fr.setStartErr(nil)
+	h.send(th.ID, "two")
+	settleFiring(t, h, 225*ms, "the second run completed", func() bool { return lastRun(h, th.ID).Status == agent.RunCompleted })
+	if a := attention(); a != (agent.Attention{}) {
+		t.Fatalf("after an agent started: %+v", a)
+	}
+
+	// not_sent: the hub withdraws the message before it is written.
+	refuse.Store(true)
+	h.send(th.ID, "three")
+	waitFor(t, "the third run cancelled", func() bool { return lastRun(h, th.ID).Status == agent.RunCancelled })
+	refuse.Store(false)
+	if a := attention(); a.Kind != agent.AttentionNotSent || !strings.Contains(a.Text, ReasonMessageWithdrawn) {
+		t.Fatalf("after a withdrawn message: %+v", a)
+	}
+	restart()
+	if a := attention(); a.Kind != agent.AttentionNotSent {
+		t.Fatalf("after a restart: %+v", a)
+	}
+	h.send(th.ID, "four")
+	h.waitIdle(th.ID, 4)
+	if a := attention(); a != (agent.Attention{}) {
+		t.Fatalf("after the next message: %+v", a)
+	}
+
+	// quarantined, from the hub; a withdrawn message does not replace it.
+	setQuarantined := func(v bool) {
+		mu.Lock()
+		quarantined = v
+		mu.Unlock()
+		if err := h.m.RefreshMachines(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setQuarantined(true)
+	if a := attention(); a.Kind != agent.AttentionQuarantined || !strings.Contains(a.Text, "desk") {
+		t.Fatalf("after the quarantine: %+v", a)
+	}
+	refuse.Store(true)
+	h.send(th.ID, "five")
+	waitFor(t, "the fifth run cancelled", func() bool { return lastRun(h, th.ID).Status == agent.RunCancelled })
+	refuse.Store(false)
+	if a := attention(); a.Kind != agent.AttentionQuarantined {
+		t.Fatalf("a withdrawn message replaced the quarantine: %+v", a)
+	}
+	restart()
+	if a := attention(); a.Kind != agent.AttentionQuarantined {
+		t.Fatalf("after a restart: %+v", a)
+	}
+	setQuarantined(false)
+	if a := attention(); a != (agent.Attention{}) {
+		t.Fatalf("after the machine was verified again: %+v", a)
+	}
+
+	want := []string{"", agent.AttentionNotReady, "", agent.AttentionNotSent, "", agent.AttentionQuarantined, ""}
+	if got := attentionFrames(t, h, th.ID); !slices.Equal(got, want) {
+		t.Fatalf("attention frames:\n got %q\nwant %q", got, want)
 	}
 }

@@ -147,9 +147,9 @@ type fixOpts struct {
 	// By default the fixture lifts the pilot's rule, since most tests
 	// exercise a team.
 	onePerson bool
-	// machineNames gives the manager the hub's machine names
-	// (Chat.MachineName), as internal/chatwire does.
-	machineNames bool
+	// machines gives the manager the hub's state of its machines
+	// (Chat.MachineState), as internal/chatwire does.
+	machines bool
 }
 
 // fakeIdentify is the tailnet's answer for each host Papaya dials: a node
@@ -418,8 +418,8 @@ func (f *chatFix) start() {
 		// And its commit fence.
 		CommitGate: func(ctx context.Context) (func(), bool) { return f.chat.CommitGate(ctx) },
 	}
-	if o.machineNames {
-		cfg.MachineName = func(key string) (string, bool) { return f.chat.MachineName(key) }
+	if o.machines {
+		cfg.Machine = func(key string) threads.MachineState { return f.chat.MachineState(key) }
 	}
 	f.mgr = threads.New(cfg)
 	var svc httpapi.ThreadService = httpapi.NewThreadService(f.mgr)

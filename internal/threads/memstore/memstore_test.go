@@ -1544,12 +1544,14 @@ func TestThreadSidebarFieldsRoundTrip(t *testing.T) {
 	th, err := updateThread(s, "t1", store.ThreadPatch{
 		MachineName: ptr("laptop"), RunnerProc: ptr("run1.2"), ActiveRunStartedAt: ptr(int64(70)),
 		LastRunStatus: ptr(string(agent.RunInterrupted)), LastRunEndedAt: ptr(int64(60)),
+		AttentionKind: ptr(agent.AttentionNotSent), AttentionText: ptr("Send it again."),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if th.MachineName != "laptop" || th.RunnerProc != "run1.2" || th.ActiveRunStartedAt != 70 ||
-		th.LastRunStatus != agent.RunInterrupted || th.LastRunEndedAt != 60 {
+		th.LastRunStatus != agent.RunInterrupted || th.LastRunEndedAt != 60 ||
+		th.Attention != (agent.Attention{Kind: agent.AttentionNotSent, Text: "Send it again."}) {
 		t.Fatalf("patched: %+v", th)
 	}
 	th, err = updateThread(s, "t1", store.ThreadPatch{Title: ptr("x"), RunnerProc: ptr(""), ActiveRunStartedAt: ptr(int64(0))})

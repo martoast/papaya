@@ -115,6 +115,10 @@ type Thread struct {
 	// "Failed". Empty and 0 until a run has finished.
 	LastRunStatus  RunStatus `json:"lastRunStatus,omitempty"`
 	LastRunEndedAt int64     `json:"lastRunEndedAt,omitempty"`
+	// Attention is a condition the person must see on the thread's row that
+	// is not a run status; the zero value (left out of the JSON) when there
+	// is none. The hub sets and clears it (Attention*).
+	Attention Attention `json:"attention,omitzero"`
 
 	LastSeq   int64 `json:"lastSeq"`
 	RunnerSeq int64 `json:"-"`
@@ -145,6 +149,29 @@ type Thread struct {
 	CreatedAt  int64 `json:"createdAt"`
 	UpdatedAt  int64 `json:"updatedAt"`
 }
+
+// Attention is something about a thread the person must act on.
+type Attention struct {
+	Kind string `json:"kind"` // one of the Attention* kinds
+	Text string `json:"text"` // one short sentence a person can act on
+}
+
+// Attention kinds: a closed set. One shows at a time; quarantined goes over
+// the others.
+const (
+	// AttentionQuarantined: the thread's machine is quarantined (its
+	// identity could not be confirmed, or changed). Cleared when the
+	// machine is verified again.
+	AttentionQuarantined = "quarantined"
+	// AttentionNotReady: the agent could not be started on the machine
+	// (its launch was refused, or starting failed too often in a row; the
+	// text says what to fix). Cleared when an agent process starts.
+	AttentionNotReady = "not_ready"
+	// AttentionNotSent: a message or an approval answer of this thread was
+	// withdrawn before it was sent. Cleared by the next message sent in the
+	// thread that is accepted.
+	AttentionNotSent = "not_sent"
+)
 
 // RunStatus is the life of one user message.
 type RunStatus string

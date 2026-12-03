@@ -373,6 +373,9 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 		}
 		ack.RunID, ack.ItemID = runID, itemID
 	}
+	// A message accepted in the thread answers for one that was not sent:
+	// the person has seen it and sent again (agent.AttentionNotSent).
+	b.unattend(agent.AttentionNotSent)
 	b.audit = append(b.audit, auditOf(c.caller, a.thread, b.now, cmd.Type, ack.RunID))
 	return ack
 }

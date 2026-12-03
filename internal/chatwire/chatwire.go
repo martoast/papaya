@@ -239,8 +239,8 @@ func Open(o Options) (*Chat, error) {
 		Now:      func() int64 { return o.Now().UnixMilli() },
 		NewID:    o.NewID,
 		Backoff:  o.Backoff,
-		// The hub's machines name the threads' machines in the sidebar.
-		MachineName:    func(key string) (string, bool) { return c.MachineName(key) },
+		// The hub's machines: their names and quarantines, for the sidebar.
+		Machine:        func(key string) threads.MachineState { return c.MachineState(key) },
 		IdleCloseAfter: o.IdleCloseAfter,
 		// The hub's visibility rule, commit fence and dispatch fence.
 		Visible:    func(caller agent.Caller, t agent.Thread) bool { return c.Visible(caller, t) },

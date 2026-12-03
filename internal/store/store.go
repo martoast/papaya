@@ -77,6 +77,8 @@ type ThreadPatch struct {
 	RunnerLogID      *string // identity of the runner log this thread's RunnerSeq refers to
 	RunnerProc       *string // agent process the applied runner log shows running; "" clears it
 	MachineName      *string
+	AttentionKind    *string // agent.Thread.Attention; "" clears it, with its text
+	AttentionText    *string
 	// The sidebar's view of the runs (agent.Thread): kept with the thread
 	// so a sidebar is read without its runs.
 	ActiveRunStartedAt *int64

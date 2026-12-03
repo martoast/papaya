@@ -294,8 +294,9 @@ func (s *Server) startupVerify(ctx context.Context, start []string) {
 		c.nudgeAll()
 	}
 	// The first pass also names the threads of machines the hub knew
-	// before this version kept a machine name.
-	c.refreshMachineNames(ctx)
+	// before this version kept a machine name, and notes the quarantines
+	// found at start.
+	c.refreshMachines(ctx)
 }
 
 // prunePending drops from the start-up state the hosts that are no longer

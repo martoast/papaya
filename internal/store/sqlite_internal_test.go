@@ -174,6 +174,7 @@ func TestThreadSidebarMigrationFromV3(t *testing.T) {
 	require.Equal(t, agent.RunInterrupted, t1.LastRunStatus, "the run that finished last, interrupted or not")
 	require.Equal(t, int64(40), t1.LastRunEndedAt)
 	require.Empty(t, t1.MachineName)
+	require.Zero(t, t1.Attention)
 	require.Empty(t, t1.RunnerProc)
 	t2, err := s.GetThread(ctx, "t2")
 	require.NoError(t, err)

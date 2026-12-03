@@ -766,9 +766,28 @@ func (b *batch) processStarted(opt agent.LaunchOptions) error {
 	if b.t.ActiveRunID != "" {
 		b.t.Phase = agent.PhaseLaunching
 	}
+	// An agent runs: whatever kept it from starting is fixed.
+	b.unattend(agent.AttentionNotReady)
 	return b.write(kindInit, "", func() error {
 		return b.a.sess.Initialize(b.a.m.cfg.NewID("o"), opt)
 	})
+}
+
+// attend sets what the person must see on the thread's row. A quarantine is
+// never replaced from here: only the hub's state of the machine sets and
+// clears it (applyMachine), and it says the most.
+func (b *batch) attend(kind, text string) {
+	if b.t.Attention.Kind == agent.AttentionQuarantined {
+		return
+	}
+	b.t.Attention = agent.Attention{Kind: kind, Text: text}
+}
+
+// unattend clears the attention when it is of kind.
+func (b *batch) unattend(kind string) {
+	if b.t.Attention.Kind == kind {
+		b.t.Attention = agent.Attention{}
+	}
 }
 
 // syncStatus derives the thread status from the active run while one is
@@ -1035,6 +1054,8 @@ func diffPatch(old, cur agent.Thread) *store.ThreadPatch {
 	str(&p.RunnerLogID, old.RunnerLogID, cur.RunnerLogID)
 	str(&p.RunnerProc, old.RunnerProc, cur.RunnerProc)
 	str(&p.MachineName, old.MachineName, cur.MachineName)
+	str(&p.AttentionKind, old.Attention.Kind, cur.Attention.Kind)
+	str(&p.AttentionText, old.Attention.Text, cur.Attention.Text)
 	str(&p.LastRunStatus, string(old.LastRunStatus), string(cur.LastRunStatus))
 	flag := func(dst **bool, o, c bool) {
 		if o != c {

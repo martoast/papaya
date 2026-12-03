@@ -112,6 +112,10 @@ func (s *Server) dialTarget(ctx context.Context, target, user string) (*TargetCo
 	case errors.As(err, &refused) && errors.Is(err, errEndpointMismatch):
 		log.Printf("chat: %s reached a different machine than the one verified; it is quarantined and no work is sent", rec.Host)
 		s.quarantine(context.WithoutCancel(ctx), rec.Host, rec)
+		// A pass follows, which notes the quarantine on the threads of
+		// that machine (refreshMachines); never from here, where a caller
+		// may be the thread manager itself.
+		c.kickVerifier()
 		return nil, errQuarantined{rec.Host}
 	case err != nil:
 		return nil, fmt.Errorf("could not reach %s: %w", rec.Host, err)

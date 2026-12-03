@@ -1357,6 +1357,7 @@ func TestThreadSidebarFieldsRoundTrip(t *testing.T) {
 	_, err = updateThread(t, s, "t1", store.ThreadPatch{
 		MachineName: ptr("laptop"), RunnerProc: ptr("run1.2"), ActiveRunStartedAt: ptr(int64(70)),
 		LastRunStatus: ptr(string(agent.RunInterrupted)), LastRunEndedAt: ptr(int64(60)),
+		AttentionKind: ptr(agent.AttentionNotReady), AttentionText: ptr("Install the agent."),
 	})
 	require.NoError(t, err)
 	require.NoError(t, s.Close())
@@ -1371,13 +1372,16 @@ func TestThreadSidebarFieldsRoundTrip(t *testing.T) {
 	require.Equal(t, int64(70), th.ActiveRunStartedAt)
 	require.Equal(t, agent.RunInterrupted, th.LastRunStatus)
 	require.Equal(t, int64(60), th.LastRunEndedAt)
+	require.Equal(t, agent.Attention{Kind: agent.AttentionNotReady, Text: "Install the agent."}, th.Attention)
 
-	th, err = updateThread(t, s2, "t1", store.ThreadPatch{Title: ptr("x"), RunnerProc: ptr(""), ActiveRunStartedAt: ptr(int64(0))})
+	th, err = updateThread(t, s2, "t1", store.ThreadPatch{Title: ptr("x"), RunnerProc: ptr(""), ActiveRunStartedAt: ptr(int64(0)),
+		AttentionKind: ptr(""), AttentionText: ptr("")})
 	require.NoError(t, err)
 	require.Equal(t, "laptop", th.MachineName)
 	require.Empty(t, th.RunnerProc)
 	require.Zero(t, th.ActiveRunStartedAt)
 	require.Equal(t, agent.RunInterrupted, th.LastRunStatus)
+	require.Zero(t, th.Attention)
 	list, err := s2.ListThreads(ctx, store.ThreadFilter{})
 	require.NoError(t, err)
 	require.Len(t, list, 1)

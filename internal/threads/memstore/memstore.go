@@ -212,6 +212,8 @@ func applyPatch(t agent.Thread, p store.ThreadPatch) agent.Thread {
 	set(&t.RunnerLogID, p.RunnerLogID)
 	set(&t.RunnerProc, p.RunnerProc)
 	set(&t.MachineName, p.MachineName)
+	set(&t.Attention.Kind, p.AttentionKind)
+	set(&t.Attention.Text, p.AttentionText)
 	set(&t.ActiveRunStartedAt, p.ActiveRunStartedAt)
 	if p.LastRunStatus != nil {
 		t.LastRunStatus = agent.RunStatus(*p.LastRunStatus)

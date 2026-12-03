@@ -132,14 +132,13 @@ type Config struct {
 	// in a new process. Zero means 2 minutes; a negative value never closes
 	// an idle process. The timers are made with NewTimer.
 	IdleCloseAfter time.Duration
-	// MachineName, when set, is the display name the hub has configured for
-	// a machine, by the verified identity key a thread runs on
-	// (agent.Thread.Machine); ok false when the hub has none for it now.
-	// The manager has no other way to learn it: the machines are the hub's
+	// Machine, when set, is what the hub knows now about a machine, by the
+	// verified identity key a thread runs on (agent.Thread.Machine): its
+	// configured display name and whether it is quarantined. The manager
+	// has no other way to learn it: the machines are the hub's
 	// (internal/httpapi). It is called when a thread is created and by
-	// RefreshMachineNames, never while the manager holds a lock a caller of
-	// the manager could be waiting on.
-	MachineName func(machine string) (name string, ok bool)
+	// RefreshMachines; it must not wait on the manager.
+	Machine func(machine string) MachineState
 }
 
 // DispatchInfo is what the dispatch gate is asked about: one outbox row at
@@ -366,10 +365,10 @@ func (m *Manager) CreateThread(ctx context.Context, caller agent.Caller, spec Th
 		Account: spec.Account, Model: spec.Model, PermMode: mode,
 		NativeSessionID: ad.NewSessionID(), Status: agent.ThreadIdle, CreatedAt: now, UpdatedAt: now,
 	}
-	if m.cfg.MachineName != nil {
-		if name, ok := m.cfg.MachineName(spec.Machine); ok {
-			t.MachineName = name
-		}
+	if m.cfg.Machine != nil {
+		// A quarantined machine never gets a thread (the hub refuses it
+		// first), so only its name is taken here.
+		t.MachineName = m.cfg.Machine(spec.Machine).Name
 	}
 	if err := m.cfg.Store.CreateThread(ctx, t); err != nil {
 		if errors.Is(err, store.ErrConflict) {

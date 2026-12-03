@@ -220,6 +220,18 @@ func checkFixture(raw []byte) []string {
 		default:
 			bad("frame %d: thread %q: lastRunStatus %q is not a finished run's status", i, th.ID, th.LastRunStatus)
 		}
+		switch th.Attention.Kind {
+		case "":
+			if th.Attention.Text != "" {
+				bad("frame %d: thread %q has attention text without a kind", i, th.ID)
+			}
+		case AttentionQuarantined, AttentionNotReady, AttentionNotSent:
+			if th.Attention.Text == "" {
+				bad("frame %d: thread %q has attention %q without a text", i, th.ID, th.Attention.Kind)
+			}
+		default:
+			bad("frame %d: thread %q: attention kind %q is not in the contract", i, th.ID, th.Attention.Kind)
+		}
 	}
 	var lastSeq, lastAt int64
 	for i, fr := range fx.Frames {
@@ -446,6 +458,9 @@ func TestFixtureCheckerRejects(t *testing.T) {
 		"last run still running":              wrap(ev(1, "thread", strings.Replace(th, `"status":"idle"`, `"status":"idle","lastRunStatus":"running","lastRunEndedAt":5`, 1))),
 		"last run without its end":            wrap(ev(1, "thread", strings.Replace(th, `"status":"idle"`, `"status":"idle","lastRunStatus":"completed"`, 1))),
 		"run end without its status":          wrap(ev(1, "thread", strings.Replace(th, `"status":"idle"`, `"status":"idle","lastRunEndedAt":5`, 1))),
+		"attention of an unknown kind":        wrap(ev(1, "thread", strings.Replace(th, `"status":"idle"`, `"status":"idle","attention":{"kind":"hot","text":"x"}`, 1))),
+		"attention without a text":            wrap(ev(1, "thread", strings.Replace(th, `"status":"idle"`, `"status":"idle","attention":{"kind":"not_sent","text":""}`, 1))),
+		"attention with an unknown field":     wrap(ev(1, "thread", strings.Replace(th, `"status":"idle"`, `"status":"idle","attention":{"kind":"not_sent","text":"x","level":1}`, 1))),
 	}
 	for name, raw := range bad {
 		if p := checkFixture(raw); len(p) == 0 {
@@ -492,7 +507,7 @@ func TestCommandStatusFrameShape(t *testing.T) {
 func TestThreadSidebarFieldsShape(t *testing.T) {
 	th := Thread{ID: "t1", Machine: "node:n1", MachineName: "desk", Status: ThreadRunning, ActiveRunID: "r2",
 		ActiveRunStartedAt: 1700, LastRunStatus: RunInterrupted, LastRunEndedAt: 1600, QueuedCount: 2,
-		RunnerProc: "secret-proc", RunnerLogID: "secret-log"}
+		Attention: Attention{Kind: AttentionNotSent, Text: "Your message was not sent."}, RunnerProc: "secret-proc", RunnerLogID: "secret-log"}
 	raw, err := json.Marshal(th)
 	if err != nil {
 		t.Fatal(err)
@@ -510,6 +525,9 @@ func TestThreadSidebarFieldsShape(t *testing.T) {
 			t.Errorf("%s = %v, want %v (in %s)", k, got[k], v, raw)
 		}
 	}
+	if want := `"attention":{"kind":"not_sent","text":"Your message was not sent."}`; !bytes.Contains(raw, []byte(want)) {
+		t.Errorf("attention is not %s: %s", want, raw)
+	}
 	for _, leak := range []string{"secret-proc", "secret-log", "RunnerProc", "runnerProc"} {
 		if bytes.Contains(raw, []byte(leak)) {
 			t.Errorf("the wire form of a thread carries %q: %s", leak, raw)
@@ -519,7 +537,7 @@ func TestThreadSidebarFieldsShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []string{"machineName", "activeRunStartedAt", "lastRunStatus", "lastRunEndedAt", "queuedCount"} {
+	for _, k := range []string{"machineName", "activeRunStartedAt", "lastRunStatus", "lastRunEndedAt", "queuedCount", "attention"} {
 		if bytes.Contains(empty, []byte(`"`+k+`"`)) {
 			t.Errorf("%s is sent with nothing to show: %s", k, empty)
 		}

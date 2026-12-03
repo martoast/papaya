@@ -604,12 +604,15 @@ ALTER TABLE runs ADD COLUMN decider_not_after INTEGER NOT NULL DEFAULT 0;
 `
 
 // schemaV4 adds the sidebar's view of a thread's runs, its machine's
-// display name and the agent process its runner log last showed running
-// (agent.Thread). A thread stored at v3 gets its run fields from its runs
-// here, as the manager would have kept them; its machine name stays empty
-// until the hub resolves it, and no process is assumed to run.
+// display name, what the person must see on its row (agent.Thread.Attention)
+// and the agent process its runner log last showed running (agent.Thread).
+// A thread stored at v3 gets its run fields from its runs here, as the
+// manager would have kept them; its machine name stays empty until the hub
+// resolves it, it needs no attention, and no process is assumed to run.
 const schemaV4 = `
 ALTER TABLE threads ADD COLUMN machine_name TEXT NOT NULL DEFAULT '';
+ALTER TABLE threads ADD COLUMN attention_kind TEXT NOT NULL DEFAULT '';
+ALTER TABLE threads ADD COLUMN attention_text TEXT NOT NULL DEFAULT '';
 ALTER TABLE threads ADD COLUMN runner_proc TEXT NOT NULL DEFAULT '';
 ALTER TABLE threads ADD COLUMN active_run_started_at INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE threads ADD COLUMN last_run_status TEXT NOT NULL DEFAULT '';
@@ -733,7 +736,8 @@ func (s *SQLite) CreateThread(ctx context.Context, t agent.Thread) error {
 			limit_reset_at, offline, last_seq, runner_seq, attach_gen, runner_log_id,
 			context_tokens, context_window, parent_thread_id, last_line, queued_count,
 			pinned_at, settled_at, archived_at, created_at, updated_at,
-			machine_name, runner_proc, active_run_started_at, last_run_status, last_run_ended_at
+			machine_name, runner_proc, active_run_started_at, last_run_status, last_run_ended_at,
+			attention_kind, attention_text
 		) VALUES (
 			?, ?, ?, ?, ?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?, ?,
@@ -742,7 +746,8 @@ func (s *SQLite) CreateThread(ctx context.Context, t agent.Thread) error {
 			?, ?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?,
-			?, ?, ?, ?, ?
+			?, ?, ?, ?, ?,
+			?, ?
 		)`,
 		t.ID, t.Owner, t.Name, t.Title, t.Machine, t.SSHUser, t.Cwd, t.WorktreePath, t.Branch,
 		t.Agent, t.Account, t.Model, t.Effort, t.PermMode, t.Access,
@@ -752,6 +757,7 @@ func (s *SQLite) CreateThread(ctx context.Context, t agent.Thread) error {
 		t.ContextTokens, t.ContextWindow, t.ParentThreadID, t.LastLine, t.QueuedCount,
 		t.PinnedAt, t.SettledAt, t.ArchivedAt, t.CreatedAt, t.UpdatedAt,
 		t.MachineName, t.RunnerProc, t.ActiveRunStartedAt, string(t.LastRunStatus), t.LastRunEndedAt,
+		t.Attention.Kind, t.Attention.Text,
 	)
 	if isConstraintErr(err) {
 		return ErrConflict
@@ -767,7 +773,8 @@ const threadCols = `
 	limit_reset_at, offline, last_seq, runner_seq, attach_gen, runner_log_id,
 	context_tokens, context_window, parent_thread_id, last_line, queued_count,
 	pinned_at, settled_at, archived_at, created_at, updated_at,
-	machine_name, runner_proc, active_run_started_at, last_run_status, last_run_ended_at`
+	machine_name, runner_proc, active_run_started_at, last_run_status, last_run_ended_at,
+	attention_kind, attention_text`
 
 type rowScanner interface {
 	Scan(dest ...any) error
@@ -786,6 +793,7 @@ func scanThread(r rowScanner) (agent.Thread, error) {
 		&t.ContextTokens, &t.ContextWindow, &t.ParentThreadID, &t.LastLine, &t.QueuedCount,
 		&t.PinnedAt, &t.SettledAt, &t.ArchivedAt, &t.CreatedAt, &t.UpdatedAt,
 		&t.MachineName, &t.RunnerProc, &t.ActiveRunStartedAt, &lastRunStatus, &t.LastRunEndedAt,
+		&t.Attention.Kind, &t.Attention.Text,
 	)
 	if err != nil {
 		return agent.Thread{}, err
@@ -1337,7 +1345,8 @@ func (s *SQLite) CommitBatch(ctx context.Context, threadID string, b Batch) ([]a
 				queued_count = ?, pinned_at = ?, settled_at = ?,
 				archived_at = ?, updated_at = ?,
 				machine_name = ?, runner_proc = ?, active_run_started_at = ?,
-				last_run_status = ?, last_run_ended_at = ?
+				last_run_status = ?, last_run_ended_at = ?,
+				attention_kind = ?, attention_text = ?
 			WHERE id = ?`,
 			th.Name, th.Title, th.Model, th.Effort, th.PermMode,
 			th.NativeSessionID, boolToInt(th.NativeOpened), string(th.Status), th.Phase,
@@ -1348,7 +1357,8 @@ func (s *SQLite) CommitBatch(ctx context.Context, threadID string, b Batch) ([]a
 			th.QueuedCount, th.PinnedAt, th.SettledAt,
 			th.ArchivedAt, th.UpdatedAt,
 			th.MachineName, th.RunnerProc, th.ActiveRunStartedAt,
-			string(th.LastRunStatus), th.LastRunEndedAt, th.ID,
+			string(th.LastRunStatus), th.LastRunEndedAt,
+			th.Attention.Kind, th.Attention.Text, th.ID,
 		)
 		if isConstraintErr(err) {
 			return nil, ErrConflict
@@ -1466,6 +1476,12 @@ func applyThreadPatch(t *agent.Thread, p ThreadPatch) {
 	}
 	if p.MachineName != nil {
 		t.MachineName = *p.MachineName
+	}
+	if p.AttentionKind != nil {
+		t.Attention.Kind = *p.AttentionKind
+	}
+	if p.AttentionText != nil {
+		t.Attention.Text = *p.AttentionText
 	}
 	if p.ActiveRunStartedAt != nil {
 		t.ActiveRunStartedAt = *p.ActiveRunStartedAt

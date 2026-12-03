@@ -825,8 +825,8 @@ type harness struct {
 	clock atomic.Int64
 	// idleClose is the manager's Config.IdleCloseAfter (0: its default).
 	idleClose time.Duration
-	// machineName is the manager's Config.MachineName (nil: none).
-	machineName func(string) (string, bool)
+	// machine is the manager's Config.Machine (nil: none).
+	machine func(string) MachineState
 }
 
 func newHarness(t *testing.T) *harness {
@@ -852,7 +852,7 @@ func (h *harness) newManager() *Manager {
 		CommitGate:     h.commitGate,
 		DispatchGate:   h.dispatchGate,
 		IdleCloseAfter: h.idleClose,
-		MachineName:    h.machineName,
+		Machine:        h.machine,
 	})
 	h.t.Cleanup(m.Close)
 	return m

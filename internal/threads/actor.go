@@ -109,10 +109,10 @@ type cmdMsg struct {
 	reply  chan agent.Ack
 }
 
-// nameMsg is a new display name for the thread's machine
-// (Manager.RefreshMachineNames).
-type nameMsg struct {
-	name  string
+// machineMsg is the hub's state of the thread's machine
+// (Manager.RefreshMachines).
+type machineMsg struct {
+	st    MachineState
 	reply chan error
 }
 
@@ -362,16 +362,16 @@ type actor struct {
 	cancel  context.CancelFunc
 	done    chan struct{}
 
-	cmds    chan cmdMsg
-	names   chan nameMsg
-	subReqs chan subReq
-	frames  chan frameMsg
-	sendRes chan sendResult
-	stopRes chan stopResult
-	connRes chan connResult
-	retryC  <-chan time.Time
-	retry   Timer
-	bg      sync.WaitGroup // connector goroutines
+	cmds     chan cmdMsg
+	machines chan machineMsg
+	subReqs  chan subReq
+	frames   chan frameMsg
+	sendRes  chan sendResult
+	stopRes  chan stopResult
+	connRes  chan connResult
+	retryC   <-chan time.Time
+	retry    Timer
+	bg       sync.WaitGroup // connector goroutines
 
 	// committed state, exactly as stored
 	thread agent.Thread
@@ -463,7 +463,7 @@ func newActor(m *Manager, t agent.Thread, ad agent.Adapter) *actor {
 	ctx, cancel := context.WithCancel(m.ctx)
 	a := &actor{
 		m: m, id: t.ID, adapter: ad, ctx: ctx, cancel: cancel, done: make(chan struct{}),
-		cmds: make(chan cmdMsg), names: make(chan nameMsg), subReqs: make(chan subReq), frames: make(chan frameMsg),
+		cmds: make(chan cmdMsg), machines: make(chan machineMsg), subReqs: make(chan subReq), frames: make(chan frameMsg),
 		sendRes: make(chan sendResult, 1), stopRes: make(chan stopResult, 1), connRes: make(chan connResult, 1),
 		thread: t, subs: map[*Subscription]struct{}{}, streamRev: map[string]int{},
 		logged: map[string]logRec{}, runnerErrs: map[string]bool{}, idleAt: t.UpdatedAt,
@@ -524,8 +524,8 @@ func (a *actor) run() {
 			return
 		case c := <-a.cmds:
 			a.handleCmd(c)
-		case n := <-a.names:
-			n.reply <- a.setMachineName(n.name)
+		case mm := <-a.machines:
+			mm.reply <- a.setMachine(mm.st)
 		case r := <-a.subReqs:
 			r.reply <- a.handleSub(r)
 		case f := <-a.frames:
@@ -579,8 +579,8 @@ func (a *actor) shutdown() {
 }
 
 // load reads what the actor keeps in memory, the thread again included: a
-// change committed while no actor ran it (its machine's display name,
-// Manager.RefreshMachineNames) may be newer than the copy the actor was made
+// change committed while no actor ran it (its machine's state,
+// Manager.RefreshMachines) may be newer than the copy the actor was made
 // with.
 func (a *actor) load() error {
 	t, err := a.store().GetThread(a.ctx, a.id)
@@ -744,7 +744,7 @@ func (a *actor) connect() {
 		if err != nil {
 			// failStart ends the run the rows belong to, so the next look
 			// finds nothing that needs an agent.
-			a.failStart(err)
+			a.failStart(err, true)
 			a.pump()
 			return
 		}
@@ -958,7 +958,7 @@ func (a *actor) handleConnResult(r connResult) {
 				// The machine has no runner state for the thread any more
 				// (a reboot that lost it, or a removal): the run can never
 				// end by itself.
-				a.failStart(errors.New("the agent's runner is gone from the machine"))
+				a.failStart(errors.New("the agent's runner is gone from the machine"), false)
 			}
 			a.setWarm()
 			return
@@ -1944,12 +1944,17 @@ func (a *actor) recordFailure() {
 }
 
 // failStart records that the agent cannot be launched at all (its launch spec
-// is refused): the run that needed it fails.
-func (a *actor) failStart(cause error) {
+// is refused, or its runner is gone): the run that needed it fails. notReady:
+// the machine or the thread must be fixed before an agent can start there,
+// which the thread's row says until one does (agent.AttentionNotReady).
+func (a *actor) failStart(cause error, notReady bool) {
 	b := a.newBatch()
 	if err := b.endRun(agent.RunFailed, &agent.Failure{Class: agent.FailStartup, Message: cause.Error()}, nil); err != nil {
 		a.fail(err)
 		return
+	}
+	if notReady {
+		b.attend(agent.AttentionNotReady, "The agent cannot be started here: "+clip(cause.Error())+".")
 	}
 	if err := a.commit(b); err != nil {
 		a.fail(err)
@@ -2012,6 +2017,12 @@ func (a *actor) refuseDispatch(row store.OutboxEntry, reason string) error {
 		next = " Send it again from a device with an active session."
 	}
 	b.putItem(b.notice(noticeID(a.id, "untrusted", row.ID), b.managerPos(), "warn", what+" was not sent: "+reason+"."+next))
+	switch row.Kind {
+	case kindTurn, kindSteer, kindRespond, kindMode:
+		// A person's message or answer that never left: the row says so
+		// until their next message is accepted (decideSend).
+		b.attend(agent.AttentionNotSent, what+" was not sent: "+reason+".")
+	}
 	switch row.Kind {
 	case kindRespond:
 		req, err := b.getRequest(row.RequestID)
