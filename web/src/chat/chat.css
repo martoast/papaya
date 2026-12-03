@@ -1637,6 +1637,11 @@ body[data-nav='side'] #tabbar {
 body[data-nav='side'] #surface {
   grid-row: 2;
 }
+/* The keys dock is the bottom row (it rides the keyboard): with the bar's row
+   empty it would otherwise auto-place into row 1, the top of the screen. */
+body[data-nav='side'] #dock {
+  grid-row: 3;
+}
 body[data-nav='side'] {
   --side-w: 256px;
   --nav-text: var(--color-text-hi, #f2f2f7);

@@ -59,5 +59,12 @@ test.describe('touch', () => {
     await page.locator('[data-act="connect"]').tap()
     await expect(page.locator('.term-host[data-active="true"]')).toBeVisible()
     await expect(page.locator('#dock')).toBeVisible()
+    // At the bottom of the screen (above the keyboard), never at the top.
+    const dock = await page.locator('#dock').boundingBox()
+    const term = await page.locator('.term-host[data-active="true"]').boundingBox()
+    expect(dock.y).toBeGreaterThanOrEqual(term.y + term.height - 1)
+    expect(dock.y + dock.height).toBeGreaterThan(844 - 120)
+    // The round mic (when voice is set up) is in that row, not floating.
+    expect(await page.locator('#mic').evaluate((m) => m.closest('#dock') !== null)).toBe(true)
   })
 })
