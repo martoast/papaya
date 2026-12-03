@@ -67,8 +67,16 @@ export function endedText(request, item) {
       return 'Cancelled: the agent withdrew it'
     case 'expired':
       return 'Expired before anyone answered'
-    case 'undeliverable':
-      return 'Your answer did not reach the agent. It will ask again.'
+    case 'undeliverable': {
+      // Never sent: the agent did not get it (the session that gave it ended,
+      // its device was removed, its rights changed, or the agent's process
+      // ended first). What was answered stays on the card; the hub's notice
+      // beside it says why.
+      const a = request.answer ?? {}
+      const said = a.decision ? `“${DECIDED[a.decision] ?? str(a.decision)}”` : a.answers ? 'Your answers' : 'Your answer'
+      const feedback = typeof a.feedback === 'string' && a.feedback ? ` · “${a.feedback}”` : ''
+      return `${a.decision ? `Your answer ${said}` : said}${feedback} was not sent. If the agent still needs it, it asks again.`
+    }
     case 'resolved': {
       const a = request.answer ?? {}
       const decision = a.decision ?? item?.payload?.decision
@@ -229,6 +237,14 @@ export function RequestCard({ entry, ctx }) {
       ) : (
         <p class="chat-meta" data-ended={request?.status} role={request?.status === 'undeliverable' ? 'status' : undefined}>
           {ended || (pending ? 'Needs an answer' : '')}
+          {request?.status === 'undeliverable' && typeof request.answer?.feedback === 'string' && request.answer.feedback && ctx?.putBack ? (
+            <>
+              {' '}
+              <button type="button" class="chat-link" onClick={(e) => ctx.putBack(request.answer.feedback, e.currentTarget)}>
+                Put the words back in the composer
+              </button>
+            </>
+          ) : null}
         </p>
       )}
     </div>
