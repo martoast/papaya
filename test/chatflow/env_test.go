@@ -267,7 +267,8 @@ type env struct {
 	adapter *fakeAdapter
 	ids     *idGen
 
-	freshMachine bool // do not install papaya-runner before the test
+	freshMachine bool          // do not install papaya-runner before the test
+	idleClose    time.Duration // the manager's Config.IdleCloseAfter (0: its default)
 
 	dbPath string
 	st     store.Store
@@ -283,6 +284,9 @@ type envOpt func(*env)
 // onFreshMachine leaves the machine without papaya-runner, as a machine the
 // hub has never used is.
 func onFreshMachine() envOpt { return func(e *env) { e.freshMachine = true } }
+
+// withIdleClose has the manager close idle agents after d.
+func withIdleClose(d time.Duration) envOpt { return func(e *env) { e.idleClose = d } }
 
 // withGate puts the latency shim around the runner client.
 func withGate() envOpt {
@@ -386,6 +390,8 @@ func (e *env) startManager() {
 		Runners:  e.runners,
 		NewID:    e.ids.next,
 		Backoff:  func(int) time.Duration { return 50 * time.Millisecond },
+		// Idle close runs on the system clock here: the real runner closes.
+		IdleCloseAfter: e.idleClose,
 	})
 }
 
