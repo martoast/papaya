@@ -4,7 +4,7 @@ import { fakeHub, openFromMenu, CODE } from './devices-hub.js'
 // A page that is not a secure context: plain HTTP on a tailnet name (mapped to
 // the test server). The browser would not keep the Secure session cookie, so
 // neither sensitive request may leave the page.
-test.use({ baseURL: 'http://papaya.test:8099', launchOptions: { args: ['--host-resolver-rules=MAP papaya.test 127.0.0.1'] } })
+test.use({ baseURL: `http://papaya.test:${process.env.PAPAYA_TEST_PORT || 8099}`, launchOptions: { args: ['--host-resolver-rules=MAP papaya.test 127.0.0.1'] } })
 
 test('neither the one-time code nor the confirmation request is sent; the HTTPS next step is said', async ({ page }) => {
   const hub = await fakeHub(page, { devices: [{ nodeId: 'nPHONE2', label: 'Phone', role: 'person', enrolledBy: 'owner@example.com', enrolledAt: 1 }] })
