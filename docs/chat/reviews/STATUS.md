@@ -181,3 +181,5 @@ The [agent-terminal design](agent-terminal.md#prompts-takeover-and-stop) now tre
 Wiring [`d039b30`](chat-wire-d039b30.md) remains under changes requested. The stable-endpoint launch authority case and failed-start retry improvements pass inspection. The remaining blockers are a policy lock cycle when a Start dial detects an endpoint change, and inconsistent trusted executable checks between readiness and launch.
 
 The [interface inventory and journey gate](interface-inventory.md) is ready. Production entry [`8912cbd`](chat-ui-5-8912cbd.md) needs changes to the shared navigation shell, creation lifecycle, machine names, and unready-machine recovery.
+
+[Linked terminal `cb3eed8`](chat-infra-termcwd-cb3eed8.md) needs changes to enforce same-owner, same-verified-account access at terminal open and reconnect. [Process-group test synchronization `598bc58`](chat-infra-flake3-598bc58.md) is accepted.
