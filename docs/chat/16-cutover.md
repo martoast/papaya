@@ -238,6 +238,15 @@ and so on.
    For review: a terminal and a chat on one account is the shared-account
    question of 16.5, here for the same owner.
 
+8. **Layout of a chat and its terminal.** On a desktop a split view, chat and
+   terminal side by side; on a phone two tabs, Chat and Terminal, to switch
+   between.
+9. **Agents and the linked terminal** (the owner wants agents to be able to
+   use the terminal the person opened, for example to install things). Not
+   decided: it is a design question with the reviewer, because text typed
+   into a terminal runs with no approval, may meet a password prompt, and
+   outlives the turn. It needs the agent tools of 12 T4, which are not wired.
+
 ## 16.9 Still open
 
 1. Which workflow is the one to move in stage 1?
