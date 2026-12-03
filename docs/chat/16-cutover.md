@@ -246,6 +246,10 @@ and so on.
    decided: it is a design question with the reviewer, because text typed
    into a terminal runs with no approval, may meet a password prompt, and
    outlives the turn. It needs the agent tools of 12 T4, which are not wired.
+   One requirement is fixed by the owner: at a sudo or password prompt the
+   PERSON types the answer in the terminal. The agent never receives, types
+   or stores it; it waits, the chat says it is waiting for the person in the
+   terminal, and it continues with the result.
 
 ## 16.9 Still open
 
