@@ -126,12 +126,13 @@ type SSHClientConfig struct {
 // SSHClient implements Client by running papaya-runner subcommands over
 // non-PTY SSH exec channels on caller-supplied SSH transports.
 type SSHClient struct {
-	cfg          SSHClientConfig
-	acquirer     TransportAcquirer
-	idMu         sync.Mutex
-	idCache      map[idCacheKey]idCacheEntry
-	openMu       sync.Mutex
-	pendingOpens map[*ssh.Client]int
+	cfg              SSHClientConfig
+	acquirer         TransportAcquirer
+	idMu             sync.Mutex
+	idCache          map[idCacheKey]idCacheEntry
+	openMu           sync.Mutex
+	pendingOpens     map[*ssh.Client]int
+	onFrameQueueFull func() // test-only hook invoked when sshConn.readLoop hits a full frame queue
 }
 
 var _ Client = (*SSHClient)(nil)
@@ -1028,16 +1029,17 @@ func (c *SSHClient) Attach(ctx context.Context, t Target, threadID string, after
 	}
 
 	sc := &sshConn{
-		ex:           ex,
-		release:      release,
-		hello:        hello,
-		writeTimeout: c.cfg.WriteTimeout,
-		sendSem:      make(chan struct{}, 1),
-		frames:       make(chan RunnerFrame, 256),
-		closeCh:      make(chan struct{}),
-		done:         make(chan struct{}),
-		pending:      make(map[string]*pendingReq),
-		quarantined:  make(map[string]struct{}),
+		ex:               ex,
+		release:          release,
+		hello:            hello,
+		writeTimeout:     c.cfg.WriteTimeout,
+		sendSem:          make(chan struct{}, 1),
+		frames:           make(chan RunnerFrame, 256),
+		closeCh:          make(chan struct{}),
+		done:             make(chan struct{}),
+		pending:          make(map[string]*pendingReq),
+		quarantined:      make(map[string]struct{}),
+		onFrameQueueFull: c.onFrameQueueFull,
 	}
 	go sc.readLoop(reader)
 	return sc, nil
@@ -1066,10 +1068,11 @@ type sshConn struct {
 	// remaining cancellable by caller ctx or Close.
 	sendSem chan struct{}
 
-	frames  chan RunnerFrame
-	closeCh chan struct{} // closed by Close() to unblock readLoop and senders
-	done    chan struct{} // closed by readLoop on exit
-	readErr error
+	frames           chan RunnerFrame
+	closeCh          chan struct{} // closed by Close() to unblock readLoop and senders
+	done             chan struct{} // closed by readLoop on exit
+	readErr          error
+	onFrameQueueFull func() // test-only hook invoked when frames is full before blocking
 
 	pendMu      sync.Mutex
 	pending     map[string]*pendingReq
@@ -1184,9 +1187,16 @@ func (c *sshConn) readLoop(r *bufio.Reader) {
 		}
 		select {
 		case c.frames <- f:
-		case <-c.closeCh:
-			c.readErr = io.EOF
-			return
+		default:
+			if c.onFrameQueueFull != nil {
+				c.onFrameQueueFull()
+			}
+			select {
+			case c.frames <- f:
+			case <-c.closeCh:
+				c.readErr = io.EOF
+				return
+			}
 		}
 	}
 }
