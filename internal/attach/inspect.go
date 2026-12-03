@@ -2,7 +2,6 @@ package attach
 
 import (
 	"bytes"
-	"encoding/binary"
 	"fmt"
 	"image"
 	_ "image/gif"  // registers the GIF decoder for image.Decode
@@ -37,6 +36,8 @@ const (
 	CodeImageSize   = "image_size"    // the image is larger than MaxImageEdge
 	CodeSVG         = "svg_not_image" // SVG can run script: it is accepted only as a file
 	CodeHEIC        = "heic"          // HEIC/HEIF must be converted by the page before upload
+	CodeWebP        = "webp"          // WebP cannot be fully decoded by the hub yet: the page converts it first
+	CodeFilesOff    = "files_off"     // only images are accepted: files are not carried to the machine yet
 	CodeQuota       = "quota"         // over the thread's or the hub's total
 	CodeBadRequest  = "bad_request"   // not a well-formed upload
 	CodeUnavailable = "unavailable"   // attachments are off, or the hub is busy
@@ -71,10 +72,11 @@ var decodeSlots = make(chan struct{}, 1)
 //
 // An image is accepted only when its bytes sniff as one of
 // agent.ImageTypes, agree with any image type it was declared as, are at
-// most agent.MaxImageBytes, and decode as that type within MaxImageEdge
-// (WebP, which the standard library cannot decode, is checked by its
-// header: container, chunk and dimensions). SVG and HEIC/HEIF are never
-// images. A file is anything not empty, typed by sniffing.
+// most agent.MaxImageBytes, and decode fully as that type within
+// MaxImageEdge. SVG and HEIC/HEIF are never images, and WebP is refused
+// (the standard library cannot decode it, and a header check does not
+// prove the rest of the file; the page converts it first). A file is
+// anything not empty, typed by sniffing.
 func Inspect(u *Upload, declared, want string) (Verdict, *Refusal) {
 	sniffed := http.DetectContentType(u.Head)
 	base, _, _ := strings.Cut(sniffed, ";")
@@ -83,16 +85,20 @@ func Inspect(u *Upload, declared, want string) (Verdict, *Refusal) {
 	heic := strings.HasPrefix(decl, "image/hei") || looksHEIC(u.Head)
 	asImage := want == WantImage || (want == WantAuto && strings.HasPrefix(decl, "image/") && decl != "image/svg+xml")
 
+	webp := base == "image/webp" || canonImage(decl) == "image/webp"
+
 	switch {
 	case want == WantFile:
 		return Verdict{Kind: agent.AttachFile, Mime: sniffed}, nil
+	case webp:
+		return Verdict{}, refuse(CodeWebP, "WebP images are not accepted yet: the hub cannot fully decode them; convert it to PNG or JPEG first")
 	case asImage && heic:
 		return Verdict{}, refuse(CodeHEIC, "HEIC and HEIF images must be converted by the page before upload; send it again from the page")
 	case asImage && svg:
 		return Verdict{}, refuse(CodeSVG, "an SVG can run script, so it is accepted only as a file, never as an image")
 	case asImage:
 		if !slices.Contains(agent.ImageTypes, base) {
-			return Verdict{}, refuse(CodeNotImage, "this is not a PNG, JPEG, WebP or GIF image (its bytes are %s)", base)
+			return Verdict{}, refuse(CodeNotImage, "this is not a PNG, JPEG or GIF image (its bytes are %s)", base)
 		}
 		if strings.HasPrefix(decl, "image/") && canonImage(decl) != base {
 			return Verdict{}, refuse(CodeTypeClaim, "the file says it is %s, but its bytes are %s", decl, base)
@@ -156,9 +162,6 @@ func checkImage(u *Upload, base string) *Refusal {
 		return refuse(CodeBadImage, "the image could not be read back")
 	}
 	defer f.Close()
-	if base == "image/webp" {
-		return checkWebP(f, u.Size)
-	}
 	want := strings.TrimPrefix(base, "image/")
 	cfg, format, err := image.DecodeConfig(f)
 	if err != nil || format != want {
@@ -190,46 +193,4 @@ func checkEdges(w, h int) *Refusal {
 		return refuse(CodeImageSize, "the image is %d×%d; the longest edge may be %d px (the page resizes before upload)", w, h, agent.MaxImageEdge)
 	}
 	return nil
-}
-
-// checkWebP checks a WebP file's RIFF container, its first chunk and the
-// dimensions that chunk gives (VP8, VP8L or VP8X).
-func checkWebP(r io.Reader, size int64) *Refusal {
-	bad := refuse(CodeBadImage, "the file starts like image/webp but is not a valid WebP image")
-	var h [30]byte
-	if _, err := io.ReadFull(r, h[:]); err != nil {
-		return bad
-	}
-	riff := int64(binary.LittleEndian.Uint32(h[4:8]))
-	if string(h[0:4]) != "RIFF" || string(h[8:12]) != "WEBP" || riff+8 > size || riff < 22 {
-		return bad
-	}
-	chunk := int64(binary.LittleEndian.Uint32(h[16:20]))
-	if chunk+20 > riff+8 {
-		return bad
-	}
-	var w, ht int
-	switch string(h[12:16]) {
-	case "VP8 ":
-		// frame tag (3 bytes, bit 0 clear for a key frame), start code, then
-		// 14-bit width and height.
-		if h[20]&1 != 0 || h[23] != 0x9d || h[24] != 0x01 || h[25] != 0x2a {
-			return bad
-		}
-		w = int(binary.LittleEndian.Uint16(h[26:28]) & 0x3fff)
-		ht = int(binary.LittleEndian.Uint16(h[28:30]) & 0x3fff)
-	case "VP8L":
-		if h[20] != 0x2f {
-			return bad
-		}
-		bits := binary.LittleEndian.Uint32(h[21:25])
-		w = int(bits&0x3fff) + 1
-		ht = int((bits>>14)&0x3fff) + 1
-	case "VP8X":
-		w = int(uint32(h[24])|uint32(h[25])<<8|uint32(h[26])<<16) + 1
-		ht = int(uint32(h[27])|uint32(h[28])<<8|uint32(h[29])<<16) + 1
-	default:
-		return bad
-	}
-	return checkEdges(w, ht)
 }

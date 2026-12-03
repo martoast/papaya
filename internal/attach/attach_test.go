@@ -152,7 +152,11 @@ func TestInspect(t *testing.T) {
 		{"png", "image/png", WantAuto, pngBytes(t, 4, 3), agent.AttachImage, "image/png", ""},
 		{"jpeg alias", "image/jpg", WantImage, jpegBytes(t), agent.AttachImage, "image/jpeg", ""},
 		{"gif", "image/gif", WantAuto, gifBytes(t), agent.AttachImage, "image/gif", ""},
-		{"webp", "image/webp", WantImage, webpLossless(100, 50), agent.AttachImage, "image/webp", ""},
+		// WebP is refused until the hub can decode it fully (review of B12):
+		// declared, sniffed, header-valid but truncated, or broken.
+		{"webp", "image/webp", WantImage, webpLossless(100, 50), "", "", CodeWebP},
+		{"webp undeclared", "", WantAuto, webpLossless(100, 50), "", "", CodeWebP},
+		{"webp header-valid, truncated", "image/webp", WantAuto, webpLossless(100, 50)[:30], "", "", CodeWebP},
 		{"png sent as octets", "application/octet-stream", WantAuto, pngBytes(t, 2, 2), agent.AttachImage, "image/png", ""},
 		{"text file", "text/plain", WantAuto, []byte("notes\n"), agent.AttachFile, "text/plain; charset=utf-8", ""},
 		{"png as a file", "image/png", WantFile, pngBytes(t, 2, 2), agent.AttachFile, "image/png", ""},
@@ -166,8 +170,8 @@ func TestInspect(t *testing.T) {
 		{"png too wide", "image/png", WantAuto, big, "", "", CodeImageSize},
 		{"heic", "image/heic", WantAuto, []byte("\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic"), "", "", CodeHEIC},
 		{"bmp as image", "image/bmp", WantAuto, append([]byte("BM"), make([]byte, 60)...), "", "", CodeNotImage},
-		{"broken webp", "image/webp", WantImage, append(webpLossless(10, 10)[:12], "VP8Zxxxxxxxxxxxxxxxxxx"...), "", "", CodeBadImage},
-		{"webp too wide", "image/webp", WantImage, webpLossless(4000, 10), "", "", CodeImageSize},
+		{"broken webp", "image/webp", WantImage, append(webpLossless(10, 10)[:12], "VP8Zxxxxxxxxxxxxxxxxxx"...), "", "", CodeWebP},
+		{"webp too wide", "image/webp", WantImage, webpLossless(4000, 10), "", "", CodeWebP},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			u := receive(t, d, c.data)
