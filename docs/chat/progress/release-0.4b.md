@@ -290,6 +290,71 @@ as before. Tests: `TestOwnerKnown` (tsnode); `TestResolveOwnerKnownAtOnce`,
 `TestResolveOwnerNeverKnownGivesUpAfterTheBound` (30 waits),
 `TestResolveOwnerStopsWhenCancelled` (cmd/papaya).
 
+## Found by the browser walkthrough: a deleted chat stayed listed
+
+On every delete the page kept the row, shown as deleting, until a reload.
+The shell subscription sent the thread's `shell.thread` and then its
+`shell.removed` with the same `seq`, and the page's store drops a shell
+frame whose seq is not above the last one it applied. The shell frames'
+seq was the hub's global event sequence: a row took the seq of the newest
+event of its thread, and a removal, which has no event of its own (a
+deleted thread's events go with it; a thread that became invisible has
+none), took the poller's cursor, the last event read: the seq of the row
+just sent, or of the snapshot when nothing came between. The same held for
+the pending deletion (the deleting row, then the removal) and for a policy
+change, where a row sent at its thread's `LastSeq` could even go back.
+
+The rule (stated at `agent.ShellSnapshotFrame`): every shell frame of a
+subscription has a seq strictly greater than the shell frame before it. It
+follows the event sequence (a row after an event carries at least that
+event's seq) but is neither a thread's `LastSeq` nor a replay cursor; a
+removal takes one past the previous frame. `shellState.frameSeq`
+(`internal/httpapi/chat_ws.go`) numbers every snapshot, row and removal
+the poller sends; the poll cursor stays the store's sequence. Every
+`shell.subscribe` starts with a snapshot, which the page applies whatever
+its seq, so a reconnect gets a list without a thread removed meanwhile.
+Tests (`internal/httpapi/chat_shell_seq_test.go`, two subscribers each, a
+new subscription's snapshot checked afterwards):
+`TestADeletedThreadsRemovalRisesPastItsLastRow` (204, with a row before it
+and with nothing since the snapshot; a row after the removal; a
+resubscribe on the same socket), `TestAThreadThatBecomesInvisibleIsRemovedAboveItsLastRow`,
+`TestAPendingDeletionsRemovalRisesPastTheDeletingRow` (202, then 204).
+
+## Chat titles
+
+Every chat stayed "New chat · time": nothing set `thread.title`. The
+cheap version, with no model call: when a thread's first message is
+accepted (its run is the thread's first) and the thread has neither a name
+nor a title, `decideSend` sets the title from the text (`titleFrom`,
+`internal/threads/title.go`): the first line with text (code-fence lines
+skipped), without control or format characters, Markdown heading, quote,
+list, task, emphasis, code and link markers, or the slash-commands and
+@-mentions it starts with (a message that is only a command keeps it),
+whitespace collapsed, cut at a word boundary (inside a word only when
+there is no space past the first third) to at most 60 characters, the
+ellipsis included; unset when no letter, digit or other symbol remains. It
+is in the batch that commits the message, so it is stored with it and
+reaches the sidebar in that batch's thread event; later messages never
+change it, and a name set by the person is shown before it. A message from
+another agent cannot reach a thread in this branch (every sender is
+human); the rule checks the sender kind anyway, so one will not title a
+thread. Tests: `TestTitleFrom` (22 inputs), `TestTheFirstMessageTitlesTheThread`
+(the title in the message's batch and its thread event, a second message,
+a restart), `TestANamedThreadIsNotTitled`, `TestOnlyTheFirstMessageTitles`
+(threads); `TestHubFirstRun` checks the title in `GET /api/threads`
+(chatflow).
+Two scope tests (`TestScopeIsNotFoundForOtherOwners`,
+`TestAHiddenThreadAnswersAsAMissingOne`) took an empty title for an
+unchanged thread; they now expect the title of the owner's first message.
+
+Results for these two findings (same container and load rule): the three
+shell tests FAIL with `frameSeq` made to return the event seq as before
+(removal seq 3 after [2 3], 2 after [1 2], 3 after [1 3]) and pass
+restored; the full command once on the final code: `gofmt:[]`, build and
+vet silent, 21 `ok` lines, exit 0 (httpapi 5.8 s, threads 5.6 s, chatflow
+64 s); `go test -race -count=30 ./internal/httpapi/` ok (111 s) and
+`./internal/threads/` ok (100 s).
+
 ## Commands and results
 
 Every run in the prescribed container (`golang:1.26`, `--cpus 1.5`, the
