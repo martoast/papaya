@@ -28,19 +28,46 @@ package threads
 //	           runner's own stop confirmation (runner.Client.Stop, which
 //	           answers only once the whole process group has drained, and
 //	           kills a verified surviving group when forced) must answer.
-//	           Recorded "exit_confirmed".
-//	removed    the runner's state for the thread is removed from the machine
-//	           (runner.Client.RemoveState) and the runner's own listing then
-//	           shows it gone. Recorded "state_removed".
+//	           That answer is the drain evidence. Recorded "exit_confirmed".
+//	removed    papaya-runner itself removes the thread's state from the
+//	           machine (runner.Client.RemoveState: `papaya-runner remove`,
+//	           which refuses unless its own check finds the runner stopped
+//	           and the group drained, and removes only that thread's
+//	           directory under its state root); its answer is the
+//	           confirmation. Recorded "state_removed".
 //	released   the hub releases the account claim when no other thread of
 //	           the owner is on that machine (Config.ReleaseThread). Recorded
 //	           "claim_released".
-//	deleted    the thread and everything keyed to it leave the store;
-//	           "thread.delete"/"ok".
+//	deleted    the thread and everything keyed to it leave the store, in the
+//	           same store transaction as the audit entry "thread.delete"/"ok"
+//	           (store.Store.DeleteThreadAudited).
 //
 // A thread that was never launched (no writer generation was ever stored,
 // and one is stored before any runner start) has nothing on its machine:
 // it goes from marked straight to released.
+//
+// What counts as evidence (reviews/release-0.4b-5a7aa16.md): only an answer
+// of the papaya-runner binary itself. The runner client keeps three answers
+// apart, and only the second is ever taken as absence:
+//
+//	runner.ErrRunnerMissing  the executable is missing or cannot run on the
+//	                         machine: nothing ran, so nothing is known. The
+//	                         hub reinstalls it (EnsureBinary, idempotent);
+//	                         until that works the deletion waits, saying
+//	                         "Papaya's runner is not installed there any
+//	                         more", and nothing is removed.
+//	runner.ErrNotFound       the runner ran and found the thread's state
+//	                         directory positively absent. That is confirmed
+//	                         absence only for a thread that never ran a
+//	                         process (no runner log id, process or native
+//	                         session is recorded for it), or after the audit
+//	                         trail recorded the drain ("exit_confirmed").
+//	                         For a thread that ran a process and has no
+//	                         recorded drain it is UNKNOWN (the state may have
+//	                         been removed under a live agent): the deletion
+//	                         waits and says so.
+//	runner.ErrUninspectable  the runner ran but could not look (permission,
+//	                         I/O): nothing is known; the deletion waits.
 //
 // While a step is not confirmed (the machine cannot be reached, the stop is
 // not confirmed, a descendant of the agent survives, the removal is not
@@ -57,7 +84,11 @@ package threads
 // which records "thread.delete.forget"/"requested" in the audit trail; the
 // next attempt then skips the machine's steps ("thread.delete.runner"/
 // "forgotten"), releases the claim and deletes the records. Whatever still
-// runs on that machine is then no longer known to Papaya.
+// runs on that machine is then no longer known to Papaya, and may still be
+// running as the thread's account: the operator must isolate or retire that
+// account on the machine before relying on the released claim (a new thread
+// of another person could otherwise be given an account an old agent still
+// uses).
 //
 // Files the agent wrote in the thread's folder are never touched.
 
@@ -439,8 +470,12 @@ func (m *Manager) deleteAttempt(threadID string, j *deleteJob, bumped *bool) att
 		return hubWait("read the audit trail: " + err.Error())
 	}
 	machine := machineLabel(t)
-	wait := func(why string) attemptResult {
-		r := attemptResult{machine: machine, why: why, status: textDeletingWaitFor + machine}
+	wait := func(w machineWait) attemptResult {
+		status := textDeletingWaitFor + machine
+		if w.says != "" {
+			status += ": " + w.says
+		}
+		r := attemptResult{machine: machine, why: w.why, status: status}
 		m.unresolved(ctx, j, p, t, auditDeleteRunner, r)
 		return r
 	}
@@ -451,7 +486,8 @@ func (m *Manager) deleteAttempt(threadID string, j *deleteJob, bumped *bool) att
 	}
 
 	// A thread was launched exactly when a writer generation was stored
-	// (actor.launch stores one before any runner start).
+	// (actor.launch stores one before any runner start); whether a process
+	// ever ran is what the hub recorded from the runner (ranAProcess).
 	launched := t.AttachGen > 0
 	switch {
 	case !launched, p.stateRemoved:
@@ -474,15 +510,15 @@ func (m *Manager) deleteAttempt(threadID string, j *deleteJob, bumped *bool) att
 		}
 		target := runner.Target{Host: t.Machine, User: t.SSHUser}
 		if !p.exitConfirmed {
-			if why := m.stopForDelete(ctx, p, t, target); why != "" {
-				return wait(why)
+			if w := m.stopForDelete(ctx, p, t, target, ranAProcess(t)); w != nil {
+				return wait(*w)
 			}
 			if err := m.audit(ctx, p, t, auditDeleteStep, stepExitConfirmed); err != nil {
 				return hubWait(err.Error())
 			}
 		}
-		if why := m.removeForDelete(ctx, t, target); why != "" {
-			return wait(why)
+		if w := m.removeForDelete(ctx, t, target); w != nil {
+			return wait(*w)
 		}
 		if err := m.audit(ctx, p, t, auditDeleteStep, stepStateRemoved); err != nil {
 			return hubWait(err.Error())
@@ -504,14 +540,13 @@ func (m *Manager) deleteAttempt(threadID string, j *deleteJob, bumped *bool) att
 			return hubWait(err.Error())
 		}
 	}
-	if err := m.cfg.Store.DeleteThread(ctx, threadID); err != nil && !errors.Is(err, store.ErrNotFound) {
-		return hubWait("delete its records: " + err.Error())
-	}
+	// The records leave the store with the record of their end, in one
+	// transaction: a failure of either leaves both undone, and the attempt
+	// is retried.
 	by := p.by
 	by.At, by.Outcome = m.now(), "ok"
-	if err := m.cfg.Store.AppendAudit(ctx, by); err != nil {
-		// The thread is gone; only the record of its end is missing.
-		m.cfg.Logf("threads: audit the deletion of %s: %v", threadID, err)
+	if err := m.cfg.Store.DeleteThreadAudited(ctx, threadID, by); err != nil && !errors.Is(err, store.ErrNotFound) {
+		return hubWait("delete its records: " + err.Error())
 	}
 	return attemptResult{done: true}
 }
@@ -548,51 +583,116 @@ func (m *Manager) unresolved(ctx context.Context, j *deleteJob, p progress, t ag
 	}
 }
 
+// machineWait is why a deletion waits for its machine: why, for the log and
+// the audit trail, and says, when set, what the person is told after
+// "Deleting: waiting for <machine>: ".
+type machineWait struct{ why, says string }
+
+// What a person is told about a deletion that waits for its machine, beyond
+// the plain wait.
+const (
+	saysNotInstalled  = "Papaya's runner is not installed there any more"
+	saysStateUnknown  = "its runner state is gone from there while its agent may still run, so whether it stopped is unknown"
+	saysUninspectable = "its runner state there could not be inspected"
+)
+
+// ranAProcess says whether the hub ever recorded a process of the thread
+// from its runner: a runner log, a process, an applied sequence, or a native
+// session opened. For such a thread, runner state found absent before a
+// drain was recorded is not evidence that nothing runs.
+func ranAProcess(t agent.Thread) bool {
+	return t.RunnerLogID != "" || t.RunnerProc != "" || t.RunnerSeq > 0 || t.NativeOpened
+}
+
+// waitNotInstalled is the wait for a machine whose papaya-runner executable
+// is missing and could not be reinstalled.
+func waitNotInstalled(err error) *machineWait {
+	return &machineWait{why: "papaya-runner is not installed there: " + err.Error(), says: saysNotInstalled}
+}
+
+// waitForEvidence classifies a runner answer that is not a confirmation:
+// the executable missing, the state uninspectable, or (for a thread that ran
+// a process and has no recorded drain) the state absent, which is unknown.
+// nil for an absence that is confirmed (ran false) or any other error.
+func waitForEvidence(err error, ran bool) (w *machineWait, absent bool) {
+	switch {
+	case errors.Is(err, runner.ErrRunnerMissing):
+		return waitNotInstalled(err), false
+	case errors.Is(err, runner.ErrUninspectable):
+		return &machineWait{why: err.Error(), says: saysUninspectable}, false
+	case errors.Is(err, runner.ErrNotFound) && ran:
+		return &machineWait{why: "its runner state is absent although a process of it ran, and no drain was recorded", says: saysStateUnknown}, false
+	case errors.Is(err, runner.ErrNotFound):
+		return nil, true
+	}
+	return nil, false
+}
+
+// reinstallFor installs papaya-runner again on target through the normal
+// path (runner.Client.EnsureBinary: idempotent, and safe with a runner still
+// running from the old executable), after an answer that it is missing.
+func (m *Manager) reinstallFor(ctx context.Context, t agent.Thread, target runner.Target) error {
+	if _, err := m.cfg.Runners.EnsureBinary(ctx, target); err != nil {
+		return err
+	}
+	m.cfg.Logf("threads: deleting %s: papaya-runner was missing on %s and is installed again", t.ID, machineLabel(t))
+	return nil
+}
+
 // stopForDelete stops every agent process of the thread and returns why that
-// could not be confirmed ("" when the runner confirms that nothing of the
-// agent runs any more, its process group drained). It attaches as the newest
-// writer (t.AttachGen, stored already), asks the process hello reports to
-// stop, gracefully and then forced once Config.StopConfirmTimeout has passed
-// without the log's exit record for it, and then asks the runner for its
-// own confirmation that the whole process group ended (runner.Client.Stop,
-// forced if the graceful one is not confirmed).
-func (m *Manager) stopForDelete(ctx context.Context, p progress, t agent.Thread, target runner.Target) string {
+// could not be confirmed (nil when the runner confirms that nothing of the
+// agent runs any more, its process group drained, or, for a thread that
+// never ran a process, that it has no state on the machine at all). It
+// attaches as the newest writer (t.AttachGen, stored already), asks the
+// process hello reports to stop, gracefully and then forced once
+// Config.StopConfirmTimeout has passed without the log's exit record for it,
+// and then asks the runner for its own confirmation that the whole process
+// group ended (runner.Client.Stop, forced if the graceful one is not
+// confirmed). ran: a process of the thread is known to have run
+// (ranAProcess).
+func (m *Manager) stopForDelete(ctx context.Context, p progress, t agent.Thread, target runner.Target, ran bool) *machineWait {
 	conn, err := m.cfg.Runners.Attach(ctx, target, t.ID, t.RunnerSeq, t.AttachGen)
-	if errors.Is(err, runner.ErrNotFound) {
-		// No runner state for the thread on the machine: no runner runs for
-		// it (a runner keeps its socket and records there, and only a
-		// confirmed deletion removes them).
-		return ""
+	if errors.Is(err, runner.ErrRunnerMissing) {
+		if ierr := m.reinstallFor(ctx, t, target); ierr != nil {
+			return waitNotInstalled(fmt.Errorf("%w; installing it again failed: %v", err, ierr))
+		}
+		conn, err = m.cfg.Runners.Attach(ctx, target, t.ID, t.RunnerSeq, t.AttachGen)
 	}
 	if err != nil {
-		return "its runner could not be reached: " + err.Error()
+		if w, absent := waitForEvidence(err, ran); w != nil || absent {
+			return w
+		}
+		return &machineWait{why: "its runner could not be reached: " + err.Error()}
 	}
 	hello := conn.Hello()
 	if agentRunning(hello) {
 		if err := m.audit(ctx, p, t, auditDeleteStep, stepStopRequested); err != nil {
 			conn.Close()
-			return err.Error()
+			return &machineWait{why: err.Error()}
 		}
 		why := m.stopProc(ctx, conn, hello.Proc)
 		conn.Close()
 		if why != "" {
-			return why
+			return &machineWait{why: why}
 		}
 	} else {
 		conn.Close()
 	}
 	// The exit record says the process ended, not that its descendants did:
 	// the runner's stop answers stopped only once the group has drained.
-	err = m.cfg.Runners.Stop(ctx, target, t.ID, false)
-	if err == nil || errors.Is(err, runner.ErrNotFound) {
-		return ""
+	for _, force := range []bool{false, true} {
+		err = m.cfg.Runners.Stop(ctx, target, t.ID, force)
+		if err == nil {
+			return nil
+		}
+		if w, absent := waitForEvidence(err, ran); w != nil || absent {
+			return w
+		}
+		if !force {
+			m.cfg.Logf("threads: deleting %s: the runner did not confirm the group drained (%v); forcing", t.ID, err)
+		}
 	}
-	m.cfg.Logf("threads: deleting %s: the runner did not confirm the group drained (%v); forcing", t.ID, err)
-	err = m.cfg.Runners.Stop(ctx, target, t.ID, true)
-	if err == nil || errors.Is(err, runner.ErrNotFound) {
-		return ""
-	}
-	return "the runner could not confirm that every process of the agent ended: " + err.Error()
+	return &machineWait{why: "the runner could not confirm that every process of the agent ended: " + err.Error()}
 }
 
 // stopProc asks process proc to stop on conn, gracefully and then forced,
@@ -629,23 +729,29 @@ func (m *Manager) stopProc(ctx context.Context, conn runner.Conn, proc string) s
 	return "its agent process did not end after a forced stop"
 }
 
-// removeForDelete removes the runner's state for the thread and returns why
-// its removal could not be confirmed ("" once the runner's listing no longer
-// shows the thread).
-func (m *Manager) removeForDelete(ctx context.Context, t agent.Thread, target runner.Target) string {
-	if err := m.cfg.Runners.RemoveState(ctx, target, t.ID); err != nil && !errors.Is(err, runner.ErrNotFound) {
-		return "its runner state could not be removed: " + err.Error()
-	}
-	infos, err := m.cfg.Runners.List(ctx, target)
-	if err != nil {
-		return "the removal of its runner state could not be confirmed: " + err.Error()
-	}
-	for _, in := range infos {
-		if in.Thread == t.ID {
-			return "its runner state is still on the machine after its removal"
+// removeForDelete has papaya-runner remove the thread's state from the
+// machine, once the drain is recorded, and returns why the removal could not
+// be confirmed (nil once the runner answered that it removed the directory,
+// or that it is absent: after a confirmed drain absence is accepted).
+// Nothing is removed without the runner: a missing executable is installed
+// again first, and while that fails the deletion waits.
+func (m *Manager) removeForDelete(ctx context.Context, t agent.Thread, target runner.Target) *machineWait {
+	err := m.cfg.Runners.RemoveState(ctx, target, t.ID)
+	if errors.Is(err, runner.ErrRunnerMissing) {
+		if ierr := m.reinstallFor(ctx, t, target); ierr != nil {
+			return waitNotInstalled(fmt.Errorf("%w; installing it again failed: %v", err, ierr))
 		}
+		err = m.cfg.Runners.RemoveState(ctx, target, t.ID)
 	}
-	return ""
+	switch {
+	case err == nil, errors.Is(err, runner.ErrNotFound):
+		return nil
+	case errors.Is(err, runner.ErrRunnerMissing):
+		return waitNotInstalled(err)
+	case errors.Is(err, runner.ErrUninspectable):
+		return &machineWait{why: err.Error(), says: saysUninspectable}
+	}
+	return &machineWait{why: "its runner state could not be removed: " + err.Error()}
 }
 
 // waitExit reads conn until the log's exit record of proc.

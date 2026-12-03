@@ -133,9 +133,16 @@ type fakeRunner struct {
 	survivor map[string]bool
 	stubborn bool
 	cliStops []string
-	// keepState: RemoveState answers success but the state stays (the
-	// runner's listing still shows the thread).
+	// keepState: the runner refuses RemoveState (its removal is not
+	// confirmed) and the state stays.
 	keepState bool
+	// binMissing: the papaya-runner executable is missing on the machine:
+	// every runner command fails with runner.ErrRunnerMissing, until
+	// EnsureBinary installs it again, which it does unless reinstallFails.
+	binMissing, reinstallFails bool
+	// uninspectable: the runner runs but cannot look at the thread's state
+	// (runner.ErrUninspectable).
+	uninspectable bool
 	// endOnExit: as the real runner does, a connection ends once it has
 	// delivered everything and no process runs: the daemon exits with its
 	// agent process, closing every connection after the exit record, and an
@@ -192,7 +199,29 @@ func (r *fakeRunner) EnsureBinary(context.Context, runner.Target) (string, error
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.ensured++
+	if r.unreachable {
+		return "", errors.New("fake: machine unreachable")
+	}
+	if r.binMissing && r.reinstallFails {
+		return "", errors.New("fake: the install folder cannot be written")
+	}
+	r.binMissing = false
 	return "fake", nil
+}
+
+// cliErr is the answer every runner command gets before it reaches the
+// thread's state: the machine unreachable, the executable missing, the state
+// uninspectable. The caller holds r.mu.
+func (r *fakeRunner) cliErr() error {
+	switch {
+	case r.unreachable:
+		return errors.New("fake: machine unreachable")
+	case r.binMissing:
+		return fmt.Errorf("fake: exit status 127: %w", runner.ErrRunnerMissing)
+	case r.uninspectable:
+		return fmt.Errorf("%w: permission denied", runner.ErrUninspectable)
+	}
+	return nil
 }
 
 // errAlreadyRunning is what the fake's Start returns for a thread whose agent
@@ -229,8 +258,8 @@ func (r *fakeRunner) Attach(_ context.Context, _ runner.Target, threadID string,
 	defer r.mu.Unlock()
 	r.attaches = append(r.attaches, afterSeq)
 	r.gens = append(r.gens, gen)
-	if r.unreachable {
-		return nil, errors.New("fake: machine unreachable")
+	if err := r.cliErr(); err != nil {
+		return nil, err
 	}
 	if r.failAtt > 0 {
 		r.failAtt--
@@ -249,8 +278,8 @@ func (r *fakeRunner) Attach(_ context.Context, _ runner.Target, threadID string,
 func (r *fakeRunner) List(context.Context, runner.Target) ([]runner.ThreadInfo, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.unreachable {
-		return nil, errors.New("fake: machine unreachable")
+	if r.unreachable || r.binMissing {
+		return nil, r.cliErr()
 	}
 	var out []runner.ThreadInfo
 	for id, t := range r.threads {
@@ -271,8 +300,8 @@ func (r *fakeRunner) List(context.Context, runner.Target) ([]runner.ThreadInfo, 
 func (r *fakeRunner) Stop(_ context.Context, _ runner.Target, threadID string, force bool) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.unreachable {
-		return errors.New("fake: machine unreachable")
+	if err := r.cliErr(); err != nil {
+		return err
 	}
 	t, ok := r.threads[threadID]
 	if !ok || len(t.log) == 0 {
@@ -320,18 +349,27 @@ func (r *fakeRunner) attachCount() int {
 	return len(r.attaches)
 }
 
-// RemoveState removes the thread's runner state: its log and process
-// records, as the real runner removes its directory.
+// RemoveState is `papaya-runner remove`: it removes the thread's runner
+// state (its log and process records) only when nothing of it runs (no
+// process, no surviving descendant), and answers ErrNotFound for a thread
+// with no state. removed lists every call that reached the runner.
 func (r *fakeRunner) RemoveState(_ context.Context, _ runner.Target, threadID string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.unreachable {
-		return errors.New("fake: machine unreachable")
+	if err := r.cliErr(); err != nil {
+		return err
 	}
 	r.removed = append(r.removed, threadID)
-	if !r.keepState {
-		delete(r.threads, threadID)
+	t, ok := r.threads[threadID]
+	switch {
+	case !ok || len(t.log) == 0:
+		return runner.ErrNotFound
+	case r.keepState:
+		return errors.New("fake: remove refused: the removal could not be confirmed")
+	case t.proc != "" || r.survivor[threadID]:
+		return errors.New("fake: remove refused: the agent's process group has not drained")
 	}
+	delete(r.threads, threadID)
 	return nil
 }
 
