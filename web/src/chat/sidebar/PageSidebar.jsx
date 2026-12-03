@@ -83,6 +83,7 @@ function StatusSlot({ row, now }) {
     <span class="nav-status" data-status={row.status} title={row.tip || undefined}>
       {STATUS_ICON[row.status] ?? null}
       <span class="nav-status-word">{row.word}</span>
+      {row.note ? <span class="nav-status-note" data-pending={row.pending || undefined}>· {row.note}</span> : null}
       {row.since ? <span class="nav-elapsed">{elapsed(now - row.since)}</span> : null}
     </span>
   )
@@ -216,6 +217,7 @@ function ChatRow({ row, selected, onOpen, now, act }) {
           class="nav-card"
           data-status={row.status}
           title={row.tip || undefined}
+          aria-label={row.spoken || undefined}
           data-recede={row.recede && !selected ? 'true' : undefined}
           data-dim={row.dim && !selected ? 'true' : undefined}
           aria-current={selected ? 'page' : undefined}

@@ -85,6 +85,8 @@ test.describe('desktop', () => {
     // A refusal that trying again cannot change: its reason, no retry.
     await expect(bad.getByRole('note', { name: 'bad.png: The image cannot be read.' })).toBeVisible()
     await expect(bad.getByRole('button', { name: /Retry/ })).toHaveCount(0)
+    // The reasons in words a finger can read, under the box.
+    await expect(view(page).getByRole('alert')).toContainText('bad.png: The image cannot be read.')
     await expect(flaky.getByRole('button', { name: /could not be reached/ })).toBeVisible()
     await view(page).locator('.chat-input').fill('with files')
     await view(page).locator('.chat-input').press('Enter')

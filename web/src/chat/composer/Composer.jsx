@@ -275,6 +275,17 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
     if (refused.length || off) setError([...refused, ...(off ? [FILES_OFF + ' Remove the file to send.'] : [])].join(' '))
   }
   const [error, setError] = useState('')
+  // A refused upload says why where a finger can read it (a tile's tooltip cannot be).
+  const failedSeen = useRef(new Set())
+  useEffect(() => {
+    const fresh = attached.filter((a) => a.status === 'failed' && a.error && a.error !== FILES_OFF && !failedSeen.current.has(a.key))
+    for (const a of attached) if (a.status !== 'failed') failedSeen.current.delete(a.key)
+    if (!fresh.length) return
+    for (const a of fresh) failedSeen.current.add(a.key)
+    // Every one that failed, not only the newest (they settle one after another).
+    const failed = attached.filter((a) => a.status === 'failed' && a.error && a.error !== FILES_OFF)
+    setError(failed.map((a) => `${a.name}: ${a.error}`).join(' '))
+  }, [attached])
   const [stop, setStop] = useState(null) // { at, force, sent } while a stop is under way
   const [picking, setPicking] = useState({}) // field -> value waiting for its ack
   const area = useRef(null)
@@ -357,6 +368,7 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
   }, [threadId])
   // The chat's settings sheet on a phone: the model (by provider) and the mode.
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const settingsOpener = useRef(null) // focus goes back here when the sheet closes (Sol)
 
   useEffect(
     () =>
@@ -754,6 +766,7 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
               aria-label={`Model: ${modelLabel}. Chat settings`}
               aria-haspopup="dialog"
               disabled={!live}
+              ref={settingsOpener}
               onPointerDown={keepFocus}
               onClick={() => setSettingsOpen(true)}
             >
@@ -890,6 +903,7 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
               open={settingsOpen}
               onClose={() => setSettingsOpen(false)}
               title="Chat settings"
+              opener={settingsOpener}
               detent={0.7}
               action={{ label: 'Done', onSelect: () => setSettingsOpen(false) }}
             >

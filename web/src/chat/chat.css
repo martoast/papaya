@@ -2449,3 +2449,10 @@ body[data-nav='side'][data-main='chat'] #dock:has(#keypad[data-chat='true']) {
   color: var(--color-text-lo, #9a9aa6);
   font-size: 20px;
 }
+.nav-status-note {
+  margin-left: 3px;
+  color: var(--nav-muted);
+}
+.nav-status-note[data-pending] {
+  color: var(--color-state-warn, #d29922);
+}
