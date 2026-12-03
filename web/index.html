@@ -10,6 +10,9 @@
       content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
     />
     <title>Papaya</title>
+    <!-- Chat on or off, before the first paint (public/boot.js): no flash of
+         the old page at launch. A classic script, same origin (CSP 'self'). -->
+    <script src="/boot.js"></script>
     <link rel="icon" href="/logo.svg" type="image/svg+xml" />
 
     <!-- Installable, so "Add to Dock" on macOS produces a real app with its own
@@ -26,9 +29,10 @@
     <meta name="theme-color" content="#08090d" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="Papaya" />
-    <!-- Not black-translucent: the tab bar sits at the very top and would end
-         up underneath the status bar. -->
-    <meta name="apple-mobile-web-app-status-bar-style" content="black" />
+    <!-- Translucent: the page runs under the status bar and keeps its own
+         content clear of it with env(safe-area-inset-top) (the old bar's
+         margin, and #app's padding with chat on). -->
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   </head>
 
   <!-- h-dvh, not h-screen: dynamic viewport height accounts for mobile browser chrome. -->

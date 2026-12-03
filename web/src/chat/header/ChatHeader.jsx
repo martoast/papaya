@@ -12,8 +12,12 @@ import { markVisibleAnimation } from '../helpers/visibleAnimation.js'
 import { useThreadValue } from '../timeline/Timeline.jsx'
 import { displayMachine, machineMonogram, phoneSubtitle } from './header.js'
 import { threadMachineName } from '../machineName.js'
+import { connectionState } from './connectionState.js'
+import { useDelayed } from '../timeline/bits.jsx'
 
 const selectThread = (store, threadId) => store.selectThread(threadId)
+const selectLoaded = (store, id) => store.selectThreadState(id) !== null
+const selectSynced = (store, id) => !!(store.selectThreadState(id)?.synced || store.selectThreadState(id)?.closed)
 
 function BackIcon() {
   return (
@@ -193,6 +197,7 @@ export function ChatHeader({
   threadId,
   onBack = null,
   stale = false,
+  phase = 'open',
   approval = null,
   session = null,
   socket = null,
@@ -200,6 +205,10 @@ export function ChatHeader({
   menu = [],
 }) {
   const thread = useThreadValue(store, threadId, selectThread)
+  const loaded = useThreadValue(store, threadId, selectLoaded)
+  const synced = useThreadValue(store, threadId, selectSynced)
+  // The connection in one place: the subtitle on a phone, beside the status on desktop.
+  const state = useDelayed(connectionState(phase, loaded, synced))
   const dot = useRef(null)
   useEffect(() => markVisibleAnimation(dot.current), [])
 
@@ -244,9 +253,9 @@ export function ChatHeader({
           </span>
         ) : null}
 
-        {subtitle ? (
-          <span class="chat-head-sub" title={thread?.cwd || machine}>
-            {subtitle}
+        {state || subtitle ? (
+          <span class="chat-head-sub" data-state={state ? 'true' : undefined} title={state ? undefined : thread?.cwd || machine} role={state ? 'status' : undefined}>
+            {state || subtitle}
           </span>
         ) : null}
       </div>
@@ -254,7 +263,7 @@ export function ChatHeader({
       <span class="chat-status" data-status={thread?.status ?? 'loading'} data-offline={thread?.offline ? 'true' : undefined}>
         <span class="chat-status-dot" ref={dot} aria-hidden="true" />
         <span class="chat-status-text">{statusLabel(thread)}</span>
-        {stale ? <span class="chat-stale-mark">· not live</span> : null}
+        {state ? <span class="chat-stale-mark">· {state}</span> : null}
       </span>
 
       {hasActions ? (

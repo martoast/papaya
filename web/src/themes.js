@@ -202,7 +202,10 @@ async function wear(view, { animate = true } = {}) {
   // The new theme takes over in a circle that grows from the bottom of the
   // screen (glass.css, View Transitions in Safari and Chrome). The first
   // paint does not animate.
-  if (!first && document.startViewTransition && !reduced()) document.startViewTransition(swap)
+  // A phone with chat on never runs it: it would cover the screen at launch
+  // whenever the theme is applied a second time (audit, chat-ui-8).
+  const phoneChat = document.documentElement.dataset.chat === 'on' && globalThis.matchMedia?.('(max-width: 767px)').matches
+  if (!first && !phoneChat && document.startViewTransition && !reduced()) document.startViewTransition(swap)
   else swap()
 }
 

@@ -451,7 +451,6 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
 
   const keepFocus = (e) => e.preventDefault() // buttons beside the text do not take its caret (14.6)
 
-  const notConnected = useDelayed(online ? null : 'Not connected')
   const unknownCount = closed ? 0 : pending.filter((p) => p.status === 'unknown' || p.status === 'checking' || p.status === 'uncertain').length
   const can = (name) => socket.can?.(name) === true
   const live = online && !closed // controls that send commands
@@ -475,11 +474,7 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
             {threadMachineName(thread) || 'The machine'} is offline. Messages wait until it is back.
           </p>
         ) : null}
-        {notConnected ? (
-          <p class="chat-banner chat-banner-muted" role="status">
-            Not connected. Sending works again once it is.
-          </p>
-        ) : null}
+        {/* Not connected: said once, in the header (14.3). */}
         {/* Then what needs the person: the waiting request. */}
         <RequestBanner store={store} threadId={threadId} ui={requestsUi} takeDraft={() => drafts.take(threadId)} approval={caps?.approval ?? null} session={session} />
         {status === 'limited' ? (

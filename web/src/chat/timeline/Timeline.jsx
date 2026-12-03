@@ -252,17 +252,6 @@ const isHumanTurn = (e) => e.type === 'user_message' && (!e.payload?.sender || e
 /**
  * @param {{store: object, threadId: string, loadItem?: Function, loadHistory?: Function}} props
  */
-const selectSynced = (store, id) => store.selectThreadState(id)?.synced ?? false
-
-// The transient line over the timeline (zero height, 14.3): the connection's
-// state, or catching up after a reopen until the hub says synced.
-function connectionWords(phase, loaded, synced) {
-  if (phase === 'unreachable') return 'Papaya is not reachable. Showing what arrived before.'
-  if (phase === 'reconnecting' || phase === 'connecting') return loaded ? 'Reconnecting…' : null
-  if (loaded && !synced) return 'Catching up…'
-  return null
-}
-
 export function Timeline({ store, threadId, loadItem = null, loadHistory = null, outbox = null, requestsUi = null, drafts = null, phase = 'open', caps = null, session = null }) {
   // Send again and Edit on an uncertain attempt need the hub to answer command.status.
   const canDecide = caps?.commandStatus === true
@@ -274,8 +263,8 @@ export function Timeline({ store, threadId, loadItem = null, loadHistory = null,
   const loaded = useThreadValue(store, threadId, selectLoaded)
   const closed = useThreadValue(store, threadId, selectClosed)
   const gen = useThreadValue(store, threadId, selectGen)
-  const synced = useThreadValue(store, threadId, selectSynced)
-  const loading = useDelayed(loaded ? connectionWords(phase, loaded, synced || closed !== null) : 'Loading…')
+  // The connection is said once, in the header (connectionState.js).
+  const loading = null
 
   const [open, setOpen] = useState(() => new Set())
   const build = useMemo(createRowBuilder, [])

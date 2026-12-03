@@ -44,6 +44,10 @@ function inventory(page) {
   }, OLD)
 }
 
+// Evidence, not a check: runs only when AUDIT_DIR is set (it drove the old
+// sidebar of 26089a1; the phone home replaced it).
+test.skip(!process.env.AUDIT_DIR, 'evidence capture: set AUDIT_DIR')
+
 for (const vp of [{ width: 390, height: 844 }, { width: 360, height: 780 }]) {
   test.describe(`${vp.width}x${vp.height}`, () => {
     test.use({ viewport: vp, hasTouch: true, isMobile: true, deviceScaleFactor: 2 })

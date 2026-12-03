@@ -131,6 +131,7 @@ export function ChatThread({
         threadId={threadId}
         onBack={onBack}
         stale={stale}
+        phase={phase}
         approval={caps.approval}
         session={session}
         socket={socket}
