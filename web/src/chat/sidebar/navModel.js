@@ -27,6 +27,9 @@ const WORDS = {
 const NEEDS_YOU = new Set(['approval', 'answer', 'failed'])
 const ATTENTION = { quarantined: 'The machine is quarantined until an admin verifies it.', not_ready: 'The machine is not ready for chat.', not_sent: 'A message was not sent.' }
 const CONNECTION = { connecting: 'connecting', reconnecting: 'reconnecting', unreachable: 'offline' }
+// What qualifies a word, shown on touch and said to screen readers (Sol: not
+// in a hover tooltip only): whose approval, and why it waits.
+const APPROVE_NOTE = { confirm: 'confirm it is you', enrol: 'not enrolled here', paused: 'paused', other_device: 'other device' }
 const APPROVE_TIP = {
   confirm: 'Needs approval. To approve from this device, Confirm it is you.',
   enrol: 'Needs approval. This device is not enrolled to approve.',
@@ -66,20 +69,30 @@ export const deletingWords = (machine) => (machine ? `Deleting · waiting for ${
  * @returns {{status: string, tip: string}}
  */
 export function chatStatus(t, { connection = 'open', machineOffline = false, isUnread = () => false, hasNew = () => false, approval = 'here', attentionSeen = () => false } = {}) {
+  // What the chat waits on the person for (an approval or an answer): it stays
+  // in view through a reconnect or an offline machine, as it was last known (Sol).
+  const pending = t.status === 'waiting' ? (t.pendingKind === 'question' ? 'answer' : 'approval') : null
+  const approveNote = approval === 'here' ? '' : (APPROVE_NOTE[approval] ?? APPROVE_NOTE.other_device)
+  const pendingTip = pending === 'answer' ? 'It was waiting for your answer.' : pending ? `It was waiting for approval${approveNote ? ` (${approveNote})` : ''}.` : ''
+  const withPending = (r) => (pending ? { ...r, pending, note: pending === 'answer' ? 'Input' : 'Approval', tip: `${r.tip} ${pendingTip}` } : r)
   const conn = CONNECTION[connection]
-  if (conn) return { status: conn, tip: conn === 'offline' ? 'Papaya cannot be reached.' : 'Papaya is reconnecting; the status is from before.' }
-  if (t.offline || machineOffline) return { status: 'offline', tip: 'The machine is offline.' }
+  if (conn) return withPending({ status: conn, tip: conn === 'offline' ? 'Papaya cannot be reached.' : 'Papaya is reconnecting; the status is from before.' })
+  if (t.offline || machineOffline) return withPending({ status: 'offline', tip: 'The machine is offline.' })
   // The hub's attention (quarantined | not_ready | not_sent): Failed's colour,
-  // its words as the tooltip, until the chat is opened.
-  if (t.attention?.kind && !attentionSeen(t)) return { status: 'failed', tip: t.attention.text || ATTENTION[t.attention.kind] || 'Needs a look.' }
-  if (t.status === 'waiting') {
-    if (t.pendingKind === 'question') return { status: 'answer', tip: 'Needs an answer.' }
-    return { status: 'approval', tip: approval === 'here' ? 'Needs approval.' : (APPROVE_TIP[approval] ?? APPROVE_TIP.other_device) }
+  // its words as the tooltip, until the chat is opened; a quarantine until
+  // the hub clears it (Sol), whether or not the chat was opened.
+  const kind = t.attention?.kind
+  if (kind && (kind === 'quarantined' || !attentionSeen(t))) {
+    const r = { status: 'failed', tip: t.attention.text || ATTENTION[kind] || 'Needs a look.', ...(kind === 'not_sent' ? { word: 'Not sent' } : kind === 'quarantined' ? { word: 'Quarantined' } : {}) }
+    return withPending(r)
   }
+  if (pending === 'answer') return { status: 'answer', tip: 'Needs an answer.' }
+  if (pending) return { status: 'approval', tip: approval === 'here' ? 'Needs approval.' : (APPROVE_TIP[approval] ?? APPROVE_TIP.other_device), ...(approveNote ? { note: approveNote } : {}) }
   const waiting = t.queuedCount
   const queued = waiting ? ` ${waiting} queued.` : ''
-  if (t.status === 'starting') return { status: 'setup', tip: `Setting up${t.phase ? `: ${t.phase}` : ''}.${queued}` }
-  if (t.status === 'running' || t.status === 'stopping') return { status: 'working', tip: `${t.status === 'stopping' ? 'Stopping' : 'Working'}.${queued}` }
+  const queuedNote = waiting ? { note: `${waiting} queued` } : {}
+  if (t.status === 'starting') return { status: 'setup', tip: `Setting up${t.phase ? `: ${t.phase}` : ''}.${queued}`, ...queuedNote }
+  if (t.status === 'running' || t.status === 'stopping') return { status: 'working', tip: `${t.status === 'stopping' ? 'Stopping' : 'Working'}.${queued}`, ...queuedNote }
   if (t.status === 'limited') return { status: 'limited', tip: 'Usage limit reached.' }
   if (t.status === 'failed') return hasNew(t) ? { status: 'failed', tip: t.lastError || 'The last run failed.' } : { status: 'idle', tip: '' }
   if (isUnread(t) && (!t.lastRunStatus || t.lastRunStatus === 'completed')) return { status: 'unread', tip: 'A new result.' }
@@ -151,7 +164,7 @@ export function buildNav(shell, { deleting = () => false, isUnread = () => false
       const project = projectOf(t.cwd, t.sshUser)
       return { id: t.id, project, badge: project && project !== '~' ? badge(project) : '', machine, title: chatTitle(t), name: t.name || '', status: 'deleting', word: words, tip: `${words.replace(/\.$/, '')}. The chat goes when the deletion completes.`, since: 0, age: '', needsYou: false, recede: true, dim: true, folder: shortFolder(t.cwd, t.sshUser), kind: t.agent || 'claude', updatedAt: t.updatedAt ?? 0, settled: false, deleting: true }
     }
-    const { status, tip } = chatStatus(t, { connection, machineOffline: !!machine && offline.has(machine), isUnread, hasNew, approval, attentionSeen: (x) => x.id === selected || attentionSeen(x) })
+    const { status, tip, word, note = '', pending = null } = chatStatus(t, { connection, machineOffline: !!machine && offline.has(machine), isUnread, hasNew, approval, attentionSeen: (x) => x.id === selected || attentionSeen(x) })
     const project = projectOf(t.cwd, t.sshUser)
     const running = status === 'working' || status === 'setup'
     return {
@@ -162,14 +175,19 @@ export function buildNav(shell, { deleting = () => false, isUnread = () => false
       title: chatTitle(t),
       name: t.name || '',
       status,
-      word: WORDS[status] || '',
+      word: word || WORDS[status] || '',
+      // Shown beside the word on touch and said with it (Sol): "Approval · paused", "Offline · Approval", "Working · 2 queued".
+      note,
+      pending,
       tip,
+      // Everything a screen reader says for the row.
+      spoken: [chatTitle(t), [word || WORDS[status] || '', note].filter(Boolean).join(', '), tip].filter(Boolean).join('. '),
       // Elapsed time after Working / Setting up, when the hub says when the run started.
       since: running && Number.isFinite(t.activeRunStartedAt) ? t.activeRunStartedAt : 0,
       age: age(t.updatedAt || t.createdAt || now, now),
-      needsYou: NEEDS_YOU.has(status),
+      needsYou: NEEDS_YOU.has(status) || !!pending,
       // Read and running rows recede; the open row and rows that need the person never do (17.3).
-      recede: t.id !== selected && (status === 'idle' || running || status === 'offline' || status === 'connecting' || status === 'reconnecting'),
+      recede: t.id !== selected && !pending && (status === 'idle' || running || status === 'offline' || status === 'connecting' || status === 'reconnecting'),
       dim: t.id !== selected && running,
       folder: shortFolder(t.cwd, t.sshUser),
       kind: t.agent || 'claude',

@@ -175,3 +175,35 @@ test('a chat being deleted (the hub answered 202): muted in the list, never need
   assert.equal(isDeleting(null), false)
   assert.equal(deletingWords(''), 'Deleting')
 })
+
+test('attention stays in view (Sol): a pending action through a reconnect and an offline machine; a quarantine after opening; paused vs other device and queued vs unsent in words', () => {
+  const waiting = { id: 't', status: 'waiting', pendingKind: 'approval', title: 'Deploy' }
+  // Reconnecting / unreachable / machine offline: the state, with what it was waiting for.
+  for (const [o, status] of [[{ connection: 'reconnecting' }, 'reconnecting'], [{ connection: 'unreachable' }, 'offline'], [{ machineOffline: true }, 'offline']]) {
+    const r = chatStatus(waiting, o)
+    assert.equal(r.status, status)
+    assert.equal(r.pending, 'approval')
+    assert.equal(r.note, 'Approval')
+    assert.match(r.tip, /waiting for approval/)
+  }
+  assert.equal(chatStatus({ ...waiting, pendingKind: 'question' }, { connection: 'reconnecting' }).note, 'Input')
+  // Paused or another device: said in the note, not only the tooltip.
+  assert.equal(chatStatus(waiting, { approval: 'paused' }).note, 'paused')
+  assert.equal(chatStatus(waiting, { approval: 'other_device' }).note, 'other device')
+  assert.equal(chatStatus(waiting, { approval: 'here' }).note, undefined)
+  assert.match(chatStatus(waiting, { connection: 'reconnecting', approval: 'paused' }).tip, /\(paused\)/)
+  // A quarantine stays after the chat is opened (seen); other attention goes.
+  const q = { id: 't', status: 'idle', attention: { kind: 'quarantined' } }
+  assert.equal(chatStatus(q, { attentionSeen: () => true }).word, 'Quarantined')
+  assert.equal(chatStatus({ ...q, attention: { kind: 'not_ready' } }, { attentionSeen: () => true }).status, 'idle')
+  // Unsent vs queued.
+  assert.equal(chatStatus({ id: 't', status: 'idle', attention: { kind: 'not_sent' } }).word, 'Not sent')
+  assert.equal(chatStatus({ id: 't', status: 'running', queuedCount: 2 }).note, '2 queued')
+  // In the rows: still needs you, does not recede, and the spoken text has it all.
+  const nav = buildNav({ threads: [{ ...waiting, cwd: '/home/dev/site', updatedAt: 1 }] }, { connection: 'reconnecting', approval: 'paused' })
+  const row = nav.rows[0]
+  assert.equal(row.needsYou, true)
+  assert.equal(row.recede, false)
+  assert.equal(nav.needsYou, 1)
+  assert.match(row.spoken, /^Deploy\. Reconnecting, Approval\. .*waiting for approval \(paused\)/)
+})
