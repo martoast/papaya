@@ -243,7 +243,7 @@ func TestIdleNeverClosesABusyThread(t *testing.T) {
 		waitFor(t, "the row pending at the gate", func() bool { return pendingRows(h, th.ID) == 1 })
 		assertNoIdle(t, h, th.ID)
 		closeOnce(release)
-		waitFor(t, "the row delivered", func() bool { return pendingRows(h, th.ID) == 0 })
+		waitAnswered(t, h, th.ID)
 		waitArmed(t, h, idleAfter)
 		h.timers.fire(idleAfter)
 		waitHints(t, h, th.ID, 1)
@@ -262,10 +262,21 @@ func TestIdleNeverClosesABusyThread(t *testing.T) {
 		<-hook.reached // reserved and with the runner, not answered
 		assertNoIdle(t, h, th.ID)
 		close(hook.beforeLog)
-		waitFor(t, "the row delivered", func() bool { return pendingRows(h, th.ID) == 0 })
+		waitAnswered(t, h, th.ID)
 		waitArmed(t, h, idleAfter)
 		h.timers.fire(idleAfter)
 		waitHints(t, h, th.ID, 1)
+	})
+}
+
+// waitAnswered waits until the agent's answer to the model change has been
+// applied: it is the last line the change brings, so the thread is quiet
+// after. The scripted agent answers without confirming the model, which the
+// thread notes (batch.control).
+func waitAnswered(t *testing.T, h *harness, threadID string) {
+	t.Helper()
+	waitFor(t, "the model change answered", func() bool {
+		return pendingRows(h, threadID) == 0 && len(noticesOf(h, threadID, "control")) == 1
 	})
 }
 
