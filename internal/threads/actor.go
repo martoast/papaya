@@ -164,6 +164,9 @@ type connResult struct {
 	// outcome in startErr); an attach with a generation of its own follows.
 	reattach bool
 	startErr error
+	// refused: the hub's dispatch gate refused to launch an agent for the
+	// job's launch row (provision), with this reason; nothing was started.
+	refused string
 }
 
 // connJob is one attempt to reach the runner: start the agent (after making
@@ -185,6 +188,11 @@ type connJob struct {
 	// check: the session has no memory yet, so after reading hello the actor
 	// decides whether the log must be read from an earlier point.
 	check bool
+	// launch is the pending row a start is for: the first row addressed to
+	// no process in particular, the turn of the run that needs an agent.
+	// Its stored authorisation is what the dispatch gate judges the launch
+	// by (provision). Set exactly when start is.
+	launch store.OutboxEntry
 }
 
 // link is one attached runner connection with its reader and sender.
@@ -370,14 +378,16 @@ type actor struct {
 	link       *link
 	linkSeq    int64
 	connecting bool
-	attempt    int    // failed attempts since the runner was last reached (retry.go)
-	kicked     bool   // a command has cut the current wait short (kick)
-	outage     outage // the notice of the current failures to reach the runner
+	attempt    int         // failed attempts since the runner was last reached (retry.go)
+	kicked     bool        // a command has cut the current wait short (kick)
+	outage     outage      // the notice of the current failures to reach the runner
+	provFail   provFailure // provisionings in a row that failed for one reason (retry.go)
 	// wantRunner: the command just carried out needs the runner (kick).
 	wantRunner bool
 	// runnerErrs are the unmatched runner error messages already reported.
 	runnerErrs map[string]bool
 	warm       bool  // the session has applied the runner log up to its end at least once
+	linkSynced bool  // the current link has replayed the log to its end (synced)
 	applied    int64 // last runner sequence fed to the session
 	proc       string
 	// retired is an agent process that broke the approval protocol (the
@@ -677,7 +687,11 @@ func (a *actor) connect() {
 		if a.applied == 0 {
 			job.after, job.check = a.thread.RunnerSeq, true
 		}
-	case a.warm && a.proc == "" && !a.startAsked && needProc:
+	case a.warm && a.linkSynced && a.proc == "" && !a.startAsked && needProc:
+		// Only once this connection has replayed the log to its end: an
+		// agent started since the last connection (by a start of ours whose
+		// record was not read yet, or by another hub) shows in the replay,
+		// and is attached to, not started a second time.
 		job = connJob{start: true}
 	default:
 		return
@@ -687,6 +701,9 @@ func (a *actor) connect() {
 	job.target = runner.Target{Host: a.thread.Machine, User: a.thread.SSHUser}
 	job.logID = a.thread.RunnerLogID
 	if job.start {
+		// The launch is judged by the authorisation of the row it is for.
+		// needProc says there is one.
+		job.launch = rows[slices.IndexFunc(rows, func(r store.OutboxEntry) bool { return r.Proc == "" })]
 		lt, opt := a.launchFor()
 		spec, err := a.adapter.LaunchSpec(lt, opt)
 		if err != nil {
@@ -756,7 +773,11 @@ func activeStatus(s agent.ThreadStatus) bool {
 func (a *actor) dial(job connJob) connResult {
 	rc, t := a.m.cfg.Runners, job.target
 	if !job.attach {
-		if err := a.provision(job); err != nil {
+		refused, err := a.provision(job)
+		switch {
+		case refused != "":
+			return connResult{job: job, refused: refused}
+		case err != nil:
 			return connResult{job: job, err: err}
 		}
 		return connResult{job: job, started: true}
@@ -775,21 +796,64 @@ func (a *actor) dial(job connJob) connResult {
 	default:
 		return connResult{job: job, conn: conn, hello: conn.Hello()}
 	}
-	startErr := a.provision(job)
+	refused, startErr := a.provision(job)
+	if refused != "" {
+		// Nothing was started and no runner exists: nothing to attach to.
+		return connResult{job: job, refused: refused}
+	}
 	return connResult{job: job, started: startErr == nil, reattach: true, startErr: startErr}
 }
 
 // provision makes sure the runner binary is on the machine and starts the
-// agent.
-func (a *actor) provision(job connJob) error {
+// agent for the run whose row job.launch is.
+//
+// Starting an agent acts on a person's behalf as much as writing their line
+// does: the process starts in the run's permission mode (with full access it
+// runs whatever its start-up does unasked). So a launch passes the hub's
+// dispatch gate with the launch row's stored authorisation (12 T7), ordered
+// against a revocation exactly as a write is: the gate is asked immediately
+// before Start and held until Start has returned, and the context is checked
+// after it, so an actor being shut down starts nothing. It is asked once
+// before EnsureBinary too, without holding it through the upload (which can
+// take long, and a revocation must not wait for it), so a refused run
+// installs nothing either. refused is the gate's reason when it refused:
+// nothing was started. Attach and replay never pass the gate: they are
+// read-only, and they decide whether a launch is needed at all.
+func (a *actor) provision(job connJob) (refused string, err error) {
 	rc, t := a.m.cfg.Runners, job.target
+	gate := a.m.cfg.DispatchGate
+	ask := func() (release func(), refused string) {
+		if gate == nil {
+			return func() {}, ""
+		}
+		d := dispatchInfo(t.Host, job.launch)
+		d.Launch = true
+		release, ok, reason := gate(a.ctx, d)
+		if !ok {
+			return nil, cmp.Or(reason, reasonUntrusted)
+		}
+		return release, ""
+	}
+	release, refused := ask()
+	if refused != "" {
+		return refused, nil
+	}
+	release()
 	if _, err := rc.EnsureBinary(a.ctx, t); err != nil {
-		return fmt.Errorf("prepare runner: %w", err)
+		return "", &provisionError{fmt.Errorf("prepare runner: %w", err)}
+	}
+	release, refused = ask()
+	if refused != "" {
+		return refused, nil
+	}
+	defer release()
+	if err := a.ctx.Err(); err != nil {
+		return "", err
 	}
 	if err := rc.Start(a.ctx, t, job.spec); err != nil {
-		return fmt.Errorf("start agent: %w", err)
+		return "", &provisionError{fmt.Errorf("start agent: %w", err)}
 	}
-	return nil
+	return "", nil
 }
 
 // agentRunning reports whether hello shows an agent process.
@@ -820,6 +884,19 @@ func attachPoint(h runner.RunnerFrame, runnerSeq int64) int64 {
 
 func (a *actor) handleConnResult(r connResult) {
 	a.connecting = false
+	if r.refused != "" {
+		// The launch was refused for its run's authorisation (or the
+		// machine): that run's row is settled and the run cancelled as a
+		// refused write is, and the next queued run is judged on its own
+		// when pump looks again.
+		a.startAsked, a.launchMode = false, ""
+		if err := a.refuseDispatch(r.job.launch, r.refused); err != nil {
+			a.fail(err)
+			return
+		}
+		a.pump()
+		return
+	}
 	if r.reattach {
 		if r.startErr != nil {
 			a.startAsked, a.launchMode = false, ""
@@ -897,7 +974,15 @@ func (a *actor) handleConnResult(r connResult) {
 		}
 	}
 	a.installLink(r.conn)
-	a.setOffline(false)
+	if agentRunning(r.hello) {
+		// An agent runs: whatever failed to start it before is over.
+		a.provFail = provFailure{}
+	}
+	if a.provFail.n == 0 {
+		// While starts keep failing, the stopped runner they left behind
+		// is no sign that the agent can be reached: the thread stays offline.
+		a.setOffline(false)
+	}
 	a.stopRetired()
 	a.pump()
 }
@@ -925,6 +1010,7 @@ func (a *actor) installLink(conn runner.Conn) {
 	l := &link{id: a.linkSeq, conn: conn, ctx: ctx, cancel: cancel, jobs: make(chan sendJob, 1), machine: a.thread.Machine}
 	l.gate.fenced = a.retired // a retirement outlives the connection it was decided on
 	a.link = l
+	a.linkSynced = false
 	a.hold = holdNone
 	l.wg.Add(2)
 	go func() { // reader: the only caller of Next
@@ -1008,6 +1094,7 @@ func (a *actor) dropLink() {
 		return
 	}
 	a.link = nil
+	a.linkSynced = false
 	a.inflight = nil
 	a.stopOut = false
 	l.cancel()
@@ -1025,8 +1112,18 @@ func (a *actor) detach() {
 	// be handed to a connection that is being given up meanwhile.
 	a.dropLink()
 	a.flushQuiet()
-	a.startAsked = false
 	a.setOffline(true)
+	if a.connecting {
+		// A start is under way (the only attempt made while a link is up),
+		// and its result decides: a failure arms the wait (connFailed) and
+		// clears startAsked; a success keeps startAsked, so the attach that
+		// follows reads the new process's start record in the mode it was
+		// launched in instead of asking for a second start before that
+		// record is read. Arming a wait here too would count one failure
+		// twice.
+		return
+	}
+	a.startAsked = false
 	a.scheduleRetry()
 }
 
@@ -1043,7 +1140,8 @@ func (a *actor) handleFrame(f frameMsg) {
 		a.applyLine(f.frame)
 		a.pump()
 	case "synced":
-		a.reachedRunner()
+		a.linkSynced = true
+		a.caughtUp()
 		a.setWarm()
 	case "err":
 		// An error no request claimed: it drops the connection only when it

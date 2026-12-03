@@ -385,12 +385,21 @@ func runDaemon(cfg daemonConfig) error {
 		return fmt.Errorf("chmod runner.sock: %w", err)
 	}
 
+	// The agent is found here, not by exec.Command's own lookup, so a
+	// non-interactive login whose PATH lacks the account's bin folders
+	// still finds it, and only where it is safe to (resolve.go).
+	home, _ := os.UserHomeDir()
+	exe, err := resolveAgent(cfg.spec.Argv[0], os.Getenv("PATH"), home)
+	if err != nil {
+		return err
+	}
+
 	stdinRead, stdinWrite, err := newAgentStdinPipe()
 	if err != nil {
 		return err
 	}
 
-	cmd := exec.Command(cfg.spec.Argv[0], cfg.spec.Argv[1:]...)
+	cmd := exec.Command(exe, cfg.spec.Argv[1:]...)
 	if cfg.spec.Cwd != "" {
 		cmd.Dir = cfg.spec.Cwd
 	}
@@ -474,6 +483,7 @@ func runDaemon(cfg daemonConfig) error {
 	if startLine, err := d.log.AppendEvent(runner.Event{
 		Event: runner.EventStart,
 		Proc:  procID,
+		Exe:   exe,
 	}, true); err == nil {
 		d.procSeq = startLine.Seq
 		d.publishLine(startLine)

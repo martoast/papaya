@@ -313,6 +313,9 @@ func (h *hubEnv) start() {
 		Backoff:        func(int) time.Duration { return 50 * time.Millisecond },
 		NewID:          h.ids.next,
 		Now:            func() time.Time { return time.Now().Add(time.Duration(h.skew.Load())) },
+		// The readiness probe at creation looks for the agent the fake
+		// adapter starts.
+		AgentExecutable: h.adapter.bin,
 		BeforeDispatch: func(m string) {
 			if f := h.beforeDispatch.Load(); f != nil {
 				(*f)(m)

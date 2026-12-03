@@ -186,11 +186,21 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
     }
   }, [active])
   // A stop someone else started (another device, an agent) shows the same stages.
+  // Leaving stopping for another active status ends the stage too: the queued
+  // message started, or a Force stop did not take (its process had already
+  // ended; the hub puts the thread back to running), so Stop is offered again.
+  const wasStatus = useRef(status)
   useEffect(() => {
+    const before = wasStatus.current
+    wasStatus.current = status
     if (status === 'stopping' && !stop) setStop({ at: Date.now(), next: Date.now() + FORCE_AFTER_MS, force: false })
+    else if (before === 'stopping' && status !== 'stopping' && active && stop) {
+      setStop(null)
+      guardUntil.current = Date.now() + STOP_GUARD_MS
+    }
   }, [status])
   useEffect(() => {
-    if (!stop || stop.force) return
+    if (!stop || stop.force || stop.held) return
     const t = setTimeout(() => setStop((s) => (s ? { ...s, force: true } : s)), Math.max(0, stop.next - Date.now()))
     return () => clearTimeout(t)
   }, [stop])
@@ -241,8 +251,12 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
         setStop((s) => (s ? { ...s, force: true } : s))
         return
       }
-      setStop(null)
       setError(`Could not stop: ${err?.ack?.error || err?.message || err?.code}`)
+      // A Force stop refused while the thread is still stopping (its process
+      // did not confirm the end; a second one sends nothing): the stage stays,
+      // with its timer, and offers nothing more.
+      if (force && store.selectThread(threadId)?.status === 'stopping') setStop((s) => (s ? { ...s, force: false, held: true } : s))
+      else setStop(null)
     })
   }
 

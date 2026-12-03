@@ -23,12 +23,37 @@ package threads
 // agent, a forced stop, or one that waits for the session to catch up) does
 // not wait out the backoff: it retries at once, at most once per wait, so a
 // burst of commands cannot turn the backoff into a busy loop.
+//
+// Reaching the runner is not the same as starting the agent. A provisioning
+// that fails (the binary cannot be installed, or the agent cannot be
+// started) can leave a runner state directory behind, and an attach to it
+// replays an empty stopped log and reaches synced at once. While provisioning
+// keeps failing, that synced does not reset the schedule or start a new
+// outage (caughtUp): only evidence that the agent runs does (a start that
+// succeeds, a hello that shows a process, an acknowledged write). Without
+// that rule every attempt looked like a recovery followed by a fresh
+// failure, at the first wait each time, each with a notice of its own
+// (16-cutover.md F4).
+//
+// A provisioning that fails startFailLimit times in a row for the same reason
+// is not going to recover by itself: the run waiting for it fails with that
+// reason, the queue moves on, and the next message tries again from the
+// start. A machine that cannot be reached at all keeps being retried at the
+// cap: it may come back by itself, and the person can stop the run.
+//
+// Whether a reason changed is judged on its text with the volatile parts
+// (ids, counters, durations: any word with a digit in it) taken out
+// (reasonKey), so an error that embeds a request id is one reason.
 
 import (
+	"errors"
+	"fmt"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/runner"
 )
 
@@ -36,6 +61,13 @@ const (
 	retryBase   = 250 * time.Millisecond
 	retryCap    = 30 * time.Second
 	retryJitter = 0.2 // the largest share of a wait the jitter takes off
+
+	// startFailLimit is how many provisionings in a row may fail for the same
+	// reason before the run waiting for them fails. With the schedule above
+	// the last one comes about 3.4 s after the first: long enough to ride
+	// out a hiccup, short enough that a person who has to fix the machine
+	// learns it while still looking.
+	startFailLimit = 5
 )
 
 // outage is the notice of the current run of failures to reach the runner.
@@ -43,7 +75,29 @@ type outage struct {
 	id   string // the notice item; "" before the first failure
 	pos  int64  // where it was placed, kept when its text is rewritten
 	text string // what it says now
+	key  string // reasonKey of text
 }
+
+// provFailure counts the provisionings in a row that failed for one reason.
+type provFailure struct {
+	key string
+	n   int
+}
+
+// provisionError marks an error of provisioning (EnsureBinary or Start), as
+// opposed to one of reaching the runner (Attach).
+type provisionError struct{ err error }
+
+func (e *provisionError) Error() string { return e.err.Error() }
+func (e *provisionError) Unwrap() error { return e.err }
+
+// volatileWord matches a word with a digit in it: an id, a counter, a
+// duration, a pid, an address. Two errors that differ only there give the
+// same reason.
+var volatileWord = regexp.MustCompile(`[\w.:/-]*\d[\w.:/-]*`)
+
+// reasonKey is what decides whether a failure's reason changed.
+func reasonKey(text string) string { return volatileWord.ReplaceAllString(text, "#") }
 
 // retryWait is the wait before reconnect attempt n (1-based).
 func (m *Manager) retryWait(n int) time.Duration {
@@ -58,8 +112,13 @@ func (m *Manager) retryWait(n int) time.Duration {
 	return d - time.Duration(float64(d)*retryJitter*m.cfg.Rand())
 }
 
-// scheduleRetry arms the wait before the next attempt.
+// scheduleRetry arms the wait before the next attempt. One failure is one
+// wait: a wait already armed is kept, so a connection that ends while a start
+// on it is failing is one failed attempt, not two.
 func (a *actor) scheduleRetry() {
+	if a.retryC != nil {
+		return
+	}
 	a.attempt++
 	a.stopRetry()
 	d := a.m.retryWait(a.attempt)
@@ -103,11 +162,24 @@ func (a *actor) kick() {
 	a.retryNow()
 }
 
-// reachedRunner resets the backoff: a connection has caught up with the log,
-// or a write was acknowledged. The next failure starts a new outage.
+// reachedRunner resets the backoff: the agent runs (a start succeeded, a
+// hello shows a process, or a write was acknowledged). The next failure
+// starts a new outage.
 func (a *actor) reachedRunner() {
 	a.attempt, a.kicked = 0, false
 	a.outage = outage{}
+	a.provFail = provFailure{}
+}
+
+// caughtUp handles a connection that has read the log to its end (synced).
+// It resets the backoff only when no provisioning is failing: a stopped
+// runner left behind by a failed start reaches synced at once and says
+// nothing about whether the agent can be started.
+func (a *actor) caughtUp() {
+	if a.provFail.n > 0 {
+		return
+	}
+	a.reachedRunner()
 }
 
 // maxShown bounds the text of an error shown on the thread or logged.
@@ -126,15 +198,28 @@ func msgNotConnected(cause error) string {
 
 // connFailed records a failed attempt to reach the runner and arms the wait
 // before the next one. offline: the attempt was for a connection, so the
-// thread shows offline.
+// thread shows offline. The notice is written when the outage begins and
+// rewritten in place only when the reason changes (reasonKey).
 func (a *actor) connFailed(cause error, offline bool) {
 	text := msgNotConnected(cause)
-	if a.broken == nil && ((offline && !a.thread.Offline) || text != a.outage.text) {
+	key := reasonKey(text)
+	if pe := (*provisionError)(nil); errors.As(cause, &pe) {
+		if pk := reasonKey(pe.Error()); pk == a.provFail.key {
+			a.provFail.n++
+		} else {
+			a.provFail = provFailure{key: pk, n: 1}
+		}
+		if a.provFail.n >= startFailLimit && a.thread.ActiveRunID != "" {
+			a.giveUpStart(pe)
+			return
+		}
+	}
+	if a.broken == nil && ((offline && !a.thread.Offline) || key != a.outage.key) {
 		b := a.newBatch()
 		if offline {
 			b.t.Offline = true
 		}
-		if text != a.outage.text {
+		if key != a.outage.key {
 			if a.outage.id == "" {
 				a.outage.id, a.outage.pos = noticeID(a.id, "offline", a.m.cfg.NewID("n")), b.managerPos()
 			}
@@ -144,9 +229,45 @@ func (a *actor) connFailed(cause error, offline bool) {
 			a.fail(err)
 			return
 		}
-		a.outage.text = text
+		a.outage.text, a.outage.key = text, key
 	}
 	a.scheduleRetry()
+}
+
+func msgStartGivenUp(cause error) string {
+	return fmt.Sprintf("Papaya could not start the agent on its machine (%s), %d times in a row. Fix this on the machine, then send the message again.",
+		clip(cause.Error()), startFailLimit)
+}
+
+// giveUpStart fails the run that waits for an agent that cannot be started
+// (startFailLimit failures for one reason), in one batch with the outage
+// notice rewritten in place to say Papaya stopped trying. Ending the run
+// starts the next queued one, which gets attempts of its own; with nothing
+// queued nothing waits, so no retry is armed and the next message tries again
+// from the first wait.
+func (a *actor) giveUpStart(cause error) {
+	msg := msgStartGivenUp(cause)
+	a.stopRetry()
+	a.attempt, a.kicked, a.provFail = 0, false, provFailure{}
+	if a.broken != nil {
+		return
+	}
+	b := a.newBatch()
+	if err := b.endRun(agent.RunFailed, &agent.Failure{Class: agent.FailStartup, Message: msg}, nil); err != nil {
+		a.fail(err)
+		return
+	}
+	if a.outage.id == "" {
+		a.outage.id, a.outage.pos = noticeID(a.id, "offline", a.m.cfg.NewID("n")), b.managerPos()
+	}
+	b.putItem(b.notice(a.outage.id, a.outage.pos, "warn",
+		"Papaya stopped trying to start the agent on its machine ("+clip(cause.Error())+"). Fix this on the machine, then send your message again."))
+	if err := a.commit(b); err != nil {
+		a.fail(err)
+		return
+	}
+	a.outage = outage{}
+	a.pump()
 }
 
 // ---- error frames no request claimed ----

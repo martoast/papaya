@@ -258,6 +258,20 @@ type fakeAccounts struct {
 	// hold, when set, runs before each answer (outside the lock): a test
 	// blocks a lookup with it.
 	hold func()
+	// home, when set, answers HomeDir; by default it is "/home/<user>".
+	home      func(conn *httpapi.TargetConn) (string, error)
+	homeAsked int // how many times HomeDir was asked
+}
+
+// HomeDir answers over the checked connection it is given.
+func (a *fakeAccounts) HomeDir(_ context.Context, conn *httpapi.TargetConn) (string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.homeAsked++
+	if a.home != nil {
+		return a.home(conn)
+	}
+	return "/home/" + conn.User, nil
 }
 
 // EffectiveUser answers over the checked connection it is given: the

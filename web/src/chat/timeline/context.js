@@ -12,6 +12,7 @@ import { createContext } from 'preact'
  * @property {((id: string) => Promise<object>)|null} loadItem  fetches a body left out of the snapshot
  * @property {ReturnType<import('../requests/ui.js').createRequestsUi>|null} requestsUi
  * @property {(() => string)|null} takeDraft  takes the composer's text (feedback for Deny or Keep planning)
+ * @property {((text: string, from?: Element) => void)|null} putBack  puts a message that was not sent back in the composer
  */
 
 /** @type {import('preact').Context<TimelineContext|null>} */

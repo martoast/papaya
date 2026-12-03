@@ -12,6 +12,7 @@
 package chatwire
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -82,6 +83,11 @@ type Options struct {
 	// the dispatch gate about a runner write (Chat.DispatchGate), with the
 	// thread's machine: a test holds a write there. Nil: nothing.
 	BeforeDispatch func(machine string)
+	// AgentExecutable is the agent command the readiness probe at thread
+	// creation looks for on the machine (runner.SSHClient.ReadyOn): what
+	// the adapter's launch spec starts. Empty: "claude", the Claude
+	// adapter's.
+	AgentExecutable string
 }
 
 // Chat is the chat of one hub, wired.
@@ -154,12 +160,27 @@ func (a accounts) EffectiveUser(ctx context.Context, conn *httpapi.TargetConn) (
 	return id.UID, nil
 }
 
+// HomeDir resolves conn.User's home folder on the checked connection
+// (runner.SSHClient.HomeDirOn).
+func (a accounts) HomeDir(ctx context.Context, conn *httpapi.TargetConn) (string, error) {
+	return a.rc.HomeDirOn(ctx, conn.Client)
+}
+
 // preparer checks, on the checked connection, that papaya-runner is on the
-// machine or that this hub has a binary for the machine's platform.
-type preparer struct{ rc *runner.SSHClient }
+// machine or that this hub has a binary for the machine's platform, that it
+// can be installed there, and that the agent can be found there
+// (runner.SSHClient.ReadyOn), so an unusable machine is reported when the
+// thread is created rather than after the first message.
+type preparer struct {
+	rc       *runner.SSHClient
+	agentExe string
+}
 
 func (p preparer) PrepareTarget(ctx context.Context, conn *httpapi.TargetConn) error {
-	return p.rc.BinaryAvailableOn(ctx, conn.Client)
+	if err := p.rc.BinaryAvailableOn(ctx, conn.Client); err != nil {
+		return err
+	}
+	return p.rc.ReadyOn(ctx, conn.Client, p.agentExe)
 }
 
 // Open opens the store (its migrations run as it opens), builds the runner
@@ -241,7 +262,7 @@ func chatOptions(o Options, chatDir string, st store.Store, m *threads.Manager, 
 	}
 	if o.Pilot == config.ChatPilotSinglePerson {
 		co.Accounts = accounts{rc}
-		co.Prepare = preparer{rc}
+		co.Prepare = preparer{rc: rc, agentExe: cmp.Or(o.AgentExecutable, "claude")}
 	}
 	return co
 }
