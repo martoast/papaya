@@ -685,7 +685,7 @@ func TestSSHClientRepeatedTimeoutsBoundedWorkAndTerminalSurvives(t *testing.T) {
 
 // TestSSHConnFreshMachineAttachAndCorrelatedStop covers Henry's E2E bugs #1 & #2
 // and Sol Blocking #1 & #3 (24c7502):
-//   - Attach on a fresh machine (completed exit status 127) returns ErrNotFound
+//   - Attach on a fresh machine (completed exit status 127) returns ErrRunnerMissing
 //   - Attach on a dropped channel WITH incidental "not found" stderr stays a transport error
 //   - Attach on a non-127 exit WITH incidental "not found" stderr stays an error
 //   - Correlated Conn.Stop returns ErrStaleProcess on stale refusal or mismatched ack Proc,
@@ -764,10 +764,12 @@ func TestSSHConnFreshMachineAttachAndCorrelatedStop(t *testing.T) {
 	defer cancel()
 	target := runner.Target{Host: "devbox-1", User: "tester"}
 
-	// 1. Missing remote binary (exit 127) -> ErrNotFound.
+	// 1. Missing remote binary (exit 127) -> ErrRunnerMissing, never
+	// ErrNotFound: nothing ran, so nothing is known of the thread's state.
 	attachMode.Store(0)
 	_, err = client.Attach(ctx, target, "t_fresh", 0, 1)
-	require.ErrorIs(t, err, runner.ErrNotFound)
+	require.ErrorIs(t, err, runner.ErrRunnerMissing)
+	require.False(t, errors.Is(err, runner.ErrNotFound), "a missing executable taken as absent state")
 
 	// 2. Dropped channel with incidental "not found" stderr -> NOT ErrNotFound.
 	attachMode.Store(1)
@@ -873,6 +875,9 @@ func TestSSHClientVerifiedTransportAcquirerAllOpsAndRejection(t *testing.T) {
 			sendExitStatus(ch, 0)
 		case strings.Contains(cmd, " stop "):
 			_, _ = io.WriteString(ch, `{"k":"state","state":"stopped"}`+"\n")
+			sendExitStatus(ch, 0)
+		case strings.Contains(cmd, " remove "):
+			_, _ = io.WriteString(ch, `{"k":"removed","thread":"t_acq"}`+"\n")
 			sendExitStatus(ch, 0)
 		default:
 			_, _ = io.Copy(io.Discard, ch)
@@ -1483,4 +1488,72 @@ func TestSSHClientEffectiveIdentityRealExec(t *testing.T) {
 		Machine: "devbox-1",
 		UID:     strconv.Itoa(os.Geteuid()),
 	}, id)
+}
+
+// The runner client keeps three answers of a failed runner command apart
+// (reviews/release-0.4b-5a7aa16.md): the executable missing or not runnable
+// (exit 127 or 126: ErrRunnerMissing), the thread's state uninspectable and
+// positively absent (only when papaya-runner itself said so, exit 1). Any
+// other failure is none of them. RemoveState runs only the runner's own
+// remove subcommand, never a shell removal.
+func TestRunnerCommandAnswersStayDistinct(t *testing.T) {
+	type answer struct {
+		stderr string
+		code   uint32
+	}
+	var mu sync.Mutex
+	next := answer{}
+	var cmds []string
+	srv := newFaultSSHServer(t, func(user, cmd string, ch ssh.Channel, req *ssh.Request) {
+		_ = req.Reply(true, nil)
+		mu.Lock()
+		a := next
+		cmds = append(cmds, cmd)
+		mu.Unlock()
+		_, _ = io.WriteString(ch.Stderr(), a.stderr)
+		sendExitStatus(ch, a.code)
+	})
+	d := harness.NewCountingDialer(map[string]string{"devbox-1": srv.addr})
+	pool := sshx.NewPool(d, sshx.Config{UseTailscaleSSH: true, KnownHostsPath: srv.knownHostsFile(t, "devbox-1")})
+	t.Cleanup(pool.CloseAll)
+	client, err := runner.NewSSHClient(runner.SSHClientConfig{Pool: pool, RemoteBinPath: "/home/u/.local/bin/papaya-runner"})
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	target := runner.Target{Host: "devbox-1", User: "tester"}
+
+	for _, c := range []struct {
+		name string
+		a    answer
+		want error
+	}{
+		{"missing executable", answer{"/bin/sh: 1: /home/u/.local/bin/papaya-runner: not found\n", 127}, runner.ErrRunnerMissing},
+		{"not executable", answer{"/bin/sh: 1: /home/u/.local/bin/papaya-runner: Permission denied\n", 126}, runner.ErrRunnerMissing},
+		{"uninspectable", answer{"papaya-runner: runner: thread state could not be inspected: lstat x: permission denied\n", 1}, runner.ErrUninspectable},
+		{"absent", answer{"papaya-runner: runner: thread not found\n", 1}, runner.ErrNotFound},
+		{"other", answer{"papaya-runner: remove refused: the agent's process group is still running\n", 1}, nil},
+		{"absent words, other status", answer{"papaya-runner: runner: thread not found\n", 2}, nil},
+	} {
+		mu.Lock()
+		next = c.a
+		mu.Unlock()
+		for op, call := range map[string]func() error{
+			"stop":   func() error { return client.Stop(ctx, target, "t_one", false) },
+			"remove": func() error { return client.RemoveState(ctx, target, "t_one") },
+		} {
+			err := call()
+			require.Errorf(t, err, "%s %s", op, c.name)
+			for _, e := range []error{runner.ErrRunnerMissing, runner.ErrUninspectable, runner.ErrNotFound} {
+				require.Equalf(t, e == c.want, errors.Is(err, e), "%s %s: %v (is %v?)", op, c.name, err, e)
+			}
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, cmd := range cmds {
+		require.NotContains(t, cmd, "rm ", "a shell removal was run")
+		if strings.Contains(cmd, " remove ") {
+			require.Contains(t, cmd, "papaya-runner' remove --thread 't_one'")
+		}
+	}
 }

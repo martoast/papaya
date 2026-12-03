@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"os"
 	"os/exec"
@@ -47,7 +48,7 @@ func main() {
 
 func runCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: papaya-runner [--state-dir DIR] <start|attach|list|stop|fetch|mcp|resolve|version> [flags]")
+		return errors.New("usage: papaya-runner [--state-dir DIR] <start|attach|list|stop|remove|fetch|mcp|resolve|version> [flags]")
 	}
 
 	stateDir := defaultStateDir()
@@ -84,6 +85,8 @@ func runCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		return cmdList(stateDir, rest, stdout)
 	case "stop":
 		return cmdStop(stateDir, rest, stdout)
+	case "remove":
+		return cmdRemove(stateDir, rest, stdout)
 	case "fetch":
 		return cmdFetch(rest, stdout)
 	case "mcp":
@@ -298,9 +301,11 @@ func cmdAttach(stateDir string, args []string, stdin io.Reader, stdout io.Writer
 	if err != nil {
 		return err
 	}
-	if _, err := os.Stat(dir); err != nil {
-		_ = writeFrame(stdout, runner.RunnerFrame{Kind: "err", Msg: runner.ErrNotFound.Error()})
-		return runner.ErrNotFound
+	if err := inspectThreadDir(dir); err != nil {
+		// Absent and uninspectable are different answers: only the first
+		// says the state is not there.
+		_ = writeFrame(stdout, runner.RunnerFrame{Kind: "err", Msg: err.Error()})
+		return err
 	}
 
 	sockPath := filepath.Join(dir, "runner.sock")
@@ -343,6 +348,22 @@ func cmdAttach(stateDir string, args []string, stdin io.Reader, stdout io.Writer
 
 	_, err = io.Copy(stdout, conn)
 	return err
+}
+
+// inspectThreadDir looks at a thread's state directory: nil when it is
+// there, runner.ErrNotFound when it is positively absent, and
+// runner.ErrUninspectable for any other failure to look (permission, I/O, a
+// path component that is not a directory), which says nothing either way.
+func inspectThreadDir(dir string) error {
+	_, err := os.Lstat(dir)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, fs.ErrNotExist):
+		return runner.ErrNotFound
+	default:
+		return fmt.Errorf("%w: %v", runner.ErrUninspectable, err)
+	}
 }
 
 func attachStopped(dir, threadID string, after int64, stdout io.Writer) error {
@@ -465,8 +486,8 @@ func cmdStop(stateDir string, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if _, err := os.Stat(dir); err != nil {
-		return runner.ErrNotFound
+	if err := inspectThreadDir(dir); err != nil {
+		return err
 	}
 	if *timeout <= 0 {
 		*timeout = 20 * time.Second

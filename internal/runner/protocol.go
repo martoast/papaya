@@ -41,8 +41,23 @@ var (
 	// ErrStopped is returned when writing to a runner whose agent has exited.
 	ErrStopped = errors.New("runner: agent is stopped")
 
-	// ErrNotFound is returned when a thread directory does not exist on the machine.
+	// ErrNotFound is returned when papaya-runner ran on the machine, looked
+	// for the thread's state directory and found it positively absent. Only
+	// an answer of the runner binary itself gives it: a missing executable
+	// is ErrRunnerMissing, a directory that could not be looked at is
+	// ErrUninspectable.
 	ErrNotFound = errors.New("runner: thread not found")
+
+	// ErrUninspectable is returned when papaya-runner ran but could not tell
+	// whether the thread's state directory exists (permission, I/O, a path
+	// component that is not a directory): it proves nothing about processes.
+	ErrUninspectable = errors.New("runner: thread state could not be inspected")
+
+	// ErrRunnerMissing is returned when the papaya-runner executable is
+	// missing on the machine or cannot be run there (the remote shell's exit
+	// status 127 or 126). Nothing ran, so it proves nothing about the
+	// thread's state or its processes.
+	ErrRunnerMissing = errors.New("runner: papaya-runner is not installed or cannot run on the machine")
 )
 
 // State is the runner's view of the agent process.
@@ -288,5 +303,11 @@ type Client interface {
 	Attach(ctx context.Context, t Target, threadID string, afterSeq int64, gen int64) (Conn, error)
 	List(ctx context.Context, t Target) ([]ThreadInfo, error)
 	Stop(ctx context.Context, t Target, threadID string, force bool) error
+	// RemoveState has papaya-runner remove the thread's state directory
+	// (`papaya-runner remove`), which it does only once its own check finds
+	// the thread's runner stopped and the agent's process group drained;
+	// nil is that confirmation. ErrNotFound: the directory was already
+	// absent; ErrUninspectable, ErrRunnerMissing, or any other error: nothing
+	// is known to be removed.
 	RemoveState(ctx context.Context, t Target, threadID string) error
 }

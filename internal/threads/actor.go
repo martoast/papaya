@@ -797,7 +797,8 @@ func activeStatus(s agent.ThreadStatus) bool {
 //
 // A job that may start the agent first looks at what the runner already has:
 // it attaches, and starts the agent here only when there is no runner for the
-// thread at all (runner.ErrNotFound); the actor then attaches again, with a
+// thread at all (runner.ErrNotFound), or no runner executable to ask
+// (runner.ErrRunnerMissing); the actor then attaches again, with a
 // generation of its own, to read what runs. When the runner has a log, the
 // connection is kept whatever hello says about a process: hello names the
 // log, but only its unread tail tells whether the pending work still needs a
@@ -830,6 +831,11 @@ func (a *actor) dial(job connJob) connResult {
 	}
 	switch {
 	case errors.Is(err, runner.ErrNotFound):
+	case errors.Is(err, runner.ErrRunnerMissing):
+		// No papaya-runner to ask (a machine never used, or one whose
+		// executable was removed): provisioning installs it, and the start
+		// then finds any runner still alive for the thread and changes
+		// nothing (runner.Client.Start). Never taken as "no runner state".
 	case err != nil:
 		return connResult{job: job, err: fmt.Errorf("attach: %w", err)}
 	default:

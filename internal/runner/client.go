@@ -988,6 +988,9 @@ func (c *SSHClient) startOn(ctx context.Context, sshClient *ssh.Client, spec Spe
 func (c *SSHClient) List(ctx context.Context, t Target) ([]ThreadInfo, error) {
 	stdout, stderr, err := c.execCapture(ctx, t, c.runnerCmdPrefix()+" list", nil)
 	if err != nil {
+		if isMissingBinaryExit(err) {
+			return nil, fmt.Errorf("runner: list: %w (%s)", ErrRunnerMissing, strings.TrimSpace(string(stderr)))
+		}
 		return nil, fmt.Errorf("runner: list: %w (%s)", err, strings.TrimSpace(string(stderr)))
 	}
 	var infos []ThreadInfo
@@ -1010,8 +1013,8 @@ func (c *SSHClient) Stop(ctx context.Context, t Target, threadID string, force b
 	stdout, stderr, err := c.execCapture(ctx, t, cmd, nil)
 	if err != nil {
 		msg := strings.TrimSpace(string(stderr) + " " + string(stdout))
-		if strings.Contains(msg, ErrNotFound.Error()) {
-			return ErrNotFound
+		if cerr := classifyCLIError(err, msg); cerr != nil {
+			return fmt.Errorf("runner: stop %s: %w (%s)", threadID, cerr, msg)
 		}
 		return fmt.Errorf("runner: stop %s: %w (%s)", threadID, err, msg)
 	}
@@ -1025,20 +1028,59 @@ func (c *SSHClient) Stop(ctx context.Context, t Target, threadID string, force b
 	return nil
 }
 
-// RemoveState removes the per-thread state directory on t.
+// RemoveState has papaya-runner remove the thread's state directory on t
+// (`papaya-runner remove --thread ID`). The runner removes it only after its
+// own check finds the thread's runner stopped and the agent's process group
+// drained, under the thread's lock, and only that directory under the state
+// root; nil is its confirmation that the directory is gone. Nothing is ever
+// removed from here with a shell command: a missing executable removes
+// nothing (ErrRunnerMissing).
 func (c *SSHClient) RemoveState(ctx context.Context, t Target, threadID string) error {
 	if err := validateThreadID(threadID); err != nil {
 		return err
 	}
-	stateBase := c.cfg.StateDir
-	if stateBase == "" {
-		stateBase = defaultRemoteState
-	}
-	threadDir := stateBase + "/threads/" + threadID
-	cmd := "rm -rf " + remotePathExpr(threadDir)
-	_, stderr, err := c.execCapture(ctx, t, cmd, nil)
+	cmd := fmt.Sprintf("%s remove --thread %s", c.runnerCmdPrefix(), shellQuote(threadID))
+	stdout, stderr, err := c.execCapture(ctx, t, cmd, nil)
 	if err != nil {
-		return fmt.Errorf("runner: remove state %s: %w (%s)", threadID, err, strings.TrimSpace(string(stderr)))
+		msg := strings.TrimSpace(string(stderr) + " " + string(stdout))
+		if cerr := classifyCLIError(err, msg); cerr != nil {
+			return fmt.Errorf("runner: remove state %s: %w (%s)", threadID, cerr, msg)
+		}
+		return fmt.Errorf("runner: remove state %s: %w (%s)", threadID, err, msg)
+	}
+	var frame RunnerFrame
+	if err := json.Unmarshal(bytes.TrimSpace(stdout), &frame); err != nil {
+		return fmt.Errorf("runner: invalid remove response: %w", err)
+	}
+	if frame.Kind != "removed" || frame.Thread != threadID {
+		return fmt.Errorf("runner: unconfirmed remove response: kind=%q thread=%q", frame.Kind, frame.Thread)
+	}
+	return nil
+}
+
+// cliPrefix starts every error papaya-runner itself prints before it exits
+// with status 1 (cmd/papaya-runner main): only text after it is the runner's
+// own answer.
+const cliPrefix = "papaya-runner: "
+
+// classifyCLIError tells apart the outcomes of a papaya-runner command that
+// failed (waitErr, with its combined output msg) that are evidence of
+// different things: the executable missing or not runnable (ErrRunnerMissing:
+// nothing ran), the thread's state uninspectable (ErrUninspectable) or
+// positively absent (ErrNotFound), the latter two only when the runner
+// itself said so. nil for any other failure.
+func classifyCLIError(waitErr error, msg string) error {
+	if isMissingBinaryExit(waitErr) {
+		return ErrRunnerMissing
+	}
+	if code, ok := extractSSHExitStatus(waitErr); !ok || code != 1 {
+		return nil
+	}
+	switch {
+	case strings.Contains(msg, cliPrefix+ErrUninspectable.Error()):
+		return ErrUninspectable
+	case strings.Contains(msg, cliPrefix+ErrNotFound.Error()):
+		return ErrNotFound
 	}
 	return nil
 }
@@ -1052,19 +1094,22 @@ func extractSSHExitStatus(err error) (int, bool) {
 }
 
 // isMissingBinaryExit reports true ONLY when the remote command completed with
-// POSIX exit status 127 ("command not found"). Dropped channels, missing exit
-// statuses, cancellation, or other non-zero exit codes with incidental stderr
-// phrases are never misclassified as ErrNotFound.
+// POSIX exit status 127 ("command not found") or 126 (found but cannot be
+// executed): the papaya-runner executable did not run (ErrRunnerMissing).
+// Dropped channels, missing exit statuses, cancellation, or other non-zero
+// exit codes are never classified so. It is never evidence that a thread's
+// state is absent.
 func isMissingBinaryExit(waitErr error) bool {
 	code, ok := extractSSHExitStatus(waitErr)
-	return ok && code == 127
+	return ok && (code == 127 || code == 126)
 }
 
 // Attach opens a streaming attach session to threadID over a non-PTY SSH exec
-// channel. Missing-runner classification requires either a structured runner
-// refusal (Kind "err" with ErrNotFound) or a completed SSH exit status 127
-// ("command not found") on EOF; transport drops, cancellation, malformed hello
-// frames, and non-127 exits remain errors.
+// channel. ErrNotFound (the thread's state positively absent) and
+// ErrUninspectable come only from the runner's own structured refusal (Kind
+// "err"); a completed SSH exit status 127 or 126 on EOF is ErrRunnerMissing
+// (the executable did not run); transport drops, cancellation, malformed
+// hello frames, and other exits remain errors.
 func (c *SSHClient) Attach(ctx context.Context, t Target, threadID string, afterSeq int64, gen int64) (Conn, error) {
 	if err := validateThreadID(threadID); err != nil {
 		return nil, err
@@ -1165,7 +1210,9 @@ func (c *SSHClient) attachOn(ctx context.Context, sshClient *ssh.Client, release
 				return nil, ctx.Err()
 			}
 			if errors.Is(res.err, io.EOF) && isMissingBinaryExit(waitErr) {
-				return nil, ErrNotFound
+				// The executable did not run: nothing is known of the
+				// thread's state (never ErrNotFound).
+				return nil, ErrRunnerMissing
 			}
 			if stderrText != "" {
 				return nil, fmt.Errorf("runner: read hello: %w (%s)", res.err, stderrText)
@@ -1632,6 +1679,8 @@ func mapRunnerError(msg string) error {
 		return ErrClosing
 	case strings.Contains(msg, ErrStopped.Error()):
 		return ErrStopped
+	case strings.Contains(msg, ErrUninspectable.Error()):
+		return fmt.Errorf("%w: %s", ErrUninspectable, strings.TrimPrefix(msg, ErrUninspectable.Error()+": "))
 	case strings.Contains(msg, ErrNotFound.Error()):
 		return ErrNotFound
 	default:
