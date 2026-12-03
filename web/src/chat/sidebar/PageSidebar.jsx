@@ -74,6 +74,7 @@ const STATUS_ICON = {
   limited: svg(<path d="M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11M8 5.5v3M8 10.5h0" />),
   failed: svg(<path d="M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11M8 5.5v3M8 10.5h0" />),
   unread: svg(<path d="M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11M5.5 8l1.8 1.8 3.2-3.6" />),
+  deleting: svg(<path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.7 8.5h5.6l.7-8.5" />),
 }
 
 function StatusSlot({ row, now }) {
@@ -153,7 +154,36 @@ function chatActions(row, act) {
   }
 }
 
+// A chat being deleted (the hub answered 202): muted, not openable, no actions.
+function DeletingRow({ row, slim = false }) {
+  return (
+    <li class="nav-li">
+      <div class={slim ? 'nav-slim' : 'nav-card'} data-status="deleting" data-recede="true" aria-disabled="true" title={row.tip}>
+        {slim ? (
+          <>
+            <span class="nav-slim-title">{row.title}</span>
+            <StatusSlot row={row} now={0} />
+          </>
+        ) : (
+          <>
+            <span class="nav-line nav-line-1">
+              <span class="nav-project">
+                <span class="nav-project-name">{row.project}</span>
+              </span>
+            </span>
+            <span class="nav-line nav-title">{row.title}</span>
+            <span class="nav-line nav-line-3">
+              <StatusSlot row={row} now={0} />
+            </span>
+          </>
+        )}
+      </div>
+    </li>
+  )
+}
+
 function ChatRow({ row, selected, onOpen, now, act }) {
+  if (row.deleting) return <DeletingRow row={row} />
   const a = chatActions(row, act)
   return (
     <RowActions label={row.title} {...a}>
@@ -197,6 +227,7 @@ function ChatRow({ row, selected, onOpen, now, act }) {
 }
 
 function SlimRow({ row, selected, onOpen, act }) {
+  if (row.deleting) return <DeletingRow row={row} slim />
   const a = chatActions(row, act)
   return (
     <RowActions label={row.title} {...a}>
@@ -294,11 +325,13 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
     settle: (row) => tried(actions.settle?.(row.id), () => say(`Settled “${row.title}”.`, () => tried(actions.unsettle?.(row.id), () => setNotice(null)))),
     unsettle: (row) => tried(actions.unsettle?.(row.id)),
     markUnread: (row) => actions.markUnread?.(row.id),
-    del: (row) => tried(actions.del?.(row.id), () => say(`Deleted “${row.title}”.`)),
+    del: (row) => tried(actions.del?.(row.id), (r) => say(r?.pending ? `Deleting “${row.title}”${r.machine ? ` · waiting for ${r.machine}` : ''}.` : `Deleted “${row.title}”.`)),
     terminal: actions.terminal ? (row) => actions.terminal(row.id) : null,
   }
   const now = Date.now()
+  const deleting = (t) => !!actions.isDeleting?.(t.id)
   const nav = buildNav(shell, {
+    deleting,
     isUnread: (t) => unread?.isUnread(t) ?? false,
     hasNew: (t) => unread?.hasNew(t) ?? false,
     attentionSeen: (t) => unread?.attentionSeen(t) ?? false,
@@ -313,7 +346,7 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
   useEffect(() => {
     document.title = nav.needsYou ? `(${nav.needsYou}) ${BASE_TITLE}` : BASE_TITLE
   }, [nav.needsYou])
-  const shown = query ? buildNav(shell, { isUnread: (t) => unread?.isUnread(t) ?? false, hasNew: (t) => unread?.hasNew(t) ?? false, attentionSeen: (t) => unread?.attentionSeen(t) ?? false, machineName, query, selected, connection: phase, approval: approval() || 'here', now }) : nav
+  const shown = query ? buildNav(shell, { deleting, isUnread: (t) => unread?.isUnread(t) ?? false, hasNew: (t) => unread?.hasNew(t) ?? false, attentionSeen: (t) => unread?.attentionSeen(t) ?? false, machineName, query, selected, connection: phase, approval: approval() || 'here', now }) : nav
   const terms = terminals().filter((t) => !query || `${t.name} ${t.host}`.toLowerCase().includes(query.trim().toLowerCase()))
   const items = menu().filter((m) => !m.hidden)
   const empty = shell.seq !== null && !shown.rows.length && !shown.working.length && !shown.settled.length && !terms.length

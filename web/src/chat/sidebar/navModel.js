@@ -22,6 +22,7 @@ const WORDS = {
   limited: 'Limited',
   failed: 'Failed',
   unread: 'Done',
+  deleting: 'Deleting',
 }
 const NEEDS_YOU = new Set(['approval', 'answer', 'failed'])
 const ATTENTION = { quarantined: 'The machine is quarantined until an admin verifies it.', not_ready: 'The machine is not ready for chat.', not_sent: 'A message was not sent.' }
@@ -32,6 +33,17 @@ const APPROVE_TIP = {
   paused: 'Needs approval. Approvals are paused until an admin verifies a machine.',
   other_device: 'Needs approval. Approve from an enrolled device.',
 }
+
+/**
+ * Whether the hub is still deleting a thread: DELETE /api/threads/{id}
+ * answered 202 (the machine unreachable or its stop not yet confirmed), and
+ * the shell lists it with thread.attention {kind: 'deleting', text} until the
+ * removal frame. `local` covers the moment between the 202 and that frame.
+ */
+export const isDeleting = (t, local = () => false) => !!t && (t.attention?.kind === 'deleting' || local(t))
+
+/** "Deleting · waiting for hp" (the machine the deletion waits on). */
+export const deletingWords = (machine) => (machine ? `Deleting · waiting for ${machine}` : 'Deleting')
 
 /**
  * The status of one chat, from the hub's thread (the shell's Thread) and this
@@ -128,12 +140,17 @@ const matches = (row, q) => !q || [row.title, row.project, row.machine, row.fold
  *   machineName: the name a thread's machine goes by ('' when unknown: never the identity key)
  * @returns {{rows: object[], working: object[], settled: object[]}}
  */
-export function buildNav(shell, { isUnread = () => false, hasNew = () => false, attentionSeen = () => false, machineName = () => '', now = Date.now(), query = '', selected = '', connection = 'open', approval = 'here' } = {}) {
+export function buildNav(shell, { deleting = () => false, isUnread = () => false, hasNew = () => false, attentionSeen = () => false, machineName = () => '', now = Date.now(), query = '', selected = '', connection = 'open', approval = 'here' } = {}) {
   const threads = (Array.isArray(shell?.threads) ? shell.threads : []).filter((t) => !t.archivedAt && !t.parentId)
   const offline = new Set((shell?.machines ?? []).filter((m) => m.online === false).map((m) => m.name))
   const q = query.trim().toLowerCase()
   const toRow = (t) => {
     const machine = machineName(t) || ''
+    if (isDeleting(t, deleting)) {
+      const words = (t.attention?.kind === 'deleting' && t.attention.text) || deletingWords(machine)
+      const project = projectOf(t.cwd, t.sshUser)
+      return { id: t.id, project, badge: project && project !== '~' ? badge(project) : '', machine, title: chatTitle(t), name: t.name || '', status: 'deleting', word: words, tip: `${words.replace(/\.$/, '')}. The chat goes when the deletion completes.`, since: 0, age: '', needsYou: false, recede: true, dim: true, folder: shortFolder(t.cwd, t.sshUser), kind: t.agent || 'claude', updatedAt: t.updatedAt ?? 0, settled: false, deleting: true }
+    }
     const { status, tip } = chatStatus(t, { connection, machineOffline: !!machine && offline.has(machine), isUnread, hasNew, approval, attentionSeen: (x) => x.id === selected || attentionSeen(x) })
     const project = projectOf(t.cwd, t.sshUser)
     const running = status === 'working' || status === 'setup'
@@ -164,6 +181,7 @@ export function buildNav(shell, { isUnread = () => false, hasNew = () => false, 
   const all = threads.map(toRow).filter((r) => matches(r, q))
   const isWorking = (r) => r.status === 'working' || r.status === 'setup'
   return {
+    // A chat being deleted stays in the list, muted, until it is gone.
     rows: all.filter((r) => !r.settled && (!isWorking(r) || r.id === selected)).sort(newest),
     working: all.filter((r) => !r.settled && isWorking(r) && r.id !== selected).sort(newest),
     settled: all.filter((r) => r.settled).sort(newest),

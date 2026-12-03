@@ -2362,3 +2362,25 @@ body[data-nav='side'][data-side='closed'] .side-edge:focus-visible {
     min-height: 44px;
   }
 }
+
+/* A chat being deleted (the hub answered 202): muted, not openable. */
+.nav-card[data-status='deleting'],
+.nav-slim[data-status='deleting'] {
+  cursor: default;
+  opacity: 0.55;
+}
+.nav-card[data-status='deleting']:hover,
+.nav-slim[data-status='deleting']:hover {
+  background: transparent;
+}
+.nav-card[data-status='deleting'] .nav-status,
+.nav-slim[data-status='deleting'] .nav-status {
+  flex-shrink: 1;
+  min-width: 0;
+  font-weight: 400;
+}
+.nav-status[data-status='deleting'] .nav-status-word {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

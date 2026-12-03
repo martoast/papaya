@@ -6,14 +6,14 @@
 // quick actions. Delete or Backspace on a focused row asks to delete; Up and
 // Down move between rows; Enter opens one.
 
-import { useEffect, useRef, useState } from 'preact/hooks'
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
 
 const LONG_PRESS_MS = 500
 const SWIPE_PX = 60
 
 /** Moves focus to the previous or next row of the sidebar. */
 function moveFocus(from, step) {
-  const rows = [...(from.closest('.nav')?.querySelectorAll('.nav-card, .nav-slim') ?? [])]
+  const rows = [...(from.closest('.nav')?.querySelectorAll('.nav-card:not([aria-disabled]), .nav-slim:not([aria-disabled])') ?? [])]
   const at = rows.indexOf(from)
   const next = rows[at + step]
   if (next) next.focus()
@@ -47,9 +47,13 @@ export function RowActions({ label, items, rename = null, confirm = null, swipe 
     const r = el.getBoundingClientRect()
     openMenu(r.right, r.bottom)
   }
+  // The first item takes the focus as the menu is drawn, before the next key
+  // (an effect runs after paint: a key pressed at once went to the row).
+  useLayoutEffect(() => {
+    if (menu) menuEl.current?.querySelector('[role="menuitem"]')?.focus()
+  }, [menu])
   useEffect(() => {
     if (!menu) return
-    menuEl.current?.querySelector('[role="menuitem"]')?.focus()
     const away = (e) => {
       if (!menuEl.current?.contains(e.target)) setMenu(null)
     }

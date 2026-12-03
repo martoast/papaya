@@ -19,6 +19,7 @@ import { lastMachine, machineChoices } from './sidebar/newThread.js'
 import { tabIdFor, sessionFor, recallChatTabs, rememberChatTabs, recentThreads, recallSelected, rememberSelected, rememberThreadMachine, machineNameOf } from './liveState.js'
 import { PageSidebar } from './sidebar/PageSidebar.jsx'
 import { createFrame } from './frame.js'
+import { isDeleting } from './sidebar/navModel.js'
 
 export { tabIdFor, sessionFor, recallChatTabs, rememberChatTabs, recentThreads } from './liveState.js'
 
@@ -46,8 +47,13 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
   // A thread chosen in a chat window's own list opens in its own tab.
   const openById = (id) => {
     const t = threadById(id)
-    if (t) openThread(t)
+    if (t && !deleting(t)) openThread(t)
   }
+  // Chats whose deletion the hub accepted but has not finished (a 202): kept
+  // here from the answer until the shell drops them, so the row is muted at
+  // once; the shell's own marker covers a reload and the other devices.
+  const deletingHere = new Set()
+  const deleting = (t) => isDeleting(t, (x) => deletingHere.has(x.id))
   // Chat terminals the hub lists, by thread, until their chat's tab exists.
   const pendingTerminals = new Map()
   const attachPending = (tab) => {
@@ -142,6 +148,22 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
       } catch {
         throw { words: 'Could not delete it: Papaya could not be reached.' }
       }
+      if (res.status === 202) {
+        // Accepted, not finished: the row stays, muted, until the hub
+        // finishes; the chat's view closes (it cannot be opened now).
+        let body = null
+        try {
+          body = await res.json()
+        } catch {
+          body = null
+        }
+        deletingHere.add(id)
+        const t = threadById(id)
+        const machine = body?.machine || body?.machineName || (t ? machineNameOf(t, storage) : '')
+        leave(id)
+        renderSide()
+        return { pending: true, machine }
+      }
       if (!res.ok) {
         let why = ''
         try {
@@ -153,6 +175,7 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
       }
       leave(id)
     },
+    isDeleting: (id) => deleting(threadById(id)),
     terminal: terminals
       ? (id) => {
           const t = threadById(id)
@@ -177,7 +200,7 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
     const wasShown = tabs.active === tab
     tabs.close(tab.id)
     if (!wasShown) return
-    const next = [...page.store.selectShell().threads].filter((t) => t.id !== id && !t.archivedAt && !t.settledAt).sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))[0]
+    const next = [...page.store.selectShell().threads].filter((t) => t.id !== id && !t.archivedAt && !t.settledAt && !deleting(t)).sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))[0]
     if (next) openThread(next, { focus: false })
     else setView('home')
     renderSide()
@@ -188,12 +211,13 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
   page.store.subscribeShell(() => {
     if (page.store.selectShell().seq === null) return
     for (const t of page.store.selectShell().threads) listed.add(t.id)
+    for (const id of deletingHere) if (!threadById(id)) deletingHere.delete(id)
     for (const t of tabs.all()) {
       const id = t.kind === 'chat' ? t.session.threadId : null
       if (id && listed.has(id) && !threadById(id)) {
         listed.delete(id)
         leave(id)
-      }
+      } else if (id && deleting(threadById(id))) leave(id) // deleting elsewhere: not openable
     }
   })
 
@@ -242,7 +266,7 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
     offShell()
     if (nav) {
       const t = wasSelected && threadById(wasSelected)
-      if (t) openThread(t, { focus: false })
+      if (t && !deleting(t)) openThread(t, { focus: false })
       return
     }
     for (const e of remembered) {
