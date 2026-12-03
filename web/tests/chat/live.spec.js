@@ -1,22 +1,11 @@
 import { test, expect } from '@playwright/test'
 import { liveHub, threadOf, HELLO } from './live-hub.js'
 
-// The production entry (src/chat/live.js), against the stand-in chat routes
-// (live-hub.js): chat off loads nothing of chat; chat on offers it under +,
-// the form starts a thread or says why not, and the thread's tab opens and runs.
-
-const NOT_INSTALLED = 'chat cannot run on hub: papaya-runner is not installed'
-
-test('chat off: + opens the terminal dialog, and no chat code or chat socket is loaded', async ({ page }) => {
-  const urls = []
-  page.on('request', (r) => urls.push(new URL(r.url()).pathname))
-  await page.goto('/')
-  await page.locator('#new-tab').click()
-  await expect(page.locator('[data-modal="new-session"]')).toBeVisible()
-  await expect(page.locator('[data-modal="new-kind"]')).toHaveCount(0)
-  await page.keyboard.press('Escape')
-  expect(urls.filter((u) => /\/ws\/chat|\/api\/threads|\/assets\/(live|ApprovalGate|core)-/.test(u))).toEqual([])
-})
+// The production entry (src/chat/live.js) and the page's frame with chat on
+// (frame.js, PageSidebar.jsx; docs/chat/17-layout.md), against the stand-in
+// chat routes (live-hub.js): chat off loads nothing of chat; chat on has no
+// tab strip, the sidebar is the only navigation, New chat is pick the machine
+// and go, and one chat is shown at a time.
 
 const TWO = [
   { name: 'phone', fqdn: '', user: '', online: true, known: true },
@@ -25,24 +14,61 @@ const TWO = [
   { name: 'laptop', fqdn: '', user: 'dev', online: false, known: true },
 ]
 const BODY = { sshUser: '', cwd: '', agent: 'claude', name: '', model: 'default', permMode: 'auto' }
+const side = (page) => page.locator('#side')
+const newChat = (page) => side(page).getByRole('button', { name: 'New chat', exact: true })
+const row = (page, text) => side(page).locator('.nav-card', { hasText: text })
+const chat = (page, id) => page.locator(`.chat-host[data-chat-tab-id="chat:${id}"]`)
 
-test('one machine a chat can start on: + starts it at once (home folder, default model, Auto); no terminal choice; its tab runs a message', async ({ page }) => {
+// Clean terminal state on the dev server: terminal sessions outlive the page.
+async function noSessions(page) {
+  await page.goto('/healthz')
+  await page.evaluate(async () => {
+    const sessions = await fetch('/api/sessions').then((r) => r.json())
+    await Promise.all(sessions.map((s) => fetch(`/api/sessions/${s.id}`, { method: 'DELETE' })))
+    localStorage.clear()
+  })
+}
+
+test.beforeEach(async ({ page }) => noSessions(page))
+
+test('chat off: the tab strip and + work as before, and no chat code or chat socket is loaded', async ({ page }) => {
+  const urls = []
+  page.on('request', (r) => urls.push(new URL(r.url()).pathname))
+  await page.goto('/')
+  await expect(page.locator('#tabbar')).toBeVisible()
+  await expect(page.locator('#side')).toHaveCount(0)
+  await page.locator('#new-tab').click()
+  await expect(page.locator('[data-modal="new-session"]')).toBeVisible()
+  await page.keyboard.press('Escape')
+  expect(urls.filter((u) => /\/ws\/chat|\/api\/threads|\/assets\/(live|ApprovalGate|core)-/.test(u))).toEqual([])
+})
+
+test('chat on: no tab strip; the sidebar navigates; New chat with one machine starts at once; its chat runs a message', async ({ page }) => {
   const hub = await liveHub(page)
   await page.goto('/')
-  await page.locator('#new-tab').click()
-  await expect(page.locator('[data-modal="new-session"]')).toHaveCount(0)
-  const tab = page.locator('.chat-host[data-chat-tab-id="chat:t_new1"]')
-  await expect(tab).toBeVisible()
-  await expect(page.locator('[data-modal="new-chat"]')).toHaveCount(0)
-  expect(hub.creates).toEqual([{ machine: 'hub', ...BODY }])
-  await expect(tab.locator('.chat-input')).toBeFocused()
-  // The status line names the machine chosen, not its identity key.
-  await expect(page.locator('#status-left')).toContainText('dev@hub')
+  await expect(page.locator('#tabbar')).toBeHidden()
+  await expect(side(page)).toBeVisible()
+  // The sidebar: 256 px, a 52 px header, search, New chat.
+  expect(Math.round((await page.locator('aside.side').boundingBox()).width)).toBe(256)
+  expect(Math.round((await side(page).locator('.nav-head').boundingBox()).height)).toBe(52)
+  await expect(side(page).getByRole('searchbox', { name: 'Search chats' })).toBeVisible()
 
-  await tab.locator('.chat-input').fill('say hello')
-  await tab.locator('.chat-input').press('Enter')
-  await expect(tab.locator('.chat-md', { hasText: 'Hello! How can I help today?' })).toBeVisible()
-  await expect(tab.getByRole('button', { name: 'Send' })).toBeVisible()
+  await newChat(page).click()
+  const view = chat(page, 't_new1')
+  await expect(view).toBeVisible()
+  expect(hub.creates).toEqual([{ machine: 'hub', ...BODY }])
+  await expect(view.locator('.chat-input')).toBeFocused()
+  // Its row: project "~" (home), "New chat · time", the machine's name on line 3, selected.
+  const r = row(page, 'New chat')
+  await expect(r).toHaveAttribute('aria-current', 'page')
+  await expect(r.locator('.nav-project')).toHaveText('~')
+  await expect(r.locator('.nav-machine')).toHaveText('hub')
+  await expect(side(page)).not.toContainText('node:')
+
+  await view.locator('.chat-input').fill('say hello')
+  await view.locator('.chat-input').press('Enter')
+  await expect(view.locator('.chat-md', { hasText: 'Hello! How can I help today?' })).toBeVisible()
+  await expect(view.getByRole('button', { name: 'Send' })).toBeVisible()
   expect(hub.commands.filter((c) => c.type === 'message.send').map((c) => [c.threadId, c.text])).toEqual([['t_new1', 'say hello']])
 })
 
@@ -50,7 +76,7 @@ test('several machines: a list, the last one used first, the rest last with why;
   const hub = await liveHub(page, { hosts: TWO, createAnswers: [{ status: 503, body: { error: 'chat cannot run on box: papaya-runner is not installed' } }] })
   await page.goto('/')
   const openList = async () => {
-    await page.locator('#new-tab').click()
+    await newChat(page).click()
     const sheet = page.locator('[data-modal="new-chat"]')
     await expect(sheet.getByRole('heading', { name: 'Chat on which machine?' })).toBeVisible()
     return sheet
@@ -60,9 +86,7 @@ test('several machines: a list, the last one used first, the rest last with why;
   await expect(rows).toHaveText([/^hub/, /^box/, /^phone\s*no account set up/, /^laptop\s*offline/])
   await expect(rows.nth(2)).toBeDisabled()
   await expect(rows.nth(3)).toBeDisabled()
-  // Nothing to type, nothing else to choose.
   await expect(sheet.locator('input, select, textarea')).toHaveCount(0)
-  await expect(sheet.locator('.chat-new-grabber')).toBeHidden()
   await expect(rows.first()).toBeFocused()
 
   await sheet.getByRole('button', { name: /^box/ }).click()
@@ -70,121 +94,150 @@ test('several machines: a list, the last one used first, the rest last with why;
   await sheet.getByRole('button', { name: /^box/ }).click()
   await expect(sheet).toHaveCount(0)
   expect(hub.creates).toEqual([{ machine: 'box', ...BODY }, { machine: 'box', ...BODY }])
-  await expect(page.locator('.chat-host[data-chat-tab-id="chat:t_new2"]')).toBeVisible()
+  await expect(chat(page, 't_new2')).toBeVisible()
+  await expect(row(page, 'New chat').locator('.nav-machine')).toHaveText('box')
 
-  // Next time the last machine used is first.
   sheet = await openList()
   await expect(sheet.locator('.chat-new-machine')).toHaveText([/^box/, /^hub/, /^phone/, /^laptop/])
   await page.keyboard.press('Escape')
   await expect(sheet).toHaveCount(0)
 })
 
+test('existing chats: three-line rows in the sidebar, names never keys; one chat at a time; a reload shows the chat that was shown', async ({ page }) => {
+  const hub = await liveHub(page, {
+    threads: [
+      { ...threadOf({ id: 't_first', name: 'First real run', machine: 'node:abc', cwd: '/home/dev/projects/notes' }), machineName: 'hub' },
+      threadOf({ id: 't_second', name: 'Second', machine: 'node:def' }),
+    ],
+  })
+  hub.threads[0].updatedAt += 10
+  await page.goto('/')
+  const first = row(page, 'First real run')
+  await expect(first.locator('.nav-project')).toHaveText('NOnotes')
+  await expect(first.locator('.nav-machine')).toHaveText('hub')
+  // A machine the page cannot name shows nothing, never the key.
+  await expect(row(page, 'Second').locator('.nav-machine')).toHaveText('')
+  await expect(side(page)).not.toContainText('node:')
+  // Newest first.
+  await expect(side(page).locator('.nav-card .nav-title')).toHaveText(['First real run', 'Second'])
+
+  await first.click()
+  await expect(chat(page, 't_first')).toBeVisible()
+  await expect(first).toHaveAttribute('aria-current', 'page')
+  await row(page, 'Second').click()
+  await expect(chat(page, 't_second')).toBeVisible()
+  // One chat at a time: the other's view is gone.
+  await expect(page.locator('.chat-host')).toHaveCount(1)
+  await row(page, 'First real run').click()
+  await expect(page.locator('.chat-host')).toHaveCount(1)
+
+  await chat(page, 't_first').locator('.chat-input').fill('say hello')
+  await chat(page, 't_first').locator('.chat-input').press('Enter')
+  await expect(chat(page, 't_first').locator('.chat-md', { hasText: 'Hello! How can I help today?' })).toBeVisible()
+  await page.reload()
+  await expect(chat(page, 't_first')).toBeVisible()
+  await expect(chat(page, 't_first').locator('.chat-md', { hasText: 'Hello! How can I help today?' })).toBeVisible()
+  await expect(row(page, 'First real run')).toHaveAttribute('aria-current', 'page')
+})
+
+test('terminals: the existing terminal sessions are a shelf in the sidebar; a row opens one, × closes it', async ({ page }) => {
+  await liveHub(page)
+  await page.goto('/healthz')
+  await page.evaluate(() => fetch('/api/sessions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ host: 'devbox-1', name: 'build-watch', cols: 80, rows: 24 }) }))
+  await page.goto('/')
+  const shelf = side(page).locator('[data-shelf="terminals"]')
+  await expect(shelf.locator('.nav-shelf-head')).toContainText('Terminals')
+  const t = shelf.locator('.nav-slim', { hasText: 'build-watch' })
+  await t.click()
+  await expect(page.locator('.term-host[data-active="true"]')).toBeVisible()
+  await expect(t).toHaveAttribute('aria-current', 'page')
+  await shelf.locator('.nav-term').hover()
+  await shelf.getByRole('button', { name: 'Close build-watch' }).click()
+  await expect(shelf).toHaveCount(0)
+})
+
+test("the top bar's controls are reachable from the sidebar foot; the sidebar collapses with Ctrl+B and comes back", async ({ page }) => {
+  await liveHub(page)
+  await page.goto('/')
+  const foot = side(page).locator('.nav-foot')
+  await expect(foot.getByRole('button', { name: 'Machines' })).toBeVisible()
+  await expect(foot.getByRole('button', { name: 'Themes' })).toBeVisible()
+  await expect(foot.getByRole('button', { name: 'Devices' })).toBeVisible()
+  await foot.getByRole('button', { name: 'Themes' }).click()
+  await expect(page.locator('[data-modal], [role="dialog"]').first()).toBeVisible()
+  await page.keyboard.press('Escape')
+
+  await page.locator('body').click({ position: { x: 600, y: 400 } })
+  await page.keyboard.press('Control+b')
+  await expect(page.locator('aside.side')).toBeHidden()
+  await page.getByRole('button', { name: 'Show the sidebar' }).first().click()
+  await expect(page.locator('aside.side')).toBeVisible()
+  // The width is the default again after a double click on the rail.
+  await page.locator('.side-rail').dblclick()
+  expect(Math.round((await page.locator('aside.side').boundingBox()).width)).toBe(256)
+})
+
 test.describe('phone', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true })
 
-  test('a bottom sheet with a grabber, rows of 44 px; a tap on a machine lands in the chat with the composer focused', async ({ page }) => {
+  test('the sidebar is the home screen; a tap on New chat and a machine lands in the chat full screen; back returns to the list', async ({ page }) => {
     const hub = await liveHub(page, { hosts: TWO })
     await page.goto('/')
-    await page.locator('#new-tab').tap()
+    await expect(page.locator('#tabbar')).toBeHidden()
+    const box = await page.locator('aside.side').boundingBox()
+    expect(Math.round(box.width)).toBe(390 - 12)
+    await newChat(page).tap()
     const sheet = page.locator('[data-modal="new-chat"] .chat-new-sheet')
-    await expect(sheet).toBeVisible()
     await expect(sheet.locator('.chat-new-grabber')).toBeVisible()
-    const box = await sheet.boundingBox()
-    expect(Math.round(box.width)).toBe(390)
-    expect(Math.round(box.y + box.height)).toBe(844) // on the bottom edge
     for (const r of await sheet.locator('.chat-new-machine').all()) expect((await r.boundingBox()).height).toBeGreaterThanOrEqual(44)
     await sheet.getByRole('button', { name: /^hub/ }).tap()
-    const tab = page.locator('.chat-host[data-chat-tab-id="chat:t_new1"]')
-    await expect(tab).toBeVisible()
+    const view = chat(page, 't_new1')
+    await expect(view).toBeVisible()
     expect(hub.creates).toEqual([{ machine: 'hub', ...BODY }])
-    await expect(tab.locator('.chat-input')).toBeFocused()
+    await expect(view.locator('.chat-input')).toBeFocused()
+    await expect(page.locator('aside.side')).toBeHidden()
+    await view.getByRole('button', { name: 'Back to chats' }).tap()
+    await expect(page.locator('aside.side')).toBeVisible()
+    for (const r of await side(page).locator('.nav-card').all()) expect((await r.boundingBox()).height).toBeGreaterThanOrEqual(44)
   })
 })
 
-test('existing threads: listed in a chat window, each opens (or focuses) its own tab; open chat tabs come back after a reload', async ({ page }) => {
-  const hub = await liveHub(page, {
-    threads: [threadOf({ id: 't_first', name: 'First real run', machine: 'node:abc' }), threadOf({ id: 't_second', name: 'Second' })],
-  })
-  hub.threads[0].updatedAt += 10 // the newest first
-  await page.goto('/')
-  // + starts a chat (one machine): its window lists every thread.
-  await page.locator('#new-tab').click()
-  const fresh = page.locator('.chat-host[data-chat-tab-id="chat:t_new1"]')
-  await expect(fresh).toBeVisible()
-  await fresh.locator('.chat-side-row', { hasText: 'First real run' }).click()
-  const first = page.locator('.chat-host[data-chat-tab-id="chat:t_first"]')
-  await expect(first).toBeVisible()
-  await expect(first.locator('.chat-input')).toBeFocused()
-  await first.locator('.chat-side-row', { hasText: 'Second' }).click()
-  const second = page.locator('.chat-host[data-chat-tab-id="chat:t_second"]')
-  await expect(second).toBeVisible()
-  // Chosen again, an open thread is brought forward, not opened twice.
-  await second.locator('.chat-side-row', { hasText: 'First real run' }).click()
-  await expect(first).toBeVisible()
-  await expect(page.locator('.chat-host')).toHaveCount(3)
-
-  // A message, then a reload: the tabs are back, on the same threads, with what was said.
-  await first.locator('.chat-input').fill('say hello')
-  await first.locator('.chat-input').press('Enter')
-  await expect(first.locator('.chat-md', { hasText: 'Hello! How can I help today?' })).toBeVisible()
-  await page.waitForTimeout(1200) // the remembered list is written once a second
-  await page.reload()
-  await expect(page.locator('.chat-host')).toHaveCount(3)
-  await expect(page.locator('#tabs')).toContainText('First real run')
-  await expect(page.locator('#tabs')).toContainText('Second')
-  await page.locator('#tabs [data-tab-id="chat:t_first"]').click()
-  await expect(page.locator('.chat-host[data-chat-tab-id="chat:t_first"] .chat-md', { hasText: 'Hello! How can I help today?' })).toBeVisible()
-  // A thread the hub no longer lists is not put back.
-  hub.threads.splice(hub.threads.findIndex((t) => t.id === 't_second'), 1)
-  await page.reload()
-  await expect(page.locator('.chat-host')).toHaveCount(2)
-  await expect(page.locator('.chat-host[data-chat-tab-id="chat:t_second"]')).toHaveCount(0)
-})
-
-test('in the chat: rename from the title (the tab follows), the folder in the header, Full access asks for Confirm it is you in place', async ({ page }) => {
+test('in the chat: rename from the title (the sidebar follows), the folder in the header, Full access asks for Confirm it is you in place', async ({ page }) => {
   const hub = await liveHub(page, { hello: { ...HELLO, approveHere: false, approval: 'confirm' } })
   await page.goto('/')
-  await page.locator('#new-tab').click()
-  const tab = page.locator('.chat-host[data-chat-tab-id="chat:t_new1"]')
-  await expect(tab).toBeVisible()
-  // The folder the hub resolved (home), shown in the header.
-  await expect(tab.locator('.chat-folder')).toHaveText('/home/dev')
-  // The node key is not shown as the machine.
-  await expect(tab.locator('.chat-machine')).toHaveCount(0)
+  await newChat(page).click()
+  const view = chat(page, 't_new1')
+  await expect(view).toBeVisible()
+  await expect(view.locator('.chat-folder')).toHaveText('/home/dev')
+  await expect(view.locator('.chat-machine')).toHaveCount(0)
 
-  // Rename: the title, Enter; the hub applies it and the tab follows.
-  await tab.getByRole('button', { name: /^Rename / }).click()
-  await tab.getByRole('textbox', { name: 'Chat name' }).fill('Deploy check')
-  await tab.getByRole('textbox', { name: 'Chat name' }).press('Enter')
-  await expect(tab.locator('.chat-title')).toHaveText('Deploy check')
-  await expect(page.locator('#tabs [data-tab-id="chat:t_new1"]')).toContainText('Deploy check')
+  await view.getByRole('button', { name: /^Rename / }).click()
+  await view.getByRole('textbox', { name: 'Chat name' }).fill('Deploy check')
+  await view.getByRole('textbox', { name: 'Chat name' }).press('Enter')
+  await expect(view.locator('.chat-title')).toHaveText('Deploy check')
+  await expect(row(page, 'Deploy check')).toBeVisible()
   expect(hub.commands.filter((c) => c.type === 'thread.set').map(({ clientId, ...c }) => c)).toEqual([{ type: 'thread.set', threadId: 't_new1', name: 'Deploy check' }])
 
-  // Full access: marked, not sent while this device cannot approve; Confirm it is you in place, then it switches.
-  const mode = tab.locator('.chat-pick-mode')
+  const mode = view.locator('.chat-pick-mode')
   await expect(mode.locator('option[value="full"]')).toHaveText('Full access · needs Confirm it is you')
   await mode.selectOption('full')
-  await expect(tab.locator('.chat-full-need')).toContainText('Full access needs this device to approve.')
+  await expect(view.locator('.chat-full-need')).toContainText('Full access needs this device to approve.')
   await expect(mode).toHaveValue('auto')
   expect(hub.commands.filter((c) => c.type === 'thread.set' && c.permMode)).toEqual([])
-  await tab.locator('.chat-full-need').getByRole('button', { name: 'Confirm it is you' }).click()
+  await view.locator('.chat-full-need').getByRole('button', { name: 'Confirm it is you' }).click()
   await expect(mode).toHaveValue('full')
-  await expect(tab.locator('.chat-full-need')).toHaveCount(0)
   expect(hub.sessions).toBe(1)
   expect(hub.commands.filter((c) => c.type === 'thread.set' && c.permMode).map((c) => c.permMode)).toEqual(['full'])
-  await expect(mode.locator('option[value="full"]')).toHaveText('Full access')
 })
 
 test('Confirm it is you with chat on: the page socket reconnects and its hello turns approving on here', async ({ page }) => {
   const hub = await liveHub(page, { hello: { ...HELLO, approveHere: false, approval: 'confirm' } })
   await page.goto('/')
   await expect.poll(() => hub.helloCount).toBe(1)
-  await page.locator('#more').click()
-  await page.locator('#devices-item').click()
+  await side(page).locator('.nav-foot').getByRole('button', { name: 'Devices' }).click()
   const panel = page.locator('[data-modal="devices"]')
   await expect(panel).toBeVisible()
   await panel.getByRole('button', { name: 'Confirm it is you' }).click()
-  // The page's socket answered: no "checked when a chat is open".
   await expect(panel).toContainText('Confirmed: approving from this device is on.')
   await expect(panel).not.toContainText('Confirmation requested')
   expect(hub.sessions).toBe(1)

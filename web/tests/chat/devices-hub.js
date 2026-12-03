@@ -57,8 +57,14 @@ export async function fakeHub(page, { worker = false, devices = [], enrolAnswer 
 }
 
 export async function openFromMenu(page) {
-  await page.locator('#more').click()
-  await page.locator('#devices-item').click()
+  // With chat on, the page's controls are in the sidebar's foot (no top bar).
+  const foot = page.locator('#side .nav-foot')
+  await foot.waitFor({ timeout: 5000 }).catch(() => {})
+  if (await foot.count()) await foot.getByRole('button', { name: 'Devices' }).click()
+  else {
+    await page.locator('#more').click()
+    await page.locator('#devices-item').click()
+  }
   await expect(page.locator('[data-modal="devices"]')).toBeVisible()
 }
 

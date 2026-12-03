@@ -9,7 +9,7 @@ export const HELLO = { commandStatus: true, planMode: false, steer: false, queue
 const T0 = 1764655200000
 
 export function threadOf({ id, name = '', machine = 'hub', cwd = '/home/dev/projects/demo', model = 'default', permMode = 'auto', status = 'idle', lastSeq = 0 }) {
-  return { id, owner: 'owner@example.com', name, title: name ? '' : 'New thread', machine, sshUser: 'dev', cwd, branch: '', agent: 'claude', model, permMode, nativeOpened: true, status, lastSeq, createdAt: T0, updatedAt: T0 }
+  return { id, owner: 'owner@example.com', name, title: '', machine, sshUser: 'dev', cwd, branch: '', agent: 'claude', model, permMode, nativeOpened: true, status, lastSeq, createdAt: T0, updatedAt: T0 }
 }
 
 /**
