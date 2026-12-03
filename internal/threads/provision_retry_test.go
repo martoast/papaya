@@ -14,6 +14,7 @@ import (
 
 	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/runner"
+	"github.com/martoast/papaya/internal/store"
 )
 
 // ---- a runner whose agent cannot be started ----
@@ -250,11 +251,17 @@ func TestStartFailureBacksOffAndFailsTheRun(t *testing.T) {
 	if n := itemEvents(h, th.ID, note.ID); n != 2 {
 		t.Fatalf("the notice was announced %d times, want 2", n)
 	}
-	for _, r := range h.outbox(th.ID) {
-		if r.State == "pending" {
-			t.Fatalf("a row still pending after the run failed: %+v", r)
+	// The failed run's turn is settled when the actor next looks at the
+	// outbox, right after the run's batch (connect: a row of an ended run
+	// starts no agent): the queue is not left holding it.
+	waitFor(t, "the failed run's turn settled", func() bool {
+		for _, r := range h.outbox(th.ID) {
+			if r.State == store.OutboxPending {
+				return false
+			}
 		}
-	}
+		return true
+	})
 
 	// Fixed on the machine: the next message starts the agent and completes.
 	fr.setStartErr(nil)
