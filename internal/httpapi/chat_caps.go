@@ -59,8 +59,11 @@ const (
 	// completes or stays pending as designed: the switch gates new requests
 	// only, and the operator's `papaya chat-thread forget` still works.
 	// ChatOptions.DeleteThread (PAPAYA_CHAT_DELETE=1 or 0) overrides it
-	// either way.
-	pilotDeleteThread = false
+	// either way. On: the reviewer's blocking finding on deletion
+	// (reviews/release-0.4b-5a7aa16.md, a missing runner executable taken
+	// as proof that its agent stopped) is closed in threads/delete.go and
+	// cmd/papaya-runner remove; PAPAYA_CHAT_DELETE=0 is the fallback.
+	pilotDeleteThread = true
 )
 
 // Refusals of the single-person pilot.
