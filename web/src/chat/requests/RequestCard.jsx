@@ -206,23 +206,9 @@ export function RequestControls({ ui, request, takeDraft, approval = null, sessi
 /** The card in the timeline for an approval, plan or question item. */
 const selectPinned = (s, t) => s.selectPendingRequest(t)
 
-// On a phone the request waiting for an answer is answered in the card pinned
-// above the composer (RequestBanner); in the timeline it is one line that
-// brings that card into view, not a second full card.
-const WAITING_WORDS = { approval: 'Waiting for approval', question: 'Waiting for your answer', plan: 'Plan waiting for review' }
-function jumpToPinned(from) {
-  const host = from.closest('.chat-host') ?? from.closest('.chat') ?? document
-  const banner = host.querySelector('.chat-banner-request')
-  if (!banner) return
-  banner.scrollIntoView({ block: 'nearest' })
-  const target = [...banner.querySelectorAll('button, [tabindex]')].find((b) => !b.disabled)
-  if (target) target.focus({ preventScroll: true })
-  else {
-    banner.tabIndex = -1
-    banner.focus({ preventScroll: true })
-  }
-}
-
+// On a phone the request waiting for an answer is answered only in the card
+// pinned above the composer (RequestBanner); the timeline keeps the work row
+// that asked, not a second card (T3, 18-mobile 18.6).
 export function RequestCard({ entry, ctx }) {
   const p = entry.payload ?? {}
   const request = useRequest(ctx.store, ctx.threadId, p.requestId)
@@ -235,14 +221,6 @@ export function RequestCard({ entry, ctx }) {
   // This request is the one pinned above the composer (answered there on a phone).
   const pinned = pending && !!request && !!ui && request === pinnedRequest
   return (
-    <>
-      {pinned ? (
-        <button type="button" class="chat-req-jump" onClick={(e) => jumpToPinned(e.currentTarget)}>
-          <span class="chat-req-jump-dot" aria-hidden="true" />
-          <span>{WAITING_WORDS[kind] ?? 'Waiting for you'}</span>
-          {kind === 'approval' && p.title ? <span class="chat-req-jump-what">· {str(p.title)}</span> : null}
-        </button>
-      ) : null}
     <div class={`chat-card chat-${kind}`} data-pending={pending ? 'true' : undefined} data-pinned={pinned ? 'true' : undefined} data-request-status={request?.status}>
       {kind === 'plan' ? (
         <>
@@ -280,7 +258,6 @@ export function RequestCard({ entry, ctx }) {
         </p>
       )}
     </div>
-    </>
   )
 }
 
@@ -308,11 +285,17 @@ export function RequestBanner({ store, threadId, ui, takeDraft, approval = null,
   const p = request.payload ?? {}
   const title =
     request.kind === 'question' ? 'The agent asks' : request.kind === 'plan' ? 'The plan is ready' : str(p.title) || 'Needs approval'
+  // T3's card (18-mobile 18.6): the eyebrow, the kind in bold, the detail (its
+  // head and tail when long, in a box that scrolls), the reason in amber.
+  const eyebrow = request.kind === 'question' ? 'Input needed' : request.kind === 'plan' ? 'Plan ready' : 'Approval needed'
+  const isApproval = request.kind !== 'question' && request.kind !== 'plan'
   return (
     <div class="chat-banner chat-banner-request" role="alert" data-kind={request.kind}>
       <div class="chat-banner-request-body">
+        <p class="chat-card-eyebrow">{eyebrow}</p>
         <p class="chat-card-title">{title}</p>
-        {request.kind !== 'question' && request.kind !== 'plan' && p.detail ? <p class="chat-banner-detail chat-inline-code">{str(p.detail).split('\n')[0]}</p> : null}
+        {isApproval && p.detail ? <pre class="chat-banner-detail chat-code">{str(p.detail)}</pre> : null}
+        {isApproval && p.reason ? <p class="chat-banner-reason">{str(p.reason)}</p> : null}
         <RequestControls ui={ui} request={request} takeDraft={takeDraft} approval={approval} session={session} />
         <AnswerState ui={ui} request={request} />
       </div>

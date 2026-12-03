@@ -510,7 +510,7 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
   const permMode = picking.permMode ?? thread?.permMode ?? 'supervised'
   const groups = modelGroups(caps?.models ?? [], thread?.model ?? '', caps?.providers ?? null)
   const provider = currentProvider(caps?.models ?? [], model, caps?.providers ?? null)
-  const modelLabel = model ? groups.flatMap((g) => g.models).find((m) => m.id === model)?.label || modelName(model) : 'Default'
+  const modelLabel = model && model !== 'default' ? groups.flatMap((g) => g.models).find((m) => m.id === model)?.label || modelName(model) : 'Default'
   const stopping = stop !== null || status === 'stopping'
   const name = thread ? chatTitle(thread) : 'New chat'
 
@@ -695,14 +695,21 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
               {!active || text.trim() ? (
                 <button
                   type="submit"
-                  class={answerable ? 'chat-btn chat-btn-primary' : 'chat-btn chat-btn-primary chat-send-circle'}
+                  class={answerable ? 'chat-btn chat-btn-primary chat-send-answer' : 'chat-btn chat-btn-primary chat-send-circle'}
+                  aria-label={answerable ? primary : undefined}
                   disabled={!text.trim() || closed !== null}
                   data-tip={answerable ? `${primary}, with what you typed` : active ? 'Queue: sent when the agent finishes' : 'Send'}
                   data-tip-key="send"
                   onPointerDown={keepFocus}
                 >
                   {answerable ? (
-                    primary
+                    <>
+                      {/* Desktop: the word; a phone: the arrow (T3: the placeholder says it declines). */}
+                      <span class="chat-send-word">{primary}</span>
+                      <span class="chat-send-arrow" aria-hidden="true">
+                        <SendArrowIcon />
+                      </span>
+                    </>
                   ) : (
                     <>
                       <SendArrowIcon />

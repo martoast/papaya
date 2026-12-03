@@ -390,6 +390,37 @@
   .chat .chat-composer .chat-send-circle {
     color: #1c1206;
   }
+  /* A reply to a waiting request: the same round arrow (the placeholder says
+     it declines and redirects). */
+  .chat .chat-composer .chat-send-answer {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    position: relative;
+    isolation: isolate;
+    color: #1c1206;
+  }
+  .chat .chat-composer .chat-send-answer::before {
+    content: '';
+    position: absolute;
+    inset: 7px;
+    z-index: -1;
+    border-radius: 50%;
+    background: var(--color-accent, #ff9447);
+  }
+  .chat .chat-composer .chat-send-answer .chat-send-word {
+    display: none;
+  }
+  .chat .chat-composer .chat-send-answer .chat-send-arrow {
+    display: inline-flex;
+  }
+}
+.chat .chat-send-arrow {
+  display: none;
 }
 
 /* The keyboard up on a phone (keypad.js pins the page to the visible
