@@ -377,3 +377,83 @@ body[data-side='closed'] .chat .chat-header[data-phone='true'],
     animation: none;
   }
 }
+
+/* The phone chat page's header, as T3's (18-mobile 18.4, audit D1): a glass
+   bar; Back in its own glass circle; the title bold on one line with
+   "project · machine" (or the connection's state) under it; the actions in
+   one glass capsule at the right; no status dot (the list and the subtitle
+   say the state). */
+@media (max-width: 767px) {
+  .chat .chat-header[data-phone='true'] {
+    gap: 10px;
+    min-height: 56px;
+    height: auto;
+    padding: 6px 12px;
+    border-bottom: 0;
+    background: rgb(12 13 17 / 0.72);
+    -webkit-backdrop-filter: blur(24px) saturate(1.4);
+    backdrop-filter: blur(24px) saturate(1.4);
+    box-shadow: 0 1px 0 rgb(255 255 255 / 0.06);
+  }
+  .chat .chat-header[data-phone='true'] .chat-back {
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: rgb(255 255 255 / 0.08);
+    box-shadow: inset 0 0.5px 0 rgb(255 255 255 / 0.14);
+  }
+  .chat .chat-header[data-phone='true'] .chat-back .chat-sr + *,
+  .chat .chat-header[data-phone='true'] .chat-back > span:not(.chat-sr) {
+    display: none;
+  }
+  .chat .chat-header[data-phone='true'] .chat-head-ident,
+  .chat .chat-header[data-phone='true'] .chat-head-crumb {
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+  }
+  .chat .chat-header[data-phone='true'] .chat-title {
+    display: block;
+    min-width: 0;
+  }
+  .chat .chat-header[data-phone='true'] .chat-title-btn {
+    display: block;
+    width: 100%;
+    text-align: left;
+  }
+  .chat .chat-header[data-phone='true'] .chat-title,
+  .chat .chat-header[data-phone='true'] .chat-title-btn {
+    max-width: 100%;
+    overflow: hidden;
+    font-size: 17px;
+    font-weight: 700;
+    line-height: 22px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .chat .chat-header[data-phone='true'] .chat-head-sub {
+    font-size: 12px;
+    line-height: 16px;
+  }
+  .chat .chat-header[data-phone='true'] .chat-head-sub[data-state='true'] {
+    color: var(--chat-status-waiting, #d29922);
+  }
+  .chat .chat-header[data-phone='true'] .chat-status {
+    display: none;
+  }
+  .chat .chat-header[data-phone='true'] .chat-head-actions {
+    flex-shrink: 0;
+    padding: 0 2px;
+    border: 0;
+    border-radius: 22px;
+    background: rgb(255 255 255 / 0.08);
+    box-shadow: inset 0 0.5px 0 rgb(255 255 255 / 0.14);
+  }
+}

@@ -26,10 +26,12 @@ test('shortFolder collapses /home/<user> and /Users/<user> to ~', () => {
   assert.equal(shortFolder(''), '')
 })
 
-test('phoneSubtitle joins machine and shortened folder with middle dot', () => {
-  assert.equal(phoneSubtitle('harbor', '/home/alice/app'), 'harbor · ~/app')
+test('phoneSubtitle is T3\'s "project · machine": the folder\'s last part, then the machine', () => {
+  assert.equal(phoneSubtitle('harbor', '/home/alice/app'), 'app · harbor')
+  assert.equal(phoneSubtitle('harbor', '/home/alice/projects/harbor-api'), 'harbor-api · harbor')
+  assert.equal(phoneSubtitle('harbor', '/home/alice'), '~ · harbor')
   assert.equal(phoneSubtitle('harbor', ''), 'harbor')
-  assert.equal(phoneSubtitle('node:n1', '/home/alice/app'), '~/app')
+  assert.equal(phoneSubtitle('node:n1', '/home/alice/app'), 'app')
   assert.equal(phoneSubtitle('', ''), '')
 })
 
