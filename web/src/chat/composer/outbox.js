@@ -190,7 +190,8 @@ export function createOutbox({ socket, store, onRefused, storage = safeStorage()
 
   const dispatch = (entry) => {
     const { threadId, clientId } = entry
-    socket.send({ type: 'message.send', clientId, threadId, text: entry.text, mode: 'auto' }).then(
+    const ids = (entry.attachments ?? []).map((r) => r.id).filter(Boolean)
+    socket.send({ type: 'message.send', clientId, threadId, text: entry.text, mode: 'auto', ...(ids.length ? { attachments: ids } : {}) }).then(
       (ack) => settleWith(entry, ack),
       (err) => {
         if (!find(clientId)) return
@@ -221,10 +222,10 @@ export function createOutbox({ socket, store, onRefused, storage = safeStorage()
 
   return {
     /** Sends a message; returns its entry (null for a closed thread). */
-    send(threadId, text) {
+    send(threadId, text, attachments = []) {
       if (store.selectThreadState(threadId)?.closed) return null
       const before = new Set(store.selectTimeline(threadId).filter((x) => x.type === 'user_message').map((x) => x.id))
-      const entry = { clientId: newClientId(), threadId, text, status: 'sending', itemId: null, at: now(), before }
+      const entry = { clientId: newClientId(), threadId, text, attachments, status: 'sending', itemId: null, at: now(), before }
       replace(threadId, [...list(threadId), entry])
       dispatch(entry)
       return entry

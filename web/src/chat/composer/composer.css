@@ -531,3 +531,160 @@
     animation: none;
   }
 }
+
+/* Attach while the hub has it switched off: muted, but a tap explains why. */
+.chat .chat-comp-attach[data-off='true'] {
+  opacity: 0.45;
+}
+
+/* Attachments in the composer (T3): a strip of tiles above the field, each a
+   thumbnail or the file's extension, a percentage while it uploads, ↻ when
+   it failed, × to remove; 64 px (72 on a phone). */
+.chat .chat-attach-strip {
+  display: flex;
+  gap: 8px;
+  margin: 0;
+  padding: 10px 10px 0;
+  list-style: none;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+.chat .chat-attach-tile {
+  position: relative;
+  flex-shrink: 0;
+  width: 64px;
+  height: 64px;
+  border-radius: 12px;
+  overflow: hidden;
+  background: rgb(255 255 255 / 0.07);
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.1);
+}
+.chat .chat-attach-tile[data-status='failed'] {
+  box-shadow: inset 0 0 0 1.5px var(--chat-status-failed, #f85149);
+}
+.chat .chat-attach-thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.chat .chat-attach-file {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  color: var(--chat-text-muted);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+.chat .chat-attach-progress,
+.chat .chat-attach-retry {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  border: 0;
+  background: rgb(0 0 0 / 0.45);
+  color: #fff;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.chat .chat-attach-retry {
+  /* A round target in the middle, above the × hit area (which reaches it on a small tile). */
+  inset: auto;
+  top: 50%;
+  left: 50%;
+  z-index: 1;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  background: rgb(0 0 0 / 0.6);
+  font-size: 20px;
+  cursor: pointer;
+}
+.chat .chat-attach-tile[data-status='failed'] {
+  box-shadow: inset 0 0 0 2px var(--color-state-err, #ff5f56);
+}
+.chat .chat-attach-remove {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgb(0 0 0 / 0.6);
+  color: #fff;
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+/* A larger target than it looks, on touch. */
+.chat .chat-attach-remove::after {
+  content: '';
+  position: absolute;
+  inset: -11px;
+}
+.chat .chat-attach-waiting {
+  margin: 6px 12px 0;
+}
+.chat[data-dropping='true'] .chat-composer {
+  box-shadow: 0 0 0 2px var(--color-accent, #ff9447);
+}
+@media (max-width: 767px) {
+  .chat .chat-attach-tile {
+    width: 72px;
+    height: 72px;
+    border-radius: 16px;
+  }
+  .chat .chat-composer .chat-attach-strip,
+  .chat .chat-composer .chat-attach-waiting {
+    grid-column: 1 / -1;
+    grid-row: 1;
+  }
+  .chat .chat-composer:has(.chat-attach-strip) .chat-input {
+    grid-row: 2;
+  }
+  .chat .chat-composer:has(.chat-attach-strip) .chat-composer-left,
+  .chat .chat-composer:has(.chat-attach-strip) .chat-composer-right {
+    grid-row: 2;
+  }
+  .chat .chat-composer[data-expanded='true']:has(.chat-attach-strip) .chat-input {
+    grid-row: 2;
+  }
+  .chat .chat-composer[data-expanded='true']:has(.chat-attach-strip) .chat-composer-left,
+  .chat .chat-composer[data-expanded='true']:has(.chat-attach-strip) .chat-composer-right {
+    grid-row: 4;
+  }
+}
+/* A failed tile that cannot be retried (a file while files are off, a refused image): its reason on hover/tap. */
+.chat .chat-attach-why {
+  position: absolute;
+  left: 4px;
+  bottom: 4px;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--color-state-err, #ff5f56);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+}
+.chat .chat-attach-note {
+  position: absolute;
+  inset: auto 0 0;
+  padding: 2px 3px;
+  background: rgb(0 0 0 / 0.6);
+  color: #fff;
+  font-size: 9.5px;
+  line-height: 1.15;
+  text-align: center;
+}

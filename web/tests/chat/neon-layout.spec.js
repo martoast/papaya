@@ -36,10 +36,13 @@ test('desktop 1280x800: header, overflow menu, composer, and timeline', async ({
     await expect(more).toBeFocused()
   }
 
-  // Attach button disabled until attachments capability is granted.
-  const attach = page.getByRole('button', { name: 'Attach file' })
+  // Attach is muted until the hub switches attachments on; a tap says why.
+  const attach = page.getByRole('button', { name: /^Attach file/ })
   if (await attach.count()) {
-    await expect(attach).toBeDisabled()
+    await expect(attach).toHaveAttribute('data-off', 'true')
+    await attach.click()
+    await expect(page.locator('.chat-banner-error')).toContainText('Attaching files to a chat is not switched on yet')
+    await page.locator('.chat-banner-error .chat-banner-close').click()
   }
 
   // Folded "Worked for" timeline view.

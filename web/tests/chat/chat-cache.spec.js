@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { liveHub, threadOf } from './live-hub.js'
+import { liveHub, threadOf, HELLO } from './live-hub.js'
 
 // A chat's last settled state kept in this browser (threadCache.js): a cold
 // launch paints the chat that was shown from its copy before the hub answers;
@@ -96,10 +96,28 @@ test('Settings: Clear saved chats on this device', async ({ page }) => {
   await expect.poll(() => cached(page).then((r) => !!r), { timeout: 4000 }).toBe(false)
 })
 
-test('another login on this browser: the copies go', async ({ page }) => {
+test('another login on this browser (the hello says so): the copies go', async ({ page }) => {
   await savedAlpha(page)
   await page.unrouteAll({ behavior: 'ignoreErrors' })
-  await liveHub(page, { threads: [{ ...threads()[0], owner: 'someone.else@example.com' }] })
+  await liveHub(page, { threads: threads(), hello: { ...HELLO, login: 'someone.else@example.com' } })
+  await page.reload()
+  await expect.poll(() => cached(page).then((r) => !!r), { timeout: 6000 }).toBe(false)
+})
+
+test('a paused hello (login empty) clears nothing, whoever the threads name', async ({ page }) => {
+  await savedAlpha(page)
+  await page.unrouteAll({ behavior: 'ignoreErrors' })
+  await liveHub(page, { threads: [{ ...threads()[0], owner: 'someone.else@example.com' }], hello: { ...HELLO, login: '', nodeRole: '', approval: 'paused' } })
+  await page.reload()
+  await page.waitForTimeout(1500)
+  expect(await cached(page).then((r) => !!r)).toBe(true)
+})
+
+test('an older hub (no login in the hello): another owner of the threads clears the copies', async ({ page }) => {
+  await savedAlpha(page)
+  await page.unrouteAll({ behavior: 'ignoreErrors' })
+  const { login: _l, nodeRole: _r, ...older } = HELLO
+  await liveHub(page, { threads: [{ ...threads()[0], owner: 'someone.else@example.com' }], hello: older })
   await page.reload()
   await expect.poll(() => cached(page).then((r) => !!r), { timeout: 6000 }).toBe(false)
 })
