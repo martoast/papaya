@@ -71,7 +71,14 @@ type Thread struct {
 	Name    string `json:"name,omitempty"`  // set = a named agent, addressable by others
 	Title   string `json:"title,omitempty"` // generated
 	Machine string `json:"machine"`
-	SSHUser string `json:"sshUser"`
+	// MachineName is the machine's display name as configured on the hub,
+	// for the sidebar. Machine stays the verified identity key and is what
+	// the thread runs on; this is only ever shown. It is resolved when the
+	// thread is created and refreshed when the machine is renamed or
+	// verified again; a machine no longer configured keeps the last name
+	// known. Empty when the hub never knew one.
+	MachineName string `json:"machineName,omitempty"`
+	SSHUser     string `json:"sshUser"`
 
 	Cwd          string `json:"cwd"`
 	WorktreePath string `json:"worktreePath,omitempty"`
@@ -97,6 +104,18 @@ type Thread struct {
 	LimitResetAt     int64        `json:"limitResetAt,omitempty"`
 	Offline          bool         `json:"offline,omitempty"` // machine unreachable; Status keeps its last value
 
+	// ActiveRunStartedAt is when the active run began running (its
+	// Run.StartedAt: the agent took it up, not when it was queued), so the
+	// sidebar can count "Working 2m 14s" itself. 0 while no run is active
+	// or the active one has not begun running yet.
+	ActiveRunStartedAt int64 `json:"activeRunStartedAt,omitempty"`
+	// LastRunStatus and LastRunEndedAt describe the most recently finished
+	// run (completed, interrupted, failed or cancelled; Run.CompletedAt),
+	// so the sidebar can show "Done" only for a run that completed, and
+	// "Failed". Empty and 0 until a run has finished.
+	LastRunStatus  RunStatus `json:"lastRunStatus,omitempty"`
+	LastRunEndedAt int64     `json:"lastRunEndedAt,omitempty"`
+
 	LastSeq   int64 `json:"lastSeq"`
 	RunnerSeq int64 `json:"-"`
 	// AttachGen is the last writer generation given to the runner. Stored, so
@@ -106,13 +125,19 @@ type Thread struct {
 	// runner that answers with another log id has lost or replaced the log,
 	// and its sequence numbers mean nothing against the stored ones.
 	RunnerLogID string `json:"-"`
+	// RunnerProc is the agent process the applied runner log last showed
+	// running ("" when none). Stored, never announced: after a hub restart
+	// it tells which idle threads may still hold an agent process, so they
+	// are reattached and idle-closed (threads/idle.go).
+	RunnerProc string `json:"-"`
 
 	ContextTokens int `json:"contextTokens,omitempty"`
 	ContextWindow int `json:"contextWindow,omitempty"`
 
 	ParentThreadID string `json:"parentThreadId,omitempty"`
 	LastLine       string `json:"lastLine,omitempty"` // newest visible text, for the sidebar
-	QueuedCount    int    `json:"queuedCount,omitempty"`
+	// QueuedCount is how many runs wait behind the active one.
+	QueuedCount int `json:"queuedCount,omitempty"`
 
 	PinnedAt   int64 `json:"pinnedAt,omitempty"`
 	SettledAt  int64 `json:"settledAt,omitempty"`
