@@ -31,3 +31,5 @@ Wiring `3da36e0` closes the two wiring findings above and is accepted for merge.
 ## Assembled release
 
 [Release `f868998`](release-0.4-f868998.md) needs changes before the main switch. Its integrated runner launch uses the accepted lease. Keep attachments, destructive deletion and linked terminals disabled at the hub on the replacement SHA, and walk that exact image with ordinary terminal fallback.
+
+[Release `5a7aa16`](release-0.4b-5a7aa16.md) excludes attachments and defaults linked terminals off. Hold deletion server-side and in the UI unless the runner-absence confirmation defect is fixed. Verify the linked-terminal override is off, and keep the exact-image walkthrough, effective account check and rollback rehearsal.

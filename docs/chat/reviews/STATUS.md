@@ -197,3 +197,5 @@ The [sidebar status contract and desktop/phone journey](interface-inventory.md#s
 [B12 attachments `e86967a`](chat-core-b12-e86967a.md) needs changes. Keep it out of the switch pending runner lease integration, a revocation boundary for the attachment bytes, and live HTTP authorization and cache fixes.
 
 [Release `f868998`](release-0.4-f868998.md) needs changes for the main switch. Attachments, deletion and linked terminal remain held on the integrated tree. Browser walkthrough evidence was pending at review time.
+
+[Release `5a7aa16`](release-0.4b-5a7aa16.md) closes deletion's owner and marker authorization findings. Keep deletion off for the main switch until a missing runner executable or uninspectable state cannot authorize removal of live runner state. B12 is excluded and linked terminal defaults off.
