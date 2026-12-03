@@ -187,3 +187,5 @@ The [interface inventory and journey gate](interface-inventory.md) is ready. Pro
 The interface inventory uses the source-backed layout checklist at `f5b3fc8`. Machine labels go on desktop line 3 and phone line 2. The linked terminal is a desktop bottom drawer and a full-screen phone page.
 
 The [sidebar status contract and desktop/phone journey](interface-inventory.md#sidebar-status-contract) are now part of the navigation review gate. Unopened rows need authoritative completion, delivery and readiness signals before showing those states.
+
+[Main-instance switch review](switch-tonight.md) records the current holds on wiring `d039b30` and linked terminal `cb3eed8`, verification of effective single-person access, rollback, and the release-branch walkthrough.
