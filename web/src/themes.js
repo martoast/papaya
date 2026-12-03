@@ -371,6 +371,19 @@ async function load({ animate = false } = {}) {
   window.dispatchEvent(new Event('papaya:theme'))
 }
 
+// useOwnerTheme sets the owner's theme (the one every tab without its own
+// follows) and wears it at once, without the reveal (the phone's theme sheet).
+export async function useOwnerTheme(name) {
+  const res = await fetch('/api/themes/active', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name }),
+  })
+  if (!res.ok) throw new Error(`could not use ${name}: ${res.status}`)
+  await load({ animate: false })
+}
+
 function listen() {
   if (!('EventSource' in window)) return
   const es = new EventSource('/api/events')

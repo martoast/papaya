@@ -19,6 +19,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { buildNav, elapsed } from './navModel.js'
 import { useShell, useTick, useUnread, useConnectionPhase, STATUS_ICON, KIND, BASE_TITLE } from './PageSidebar.jsx'
 import { dragState, release, ACTION_W } from './swipeModel.js'
+import { openThemeSheet } from '../sheet/ThemeSheet.jsx'
 
 const LONG_PRESS_MS = 500
 const TAB_KEY = 'papaya.phone.tab'
@@ -592,7 +593,7 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
         <ul class="ph-group">
           {settings.map((m) => (
             <li key={m.id}>
-              <button type="button" class="ph-setting" data-menu={m.id} onClick={m.onSelect}>
+              <button type="button" class="ph-setting" data-menu={m.id} onClick={m.id === 'themes' ? openThemeSheet : m.onSelect}>
                 <span>{m.id === 'themes' ? 'Appearance' : m.label}</span>
                 {m.dot ? <span class="ph-attention" aria-label="needs attention" /> : null}
                 <span class="ph-setting-chevron" aria-hidden="true">

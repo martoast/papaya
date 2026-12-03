@@ -1,0 +1,79 @@
+/* The phone's theme sheet (ThemeSheet.jsx). */
+.theme-list {
+  margin: 4px 16px 0;
+  padding: 0;
+  list-style: none;
+  border-radius: 12px;
+  overflow: hidden;
+  background: rgb(255 255 255 / 0.05);
+}
+.theme-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 52px;
+  padding: 0 14px;
+  border: 0;
+  border-bottom: 1px solid rgb(255 255 255 / 0.06);
+  background: transparent;
+  color: var(--color-text-hi, #f2f2f7);
+  font: inherit;
+  font-size: 16px;
+  text-align: left;
+}
+.theme-list li:last-child .theme-row {
+  border-bottom: 0;
+}
+.theme-row[aria-checked='true'] {
+  font-weight: 600;
+}
+.theme-swatch {
+  position: relative;
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.14);
+  overflow: hidden;
+}
+.theme-swatch-line {
+  position: absolute;
+  left: 6px;
+  right: 10px;
+  top: 10px;
+  height: 3px;
+  border-radius: 2px;
+  opacity: 0.85;
+}
+.theme-swatch-dot {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+}
+.theme-name {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.theme-kind {
+  color: var(--color-text-lo, #9a9aa6);
+  font-size: 13px;
+  font-weight: 400;
+}
+.theme-check {
+  color: var(--color-accent, #ff9447);
+}
+.theme-loading,
+.theme-error {
+  margin: 8px 16px;
+  color: var(--color-text-lo, #9a9aa6);
+  font-size: 14px;
+}
+.theme-error {
+  color: var(--chat-status-failed, #f85149);
+}
