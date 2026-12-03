@@ -45,6 +45,7 @@ test.describe('desktop', () => {
     await (await chooser).setFiles([png('shot.png'), txt('notes.txt')])
     const shot = view(page).locator('.chat-attach-tile', { hasText: 'shot.png' })
     const notes = view(page).locator('.chat-attach-tile', { hasText: 'notes.txt' })
+    // Both notices at once: the file's and (below) nothing replaces it.
     await expect(shot).toHaveAttribute('data-status', 'ready')
     await expect(notes).toHaveAttribute('data-status', 'failed')
     await expect(notes).toContainText('Not supported yet')
@@ -87,6 +88,7 @@ test.describe('desktop', () => {
     await expect(bad.getByRole('button', { name: /Retry/ })).toHaveCount(0)
     // The reasons in words a finger can read, under the box.
     await expect(view(page).getByRole('alert')).toContainText('bad.png: The image cannot be read.')
+    await expect(view(page).getByRole('alert')).toContainText('flaky.png: Papaya could not be reached')
     await expect(flaky.getByRole('button', { name: /could not be reached/ })).toBeVisible()
     await view(page).locator('.chat-input').fill('with files')
     await view(page).locator('.chat-input').press('Enter')
@@ -267,5 +269,26 @@ test.describe('phone', () => {
     const id = (name) => hub.uploads.find((u) => u.name === name)?.id
     expect(sends(hub)[0].attachments).toEqual([id('one.png'), id('three.png')])
     await expect(view(page).locator('.chat-attach-image')).toHaveCount(2)
+  })
+})
+
+test.describe('undrawable', () => {
+  test.use({ viewport: { width: 1280, height: 820 } })
+  test('an image this browser cannot draw (a HEIC on a desktop) shows its kind, not a broken picture; its reason and a file\'s both stay in the line under the box', async ({ page }) => {
+    await desktop(page)
+    await view(page)
+      .locator('input[type=file]')
+      .setInputFiles([
+        { name: 'IMG_0001.HEIC', mimeType: 'image/heic', buffer: Buffer.from([0, 0, 0, 24, 102, 116, 121, 112, 104, 101, 105, 99]) },
+        txt('notes.txt'),
+      ])
+    const heic = view(page).locator('.chat-attach-tile', { hasText: 'IMG_0001.HEIC' })
+    await expect(heic).toHaveAttribute('data-status', 'failed')
+    await expect(heic.locator('.chat-attach-file')).toBeVisible()
+    await expect(heic.locator('.chat-attach-file')).toHaveText('HEIC')
+    await expect(heic.locator('.chat-attach-thumb')).toBeHidden()
+    const alert = view(page).getByRole('alert')
+    await expect(alert).toContainText('IMG_0001.HEIC: This HEIC photo cannot be converted')
+    await expect(alert).toContainText('Files are not supported yet')
   })
 })

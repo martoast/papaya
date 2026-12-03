@@ -53,7 +53,21 @@ function AttachmentStrip({ items, onRemove, onRetry, onAgain }) {
     <ul class="chat-attach-strip" aria-label="Attachments">
       {items.map((a) => (
         <li key={a.key} class="chat-attach-tile" data-status={a.status} data-kind={a.kind} title={a.error || a.name}>
-          {a.preview ? <img class="chat-attach-thumb" src={a.preview} alt="" /> : <span class="chat-attach-file" aria-hidden="true">{(a.name.split('.').pop() || 'file').slice(0, 4).toUpperCase()}</span>}
+          {a.preview ? (
+            <img
+              class="chat-attach-thumb"
+              src={a.preview}
+              alt=""
+              // A picture this browser cannot draw (a HEIC on a desktop): its kind instead of a broken image.
+              onError={(e) => {
+                e.currentTarget.hidden = true
+                e.currentTarget.nextElementSibling?.removeAttribute('hidden')
+              }}
+            />
+          ) : null}
+          <span class="chat-attach-file" aria-hidden="true" hidden={a.preview ? true : undefined}>
+            {(a.name.split('.').pop() || 'file').slice(0, 4).toUpperCase()}
+          </span>
           <span class="chat-sr">{a.name}</span>
           {a.error === FILES_OFF ? <span class="chat-attach-note">Not supported yet</span> : null}
           {a.status === 'failed' && !a.retryable && a.error !== FILES_OFF ? (
@@ -284,7 +298,8 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
     for (const a of fresh) failedSeen.current.add(a.key)
     // Every one that failed, not only the newest (they settle one after another).
     const failed = attached.filter((a) => a.status === 'failed' && a.error && a.error !== FILES_OFF)
-    setError(failed.map((a) => `${a.name}: ${a.error}`).join(' '))
+    const filesOff = attached.some((a) => a.error === FILES_OFF) ? [FILES_OFF + ' Remove the file to send.'] : []
+    setError([...failed.map((a) => `${a.name}: ${a.error}`), ...filesOff].join(' '))
   }, [attached])
   const [stop, setStop] = useState(null) // { at, force, sent } while a stop is under way
   const [picking, setPicking] = useState({}) // field -> value waiting for its ack

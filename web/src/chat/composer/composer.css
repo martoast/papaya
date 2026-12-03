@@ -707,3 +707,7 @@
   line-height: 1.1;
   cursor: pointer;
 }
+.chat .chat-attach-file[hidden],
+.chat .chat-attach-thumb[hidden] {
+  display: none;
+}
