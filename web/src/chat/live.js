@@ -16,6 +16,7 @@ import { ChatTab } from './tab.js'
 import { chatPage, prefetchThread } from './index.js'
 import { openThemeSheet } from './sheet/ThemeSheet.jsx'
 import * as threadCache from './threadCache.js'
+import { setForeground } from './foreground.js'
 import { NewThread, fetchHosts, startOn } from './sidebar/NewThread.jsx'
 import { lastMachine, machineChoices } from './sidebar/newThread.js'
 import { tabIdFor, sessionFor, recallChatTabs, rememberChatTabs, recentThreads, recallSelected, rememberSelected, rememberThreadMachine, machineNameOf } from './liveState.js'
@@ -80,7 +81,17 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
     if (!nav) return
     document.body.dataset.view = v
     document.body.dataset.main = tabs.active?.kind === 'chat' ? 'chat' : tabs.active ? 'terminal' : ''
+    syncForeground()
   }
+  // The chat in front (foreground.js): the active chat page, unless a phone
+  // shows its home over it. Only it may answer a request (Sol).
+  const phone = globalThis.matchMedia?.('(max-width: 767px)')
+  function syncForeground() {
+    const front = [...(tabs.tabs?.values?.() ?? [])].map((e) => e.tab).find((t) => t?.kind === 'chat' && t.active)
+    const homeOver = !!nav && !!phone?.matches && document.body.dataset.view === 'home'
+    setForeground(front && !homeOver ? front.session.threadId : null)
+  }
+  phone?.addEventListener?.('change', syncForeground)
   // A terminal on a phone has no chat header: a way back to the list.
   if (surface) {
     const back = document.createElement('button')
@@ -112,7 +123,7 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
   tabs.registerKind(
     'chat',
     (session, callbacks) =>
-      attachPending(new ChatTab(session, { ...callbacks, socket, openThread: openById, navOutside: nav, onHome: nav ? () => setView('home') : null, menu: nav ? menu : null, terminals })),
+      attachPending(new ChatTab(session, { ...callbacks, socket, openThread: openById, navOutside: nav, onFront: () => syncForeground(), onHome: nav ? () => setView('home') : null, menu: nav ? menu : null, terminals })),
   )
 
   /** What the main area shows: a thread id or a terminal's id. */
@@ -126,6 +137,8 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
 
   // A chat's last settled state, kept in this browser (threadCache.js): it
   // paints a chat the store has nothing for, then the hub catches it up.
+  // Off for now (Sol): every load deletes what earlier builds kept.
+  if (!threadCache.ENABLED) threadCache.purge()
   let lastScroll = 0
   document.addEventListener('scroll', () => (lastScroll = Date.now()), { capture: true, passive: true })
   const saving = new Map() // threadId -> timer
