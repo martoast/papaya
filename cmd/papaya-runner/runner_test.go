@@ -1852,12 +1852,39 @@ func TestStopWaitsForProcessGroupDescendantsDaemonAndFallback(t *testing.T) {
 		ready := make(chan Meta, 1)
 		done := make(chan error, 1)
 
-		// Leader spawns a descendant that traps INT/TERM and closes stdio, then exits.
+		// Synchronise both the descendant's signal trap installation (via FIFO)
+		// and the leader's exit (waiting on stdin EOF/SIGINT from stop) so
+		// neither the trap nor the 250ms groupDrainTimeout races with dialing
+		// runner.sock under load.
+		fifoPath := filepath.Join(dir, "desc.fifo")
+		require.NoError(t, syscall.Mkfifo(fifoPath, 0o600))
+		fifo, err := os.OpenFile(fifoPath, os.O_RDWR, 0)
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = fifo.Close() })
+
+		descReady := make(chan error, 1)
+		go func() {
+			line, rerr := bufio.NewReader(fifo).ReadString('\n')
+			if rerr != nil {
+				descReady <- rerr
+				return
+			}
+			if strings.TrimSpace(line) != "ready" {
+				descReady <- fmt.Errorf("unexpected fifo line: %q", line)
+				return
+			}
+			descReady <- nil
+		}()
+
+		// Leader spawns a descendant that installs trap '' TERM INT, signals
+		// readiness on the FIFO, and closes stdio; leader waits on stdin so it
+		// exits immediately once stop closes stdin/signals it.
+		script := fmt.Sprintf(`(trap '' TERM INT; echo ready > %q; exec sleep 30 </dev/null >/dev/null 2>&1) & read _ || true; exit 0`, fifoPath)
 		go func() {
 			done <- runDaemon(daemonConfig{
 				threadDir:         dir,
 				ancestorStopDir:   parent,
-				spec:              runner.Spec{Thread: "t_pg_daemon", Agent: "fake", Argv: []string{"/bin/sh", "-c", `(trap '' TERM INT; sleep 30 </dev/null >/dev/null 2>&1) & exit 0`}, Cwd: dir},
+				spec:              runner.Spec{Thread: "t_pg_daemon", Agent: "fake", Argv: []string{"/bin/sh", "-c", script}, Cwd: dir},
 				intWait:           5 * time.Second,
 				termWait:          5 * time.Second,
 				groupDrainTimeout: 250 * time.Millisecond,
@@ -1866,9 +1893,11 @@ func TestStopWaitsForProcessGroupDescendantsDaemonAndFallback(t *testing.T) {
 		}()
 		m := <-ready
 		t.Cleanup(func() { _ = syscall.Kill(-m.AgentPID, syscall.SIGKILL) })
+		require.NoError(t, <-descReady)
 
-		// Ask daemon to stop over runner.sock; because the descendant outlives
-		// groupDrainTimeout, daemon must NOT report StateStopped.
+		// Ask daemon to stop over runner.sock; leader exits immediately while
+		// the trapped descendant outlives groupDrainTimeout, so daemon must NOT
+		// report StateStopped.
 		c := dialRunnerSock(t, dir)
 		r := bufio.NewReader(c)
 		require.NoError(t, writeFrame(c, sockHello{Kind: "stop", Force: false}))
@@ -1891,15 +1920,28 @@ func TestStopWaitsForProcessGroupDescendantsDaemonAndFallback(t *testing.T) {
 		dir := filepath.Join(stateDir, "threads", "t_pg_fb")
 		require.NoError(t, os.MkdirAll(dir, 0o700))
 
-		// Leader starts descendant that traps SIGTERM, then leader exits immediately.
+		// Leader starts descendant that installs trap '' TERM INT and signals
+		// readiness on fd 3 before exec'ing sleep; leader exits immediately.
 		// The descendant inherits the launch's run token, which is what lets the
 		// fallback prove it is ours after the leader has gone.
-		cmd := exec.Command("/bin/sh", "-c", `(trap '' TERM INT; sleep 30 </dev/null >/dev/null 2>&1) & exit 0`)
+		pr, pw, err := os.Pipe()
+		require.NoError(t, err)
+		defer pr.Close()
+
+		cmd := exec.Command("/bin/sh", "-c", `(trap '' TERM INT; echo ready >&3; exec 3>&-; exec sleep 30 </dev/null >/dev/null 2>&1) & exit 0`)
+		cmd.ExtraFiles = []*os.File{pw}
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		cmd.Env = append(os.Environ(), runTokenEnv+"=tok-pg-fb")
 		require.NoError(t, cmd.Start())
+		_ = pw.Close()
+
 		pgid := cmd.Process.Pid
 		t.Cleanup(func() { _ = syscall.Kill(-pgid, syscall.SIGKILL) })
+
+		readyLine, err := bufio.NewReader(pr).ReadString('\n')
+		require.NoError(t, err)
+		require.Equal(t, "ready\n", readyLine)
+
 		// The leader is not reaped until Wait, so its stat record (perhaps a
 		// zombie's) still holds the start time the runner would have recorded.
 		leaderStart := rawStartTime(t, pgid)
