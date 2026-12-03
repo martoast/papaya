@@ -314,7 +314,6 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
   }, [shell, selected])
   const [query, setQuery] = useState('')
   const [termsOpen, toggleTerms] = useShelf('terminals', true)
-  const [workingOpen, toggleWorking] = useShelf('working', false)
   const [settledOpen, toggleSettled] = useShelf('settled', false)
   // One line above the foot: what an action did (with Undo for a settle), or why it could not.
   const [notice, setNotice] = useState(null) // {text, undo?}
@@ -399,13 +398,6 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
                   </button>
                 </li>
               ) : null}
-            </Shelf>
-          ) : null}
-          {shown.working.length ? (
-            <Shelf id="working" label="Working" count={shown.working.length} open={workingOpen} onToggle={toggleWorking}>
-              {shown.working.map((r) => (
-                <SlimRow key={r.id} row={r} selected={r.id === selected} onOpen={onOpen} act={act} />
-              ))}
             </Shelf>
           ) : null}
           {shown.settled.length ? (

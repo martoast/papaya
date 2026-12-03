@@ -108,8 +108,7 @@ test('settle moves the row to Settled and Undo brings it back; a refused settle 
   ])
 
   // Charlie is working: the hub refuses.
-  await page.locator('#side [data-shelf="working"] .nav-shelf-head').click()
-  await page.locator('#side .nav-slim', { hasText: 'Charlie' }).click({ button: 'right' })
+  await page.locator('#side .nav-card', { hasText: 'Charlie' }).click({ button: 'right' })
   await menu(page).getByRole('menuitem', { name: 'Settle' }).click()
   await expect(notice).toContainText('Could not settle it: stop it first')
 })

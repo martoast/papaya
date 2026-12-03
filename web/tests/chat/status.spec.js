@@ -45,14 +45,11 @@ test('one chat through every status: the slot says it, with its icon, elapsed ti
   // 1. Idle: the age; a read idle row recedes.
   await expectSlot(page, { age: '24m', recede: true })
 
-  // 2. Working, with the elapsed time ticking: a working chat that is not open
-  // goes to the collapsed Working shelf (it returns when it needs you).
+  // 2. Working, with the elapsed time ticking: it stays in the list with its
+  // status (no Working shelf, the owner).
   hub.patch('t_walk', { status: 'running', activeRunStartedAt: Date.now() - 5000 })
-  await expect(card(page)).toHaveCount(0)
-  const shelf = page.locator('#side [data-shelf="working"]')
-  await expect(shelf.locator('.nav-shelf-head')).toContainText('1')
-  await shelf.locator('.nav-shelf-head').click()
-  const working = shelf.locator('.nav-slim', { hasText: 'Walker' })
+  await expect(page.locator('#side [data-shelf="working"]')).toHaveCount(0)
+  const working = card(page)
   await expect(working.locator('.nav-status-word')).toHaveText('Working')
   await expect(working.locator('svg.nav-status-icon')).toHaveCount(1)
   const first = await working.locator('.nav-elapsed').textContent()
