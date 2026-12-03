@@ -1,63 +1,18 @@
-// Starting a thread (POST /api/threads, internal/httpapi/chat_http.go
-// createThread): the form's checks, the words for each refusal, and the folder
-// last used on each machine. Pure apart from fetch and localStorage, both
-// passed in or guarded, so it is tested in Node.
-
-/** The permission modes a thread can start in, most careful first. */
-export const MODES = [
-  { id: 'supervised', label: 'Supervised' },
-  { id: 'accept-edits', label: 'Accept edits' },
-  { id: 'auto', label: 'Auto' },
-  { id: 'full', label: 'Full access' },
-]
-/** Agents start autonomous unless the person picks otherwise. */
-export const DEFAULT_MODE = 'auto'
-export const DEFAULT_MODEL = 'default'
-
-// The hub's limits (createThread): name 64, model 128, cwd 4096, no control characters.
-const MAX_NAME = 64
-const MAX_CWD = 4096
-const CONTROL = /[\u0000-\u001f\u007f]/
+// Starting a chat (POST /api/threads, internal/httpapi/chat_http.go
+// createThread): pick the machine and go. The request, the words for each
+// refusal, the machines in order, and the last one used. Pure apart from
+// fetch and localStorage, both passed in or guarded, so it is tested in Node.
 
 /**
- * The form's own checks, before anything is sent. Each problem is keyed by
- * its field, in words.
- * @param {{machine?: string, cwd?: string, name?: string}} form
- * @param {Array<{name: string, online: boolean}>} machines
- * @returns {Record<string, string>} empty when the form may be sent
+ * The request for a chat on machine: the home folder (cwd empty: the hub
+ * resolves it to the account's home), the default model, and Auto, the most
+ * autonomous mode that needs no extra step (Full access needs a confirmed
+ * session). No name: the thread is titled from its first message. All of it
+ * can be changed in the chat itself.
+ * @param {string} machine
  */
-export function checkForm(form, machines = []) {
-  const out = {}
-  const machine = (form.machine ?? '').trim()
-  const cwd = (form.cwd ?? '').trim()
-  const name = (form.name ?? '').trim()
-  if (!machine) out.machine = 'Choose a machine.'
-  else {
-    const m = machines.find((x) => x.name === machine)
-    if (m && !m.online) out.machine = `${machine} is offline.`
-  }
-  if (!cwd) out.cwd = 'Enter the folder the agent works in.'
-  else if (!cwd.startsWith('/')) out.cwd = 'Use a full path, starting with /.'
-  else if (cwd.length > MAX_CWD || CONTROL.test(cwd)) out.cwd = 'That path is too long or holds a control character.'
-  if (name.length > MAX_NAME) out.name = `At most ${MAX_NAME} characters.`
-  else if (CONTROL.test(name)) out.name = 'The name holds a control character.'
-  return out
-}
-
-/**
- * The request body for a checked form.
- * @param {{machine: string, cwd: string, name?: string, model?: string, permMode?: string}} form
- */
-export function requestBody(form) {
-  return {
-    machine: form.machine.trim(),
-    sshUser: '',
-    cwd: form.cwd.trim(),
-    agent: 'claude',
-    name: (form.name ?? '').trim(),
-    model: form.model || DEFAULT_MODEL,
-    permMode: form.permMode || DEFAULT_MODE,
-  }
+export function requestBody(machine) {
+  return { machine, sshUser: '', cwd: '', agent: 'claude', name: '', model: 'default', permMode: 'auto' }
 }
 
 /**
@@ -119,39 +74,48 @@ export async function createThread(body, fetchImpl = globalThis.fetch) {
   throw { status: res.status, message, words: refusalWords(res.status, message) }
 }
 
-// The folder last used on each machine, in this browser.
-const FOLDERS = 'papaya.chat.folders.v1'
+// The machine last used, in this browser.
+const LAST = 'papaya.chat.lastMachine.v1'
 
-function readFolders(storage) {
+/** The machine last used for a chat, or ''. */
+export function lastMachine(storage = globalThis.localStorage) {
   try {
-    const v = JSON.parse(storage?.getItem(FOLDERS) ?? '{}')
-    return v && typeof v === 'object' ? v : {}
+    const v = storage?.getItem(LAST)
+    return typeof v === 'string' ? v : ''
   } catch {
-    return {}
+    return ''
   }
 }
 
-/** The folder last used on machine, or ''. */
-export function lastFolder(machine, storage = globalThis.localStorage) {
-  const v = readFolders(storage)[machine]
-  return typeof v === 'string' ? v : ''
-}
-
-/** Remembers the folder used on machine. */
-export function rememberFolder(machine, cwd, storage = globalThis.localStorage) {
+/** Remembers the machine a chat was started on. */
+export function rememberMachine(machine, storage = globalThis.localStorage) {
   try {
-    const all = readFolders(storage)
-    all[machine] = cwd
-    storage?.setItem(FOLDERS, JSON.stringify(all))
+    storage?.setItem(LAST, machine)
   } catch {
-    // Private mode or a full quota: the default is only a convenience.
+    // Private mode or a full quota: the order is only a convenience.
   }
 }
 
 /**
- * The machine to preselect: the first online one.
- * @param {Array<{name: string, online: boolean}>} machines
+ * The machines a chat can start on, the last one used first, then the rest
+ * in the hub's order; after them the ones that cannot, each with a short
+ * reason (no account set up, offline). `hosts` is the host picker's list
+ * (GET /api/hosts: name, user, online, known); without it, the shell's
+ * machines are offered as they are.
+ * @param {Array<{name: string, online: boolean}>} shell
+ * @param {Array<{name: string, user?: string, online?: boolean, known?: boolean}>|null} hosts
+ * @param {string} [last]
+ * @returns {Array<{name: string, reason: string}>}
  */
-export function firstMachine(machines) {
-  return machines.find((m) => m.online)?.name ?? ''
+export function machineChoices(shell = [], hosts = null, last = '') {
+  const online = new Map(shell.map((m) => [m.name, !!m.online]))
+  const rows = Array.isArray(hosts)
+    ? hosts.map((h) => {
+        const up = online.has(h.name) ? online.get(h.name) : !(h.known && !h.online)
+        return { name: h.name, reason: !h.user ? 'no account set up' : !up ? 'offline' : '' }
+      })
+    : shell.map((m) => ({ name: m.name, reason: m.online ? '' : 'offline' }))
+  const usable = rows.filter((r) => !r.reason)
+  const first = usable.filter((r) => r.name === last)
+  return [...first, ...usable.filter((r) => r.name !== last), ...rows.filter((r) => r.reason)]
 }

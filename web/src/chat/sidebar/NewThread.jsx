@@ -1,18 +1,20 @@
-// The new-thread screen (04 4.1): a machine from the shell, the folder the
-// agent works in, an optional name, the model and the permission mode. It
-// creates the thread (POST /api/threads) and says each refusal in words on the
-// form. Esc or Close goes back, and focus returns to what opened it (14.6).
-// Used inside a chat window (the sidebar's New) and on its own from the page's
-// + menu (../live.js).
+// Starting a chat (04 4.1, owner's ruling): pick the machine and go. A list
+// of the machines a chat can start on, the last one used first; the ones
+// that cannot are last, disabled, with a short reason. One tap starts the
+// chat at the home folder with the default model in Auto; the model, the
+// permissions and the name are changed in the chat itself. The hub's refusal
+// is one line under the list. Phone first (14.10): rows of at least 44 px,
+// nothing to type. Esc or Close goes back, and focus returns to what opened
+// it (14.6). Used in a chat window (the sidebar's New) and on its own from
+// the + menu (live.js, a sheet with a grabber on small screens).
 
 import { useEffect, useReducer, useRef, useState } from 'preact/hooks'
-import { MODES, DEFAULT_MODE, DEFAULT_MODEL, checkForm, createThread, firstMachine, lastFolder, rememberFolder, requestBody } from './newThread.js'
+import { createThread, lastMachine, machineChoices, rememberMachine, requestBody } from './newThread.js'
 
-const ago = (ms) => {
-  const m = Math.round((Date.now() - ms) / 60000)
-  if (m < 60) return `${m} min ago`
-  const h = Math.round(m / 60)
-  return h < 48 ? `${h} h ago` : `${Math.round(h / 24)} days ago`
+export const fetchHosts = async () => {
+  const res = await fetch('/api/hosts', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
+  if (!res.ok) throw new Error(String(res.status))
+  return res.json()
 }
 
 function useShellMachines(store) {
@@ -27,38 +29,59 @@ function useSocketOpen(socket) {
   return open
 }
 
-function useCaps(socket) {
-  const [caps, setCaps] = useState(() => socket?.capabilities?.() ?? {})
-  useEffect(() => socket?.watchCapabilities?.(setCaps), [socket])
-  return caps
+function useHosts(loadHosts) {
+  const [hosts, setHosts] = useState(null)
+  const [done, setDone] = useState(false)
+  useEffect(() => {
+    let live = true
+    loadHosts()
+      .then((h) => live && setHosts(Array.isArray(h) ? h : null))
+      .catch(() => {})
+      .finally(() => live && setDone(true))
+    return () => {
+      live = false
+    }
+  }, [])
+  return { hosts, done }
+}
+
+/**
+ * Starts a chat on machine. Resolves with {thread, body} or rejects with
+ * {status, message, words} (newThread.js createThread).
+ */
+export async function startOn(machine, { create = createThread, storage = globalThis.localStorage } = {}) {
+  const body = requestBody(machine)
+  const thread = await create(body)
+  rememberMachine(machine, storage)
+  return { thread, body }
 }
 
 /**
  * @param {{store: object, socket?: object, onClose: () => void, onCreated?: (thread: object, body: object) => void,
- *   create?: (body: object) => Promise<object>, storage?: Storage}} props
+ *   create?: (body: object) => Promise<object>, loadHosts?: () => Promise<object[]>, storage?: Storage,
+ *   refusal?: string}} props  refusal: one already said (a start that was tried before the list showed)
  */
-export function NewThread({ store, socket = null, onClose, onCreated = () => {}, create = createThread, storage = globalThis.localStorage }) {
-  const machines = useShellMachines(store)
-  const caps = useCaps(socket)
+export function NewThread({ store, socket = null, onClose, onCreated = () => {}, create = createThread, loadHosts = fetchHosts, storage = globalThis.localStorage, refusal: initialRefusal = '' }) {
+  const shell = useShellMachines(store)
+  const { hosts, done } = useHosts(loadHosts)
   const connected = useSocketOpen(socket)
-  const models = Array.isArray(caps.models) && caps.models.length ? caps.models : [DEFAULT_MODEL]
-  const modes = caps.planMode ? [...MODES, { id: 'plan', label: 'Plan' }] : MODES
-
-  const [form, setForm] = useState(() => ({ machine: '', cwd: '', name: '', model: DEFAULT_MODEL, permMode: DEFAULT_MODE }))
-  const [problems, setProblems] = useState({})
-  const [refusal, setRefusal] = useState('')
-  const [busy, setBusy] = useState(false)
-  const touchedCwd = useRef(false)
-
-  // The first online machine, once the shell has arrived; its last folder.
-  useEffect(() => {
-    if (form.machine || !machines.length) return
-    const m = firstMachine(machines)
-    if (m) setForm((f) => ({ ...f, machine: m, cwd: touchedCwd.current ? f.cwd : lastFolder(m, storage) }))
-  }, [machines])
+  const choices = done ? machineChoices(shell, hosts, lastMachine(storage)) : []
+  const [busy, setBusy] = useState('')
+  const [refusal, setRefusal] = useState(initialRefusal)
 
   const heading = useRef(null)
-  useEffect(() => heading.current?.focus({ preventScroll: true }), [])
+  const list = useRef(null)
+  // Focus: the first machine once the list is there (Enter starts it), else the heading.
+  const focused = useRef(false)
+  useEffect(() => {
+    if (focused.current) return
+    const first = list.current?.querySelector('button:not([disabled])')
+    if (first) {
+      focused.current = true
+      first.focus({ preventScroll: true })
+    } else heading.current?.focus({ preventScroll: true })
+  }, [choices.length])
+
   const onKey = (e) => {
     if (e.key === 'Escape' && !e.repeat) {
       e.preventDefault()
@@ -66,130 +89,49 @@ export function NewThread({ store, socket = null, onClose, onCreated = () => {},
       onClose()
     }
   }
-  const set = (field) => (e) => {
-    const value = e.currentTarget.value
-    if (field === 'cwd') touchedCwd.current = true
-    setForm((f) => {
-      const next = { ...f, [field]: value }
-      // Another machine: its own last folder, unless one was typed.
-      if (field === 'machine' && !touchedCwd.current) next.cwd = lastFolder(value, storage)
-      return next
-    })
-    setProblems((p) => ({ ...p, [field]: undefined }))
-    setRefusal('')
-  }
-
-  const submit = async (e) => {
-    e.preventDefault()
+  const go = async (machine) => {
     if (busy) return
-    const found = checkForm(form, machines)
-    setProblems(found)
-    const first = Object.keys(found)[0]
-    if (first) {
-      e.currentTarget.querySelector(`[name="${first}"]`)?.focus()
-      return
-    }
-    setBusy(true)
+    setBusy(machine)
     setRefusal('')
     try {
-      const body = requestBody(form)
-      const thread = await create(body)
-      rememberFolder(body.machine, body.cwd, storage)
+      const { thread, body } = await startOn(machine, { create, storage })
       onCreated(thread, body)
     } catch (err) {
-      setRefusal(err?.words || 'The thread could not be created.')
-    } finally {
-      setBusy(false)
+      setRefusal(err?.words || 'The chat could not be started.')
+      setBusy('')
     }
   }
-
-  const fieldError = (id) => (problems[id] ? <p class="chat-new-error" id={`chat-new-${id}-error`}>{problems[id]}</p> : null)
-  const described = (id) => (problems[id] ? `chat-new-${id}-error` : undefined)
 
   return (
     <section class="chat-new" aria-labelledby="chat-new-title" onKeyDown={onKey}>
       <div class="chat-new-head">
         <h2 id="chat-new-title" class="chat-new-title" tabIndex={-1} ref={heading}>
-          Chat with an agent
+          Chat on which machine?
         </h2>
         <button type="button" class="chat-btn" onClick={onClose}>
           Close
         </button>
       </div>
-      {!connected && !machines.length ? (
-        <p class="chat-new-refusal" role="status">
-          Not connected to Papaya yet. The machines appear when it connects.
+      {!choices.length ? (
+        <p class="chat-muted" role="status">
+          {!connected && !shell.length ? 'Not connected to Papaya yet. The machines appear when it connects.' : 'Loading machines…'}
         </p>
       ) : null}
-      <form class="chat-new-form" onSubmit={submit} noValidate>
-        <label class="chat-new-field">
-          <span class="chat-new-label">Machine</span>
-          <select name="machine" value={form.machine} onChange={set('machine')} aria-invalid={problems.machine ? 'true' : undefined} aria-describedby={described('machine')}>
-            {!form.machine ? <option value="">{machines.length ? 'Choose a machine' : connected ? 'Loading machines…' : 'Not connected'}</option> : null}
-            {machines.map((m) => (
-              <option key={m.name} value={m.name} disabled={!m.online}>
-                {m.online ? m.name : `${m.name} (offline${m.lastSeen ? `, seen ${ago(m.lastSeen)}` : ''})`}
-              </option>
-            ))}
-          </select>
-          {fieldError('machine')}
-        </label>
-        <label class="chat-new-field">
-          <span class="chat-new-label">Folder</span>
-          <input
-            name="cwd"
-            type="text"
-            value={form.cwd}
-            onInput={set('cwd')}
-            placeholder="/home/you/project"
-            autocomplete="off"
-            spellcheck={false}
-            required
-            aria-invalid={problems.cwd ? 'true' : undefined}
-            aria-describedby={described('cwd')}
-          />
-          {fieldError('cwd')}
-        </label>
-        <label class="chat-new-field">
-          <span class="chat-new-label">
-            Name <span class="chat-muted">(optional)</span>
-          </span>
-          <input name="name" type="text" value={form.name} onInput={set('name')} maxLength={64} autocomplete="off" aria-invalid={problems.name ? 'true' : undefined} aria-describedby={described('name')} />
-          {fieldError('name')}
-        </label>
-        <div class="chat-new-row">
-          <label class="chat-new-field">
-            <span class="chat-new-label">Model</span>
-            <select name="model" value={form.model} onChange={set('model')}>
-              {models.map((m) => (
-                <option key={m} value={m}>
-                  {m === 'default' ? 'Default' : m}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label class="chat-new-field">
-            <span class="chat-new-label">Permissions</span>
-            <select name="permMode" value={form.permMode} onChange={set('permMode')}>
-              {modes.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.label}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-        {refusal ? (
-          <p class="chat-new-refusal" role="alert">
-            {refusal}
-          </p>
-        ) : null}
-        <div class="chat-new-actions">
-          <button type="submit" class="chat-btn chat-btn-primary" aria-busy={busy ? 'true' : undefined}>
-            {busy ? 'Starting…' : 'Start'}
-          </button>
-        </div>
-      </form>
+      <ul class="chat-new-machines" ref={list} aria-labelledby="chat-new-title">
+        {choices.map((m) => (
+          <li key={m.name}>
+            <button type="button" class="chat-new-machine" disabled={!!m.reason || (busy && busy !== m.name)} aria-busy={busy === m.name ? 'true' : undefined} onClick={() => go(m.name)}>
+              <span class="chat-new-name">{m.name}</span>
+              <span class="chat-meta">{busy === m.name ? 'Starting…' : m.reason}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+      {refusal ? (
+        <p class="chat-new-refusal" role="alert">
+          {refusal}
+        </p>
+      ) : null}
     </section>
   )
 }

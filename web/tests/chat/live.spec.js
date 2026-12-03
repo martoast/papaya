@@ -18,61 +18,90 @@ test('chat off: + opens the terminal dialog, and no chat code or chat socket is 
   expect(urls.filter((u) => /\/ws\/chat|\/api\/threads|\/assets\/(live|ApprovalGate|core)-/.test(u))).toEqual([])
 })
 
-test('chat on: + → Chat with an agent → the form checks, says a refusal, starts the thread; its tab runs a message', async ({ page }) => {
-  const hub = await liveHub(page, { createAnswers: [{ status: 503, body: { error: NOT_INSTALLED } }] })
+const TWO = [
+  { name: 'phone', fqdn: '', user: '', online: true, known: true },
+  { name: 'hub', fqdn: '', user: 'dev', online: true, known: true },
+  { name: 'box', fqdn: '', user: 'dev', online: true, known: true },
+  { name: 'laptop', fqdn: '', user: 'dev', online: false, known: true },
+]
+const BODY = { sshUser: '', cwd: '', agent: 'claude', name: '', model: 'default', permMode: 'auto' }
+
+test('one machine a chat can start on: + → Chat starts it at once (home folder, default model, Auto); its tab runs a message', async ({ page }) => {
+  const hub = await liveHub(page)
   await page.goto('/')
   await page.locator('#new-tab').click()
-  await expect(page.locator('[data-modal="new-kind"]')).toBeVisible()
-  await page.getByRole('button', { name: 'Chat with an agent' }).click()
-
-  const form = page.locator('.chat-new-sheet')
-  await expect(form.getByRole('heading', { name: 'Chat with an agent' })).toBeVisible()
-  // Machines from the shell: the online one chosen, the offline one shown but disabled.
-  await expect(form.locator('select[name="machine"]')).toHaveValue('hub')
-  await expect(form.locator('option[value="laptop"]')).toHaveAttribute('disabled', '')
-  await expect(form.locator('option[value="laptop"]')).toContainText('offline')
-  // Defaults: the model 'default', agents start autonomous, no Plan without planMode.
-  await expect(form.locator('select[name="model"]')).toHaveValue('default')
-  await expect(form.locator('select[name="permMode"]')).toHaveValue('auto')
-  await expect(form.locator('select[name="permMode"] option[value="plan"]')).toHaveCount(0)
-
-  // The folder is required, and absolute.
-  await form.getByRole('button', { name: 'Start' }).click()
-  await expect(form).toContainText('Enter the folder the agent works in.')
-  await expect(form.locator('input[name="cwd"]')).toBeFocused()
-  await form.locator('input[name="cwd"]').fill('projects/demo')
-  await form.getByRole('button', { name: 'Start' }).click()
-  await expect(form).toContainText('Use a full path, starting with /.')
-  expect(hub.creates).toEqual([])
-
-  // A refusal of the hub, in words, on the form.
-  await form.locator('input[name="cwd"]').fill('/tmp/papaya-chat-try')
-  await form.locator('input[name="name"]').fill('Echo')
-  await form.getByRole('button', { name: 'Start' }).click()
-  await expect(form.getByRole('alert')).toHaveText('The agent cannot start there yet. Chat cannot run on hub: papaya-runner is not installed.')
-  expect(hub.creates).toEqual([{ machine: 'hub', sshUser: '', cwd: '/tmp/papaya-chat-try', agent: 'claude', name: 'Echo', model: 'default', permMode: 'auto' }])
-
-  // Created: the sheet goes, the thread's tab opens with the composer focused.
-  await form.getByRole('button', { name: 'Start' }).click()
-  await expect(form).toHaveCount(0)
-  const tab = page.locator('.chat-host[data-chat-tab-id="chat:t_new2"]')
+  await expect(page.getByRole('button', { name: 'Chat with an agent' })).toBeFocused()
+  await page.keyboard.press('Enter')
+  const tab = page.locator('.chat-host[data-chat-tab-id="chat:t_new1"]')
   await expect(tab).toBeVisible()
+  await expect(page.locator('[data-modal="new-chat"]')).toHaveCount(0)
+  expect(hub.creates).toEqual([{ machine: 'hub', ...BODY }])
   await expect(tab.locator('.chat-input')).toBeFocused()
-  await expect(page.locator('#tabs')).toContainText('Echo')
+  // The status line names the machine chosen, not its identity key.
+  await expect(page.locator('#status-left')).toContainText('dev@hub')
 
-  // A message runs: streamed text, then the finished run.
   await tab.locator('.chat-input').fill('say hello')
   await tab.locator('.chat-input').press('Enter')
   await expect(tab.locator('.chat-md', { hasText: 'Hello! How can I help today?' })).toBeVisible()
   await expect(tab.getByRole('button', { name: 'Send' })).toBeVisible()
-  expect(hub.commands.filter((c) => c.type === 'message.send').map((c) => [c.threadId, c.text])).toEqual([['t_new2', 'say hello']])
+  expect(hub.commands.filter((c) => c.type === 'message.send').map((c) => [c.threadId, c.text])).toEqual([['t_new1', 'say hello']])
+})
 
-  // The folder is remembered for that machine.
-  await page.locator('#new-tab').click()
-  await page.getByRole('button', { name: 'Chat with an agent' }).click()
-  await expect(page.locator('.chat-new-sheet input[name="cwd"]')).toHaveValue('/tmp/papaya-chat-try')
+test('several machines: a list, the last one used first, the rest last with why; one click starts; a refusal is one line under it', async ({ page }) => {
+  const hub = await liveHub(page, { hosts: TWO, createAnswers: [{ status: 503, body: { error: 'chat cannot run on box: papaya-runner is not installed' } }] })
+  await page.goto('/')
+  const openList = async () => {
+    await page.locator('#new-tab').click()
+    await page.getByRole('button', { name: 'Chat with an agent' }).click()
+    const sheet = page.locator('[data-modal="new-chat"]')
+    await expect(sheet.getByRole('heading', { name: 'Chat on which machine?' })).toBeVisible()
+    return sheet
+  }
+  let sheet = await openList()
+  const rows = sheet.locator('.chat-new-machine')
+  await expect(rows).toHaveText([/^hub/, /^box/, /^phone\s*no account set up/, /^laptop\s*offline/])
+  await expect(rows.nth(2)).toBeDisabled()
+  await expect(rows.nth(3)).toBeDisabled()
+  // Nothing to type, nothing else to choose.
+  await expect(sheet.locator('input, select, textarea')).toHaveCount(0)
+  await expect(sheet.locator('.chat-new-grabber')).toBeHidden()
+  await expect(rows.first()).toBeFocused()
+
+  await sheet.getByRole('button', { name: /^box/ }).click()
+  await expect(sheet.getByRole('alert')).toHaveText('The agent cannot start there yet. Chat cannot run on box: papaya-runner is not installed.')
+  await sheet.getByRole('button', { name: /^box/ }).click()
+  await expect(sheet).toHaveCount(0)
+  expect(hub.creates).toEqual([{ machine: 'box', ...BODY }, { machine: 'box', ...BODY }])
+  await expect(page.locator('.chat-host[data-chat-tab-id="chat:t_new2"]')).toBeVisible()
+
+  // Next time the last machine used is first.
+  sheet = await openList()
+  await expect(sheet.locator('.chat-new-machine')).toHaveText([/^box/, /^hub/, /^phone/, /^laptop/])
   await page.keyboard.press('Escape')
-  await expect(page.locator('.chat-new-sheet')).toHaveCount(0)
+  await expect(sheet).toHaveCount(0)
+})
+
+test.describe('phone', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true })
+
+  test('a bottom sheet with a grabber, rows of 44 px; a tap on a machine lands in the chat with the composer focused', async ({ page }) => {
+    const hub = await liveHub(page, { hosts: TWO })
+    await page.goto('/')
+    await page.locator('#new-tab').tap()
+    await page.getByRole('button', { name: 'Chat with an agent' }).tap()
+    const sheet = page.locator('[data-modal="new-chat"] .chat-new-sheet')
+    await expect(sheet).toBeVisible()
+    await expect(sheet.locator('.chat-new-grabber')).toBeVisible()
+    const box = await sheet.boundingBox()
+    expect(Math.round(box.width)).toBe(390)
+    expect(Math.round(box.y + box.height)).toBe(844) // on the bottom edge
+    for (const r of await sheet.locator('.chat-new-machine').all()) expect((await r.boundingBox()).height).toBeGreaterThanOrEqual(44)
+    await sheet.getByRole('button', { name: /^hub/ }).tap()
+    const tab = page.locator('.chat-host[data-chat-tab-id="chat:t_new1"]')
+    await expect(tab).toBeVisible()
+    expect(hub.creates).toEqual([{ machine: 'hub', ...BODY }])
+    await expect(tab.locator('.chat-input')).toBeFocused()
+  })
 })
 
 test('existing threads: listed under +, each opens (or focuses) its own tab, and open chat tabs come back after a reload', async ({ page }) => {

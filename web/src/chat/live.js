@@ -14,7 +14,8 @@ import { h, render } from 'preact'
 import { createSocket } from './socket.js'
 import { ChatTab } from './tab.js'
 import { chatPage } from './index.js'
-import { NewThread } from './sidebar/NewThread.jsx'
+import { NewThread, fetchHosts, startOn } from './sidebar/NewThread.jsx'
+import { lastMachine, machineChoices } from './sidebar/newThread.js'
 import { sessionFor, recallChatTabs, rememberChatTabs, recentThreads } from './liveState.js'
 
 export { tabIdFor, sessionFor, recallChatTabs, rememberChatTabs, recentThreads } from './liveState.js'
@@ -72,24 +73,62 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
   const offShell = page.store.subscribeShell(restore)
   restore()
 
-  /** The new-thread form in a sheet over the page. Resolves with the thread, or null. */
-  function newThread() {
+  // The shell's machines once the hub has sent them (at most a few seconds).
+  const shellReady = () =>
+    new Promise((resolve) => {
+      if (page.store.selectShell().seq !== null) return resolve()
+      const t = setTimeout(done, 3000)
+      const off = page.store.subscribeShell(() => page.store.selectShell().seq !== null && done())
+      function done() {
+        clearTimeout(t)
+        off()
+        resolve()
+      }
+    })
+
+  /**
+   * Starts a chat: with one machine a chat can start on, at once; otherwise
+   * the machine list in a sheet over the page. Resolves with the thread, or null.
+   */
+  async function newThread() {
+    const [hosts] = await Promise.all([fetchHosts().catch(() => null), shellReady()])
+    const choices = machineChoices(page.store.selectShell().machines ?? [], hosts, lastMachine(storage))
+    const usable = choices.filter((c) => !c.reason)
+    if (usable.length === 1) {
+      try {
+        const { thread, body } = await startOn(usable[0].name, { storage })
+        openThread(thread, { machineName: body.machine })
+        return thread
+      } catch (err) {
+        return sheet(err?.words || 'The chat could not be started.')
+      }
+    }
+    return sheet('')
+  }
+
+  /** The machine list in a sheet (a bottom sheet with a grabber on a phone). */
+  function sheet(refusal) {
     return new Promise((resolve) => {
       const root = document.createElement('div')
       root.className = 'chat-new-overlay'
       root.dataset.modal = 'new-chat'
-      const sheet = document.createElement('div')
-      sheet.className = 'chat-new-sheet'
-      sheet.setAttribute('role', 'dialog')
-      sheet.setAttribute('aria-modal', 'true')
-      sheet.setAttribute('aria-labelledby', 'chat-new-title')
-      root.appendChild(sheet)
+      const sheetEl = document.createElement('div')
+      sheetEl.className = 'chat-new-sheet'
+      sheetEl.setAttribute('role', 'dialog')
+      sheetEl.setAttribute('aria-modal', 'true')
+      sheetEl.setAttribute('aria-labelledby', 'chat-new-title')
+      const grabber = document.createElement('div')
+      grabber.className = 'chat-new-grabber'
+      grabber.setAttribute('aria-hidden', 'true')
+      const body = document.createElement('div')
+      sheetEl.append(grabber, body)
+      root.appendChild(sheetEl)
       const opener = document.activeElement
       let done = false
       const finish = (thread) => {
         if (done) return
         done = true
-        render(null, sheet)
+        render(null, body)
         root.remove()
         document.removeEventListener('keydown', stopKeys, true)
         if (!thread && opener?.isConnected) opener.focus?.()
@@ -113,13 +152,15 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
         h(NewThread, {
           store: page.store,
           socket,
+          storage,
+          refusal,
           onClose: () => finish(null),
-          onCreated: (thread, body) => {
+          onCreated: (thread, created) => {
             finish(thread)
-            openThread(thread, { machineName: body?.machine ?? '' })
+            openThread(thread, { machineName: created?.machine ?? '' })
           },
         }),
-        sheet,
+        body,
       )
     })
   }

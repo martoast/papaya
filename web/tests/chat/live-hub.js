@@ -16,7 +16,16 @@ export function threadOf({ id, name = '', machine = 'hub', cwd = '/home/dev/proj
  * @param {import('@playwright/test').Page} page
  * @param {{machines?: object[], threads?: object[], createAnswers?: Array<{status: number, body: object}>, hello?: object}} o
  */
-export async function liveHub(page, { machines = [{ name: 'hub', online: true, agents: { claude: '2.1.0' } }, { name: 'laptop', online: false, lastSeen: Date.now() - 3 * 3600_000 }], threads = [], createAnswers = [], hello = HELLO } = {}) {
+// The host picker's list (GET /api/hosts): a phone and a desktop with no
+// account set up, the hub with one, and an offline laptop.
+export const HOSTS = [
+  { name: 'phone', fqdn: '', user: '', online: true, known: true },
+  { name: 'desk', fqdn: '', user: '', online: true, known: true },
+  { name: 'hub', fqdn: '', user: 'dev', online: true, known: true },
+  { name: 'laptop', fqdn: '', user: 'dev', online: false, known: true },
+]
+
+export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.name, online: h.online })), hosts = HOSTS, threads = [], createAnswers = [], hello = HELLO } = {}) {
   const hub = { sessions: 0, helloCount: 0, threads: threads.map((t) => ({ ...t })), items: new Map(), runs: new Map(), creates: [], commands: [], sockets: new Set(), shellSeq: 1, hello }
   const json = (route, status, body) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
 
@@ -71,6 +80,7 @@ export async function liveHub(page, { machines = [{ name: 'hub', online: true, a
     toShell({ type: 'shell.thread', seq: hub.shellSeq, thread: { ...t } })
   }
 
+  await page.route('**/api/hosts', (route) => json(route, 200, hosts))
   await page.route('**/api/threads', async (route) => {
     const req = route.request()
     if (req.method() === 'GET') return json(route, 200, { seq: hub.shellSeq, threads: hub.threads, machines })
@@ -78,6 +88,8 @@ export async function liveHub(page, { machines = [{ name: 'hub', online: true, a
     hub.creates.push(body)
     const answer = createAnswers.shift()
     if (answer) return json(route, answer.status, answer.body)
+    // Above auto needs an approving session (createThread, errFullNeedsApprover).
+    if (body.permMode === 'full' && !hub.sessions) return json(route, 403, { error: 'full access needs an enrolled device with an active session' })
     const t = threadOf({ id: `t_new${hub.creates.length}`, name: body.name, machine: body.machine, cwd: body.cwd, model: body.model, permMode: body.permMode })
     hub.threads.unshift(t)
     shellThread(t)

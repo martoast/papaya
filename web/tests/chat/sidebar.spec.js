@@ -97,8 +97,31 @@ test('switching threads: pressing a row subscribes before the click lands; the v
   expect(await page.evaluate(() => window.papayaChatMock.received.filter((c) => c.type === 'thread.subscribe' && c.threadId === 't_echo').length)).toBe(1)
 })
 
-test('the new-thread screen lists machines; Esc closes it and focus returns to New', async ({ page }) => {
+test('the new-chat screen lists the machines a chat can start on, the rest last with why; Esc closes it and focus returns to New', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 })
+  await page.route('**/api/hosts', (route) =>
+    route.fulfill({
+      contentType: 'application/json',
+      body: JSON.stringify([
+        { name: 'hub', user: 'dev', online: true, known: true },
+        { name: 'workstation', user: 'dev', online: false, known: true },
+        { name: 'laptop', user: '', online: true, known: true },
+      ]),
+    }),
+  )
+  await open(page)
+  const newBtn = side(page).getByRole('button', { name: 'New', exact: true })
+  await newBtn.click()
+  const machines = page.locator('.chat-new-machine')
+  await expect(machines).toHaveText([/^hub/, /^workstation\s*offline/, /^laptop\s*no account set up/])
+  await expect(machines.nth(0)).toBeFocused()
+  await expect(machines.nth(1)).toBeDisabled()
+  await expect(machines.nth(2)).toBeDisabled()
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.chat-new')).toHaveCount(0)
+  await expect(newBtn).toBeFocused()
+  await expect(page.locator('.chat-title')).toHaveText('Robin')
+})
   await open(page)
   const newBtn = side(page).getByRole('button', { name: 'New', exact: true })
   await newBtn.click()
