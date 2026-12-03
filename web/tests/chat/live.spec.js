@@ -1,0 +1,76 @@
+import { test, expect } from '@playwright/test'
+import { liveHub } from './live-hub.js'
+
+// The production entry (src/chat/live.js), against the stand-in chat routes
+// (live-hub.js): chat off loads nothing of chat; chat on offers it under +,
+// the form starts a thread or says why not, and the thread's tab opens and runs.
+
+const NOT_INSTALLED = 'chat cannot run on hub: papaya-runner is not installed'
+
+test('chat off: + opens the terminal dialog, and no chat code or chat socket is loaded', async ({ page }) => {
+  const urls = []
+  page.on('request', (r) => urls.push(new URL(r.url()).pathname))
+  await page.goto('/')
+  await page.locator('#new-tab').click()
+  await expect(page.locator('[data-modal="new-session"]')).toBeVisible()
+  await expect(page.locator('[data-modal="new-kind"]')).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  expect(urls.filter((u) => /\/ws\/chat|\/api\/threads|\/assets\/(live|ApprovalGate|core)-/.test(u))).toEqual([])
+})
+
+test('chat on: + → Chat with an agent → the form checks, says a refusal, starts the thread; its tab runs a message', async ({ page }) => {
+  const hub = await liveHub(page, { createAnswers: [{ status: 503, body: { error: NOT_INSTALLED } }] })
+  await page.goto('/')
+  await page.locator('#new-tab').click()
+  await expect(page.locator('[data-modal="new-kind"]')).toBeVisible()
+  await page.getByRole('button', { name: 'Chat with an agent' }).click()
+
+  const form = page.locator('.chat-new-sheet')
+  await expect(form.getByRole('heading', { name: 'Chat with an agent' })).toBeVisible()
+  // Machines from the shell: the online one chosen, the offline one shown but disabled.
+  await expect(form.locator('select[name="machine"]')).toHaveValue('hub')
+  await expect(form.locator('option[value="laptop"]')).toHaveAttribute('disabled', '')
+  await expect(form.locator('option[value="laptop"]')).toContainText('offline')
+  // Defaults: the model 'default', agents start autonomous, no Plan without planMode.
+  await expect(form.locator('select[name="model"]')).toHaveValue('default')
+  await expect(form.locator('select[name="permMode"]')).toHaveValue('auto')
+  await expect(form.locator('select[name="permMode"] option[value="plan"]')).toHaveCount(0)
+
+  // The folder is required, and absolute.
+  await form.getByRole('button', { name: 'Start' }).click()
+  await expect(form).toContainText('Enter the folder the agent works in.')
+  await expect(form.locator('input[name="cwd"]')).toBeFocused()
+  await form.locator('input[name="cwd"]').fill('projects/demo')
+  await form.getByRole('button', { name: 'Start' }).click()
+  await expect(form).toContainText('Use a full path, starting with /.')
+  expect(hub.creates).toEqual([])
+
+  // A refusal of the hub, in words, on the form.
+  await form.locator('input[name="cwd"]').fill('/tmp/papaya-chat-try')
+  await form.locator('input[name="name"]').fill('Echo')
+  await form.getByRole('button', { name: 'Start' }).click()
+  await expect(form.getByRole('alert')).toHaveText('The agent cannot start there yet. Chat cannot run on hub: papaya-runner is not installed.')
+  expect(hub.creates).toEqual([{ machine: 'hub', sshUser: '', cwd: '/tmp/papaya-chat-try', agent: 'claude', name: 'Echo', model: 'default', permMode: 'auto' }])
+
+  // Created: the sheet goes, the thread's tab opens with the composer focused.
+  await form.getByRole('button', { name: 'Start' }).click()
+  await expect(form).toHaveCount(0)
+  const tab = page.locator('.chat-host[data-chat-tab-id="chat:t_new2"]')
+  await expect(tab).toBeVisible()
+  await expect(tab.locator('.chat-input')).toBeFocused()
+  await expect(page.locator('#tabs')).toContainText('Echo')
+
+  // A message runs: streamed text, then the finished run.
+  await tab.locator('.chat-input').fill('say hello')
+  await tab.locator('.chat-input').press('Enter')
+  await expect(tab.locator('.chat-md', { hasText: 'Hello! How can I help today?' })).toBeVisible()
+  await expect(tab.getByRole('button', { name: 'Send' })).toBeVisible()
+  expect(hub.commands.filter((c) => c.type === 'message.send').map((c) => [c.threadId, c.text])).toEqual([['t_new2', 'say hello']])
+
+  // The folder is remembered for that machine.
+  await page.locator('#new-tab').click()
+  await page.getByRole('button', { name: 'Chat with an agent' }).click()
+  await expect(page.locator('.chat-new-sheet input[name="cwd"]')).toHaveValue('/tmp/papaya-chat-try')
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.chat-new-sheet')).toHaveCount(0)
+})

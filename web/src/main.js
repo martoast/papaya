@@ -129,6 +129,17 @@ async function newSession() {
     return
   }
 
+  // With chat on, + offers a chat with an agent next to the terminal.
+  const chat = await chatReady
+  if (chat) {
+    const kind = await chat.chooseKind(el('overlays'))
+    if (!kind) return
+    if (kind === 'chat') {
+      await chat.live.newThread()
+      return
+    }
+  }
+
   const choice = await newSessionModal(el('overlays'))
   if (!choice) return
 
@@ -1082,6 +1093,28 @@ el('settings').addEventListener('click', async () => {
   api.seenMachines().catch(() => {})
   el('settings-dot').classList.add('hidden')
   if (first && tabs.size === 0) openOn(first)
+})
+
+// Chat (production): only when the hub says chat is on is the chat module
+// loaded at all. Then the page opens one chat socket (chat/live.js), chat tabs
+// become a tab kind, and + offers a chat. A hub without chat loads none of it.
+// chatReady resolves with {live, chooseKind}, or null when chat is off.
+async function initChat() {
+  let caps
+  try {
+    caps = await api.capabilities()
+  } catch {
+    return null
+  }
+  if (caps?.chat !== true) return null
+  const m = await import('./chat/live.js')
+  const live = m.startChat({ tabs, overlays: el('overlays'), adopt: (s) => adoptSession(s), notice })
+  return { live, chooseKind: m.chooseKind, module: m }
+}
+const fixtureMode = __PAPAYA_CHAT_FIXTURES__ && new URLSearchParams(location.search).has('chat-fixture') // eslint-disable-line no-undef
+const chatReady = fixtureMode ? Promise.resolve(null) : initChat().catch((err) => {
+  notice(`chat could not start: ${err.message}`, 'error')
+  return null
 })
 
 // Test builds only: ?chat-fixture=<name> opens a chat tab playing a recorded

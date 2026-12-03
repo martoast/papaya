@@ -136,7 +136,15 @@ export function ChatShell(props) {
       ) : null}
       {shows === 'new' ? (
         <div class="chat-main">
-          <NewThread store={store} onClose={closeNew} />
+          <NewThread
+            store={store}
+            socket={props.socket}
+            onClose={closeNew}
+            onCreated={(t) => {
+              open(t.id)
+              requestAnimationFrame(() => root.current?.querySelector('[data-composer]')?.focus({ preventScroll: true }))
+            }}
+          />
         </div>
       ) : shows === 'thread' && current ? (
         <div class="chat-main">

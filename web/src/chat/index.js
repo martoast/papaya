@@ -103,6 +103,20 @@ export function storeFor(socket) {
   return attach(socket).store
 }
 
+/**
+ * The page's chat on a socket without a view yet: its store, subscribed to the
+ * shell (threads and machines), with its reconnect owner and session confirm.
+ * @param {import('./socket.js').ChatSocket} socket
+ */
+export function chatPage(socket) {
+  const entry = attach(socket)
+  if (!entry.shell) {
+    entry.shell = true
+    socket.subscribeShell(() => entry.store.selectShell().seq ?? undefined)
+  }
+  return entry
+}
+
 /** How many threads left behind keep their state for a quick way back. */
 export const KEEP_RECENT = 8
 

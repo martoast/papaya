@@ -1,0 +1,146 @@
+// A stateful stand-in for the hub's chat routes, for the production entry
+// (src/chat/live.js): /api/capabilities with chat on, GET and POST
+// /api/threads (internal/httpapi/chat_http.go), and /ws/chat (chat_ws.go)
+// played through Playwright's routeWebSocket: hello, the shell, thread
+// snapshots, and a message that runs and streams its answer.
+
+export const HELLO = { commandStatus: true, planMode: false, steer: false, queueEdit: false, attachments: false, approveHere: true, approval: 'here', models: ['default', 'opus', 'sonnet', 'haiku'] }
+
+const T0 = 1764655200000
+
+export function threadOf({ id, name = '', machine = 'hub', cwd = '/home/dev/projects/demo', model = 'default', permMode = 'auto', status = 'idle', lastSeq = 0 }) {
+  return { id, owner: 'owner@example.com', name, title: name ? '' : 'New thread', machine, sshUser: 'dev', cwd, branch: '', agent: 'claude', model, permMode, nativeOpened: true, status, lastSeq, createdAt: T0, updatedAt: T0 }
+}
+
+/**
+ * @param {import('@playwright/test').Page} page
+ * @param {{machines?: object[], threads?: object[], createAnswers?: Array<{status: number, body: object}>, hello?: object}} o
+ */
+export async function liveHub(page, { machines = [{ name: 'hub', online: true, agents: { claude: '2.1.0' } }, { name: 'laptop', online: false, lastSeen: Date.now() - 3 * 3600_000 }], threads = [], createAnswers = [], hello = HELLO } = {}) {
+  const hub = { threads: threads.map((t) => ({ ...t })), items: new Map(), runs: new Map(), creates: [], commands: [], sockets: new Set(), shellSeq: 1, hello }
+  const json = (route, status, body) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
+
+  await page.route('**/api/capabilities', async (route) => {
+    const u = new URL(route.request().url())
+    u.hostname = '127.0.0.1'
+    const res = await route.fetch({ url: u.toString() })
+    json(route, 200, { ...(await res.json()), chat: true })
+  })
+  await page.route('**/api/chat/devices', (route) => json(route, 200, { devices: [], self: { nodeId: 'nSELF', enrolled: true, worker: false } }))
+
+  const toShell = (frame) => {
+    for (const ws of hub.sockets) if (ws.shell) ws.send(JSON.stringify(frame))
+  }
+  const toThread = (threadId, frame) => {
+    for (const ws of hub.sockets) if (ws.threads.has(threadId)) ws.send(JSON.stringify(frame))
+  }
+  const seqOf = new Map()
+  const event = (threadId, kind, payload) => {
+    const seq = (seqOf.get(threadId) ?? 0) + 1
+    seqOf.set(threadId, seq)
+    const t = hub.threads.find((x) => x.id === threadId)
+    if (t) t.lastSeq = seq
+    if (kind === 'item') {
+      const list = hub.items.get(threadId) ?? []
+      const at = list.findIndex((i) => i.id === payload.id)
+      if (at >= 0) list[at] = payload
+      else list.push(payload)
+      hub.items.set(threadId, list)
+    }
+    if (kind === 'run') {
+      const list = hub.runs.get(threadId) ?? []
+      const at = list.findIndex((r) => r.id === payload.id)
+      if (at >= 0) list[at] = payload
+      else list.push(payload)
+      hub.runs.set(threadId, list)
+    }
+    if (kind === 'thread' && t) Object.assign(t, payload)
+    toThread(threadId, { type: 'thread.event', threadId, seq, event: { kind, payload: kind === 'thread' ? { ...t } : payload } })
+  }
+  const shellThread = (t) => {
+    hub.shellSeq++
+    toShell({ type: 'shell.thread', seq: hub.shellSeq, thread: { ...t } })
+  }
+
+  await page.route('**/api/threads', async (route) => {
+    const req = route.request()
+    if (req.method() === 'GET') return json(route, 200, { seq: hub.shellSeq, threads: hub.threads, machines })
+    const body = req.postDataJSON()
+    hub.creates.push(body)
+    const answer = createAnswers.shift()
+    if (answer) return json(route, answer.status, answer.body)
+    const t = threadOf({ id: `t_new${hub.creates.length}`, name: body.name, machine: body.machine, cwd: body.cwd, model: body.model, permMode: body.permMode })
+    hub.threads.unshift(t)
+    shellThread(t)
+    return json(route, 201, t)
+  })
+
+  // One run per message: the user message, running, streamed text, the answer, completed.
+  const run = async (threadId, command) => {
+    const runs = hub.runs.get(threadId) ?? []
+    const n = runs.length + 1
+    const runId = `${threadId}:r${n}`
+    const userId = `${threadId}/user:m${n}`
+    const pos = n * 1000
+    return {
+      ack: { type: 'ack', clientId: command.clientId, ok: true, runId, itemId: userId },
+      play: async () => {
+        event(threadId, 'item', { id: userId, threadId, runId, pos, type: 'user_message', status: 'completed', payload: { text: command.text, intent: 'turn', sender: { kind: 'human', login: 'owner@example.com' } }, updatedAt: T0 })
+        event(threadId, 'run', { id: runId, threadId, ordinal: n, userItemId: userId, status: 'running', origin: 'human', hop: 0, requestedAt: T0, startedAt: T0 })
+        event(threadId, 'thread', { status: 'running', activeRunId: runId })
+        const textId = `claude:msg_${n}:text:0`
+        const parts = ['Hello', 'Hello! How can I', 'Hello! How can I help today?']
+        for (const [i, text] of parts.entries()) {
+          await new Promise((r) => setTimeout(r, 120))
+          toThread(threadId, { type: 'thread.stream', threadId, itemId: textId, itemType: 'assistant_message', runId, pos: pos + 100, rev: i + 1, text })
+        }
+        event(threadId, 'item', { id: textId, threadId, runId, pos: pos + 100, type: 'assistant_message', status: 'completed', payload: { text: parts.at(-1), final: true }, startedAt: T0, completedAt: T0 + 1, updatedAt: T0 + 1 })
+        event(threadId, 'run', { id: runId, threadId, ordinal: n, userItemId: userId, status: 'completed', origin: 'human', hop: 0, requestedAt: T0, startedAt: T0, completedAt: T0 + 2000 })
+        event(threadId, 'thread', { status: 'idle', activeRunId: '', lastLine: parts.at(-1) })
+        const t = hub.threads.find((x) => x.id === threadId)
+        if (t) shellThread(t)
+      },
+    }
+  }
+
+  await page.routeWebSocket('**/ws/chat', (ws) => {
+    ws.shell = false
+    ws.threads = new Set()
+    hub.sockets.add(ws)
+    ws.onClose(() => hub.sockets.delete(ws))
+    ws.send(JSON.stringify({ type: 'hello', capabilities: hub.hello }))
+    ws.onMessage(async (data) => {
+      const cmd = JSON.parse(String(data))
+      if (cmd.type === 'shell.subscribe') {
+        ws.shell = true
+        ws.send(JSON.stringify({ type: 'shell.snapshot', seq: hub.shellSeq, threads: hub.threads, machines }))
+        return
+      }
+      if (cmd.type === 'thread.subscribe') {
+        ws.threads.add(cmd.threadId)
+        const t = hub.threads.find((x) => x.id === cmd.threadId)
+        if (!t) {
+          ws.send(JSON.stringify({ type: 'thread.closed', threadId: cmd.threadId, code: 'not_found' }))
+          return
+        }
+        const seq = seqOf.get(cmd.threadId) ?? 0
+        ws.send(JSON.stringify({ type: 'thread.snapshot', threadId: t.id, seq, thread: { ...t }, runs: hub.runs.get(t.id) ?? [], items: hub.items.get(t.id) ?? [], requests: [] }))
+        ws.send(JSON.stringify({ type: 'thread.synced', threadId: t.id, seq }))
+        return
+      }
+      if (cmd.type === 'thread.unsubscribe') {
+        ws.threads.delete(cmd.threadId)
+        return
+      }
+      hub.commands.push(cmd)
+      if (cmd.type === 'message.send') {
+        const r = await run(cmd.threadId, cmd)
+        ws.send(JSON.stringify(r.ack))
+        r.play()
+        return
+      }
+      if (cmd.clientId) ws.send(JSON.stringify({ type: 'ack', clientId: cmd.clientId, ok: true }))
+    })
+  })
+  return hub
+}
