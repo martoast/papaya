@@ -34,6 +34,7 @@ import (
 	"github.com/martoast/papaya/internal/store"
 	"github.com/martoast/papaya/internal/threads"
 	"github.com/martoast/papaya/internal/threads/memstore"
+	"github.com/martoast/papaya/internal/transcribe"
 	"github.com/martoast/papaya/internal/tsnode"
 )
 
@@ -147,6 +148,19 @@ type fixOpts struct {
 	// By default the fixture lifts the pilot's rule, since most tests
 	// exercise a team.
 	onePerson bool
+	// transcriber gives the fixture's servers voice transcription (nil:
+	// none).
+	transcriber *transcribe.Client
+	// chatDefault leaves a single-person fixture with no chat machine
+	// selection saved, so the pilot's default applies (no machine of the
+	// three allowed). Otherwise a single-person fixture selects all three,
+	// as an operator does before using chat on several machines.
+	chatDefault bool
+	// chatCeiling is the environment's PAPAYA_CHAT_MACHINES (nil: unset).
+	chatCeiling []string
+	// staticHosts are the servers' configured hosts (Options.StaticHosts),
+	// which the host picker and the shell's machine list show.
+	staticHosts []string
 }
 
 // fakeIdentify is the tailnet's answer for each host Papaya dials: a node
@@ -362,6 +376,9 @@ func newChatFix(t *testing.T, o fixOpts) *chatFix {
 		}, func(l string) bool { return l == root || l == ops }))
 	}
 
+	if o.onePerson && !o.chatDefault {
+		require.NoError(t, settings.SetChatMachines([]string{"box", "bobbox", "spare"}))
+	}
 	if o.script == nil {
 		o.script = echoAgent()
 	}
@@ -444,6 +461,7 @@ func (f *chatFix) start() {
 			return manualTicker{c}
 		},
 		SocketQueueFrames: o.queueFrames, SocketQueueBytes: o.queueBytes,
+		ChatMachines: o.chatCeiling,
 	})
 	if !o.onePerson {
 		httpapi.AllowManyPeople(f.chat)
@@ -487,7 +505,7 @@ func (f *chatFix) server(id ident) *httptest.Server {
 	}
 	auth := tsnode.NewAuth(id, f.admins, nil)
 	auth.SetMembers(f.settings.MemberOf)
-	api := httpapi.New(nil, auth, nil, nil, httpapi.Options{Hostname: "papaya", DefaultSSHUser: "dev"})
+	api := httpapi.NewWithTranscriber(nil, auth, nil, nil, f.opts.transcriber, httpapi.Options{Hostname: "papaya", DefaultSSHUser: "dev", StaticHosts: f.opts.staticHosts})
 	api.EnableSetup(httpapi.SetupDeps{Store: f.settings, PublicKey: "ssh-ed25519 AAAAtest papaya"})
 	api.EnableChat(f.chat)
 	s := httptest.NewServer(api.Handler())

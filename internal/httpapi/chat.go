@@ -158,6 +158,10 @@ func (s sysTicker) Stop()               { s.t.Stop() }
 
 // ChatOptions builds a Chat.
 type ChatOptions struct {
+	// ChatMachines is the environment's ceiling on the machines chat may run
+	// on (PAPAYA_CHAT_MACHINES: configured machine names); nil when it is not
+	// set (chat_machines.go).
+	ChatMachines []string
 	// Store is the chat store; Manager runs the threads in it.
 	Store   store.Store
 	Manager *threads.Manager
@@ -556,9 +560,16 @@ func (c *Chat) DispatchGate(ctx context.Context, d threads.DispatchInfo) (releas
 		c.gate.RUnlock()
 		return nil, false, threads.ReasonUntrusted
 	}
-	if _, err := s.targetRecord(d.Machine); err != nil {
+	rec, err := s.targetRecord(d.Machine)
+	if err != nil {
 		c.gate.RUnlock()
 		return nil, false, threads.ReasonUntrusted
+	}
+	if !s.chatAllowedRecord(rec) {
+		// The machine was taken off the machines chat may run on
+		// (chat_machines.go): nothing more is sent and nothing launched.
+		c.gate.RUnlock()
+		return nil, false, ReasonMachineNotAllowed
 	}
 	if !c.rowAuthority(ctx, d) {
 		c.gate.RUnlock()
@@ -691,6 +702,8 @@ func (s *Server) chatRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/chat/devices/{nodeId}", s.chatOn(s.chatAdminOnly(s.chatBrowserOnly(s.removeDevice))))
 	mux.HandleFunc("POST /api/chat/session", s.chatOn(s.chatBrowserOnly(s.mintSession)))
 	mux.HandleFunc("DELETE /api/chat/session", s.chatOn(s.chatBrowserOnly(s.endSession)))
+	mux.HandleFunc("GET /api/chat/machines", s.chatOn(s.chatAdminOnly(s.getChatMachines)))
+	mux.HandleFunc("PUT /api/chat/machines", s.chatOn(s.chatAdminOnly(s.chatBrowserOnly(s.putChatMachines))))
 	mux.HandleFunc("POST /api/chat/machines/verify", s.chatOn(s.adminOnly(s.browserOnly(s.verifyMachinesRoute))))
 	mux.HandleFunc("POST /api/threads", s.chatOn(s.browserOnly(s.createThread)))
 	mux.HandleFunc("GET /api/threads", s.chatOn(s.listThreads))

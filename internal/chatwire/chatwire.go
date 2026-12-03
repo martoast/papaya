@@ -60,6 +60,10 @@ type Options struct {
 	// Targets opens the connections of chat work. Nil: no machine can be
 	// reached, so no thread can be created and no agent run.
 	Targets Dialer
+	// ChatMachines is PAPAYA_CHAT_MACHINES (config.Config.ChatMachines): the
+	// ceiling on the machines chat may run on; nil when it is not set
+	// (httpapi.ChatOptions.ChatMachines).
+	ChatMachines []string
 
 	// Identify identifies machines (httpapi.ChatOptions.Identify). Nil takes
 	// the tailnet node of the Server chat is enabled on.
@@ -255,7 +259,7 @@ func Open(o Options) (*Chat, error) {
 func chatOptions(o Options, chatDir string, st store.Store, m *threads.Manager, rc *runner.SSHClient) httpapi.ChatOptions {
 	co := httpapi.ChatOptions{
 		Store: st, Manager: m, Now: o.Now, Identify: o.Identify,
-		StateDir: chatDir, NewVerifyTicker: o.NewVerifyTicker,
+		StateDir: chatDir, NewVerifyTicker: o.NewVerifyTicker, ChatMachines: o.ChatMachines,
 	}
 	if o.Targets != nil {
 		co.Targets = o.Targets

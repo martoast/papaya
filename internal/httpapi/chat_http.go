@@ -121,7 +121,7 @@ func (s *Server) machinesFor(r *http.Request) []agent.Machine {
 		return out
 	}
 	for _, h := range hosts {
-		out = append(out, agent.Machine{Name: h.Name, Online: h.Online})
+		out = append(out, agent.Machine{Name: h.Name, Online: h.Online, Chat: s.machineChat(h.Name)})
 	}
 	return out
 }
@@ -234,6 +234,15 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// Chat runs only on machines selected for it (chat_machines.go). A host
+	// that names a configured machine is decided here, before anything is
+	// identified, dialled, written or claimed; any other spelling (an
+	// address) is decided on the machine its identity resolves to, below,
+	// before any connection is made.
+	if name, configured, ok := s.chatAllowedName(host); configured && !ok {
+		writeRefusal(w, http.StatusForbidden, refusalMachineNotAllowed, errMachineNotAllowed(name))
+		return
+	}
 	// One stable target identity (12 T3): the claim, the account's
 	// resolution and the thread's execution target all use the canonical
 	// target of the machine's verified identity, never the spelling typed.
@@ -241,6 +250,10 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 	canon, id, err := s.canonicalTarget(ctx, host)
 	if err != nil {
 		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	if !s.chatAllowed()[canon] {
+		writeRefusal(w, http.StatusForbidden, refusalMachineNotAllowed, errMachineNotAllowed(canon))
 		return
 	}
 	// The thread's execution target is the verified identity itself, never a
@@ -304,6 +317,12 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 	// lookup above refuses the claim.
 	if cur, ok := s.recordedID(id.Host); !ok || cur.Changed || !cur.SameEndpoint(id) || c.isLatched(id.Host) {
 		writeError(w, http.StatusConflict, errQuarantined{canon}.Error())
+		return
+	}
+	// And still selected for chat: a change of the selection (a policy
+	// transition) since the check above is before this read side.
+	if !s.chatAllowed()[canon] {
+		writeRefusal(w, http.StatusForbidden, refusalMachineNotAllowed, errMachineNotAllowed(canon))
 		return
 	}
 	key := target

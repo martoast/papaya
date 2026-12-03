@@ -117,6 +117,11 @@ type Config struct {
 	// exactly one authorised person, enforced while chat runs. PAPAYA_CHAT=1
 	// without it is a configuration error.
 	ChatPilot string
+	// ChatMachines is PAPAYA_CHAT_MACHINES: the machines (names as
+	// configured, comma-separated) chat may ever run on, a ceiling the
+	// admin's selection cannot exceed. Nil when the variable is unset or
+	// empty (no ceiling).
+	ChatMachines []string
 }
 
 // ChatPilotSinglePerson is the single-person pilot of chat.
@@ -225,6 +230,8 @@ func loadFrom(get func(string) string) (*Config, error) {
 	case c.Chat && c.ChatPilot == "":
 		bind(fmt.Errorf("PAPAYA_CHAT=1 needs PAPAYA_CHAT_PILOT=%s: chat runs only as the single-person pilot in this version", ChatPilotSinglePerson))
 	}
+
+	c.ChatMachines = csvList(get("PAPAYA_CHAT_MACHINES"))
 
 	// OpenAI caps audio uploads at 25 MB, so a larger local limit would only
 	// buy a slower failure.

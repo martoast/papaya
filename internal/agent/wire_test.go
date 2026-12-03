@@ -324,6 +324,9 @@ func checkFixture(raw []byte) []string {
 				if m.Name == "" {
 					bad("frame %d: a machine without a name", i)
 				}
+				if m.Chat != "" && m.Chat != MachineChatAllowed && m.Chat != MachineChatNotAllowed {
+					bad("frame %d: machine %s: chat %q is not in the contract", i, m.Name, m.Chat)
+				}
 			}
 			for _, th := range f.Threads {
 				checkThread(i, th)

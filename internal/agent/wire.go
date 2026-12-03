@@ -302,7 +302,18 @@ type Machine struct {
 	Online   bool              `json:"online"`
 	LastSeen int64             `json:"lastSeen,omitempty"`
 	Agents   map[string]string `json:"agents,omitempty"` // agent kind -> installed version
+	// Chat says whether a new chat may be started on the machine:
+	// MachineChatAllowed, or MachineChatNotAllowed (the page shows it as
+	// terminal only). Chat runs only on machines the operator selected for
+	// it (the hub's chat machines setting).
+	Chat string `json:"chat,omitempty"`
 }
+
+// Values of Machine.Chat.
+const (
+	MachineChatAllowed    = "allowed"
+	MachineChatNotAllowed = "not_allowed"
+)
 
 // ShellSnapshotFrame is the sidebar: every thread the caller may see (settled
 // ones beyond the newest 25 are paged separately) and the machines.

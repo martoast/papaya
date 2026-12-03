@@ -426,6 +426,7 @@ func enableChat(ctx context.Context, cfg *config.Config, api *httpapi.Server, se
 		Pilot:        cfg.ChatPilot,
 		RunnerBinDir: cfg.RunnerBinDir,
 		Targets:      pool,
+		ChatMachines: cfg.ChatMachines,
 	})
 	if err != nil {
 		return nil, nil, err

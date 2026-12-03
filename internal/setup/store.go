@@ -62,6 +62,13 @@ type Settings struct {
 	// MachineIDs are the verified identities of the machines Papaya runs work
 	// on, by the host as Papaya dials it (machineid.go).
 	MachineIDs []MachineID `json:"machineIds,omitempty"`
+	// ChatMachines are the configured machines (by Machine.Name) chat may
+	// run on, as the admin selected them; ChatMachinesChosen says a
+	// selection was saved at all (an empty one allows none). The hub's
+	// environment can cap it (PAPAYA_CHAT_MACHINES); the default when neither
+	// is set is the hub's (internal/httpapi chat_machines.go).
+	ChatMachines       []string `json:"chatMachines,omitempty"`
+	ChatMachinesChosen bool     `json:"chatMachinesChosen,omitempty"`
 }
 
 // settingsVersion is written with every save. 2 added Devices; 3 added
@@ -241,7 +248,17 @@ func clone(s Settings) Settings {
 		out.Bootstrap = &b
 	}
 	out.MachineIDs = append([]MachineID(nil), s.MachineIDs...)
+	out.ChatMachines = append([]string(nil), s.ChatMachines...)
 	return out
+}
+
+// SetChatMachines saves the selection of machines chat may run on (names
+// of configured machines, as the caller resolved them).
+func (st *Store) SetChatMachines(names []string) error {
+	return st.Update(func(s *Settings) {
+		s.ChatMachines = append([]string(nil), names...)
+		s.ChatMachinesChosen = true
+	})
 }
 
 // AccountResolver combines the three places a host's remote account can come
