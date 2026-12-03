@@ -33,3 +33,9 @@ Wiring `3da36e0` closes the two wiring findings above and is accepted for merge.
 [Release `f868998`](release-0.4-f868998.md) needs changes before the main switch. Its integrated runner launch uses the accepted lease. Keep attachments, destructive deletion and linked terminals disabled at the hub on the replacement SHA, and walk that exact image with ordinary terminal fallback.
 
 [Release `5a7aa16`](release-0.4b-5a7aa16.md) excludes attachments and defaults linked terminals off. Hold deletion server-side and in the UI unless the runner-absence confirmation defect is fixed. Verify the linked-terminal override is off, and keep the exact-image walkthrough, effective account check and rollback rehearsal.
+
+## Reduced release disposition
+
+No additional objection to switching the single-person main instance to the image built from `68f6988` once the remaining gates are recorded. The isolated instance reportedly advertised deletion, linked terminals and attachments as off, refused direct DELETE with `delete_off`, retained the thread and had zero pending deletions. The deletion findings remain open for a later release.
+
+Record the exact image digest, final suite and browser re-walk results, the selected machines' effective owner-only accounts, and the protected backup and rollback rehearsal. Confirm the main instance has `PAPAYA_CHAT_DELETE=0`, no linked-terminal override, no pending deletion and no residual access for removed principals. Verify the live capabilities and ordinary terminal fallback after the switch. The owner performs the real enrolment and person approval check before relying on approvals.
