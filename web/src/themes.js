@@ -101,7 +101,24 @@ async function ensureView(name) {
   }
 }
 
-const effectiveName = (id) => (id && tabThemes.get(id)) || globalView?.name || 'default'
+// A phone with chat on has one theme (the owner): the owner's, on the home,
+// every chat and every terminal; a session's own theme never wins there.
+const phoneQuery = globalThis.matchMedia?.('(max-width: 767px)')
+const ownerOnly = () => document.documentElement.dataset.chat === 'on' && !!phoneQuery?.matches
+const effectiveName = (id) => (!ownerOnly() && id && tabThemes.get(id)) || globalView?.name || 'default'
+phoneQuery?.addEventListener?.('change', () => {
+  applyActive({ animate: false })
+  window.dispatchEvent(new Event('papaya:theme'))
+})
+
+// The strip under the status bar (an iPhone home-screen app) follows the
+// theme: theme-color is the worn theme's surface, set at every change (the
+// owner: it kept the old theme's colour).
+function themeColor(colors) {
+  const meta = document.querySelector('meta[name="theme-color"]')
+  const c = colors?.['surface-0'] || base?.['surface-0']
+  if (meta && c) meta.setAttribute('content', c)
+}
 
 // tabThemeName is what the picker marks as on for a tab.
 export function tabThemeName(id) {
@@ -190,6 +207,7 @@ async function wear(view, { animate = true } = {}) {
   }
   const swap = () => {
     applyColors(view.colors)
+    themeColor(view.colors)
     if (view.opacity) document.documentElement.style.setProperty('--papaya-term-pct', `${Math.round(view.opacity * 100)}%`)
     else document.documentElement.style.removeProperty('--papaya-term-pct')
     if (view.sceneUrl) {
