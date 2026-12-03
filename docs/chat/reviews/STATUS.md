@@ -179,3 +179,5 @@ The one-tap chat and linked terminal direction is accepted in the [cutover revie
 The [agent-terminal design](agent-terminal.md#prompts-takeover-and-stop) now treats human-only password entry and resuming the original command as fixed. Supported prompts require a trusted private I/O path. Unsupported prompts fail closed.
 
 Wiring [`d039b30`](chat-wire-d039b30.md) remains under changes requested. The stable-endpoint launch authority case and failed-start retry improvements pass inspection. The remaining blockers are a policy lock cycle when a Start dial detects an endpoint change, and inconsistent trusted executable checks between readiness and launch.
+
+The [interface inventory and journey gate](interface-inventory.md) is ready. Production entry [`8912cbd`](chat-ui-5-8912cbd.md) needs changes to the shared navigation shell, creation lifecycle, machine names, and unready-machine recovery.
