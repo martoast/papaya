@@ -11,6 +11,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, u
 import { createRowBuilder } from '../rows.js'
 import { createScroller } from '../scroll.js'
 import { phoneSubtitle } from '../header/header.js'
+import { threadMachineName } from '../machineName.js'
 import { Elapsed, Spinner, Toggle, useDelayed } from './bits.jsx'
 import { TimelineCtx } from './context.js'
 import { viewFor } from './items.jsx'
@@ -95,6 +96,14 @@ class ItemRow extends Component {
 }
 
 function FoldRow({ row, ctx }) {
+  // Nothing under it (a stopped text-only turn): the outcome alone, not a toggle.
+  if (!row.count) {
+    return (
+      <li class="chat-row chat-fold chat-fold-plain" data-row-key={row.key} data-depth={row.depth || undefined}>
+        <span class="chat-fold-outcome">{row.label}</span>
+      </li>
+    )
+  }
   return (
     <li class="chat-row chat-fold" data-row-key={row.key} data-depth={row.depth || undefined}>
       <Toggle open={row.open} onToggle={() => ctx.toggle(row.key)} label={`${row.label}, ${row.count} step${row.count === 1 ? '' : 's'}`}>
@@ -381,8 +390,8 @@ export function Timeline({ store, threadId, loadItem = null, loadHistory = null,
             ) : isEmpty ? (
               <div class="chat-empty-wrap">
                 <p class="chat-empty">What should we work on?</p>
-                {phoneSubtitle(thread?.machine, thread?.cwd) ? (
-                  <p class="chat-empty-meta">{phoneSubtitle(thread?.machine, thread?.cwd)}</p>
+                {phoneSubtitle(threadMachineName(thread), thread?.cwd) ? (
+                  <p class="chat-empty-meta">{phoneSubtitle(threadMachineName(thread), thread?.cwd)}</p>
                 ) : null}
               </div>
             ) : null}

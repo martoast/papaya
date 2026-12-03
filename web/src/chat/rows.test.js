@@ -69,6 +69,18 @@ test('a stopped turn says so; a pending approval is never folded', () => {
   assert.deepEqual(kinds(buildRows(entries, [run('interrupted')])), ['item:u', 'fold:You stopped after 3 m 12 s', 'item:ap'])
 })
 
+test('a stopped or failed turn that was only text still says so; a completed one has no line', () => {
+  const entries = [item('u', 'user_message'), item('a', 'assistant_message')]
+  const stopped = buildRows(entries, [run('interrupted')])
+  assert.deepEqual(kinds(stopped), ['item:u', 'fold:You stopped after 3 m 12 s', 'item:a'])
+  assert.equal(stopped[1].count, 0) // nothing to open
+  assert.deepEqual(kinds(buildRows(entries, [run('failed')])), ['item:u', 'fold:Failed after 3 m 12 s', 'item:a'])
+  assert.deepEqual(kinds(buildRows(entries, [run('completed')])), ['item:u', 'item:a'])
+  // An earlier part (before a steer) of a stopped run gets no outcome of its own.
+  const steered = [item('u', 'user_message'), item('a1', 'assistant_message'), item('u2', 'user_message'), item('a2', 'assistant_message')]
+  assert.deepEqual(kinds(buildRows(steered, [run('interrupted')])), ['item:u', 'item:a1', 'item:u2', 'fold:You stopped after 3 m 12 s', 'item:a2'])
+})
+
 test('a running turn shows its rows, groups finished work, and keeps live work apart', () => {
   const entries = [
     item('u', 'user_message'),
