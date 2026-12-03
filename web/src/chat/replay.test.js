@@ -72,6 +72,20 @@ const THREAD_FIXTURES = {
     runs: { r_1: 'interrupted', r_2: 'completed' },
     requests: {},
   },
+  '13-not-sent.json': {
+    status: 'idle',
+    seq: 17,
+    types: { approval: 1, assistant_message: 1, notice: 2, user_message: 2 },
+    runs: { r_1: 'completed', r_2: 'cancelled' },
+    requests: { a_1: 'undeliverable' },
+  },
+  '12-force-stop.json': {
+    status: 'idle',
+    seq: 39,
+    types: { command: 3, interrupt: 7, notice: 2, user_message: 3 },
+    runs: { r_1: 'interrupted', r_2: 'interrupted', r_3: 'interrupted' },
+    requests: {},
+  },
   '09-hostile-markdown.json': {
     status: 'idle',
     seq: 6,

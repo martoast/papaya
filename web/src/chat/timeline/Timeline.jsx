@@ -307,6 +307,14 @@ export function Timeline({ store, threadId, loadItem = null, loadHistory = null,
       session,
       // Keep planning and Deny take what the person typed as feedback.
       takeDraft: drafts ? () => drafts.take(threadId) : null,
+      // A message that was not sent goes back into the composer, in front of
+      // anything typed since, and the composer takes focus.
+      putBack: drafts
+        ? (text, from) => {
+            drafts.restore(threadId, text)
+            from?.closest?.('.chat-host')?.querySelector('.chat-input')?.focus()
+          }
+        : null,
     }),
     [store, threadId, toggle, loadItem, requestsUi, drafts, caps?.approval, session],
   )
