@@ -220,3 +220,35 @@ func TestRemovingALatchedMachineAuditsTheBoundaryFirst(t *testing.T) {
 	}
 	require.True(t, found, "the dropped quarantine is audited")
 }
+
+// ---- SHOULD: the inline identification pass is bounded as a whole ----
+
+// Several hosts with no record are identified by one HTTP call at the same
+// time, not one after another: the call waits for one identification
+// window, not one per host. Unidentified, they keep approvals paused.
+func TestTheInlineIdentificationPassRunsTogether(t *testing.T) {
+	f := newChatFix(t, fixOpts{onePerson: true})
+	phone := f.bootstrap()
+	f.verifyAll(phone)
+	hosts := []string{"lap1.tail0000.ts.net", "lap2.tail0000.ts.net", "lap3.tail0000.ts.net"}
+	var entered []<-chan struct{}
+	var releases []func()
+	for _, h := range hosts {
+		e, r := f.ident.hold(t, h)
+		entered = append(entered, e)
+		releases = append(releases, r)
+		f.terminals.add(root, h, "dev")
+	}
+	done := f.asyncCall(rootPhone, "POST", "/api/chat/session", nil, "")
+	for i, e := range entered {
+		select {
+		case <-e:
+		case <-time.After(prompt):
+			t.Fatalf("%s was not being identified while %s was", hosts[i], hosts[0])
+		}
+	}
+	for _, r := range releases {
+		r()
+	}
+	require.Equal(t, http.StatusConflict, <-done, "unknown hosts keep approvals paused")
+}
