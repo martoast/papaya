@@ -1294,7 +1294,9 @@ if (window.matchMedia('(pointer: coarse)').matches) {
 }
 
 el('themes-item').addEventListener('click', () => {
-  const t = tabs.active
+  // A chat is not a server session: with one in front the picker sets the
+  // owner's theme (a per-tab theme is a terminal's).
+  const t = tabs.active?.kind === 'chat' ? null : tabs.active
   showThemePicker({ tab: t ? { id: t.id, name: t.session.name || t.session.host } : null })
 })
 

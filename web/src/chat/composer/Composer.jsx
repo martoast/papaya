@@ -29,6 +29,7 @@ import { VoiceButton } from './VoiceButton.jsx'
 import { modelName } from './modelName.js'
 import { modelGroups, currentProvider } from './modelGroups.js'
 import { Sheet } from '../sheet/Sheet.jsx'
+import { openThemeSheet } from '../sheet/ThemeSheet.jsx'
 import { createPortal } from 'preact/compat'
 import { threadMachineName } from '../machineName.js'
 import { insertTranscript } from './voiceInsert.js'
@@ -783,6 +784,23 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
                       </button>
                     </li>
                   ))}
+                </ul>
+                <ul class="chat-settings-list chat-settings-more">
+                  <li>
+                    <button
+                      type="button"
+                      class="chat-settings-row"
+                      onClick={() => {
+                        setSettingsOpen(false)
+                        openThemeSheet()
+                      }}
+                    >
+                      <span>Appearance</span>
+                      <span class="chat-settings-chevron" aria-hidden="true">
+                        ›
+                      </span>
+                    </button>
+                  </li>
                 </ul>
               </div>
             </Sheet>,

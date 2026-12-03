@@ -14,6 +14,7 @@ import { h, render } from 'preact'
 import { createSocket } from './socket.js'
 import { ChatTab } from './tab.js'
 import { chatPage } from './index.js'
+import { openThemeSheet } from './sheet/ThemeSheet.jsx'
 import { NewThread, fetchHosts, startOn } from './sidebar/NewThread.jsx'
 import { lastMachine, machineChoices } from './sidebar/newThread.js'
 import { tabIdFor, sessionFor, recallChatTabs, rememberChatTabs, recentThreads, recallSelected, rememberSelected, rememberThreadMachine, machineNameOf } from './liveState.js'
@@ -87,6 +88,25 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
     back.textContent = '‹ Chats'
     back.addEventListener('click', () => setView('home'))
     surface.append(back)
+    // The terminal page's way to the theme (the owner): the same sheet.
+    const look = document.createElement('button')
+    look.type = 'button'
+    look.className = 'side-theme'
+    look.setAttribute('aria-label', 'Appearance')
+    // A palette, drawn with DOM calls (no HTML strings in the chat code).
+    const NS = 'http://www.w3.org/2000/svg'
+    const icon = document.createElementNS(NS, 'svg')
+    for (const [k, v] of Object.entries({ viewBox: '0 0 24 24', width: '18', height: '18', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.8', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' })) icon.setAttribute(k, v)
+    const shape = (tag, attrs) => {
+      const el = document.createElementNS(NS, tag)
+      for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v)
+      icon.append(el)
+    }
+    shape('path', { d: 'M12 3a9 9 0 1 0 0 18c1.1 0 1.6-.8 1.6-1.6 0-.5-.2-.9-.5-1.2-.3-.3-.5-.7-.5-1.2 0-.9.7-1.6 1.6-1.6H16a5 5 0 0 0 5-5c0-4-4-7.4-9-7.4z' })
+    for (const [cx, cy] of [[7.5, 11.5], [10.5, 7.5], [15.5, 8.5]]) shape('circle', { cx: String(cx), cy: String(cy), r: '1' })
+    look.append(icon)
+    look.addEventListener('click', () => openThemeSheet())
+    surface.append(look)
   }
   tabs.registerKind(
     'chat',
