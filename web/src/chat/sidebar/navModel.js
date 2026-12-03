@@ -95,7 +95,7 @@ export function age(ms, now = Date.now()) {
   return `${Math.round(h / 24)}d`
 }
 
-/** Two letters for a badge ("hp-prodesk" → "HP", "notes app" → "NA", "~" → "~"). */
+/** Two letters for a badge ("web-store" → "WS", "notes app" → "NA", "~" → "~"). */
 export function badge(name) {
   if (name === '~') return '~'
   const parts = String(name || '').split(/[^a-zA-Z0-9]+/).filter(Boolean)
