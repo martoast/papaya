@@ -21,6 +21,12 @@ function useShellMachines(store) {
   return store.selectShell().machines ?? []
 }
 
+function useSocketOpen(socket) {
+  const [open, setOpen] = useState(() => !socket || socket.state === 'open')
+  useEffect(() => socket?.watchState?.((st) => setOpen(st === 'open')), [socket])
+  return open
+}
+
 function useCaps(socket) {
   const [caps, setCaps] = useState(() => socket?.capabilities?.() ?? {})
   useEffect(() => socket?.watchCapabilities?.(setCaps), [socket])
@@ -28,12 +34,13 @@ function useCaps(socket) {
 }
 
 /**
- * @param {{store: object, socket?: object, onClose: () => void, onCreated?: (thread: object) => void,
+ * @param {{store: object, socket?: object, onClose: () => void, onCreated?: (thread: object, body: object) => void,
  *   create?: (body: object) => Promise<object>, storage?: Storage}} props
  */
 export function NewThread({ store, socket = null, onClose, onCreated = () => {}, create = createThread, storage = globalThis.localStorage }) {
   const machines = useShellMachines(store)
   const caps = useCaps(socket)
+  const connected = useSocketOpen(socket)
   const models = Array.isArray(caps.models) && caps.models.length ? caps.models : [DEFAULT_MODEL]
   const modes = caps.planMode ? [...MODES, { id: 'plan', label: 'Plan' }] : MODES
 
@@ -88,7 +95,7 @@ export function NewThread({ store, socket = null, onClose, onCreated = () => {},
       const body = requestBody(form)
       const thread = await create(body)
       rememberFolder(body.machine, body.cwd, storage)
-      onCreated(thread)
+      onCreated(thread, body)
     } catch (err) {
       setRefusal(err?.words || 'The thread could not be created.')
     } finally {
@@ -109,11 +116,16 @@ export function NewThread({ store, socket = null, onClose, onCreated = () => {},
           Close
         </button>
       </div>
+      {!connected && !machines.length ? (
+        <p class="chat-new-refusal" role="status">
+          Not connected to Papaya yet. The machines appear when it connects.
+        </p>
+      ) : null}
       <form class="chat-new-form" onSubmit={submit} noValidate>
         <label class="chat-new-field">
           <span class="chat-new-label">Machine</span>
           <select name="machine" value={form.machine} onChange={set('machine')} aria-invalid={problems.machine ? 'true' : undefined} aria-describedby={described('machine')}>
-            {!form.machine ? <option value="">{machines.length ? 'Choose a machine' : 'Loading machines…'}</option> : null}
+            {!form.machine ? <option value="">{machines.length ? 'Choose a machine' : connected ? 'Loading machines…' : 'Not connected'}</option> : null}
             {machines.map((m) => (
               <option key={m.name} value={m.name} disabled={!m.online}>
                 {m.online ? m.name : `${m.name} (offline${m.lastSeen ? `, seen ${ago(m.lastSeen)}` : ''})`}

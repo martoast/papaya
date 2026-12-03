@@ -132,8 +132,12 @@ async function newSession() {
   // With chat on, + offers a chat with an agent next to the terminal.
   const chat = await chatReady
   if (chat) {
-    const kind = await chat.chooseKind(el('overlays'))
+    const kind = await chat.chooseKind(el('overlays'), chat.live.threads())
     if (!kind) return
+    if (kind.thread) {
+      chat.live.openThread(kind.thread)
+      return
+    }
     if (kind === 'chat') {
       await chat.live.newThread()
       return
@@ -1108,7 +1112,7 @@ async function initChat() {
   }
   if (caps?.chat !== true) return null
   const m = await import('./chat/live.js')
-  const live = m.startChat({ tabs, overlays: el('overlays'), adopt: (s) => adoptSession(s), notice })
+  const live = m.startChat({ tabs, overlays: el('overlays'), adopt: (s, o) => adoptSession(s, o), notice })
   return { live, chooseKind: m.chooseKind, module: m }
 }
 const fixtureMode = __PAPAYA_CHAT_FIXTURES__ && new URLSearchParams(location.search).has('chat-fixture') // eslint-disable-line no-undef

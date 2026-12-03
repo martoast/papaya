@@ -16,9 +16,10 @@ export class ChatTab {
   /**
    * @param {{id: string, kind: 'chat', threadId: string, name?: string, host?: string}} session
    * @param {{socket: import('./socket.js').ChatSocket, onStateChange?: (tab: ChatTab, state: string) => void,
-   *   loadItem?: Function, loadHistory?: Function}} options  loaders default to the hub's API
+   *   loadItem?: Function, loadHistory?: Function, openThread?: ((threadId: string) => void)|null}} options
+ *   loaders default to the hub's API; openThread opens another thread in its own tab
    */
-  constructor(session, { socket, onStateChange, loadItem, loadHistory }) {
+  constructor(session, { socket, onStateChange, loadItem, loadHistory, openThread = null }) {
     this.session = session
     this.kind = 'chat'
     this.active = false
@@ -40,6 +41,7 @@ export class ChatTab {
     this.unmount = mountChat(this.el, {
       socket,
       threadId: session.threadId,
+      openThread,
       ...(loadItem ? { loadItem } : {}),
       ...(loadHistory ? { loadHistory } : {}),
     })

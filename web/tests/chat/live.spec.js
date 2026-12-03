@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { liveHub } from './live-hub.js'
+import { liveHub, threadOf, HELLO } from './live-hub.js'
 
 // The production entry (src/chat/live.js), against the stand-in chat routes
 // (live-hub.js): chat off loads nothing of chat; chat on offers it under +,
@@ -73,4 +73,63 @@ test('chat on: + → Chat with an agent → the form checks, says a refusal, sta
   await expect(page.locator('.chat-new-sheet input[name="cwd"]')).toHaveValue('/tmp/papaya-chat-try')
   await page.keyboard.press('Escape')
   await expect(page.locator('.chat-new-sheet')).toHaveCount(0)
+})
+
+test('existing threads: listed under +, each opens (or focuses) its own tab, and open chat tabs come back after a reload', async ({ page }) => {
+  const hub = await liveHub(page, {
+    threads: [threadOf({ id: 't_first', name: 'First real run', machine: 'node:abc' }), threadOf({ id: 't_second', name: 'Second' })],
+  })
+  hub.threads[0].updatedAt += 10 // the newest first
+  await page.goto('/')
+  await page.locator('#new-tab').click()
+  const list = page.locator('[data-modal="new-kind"] [data-chat-threads]')
+  await expect(list.getByRole('button')).toHaveText(['First real run', 'Second'])
+  await list.getByRole('button', { name: 'First real run' }).click()
+  const first = page.locator('.chat-host[data-chat-tab-id="chat:t_first"]')
+  await expect(first).toBeVisible()
+  await expect(first.locator('.chat-input')).toBeFocused()
+
+  // From the chat window's own list, another thread opens in its own tab.
+  await first.locator('.chat-side-row', { hasText: 'Second' }).click()
+  const second = page.locator('.chat-host[data-chat-tab-id="chat:t_second"]')
+  await expect(second).toBeVisible()
+  await expect(first).toBeHidden()
+  // Chosen again under +, an open thread is brought forward, not opened twice.
+  await page.locator('#new-tab').click()
+  await list.getByRole('button', { name: 'First real run' }).click()
+  await expect(first).toBeVisible()
+  await expect(page.locator('.chat-host')).toHaveCount(2)
+
+  // A message, then a reload: both tabs are back, on the same threads, with what was said.
+  await first.locator('.chat-input').fill('say hello')
+  await first.locator('.chat-input').press('Enter')
+  await expect(first.locator('.chat-md', { hasText: 'Hello! How can I help today?' })).toBeVisible()
+  await page.waitForTimeout(1200) // the remembered list is written once a second
+  await page.reload()
+  await expect(page.locator('.chat-host')).toHaveCount(2)
+  await expect(page.locator('#tabs')).toContainText('First real run')
+  await expect(page.locator('#tabs')).toContainText('Second')
+  await page.locator('#tabs [data-tab-id="chat:t_first"]').click()
+  await expect(page.locator('.chat-host[data-chat-tab-id="chat:t_first"] .chat-md', { hasText: 'Hello! How can I help today?' })).toBeVisible()
+  // A thread the hub no longer lists is not put back.
+  hub.threads.splice(1, 1)
+  await page.reload()
+  await expect(page.locator('.chat-host')).toHaveCount(1)
+  await expect(page.locator('.chat-host[data-chat-tab-id="chat:t_first"]')).toHaveCount(1)
+})
+
+test('Confirm it is you with chat on: the page socket reconnects and its hello turns approving on here', async ({ page }) => {
+  const hub = await liveHub(page, { hello: { ...HELLO, approveHere: false, approval: 'confirm' } })
+  await page.goto('/')
+  await expect.poll(() => hub.helloCount).toBe(1)
+  await page.locator('#more').click()
+  await page.locator('#devices-item').click()
+  const panel = page.locator('[data-modal="devices"]')
+  await expect(panel).toBeVisible()
+  await panel.getByRole('button', { name: 'Confirm it is you' }).click()
+  // The page's socket answered: no "checked when a chat is open".
+  await expect(panel).toContainText('Confirmed: approving from this device is on.')
+  await expect(panel).not.toContainText('Confirmation requested')
+  expect(hub.sessions).toBe(1)
+  expect(hub.helloCount).toBe(2)
 })

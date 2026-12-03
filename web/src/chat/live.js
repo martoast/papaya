@@ -5,29 +5,19 @@
 //   the page's shared reconnect policy, and every chat tab shares it.
 // - Tab kind 'chat' (ChatTab on that socket, the hub's item and history
 //   loaders by default).
-// - The + menu's choice between a terminal and a chat, and the new-thread
-//   form on its own when no chat window is open.
+// - The + menu's choice between a terminal and a chat, with the threads to
+//   open, and the new-thread form on its own when no chat window is open.
+// - The open chat tabs, remembered in this browser and put back on a reload
+//   (each only while the hub still lists its thread).
 
 import { h, render } from 'preact'
 import { createSocket } from './socket.js'
 import { ChatTab } from './tab.js'
 import { chatPage } from './index.js'
 import { NewThread } from './sidebar/NewThread.jsx'
+import { sessionFor, recallChatTabs, rememberChatTabs, recentThreads } from './liveState.js'
 
-/** The chat tab's id for a thread: one tab per thread on a page. */
-export const tabIdFor = (threadId) => `chat:${threadId}`
-
-/** The session object of a chat tab for a thread (tabs.js). */
-export function sessionFor(thread) {
-  return {
-    id: tabIdFor(thread.id),
-    kind: 'chat',
-    threadId: thread.id,
-    name: thread.name || thread.title || 'Chat',
-    host: thread.machine || '',
-    user: thread.sshUser || '',
-  }
-}
+export { tabIdFor, sessionFor, recallChatTabs, rememberChatTabs, recentThreads } from './liveState.js'
 
 function socketUrl(loc = location) {
   return `${loc.protocol === 'https:' ? 'wss' : 'ws'}://${loc.host}/ws/chat`
@@ -36,26 +26,51 @@ function socketUrl(loc = location) {
 /**
  * Starts chat on the page.
  * @param {{tabs: import('../tabs.js').TabManager, overlays: HTMLElement,
- *   adopt?: (session: object) => void, notice?: (msg: string, kind?: string) => void}} o
+ *   adopt?: (session: object, o?: {activate?: boolean}) => void, notice?: (msg: string, kind?: string) => void}} o
  */
-export function startChat({ tabs, overlays, adopt = (s) => tabs.add(s), notice = () => {} }) {
+export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), notice = () => {}, storage = globalThis.localStorage }) {
   const socket = createSocket({ url: socketUrl() })
   const page = chatPage(socket)
-  tabs.registerKind('chat', (session, callbacks) => new ChatTab(session, { ...callbacks, socket }))
+  const threadById = (id) => page.store.selectShell().threads.find((t) => t.id === id) ?? null
+  // A thread chosen in a chat window's sidebar opens in its own tab.
+  const openById = (id) => {
+    const t = threadById(id)
+    if (t) openThread(t)
+  }
+  tabs.registerKind('chat', (session, callbacks) => new ChatTab(session, { ...callbacks, socket, openThread: openById }))
 
   /** Opens the thread's chat tab, or brings the open one forward. */
-  function openThread(thread, { focus = true } = {}) {
-    const session = sessionFor(thread)
+  function openThread(thread, { focus = true, machineName = '', activate = true } = {}) {
+    const session = sessionFor(thread, machineName)
     const existing = tabs.get(session.id)
-    if (existing) tabs.activate(session.id)
-    else if (tabs.atLimit) {
+    if (existing) {
+      if (activate) tabs.activate(session.id)
+    } else if (tabs.atLimit) {
       notice('maximum sessions open', 'error')
       return null
-    } else adopt(session)
+    } else adopt(session, { activate })
     const tab = tabs.get(session.id)
-    if (focus) requestAnimationFrame(() => tab?.focus())
+    if (focus && activate) requestAnimationFrame(() => tab?.focus())
     return tab
   }
+
+  // After a reload: the chat tabs that were open, once the hub's shell says
+  // which threads still exist. Remembering starts only after that, so the
+  // list is not overwritten before it is read.
+  const remembered = recallChatTabs(storage)
+  let restored = false
+  const restore = () => {
+    if (restored || page.store.selectShell().seq === null) return
+    restored = true
+    offShell()
+    for (const e of remembered) {
+      const t = threadById(e.threadId)
+      if (t && !tabs.atLimit) openThread(t, { machineName: e.host === 'chat' ? '' : e.host, activate: !tabs.active, focus: false })
+    }
+    setInterval(() => rememberChatTabs(tabs.all(), storage), 1000)
+  }
+  const offShell = page.store.subscribeShell(restore)
+  restore()
 
   /** The new-thread form in a sheet over the page. Resolves with the thread, or null. */
   function newThread() {
@@ -99,9 +114,9 @@ export function startChat({ tabs, overlays, adopt = (s) => tabs.add(s), notice =
           store: page.store,
           socket,
           onClose: () => finish(null),
-          onCreated: (thread) => {
+          onCreated: (thread, body) => {
             finish(thread)
-            openThread(thread)
+            openThread(thread, { machineName: body?.machine ?? '' })
           },
         }),
         sheet,
@@ -109,15 +124,19 @@ export function startChat({ tabs, overlays, adopt = (s) => tabs.add(s), notice =
     })
   }
 
-  return { socket, store: page.store, connection: page.connection, openThread, newThread }
+  /** The threads to offer under + now. */
+  const threads = () => recentThreads(page.store.selectShell().threads)
+
+  return { socket, store: page.store, connection: page.connection, openThread, newThread, threads }
 }
 
 /**
- * The + menu with chat on: a terminal, or a chat with an agent. Resolves with
- * 'terminal', 'chat' or null.
+ * The + menu with chat on: a terminal, a chat with an agent, or one of the
+ * threads to open. Resolves with 'terminal', 'chat', {thread} or null.
  * @param {HTMLElement} overlays
+ * @param {object[]} [threads]  recentThreads(...)
  */
-export function chooseKind(overlays) {
+export function chooseKind(overlays, threads = []) {
   return new Promise((resolve) => {
     const root = document.createElement('div')
     root.className = 'lg-scrim fixed inset-0 z-30 grid place-items-center'
@@ -141,6 +160,23 @@ export function chooseKind(overlays) {
     chat.dataset.kind = 'chat'
     list.append(terminal, chat)
     sheet.append(title, list)
+    if (threads.length) {
+      const head = make('h3', 'text-xs text-text-lo mt-4 mb-2', 'Open a chat')
+      head.id = 'new-kind-threads'
+      const ul = make('ul', 'grid gap-1 max-h-64 overflow-y-auto')
+      ul.setAttribute('aria-labelledby', 'new-kind-threads')
+      ul.dataset.chatThreads = ''
+      threads.forEach((t, i) => {
+        const li = make('li')
+        const b = make('button', 'lg-pill-btn w-full text-left truncate')
+        b.dataset.thread = String(i)
+        b.textContent = t.name || t.title || 'Chat'
+        if (t.lastLine) b.title = t.lastLine
+        li.appendChild(b)
+        ul.appendChild(li)
+      })
+      sheet.append(head, ul)
+    }
     root.appendChild(sheet)
     let done = false
     const finish = (v) => {
@@ -159,11 +195,12 @@ export function chooseKind(overlays) {
     }
     document.addEventListener('keydown', onKey, true)
     root.addEventListener('click', (e) => {
-      const kind = e.target.closest?.('[data-kind]')?.dataset.kind
-      if (kind) finish(kind)
+      const btn = e.target.closest?.('button')
+      if (btn?.dataset.kind) finish(btn.dataset.kind)
+      else if (btn?.dataset.thread) finish({ thread: threads[Number(btn.dataset.thread)] })
       else if (e.target === root) finish(null)
     })
     overlays.appendChild(root)
-    root.querySelector('[data-kind="chat"]').focus()
+    chat.focus()
   })
 }

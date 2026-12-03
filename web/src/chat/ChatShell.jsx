@@ -126,7 +126,7 @@ export function ChatShell(props) {
           store={store}
           unread={unread}
           current={current}
-          onOpen={open}
+          onOpen={(id) => (props.openThread && id !== current ? props.openThread(id) : open(id))}
           onPrefetch={onPrefetch}
           onNew={openNew}
           newRef={newRef}

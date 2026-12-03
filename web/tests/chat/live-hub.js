@@ -17,7 +17,7 @@ export function threadOf({ id, name = '', machine = 'hub', cwd = '/home/dev/proj
  * @param {{machines?: object[], threads?: object[], createAnswers?: Array<{status: number, body: object}>, hello?: object}} o
  */
 export async function liveHub(page, { machines = [{ name: 'hub', online: true, agents: { claude: '2.1.0' } }, { name: 'laptop', online: false, lastSeen: Date.now() - 3 * 3600_000 }], threads = [], createAnswers = [], hello = HELLO } = {}) {
-  const hub = { threads: threads.map((t) => ({ ...t })), items: new Map(), runs: new Map(), creates: [], commands: [], sockets: new Set(), shellSeq: 1, hello }
+  const hub = { sessions: 0, helloCount: 0, threads: threads.map((t) => ({ ...t })), items: new Map(), runs: new Map(), creates: [], commands: [], sockets: new Set(), shellSeq: 1, hello }
   const json = (route, status, body) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
 
   await page.route('**/api/capabilities', async (route) => {
@@ -26,7 +26,16 @@ export async function liveHub(page, { machines = [{ name: 'hub', online: true, a
     const res = await route.fetch({ url: u.toString() })
     json(route, 200, { ...(await res.json()), chat: true })
   })
-  await page.route('**/api/chat/devices', (route) => json(route, 200, { devices: [], self: { nodeId: 'nSELF', enrolled: true, worker: false } }))
+  // This browser is enrolled. "Confirm it is you" mints a session: every
+  // connection opened after it gets a hello that says approving is on here.
+  await page.route('**/api/chat/devices', (route) =>
+    json(route, 200, { devices: [{ nodeId: 'nSELF', label: 'This browser', role: 'person', enrolledBy: 'owner@example.com', enrolledAt: T0 }], self: { nodeId: 'nSELF', enrolled: true, worker: false } }),
+  )
+  await page.route('**/api/chat/session', (route) => {
+    hub.sessions++
+    hub.hello = { ...hub.hello, approveHere: true, approval: 'here' }
+    return json(route, 200, { expiresAt: Date.now() + 12 * 3600_000 })
+  })
 
   const toShell = (frame) => {
     for (const ws of hub.sockets) if (ws.shell) ws.send(JSON.stringify(frame))
@@ -108,6 +117,7 @@ export async function liveHub(page, { machines = [{ name: 'hub', online: true, a
     ws.threads = new Set()
     hub.sockets.add(ws)
     ws.onClose(() => hub.sockets.delete(ws))
+    hub.helloCount++
     ws.send(JSON.stringify({ type: 'hello', capabilities: hub.hello }))
     ws.onMessage(async (data) => {
       const cmd = JSON.parse(String(data))

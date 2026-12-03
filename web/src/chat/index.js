@@ -156,7 +156,7 @@ function holdings(entry, socket) {
  * @param {{socket: import('./socket.js').ChatSocket, threadId: string, loadItem?: Function|null, loadHistory?: Function|null}} options
  * @returns {(() => void) & {remount: () => void}} unmount: removes the view and lets go of its thread
  */
-export function mountChat(container, { socket, threadId, loadItem = fetchItem, loadHistory = fetchHistory }) {
+export function mountChat(container, { socket, threadId, loadItem = fetchItem, loadHistory = fetchHistory, openThread = null }) {
   const entry = holdings(attach(socket), socket)
   const { store, outbox, drafts, requestsUi, connection } = entry
   if (!entry.shell) {
@@ -180,6 +180,7 @@ export function mountChat(container, { socket, threadId, loadItem = fetchItem, l
     loadItem,
     loadHistory,
     initialThreadId: threadId,
+    openThread,
     // The shell tells which thread is shown; holding follows it.
     onShow: (id) => {
       if (id === current) return
