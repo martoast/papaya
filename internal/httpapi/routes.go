@@ -90,7 +90,7 @@ func NewWithTranscriber(h *hub.Hub, auth *tsnode.Auth, status Statuser, static f
 	if opts.MaxAudioBytes <= 0 {
 		opts.MaxAudioBytes = 25 << 20
 	}
-	return &Server{
+	s := &Server{
 		hub:             h,
 		auth:            auth,
 		status:          status,
@@ -101,6 +101,10 @@ func NewWithTranscriber(h *hub.Hub, auth *tsnode.Auth, status Statuser, static f
 		opts:            opts,
 		events:          newBroker(),
 	}
+	if h != nil {
+		h.SetLinkedAcquirer(s.acquireLinkedTarget)
+	}
+	return s
 }
 
 // Handler builds the full route table.

@@ -43,11 +43,13 @@ func (s *Server) listSessions(w http.ResponseWriter, r *http.Request) {
 }
 
 type createRequest struct {
-	Host string `json:"host"`
-	User string `json:"user"`
-	Name string `json:"name"`
-	Cols int    `json:"cols"`
-	Rows int    `json:"rows"`
+	Host   string `json:"host"`
+	User   string `json:"user"`
+	Name   string `json:"name"`
+	Cols   int    `json:"cols"`
+	Rows   int    `json:"rows"`
+	Cwd    string `json:"cwd,omitempty"`
+	Thread string `json:"thread,omitempty"`
 }
 
 func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
@@ -63,7 +65,59 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	req.Thread = strings.TrimSpace(req.Thread)
 	req.Host = strings.TrimSpace(req.Host)
+	req.User = strings.TrimSpace(req.User)
+
+	var linkedTarget, linkedUID string
+	if req.Thread != "" {
+		// A chat-linked terminal resolves its machine, account and starting
+		// folder from the thread itself so a caller can never point it at
+		// another machine, account, or folder.
+		if req.Host != "" || req.User != "" || req.Cwd != "" {
+			writeError(w, http.StatusBadRequest, "host, user and cwd must not be set when thread is given")
+			return
+		}
+		if s.chat == nil || s.chat.opts.Store == nil {
+			writeError(w, http.StatusNotFound, notFoundBody)
+			return
+		}
+		t, found, err := s.visibleThread(r.Context(), sc, req.Thread)
+		if err != nil {
+			log.Printf("session for thread %s: %v", req.Thread, err)
+			writeError(w, http.StatusInternalServerError, "could not read the thread")
+			return
+		}
+		if !found {
+			writeError(w, http.StatusNotFound, notFoundBody)
+			return
+		}
+		// Visibility (e.g. an admin viewing a member's thread) never grants a
+		// shell as the thread owner's OS account. Refuse before any remote exec.
+		if t.Owner != sc.user {
+			writeError(w, http.StatusForbidden, "only the thread owner can open its linked terminal")
+			return
+		}
+		target := strings.TrimSpace(t.Machine)
+		acct := strings.TrimSpace(t.SSHUser)
+		if !isTargetKey(target) || acct == "" {
+			writeError(w, http.StatusConflict, "thread has no verified machine target")
+			return
+		}
+		host, uid, code, err := s.verifyLinkedTarget(r.Context(), sc.user, target, acct)
+		if err != nil {
+			writeError(w, code, err.Error())
+			return
+		}
+		linkedTarget = target
+		linkedUID = uid
+		req.Host = host
+		req.User = acct
+		if t.Cwd != "" && t.Cwd != "~" {
+			req.Cwd = t.Cwd
+		}
+	}
+
 	if req.Host == "" {
 		writeError(w, http.StatusBadRequest, "host is required")
 		return
@@ -71,13 +125,13 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 	// A member may open a tab only on their own machines, as the account that
 	// machine is set up with. The host they named is replaced by the machine's
 	// own name, which is what is dialled.
-	if host, acct, msg, ok := s.memberTarget(sc, req.Host, strings.TrimSpace(req.User)); !ok {
+	if host, acct, msg, ok := s.memberTarget(sc, req.Host, req.User); !ok {
 		writeError(w, http.StatusForbidden, msg)
 		return
 	} else if sc.member {
 		req.Host, req.User = host, acct
 	}
-	if req.User = strings.TrimSpace(req.User); req.User == "" {
+	if req.User == "" {
 		req.User = s.sshUserFor(req.Host)
 	}
 	if req.User == "" {
@@ -99,7 +153,12 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sess, err := s.hub.Create(user, req.Host, req.User, req.Name, req.Cols, req.Rows)
+	sess, err := s.hub.CreateWithOptions(user, req.Host, req.User, req.Name, req.Cols, req.Rows, hub.CreateOptions{
+		Cwd:       req.Cwd,
+		Thread:    req.Thread,
+		Target:    linkedTarget,
+		TargetUID: linkedUID,
+	})
 	switch {
 	case errors.Is(err, hub.ErrTooManySessions):
 		writeError(w, http.StatusTooManyRequests, "session limit reached")

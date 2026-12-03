@@ -2,10 +2,13 @@ package sshx
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -172,6 +175,78 @@ func ShellCommandFor(tmux bool, workspace string) string {
 			`tmux set -s set-clipboard on >/dev/null 2>&1; `+
 			`exec tmux -u new-session -A -s %s; `+
 			`else exec "${SHELL:-/bin/sh}" -l; fi`, name)
+}
+
+// MaxCwdLen bounds a requested starting directory path.
+const MaxCwdLen = 4096
+
+// ValidateCwd checks an optional starting folder for a terminal session.
+// An empty string means "use the remote account's default directory".
+// Non-empty paths must be valid UTF-8, absolute, length-bounded, and free of
+// control characters (including NUL, newlines, tabs, and escape sequences).
+func ValidateCwd(cwd string) error {
+	if cwd == "" {
+		return nil
+	}
+	if len(cwd) > MaxCwdLen {
+		return errors.New("cwd is too long")
+	}
+	if !utf8.ValidString(cwd) {
+		return errors.New("cwd must be valid UTF-8")
+	}
+	if !strings.HasPrefix(cwd, "/") {
+		return errors.New("cwd must be an absolute path")
+	}
+	for _, r := range cwd {
+		if unicode.IsControl(r) {
+			return errors.New("cwd must not contain control characters")
+		}
+	}
+	return nil
+}
+
+// ShellCommandForCwd builds the remote shell command for a session, optionally
+// starting in cwd. When cwd is empty it returns ShellCommandFor unchanged.
+//
+// cwd is validated and single-quoted into a shell variable, then passed as an
+// argument to cd and tmux -c (never interpolated unquoted or double-quoted into
+// the command string). If the directory does not exist on the remote host, the
+// shell prints a notice and falls back to the user's home directory rather than
+// failing the tab.
+func ShellCommandForCwd(tmux bool, workspace, cwd string) (string, error) {
+	if cwd == "" {
+		return ShellCommandFor(tmux, workspace), nil
+	}
+	if err := ValidateCwd(cwd); err != nil {
+		return "", err
+	}
+	dir := ShellQuote(cwd)
+	if !tmux || workspace == "" {
+		return fmt.Sprintf(
+			`papaya_dir=%s; `+
+				`if ! cd -- "$papaya_dir" 2>/dev/null; then `+
+				`printf 'papaya: folder not found: %%s (starting in home)\r\n' "$papaya_dir" >&2; `+
+				`cd "${HOME:-/}" 2>/dev/null || true; `+
+				`fi; `+
+				`exec "${SHELL:-/bin/sh}" -l`, dir), nil
+	}
+	name := ShellQuote(workspace)
+	return fmt.Sprintf(
+		`export LANG="${LANG:-en_US.UTF-8}"; `+
+			`papaya_dir=%s; `+
+			`if cd -- "$papaya_dir" 2>/dev/null; then `+
+			`if command -v tmux >/dev/null 2>&1; then `+
+			`tmux set -s set-clipboard on >/dev/null 2>&1; `+
+			`exec tmux -u new-session -A -s %s -c "$papaya_dir"; `+
+			`else exec "${SHELL:-/bin/sh}" -l; fi; `+
+			`else `+
+			`printf 'papaya: folder not found: %%s (starting in home)\r\n' "$papaya_dir" >&2; `+
+			`cd "${HOME:-/}" 2>/dev/null || true; `+
+			`if command -v tmux >/dev/null 2>&1; then `+
+			`tmux set -s set-clipboard on >/dev/null 2>&1; `+
+			`exec tmux -u new-session -A -s %s -c "${HOME:-/}"; `+
+			`else exec "${SHELL:-/bin/sh}" -l; fi; `+
+			`fi`, dir, name, name), nil
 }
 
 // Workspace is a tmux session on the remote host: one papaya created, or any

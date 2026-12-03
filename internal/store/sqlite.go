@@ -2243,6 +2243,26 @@ func (s *SQLite) ClaimMachineAccount(ctx context.Context, machine, sshUser, owne
 	return current, current == owner, nil
 }
 
+// MachineAccountOwner reports the owner holding the claim for (machine,
+// sshUser), if any, without creating or modifying a claim.
+func (s *SQLite) MachineAccountOwner(ctx context.Context, machine, sshUser string) (string, bool, error) {
+	if machine == "" || sshUser == "" {
+		return "", false, nil
+	}
+	var owner string
+	err := s.reader.QueryRowContext(ctx,
+		`SELECT owner FROM machine_accounts WHERE machine = ? AND ssh_user = ?`,
+		machine, sshUser,
+	).Scan(&owner)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return owner, true, nil
+}
+
 // --- Attachments ---
 
 func (s *SQLite) CreateAttachment(ctx context.Context, a agent.Attachment) error {

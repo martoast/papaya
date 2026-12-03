@@ -8,6 +8,8 @@ import (
 	"sort"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"golang.org/x/crypto/ssh"
@@ -23,6 +25,17 @@ var ErrTooManySessions = errors.New("session limit reached")
 // distinguish the two: a different owner's session ID must look identical to a
 // nonexistent one.
 var ErrNotFound = errors.New("session not found")
+
+// ErrLinkedRefused is returned by a LinkedAcquirer when a chat-linked terminal
+// target is quarantined, retargeted, remapped to another effective OS account,
+// or no longer owned/claimed by the session owner. Reattach fails closed rather
+// than retrying indefinitely.
+var ErrLinkedRefused = errors.New("linked terminal target refused")
+
+// LinkedAcquirer acquires an SSH connection for a chat-linked terminal session
+// after verifying the target endpoint, effective account UID, and caller
+// ownership/claim. It must fail closed if any check fails.
+type LinkedAcquirer func(ctx context.Context, owner, thread, target, user, expectedUID string) (*ssh.Client, func(), error)
 
 // Options configures the hub.
 type Options struct {
@@ -42,6 +55,7 @@ type Hub struct {
 
 	mu       sync.Mutex
 	sessions map[string]*Session
+	linked   LinkedAcquirer
 
 	// cleanup tracks remote workspace teardowns still in flight. Closing a tab
 	// must return immediately, so the teardown runs in the background; shutdown
@@ -84,13 +98,68 @@ func New(pool *sshx.Pool, opts Options) *Hub {
 	return h
 }
 
+// SetLinkedAcquirer registers the checked SSH acquirer used for every
+// chat-linked terminal session (initial open, reconnect, and remote tmux ops).
+func (h *Hub) SetLinkedAcquirer(fn LinkedAcquirer) {
+	h.mu.Lock()
+	h.linked = fn
+	h.mu.Unlock()
+}
+
+func (h *Hub) linkedAcquirer() LinkedAcquirer {
+	h.mu.Lock()
+	fn := h.linked
+	h.mu.Unlock()
+	return fn
+}
+
+// CreateOptions holds optional parameters for creating a session.
+type CreateOptions struct {
+	// Cwd is an optional absolute directory path on the remote host where the
+	// new shell should start.
+	Cwd string
+	// Thread is an optional chat thread ID linking this terminal to a chat.
+	Thread string
+	// Target is the verified machine identity key (node:<id> or
+	// ssh:<hostkey>@<addr>) when Thread is set.
+	Target string
+	// TargetUID is the verified effective OS identity resolved for the linked
+	// thread's machine account when Thread is set.
+	TargetUID string
+}
+
+const maxThreadIDLen = 128
+
+func validateThreadID(id string) error {
+	if id == "" {
+		return nil
+	}
+	if len(id) > maxThreadIDLen {
+		return errors.New("thread id is too long")
+	}
+	if !utf8.ValidString(id) {
+		return errors.New("thread id must be valid UTF-8")
+	}
+	for _, r := range id {
+		if unicode.IsControl(r) {
+			return errors.New("thread id must not contain control characters")
+		}
+	}
+	return nil
+}
+
 // Create registers a session and starts connecting in the background.
 //
 // The SSH handshake is not awaited: POST returns immediately with state
 // "connecting" and the socket reports progress, so a slow or unreachable host
 // does not block the request.
 func (h *Hub) Create(owner, host, user, name string, cols, rows int) (*Session, error) {
-	return h.create(owner, host, user, name, "", cols, rows)
+	return h.CreateWithOptions(owner, host, user, name, cols, rows, CreateOptions{})
+}
+
+// CreateWithOptions is Create with optional starting directory and thread link.
+func (h *Hub) CreateWithOptions(owner, host, user, name string, cols, rows int, opts CreateOptions) (*Session, error) {
+	return h.create(owner, host, user, name, "", cols, rows, opts)
 }
 
 // Resume opens a tab attached to an existing remote workspace, rather than one
@@ -100,12 +169,21 @@ func (h *Hub) Resume(owner, host, user, name, workspace string, cols, rows int) 
 	if !sshx.ValidWorkspaceName(workspace) {
 		return nil, errors.New("not a workspace name this server could have created")
 	}
-	return h.create(owner, host, user, name, workspace, cols, rows)
+	return h.create(owner, host, user, name, workspace, cols, rows, CreateOptions{})
 }
 
-func (h *Hub) create(owner, host, user, name, adopt string, cols, rows int) (*Session, error) {
+func (h *Hub) create(owner, host, user, name, adopt string, cols, rows int, opts CreateOptions) (*Session, error) {
 	if owner == "" || host == "" || user == "" {
 		return nil, errors.New("owner, host and user are required")
+	}
+	if err := sshx.ValidateCwd(opts.Cwd); err != nil {
+		return nil, err
+	}
+	if err := validateThreadID(opts.Thread); err != nil {
+		return nil, err
+	}
+	if opts.Thread != "" && (opts.Target == "" || opts.TargetUID == "") {
+		return nil, errors.New("linked terminal requires verified target and account identity")
 	}
 
 	cols, rows = sshx.ClampDims(cols, rows)
@@ -139,6 +217,9 @@ func (h *Hub) create(owner, host, user, name, adopt string, cols, rows int) (*Se
 		User:      user,
 		Owner:     owner,
 		CreatedAt: time.Now().UTC(),
+		Thread:    opts.Thread,
+		target:    opts.Target,
+		targetUID: opts.TargetUID,
 		hub:       h,
 		uploadDir: h.opts.UploadDir,
 		ring:      NewRing(h.opts.RingSize),
@@ -151,6 +232,7 @@ func (h *Hub) create(owner, host, user, name, adopt string, cols, rows int) (*Se
 		cols:      cols,
 		rows:      rows,
 		tmux:      h.opts.Tmux,
+		cwd:       opts.Cwd,
 		adopt:     adopt,
 		// Resuming already knows which workspace it is going to, so the create
 		// response can carry it rather than leaving the client to wait for the

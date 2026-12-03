@@ -383,6 +383,9 @@ type Store interface {
 	// returns how many there were. The caller decides that none is still
 	// needed (no other thread of owner on machine, no claim being taken).
 	ReleaseMachineAccounts(ctx context.Context, machine, owner string) (int, error)
+	// MachineAccountOwner reports the owner holding the claim for (machine,
+	// sshUser), if any, without creating or modifying a claim.
+	MachineAccountOwner(ctx context.Context, machine, sshUser string) (owner string, ok bool, err error)
 
 	// --- Attachments ---
 	CreateAttachment(ctx context.Context, a agent.Attachment) error
