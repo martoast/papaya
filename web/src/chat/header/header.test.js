@@ -1,0 +1,42 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { displayMachine, machineMonogram, shortFolder, phoneSubtitle, defaultOverflowItems } from './header.js'
+
+test('displayMachine hides internal node: and ssh: identity keys', () => {
+  assert.equal(displayMachine('harbor'), 'harbor')
+  assert.equal(displayMachine('node:n1234'), '')
+  assert.equal(displayMachine('ssh:SHA256:abc@10.0.0.1:22'), '')
+  assert.equal(displayMachine(''), '')
+  assert.equal(displayMachine(null), '')
+})
+
+test('machineMonogram produces 2-letter uppercase initials', () => {
+  assert.equal(machineMonogram('harbor-api'), 'HA')
+  assert.equal(machineMonogram('harbor'), 'HA')
+  assert.equal(machineMonogram('dev_box'), 'DB')
+  assert.equal(machineMonogram('x'), 'X')
+  assert.equal(machineMonogram('node:n1'), '')
+})
+
+test('shortFolder collapses /home/<user> and /Users/<user> to ~', () => {
+  assert.equal(shortFolder('/home/alice/projects/app'), '~/projects/app')
+  assert.equal(shortFolder('/Users/bob/code'), '~/code')
+  assert.equal(shortFolder('/home/alice'), '~')
+  assert.equal(shortFolder('/srv/papaya'), '/srv/papaya')
+  assert.equal(shortFolder(''), '')
+})
+
+test('phoneSubtitle joins machine and shortened folder with middle dot', () => {
+  assert.equal(phoneSubtitle('harbor', '/home/alice/app'), 'harbor · ~/app')
+  assert.equal(phoneSubtitle('harbor', ''), 'harbor')
+  assert.equal(phoneSubtitle('node:n1', '/home/alice/app'), '~/app')
+  assert.equal(phoneSubtitle('', ''), '')
+})
+
+test('defaultOverflowItems lists Voice, Full screen, Settings, Devices in order', () => {
+  const items = defaultOverflowItems({})
+  assert.deepEqual(
+    items.map((i) => i.id),
+    ['voice', 'fullscreen', 'settings', 'devices'],
+  )
+})

@@ -1,0 +1,276 @@
+// Chat header (T3 layout):
+// - Desktop: breadcrumb "machine / thread title" (editable in place) with folder,
+//   status indicator, and right-side action icons (Terminal + Overflow menu).
+// - Phone (onBack / narrow): back chevron, stacked title + "machine · folder",
+//   and right-side compact action pill (Terminal + Overflow menu).
+
+import './header.css'
+import { useEffect, useRef, useState } from 'preact/hooks'
+import { threadTitle, statusLabel } from '../rowText.js'
+import { markVisibleAnimation } from '../helpers/visibleAnimation.js'
+import { useThreadValue } from '../timeline/Timeline.jsx'
+import { displayMachine, machineMonogram, shortFolder, phoneSubtitle } from './header.js'
+
+const selectThread = (store, threadId) => store.selectThread(threadId)
+
+function BackIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M15 18l-6-6 6-6" />
+    </svg>
+  )
+}
+
+function TerminalIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <rect x="3" y="4" width="18" height="16" rx="3" />
+      <path d="M7.5 10l3 2.5-3 2.5" />
+      <path d="M12.5 15h4" />
+    </svg>
+  )
+}
+
+function MoreIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <circle cx="5.5" cy="12" r="1.6" />
+      <circle cx="12" cy="12" r="1.6" />
+      <circle cx="18.5" cy="12" r="1.6" />
+    </svg>
+  )
+}
+
+// The thread title, editable in place (thread.set name). Enter saves, Esc cancels.
+function EditableTitle({ thread, threadId, socket }) {
+  const [editing, setEditing] = useState(false)
+  const [value, setValue] = useState('')
+  const [error, setError] = useState('')
+  const input = useRef(null)
+  const done = useRef(false)
+
+  useEffect(() => {
+    if (editing) input.current?.select()
+  }, [editing])
+
+  const start = () => {
+    done.current = false
+    setValue(thread?.name || '')
+    setError('')
+    setEditing(true)
+  }
+
+  const save = () => {
+    if (done.current) return
+    done.current = true
+    const name = value.trim()
+    setEditing(false)
+    if (!socket || name === (thread?.name || '')) return
+    socket.send({ type: 'thread.set', threadId, name }).catch((err) => setError(`Could not rename: ${err?.ack?.error || err?.message || err?.code}`))
+  }
+
+  if (editing) {
+    return (
+      <input
+        ref={input}
+        class="chat-title-edit"
+        aria-label="Chat name"
+        value={value}
+        maxLength={64}
+        onInput={(e) => setValue(e.currentTarget.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault()
+            save()
+          } else if (e.key === 'Escape') {
+            e.preventDefault()
+            e.stopPropagation()
+            done.current = true
+            setEditing(false)
+          }
+        }}
+        onBlur={save}
+      />
+    )
+  }
+
+  return (
+    <>
+      <h2 class="chat-title">
+        <button type="button" class="chat-title-btn" onClick={socket ? start : undefined} aria-label={socket ? `Rename ${threadTitle(thread)}` : undefined} title={socket ? 'Rename' : undefined}>
+          {threadTitle(thread)}
+        </button>
+      </h2>
+      {error ? (
+        <span class="chat-title-error" role="alert">
+          {error}
+        </span>
+      ) : null}
+    </>
+  )
+}
+
+function OverflowMenu({ items }) {
+  const [open, setOpen] = useState(false)
+  const wrap = useRef(null)
+  const trigger = useRef(null)
+  const visible = items.filter((item) => item && !item.hidden)
+  const hasDot = visible.some((item) => item.dot)
+
+  useEffect(() => {
+    if (!open) return
+    const onPointerDown = (e) => {
+      if (wrap.current && !wrap.current.contains(e.target)) setOpen(false)
+    }
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        setOpen(false)
+        trigger.current?.focus({ preventScroll: true })
+      }
+    }
+    document.addEventListener('pointerdown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown, true)
+    }
+  }, [open])
+
+  if (!visible.length) return null
+
+  const select = (item) => {
+    setOpen(false)
+    trigger.current?.focus({ preventScroll: true })
+    item.onSelect?.()
+  }
+
+  return (
+    <div class="chat-head-menu-wrap" ref={wrap}>
+      <button
+        ref={trigger}
+        type="button"
+        class="chat-head-icon-btn"
+        aria-label="More options"
+        aria-haspopup="menu"
+        aria-expanded={open ? 'true' : 'false'}
+        data-tip="More"
+        onClick={() => setOpen((v) => !v)}
+      >
+        <MoreIcon />
+        {hasDot ? <span class="chat-head-dot" aria-hidden="true" /> : null}
+      </button>
+      {open ? (
+        <div class="chat-head-menu" role="menu" aria-label="Chat options">
+          {visible.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              role="menuitem"
+              class="chat-head-menu-item"
+              disabled={item.disabled === true}
+              onClick={() => select(item)}
+            >
+              <span class="chat-head-menu-label">
+                {item.label}
+                {item.dot ? <span class="chat-head-menu-dot" aria-hidden="true" /> : null}
+              </span>
+              {item.shortcut ? <kbd class="chat-head-menu-kbd">{item.shortcut}</kbd> : null}
+            </button>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
+export function ChatHeader({
+  store,
+  threadId,
+  onBack = null,
+  stale = false,
+  approval = null,
+  session = null,
+  socket = null,
+  terminal = null,
+  menu = [],
+}) {
+  const thread = useThreadValue(store, threadId, selectThread)
+  const dot = useRef(null)
+  useEffect(() => markVisibleAnimation(dot.current), [])
+
+  const machine = displayMachine(thread?.machine)
+  const monogram = machineMonogram(thread?.machine)
+  const folder = shortFolder(thread?.cwd)
+  const subtitle = phoneSubtitle(thread?.machine, thread?.cwd)
+  const visibleMenu = Array.isArray(menu) ? menu.filter((item) => item && !item.hidden) : []
+  const hasActions = Boolean(terminal) || visibleMenu.length > 0
+
+  return (
+    <header class="chat-header" data-phone={onBack ? 'true' : undefined}>
+      {onBack ? (
+        <button type="button" class="chat-btn chat-back" onClick={onBack} aria-label="Back to chats">
+          <BackIcon />
+          <span class="chat-sr">Chats</span>
+        </button>
+      ) : null}
+
+      <div class="chat-head-ident">
+        <div class="chat-head-crumb">
+          {machine ? (
+            <span class="chat-head-machine-group">
+              {monogram ? (
+                <span class="chat-head-badge" aria-hidden="true">
+                  {monogram}
+                </span>
+              ) : null}
+              <span class="chat-machine">{machine}</span>
+              <span class="chat-head-sep" aria-hidden="true">
+                /
+              </span>
+            </span>
+          ) : null}
+          <EditableTitle thread={thread} threadId={threadId} socket={socket} />
+        </div>
+
+        {folder ? (
+          <span class="chat-folder" title={`Folder: ${thread.cwd}. Another folder: start another chat.`}>
+            {folder}
+          </span>
+        ) : null}
+
+        {subtitle ? (
+          <span class="chat-head-sub" title={thread?.cwd || machine}>
+            {subtitle}
+          </span>
+        ) : null}
+      </div>
+
+      <span class="chat-status" data-status={thread?.status ?? 'loading'} data-offline={thread?.offline ? 'true' : undefined}>
+        <span class="chat-status-dot" ref={dot} aria-hidden="true" />
+        <span class="chat-status-text">{statusLabel(thread)}</span>
+        {stale ? <span class="chat-stale-mark">· not live</span> : null}
+      </span>
+
+      {hasActions ? (
+        <div class="chat-head-actions">
+          {terminal ? (
+            <button
+              type="button"
+              class="chat-head-icon-btn chat-head-term-btn"
+              aria-label={terminal.open ? 'Hide terminal' : 'Open terminal'}
+              aria-pressed={terminal.open ? 'true' : 'false'}
+              data-active={terminal.open ? 'true' : undefined}
+              data-tip={terminal.open ? 'Hide terminal' : 'Open terminal'}
+              onClick={terminal.onToggle}
+            >
+              <TerminalIcon />
+            </button>
+          ) : null}
+          <OverflowMenu items={visibleMenu} />
+        </div>
+      ) : null}
+    </header>
+  )
+}

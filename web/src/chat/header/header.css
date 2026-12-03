@@ -1,0 +1,357 @@
+/* Chat header — T3 Code 17-layout.md (17.1, 17.6, checklist #1, #18, #26)
+   on Papaya's Liquid Glass surfaces. Scoped under .chat so specificity always
+   wins over chat.css regardless of Vite CSS bundle order.
+   Note: no backdrop-filter on the static header bar so 2,000-row scrolling
+   stays below 50ms p95 in headless Chromium. */
+
+.chat .chat-header {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+  height: 52px;
+  min-height: 52px;
+  box-sizing: border-box;
+  padding: 0 20px;
+  border-bottom: 1px solid var(--chat-hairline);
+  background: linear-gradient(180deg, rgb(255 255 255 / 0.03), rgb(255 255 255 / 0.01));
+  position: relative;
+  z-index: 5;
+}
+
+.chat .chat-head-ident {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.chat .chat-head-crumb {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.chat .chat-head-machine-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-shrink: 0;
+}
+
+.chat .chat-head-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.375rem;
+  height: 1.375rem;
+  border-radius: 0.375rem;
+  border: 1px solid var(--chat-hairline);
+  background-color: rgb(255 255 255 / 0.07);
+  color: var(--chat-text);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.chat .chat-header .chat-machine {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--chat-text-muted);
+}
+
+.chat .chat-head-sep {
+  color: rgb(255 255 255 / 0.24);
+  font-size: 14px;
+  user-select: none;
+}
+
+.chat .chat-header .chat-title {
+  margin: 0;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.35;
+}
+
+.chat .chat-header .chat-folder {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11px;
+  color: var(--chat-text-muted);
+  padding: 0.0625rem 0.4rem;
+  border-radius: 0.375rem;
+  background-color: rgb(255 255 255 / 0.04);
+  border: 1px solid var(--chat-hairline);
+}
+
+/* Subtitle is phone-only; hidden on desktop where breadcrumb + folder chip show. */
+.chat .chat-head-sub {
+  display: none;
+}
+
+.chat .chat-header .chat-status {
+  margin-left: 0;
+  flex-shrink: 0;
+}
+
+/* Right-side action icons (16px icons, 4px apart, 17.1) */
+.chat .chat-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.chat .chat-head-icon-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2rem;
+  height: 2rem;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 0.5rem;
+  background: none;
+  color: var(--chat-text-muted);
+  cursor: pointer;
+  transition: background-color 200ms, color 200ms, border-color 200ms;
+}
+
+.chat .chat-head-dot {
+  position: absolute;
+  top: 0.3rem;
+  right: 0.3rem;
+  width: 0.4rem;
+  height: 0.4rem;
+  border-radius: 9999px;
+  background-color: var(--color-accent, #ff9447);
+}
+
+.chat .chat-head-icon-btn:hover:not(:disabled) {
+  background-color: rgb(255 255 255 / 0.07);
+  color: var(--chat-text);
+}
+
+.chat .chat-head-icon-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.chat .chat-head-icon-btn[data-active='true'] {
+  background-color: rgb(255 255 255 / 0.11);
+  border-color: var(--chat-hairline);
+  color: var(--chat-text);
+}
+
+.chat .chat-head-icon-btn:disabled {
+  opacity: 0.64;
+  cursor: default;
+}
+
+.chat .chat-head-icon-btn:focus-visible {
+  outline: 2px solid var(--chat-status-answer);
+  outline-offset: 1px;
+}
+
+/* Overflow menu popover (200 ms scale 0.98 + opacity, 14.2) */
+.chat .chat-head-menu-wrap {
+  position: relative;
+}
+
+.chat .chat-head-menu {
+  position: absolute;
+  top: calc(100% + 0.375rem);
+  right: 0;
+  min-width: 11.5rem;
+  padding: 0.25rem;
+  border: 1px solid var(--chat-hairline);
+  border-radius: 0.75rem;
+  background: var(--lg-fill-strong, rgb(24 26 32 / 0.94));
+  -webkit-backdrop-filter: blur(var(--lg-blur, 24px)) saturate(var(--lg-sat, 160%));
+  backdrop-filter: blur(var(--lg-blur, 24px)) saturate(var(--lg-sat, 160%));
+  box-shadow: var(--lg-rim, inset 0 1px 0 rgb(255 255 255 / 0.12)), var(--lg-drop, 0 12px 32px rgb(0 0 0 / 0.5));
+  z-index: 40;
+  transform-origin: top right;
+  animation: chat-menu-pop 200ms cubic-bezier(0.32, 0.72, 0, 1) both;
+}
+
+.chat .chat-head-menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  width: 100%;
+  min-height: 2.125rem;
+  padding: 0.375rem 0.625rem;
+  border: 0;
+  border-radius: 0.5rem;
+  background: none;
+  color: var(--chat-text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 200ms;
+}
+
+.chat .chat-head-menu-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.chat .chat-head-menu-dot {
+  width: 0.4rem;
+  height: 0.4rem;
+  border-radius: 9999px;
+  background-color: var(--color-accent, #ff9447);
+}
+
+.chat .chat-head-menu-item:hover:not(:disabled) {
+  background-color: rgb(255 255 255 / 0.08);
+}
+
+.chat .chat-head-menu-item:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.chat .chat-head-menu-item:disabled {
+  opacity: 0.64;
+  cursor: default;
+}
+
+.chat .chat-head-menu-item:focus-visible {
+  outline: 2px solid var(--chat-status-answer);
+  outline-offset: -2px;
+}
+
+.chat .chat-head-menu-kbd {
+  font-family: var(--font-ui, system-ui, sans-serif);
+  font-size: 11px;
+  color: var(--chat-text-muted);
+}
+
+@keyframes chat-menu-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* Back button: crisp chevron on phone */
+.chat .chat-header .chat-back {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  padding: 0;
+  border-color: transparent;
+  border-radius: 0.625rem;
+  color: var(--chat-text);
+}
+
+/* Phone layout (<= 640px or when onBack is shown): matches 17.6 & hero phone */
+.chat .chat-header[data-phone='true'],
+.chat-shell[data-narrow='true'] .chat .chat-header {
+  gap: 0.5rem;
+  padding: 0 12px;
+}
+
+.chat .chat-header[data-phone='true'] .chat-head-ident,
+.chat-shell[data-narrow='true'] .chat .chat-header .chat-head-ident {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.0625rem;
+}
+
+.chat .chat-header[data-phone='true'] .chat-head-machine-group,
+.chat .chat-header[data-phone='true'] .chat-folder,
+.chat-shell[data-narrow='true'] .chat .chat-header .chat-head-machine-group,
+.chat-shell[data-narrow='true'] .chat .chat-header .chat-folder {
+  display: none;
+}
+
+.chat .chat-header[data-phone='true'] .chat-head-sub,
+.chat-shell[data-narrow='true'] .chat .chat-header .chat-head-sub {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  line-height: 1.25;
+  color: var(--chat-text-muted);
+}
+
+.chat .chat-header[data-phone='true'] .chat-status-text,
+.chat-shell[data-narrow='true'] .chat .chat-header .chat-status-text {
+  display: none;
+}
+
+.chat .chat-header[data-phone='true'] .chat-head-actions,
+.chat-shell[data-narrow='true'] .chat .chat-header .chat-head-actions {
+  padding: 0.125rem;
+  border: 1px solid var(--chat-hairline);
+  border-radius: 0.75rem;
+  background-color: rgb(255 255 255 / 0.05);
+}
+
+@media (max-width: 640px) {
+  .chat .chat-header {
+    gap: 0.5rem;
+    padding: 0 12px;
+  }
+  .chat .chat-head-ident {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.0625rem;
+  }
+  .chat .chat-head-machine-group,
+  .chat .chat-header .chat-folder {
+    display: none;
+  }
+  .chat .chat-head-sub {
+    display: block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 11px;
+    line-height: 1.25;
+    color: var(--chat-text-muted);
+  }
+  .chat .chat-header .chat-status-text {
+    display: none;
+  }
+  .chat .chat-head-actions {
+    padding: 0.125rem;
+    border: 1px solid var(--chat-hairline);
+    border-radius: 0.75rem;
+    background-color: rgb(255 255 255 / 0.05);
+  }
+}
+
+@media (pointer: coarse) {
+  .chat .chat-head-icon-btn,
+  .chat .chat-header .chat-back {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .chat .chat-head-menu-item {
+    min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat .chat-head-menu {
+    animation: none;
+  }
+}

@@ -16,6 +16,7 @@
 // - Keys typed anywhere in the active chat land here (composerFocus.js).
 // - Banners above the composer keep a fixed order and never trade places.
 
+import './composer.css'
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { useThreadValue } from '../timeline/Timeline.jsx'
 import { Elapsed, useDelayed } from '../timeline/bits.jsx'
@@ -106,10 +107,61 @@ function Queue({ store, threadId, runs }) {
   )
 }
 
+function AttachClipIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" />
+    </svg>
+  )
+}
+
+function AttachPlusIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+      <path d="M12 5v14M5 12h14" />
+    </svg>
+  )
+}
+
+function SparkleIcon() {
+  return (
+    <svg class="chat-pick-sparkle" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+      <path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8M18.4 5.6L5.6 18.4" />
+    </svg>
+  )
+}
+
+function MicIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <rect x="9" y="2" width="6" height="11" rx="3" />
+      <path d="M5 10a7 7 0 0 0 14 0" />
+      <path d="M12 17v4M8 21h8" />
+    </svg>
+  )
+}
+
+function SendArrowIcon() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M12 19V5" />
+      <path d="M5 12l7-7 7 7" />
+    </svg>
+  )
+}
+
+function StopSquareIcon() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+      <rect x="3" y="3" width="10" height="10" rx="2" />
+    </svg>
+  )
+}
+
 /**
  * @param {{store: object, threadId: string, socket: object, outbox: object, drafts: object}} props
  */
-export function Composer({ store, threadId, socket, outbox, drafts, requestsUi = null, announce = () => {}, caps = null, session = null }) {
+export function Composer({ store, threadId, socket, outbox, drafts, requestsUi = null, announce = () => {}, caps = null, session = null, onVoice = null }) {
   const thread = useThreadValue(store, threadId, selectThread)
   const runs = useThreadValue(store, threadId, selectRuns)
   const socketState = useSocketState(socket)
@@ -469,71 +521,114 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
           </div>
         ) : null}
         <div class="chat-composer-bar">
-          <label class="chat-pick">
-            <span class="chat-sr">Model</span>
-            <select
-              class="chat-pick-model"
-              value={model}
-              disabled={!live || picking.model !== undefined}
-              data-tip="Model"
-              data-tip-key="model"
-              onChange={(e) => change('model', e.currentTarget.value)}
+          <span class="chat-composer-left">
+            <button
+              type="button"
+              class="chat-comp-icon chat-comp-attach"
+              disabled={!can('attachments') || closed !== null}
+              aria-label="Attach file"
+              data-tip={can('attachments') ? 'Attach file' : 'Attachments are not available yet'}
+              onPointerDown={keepFocus}
             >
-              {modelOptions(thread?.model, caps?.models ?? []).map(([v, label]) => (
-                <option key={v} value={v}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label class="chat-pick">
-            <span class="chat-sr">Permission mode</span>
-            <select
-              class="chat-pick-mode"
-              value={permMode}
-              disabled={!live || picking.permMode !== undefined}
-              data-tip="Permission mode"
-              onChange={(e) => pickMode(e.currentTarget.value)}
-            >
-              {permModes(can, thread?.permMode).map(([v, label]) => (
-                <option key={v} value={v}>
-                  {v === 'full' && !approvingHere ? `${label} · needs Confirm it is you` : label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <span class="chat-composer-actions">
-            {active && !closed ? (
-              stopping ? (
-                <button
-                  type="button"
-                  class={stop?.force ? 'chat-btn chat-btn-danger' : 'chat-btn'}
-                  disabled={!stop?.force}
-                  data-tip={stop?.force ? 'Force stop' : 'Stopping'}
-                  data-tip-key="stop"
-                  onPointerDown={keepFocus}
-                  onClick={() => requestStop(true)}
-                >
-                  {stop?.force ? 'Force stop' : <>Stopping… {stop ? <Elapsed since={stop.at} /> : null}</>}
-                </button>
-              ) : (
-                <button type="button" class="chat-btn" data-tip="Stop" data-tip-key="stop" onPointerDown={keepFocus} onClick={() => requestStop(false)}>
-                  Stop
-                </button>
-              )
-            ) : null}
-            {!active || text.trim() ? (
-              <button
-                type="submit"
-                class="chat-btn chat-btn-primary"
-                disabled={!text.trim() || closed !== null}
-                data-tip={answerable ? `${primary}, with what you typed` : active ? 'Queue: sent when the agent finishes' : 'Send'}
-                data-tip-key="send"
-                onPointerDown={keepFocus}
+              <span class="chat-attach-clip">
+                <AttachClipIcon />
+              </span>
+              <span class="chat-attach-plus">
+                <AttachPlusIcon />
+              </span>
+            </button>
+          </span>
+          <span class="chat-composer-right">
+            <label class="chat-pick chat-pick-model-wrap">
+              <span class="chat-sr">Model</span>
+              <SparkleIcon />
+              <select
+                class="chat-pick-model"
+                value={model}
+                disabled={!live || picking.model !== undefined}
+                data-tip="Model"
+                data-tip-key="model"
+                onChange={(e) => change('model', e.currentTarget.value)}
               >
-                {primary}
-              </button>
-            ) : null}
+                {modelOptions(thread?.model, caps?.models ?? []).map(([v, label]) => (
+                  <option key={v} value={v}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+              {thread?.effort ? <span class="chat-meta">· {label(thread.effort)}</span> : null}
+            </label>
+            <label class="chat-pick chat-pick-mode-wrap">
+              <span class="chat-sr">Permission mode</span>
+              <select
+                class="chat-pick-mode"
+                value={permMode}
+                disabled={!live || picking.permMode !== undefined}
+                data-tip="Permission mode"
+                onChange={(e) => pickMode(e.currentTarget.value)}
+              >
+                {permModes(can, thread?.permMode).map(([v, label]) => (
+                  <option key={v} value={v}>
+                    {v === 'full' && !approvingHere ? `${label} · needs Confirm it is you` : label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button
+              type="button"
+              class="chat-comp-icon chat-comp-mic"
+              disabled={closed !== null}
+              aria-label="Voice input"
+              data-tip="Voice"
+              onPointerDown={keepFocus}
+              onClick={() => {
+                if (onVoice) onVoice()
+                else document.dispatchEvent(new CustomEvent('papaya:header-action', { detail: { id: 'voice' } }))
+              }}
+            >
+              <MicIcon />
+            </button>
+            <span class="chat-composer-actions">
+              {active && !closed ? (
+                stopping ? (
+                  <button
+                    type="button"
+                    class={stop?.force ? 'chat-btn chat-btn-danger' : 'chat-btn'}
+                    disabled={!stop?.force}
+                    data-tip={stop?.force ? 'Force stop' : 'Stopping'}
+                    data-tip-key="stop"
+                    onPointerDown={keepFocus}
+                    onClick={() => requestStop(true)}
+                  >
+                    {stop?.force ? 'Force stop' : <>Stopping… {stop ? <Elapsed since={stop.at} /> : null}</>}
+                  </button>
+                ) : (
+                  <button type="button" class="chat-btn chat-stop-circle" data-tip="Stop" data-tip-key="stop" onPointerDown={keepFocus} onClick={() => requestStop(false)}>
+                    <StopSquareIcon />
+                    <span class="chat-sr">Stop</span>
+                  </button>
+                )
+              ) : null}
+              {!active || text.trim() ? (
+                <button
+                  type="submit"
+                  class={answerable ? 'chat-btn chat-btn-primary' : 'chat-btn chat-btn-primary chat-send-circle'}
+                  disabled={!text.trim() || closed !== null}
+                  data-tip={answerable ? `${primary}, with what you typed` : active ? 'Queue: sent when the agent finishes' : 'Send'}
+                  data-tip-key="send"
+                  onPointerDown={keepFocus}
+                >
+                  {answerable ? (
+                    primary
+                  ) : (
+                    <>
+                      <SendArrowIcon />
+                      <span class="chat-sr">{primary}</span>
+                    </>
+                  )}
+                </button>
+              ) : null}
+            </span>
           </span>
         </div>
       </form>

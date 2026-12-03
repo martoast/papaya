@@ -5,16 +5,19 @@
 // row whose inputs did not change, and an item row subscribes to its own entry,
 // so a streaming answer re-renders only its own row.
 
+import './timeline.css'
 import { Component } from 'preact'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'preact/hooks'
 import { createRowBuilder } from '../rows.js'
 import { createScroller } from '../scroll.js'
+import { phoneSubtitle } from '../header/header.js'
 import { Elapsed, Spinner, Toggle, useDelayed } from './bits.jsx'
 import { TimelineCtx } from './context.js'
 import { viewFor } from './items.jsx'
 
 const EMPTY = Object.freeze([])
 const selectEntries = (store, id) => store.selectTimeline(id)
+const selectThread = (store, id) => store.selectThread(id)
 const selectRuns = (store, id) => store.selectThreadState(id)?.runs ?? EMPTY
 const selectCursor = (store, id) => store.selectThreadState(id)?.historyCursor ?? null
 const selectLoaded = (store, id) => store.selectThreadState(id) !== null
@@ -255,6 +258,7 @@ export function Timeline({ store, threadId, loadItem = null, loadHistory = null,
   // Send again and Edit on an uncertain attempt need the hub to answer command.status.
   const canDecide = caps?.commandStatus === true
   const pending = usePending(outbox, threadId)
+  const thread = useThreadValue(store, threadId, selectThread)
   const entries = useThreadValue(store, threadId, selectEntries)
   const runs = useThreadValue(store, threadId, selectRuns)
   const cursor = useThreadValue(store, threadId, selectCursor)
@@ -372,8 +376,13 @@ export function Timeline({ store, threadId, loadItem = null, loadHistory = null,
               <p class="chat-closed" role="status">
                 {CLOSED_WORDS[closed]}
               </p>
-            ) : loaded && !rows.length ? (
-              <p class="chat-empty">What should we work on?</p>
+            ) : loaded && !rows.length && !pending.length ? (
+              <div class="chat-empty-wrap">
+                <p class="chat-empty">What should we work on?</p>
+                {phoneSubtitle(thread?.machine, thread?.cwd) ? (
+                  <p class="chat-empty-meta">{phoneSubtitle(thread?.machine, thread?.cwd)}</p>
+                ) : null}
+              </div>
             ) : null}
             <ol class="chat-timeline">
               {rows.map((row) => (
