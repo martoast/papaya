@@ -10,10 +10,64 @@
 // "Working" shelf, settled ones in "Settled", both at the bottom. Read and
 // working rows recede (17.3). Pure, tested in Node.
 
-import { rowStatus } from './model.js'
-
 // The status a row shows in place of its time (17.3), by our statuses.
-const WORDS = { approval: 'Approval', answer: 'Input', failed: 'Failed', limited: 'Limited', working: 'Working', unread: 'Done' }
+const WORDS = {
+  connecting: 'Connecting',
+  reconnecting: 'Reconnecting',
+  offline: 'Offline',
+  approval: 'Approval',
+  answer: 'Input',
+  setup: 'Setting up',
+  working: 'Working',
+  limited: 'Limited',
+  failed: 'Failed',
+  unread: 'Done',
+}
+const NEEDS_YOU = new Set(['approval', 'answer', 'failed'])
+const CONNECTION = { connecting: 'connecting', reconnecting: 'reconnecting', unreachable: 'offline' }
+const APPROVE_TIP = {
+  confirm: 'Needs approval. To approve from this device, Confirm it is you.',
+  enrol: 'Needs approval. This device is not enrolled to approve.',
+  paused: 'Needs approval. Approvals are paused until an admin verifies a machine.',
+  other_device: 'Needs approval. Approve from an enrolled device.',
+}
+
+/**
+ * The status of one chat, from the hub's thread (the shell's Thread) and this
+ * page's connection; true to the hub, never guessed. Which field drives each:
+ *   connecting / reconnecting / offline  this page's chat connection (connection.js phase);
+ *   offline                              thread.offline, or the machine offline in shell.machines
+ *                                        (an idle agent the hub closed, status 'stopped', is not a status:
+ *                                        the row keeps its age, or Done if unread);
+ *   approval / input                     thread.status 'waiting' + pendingKind (approval|plan / question);
+ *   setting up                           thread.status 'starting' (thread.phase says which step);
+ *   working                              thread.status 'running' | 'stopping', elapsed from
+ *                                        thread.activeRunStartedAt (ticked here, one frame per change);
+ *                                        thread.queued in the tooltip;
+ *   limited                              thread.status 'limited' (+ limitResetAt);
+ *   failed                               thread.status 'failed', only while there is news unseen;
+ *   done                                 idle (or stopped) with a result unseen (lastSeq past what was
+ *                                        seen), and thread.lastRunStatus 'completed' (when sent);
+ *   machine name                         thread.machineName (machineNameOf, liveState.js).
+ * @returns {{status: string, tip: string}}
+ */
+export function chatStatus(t, { connection = 'open', machineOffline = false, isUnread = () => false, hasNew = () => false, approval = 'here' } = {}) {
+  const conn = CONNECTION[connection]
+  if (conn) return { status: conn, tip: conn === 'offline' ? 'Papaya cannot be reached.' : 'Papaya is reconnecting; the status is from before.' }
+  if (t.offline || machineOffline) return { status: 'offline', tip: 'The machine is offline.' }
+  if (t.status === 'waiting') {
+    if (t.pendingKind === 'question') return { status: 'answer', tip: 'Needs an answer.' }
+    return { status: 'approval', tip: approval === 'here' ? 'Needs approval.' : (APPROVE_TIP[approval] ?? APPROVE_TIP.other_device) }
+  }
+  const waiting = Number.isFinite(t.queued) ? t.queued : t.queuedCount
+  const queued = waiting ? ` ${waiting} queued.` : ''
+  if (t.status === 'starting') return { status: 'setup', tip: `Setting up${t.phase ? `: ${t.phase}` : ''}.${queued}` }
+  if (t.status === 'running' || t.status === 'stopping') return { status: 'working', tip: `${t.status === 'stopping' ? 'Stopping' : 'Working'}.${queued}` }
+  if (t.status === 'limited') return { status: 'limited', tip: 'Usage limit reached.' }
+  if (t.status === 'failed') return hasNew(t) ? { status: 'failed', tip: t.lastError || 'The last run failed.' } : { status: 'idle', tip: '' }
+  if (isUnread(t) && (!t.lastRunStatus || t.lastRunStatus === 'completed')) return { status: 'unread', tip: 'A new result.' }
+  return { status: 'idle', tip: '' }
+}
 
 /** "24m", "2h", "1d" (at least "1m"). */
 export function age(ms, now = Date.now()) {
@@ -69,14 +123,15 @@ const matches = (row, q) => !q || [row.title, row.project, row.machine, row.fold
  *   machineName: the name a thread's machine goes by ('' when unknown: never the identity key)
  * @returns {{rows: object[], working: object[], settled: object[]}}
  */
-export function buildNav(shell, { isUnread = () => false, machineName = () => '', now = Date.now(), query = '', selected = '' } = {}) {
+export function buildNav(shell, { isUnread = () => false, hasNew = () => false, machineName = () => '', now = Date.now(), query = '', selected = '', connection = 'open', approval = 'here' } = {}) {
   const threads = (Array.isArray(shell?.threads) ? shell.threads : []).filter((t) => !t.archivedAt && !t.parentId)
   const offline = new Set((shell?.machines ?? []).filter((m) => m.online === false).map((m) => m.name))
   const q = query.trim().toLowerCase()
   const toRow = (t) => {
     const machine = machineName(t) || ''
-    const status = machine && offline.has(machine) ? 'offline' : rowStatus(t, isUnread(t))
+    const { status, tip } = chatStatus(t, { connection, machineOffline: !!machine && offline.has(machine), isUnread, hasNew, approval })
     const project = projectOf(t.cwd, t.sshUser)
+    const running = status === 'working' || status === 'setup'
     return {
       id: t.id,
       project,
@@ -84,11 +139,15 @@ export function buildNav(shell, { isUnread = () => false, machineName = () => ''
       machine,
       title: chatTitle(t),
       status,
-      word: status === 'offline' ? 'Offline' : WORDS[status] || '',
+      word: WORDS[status] || '',
+      tip,
+      // Elapsed time after Working / Setting up, when the hub says when the run started.
+      since: running && Number.isFinite(t.activeRunStartedAt) ? t.activeRunStartedAt : 0,
       age: age(t.updatedAt || t.createdAt || now, now),
-      // Read and working rows recede; rows that need the person never do (17.3).
-      recede: status === 'idle' || status === 'working' || status === 'offline',
-      dim: status === 'working',
+      needsYou: NEEDS_YOU.has(status),
+      // Read and running rows recede; the open row and rows that need the person never do (17.3).
+      recede: t.id !== selected && (status === 'idle' || running || status === 'offline' || status === 'connecting' || status === 'reconnecting'),
+      dim: t.id !== selected && running,
       folder: shortFolder(t.cwd, t.sshUser),
       kind: t.agent || 'claude',
       updatedAt: t.updatedAt ?? 0,
@@ -97,9 +156,20 @@ export function buildNav(shell, { isUnread = () => false, machineName = () => ''
   }
   const newest = (a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? -1 : 1)
   const all = threads.map(toRow).filter((r) => matches(r, q))
+  const isWorking = (r) => r.status === 'working' || r.status === 'setup'
   return {
-    rows: all.filter((r) => !r.settled && (r.status !== 'working' || r.id === selected)).sort(newest),
-    working: all.filter((r) => !r.settled && r.status === 'working' && r.id !== selected).sort(newest),
+    rows: all.filter((r) => !r.settled && (!isWorking(r) || r.id === selected)).sort(newest),
+    working: all.filter((r) => !r.settled && isWorking(r) && r.id !== selected).sort(newest),
     settled: all.filter((r) => r.settled).sort(newest),
+    needsYou: all.filter((r) => r.needsYou).length,
   }
+}
+
+/** "2m 14s", "1h 3m" for an elapsed time. */
+export function elapsed(ms) {
+  const s = Math.max(0, Math.floor(ms / 1000))
+  if (s < 60) return `${s}s`
+  const m = Math.floor(s / 60)
+  if (m < 60) return `${m}m ${s % 60}s`
+  return `${Math.floor(m / 60)}h ${m % 60}m`
 }

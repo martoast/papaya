@@ -124,6 +124,8 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
         machineName: (t) => machineNameOf(t, storage),
         menu: sideMenu,
         onToggle: frame ? () => frame.toggle() : null,
+        connection: page.connection,
+        approval: () => socket.capabilities?.()?.approval ?? 'here',
       }),
       side,
     )

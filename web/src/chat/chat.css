@@ -1809,11 +1809,13 @@ body[data-nav='side'][data-side='closed'] .side-edge:focus-visible {
   flex-shrink: 0;
   font-weight: 500;
 }
-.nav-status-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 999px;
-  background: currentColor;
+.nav-status-icon {
+  flex-shrink: 0;
+}
+.nav-elapsed {
+  margin-left: 2px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
 }
 .nav-status[data-status='approval'],
 .nav-status[data-status='limited'] {
@@ -1822,8 +1824,15 @@ body[data-nav='side'][data-side='closed'] .side-edge:focus-visible {
 .nav-status[data-status='answer'] {
   color: #a5b4fc;
 }
-.nav-status[data-status='working'] {
+.nav-status[data-status='working'],
+.nav-status[data-status='setup'] {
   color: var(--color-ansi-blue, #58a6ff);
+}
+.nav-status[data-status='offline'],
+.nav-status[data-status='connecting'],
+.nav-status[data-status='reconnecting'] {
+  color: var(--nav-muted);
+  font-weight: 400;
 }
 .nav-status[data-status='failed'] {
   color: var(--color-state-err, #f85149);

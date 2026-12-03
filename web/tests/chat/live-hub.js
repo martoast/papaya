@@ -81,6 +81,16 @@ export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.nam
   }
 
   await page.route('**/api/hosts', (route) => json(route, 200, hosts))
+  // A change to a thread as the hub would send it: one shell.thread frame.
+  hub.patch = (id, fields) => {
+    const t = hub.threads.find((x) => x.id === id)
+    for (const [k, v] of Object.entries(fields)) {
+      if (v === undefined) delete t[k]
+      else t[k] = v
+    }
+    shellThread(t)
+  }
+
   await page.route('**/api/threads', async (route) => {
     const req = route.request()
     if (req.method() === 'GET') return json(route, 200, { seq: hub.shellSeq, threads: hub.threads, machines })
