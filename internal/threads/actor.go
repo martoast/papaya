@@ -814,11 +814,24 @@ func (a *actor) dial(job connJob) connResult {
 // against a revocation exactly as a write is: the gate is asked immediately
 // before Start and held until Start has returned, and the context is checked
 // after it, so an actor being shut down starts nothing. It is asked once
-// before EnsureBinary too, without holding it through the upload (which can
+// before the install too, without holding it through the upload (which can
 // take long, and a revocation must not wait for it), so a refused run
 // installs nothing either. refused is the gate's reason when it refused:
 // nothing was started. Attach and replay never pass the gate: they are
 // read-only, and they decide whether a launch is needed at all.
+//
+// Lock order (reviews/chat-wire-d039b30.md, blocking 1): the gate's read
+// side is never held while a transport is acquired. Acquiring may verify a
+// new connection, and one that reaches another machine quarantines it, which
+// takes the gate's write side: under the read side that would never return.
+// So the transport is leased (acquired, verified, and on a mismatch
+// quarantined) here, before either gate question, and the install and the
+// Start both run on that lease, which never acquires again. The context
+// given to Start under the gate is marked (runner.WithGateHeld): an
+// acquisition attempted with it is refused before dialling, so even a path
+// that forgot this rule fails with an error instead of deadlocking. A lease
+// whose connection died fails Start (nothing is started); the next attempt
+// takes a new lease, outside the gate.
 func (a *actor) provision(job connJob) (refused string, err error) {
 	rc, t := a.m.cfg.Runners, job.target
 	gate := a.m.cfg.DispatchGate
@@ -839,7 +852,12 @@ func (a *actor) provision(job connJob) (refused string, err error) {
 		return refused, nil
 	}
 	release()
-	if _, err := rc.EnsureBinary(a.ctx, t); err != nil {
+	lease, err := runner.LeaseOf(a.ctx, rc, t)
+	if err != nil {
+		return "", &provisionError{fmt.Errorf("prepare runner: %w", err)}
+	}
+	defer lease.Close()
+	if _, err := lease.EnsureBinary(a.ctx); err != nil {
 		return "", &provisionError{fmt.Errorf("prepare runner: %w", err)}
 	}
 	release, refused = ask()
@@ -850,7 +868,7 @@ func (a *actor) provision(job connJob) (refused string, err error) {
 	if err := a.ctx.Err(); err != nil {
 		return "", err
 	}
-	if err := rc.Start(a.ctx, t, job.spec); err != nil {
+	if err := lease.Start(runner.WithGateHeld(a.ctx), job.spec); err != nil {
 		return "", &provisionError{fmt.Errorf("start agent: %w", err)}
 	}
 	return "", nil
@@ -1081,7 +1099,10 @@ func (a *actor) dispatch(ctx context.Context, l *link, job sendJob) (res sendRes
 	}
 	res.withheld = !handed
 	if handed {
-		res.seq, res.err = l.conn.Write(ctx, job.proc, job.row.ID, job.row.Line, job.row.Redact)
+		// Under the gate: Conn.Write sends on the attachment's own channel
+		// and acquires nothing; the mark makes any acquisition refuse
+		// rather than wait for a quarantine (provision, lock order).
+		res.seq, res.err = l.conn.Write(runner.WithGateHeld(ctx), job.proc, job.row.ID, job.row.Line, job.row.Redact)
 	}
 	return res, true
 }

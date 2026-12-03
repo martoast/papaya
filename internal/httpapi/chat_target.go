@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"github.com/martoast/papaya/internal/runner"
 	"github.com/martoast/papaya/internal/setup"
 	"github.com/martoast/papaya/internal/sshx"
 	"github.com/martoast/papaya/internal/tsnode"
@@ -88,7 +89,14 @@ var errEndpointMismatch = errors.New("the endpoint answers as a different machin
 // returns; one whose endpoint could not be identified is refused.
 //
 // It may take the gate's write side (a quarantine): never call it with the
-// gate held.
+// gate held. Lock order: no code path requests the write side while holding
+// the read side, directly or through a callback. A caller under the gate
+// marks its context (runner.WithGateHeld; a thread creation's
+// withReadSideHeld does too) and is refused here with
+// runner.ErrAcquireUnderGate before anything is dialled, so a mismatch, and
+// so a quarantine, can never be reached with the read side held: work fenced
+// by the gate runs on a transport acquired and checked before the gate was
+// taken (runner.Lease; reviews/chat-wire-d039b30.md, blocking 1).
 func (c *Chat) DialTarget(ctx context.Context, target, user string) (*TargetConn, error) {
 	s := c.srv.Load()
 	if s == nil {
@@ -99,6 +107,9 @@ func (c *Chat) DialTarget(ctx context.Context, target, user string) (*TargetConn
 
 func (s *Server) dialTarget(ctx context.Context, target, user string) (*TargetConn, error) {
 	c := s.chat
+	if runner.GateHeld(ctx) || readSideHeld(ctx) {
+		return nil, runner.ErrAcquireUnderGate
+	}
 	if c.opts.Targets == nil {
 		return nil, errNoTargetDialer
 	}

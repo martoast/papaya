@@ -4,6 +4,7 @@ package chatflow
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -151,5 +152,77 @@ func TestHubRevokedLaunchStartsNoAgent(t *testing.T) {
 			require.NotEmpty(t, hubLines(h.runnerLog(th.ID), strings.TrimPrefix(a2.ItemID, th.ID+"/user:")), "the fresh message is not in the runner's log")
 			require.Empty(t, hubLines(h.runnerLog(th.ID), turn), "the withdrawn message reached the runner")
 		})
+	}
+}
+
+// Case 6f. The machine is retargeted between the install and the launch
+// (reviews/chat-wire-d039b30.md, blocking 1). The hub installs papaya-runner
+// for a new thread's first message; just before the launch's second gate
+// question (after the install, before Start), the machine's endpoint starts
+// answering as another node and every connection to it is dropped. The
+// launch's Start runs on the transport leased before the gate was taken,
+// now dead, so it fails without reaching the machine; the next attempt dials
+// with no gate held, meets the other endpoint and quarantines the machine.
+// Bounded: the quarantine is recorded, no start command ever ran on the
+// machine, the thread has no state there, and a policy transition (ending
+// the session, which takes the gate's write side) then answers promptly.
+func TestHubRetargetBetweenInstallAndLaunch(t *testing.T) {
+	h := newHubEnv(t)
+	h.adapter.setExtra("--synthetic")
+	cookie := h.bootstrap()
+	s := h.dial(phone, cookie)
+	s.waitApproval(agent.ApprovalHere)
+	th := h.createThread(cookie, nil)
+	s.subscribe(th.ID)
+
+	var mu sync.Mutex
+	n := 0
+	retargeted := make(chan struct{})
+	hook := func(string) {
+		mu.Lock()
+		n++
+		mine := n == 2
+		mu.Unlock()
+		if mine {
+			h.net.setEndpointNode("nImpostor")
+			h.ssh.DropAllConns()
+			close(retargeted)
+		}
+	}
+	h.beforeDispatch.Store(&hook)
+	s.sendOK(th.ID, "Say hello.")
+	select {
+	case <-retargeted:
+	case <-time.After(waitTimeout):
+		t.Fatal("the launch never reached its second gate question")
+	}
+	_, err := os.Stat(h.remoteBin)
+	require.NoError(t, err, "the runner was not installed before the launch")
+
+	h.eventually("the machine to be quarantined", func() (bool, string) {
+		for _, r := range h.settings.MachineIDs() {
+			if r.Host == machine && r.Changed {
+				return true, ""
+			}
+		}
+		return false, fmt.Sprintf("records %+v", h.settings.MachineIDs())
+	})
+	for _, e := range h.ssh.Execs() {
+		require.NotContainsf(t, e, " start --thread", "a start command ran on the machine: %s", e)
+	}
+	_, err = os.Stat(filepath.Join(h.runnerDir, "threads", th.ID))
+	require.Truef(t, os.IsNotExist(err), "the runner has state for the thread (a start was made): %v", err)
+
+	// The gate's write side is free: ending the session answers promptly.
+	done := make(chan int, 1)
+	go func() {
+		code, _, _ := h.call(phone, "DELETE", "/api/chat/session", nil, cookie)
+		done <- code
+	}()
+	select {
+	case code := <-done:
+		require.Equal(t, http.StatusNoContent, code, "end the session")
+	case <-time.After(waitTimeout):
+		t.Fatal("ending the session did not answer: the policy gate is stuck")
 	}
 }

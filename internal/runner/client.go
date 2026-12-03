@@ -457,7 +457,7 @@ func (c *SSHClient) execCaptureOnClient(ctx context.Context, sshClient *ssh.Clie
 }
 
 func (c *SSHClient) execCapture(ctx context.Context, t Target, cmd string, stdin []byte) (stdout, stderr []byte, err error) {
-	sshClient, release, err := c.acquirer.Acquire(ctx, t)
+	sshClient, release, err := c.acquire(ctx, t)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -509,12 +509,17 @@ func normalizePlatform(unameS, unameM string) (goos, goarch string, err error) {
 // 077, chmod 0700, mv -f) if missing or outdated. Existing non-regular-file
 // destinations (such as directories or symlinks) are refused.
 func (c *SSHClient) EnsureBinary(ctx context.Context, t Target) (string, error) {
-	sshClient, release, err := c.acquirer.Acquire(ctx, t)
+	sshClient, release, err := c.acquire(ctx, t)
 	if err != nil {
 		return "", err
 	}
 	defer release()
+	return c.ensureBinaryOn(ctx, sshClient)
+}
 
+// ensureBinaryOn is EnsureBinary on a transport the caller holds; it acquires
+// nothing (Lease).
+func (c *SSHClient) ensureBinaryOn(ctx context.Context, sshClient *ssh.Client) (string, error) {
 	if vr, err := c.probeVersionOnClient(ctx, sshClient); err == nil && vr.Version != "" {
 		if c.cfg.ExpectedVersion == "" || vr.Version == c.cfg.ExpectedVersion {
 			return vr.Version, nil
@@ -734,7 +739,7 @@ func (c *SSHClient) resolveIdentityOnClient(ctx context.Context, sshClient *ssh.
 // For claim creation and account reassignment (12 T3), call
 // ResolveEffectiveIdentity so a remapped login never reuses a cached UID.
 func (c *SSHClient) EffectiveIdentity(ctx context.Context, t Target) (AccountIdentity, error) {
-	sshClient, release, err := c.acquirer.Acquire(ctx, t)
+	sshClient, release, err := c.acquire(ctx, t)
 	if err != nil {
 		return AccountIdentity{}, err
 	}
@@ -763,7 +768,7 @@ func (c *SSHClient) EffectiveIdentity(ctx context.Context, t Target) (AccountIde
 // SSH target without serving a cached value, updating the cache entry on
 // success. Use this for account claim creation and reassignment (12 T3).
 func (c *SSHClient) ResolveEffectiveIdentity(ctx context.Context, t Target) (AccountIdentity, error) {
-	sshClient, release, err := c.acquirer.Acquire(ctx, t)
+	sshClient, release, err := c.acquire(ctx, t)
 	if err != nil {
 		return AccountIdentity{}, err
 	}
@@ -893,8 +898,8 @@ type startReadyResp struct {
 // displaces any positive-generation writer, and if no writer existed yet, any
 // concurrent or subsequent real attach (gen >= 1) immediately supersedes gen=0
 // under the daemon's writer selection rules.
-func (c *SSHClient) probeThreadReadyAttach(ctx context.Context, t Target, threadID string) (bool, error) {
-	conn, err := c.Attach(ctx, t, threadID, 0, 0)
+func (c *SSHClient) probeThreadReadyAttach(ctx context.Context, sshClient *ssh.Client, threadID string) (bool, error) {
+	conn, err := c.attachOn(ctx, sshClient, func() {}, threadID, 0, 0)
 	if err != nil {
 		return false, err
 	}
@@ -903,9 +908,9 @@ func (c *SSHClient) probeThreadReadyAttach(ctx context.Context, t Target, thread
 	return hello.State == StateRunning && hello.Proc != "" && hello.AgentPID > 0, nil
 }
 
-func (c *SSHClient) waitExistingThreadReady(ctx context.Context, t Target, threadID string) error {
+func (c *SSHClient) waitExistingThreadReady(ctx context.Context, sshClient *ssh.Client, threadID string) error {
 	for {
-		ready, err := c.probeThreadReadyAttach(ctx, t, threadID)
+		ready, err := c.probeThreadReadyAttach(ctx, sshClient, threadID)
 		if err == nil && ready {
 			return nil
 		}
@@ -927,8 +932,26 @@ func (c *SSHClient) waitExistingThreadReady(ctx context.Context, t Target, threa
 // On exit 0 it requires a valid structured ready record; on lock contention
 // ("already running") it performs a bounded live read-only attach probe (gen=0,
 // no writer takeover, no log repair) rather than calling List or blindly
-// returning nil.
+// returning nil. The transport is acquired once, under the start-up
+// deadline, and every command of the start (the probes included) runs on it.
 func (c *SSHClient) Start(ctx context.Context, t Target, spec Spec) error {
+	if err := validateThreadID(spec.Thread); err != nil {
+		return err
+	}
+	startCtx, cancel := context.WithTimeout(ctx, c.cfg.StartTimeout)
+	defer cancel()
+	sshClient, release, err := c.acquire(startCtx, t)
+	if err != nil {
+		return fmt.Errorf("runner: start %s: %w", spec.Thread, err)
+	}
+	defer release()
+	return c.startOn(startCtx, sshClient, spec)
+}
+
+// startOn is Start on a transport the caller holds: the start command and,
+// on lock contention, the read-only readiness probes all run on sshClient,
+// and nothing else is acquired (Lease).
+func (c *SSHClient) startOn(ctx context.Context, sshClient *ssh.Client, spec Spec) error {
 	if err := validateThreadID(spec.Thread); err != nil {
 		return err
 	}
@@ -940,7 +963,7 @@ func (c *SSHClient) Start(ctx context.Context, t Target, spec Spec) error {
 	defer cancel()
 
 	cmd := fmt.Sprintf("%s start --thread %s --spec -", c.runnerCmdPrefix(), shellQuote(spec.Thread))
-	stdout, stderr, err := c.execCapture(startCtx, t, cmd, rawSpec)
+	stdout, stderr, err := c.execCaptureOnClient(startCtx, sshClient, cmd, rawSpec)
 	if err != nil {
 		if startCtx.Err() != nil {
 			return fmt.Errorf("runner: start %s: %w", spec.Thread, startCtx.Err())
@@ -950,7 +973,7 @@ func (c *SSHClient) Start(ctx context.Context, t Target, spec Spec) error {
 		}
 		combined := string(stderr) + " " + string(stdout)
 		if strings.Contains(combined, "already running") {
-			return c.waitExistingThreadReady(startCtx, t, spec.Thread)
+			return c.waitExistingThreadReady(startCtx, sshClient, spec.Thread)
 		}
 		return fmt.Errorf("runner: start %s: %w (%s)", spec.Thread, err, strings.TrimSpace(combined))
 	}
@@ -1054,8 +1077,18 @@ func (c *SSHClient) Attach(ctx context.Context, t Target, threadID string, after
 	if err := validateThreadID(threadID); err != nil {
 		return nil, err
 	}
-	sshClient, release, err := c.acquirer.Acquire(ctx, t)
+	sshClient, release, err := c.acquire(ctx, t)
 	if err != nil {
+		return nil, err
+	}
+	return c.attachOn(ctx, sshClient, release, threadID, afterSeq, gen)
+}
+
+// attachOn is Attach on a transport the caller holds; release is called when
+// the attachment ends (or fails). It acquires nothing.
+func (c *SSHClient) attachOn(ctx context.Context, sshClient *ssh.Client, release func(), threadID string, afterSeq int64, gen int64) (Conn, error) {
+	if err := validateThreadID(threadID); err != nil {
+		release()
 		return nil, err
 	}
 	cmd := fmt.Sprintf("%s attach --thread %s --after %d --gen %d",
