@@ -21,7 +21,7 @@ func TestWriterSynchronousFullAndUserVersion(t *testing.T) {
 	require.NoError(t, os.MkdirAll(dir, 0o700))
 	require.NoError(t, os.Chmod(dir, 0o700))
 
-	s, err := OpenSQLiteWithOptions(filepath.Join(dir, "papaya.db"), SQLiteOptions{TrustedRoot: root})
+	s, err := OpenSQLiteWithOptions(filepath.Join(dir, "papaya.db"), SQLiteOptions{TrustedRoot: root, Attachments: true})
 	require.NoError(t, err)
 	defer s.Close()
 
@@ -61,7 +61,7 @@ func TestOutboxAuthorityMigrationFromV1(t *testing.T) {
 	// by hand, so it gets the mode the store gives its own.
 	require.NoError(t, os.Chmod(path, 0o600))
 
-	s, err := OpenSQLiteWithOptions(path, SQLiteOptions{TrustedRoot: root})
+	s, err := OpenSQLiteWithOptions(path, SQLiteOptions{TrustedRoot: root, Attachments: true})
 	require.NoError(t, err)
 	defer s.Close()
 	var userVer int
@@ -118,7 +118,7 @@ func TestRunDeciderMigrationFromV2(t *testing.T) {
 	require.NoError(t, raw.Close())
 	require.NoError(t, os.Chmod(path, 0o600))
 
-	s, err := OpenSQLiteWithOptions(path, SQLiteOptions{TrustedRoot: root})
+	s, err := OpenSQLiteWithOptions(path, SQLiteOptions{TrustedRoot: root, Attachments: true})
 	require.NoError(t, err)
 	defer s.Close()
 	var userVer int
@@ -160,7 +160,7 @@ func TestThreadSidebarMigrationFromV3(t *testing.T) {
 	require.NoError(t, raw.Close())
 	require.NoError(t, os.Chmod(path, 0o600))
 
-	s, err := OpenSQLiteWithOptions(path, SQLiteOptions{TrustedRoot: root})
+	s, err := OpenSQLiteWithOptions(path, SQLiteOptions{TrustedRoot: root, Attachments: true})
 	require.NoError(t, err)
 	defer s.Close()
 	var userVer int
@@ -190,7 +190,7 @@ func TestDeleteThreadLeavesNothing(t *testing.T) {
 	dir := filepath.Join(root, "db")
 	require.NoError(t, os.MkdirAll(dir, 0o700))
 	require.NoError(t, os.Chmod(dir, 0o700))
-	s, err := OpenSQLiteWithOptions(filepath.Join(dir, "papaya.db"), SQLiteOptions{TrustedRoot: root})
+	s, err := OpenSQLiteWithOptions(filepath.Join(dir, "papaya.db"), SQLiteOptions{TrustedRoot: root, Attachments: true})
 	require.NoError(t, err)
 	defer s.Close()
 	ctx := context.Background()
@@ -245,7 +245,7 @@ func TestReleaseMachineAccounts(t *testing.T) {
 	dir := filepath.Join(root, "db")
 	require.NoError(t, os.MkdirAll(dir, 0o700))
 	require.NoError(t, os.Chmod(dir, 0o700))
-	s, err := OpenSQLiteWithOptions(filepath.Join(dir, "papaya.db"), SQLiteOptions{TrustedRoot: root})
+	s, err := OpenSQLiteWithOptions(filepath.Join(dir, "papaya.db"), SQLiteOptions{TrustedRoot: root, Attachments: true})
 	require.NoError(t, err)
 	defer s.Close()
 	ctx := context.Background()
@@ -275,7 +275,7 @@ func TestDeleteThreadAuditedIsAtomic(t *testing.T) {
 	dir := filepath.Join(root, "db")
 	require.NoError(t, os.MkdirAll(dir, 0o700))
 	require.NoError(t, os.Chmod(dir, 0o700))
-	s, err := OpenSQLiteWithOptions(filepath.Join(dir, "papaya.db"), SQLiteOptions{TrustedRoot: root})
+	s, err := OpenSQLiteWithOptions(filepath.Join(dir, "papaya.db"), SQLiteOptions{TrustedRoot: root, Attachments: true})
 	require.NoError(t, err)
 	defer s.Close()
 	ctx := context.Background()
@@ -319,4 +319,110 @@ func TestDeleteThreadAuditedIsAtomic(t *testing.T) {
 	require.Equal(t, 1, oks())
 	require.ErrorIs(t, s.DeleteThreadAudited(ctx, "t1", end), ErrNotFound)
 	require.Equal(t, 1, oks(), "a missing thread recorded an end")
+}
+
+// Review chat-attach-5ebe9a9, blocking 2: the step to schema 5 is dormant
+// until attachments are switched on. Off, a new database is created at
+// schema 4 and an existing schema-4 one stays there, with the tables the
+// release before attachments knows (so that release, which refuses a schema
+// above 4, can still open it); every attachment operation is refused. On,
+// it migrates. A database already at 5 opens either way.
+func TestAttachmentSchemaDormantUntilSwitchedOn(t *testing.T) {
+	ctx := context.Background()
+	newDir := func(t *testing.T) (root, path string) {
+		root = t.TempDir()
+		dir := filepath.Join(root, "db")
+		require.NoError(t, os.MkdirAll(dir, 0o700))
+		require.NoError(t, os.Chmod(dir, 0o700))
+		return root, filepath.Join(dir, "papaya.db")
+	}
+	open := func(t *testing.T, root, path string, on bool) *SQLite {
+		t.Helper()
+		s, err := OpenSQLiteWithOptions(path, SQLiteOptions{TrustedRoot: root, Attachments: on})
+		require.NoError(t, err)
+		return s
+	}
+	version := func(t *testing.T, s *SQLite) int {
+		t.Helper()
+		var v int
+		require.NoError(t, s.writer.QueryRow("PRAGMA user_version").Scan(&v))
+		return v
+	}
+	hasV5Columns := func(t *testing.T, s *SQLite) bool {
+		t.Helper()
+		var n int
+		require.NoError(t, s.writer.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('attachments') WHERE name = 'sha256'`).Scan(&n))
+		return n == 1
+	}
+	refusesAttachments := func(t *testing.T, s *SQLite) {
+		t.Helper()
+		require.ErrorIs(t, s.CreateAttachment(ctx, agent.Attachment{AttachmentRef: agent.AttachmentRef{ID: "a1"}, ThreadID: "t1", Owner: "alice"}), ErrAttachmentsOff)
+		_, err := s.GetAttachment(ctx, "a1")
+		require.ErrorIs(t, err, ErrAttachmentsOff)
+		_, err = s.ListAttachments(ctx, AttachmentFilter{})
+		require.ErrorIs(t, err, ErrAttachmentsOff)
+		_, _, err = s.AttachmentBytes(ctx, "t1")
+		require.ErrorIs(t, err, ErrAttachmentsOff)
+		require.ErrorIs(t, s.DeleteAttachment(ctx, "a1", true), ErrAttachmentsOff)
+		require.ErrorIs(t, s.MarkAttachmentSent(ctx, "a1", ""), ErrAttachmentsOff)
+		_, err = s.CommitBatch(ctx, "t1", Batch{Attachments: []AttachmentClaim{{ID: "a1", MessageID: "m1", Owner: "alice"}}})
+		require.ErrorIs(t, err, ErrAttachmentsOff)
+	}
+
+	t.Run("new database, off", func(t *testing.T) {
+		root, path := newDir(t)
+		s := open(t, root, path, false)
+		require.Equal(t, preAttachmentsSchema, version(t, s))
+		require.False(t, hasV5Columns(t, s))
+		require.NoError(t, s.CreateThread(ctx, agent.Thread{ID: "t1", Owner: "alice", Machine: "m1", Status: agent.ThreadIdle}))
+		refusesAttachments(t, s)
+		require.NoError(t, s.DeleteThread(ctx, "t1"), "deleting a thread needs no attachment columns")
+		require.NoError(t, s.Close())
+		s = open(t, root, path, false)
+		defer s.Close()
+		require.Equal(t, preAttachmentsSchema, version(t, s))
+	})
+
+	t.Run("schema 4, off then on", func(t *testing.T) {
+		root, path := newDir(t)
+		raw, err := sql.Open("sqlite", "file:"+path)
+		require.NoError(t, err)
+		for _, q := range []string{schemaV1, schemaV2, schemaV3, schemaV4, "PRAGMA user_version = 4",
+			`INSERT INTO threads (id, owner, machine, status) VALUES ('t1', 'alice', 'm1', 'idle')`} {
+			_, err = raw.Exec(q)
+			require.NoError(t, err, q)
+		}
+		require.NoError(t, raw.Close())
+		require.NoError(t, os.Chmod(path, 0o600))
+
+		s := open(t, root, path, false)
+		require.Equal(t, 4, version(t, s), "off: the schema-4 store stays at 4")
+		require.False(t, hasV5Columns(t, s))
+		_, err = s.GetThread(ctx, "t1")
+		require.NoError(t, err)
+		refusesAttachments(t, s)
+		require.NoError(t, s.Close())
+
+		// The release before attachments migrates up to 4 and refuses
+		// anything newer: what it would do with this file.
+		raw, err = sql.Open("sqlite", "file:"+path)
+		require.NoError(t, err)
+		var v int
+		require.NoError(t, raw.QueryRow("PRAGMA user_version").Scan(&v))
+		require.LessOrEqual(t, v, 4, "the previous release could no longer open it")
+		require.NoError(t, raw.Close())
+
+		s = open(t, root, path, true)
+		require.Equal(t, currentSchemaVersion, version(t, s), "on: it migrates")
+		require.True(t, hasV5Columns(t, s))
+		require.NoError(t, s.CreateAttachment(ctx, agent.Attachment{AttachmentRef: agent.AttachmentRef{ID: "a1"}, ThreadID: "t1", Owner: "alice"}))
+		require.NoError(t, s.Close())
+
+		s = open(t, root, path, false)
+		defer s.Close()
+		require.Equal(t, currentSchemaVersion, version(t, s), "a store at 5 opens with the switch off too")
+		a, err := s.GetAttachment(ctx, "a1")
+		require.NoError(t, err, "and its attachments stay readable")
+		require.Equal(t, "t1", a.ThreadID)
+	})
 }

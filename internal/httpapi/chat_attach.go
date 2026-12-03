@@ -80,10 +80,16 @@ const (
 	serveChunk = 32 << 10
 )
 
+// AttachmentsSwitchedOn reports whether attachments are switched on, given
+// the operator's own switch (ChatOptions.AttachmentsOn,
+// PAPAYA_CHAT_ATTACHMENTS): the wiring opens the attachments directory and
+// lets the store migrate to the schema with attachments only then.
+func AttachmentsSwitchedOn(operator bool) bool { return pilotAttachments || operator }
+
 // attachmentsOn reports whether attachments can be used: switched on, and
 // the Chat has somewhere to keep them.
 func (c *Chat) attachmentsOn() bool {
-	return (pilotAttachments || c.opts.AttachmentsOn) && c.opts.Attachments != nil
+	return AttachmentsSwitchedOn(c.opts.AttachmentsOn) && c.opts.Attachments != nil
 }
 
 // attachmentLimits are the limits the hello frame tells the page.

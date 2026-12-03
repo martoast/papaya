@@ -27,7 +27,7 @@ func ptr[T any](v T) *T { return &v }
 // testing package) is passed as the trusted state root, because t.TempDir()
 // lies outside the home directory and OpenSQLite alone would refuse it.
 func openTrusted(path string) (*store.SQLite, error) {
-	return store.OpenSQLiteWithOptions(path, store.SQLiteOptions{TrustedRoot: filepath.Dir(filepath.Dir(path))})
+	return store.OpenSQLiteWithOptions(path, store.SQLiteOptions{TrustedRoot: filepath.Dir(filepath.Dir(path)), Attachments: true})
 }
 
 func openTestDB(t *testing.T, ids ...string) (*store.SQLite, string) {

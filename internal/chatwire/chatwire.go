@@ -222,7 +222,12 @@ func Open(o Options) (*Chat, error) {
 	if err != nil {
 		return nil, fmt.Errorf("chat: state directory: %w", err)
 	}
-	st, err := store.OpenSQLiteWithOptions(filepath.Join(root, "chat", "papaya.db"), store.SQLiteOptions{TrustedRoot: root})
+	// Attachments, switched off, leave no trace: the store stays at the
+	// schema before them (so the previous release can still open it) and
+	// no attachments directory is created. Switching them on is a one-way
+	// step for the store (internal/store, currentSchemaVersion).
+	attachOn := httpapi.AttachmentsSwitchedOn(o.AttachmentsOn)
+	st, err := store.OpenSQLiteWithOptions(filepath.Join(root, "chat", "papaya.db"), store.SQLiteOptions{TrustedRoot: root, Attachments: attachOn})
 	if err != nil {
 		return nil, fmt.Errorf("chat: open store: %w", err)
 	}
@@ -252,11 +257,17 @@ func Open(o Options) (*Chat, error) {
 		return nil, fmt.Errorf("chat: runner client: %w", err)
 	}
 
-	// The hub keeps attachments under its own state directory, private.
-	dir, err := attach.OpenDir(filepath.Join(root, "chat", "attachments"))
-	if err != nil {
-		st.Close()
-		return nil, fmt.Errorf("chat: %w", err)
+	// The hub keeps attachments under its own state directory, private,
+	// once they are switched on.
+	var dir *attach.Dir
+	var managerAttach threads.Attachments
+	if attachOn {
+		dir, err = attach.OpenDir(filepath.Join(root, "chat", "attachments"))
+		if err != nil {
+			st.Close()
+			return nil, fmt.Errorf("chat: %w", err)
+		}
+		managerAttach = attachments{dir: dir}
 	}
 
 	ad := o.Adapter
@@ -287,7 +298,7 @@ func Open(o Options) (*Chat, error) {
 			}
 			return c.DispatchGate(ctx, d)
 		},
-		Attachments: attachments{dir: dir},
+		Attachments: managerAttach,
 	})
 
 	co := chatOptions(o, filepath.Join(root, "chat"), st, m, rc)
