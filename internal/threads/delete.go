@@ -175,11 +175,11 @@ func (m *Manager) DeleteThread(ctx context.Context, caller agent.Caller, threadI
 			return DeleteOutcome{}, err
 		}
 	}
-	j, err := m.deletionJob(threadID)
+	j, created, err := m.deletionJob(threadID)
 	if err != nil {
 		return DeleteOutcome{}, err
 	}
-	return j.await(ctx)
+	return j.await(ctx, created)
 }
 
 // ownerOf is the authority deletion needs: the caller is the thread's owner,
@@ -242,34 +242,41 @@ func (m *Manager) markDeleting(ctx context.Context, caller agent.Caller, threadI
 }
 
 // deletionJob returns the job carrying out the deletion of threadID, which
-// must be marked, starting it if none runs.
-func (m *Manager) deletionJob(threadID string) (*deleteJob, error) {
+// must be marked, starting it if none runs (created).
+func (m *Manager) deletionJob(threadID string) (j *deleteJob, created bool, err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
-		return nil, ErrClosed
+		return nil, false, ErrClosed
 	}
 	if j, ok := m.deleting[threadID]; ok {
-		return j, nil
+		return j, false, nil
 	}
-	j := &deleteJob{kick: make(chan struct{}, 1), done: make(chan struct{}), changed: make(chan struct{})}
+	j = &deleteJob{kick: make(chan struct{}, 1), done: make(chan struct{}), changed: make(chan struct{})}
 	m.deleting[threadID] = j
 	a := m.actors[threadID]
 	delete(m.actors, threadID)
 	m.wg.Add(1)
 	go m.runDeletion(threadID, j, a)
-	return j, nil
+	return j, true, nil
 }
 
 // await waits for the outcome of an attempt made after this call (one
-// already running counts), or for the deletion to end.
-func (j *deleteJob) await(ctx context.Context) (DeleteOutcome, error) {
+// already running counts), or for the deletion to end. created: this call
+// started the job, whose first attempt is the one to wait for.
+func (j *deleteJob) await(ctx context.Context, created bool) (DeleteOutcome, error) {
 	j.mu.Lock()
 	n, ch := j.attempts, j.changed
+	if created && n > 0 {
+		// The first attempt, the one to wait for, has been published
+		// already.
+		r := j.last
+		j.mu.Unlock()
+		return DeleteOutcome{Done: r.done, Machine: r.machine, Status: r.status}, nil
+	}
 	j.mu.Unlock()
-	if n > 0 {
-		// Retry now rather than after the backoff. (A new job's first
-		// attempt is already under way.)
+	if !created {
+		// Retry now rather than after the backoff.
 		select {
 		case j.kick <- struct{}{}:
 		default:
@@ -665,7 +672,7 @@ func (m *Manager) resumeDeletions(ts []agent.Thread) {
 		if t.DeletingAt == 0 {
 			continue
 		}
-		if _, err := m.deletionJob(t.ID); err != nil {
+		if _, _, err := m.deletionJob(t.ID); err != nil {
 			return
 		}
 	}
