@@ -208,6 +208,8 @@ type hubEnv struct {
 	// Options.Now): a test moves it forward to expire a session by the clock
 	// alone.
 	skew atomic.Int64 // nanoseconds
+	// idleClose is chatwire Options.IdleCloseAfter (0: its default).
+	idleClose time.Duration
 
 	mu      sync.Mutex
 	threads []string
@@ -219,6 +221,9 @@ type hubOpt func(*hubEnv)
 
 // withBinDir gives the hub another runner-binaries directory.
 func withBinDir(dir string) hubOpt { return func(h *hubEnv) { h.binDir = dir } }
+
+// withHubIdleClose closes idle agents after d.
+func withHubIdleClose(d time.Duration) hubOpt { return func(h *hubEnv) { h.idleClose = d } }
 
 func newHubEnv(t *testing.T, opts ...hubOpt) *hubEnv {
 	t.Helper()
@@ -312,6 +317,7 @@ func (h *hubEnv) start() {
 		RemoteStateDir: h.runnerDir,
 		Backoff:        func(int) time.Duration { return 50 * time.Millisecond },
 		NewID:          h.ids.next,
+		IdleCloseAfter: h.idleClose,
 		Now:            func() time.Time { return time.Now().Add(time.Duration(h.skew.Load())) },
 		// The readiness probe at creation looks for the agent the fake
 		// adapter starts.
