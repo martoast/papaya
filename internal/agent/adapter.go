@@ -45,11 +45,29 @@ type TurnInput struct {
 	Attachments []SentAttachment
 }
 
-// SentAttachment is an attachment already copied to the thread's machine.
+// SentAttachment is an attachment of a message for the agent.
+//
+// A file has RemotePath: where it is placed on the thread's machine before
+// the message is written. An inline image has either Data (its bytes) or
+// Placeholder: then the line carries the placeholder where the base64 goes,
+// names that spot with a redact pointer, and the hub's sender puts the bytes
+// in at the moment of the write (InlinePlaceholder). The hub uses
+// Placeholder, so neither its stored outbox row nor the runner's log ever
+// holds the image bytes; AttachmentRef.Size must then be the exact byte
+// count, which the adapter's size budget counts.
 type SentAttachment struct {
 	AttachmentRef
-	RemotePath string
-	Data       []byte // set for images and small PDFs that are sent inline
+	RemotePath  string
+	Data        []byte
+	Placeholder string
+}
+
+// InlinePlaceholder is the string that stands for the base64 bytes of
+// attachment attID in the stored line of message messageID. The message id
+// is minted by the hub after the person's text was fixed, so the text cannot
+// contain it; the sender replaces exactly one quoted occurrence.
+func InlinePlaceholder(messageID, attID string) string {
+	return "papaya-inline:" + messageID + ":" + attID
 }
 
 // Adapter knows one agent kind.
