@@ -31,20 +31,11 @@ import { modelGroups, currentProvider } from './modelGroups.js'
 import { Sheet } from '../sheet/Sheet.jsx'
 import { openThemeSheet } from '../sheet/ThemeSheet.jsx'
 import { createPortal } from 'preact/compat'
-import { createAttachments, FILES_OFF, limitsFrom, pickerAccept, sendState } from './attachments.js'
-import { prepareImage } from './imagePrep.js'
+import { FILES_OFF, limitsFrom, pickerAccept, sendState } from './attachments.js'
+import { attachmentQueue } from './attachmentQueue.js'
 
-// One upload queue per page (per chat socket): attachments survive leaving a
-// chat and coming back.
-const queues = new WeakMap()
-function attachmentsFor(socket) {
-  let q = queues.get(socket)
-  if (!q) {
-    q = createAttachments({ prepare: prepareImage, limits: () => limitsFrom(socket.capabilities?.()) })
-    queues.set(socket, q)
-  }
-  return q
-}
+/** Why a send with attachments cannot go yet, in words. */
+const blockedWords = (items) => (items.some((a) => a.status === 'stale') ? 'Upload the marked image again, or remove it.' : 'Retry or remove the attachment that failed.')
 
 /** The thread's attachments, re-rendering on every change. */
 function useAttachments(queue, threadId) {
@@ -56,7 +47,7 @@ function useAttachments(queue, threadId) {
   return list
 }
 
-function AttachmentStrip({ items, onRemove, onRetry }) {
+function AttachmentStrip({ items, onRemove, onRetry, onAgain }) {
   if (!items.length) return null
   return (
     <ul class="chat-attach-strip" aria-label="Attachments">
@@ -74,6 +65,11 @@ function AttachmentStrip({ items, onRemove, onRetry }) {
             <span class="chat-attach-progress" role="status" aria-label={`${a.name}: uploading`}>
               {a.status === 'uploading' ? `${Math.round((a.progress || 0) * 100)}%` : '…'}
             </span>
+          ) : null}
+          {a.status === 'stale' ? (
+            <button type="button" class="chat-attach-again" aria-label={`${a.file ? 'Upload again' : 'Pick again'}: ${a.name}`} onClick={() => onAgain(a)}>
+              {a.file ? 'Upload again' : 'Pick again'}
+            </button>
           ) : null}
           {a.status === 'failed' && a.retryable ? (
             <button type="button" class="chat-attach-retry" aria-label={`Retry ${a.name}: ${a.error}`} onClick={() => onRetry(a.key)}>
@@ -267,7 +263,7 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
   capsRef.current = caps
 
   const [text, setText] = useState(() => drafts.get(threadId))
-  const uploads = attachmentsFor(socket)
+  const uploads = attachmentQueue(socket)
   const attached = useAttachments(uploads, threadId)
   const fileInput = useRef(null)
   const [waiting, setWaiting] = useState(false) // a send waiting for its uploads
@@ -429,7 +425,7 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
     if (withFiles) {
       const state = sendState(attached)
       if (state === 'blocked') {
-        setError('Retry or remove the attachment that failed.')
+        setError(blockedWords(uploads.list(threadId)))
         return
       }
       if (state === 'wait') {
@@ -437,7 +433,7 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
         setWaiting(true)
         uploads.settled(threadId).then(() => {
           setWaiting(false)
-          if (sendState(uploads.list(threadId)) === 'blocked') setError('Retry or remove the attachment that failed.')
+          if (sendState(uploads.list(threadId)) === 'blocked') setError(blockedWords(uploads.list(threadId)))
           else if (value.trim() || uploads.list(threadId).length) sendNow(value, uploads.take(threadId)) // not when all were removed meanwhile
         })
         return
@@ -681,7 +677,17 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
           send()
         }}
       >
-        <AttachmentStrip items={attached} onRemove={(k) => uploads.remove(threadId, k)} onRetry={(k) => uploads.retry(threadId, k)} />
+        <AttachmentStrip
+          items={attached}
+          onRemove={(k) => uploads.remove(threadId, k)}
+          onRetry={(k) => uploads.retry(threadId, k)}
+          onAgain={(a) => {
+            // From the kept blob; without it (after a reload) the image is picked again.
+            if (uploads.reupload(threadId, a.key)) return
+            uploads.remove(threadId, a.key)
+            fileInput.current?.click()
+          }}
+        />
         {waiting ? (
           <p class="chat-meta chat-attach-waiting" role="status">
             Sending once the attachments are uploaded…

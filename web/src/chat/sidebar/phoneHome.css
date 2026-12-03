@@ -9,7 +9,8 @@
   --ph-text: var(--color-text-hi, #f2f2f7);
   --ph-muted: var(--color-text-lo, #9a9aa6);
   --ph-rule: rgb(255 255 255 / 0.08);
-  --ph-glass: rgb(28 29 34 / 0.72);
+  /* The tab bar, Compose, menus: solid, a step off the page colour (nothing shows through). */
+  --ph-glass: color-mix(in srgb, var(--ph-bg) 88%, var(--ph-text));
   --ph-accent: var(--color-accent, #ff9447);
   position: absolute;
   inset: 0;
@@ -591,8 +592,6 @@
 .ph-compose {
   pointer-events: auto;
   background: var(--ph-glass);
-  -webkit-backdrop-filter: blur(24px) saturate(1.4);
-  backdrop-filter: blur(24px) saturate(1.4);
   box-shadow:
     inset 0 0.5px 0 rgb(255 255 255 / 0.14),
     0 6px 28px rgb(0 0 0 / 0.35);

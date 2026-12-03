@@ -581,3 +581,22 @@ html[data-chat='on'][data-backdrop='on'] .ph-li:not([data-open]):not([data-swipi
     background-color: var(--color-term-bg);
   }
 }
+
+/* The phone home is a solid page (the owner: the chat or terminal behind it
+   came through too hard to read). The theme's surface colour, opaque, in
+   every mode, scene or not; the pages kept alive under it are hidden while it
+   is in front (still mounted: switching back stays instant). No scene on the
+   home. */
+@media (max-width: 767px) {
+  html[data-chat='on'] body[data-nav='side'][data-view='home'] #stack,
+  html[data-chat='on'] body[data-nav='side'][data-view='home'] #grid,
+  html[data-chat='on'] body[data-nav='side'][data-view='home'] #dock {
+    visibility: hidden;
+  }
+  html[data-chat='on'] body[data-nav='side'][data-view='home'] .side,
+  html[data-chat='on'] body[data-nav='side'][data-view='home'] .side .ph,
+  html[data-chat='on'] body[data-nav='side'][data-view='home'] .side .ph-row,
+  html[data-chat='on'] body[data-nav='side'][data-view='home'] .side .ph-term-close {
+    background: var(--color-surface-0, #08090d);
+  }
+}

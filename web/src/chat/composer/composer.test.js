@@ -285,3 +285,42 @@ test('a real ack wins over a lookup answer, in either order', async () => {
   b.socket.frame({ type: 'ack', clientId: 'c1', ok: true, itemId: 'u1' })
   assert.deepEqual(statusOf(b.outbox), ['sent'])
 })
+
+const refs = [
+  { id: 'att_1', name: 'a.png', mime: 'image/png', size: 1, kind: 'image' },
+  { id: 'att_2', name: 'b.png', mime: 'image/png', size: 1, kind: 'image' },
+]
+
+test('a refused message gives its attachments back with the text; not_found/conflict mark them to upload again (the named ones, else all)', async () => {
+  const { socket, outbox, refused } = setup()
+  outbox.send('t', 'look', refs)
+  assert.deepEqual(socket.sent[0].command.attachments, ['att_1', 'att_2'])
+  socket.sent[0].reject(new CommandError('invalid', 'invalid', { ack: { error: 'Over the inline budget.' } }))
+  await tick()
+  assert.deepEqual(refused[0].slice(0, 2), ['t', 'look'])
+  assert.deepEqual(refused[0][3], { attachments: refs, stale: [] }) // still on the hub: ready again
+  outbox.send('t', 'look', refs)
+  socket.sent[1].resolve({ type: 'ack', clientId: 'c2', ok: false, code: 'conflict', error: 'sent with another message', attachments: ['att_2'] })
+  await tick()
+  assert.deepEqual(refused[1][3], { attachments: refs, stale: ['att_2'] })
+  outbox.send('t', 'look', refs)
+  socket.sent[2].reject(new CommandError('not_found', 'not_found', { ack: { error: 'no such attachment' } }))
+  await tick()
+  assert.deepEqual(refused[2][3].stale, ['att_1', 'att_2'])
+})
+
+test('an accepted message hands its attachments over; an unsettled one keeps them across a reload', async () => {
+  const storage = memoryStorage()
+  const socket = fakeSocket()
+  const store = createStore()
+  store.apply({ type: 'thread.snapshot', threadId: 't', seq: 0, thread: { id: 't' }, runs: [], items: [], requests: [] })
+  const accepted = []
+  const outbox = createOutbox({ socket, store, storage, onRefused: () => {}, onAccepted: (t, e) => accepted.push(e.attachments), newClientId: () => 'c1' })
+  outbox.send('t', 'a', refs)
+  socket.sent[0].resolve({ type: 'ack', clientId: 'c1', ok: true, itemId: 'u1' })
+  await tick()
+  assert.deepEqual(accepted, [refs])
+  outbox.send('t', 'b', [refs[0]])
+  const again = createOutbox({ socket: fakeSocket(), store, storage, onRefused: () => {}, newClientId: () => 'c9' })
+  assert.deepEqual(again.list('t')[0].attachments, [refs[0]])
+})
