@@ -49,9 +49,9 @@
   max-width: 80%;
   padding: 0.75rem 1rem;
   border-radius: 16px;
-  background: linear-gradient(180deg, rgb(255 255 255 / 0.085), rgb(255 255 255 / 0.05));
-  border: 1px solid rgb(255 255 255 / 0.1);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.08);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--color-text-hi, #f2f2f7) 8.5%, transparent), color-mix(in srgb, var(--color-text-hi, #f2f2f7) 5%, transparent));
+  border: 1px solid color-mix(in srgb, var(--color-text-hi, #f2f2f7) 10%, transparent);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--color-text-hi, #f2f2f7) 8%, transparent);
 }
 
 .chat .chat-bubble .chat-md p:first-child {
@@ -160,7 +160,7 @@
   border: 0;
   border-radius: 14px;
   overflow: hidden;
-  background: rgb(255 255 255 / 0.06);
+  background: color-mix(in srgb, var(--color-text-hi, #f2f2f7) 6%, transparent);
   cursor: zoom-in;
 }
 .chat .chat-attach-image img {

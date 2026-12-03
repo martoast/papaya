@@ -9,7 +9,7 @@
   animation: sheet-fade 200ms ease-out;
 }
 .sheet {
-  --sheet-bg: #17181d;
+  --sheet-bg: var(--color-surface-1, #17181d);
   display: flex;
   flex-direction: column;
   width: 100%;
@@ -41,7 +41,7 @@
   height: 5px;
   margin: 0 auto 6px;
   border-radius: 3px;
-  background: rgb(255 255 255 / 0.25);
+  background: color-mix(in srgb, var(--color-text-hi, #f2f2f7) 25%, transparent);
 }
 .sheet-head {
   display: flex;
