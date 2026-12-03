@@ -27,3 +27,7 @@ This walkthrough supplements the [interaction inventory and status gate](interfa
 ## Candidate update
 
 Wiring `3da36e0` closes the two wiring findings above and is accepted for merge. Machine selection is enforced in the hub, but selected machines still need verified owner-only SSH account access under the actual release configuration. Linked terminal `5ccd769` and B11 deletion `921c8e5` remain held. [Wiring verdict](chat-wire-r5-3da36e0.md) · [Linked terminal verdict](chat-infra-termcwd-5ccd769.md) · [B11 verdict](chat-core-b11-921c8e5.md)
+
+## Assembled release
+
+[Release `f868998`](release-0.4-f868998.md) needs changes before the main switch. Its integrated runner launch uses the accepted lease. Keep attachments, destructive deletion and linked terminals disabled at the hub on the replacement SHA, and walk that exact image with ordinary terminal fallback.

@@ -195,3 +195,5 @@ The [sidebar status contract and desktop/phone journey](interface-inventory.md#s
 [Wiring `3da36e0`](chat-wire-r5-3da36e0.md) is accepted for merge. Main enablement still requires the exact release walkthrough, rollback rehearsal and verified owner-only effective accounts on the selected machines. [B11 `921c8e5`](chat-core-b11-921c8e5.md) needs changes to deletion authority and recovery. Linked terminal `5ccd769` remains under changes requested.
 
 [B12 attachments `e86967a`](chat-core-b12-e86967a.md) needs changes. Keep it out of the switch pending runner lease integration, a revocation boundary for the attachment bytes, and live HTTP authorization and cache fixes.
+
+[Release `f868998`](release-0.4-f868998.md) needs changes for the main switch. Attachments, deletion and linked terminal remain held on the integrated tree. Browser walkthrough evidence was pending at review time.
