@@ -305,10 +305,10 @@ authority-bearing row is admitted only if the current policy version equals
 the row's and the hub clock has not passed its `NotAfter`; a row a caller
 decided without person authority (a worker machine, a device without a
 session) only if the version is unchanged too, because the change may have
-removed its sender and the gate cannot tell which change it was; a row the
-manager wrote on its own (the initialize line, a queued message started
-when the run before it ended, a mode change for a run) keeps the machine
-checks only, since no caller's authority can end under it; a row with
+removed its sender and the gate cannot tell which change it was; a row the manager wrote on its own (the initialize line of a process)
+keeps the machine checks only, since no caller's authority can end under
+it; the lines written on a queued run's behalf carry the run's sender's
+authorisation (below) and are judged as that sender's; a row with
 unknown authority (stored before v2) or any other value is refused. A
 failed policy read refuses. Reasons: `the approval was withdrawn before it
 was sent` for an answer, `the access it was sent with changed before it
@@ -372,16 +372,85 @@ store's policy read, the manager's handoff lock.
 - Undo check: with `rowAuthority` bypassed in the hub's gate, all three
   subtests fail (the answer row goes `sent`); restored.
 
+### Queued runs (follow-up to the coordinator's review of this revision)
+
+A message queued behind a running turn has no outbox row until its run
+starts, and the manager starts it in a batch of its own. Its lines are now
+decided by the person who sent it:
+
+- **Store.** `agent.Run` gains `Decider agent.Decider` (`Authority`,
+  `Policy`, `Login`, `Node`, `NotAfter`, the same five values as an outbox
+  row), tagged `json:"-"` as `Request.Proc` is, so it never reaches a
+  browser (`TestRunDeciderIsNotOnTheWire` marshals a run and finds none of
+  it). SQLite schema v3 adds `decider_authority TEXT`, `decider_policy
+  INTEGER`, `decider_login TEXT`, `decider_node TEXT`, `decider_not_after
+  INTEGER` to `runs`, all `NOT NULL` with defaults, so a run stored at v2
+  reads as unknown. Both stores write the decider with the run and never
+  change it (an upsert keeps the stored one).
+- **Captured** from the caller when the command that creates the run
+  commits (`addRun` with `batch.decider()`: a `message.send` that queues or
+  starts a run); a steer the turn ended without taking becomes a run with
+  the authorisation stored on the steer's own row (`requeueSteers`).
+- **Applied.** `startRun` writes the turn with the run's decider
+  (`batch.rowAuth`), whoever starts it, and `requestMode` writes the
+  per-run permission change (lowered for the run, or restored to the
+  thread's mode for it) with the run's decider. A refused start ends the
+  run `cancelled` with the notice "Your message was not sent: the session
+  that sent it ended or its access changed before it was sent. Send it
+  again from a device with an active session." and the queue moves on,
+  each run judged on its own. A refused per-run permission change clears
+  the wait and withdraws the run's turn with it (same notice, the turn row
+  undeliverable, never written). A queued run with unknown authority
+  (stored before v3) produces rows of unknown authority, which the gate
+  refuses.
+- **Steers** are written at once, in the sender's command batch, so their
+  row carries the sender's authorisation from the start. A steer that is
+  held (behind the write in flight, or behind a permission change the
+  agent has not confirmed) is checked by the gate at its dequeue like any
+  row; one the turn ended without taking becomes a run carrying the steer
+  row's authorisation, so it is checked again when that run starts.
+
+**Person rows and manager rows.** Rows that carry a caller's (or a run
+sender's) authorisation: a turn (immediate or queued), a steer, an answer,
+a stop (`interrupt`), a settings change (`set`: mode or model, a person's
+`thread.set`), and the per-run permission change (`mode`). Each is
+`person` when its decider could approve at the time, else `none` with the
+decider's policy version. The manager's own rows: only the initialize line
+written when a process starts (`init`). The pilot has no per-run model
+change and no attachments (sending with attachments is refused), so
+nothing else is written on a run's behalf.
+
+Tests: `TestRunDeciderRoundTripAndWriteOnce` (SQLite, memstore),
+`TestRunDeciderMigrationFromV2`, `TestRunDeciderIsNotOnTheWire`;
+`internal/threads/queued_auth_test.go`:
+`TestQueuedRunWithdrawnWhenItsSendersPolicyMoved` (same manager, and after
+a restart: the run queued under version 1 stores alice's decider; the
+version moves; when the first run ends the queued turn is refused, never
+written, run `cancelled`, row undeliverable with the reason, the turn
+carries the run's decider, the notice says so; the next run, queued under
+version 2, is written), `TestQueuedRunsModeChangeCarriesTheRunsAuthorisation`
+(a run from alice's worker machine: the lowering made for it and its turn
+both carry its decider, not the manager's; refused, the change and the turn
+are never written, the run is cancelled and the next run is written);
+`test/chatflow` `TestHubQueuedMessageOfAnEndedSessionIsNotSent` (A runs and
+waits for an approval, B is queued, B's session is ended by `DELETE
+/api/chat/session`, a new session queues C and approves A: B never reaches
+the real runner's log, its row is undeliverable with the reason and
+carries the person's authorisation, its run is `cancelled`, the notice is
+stored; C completes). Undo check: with `startRun` writing the turn without
+the run's decider, the chatflow test fails (B is written to the agent,
+which takes C's turn, and C fails).
+
 ### Limits
 
-- A message queued behind a running turn sits in the run queue, not in the
-  outbox; its line is written when it starts, by the manager, with no caller
-  (machine checks only), and a mode raise for that run likewise. A session
-  that ends meanwhile does not cancel it. Closing that needs the run to keep
-  its decider's authorisation; not done here.
-- Any policy change cancels every pending caller row, including ordinary
-  messages waiting for an offline machine, and a hub restart is such a
-  change: the person sends again. Stricter by choice.
+- Any policy change cancels every pending caller row and every queued run
+  decided before it, including ordinary messages waiting for an offline
+  machine; a hub restart is such a change. Kept strict by choice. What the
+  person sees: the message's run shows as cancelled, and a notice in the
+  thread says "Your message was not sent: the session that sent it ended or
+  its access changed before it was sent. Send it again from a device with
+  an active session." (for an answer: "Your answer was not sent: the
+  approval was withdrawn before it was sent. ..."). They send it again.
 - Real browser enrolment and approval against the wired hub remain pilot
   gates.
 
@@ -396,3 +465,11 @@ package ok, `internal/threads` ~3.5-4.5 s, `internal/store` ~17 s,
 authorisation): `TestHubRevokedApprovalIsNotSentOnALiveAttachment` fails in
 all three subtests ("timed out ... waiting for the answer recorded
 undeliverable (last: sent)").
+
+After the queued-run follow-up: full run 1 clean; full run 2 had one
+failure in `cmd/papaya-runner`
+(`TestStopWaitsForProcessGroupDescendantsDaemonAndFallback`, the known
+timing-sensitive runner test, a package this change does not touch), which
+passed when that package was run again alone; full run 3 clean (every
+package ok, `test/chatflow` ~41-44 s). `test/chatflow` 10 times under
+`-race`: `ok test/chatflow 394.723s`.
