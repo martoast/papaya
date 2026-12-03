@@ -189,3 +189,5 @@ The interface inventory uses the source-backed layout checklist at `f5b3fc8`. Ma
 The [sidebar status contract and desktop/phone journey](interface-inventory.md#sidebar-status-contract) are now part of the navigation review gate. Unopened rows need authoritative completion, delivery and readiness signals before showing those states.
 
 [Main-instance switch review](switch-tonight.md) records the current holds on wiring `d039b30` and linked terminal `cb3eed8`, verification of effective single-person access, rollback, and the release-branch walkthrough.
+
+[Linked terminal `5ccd769`](chat-infra-termcwd-5ccd769.md) remains under changes requested. Keep ordinary terminal fallback for the switch. The linked route still needs the original thread UID binding at first open and revocation of input on already-live linked PTYs.
