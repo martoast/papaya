@@ -130,3 +130,5 @@ linked document and can be changed before the phase that depends on it.
 5. **Scheduled tasks** would live in the hub, which goes against the standing
    rule that automations live where the work runs. Left out of v1; raise it
    when wanted.
+
+- [16-cutover.md](16-cutover.md): cutover from the terminal version: blockers, order, readiness checklist.

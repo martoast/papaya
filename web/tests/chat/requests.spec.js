@@ -56,7 +56,7 @@ test('every way of answering sends exactly the fixture commands', async ({ page 
   // 6. Allowed from the card, but the answer never reached the agent.
   await expect.poll(() => waitingId(page)).toBe('a_6')
   await card(page, 'claude:approval:a6').getByRole('button', { name: 'Allow' }).click()
-  await expect(card(page, 'claude:approval:a6')).toContainText('Your answer did not reach the agent. It will ask again.')
+  await expect(card(page, 'claude:approval:a6')).toContainText('Your answer “Allowed” was not sent. If the agent still needs it, it asks again.')
 
   await expect.poll(() => mock(page, () => window.papayaChatMock.finished)).toBe(true)
   await expect(banner(page)).toHaveCount(0)

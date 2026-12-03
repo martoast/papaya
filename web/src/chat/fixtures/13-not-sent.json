@@ -1,0 +1,603 @@
+{
+ "about": "Not sent: a queued message and an approval answer that never left the hub because the session that sent them ended before they went (the same for a removed device, changed rights or a hub restart). The answer's request ends undeliverable and the queued run cancelled, each with a notice; the first run goes on and ends.",
+ "note": "Every _expect is exactly what the page sends. The page keeps both texts recoverable: the message offers Edit and send again, the card the declined words.",
+ "frames": [
+  {
+   "at": 0,
+   "frame": {
+    "type": "thread.snapshot",
+    "threadId": "t_ns1",
+    "seq": 0,
+    "thread": {
+     "id": "t_ns1",
+     "owner": "owner@example.com",
+     "name": "Robin",
+     "title": "Ship the build",
+     "machine": "hub",
+     "sshUser": "dev",
+     "cwd": "/home/dev/projects/demo",
+     "branch": "main",
+     "agent": "claude",
+     "model": "claude-opus-5-5",
+     "permMode": "supervised",
+     "nativeOpened": true,
+     "status": "idle",
+     "lastSeq": 0,
+     "contextTokens": 41200,
+     "contextWindow": 200000,
+     "createdAt": 1764655200000,
+     "updatedAt": 1764655200000
+    },
+    "runs": [],
+    "items": [],
+    "requests": []
+   }
+  },
+  {
+   "at": 0,
+   "frame": {
+    "type": "thread.synced",
+    "threadId": "t_ns1",
+    "seq": 0
+   }
+  },
+  {
+   "at": 300,
+   "frame": {
+    "type": "_expect",
+    "command": {
+     "type": "message.send",
+     "clientId": "c1",
+     "threadId": "t_ns1",
+     "text": "Check the build.",
+     "mode": "auto"
+    }
+   }
+  },
+  {
+   "at": 310,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_ns1",
+    "seq": 1,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "t_ns1/user:m1",
+      "threadId": "t_ns1",
+      "runId": "r_1",
+      "pos": 1000000,
+      "type": "user_message",
+      "status": "completed",
+      "payload": {
+       "text": "Check the build.",
+       "intent": "turn",
+       "sender": {
+        "kind": "human",
+        "login": "owner@example.com"
+       }
+      },
+      "updatedAt": 1764655200300
+     }
+    }
+   }
+  },
+  {
+   "at": 320,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_ns1",
+    "seq": 2,
+    "event": {
+     "kind": "run",
+     "payload": {
+      "id": "r_1",
+      "threadId": "t_ns1",
+      "ordinal": 1,
+      "userItemId": "t_ns1/user:m1",
+      "status": "running",
+      "origin": "human",
+      "hop": 0,
+      "requestedAt": 1764655200000,
+      "startedAt": 1764655200310
+     }
+    }
+   }
+  },
+  {
+   "at": 330,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_ns1",
+    "seq": 3,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_ns1",
+      "owner": "owner@example.com",
+      "name": "Robin",
+      "title": "Ship the build",
+      "machine": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "running",
+      "lastSeq": 3,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655200320,
+      "activeRunId": "r_1"
+     }
+    }
+   }
+  },
+  {
+   "at": 630,
+   "frame": {
+    "type": "_expect",
+    "command": {
+     "type": "message.send",
+     "clientId": "c2",
+     "threadId": "t_ns1",
+     "text": "Then deploy it to staging.",
+     "mode": "auto"
+    }
+   }
+  },
+  {
+   "at": 640,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_ns1",
+    "seq": 4,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "t_ns1/user:m2",
+      "threadId": "t_ns1",
+      "runId": "r_2",
+      "pos": 1000100,
+      "type": "user_message",
+      "status": "pending",
+      "payload": {
+       "text": "Then deploy it to staging.",
+       "intent": "queued",
+       "sender": {
+        "kind": "human",
+        "login": "owner@example.com"
+       }
+      },
+      "updatedAt": 1764655200630
+     }
+    }
+   }
+  },
+  {
+   "at": 650,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_ns1",
+    "seq": 5,
+    "event": {
+     "kind": "run",
+     "payload": {
+      "id": "r_2",
+      "threadId": "t_ns1",
+      "ordinal": 2,
+      "userItemId": "t_ns1/user:m2",
+      "status": "queued",
+      "origin": "human",
+      "hop": 0,
+      "requestedAt": 1764655200640,
+      "queuePos": 1
+     }
+    }
+   }
+  },
+  {
+   "at": 660,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_ns1",
+    "seq": 6,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_ns1",
+      "owner": "owner@example.com",
+      "name": "Robin",
+      "title": "Ship the build",
+      "machine": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "running",
+      "lastSeq": 6,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655200650,
+      "activeRunId": "r_1",
+      "queuedCount": 1
+     }
+    }
+   }
+  },
+  {
+   "at": 960,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_ns1",
+    "seq": 7,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:approval:a1",
+      "threadId": "t_ns1",
+      "runId": "r_1",
+      "pos": 1000200,
+      "type": "approval",
+      "status": "waiting",
+      "payload": {
+       "requestId": "a_1",
+       "kind": "command",
+       "title": "Run a command",
+       "detail": "./deploy.sh production",
+       "toolName": "Bash",
+       "input": {
+        "command": "./deploy.sh production"
+       },
+       "options": [
+        {
+         "id": "allow",
+         "label": "Allow"
+        },
+        {
+         "id": "deny",
+         "label": "Deny"
+        }
+       ]
+      },
+      "updatedAt": 1764655200660
+     }
+    }
+   }
+  },
+  {
+   "at": 970,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_ns1",
+    "seq": 8,
+    "event": {
+     "kind": "request",
+     "payload": {
+      "id": "a_1",
+      "threadId": "t_ns1",
+      "runId": "r_1",
+      "itemId": "claude:approval:a1",
+      "kind": "command",
+      "status": "pending",
+      "payload": {
+       "requestId": "a_1",
+       "kind": "command",
+       "title": "Run a command",
+       "detail": "./deploy.sh production",
+       "toolName": "Bash",
+       "input": {
+        "command": "./deploy.sh production"
+       },
+       "options": [
+        {
+         "id": "allow",
+         "label": "Allow"
+        },
+        {
+         "id": "deny",
+         "label": "Deny"
+        }
+       ]
+      },
+      "createdAt": 1764655201000
+     }
+    }
+   }
+  },
+  {
+   "at": 980,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_ns1",
+    "seq": 9,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_ns1",
+      "owner": "owner@example.com",
+      "name": "Robin",
+      "title": "Ship the build",
+      "machine": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "waiting",
+      "lastSeq": 9,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655200970,
+      "activeRunId": "r_1",
+      "queuedCount": 1,
+      "pendingRequestId": "a_1",
+      "pendingKind": "approval"
+     }
+    }
+   }
+  },
+  {
+   "at": 1280,
+   "frame": {
+    "type": "_expect",
+    "command": {
+     "type": "request.respond",
+     "clientId": "c3",
+     "requestId": "a_1",
+     "decision": "deny",
+     "feedback": "Use the staging script instead."
+    }
+   }
+  },
+  {
+   "at": 1290,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_ns1",
+    "seq": 10,
+    "event": {
+     "kind": "request",
+     "payload": {
+      "id": "a_1",
+      "threadId": "t_ns1",
+      "runId": "r_1",
+      "itemId": "claude:approval:a1",
+      "kind": "command",
+      "status": "undeliverable",
+      "payload": {
+       "requestId": "a_1",
+       "kind": "command",
+       "title": "Run a command",
+       "detail": "./deploy.sh production",
+       "toolName": "Bash",
+       "input": {
+        "command": "./deploy.sh production"
+       },
+       "options": [
+        {
+         "id": "allow",
+         "label": "Allow"
+        },
+        {
+         "id": "deny",
+         "label": "Deny"
+        }
+       ]
+      },
+      "createdAt": 1764655201000,
+      "answer": {
+       "decision": "deny",
+       "feedback": "Use the staging script instead."
+      },
+      "answeredBy": "owner@example.com",
+      "resolvedAt": 1764655201290
+     }
+    }
+   }
+  },
+  {
+   "at": 1300,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_ns1",
+    "seq": 11,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "t_ns1/notice:withdrawn:a_1",
+      "threadId": "t_ns1",
+      "runId": "r_1",
+      "pos": 1000300,
+      "type": "notice",
+      "status": "completed",
+      "payload": {
+       "level": "warn",
+       "text": "the approval was withdrawn before it was sent"
+      },
+      "startedAt": 1764655201290,
+      "completedAt": 1764655201290,
+      "updatedAt": 1764655201290
+     }
+    }
+   }
+  },
+  {
+   "at": 1310,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_ns1",
+    "seq": 12,
+    "event": {
+     "kind": "run",
+     "payload": {
+      "id": "r_2",
+      "threadId": "t_ns1",
+      "ordinal": 2,
+      "userItemId": "t_ns1/user:m2",
+      "status": "cancelled",
+      "origin": "human",
+      "hop": 0,
+      "requestedAt": 1764655200600,
+      "completedAt": 1764655201300
+     }
+    }
+   }
+  },
+  {
+   "at": 1320,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_ns1",
+    "seq": 13,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "t_ns1/notice:notsent:r_2",
+      "threadId": "t_ns1",
+      "runId": "r_2",
+      "pos": 1000110,
+      "type": "notice",
+      "status": "completed",
+      "payload": {
+       "level": "warn",
+       "text": "this message was not sent because the session that sent it ended; send it again"
+      },
+      "startedAt": 1764655201310,
+      "completedAt": 1764655201310,
+      "updatedAt": 1764655201310
+     }
+    }
+   }
+  },
+  {
+   "at": 1330,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_ns1",
+    "seq": 14,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_ns1",
+      "owner": "owner@example.com",
+      "name": "Robin",
+      "title": "Ship the build",
+      "machine": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "running",
+      "lastSeq": 14,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655201320,
+      "activeRunId": "r_1",
+      "queuedCount": 0,
+      "pendingRequestId": "",
+      "pendingKind": ""
+     }
+    }
+   }
+  },
+  {
+   "at": 1630,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_ns1",
+    "seq": 15,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:msg_13:text:0",
+      "threadId": "t_ns1",
+      "runId": "r_1",
+      "pos": 1000400,
+      "type": "assistant_message",
+      "status": "completed",
+      "payload": {
+       "text": "The build passes.",
+       "final": true
+      },
+      "startedAt": 1764655201330,
+      "completedAt": 1764655201630,
+      "updatedAt": 1764655201630
+     }
+    }
+   }
+  },
+  {
+   "at": 1640,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_ns1",
+    "seq": 16,
+    "event": {
+     "kind": "run",
+     "payload": {
+      "id": "r_1",
+      "threadId": "t_ns1",
+      "ordinal": 1,
+      "userItemId": "t_ns1/user:m1",
+      "status": "completed",
+      "origin": "human",
+      "hop": 0,
+      "requestedAt": 1764655200000,
+      "startedAt": 1764655200300,
+      "completedAt": 1764655201630
+     }
+    }
+   }
+  },
+  {
+   "at": 1650,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_ns1",
+    "seq": 17,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_ns1",
+      "owner": "owner@example.com",
+      "name": "Robin",
+      "title": "Ship the build",
+      "machine": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "idle",
+      "lastSeq": 17,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655201640,
+      "activeRunId": "",
+      "queuedCount": 0,
+      "pendingRequestId": "",
+      "pendingKind": ""
+     }
+    }
+   }
+  }
+ ]
+}

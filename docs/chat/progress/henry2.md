@@ -441,6 +441,34 @@ Checked against the real handlers (`chat_caller.go`, `chat_codes.go`, `chat.go`,
 - The session cap: decided with Henry as its own code, `too_many_sessions` (still 429). The page says "End a session on another device first", in Settings and on the card, and offers no Try again. Any other 429 keeps "Try again". Tests: `devices.test.js`, `requests.test.js`, `devices.spec.js` (Settings at the cap: the words, no Try again, button disabled).
 - With chat off, the routes answer 503 from `chatOn`, without `{code}`. The page shows the hub's words with Try again.
 
+## chat-ui-3: Stop and Force stop against the forced-stop contract (B8, origin/chat cb59f96)
+
+The contract: the Ack of a forced `run.interrupt` means only "accepted for that process". The outcome arrives as thread events: the stop's item completes when the process exits, or fails with a notice saying that process already ended. With no exit within 15 s, a warning notice arrives and the item stays running. A later Force stop is refused (conflict) with the same words.
+
+| Found | Change | Proof |
+|---|---|---|
+| The stop's row went by `payload.done` only. The hub writes a Stop's item completed without `done`, and a forced item that fails keeps `done` unset, so both would have shown "Stopping…" for good. | `interruptText` (`rowText.js`) reads the item's status. Running: "Stopping…" or "Force stopping…". Completed: "You stopped", "Stopped by …" or "Force stopped". Failed and forced: "Force stop not needed: the process had already ended". An item without a status (an older log) still goes by `done`. | `rowText.test.js` |
+| `by` is a login, so the owner's own stop read "Stopped by <login>". | Compared with the thread's owner: "You stopped". | `rowText.test.js` |
+| After "already ended" the hub puts the thread back to running, but the composer stayed in its stopping stage. | Leaving `stopping` for another active status ends the stage, with the 500 ms guard; Stop is offered again. | `force-stop.spec.js`, run 2 |
+| A Force stop refused after the 15 s notice left a disabled "Stopping…" without its timer. | The stage stays, with its timer, and offers nothing more until the process ends. The hub's words are shown. | `force-stop.spec.js`, run 3 |
+
+Sol's review of a5d0fdf (blocking, fixed): a plain Stop's item is completed when the stop is asked for, so its row now says "Stop requested" ("Stop requested by …"), never "Stopped". The run's own end says it stopped ("You stopped after …"). `force-stop.spec.js` checks the row after the completed plain item and before the exit or Force stop: "Stop requested", the run's work still live and unfolded, and no row saying stopped.
+
+New fixture `12-force-stop.json` (generated in the hub's shapes and item ids) holds three runs: accepted, then the exit; accepted, then "that process already ended"; accepted, then the unconfirmed notice at 15 s and the exit at 25 s. `force-stop.spec.js` walks all three with Playwright's clock, and `replay.test.js` checks the final state.
+
+## chat-ui-4: not sent (a queued message or an answer whose session ended first)
+
+From the hub's wiring revision: a queued message whose sender's session ends (or device is removed, rights change, hub restarts) before it starts has its run end `cancelled`, with a notice. An approval answer in the same spot ends its request `undeliverable`, with a notice.
+
+| Found | Change | Proof |
+|---|---|---|
+| A queued run is hidden from the timeline only while `queued`. Cancelled, its message came back into the timeline still labelled "Queued", with no way to send it again. | A user message whose run is cancelled says "Not sent." and offers **Edit and send again**, which puts its text in the composer in front of what was typed and focuses it. The queue strip drops it, as before. | `not-sent.spec.js` |
+| An undeliverable answer said "Your answer did not reach the agent. It will ask again.", which is a promise the withdrawn case does not keep, and it hid what was answered. | "Your answer “Denied” · “the words” was not sent. If the agent still needs it, it asks again." With words, **Put the words back in the composer**. The hub's notice sits beside it. | `not-sent.spec.js`, `requests.spec.js` |
+
+New fixture `13-not-sent.json`: a run, a queued message, an approval declined with words, then the session ends. The answer is undeliverable and the queued run cancelled, each with its notice, and the first run ends. `replay.test.js` checks the final state.
+
+A queued message that the person removes from the queue also ends `cancelled`, so it would show the same "Not sent / Edit and send again". The page has no Remove yet. If one comes, the hub could mark a removed run so the page can hide it.
+
 ## Next
 
 Sol's review of U1 to U4 (df28b53), then U5 to U7.

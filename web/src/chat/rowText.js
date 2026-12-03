@@ -94,11 +94,40 @@ export function rowText(entry) {
       return `${files.length} file${files.length === 1 ? '' : 's'} changed +${add} −${del}`
     }
     case 'interrupt':
-      if (!p.done) return 'Stopping…'
-      return p.forced ? 'Force stopped' : 'Stopped'
+      return interruptText(entry)
     default:
       return ''
   }
+}
+
+/**
+ * The words of a stop's item, from its status (the hub's interrupt item):
+ * - a plain Stop is written completed when it is ASKED for: "Stop requested".
+ *   Whether the agent stopped is the run's to say (its end folds the turn as
+ *   "You stopped after …"); a slow or ignored stop must not read as done;
+ * - a Force stop is running until its process ends (completed: done, "Force
+ *   stopped"), or failed when that process had already ended (a notice beside
+ *   it says so). The process may also not confirm in time: the item stays
+ *   running and a notice says so.
+ * An item without a status (an older log) goes by `done`.
+ * @param {{status?: string, payload?: any}} entry
+ * @param {{who?: boolean, owner?: string}} [opts] who: say who asked when it was not
+ *   the thread's owner ("Stop requested by …")
+ * @returns {string}
+ */
+export function interruptText(entry, { who = false, owner = '' } = {}) {
+  const p = entry?.payload ?? {}
+  const by = str(p.by)
+  const other = who && by && by !== 'owner' && by !== 'you' && by !== owner
+  if (!entry?.status) {
+    // An older log: done meant the stop took effect.
+    if (!p.done) return 'Stopping…'
+    if (p.forced) return 'Force stopped'
+    return other ? `Stopped by ${by}` : who ? 'You stopped' : 'Stopped'
+  }
+  if (entry.status === 'failed') return p.forced ? 'Force stop not needed: the process had already ended' : 'Stop did not take effect'
+  if (p.forced) return entry.status === 'completed' ? 'Force stopped' : 'Force stopping…'
+  return other ? `Stop requested by ${by}` : 'Stop requested'
 }
 
 /**
