@@ -322,6 +322,7 @@ func (s *Server) startupVerify(ctx context.Context, start []string) {
 	c := s.chat
 	applied := s.applyOperatorRequests(ctx)
 	s.prunePending()
+	s.recordLatchedElsewhere(ctx)
 	for _, h := range start {
 		if ctx.Err() != nil {
 			return
@@ -383,9 +384,18 @@ func (s *Server) prunePending() {
 
 // forgetRemovedLocked drops the latch, the marker and the start-up state of
 // every host that is no longer configured, after the machines were saved or
-// the operator removed one. The caller holds the write side. Nothing is
-// dropped when the machine list cannot be read in full.
-func (s *Server) forgetRemovedLocked() {
+// the operator removed one. The caller holds the write side and has raised
+// the policy version durably (version) in this transition; by is who made
+// the change (nil: the operator). Nothing is dropped when the machine list
+// cannot be read in full.
+//
+// A latch stands for a quarantine whose version bump may have failed, so
+// removal resolves it only across a committed and audited version boundary
+// (hub review, blocking 2): each dropped latch is audited
+// ("machine.quarantine.drop", with the version raised) BEFORE it is lifted,
+// and a latch whose audit cannot be written is kept (fail closed; the next
+// save of the machines or operator removal tries again).
+func (s *Server) forgetRemovedLocked(ctx context.Context, version int64, by *connFacts) {
 	c := s.chat
 	hosts, complete := s.sessionMachines()
 	if !complete {
@@ -408,16 +418,67 @@ func (s *Server) forgetRemovedLocked() {
 		}
 	}
 	c.latchMu.Unlock()
+	slices.Sort(latched)
+	dropped := 0
 	for _, h := range latched {
+		e := store.AuditEntry{At: c.now().UnixMilli(), Actor: "operator", Role: "operator", Action: "machine.quarantine.drop",
+			Target: h, Outcome: "ok", Policy: version}
+		if by != nil {
+			e.Actor, e.Role, e.Node = by.login, "admin", by.node
+			if by.member {
+				e.Role = "member"
+			}
+		}
+		if err := c.opts.Store.AppendAudit(context.WithoutCancel(ctx), e); err != nil {
+			log.Printf("chat: %s is no longer a machine Papaya runs work on, but its unrecorded quarantine stays: the audit could not be written (%v)", h, err)
+			continue
+		}
 		log.Printf("chat: %s is no longer a machine Papaya runs work on; its unrecorded quarantine is dropped", h)
 		c.setLatch(h, false)
 		c.dropMarker(h)
+		dropped++
 	}
 	for _, h := range pending {
 		c.clearPending(h)
 	}
-	if len(latched)+len(pending) > 0 {
+	if dropped+len(pending) > 0 {
 		c.verifyFlipped.Store(true)
+	}
+}
+
+// recordLatchedElsewhere records, durably and without a dial, the
+// quarantine of every host held by the latch that chat may not run on now
+// and that has a record (hub review, blocking 2). The verifier never dials
+// such a host, so the latch's own resolution (the quarantine recorded, the
+// version raised) would otherwise never come; the evidence of the mismatch
+// was already found when the latch was set. A host with no record has
+// nothing to record and stays latched until it is accepted or removed.
+// Each quarantine is a policy transition under the write side; never call
+// it with the gate held.
+func (s *Server) recordLatchedElsewhere(ctx context.Context) {
+	c := s.chat
+	scope := s.chatScope()
+	c.latchMu.Lock()
+	var hosts []string
+	for h := range c.latch {
+		if !strings.HasPrefix(h, "!") && !scope[h] {
+			hosts = append(hosts, h)
+		}
+	}
+	c.latchMu.Unlock()
+	slices.Sort(hosts)
+	for _, h := range hosts {
+		if ctx.Err() != nil {
+			return
+		}
+		rec, had := s.recordedID(h)
+		if !had {
+			continue
+		}
+		s.quarantine(ctx, h, rec)
+		if !c.isLatched(h) {
+			c.verifyFlipped.Store(true)
+		}
 	}
 }
 
@@ -642,7 +703,7 @@ func (s *Server) operatorRemove(ctx context.Context, machine string) (done bool)
 		if err != nil {
 			return err
 		}
-		s.forgetRemovedLocked()
+		s.forgetRemovedLocked(ctx, version, nil)
 		outcome := "ok"
 		if len(removed) == 0 {
 			outcome = "not_found"

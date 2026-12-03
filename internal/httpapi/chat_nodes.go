@@ -626,18 +626,27 @@ func (c *Chat) isLatched(h string) bool {
 
 // approvalsHeld reports whether approvals are off install-wide for a reason
 // kept in memory: the fail-closed latch holds a host, or a machine loaded
-// from disk at start is not yet verified in this run. Only machines chat may
-// run on count (chatScope, chat_restart.go); a special latch key (one
-// beginning with "!") always does.
+// from disk at start is not yet verified in this run. Every latch counts,
+// whatever is selected for chat; only machines chat may run on can be start
+// pending (chatScope, chat_restart.go).
 func (c *Chat) approvalsHeld() bool {
 	latched, pending := c.heldHosts()
 	return len(latched) > 0 || len(pending) > 0
 }
 
-// heldHosts are the hosts that hold approvals off install-wide now: those
-// held by the fail-closed latch (special keys included) and those still
-// pending their start-up verification, each among the machines chat may run
+// heldHosts are the hosts that hold approvals off install-wide now: every
+// host held by the fail-closed latch (special keys included), and those
+// still pending their start-up verification among the machines chat may run
 // on now. Sorted.
+//
+// A latch is never filtered by the selection (hub review, blocking 2): it
+// stands for a quarantine whose policy bump may have failed, so the version
+// cannot tell callers built before it from those built after, and a change
+// of selection (which need not move the version) must not open the commit
+// and dispatch fences again. A latch ends only with a durable resolution:
+// the quarantine recorded (quarantine, recordLatchedElsewhere), an
+// acceptance, or the machine's removal after a committed and audited
+// version boundary (forgetRemovedLocked).
 func (c *Chat) heldHosts() (latched, pending []string) {
 	var scope map[string]bool
 	if s := c.srv.Load(); s != nil {
@@ -646,9 +655,7 @@ func (c *Chat) heldHosts() (latched, pending []string) {
 	c.latchMu.Lock()
 	defer c.latchMu.Unlock()
 	for h := range c.latch {
-		if strings.HasPrefix(h, "!") || scope[h] {
-			latched = append(latched, h)
-		}
+		latched = append(latched, h)
 	}
 	for h := range c.startPending {
 		if scope[h] {
@@ -680,6 +687,7 @@ func (s *Server) VerifyMachines(ctx context.Context) []MachineStatus {
 	c := s.chat
 	applied := s.applyOperatorRequests(ctx)
 	s.prunePending()
+	s.recordLatchedElsewhere(ctx)
 	hosts := s.scopeHosts()
 	out := make([]MachineStatus, 0, len(hosts))
 	for _, h := range hosts {
