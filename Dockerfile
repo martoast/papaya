@@ -12,7 +12,7 @@ RUN npm run build
 # The toolchain is pinned to match go.mod. tailscale.com pulls in gVisor
 # netstack, so expect a slow cold build and a ~30 MB binary; that is the cost of
 # joining the tailnet in-process instead of running tailscaled.
-FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS build
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS build
 ARG TARGETOS TARGETARCH
 ARG PAPAYA_VERSION=0.1.0
 RUN apk add --no-cache git
@@ -32,7 +32,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     -o /papaya ./cmd/papaya
 
 # --- runner binaries (optional; 0 bytes added when INCLUDE_RUNNER=0) ---
-FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS runners
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS runners
 ARG PAPAYA_VERSION=0.1.0
 ARG INCLUDE_RUNNER=0
 WORKDIR /src
