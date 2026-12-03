@@ -158,8 +158,26 @@ requires an enrolled person device with an active session.
   next attempt and records `thread.delete.runner`/`forgotten`, then
   `thread.delete.step`/`claim_released` and `thread.delete`/`ok`. Anything
   still running for that chat on the machine is no longer tracked by Papaya:
-  stop it there by hand. The thread id is the `thread_id` of the
-  `thread.delete` audit row with `outcome = 'started'`.
+  stop it there by hand. **Before relying on the released claim, isolate or
+  retire the old account on that machine** (lock it, or stop everything it
+  runs and remove its credentials): forget releases the account claim
+  without any proof that the old agent stopped, so until the account is
+  isolated or retired an agent of the forgotten chat may still be running
+  as it, and a new chat given that account would share it. The thread id is
+  the `thread_id` of the `thread.delete` audit row with `outcome =
+  'started'`.
+
+  Deleting chats is behind a switch on the hub (`PAPAYA_CHAT_DELETE`, `1` or
+  `0`). While it is off, `DELETE /api/threads/{id}` answers 403 with code
+  `delete_off` and the hello says `capabilities.deleteThread: false`; a
+  deletion already under way still completes, and `forget` still works.
+
+  A deletion also waits, saying so, when the machine's answer proves
+  nothing: "Papaya's runner is not installed there any more" (the hub tries
+  to install it again, and the deletion goes on once the runner answers),
+  the runner state could not be inspected, or the runner state of a chat
+  that ran an agent is gone before its stop was confirmed (someone removed
+  it while the agent may still run: check the machine, then use `forget`).
 
 ## 5. Starting a thread on a machine
 

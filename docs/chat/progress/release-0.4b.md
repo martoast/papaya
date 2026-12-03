@@ -454,3 +454,156 @@ under `/home/dev`, `/home/tester` and `/home/alice` were not counted.
   the isolated walkthrough and the rollback rehearsal of
   `reviews/switch-tonight.md` are not part of this branch.
 - No web file was edited; no browser test was run.
+
+## Deletion, second pass
+
+Review `reviews/release-0.4b-5a7aa16.md` (on `chat-qa`), blocking: "A
+missing runner binary is treated as proof that its agent stopped." The
+attach client returned `ErrNotFound` for exit status 127, deletion took it
+as absent runner state, audited the exit confirmed and called
+`RemoveState`, a shell `rm -rf` of the thread's directory; the runner's
+attach and stop reported any Stat failure as missing.
+
+### First: a switch (`8ffbb3c`, shippable alone)
+
+`pilotDeleteThread` in `internal/httpapi/chat_caps.go`, overridden either
+way by `PAPAYA_CHAT_DELETE` (1 or 0; `config.Config.ChatDelete`,
+`chatwire.Options.DeleteThread`, `httpapi.ChatOptions.DeleteThread`). Off:
+`DELETE /api/threads/{id}` answers `403 {"error":"deleting chats is
+switched off on this hub","code":"delete_off"}` before anything else (no
+lookup, no write, no remote command); a thread already deleting still
+completes or stays pending (the switch gates new requests only); the
+operator's `forget` still works; the hello carries
+`capabilities.deleteThread`. Committed off; turned on by default in
+`1006dfe` once the rest below was complete (`PAPAYA_CHAT_DELETE=0` is the
+fallback). Tests (`internal/httpapi/chat_delete_switch_test.go`):
+`TestDeleteSwitchedOffChangesNothing` (own, missing and someone else's
+thread: same 403, thread, audit trail and runner calls unchanged, hello
+false), `TestDeleteSwitchedOnDeletes`, `TestDeleteSwitchDefault`,
+`TestDeleteSwitchedOffLetsAPendingDeletionComplete` (202 with the switch on,
+a hub restarted with it off refuses a new DELETE and still completes the
+pending one); `internal/config` `TestChatDelete`; the hello shape test.
+
+### The three states
+
+The runner client (`internal/runner`) keeps three answers apart, end to end:
+
+| answer | when | proves |
+|---|---|---|
+| `ErrRunnerMissing` | the remote shell's exit 127 or 126: the executable is missing or cannot run | nothing |
+| `ErrNotFound` | papaya-runner ran and found the thread's state directory absent (`papaya-runner: runner: thread not found`, exit 1, or attach's `err` frame) | absence |
+| `ErrUninspectable` | papaya-runner ran but `Lstat` failed otherwise (permission, I/O, a component that is not a directory) | nothing |
+
+`cmd/papaya-runner` `inspectThreadDir` gives the last two for attach, stop
+and remove. A start on a machine whose runner is missing still installs it
+(`actor.dial` provisions on `ErrRunnerMissing` as on `ErrNotFound`; the start
+finds a runner still alive and changes nothing), but `ErrRunnerMissing` is
+never taken as "no runner state".
+
+### What counts as evidence
+
+Only an answer of the papaya-runner binary, on the hub's checked
+connection (`runner.Client`). For a thread that was launched
+(`AttachGen > 0`): the drain is `papaya-runner stop` answering stopped (the
+process group drained; graceful, then forced), recorded as
+`exit_confirmed`. Absence (`ErrNotFound`) counts as confirmed only for a
+thread that never ran a process (`ranAProcess`: no `RunnerLogID`,
+`RunnerProc`, `RunnerSeq` or `NativeOpened`) or after `exit_confirmed` is in
+the audit trail; otherwise it is unknown and the deletion waits ("Deleting:
+waiting for <machine>: its runner state is gone from there while its agent
+may still run, so whether it stopped is unknown"; the way out is to check
+the machine and use `forget`). Uninspectable: waits ("…: its runner state
+there could not be inspected"). Executable missing: the hub reinstalls it
+(`EnsureBinary`, the normal idempotent path) and goes on only after a
+confirmed drain; while that fails it waits ("Deleting: waiting for
+<machine>: Papaya's runner is not installed there any more") and removes
+nothing. The pending thread keeps its claim; the machine keeps the socket,
+metadata and log, across a hub restart.
+
+### The remove subcommand
+
+`papaya-runner remove --thread ID` (`cmd/papaya-runner/remove.go`) replaces
+the hub's `rm -rf`: the state root, its `threads` folder and the thread's
+directory must be real directories owned by the account with mode 0700 (no
+symlink); it takes the thread's `runner.lock` (waiting up to 3 s for a
+runner finishing its exit, never for a live one); it requires the group in
+`meta.json` verified drained (`verifyAgentGroup`, as `stop`) and neither
+the recorded agent nor runner alive; it removes only that directory and
+answers `{"k":"removed","thread":ID}` once it is gone. A refusal changes
+no file (a missing lock file is created only when the removal goes ahead).
+`RemoveState` treats its answer as the confirmation (the `List` check after
+it is gone); `ErrNotFound` from it is accepted because the drain is
+recorded by then. A papaya-runner older than `remove` (answering `unknown
+subcommand "remove"`) is replaced through `EnsureBinary` first
+(`TestDeleteWithARunnerOlderThanRemove`).
+
+### The SHOULDs
+
+The final `thread.delete`/`ok` is committed with the thread's removal in one
+transaction (`store.Store.DeleteThreadAudited`, SQLite and memstore); a
+failure leaves the thread deleting and the attempt is retried. The `forget`
+text in `docs/chat/pilot-try-out.md` (and `threads/delete.go`) now says to
+isolate or retire the old account before relying on the released claim.
+
+### Tests
+
+- `test/chatflow` `TestDeleteWaitsWhileTheRunnerExecutableIsMissing` (real
+  runner): an agent with a live descendant (new fake agent flag
+  `--descendant`: a `sleep` in its process group); the executable renamed
+  away and the hub's binary provider failing; DELETE pending with the
+  not-installed text, the thread deleting, no claim release, no removal
+  report, the state directory's files byte for byte (socket, `meta.json`,
+  log, lock, stderr) and agent, descendant and runner alive; the same after
+  a hub restart (once the resumed attempt has tried an install) and a
+  repeated DELETE; executable restored: the repeated DELETE completes, the
+  directory is gone, no pid of the agent, runner or descendant is left, the
+  records are gone, one claim release and one removal report, the audit
+  steps in order.
+- `internal/threads/delete_evidence_test.go` (fake runner): executable
+  missing (pending, nothing stopped or removed, an install tried; completes
+  after a reinstall), never-run thread with absent state (completes),
+  launched thread whose state vanished (pending, unknown, twice), absence
+  after a recorded drain (completes, no second stop), uninspectable state
+  (pending, then completes), the atomic end (store failure: still deleting,
+  no `ok`; then exactly one).
+- `internal/store` `TestDeleteThreadAuditedIsAtomic` (SQLite triggers fail
+  the audit insert, then the thread delete: neither happens; then both).
+- `cmd/papaya-runner/remove_test.go`: absent and uninspectable distinct for
+  attach, stop and remove; remove refuses a live runner (files unchanged)
+  and removes after its stop; refuses a live group without a runner; refuses
+  symlinks (thread directory and threads folder), targets untouched.
+- `internal/runner` `TestRunnerCommandAnswersStayDistinct` (stop and remove:
+  127, 126, uninspectable, absent, other; no shell removal is ever sent);
+  the fresh-machine attach now expects `ErrRunnerMissing`.
+- Undo check: `internal/runner/client.go` and `internal/threads/delete.go`
+  put back as in `8ffbb3c`, the end-to-end test fails with "accepted: the
+  runner's state directory was erased" (`lstat …/threads/<id>: no such
+  file or directory`); restored.
+
+### Runs (`2f509f5`)
+
+- The full command (gofmt, build, vet, `go test -race -count=1
+  ./internal/... ./cmd/... ./test/chatflow/...`, `./test/arch/...`):
+  `gofmt:[]`, every package ok (chatflow 67 s).
+- `-race -count=30 ./internal/threads/ ./internal/runner/`: runner ok;
+  threads 29 of 30 passes of the package: one `TestDetachAndReattach`
+  timeout ("the thread offline, then online again"). It is not caused by
+  this pass: the same test failed 1 of 40 runs on `8ffbb3c` (before any of
+  it) under the same load. An earlier 30-run also caught a race in the new
+  `TestDeleteANeverRunThreadWithNoState` (it read the removal report before
+  the job sent it), fixed in `2f509f5`.
+- `-race -count=3 ./test/chatflow/`: ok (191 s).
+
+### Not done
+
+- `TestDetachAndReattach` stays flaky (above); not investigated here.
+- The runner's own `list` does not report a drained group; drain evidence
+  comes from `stop` only.
+- `remove`'s path checks are done before the removal, not with
+  `openat`-style handles: a process of the same account racing to swap a
+  directory for a symlink between the check and `RemoveAll` is not
+  excluded (`RemoveAll` itself does not follow symlinks inside the
+  directory).
+- The page's side (hide Delete on `deleteThread: false`, the `delete_off`
+  code) came with the chat-ui-5 merge (`af3195e`); no web file was edited
+  here and no browser test was run.
