@@ -140,7 +140,7 @@ test('existing chats: three-line rows in the sidebar, names never keys; one chat
   await expect(row(page, 'First real run')).toHaveAttribute('aria-current', 'page')
 })
 
-test('terminals: the existing terminal sessions are a shelf in the sidebar; a row opens one, × closes it', async ({ page }) => {
+test('terminals: the existing terminal sessions are a shelf in the sidebar; a row opens one, its menu closes it', async ({ page }) => {
   await liveHub(page)
   await page.goto('/healthz')
   await page.evaluate(() => fetch('/api/sessions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ host: 'devbox-1', name: 'build-watch', cols: 80, rows: 24 }) }))
@@ -151,9 +151,11 @@ test('terminals: the existing terminal sessions are a shelf in the sidebar; a ro
   await t.click()
   await expect(page.locator('.term-host[data-active="true"]')).toBeVisible()
   await expect(t).toHaveAttribute('aria-current', 'page')
-  await shelf.locator('.nav-term').hover()
-  await shelf.getByRole('button', { name: 'Close build-watch' }).click()
-  await expect(shelf).toHaveCount(0)
+  await t.click({ button: 'right' })
+  await page.getByRole('menu').getByRole('menuitem', { name: 'Close' }).click()
+  await expect(shelf.locator('.nav-slim[data-state]')).toHaveCount(0)
+  // The shelf stays, with New terminal.
+  await expect(shelf.getByRole('button', { name: 'New terminal' })).toBeVisible()
 })
 
 test("the top bar's controls are reachable from the sidebar foot; the sidebar collapses with Ctrl+B and comes back", async ({ page }) => {

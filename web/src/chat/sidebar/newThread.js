@@ -103,7 +103,8 @@ export function rememberMachine(machine, storage = globalThis.localStorage) {
 /**
  * The machines a chat can start on, the last one used first, then the rest
  * in the hub's order; after them the ones that cannot, each with a short
- * reason (no account set up, offline). `hosts` is the host picker's list
+ * reason (terminal only: the operator has not allowed chat there; no account
+ * set up; offline). `hosts` is the host picker's list
  * (GET /api/hosts: name, user, online, known); without it, the shell's
  * machines are offered as they are.
  * @param {Array<{name: string, online: boolean}>} shell
@@ -113,12 +114,15 @@ export function rememberMachine(machine, storage = globalThis.localStorage) {
  */
 export function machineChoices(shell = [], hosts = null, last = '') {
   const online = new Map(shell.map((m) => [m.name, !!m.online]))
+  // The operator chooses which machines chat may run on (shell machine.chat);
+  // the others are terminal only.
+  const notAllowed = new Set(shell.filter((m) => m.chat === 'not_allowed').map((m) => m.name))
   const rows = Array.isArray(hosts)
     ? hosts.map((h) => {
         const up = online.has(h.name) ? online.get(h.name) : !(h.known && !h.online)
-        return { name: h.name, reason: !h.user ? 'no account set up' : !up ? 'offline' : '' }
+        return { name: h.name, reason: notAllowed.has(h.name) ? 'terminal only' : !h.user ? 'no account set up' : !up ? 'offline' : '' }
       })
-    : shell.map((m) => ({ name: m.name, reason: m.online ? '' : 'offline' }))
+    : shell.map((m) => ({ name: m.name, reason: notAllowed.has(m.name) ? 'terminal only' : m.online ? '' : 'offline' }))
   const usable = rows.filter((r) => !r.reason)
   const first = usable.filter((r) => r.name === last)
   return [...first, ...usable.filter((r) => r.name !== last), ...rows.filter((r) => r.reason)]

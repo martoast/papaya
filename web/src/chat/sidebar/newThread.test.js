@@ -78,3 +78,22 @@ test('the last machine is remembered in this browser', () => {
   assert.equal(lastMachine(broken), '')
   rememberMachine('hub', broken)
 })
+
+test('machines the operator has not allowed chat on are terminal only, last', () => {
+  const shell = [
+    { name: 'hub', online: true, chat: 'allowed' },
+    { name: 'nas', online: true, chat: 'not_allowed' },
+    { name: 'box', online: true, chat: 'allowed' },
+  ]
+  const hosts = shell.map((m) => ({ name: m.name, user: 'dev', online: true, known: true }))
+  assert.deepEqual(machineChoices(shell, hosts), [
+    { name: 'hub', reason: '' },
+    { name: 'box', reason: '' },
+    { name: 'nas', reason: 'terminal only' },
+  ])
+  assert.deepEqual(machineChoices(shell), [
+    { name: 'hub', reason: '' },
+    { name: 'box', reason: '' },
+    { name: 'nas', reason: 'terminal only' },
+  ])
+})

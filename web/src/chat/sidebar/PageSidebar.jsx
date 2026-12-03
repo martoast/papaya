@@ -270,6 +270,11 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
   }, [shell])
   useTick(1000) // the terminals' states and the ages
   const selected = getSelected()
+  // The chat shown has its attention seen.
+  useEffect(() => {
+    const t = shell.threads.find((x) => x.id === selected)
+    if (t?.attention) unread?.seeAttention(t)
+  }, [shell, selected])
   const [query, setQuery] = useState('')
   const [termsOpen, toggleTerms] = useShelf('terminals', true)
   const [workingOpen, toggleWorking] = useShelf('working', false)
@@ -296,6 +301,7 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
   const nav = buildNav(shell, {
     isUnread: (t) => unread?.isUnread(t) ?? false,
     hasNew: (t) => unread?.hasNew(t) ?? false,
+    attentionSeen: (t) => unread?.attentionSeen(t) ?? false,
     machineName,
     query: '',
     selected,
@@ -307,7 +313,7 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
   useEffect(() => {
     document.title = nav.needsYou ? `(${nav.needsYou}) ${BASE_TITLE}` : BASE_TITLE
   }, [nav.needsYou])
-  const shown = query ? buildNav(shell, { isUnread: (t) => unread?.isUnread(t) ?? false, hasNew: (t) => unread?.hasNew(t) ?? false, machineName, query, selected, connection: phase, approval: approval() || 'here', now }) : nav
+  const shown = query ? buildNav(shell, { isUnread: (t) => unread?.isUnread(t) ?? false, hasNew: (t) => unread?.hasNew(t) ?? false, attentionSeen: (t) => unread?.attentionSeen(t) ?? false, machineName, query, selected, connection: phase, approval: approval() || 'here', now }) : nav
   const terms = terminals().filter((t) => !query || `${t.name} ${t.host}`.toLowerCase().includes(query.trim().toLowerCase()))
   const items = menu().filter((m) => !m.hidden)
   const empty = shell.seq !== null && !shown.rows.length && !shown.working.length && !shown.settled.length && !terms.length

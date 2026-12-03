@@ -116,6 +116,15 @@ test('one chat through every status: the slot says it, with its icon, elapsed ti
   // 12. Back: what the hub says now.
   hub.patch('t_walk', { offline: undefined })
   await expectSlot(page, { word: 'Approval', recede: false })
+
+  // The hub's attention (not ready, quarantined, not sent): Failed's colour, its words, until opened.
+  hub.patch('t_walk', { status: 'idle', pendingKind: '', attention: { kind: 'not_ready', text: 'claude is not installed for dev on hub' } })
+  await expectSlot(page, { word: 'Failed', recede: false })
+  await expect(slot(page)).toHaveAttribute('title', 'claude is not installed for dev on hub')
+  await card(page).click()
+  await expectSlot(page, { age: '1m' })
+  await page.locator('#side .nav-card', { hasText: 'Other' }).click()
+  await expectSlot(page, { age: '1m' })
 })
 
 test.describe('phone', () => {

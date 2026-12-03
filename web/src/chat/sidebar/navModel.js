@@ -24,6 +24,7 @@ const WORDS = {
   unread: 'Done',
 }
 const NEEDS_YOU = new Set(['approval', 'answer', 'failed'])
+const ATTENTION = { quarantined: 'The machine is quarantined until an admin verifies it.', not_ready: 'The machine is not ready for chat.', not_sent: 'A message was not sent.' }
 const CONNECTION = { connecting: 'connecting', reconnecting: 'reconnecting', unreachable: 'offline' }
 const APPROVE_TIP = {
   confirm: 'Needs approval. To approve from this device, Confirm it is you.',
@@ -48,18 +49,22 @@ const APPROVE_TIP = {
  *   failed                               thread.status 'failed', only while there is news unseen;
  *   done                                 idle (or stopped) with a result unseen (lastSeq past what was
  *                                        seen), and thread.lastRunStatus 'completed' (when sent);
- *   machine name                         thread.machineName (machineNameOf, liveState.js).
+ *   machine name                         thread.machineName (machineNameOf, liveState.js);
+ *   failed (attention)                   thread.attention {kind, text}, until the chat is opened.
  * @returns {{status: string, tip: string}}
  */
-export function chatStatus(t, { connection = 'open', machineOffline = false, isUnread = () => false, hasNew = () => false, approval = 'here' } = {}) {
+export function chatStatus(t, { connection = 'open', machineOffline = false, isUnread = () => false, hasNew = () => false, approval = 'here', attentionSeen = () => false } = {}) {
   const conn = CONNECTION[connection]
   if (conn) return { status: conn, tip: conn === 'offline' ? 'Papaya cannot be reached.' : 'Papaya is reconnecting; the status is from before.' }
   if (t.offline || machineOffline) return { status: 'offline', tip: 'The machine is offline.' }
+  // The hub's attention (quarantined | not_ready | not_sent): Failed's colour,
+  // its words as the tooltip, until the chat is opened.
+  if (t.attention?.kind && !attentionSeen(t)) return { status: 'failed', tip: t.attention.text || ATTENTION[t.attention.kind] || 'Needs a look.' }
   if (t.status === 'waiting') {
     if (t.pendingKind === 'question') return { status: 'answer', tip: 'Needs an answer.' }
     return { status: 'approval', tip: approval === 'here' ? 'Needs approval.' : (APPROVE_TIP[approval] ?? APPROVE_TIP.other_device) }
   }
-  const waiting = Number.isFinite(t.queued) ? t.queued : t.queuedCount
+  const waiting = t.queuedCount
   const queued = waiting ? ` ${waiting} queued.` : ''
   if (t.status === 'starting') return { status: 'setup', tip: `Setting up${t.phase ? `: ${t.phase}` : ''}.${queued}` }
   if (t.status === 'running' || t.status === 'stopping') return { status: 'working', tip: `${t.status === 'stopping' ? 'Stopping' : 'Working'}.${queued}` }
@@ -123,13 +128,13 @@ const matches = (row, q) => !q || [row.title, row.project, row.machine, row.fold
  *   machineName: the name a thread's machine goes by ('' when unknown: never the identity key)
  * @returns {{rows: object[], working: object[], settled: object[]}}
  */
-export function buildNav(shell, { isUnread = () => false, hasNew = () => false, machineName = () => '', now = Date.now(), query = '', selected = '', connection = 'open', approval = 'here' } = {}) {
+export function buildNav(shell, { isUnread = () => false, hasNew = () => false, attentionSeen = () => false, machineName = () => '', now = Date.now(), query = '', selected = '', connection = 'open', approval = 'here' } = {}) {
   const threads = (Array.isArray(shell?.threads) ? shell.threads : []).filter((t) => !t.archivedAt && !t.parentId)
   const offline = new Set((shell?.machines ?? []).filter((m) => m.online === false).map((m) => m.name))
   const q = query.trim().toLowerCase()
   const toRow = (t) => {
     const machine = machineName(t) || ''
-    const { status, tip } = chatStatus(t, { connection, machineOffline: !!machine && offline.has(machine), isUnread, hasNew, approval })
+    const { status, tip } = chatStatus(t, { connection, machineOffline: !!machine && offline.has(machine), isUnread, hasNew, approval, attentionSeen: (x) => x.id === selected || attentionSeen(x) })
     const project = projectOf(t.cwd, t.sshUser)
     const running = status === 'working' || status === 'setup'
     return {

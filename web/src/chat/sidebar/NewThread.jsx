@@ -126,9 +126,9 @@ export function NewThread({ store, socket = null, onClose, onCreated = () => {},
               <span class="chat-new-name">{m.name}</span>
               <span class="chat-meta">{busy === m.name ? 'Starting…' : m.reason}</span>
             </button>
-            {m.reason === 'no account set up' && openSetupTerminal ? (
+            {(m.reason === 'no account set up' || m.reason === 'terminal only') && openSetupTerminal ? (
               <button type="button" class="chat-btn chat-new-setup" onClick={() => openSetupTerminal(m.name)}>
-                Open terminal to set up
+                {m.reason === 'terminal only' ? 'Open terminal' : 'Open terminal to set up'}
               </button>
             ) : null}
           </li>

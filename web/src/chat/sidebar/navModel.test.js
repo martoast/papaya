@@ -104,7 +104,7 @@ test('each status comes from the hub fields that say it', () => {
 
 test('tooltips say what each status means here; queued work and approving from this device included', () => {
   const tip = (thread, o = {}) => chatStatus({ id: 'x', status: 'idle', ...thread }, o).tip
-  assert.equal(tip({ status: 'running', queued: 2 }), 'Working. 2 queued.')
+  assert.equal(tip({ status: 'running', queuedCount: 2 }), 'Working. 2 queued.')
   assert.equal(tip({ status: 'waiting', pendingKind: 'approval' }, { approval: 'confirm' }), 'Needs approval. To approve from this device, Confirm it is you.')
   assert.equal(tip({ status: 'waiting', pendingKind: 'approval' }, { approval: 'paused' }), 'Needs approval. Approvals are paused until an admin verifies a machine.')
   assert.equal(tip({ status: 'waiting', pendingKind: 'approval' }), 'Needs approval.')
@@ -131,4 +131,15 @@ test('working rows tick from activeRunStartedAt; needs-you rows are counted for 
   assert.equal(nav.rows.find((r) => r.id === 'a').recede, false)
   assert.equal(w.recede, false)
   assert.equal(nav.rows.find((r) => r.id === 'i').recede, true)
+})
+
+test("the hub's attention shows as Failed with its words until the chat is opened", () => {
+  const a = { id: 'x', status: 'idle', attention: { kind: 'not_ready', text: 'claude is not installed for dev on hub' } }
+  assert.deepEqual(chatStatus(a), { status: 'failed', tip: 'claude is not installed for dev on hub' })
+  assert.equal(chatStatus(a, { attentionSeen: () => true }).status, 'idle')
+  assert.equal(chatStatus({ ...a, attention: { kind: 'quarantined' } }).tip, 'The machine is quarantined until an admin verifies it.')
+  // The open chat's attention is seen.
+  const nav = buildNav({ threads: [{ ...a, cwd: '/home/dev', sshUser: 'dev' }] }, { selected: 'x' })
+  assert.equal(nav.rows[0].status, 'idle')
+  assert.equal(buildNav({ threads: [{ ...a }] }).rows[0].status, 'failed')
 })

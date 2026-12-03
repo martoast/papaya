@@ -43,7 +43,7 @@ test('desktop: the terminal opens as a 280 px drawer at the bottom of the chat, 
   await expect(view.locator('.chat-input')).toBeVisible()
   expect(box.x).toBeGreaterThanOrEqual(256)
   // A chat's terminal is not a terminal row of its own in the sidebar.
-  await expect(page.locator('#side [data-shelf="terminals"]')).toHaveCount(0)
+  await expect(page.locator('#side [data-shelf="terminals"] .nav-slim[data-state]')).toHaveCount(0)
 
   // Resize by the top edge: 100 px taller, remembered for this chat.
   const edge = drawer.locator('.chat-term-edge')
