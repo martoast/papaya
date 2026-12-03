@@ -124,3 +124,7 @@ func SetBeforeServe(c *Chat, f func()) { c.beforeServe = f }
 func SetServeHandoff(c *Chat, before, during func(n int)) {
 	c.beforeServeHandoff, c.duringServeHandoff = before, during
 }
+
+// BackedOff reports whether host's last identification failed and its
+// backoff has not run out.
+func BackedOff(c *Chat, host string) bool { return c.waitingRetry(normHost(host)) }
