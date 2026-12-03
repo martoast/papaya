@@ -206,7 +206,7 @@ test('desktop new chat: empty state centred, header title matches sidebar, botto
     await expect.poll(() => view.locator('.chat-row[data-type="assistant_message"]').count(), { timeout: 10_000 }).toBe(i)
     await page.waitForTimeout(60)
     const after = await view.evaluate(
-      ({ root, prevKey }) => {
+      (root, prevKey) => {
         const s = root.querySelector('.chat-scroll')
         const prev = root.querySelector(`[data-row-key="${CSS.escape(prevKey)}"]`)
         const last = [...root.querySelectorAll('.chat-row')].at(-1)
@@ -219,7 +219,7 @@ test('desktop new chat: empty state centred, header title matches sidebar, botto
           scrollBottom: s.getBoundingClientRect().bottom,
         }
       },
-      { root: await view.elementHandle(), prevKey: before.lastKey },
+      before.lastKey,
     )
     // Latest message always stays right above the composer (no jump to the top at crossover).
     expect(Math.abs(after.scrollBottom - after.lastBottom)).toBeLessThanOrEqual(44)
