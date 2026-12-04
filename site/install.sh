@@ -112,22 +112,91 @@ if [ "$NATIVE" = 0 ] && command -v docker >/dev/null 2>&1 && docker info >/dev/n
 	step "Starting Papaya in Docker"
 	IMG="ghcr.io/$REPO:$VER"
 	docker pull -q "$IMG" >/dev/null
-	# An upgrade keeps the container's own settings (chat, machines, allow lists...):
-	# every PAPAYA_* and TS_* value of the old container is passed to the new one.
+	# An upgrade keeps the container's own settings and its state. Everything is
+	# read and checked BEFORE the old container is touched; anything this
+	# installer cannot carry over exactly makes it stop instead of guessing.
+	# The settings carried over are the hub's own (internal/config). TS_AUTHKEY
+	# is not: an upgrade keeps its tailnet identity from the state directory.
+	SETTINGS="PAPAYA_ALLOWED_HOSTS PAPAYA_ALLOWED_SSH_USERS PAPAYA_ALLOWED_TAGS PAPAYA_ALLOWED_USERS
+		PAPAYA_CHAT PAPAYA_CHAT_ATTACHMENTS PAPAYA_CHAT_DELETE PAPAYA_CHAT_IDLE_CLOSE PAPAYA_CHAT_LINKED_TERMINAL
+		PAPAYA_CHAT_MACHINES PAPAYA_CHAT_PILOT PAPAYA_DETACHED_TTL PAPAYA_EPHEMERAL PAPAYA_HOSTNAME PAPAYA_HOSTS
+		PAPAYA_INSECURE_SKIP_HOST_KEY PAPAYA_KEY_PATH PAPAYA_KNOWN_HOSTS PAPAYA_MAX_AUDIO_MB PAPAYA_MAX_SESSIONS
+		PAPAYA_MAX_UPLOAD_MB PAPAYA_MCP_TOKEN PAPAYA_OPENAI_API_KEY PAPAYA_OPENAI_BASE_URL PAPAYA_RUNNER_BIN_DIR
+		PAPAYA_RUN_TOKEN PAPAYA_SSH_USER PAPAYA_STATE_DIR PAPAYA_TLS PAPAYA_TLS_CERT PAPAYA_TLS_KEY
+		PAPAYA_TRANSCRIBE_KEYWORDS PAPAYA_TRANSCRIBE_LANGUAGES PAPAYA_TRANSCRIBE_MODEL PAPAYA_UPLOAD_DIR
+		PAPAYA_USE_TAILSCALE_SSH"
 	KEEP="$TMP/env"
 	: >"$KEEP"
-	if docker inspect papaya >/dev/null 2>&1; then
-		docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' papaya 2>/dev/null |
-			grep -E '^(PAPAYA|TS)_[A-Z0-9_]*=' | grep -v '^PAPAYA_TMUX=' >"$KEEP" || true
-		[ -s "$KEEP" ] && ok "Keeping $(wc -l <"$KEEP" | tr -d ' ') setting(s) from the current container"
+	names=$(docker ps -a --format '{{.Names}}') || die "could not ask Docker whether Papaya is already installed"
+	HAD=0
+	if printf '%s\n' "$names" | grep -qx papaya; then
+		HAD=1
+		ins() { docker inspect -f "$1" papaya || die "could not read the current papaya container"; }
+		proj=$(ins '{{index .Config.Labels "com.docker.compose.project"}}') || exit 1
+		case $proj in "" | "<no value>") ;; *) die "papaya is run by Docker Compose (project $proj): upgrade it there (docker compose pull && docker compose up -d)" ;; esac
+		host=$(ins '{{.HostConfig.NetworkMode}} {{len .HostConfig.PortBindings}} {{.HostConfig.Privileged}} {{len .HostConfig.CapAdd}} {{len .HostConfig.Devices}}') || exit 1
+		case $host in "default 0 false 0 0" | "bridge 0 false 0 0") ;;
+			*) die "the current papaya container has its own network, ports, privileges or devices ($host); upgrade it the way it was set up" ;; esac
+		# Settings: one line per entry, so a value with a newline cannot be carried; stop.
+		ins '{{range .Config.Env}}{{println .}}{{end}}' >"$TMP/env.all"
+		[ "$(grep -c '' "$TMP/env.all")" = "$(ins '{{len .Config.Env}}')" ] ||
+			die "a setting of the current papaya container has a line break in it; this installer cannot carry it over"
+		awk -v keep="$SETTINGS" 'BEGIN { n = split(keep, k, /[ \t\n]+/); for (i = 1; i <= n; i++) ok[k[i]] = 1 }
+			{ name = $0; sub(/=.*/, "", name); if (name in ok) print }' "$TMP/env.all" >"$KEEP"
+		STATE=$(sed -n 's/^PAPAYA_STATE_DIR=//p' "$KEEP" | tail -1)
+		STATE=${STATE:-/var/lib/papaya}
+		# Storage: every mount comes back exactly as it was.
+		ins '{{range .Mounts}}{{.Type}}|{{.Name}}|{{.Source}}|{{.Destination}}|{{.RW}}{{println}}{{end}}' >"$TMP/mounts"
+		[ "$(grep -c '' "$TMP/mounts")" = "$(ins '{{len .Mounts}}')" ] || die "could not read the current container's storage"
+		set --
+		has_state=0
+		while IFS='|' read -r mtype mname msrc mdst mrw extra; do
+			[ -z "$extra" ] || die "a storage path of the current container has a | in it; upgrade it by hand"
+			case "$mname$msrc$mdst" in *,*) die "a storage path of the current container has a comma in it; upgrade it by hand" ;; esac
+			case $mtype in
+				volume) m="type=volume,src=$mname,dst=$mdst" ;;
+				bind) m="type=bind,src=$msrc,dst=$mdst" ;;
+				*) die "the current container uses $mtype storage at $mdst; upgrade it by hand" ;;
+			esac
+			[ "$mrw" = true ] || m="$m,readonly"
+			set -- "$@" --mount "$m"
+			[ "$mdst" = "$STATE" ] && has_state=1
+		done <"$TMP/mounts"
+		[ "$has_state" = 1 ] || die "the current container keeps its state ($STATE) inside itself, not on a volume: an upgrade would lose its identity"
+		[ -s "$KEEP" ] && ok "Keeping $(grep -c '' "$KEEP") setting(s) and $# storage mount(s) from the current container"
+	else
+		set -- --mount type=volume,src=papaya-data,dst=/var/lib/papaya
 	fi
-	docker rm -f papaya >/dev/null 2>&1 || true # an upgrade: the data volume stays
-	docker run -d --name papaya --restart unless-stopped \
-		-e PAPAYA_TMUX=true --env-file "$KEEP" -v papaya-data:/var/lib/papaya "$IMG" >/dev/null
+	# Replace: the old container is stopped and set aside, never deleted, until
+	# the new one runs. If the new one fails, the old one comes back.
+	if [ "$HAD" = 1 ]; then
+		OLD="papaya-before-upgrade-$$"
+		docker stop papaya >/dev/null || die "could not stop the current papaya container"
+		docker rename papaya "$OLD" || { docker start papaya >/dev/null; die "could not set the current container aside; it is running again"; }
+	fi
+	if docker run -d --name papaya --restart unless-stopped -e PAPAYA_TMUX=true --env-file "$KEEP" "$@" "$IMG" >/dev/null &&
+		sleep 3 && [ "$(docker inspect -f '{{.State.Running}}' papaya 2>/dev/null)" = true ]; then
+		if [ "$HAD" = 1 ]; then docker rm "$OLD" >/dev/null || note "The old container is still there as $OLD; remove it with: docker rm $OLD"; fi
+	else
+		docker rm -f papaya >/dev/null 2>&1 || true
+		if [ "$HAD" = 1 ]; then
+			docker rename "$OLD" papaya && docker start papaya >/dev/null &&
+				die "the new version did not start; your previous Papaya is back and running"
+			die "the new version did not start, and the previous container ($OLD) could not be restarted: docker rename $OLD papaya && docker start papaya"
+		fi
+		die "Papaya did not start in Docker: docker logs papaya"
+	fi
 	logs="docker logs papaya"
-	ok "Running in Docker (container papaya, data in volume papaya-data)"
+	ok "Running in Docker (container papaya)"
 else
 	step "Installing Papaya as a background service"
+	# An upgrade keeps the service file byte for byte, so it must already run
+	# the binary this replaces; otherwise the new version would never start.
+	for svc in "$HOME/Library/LaunchAgents/io.papaya.plist" "$HOME/.config/systemd/user/papaya.service"; do
+		if [ -f "$svc" ] && ! grep -qF "$BIN_DIR/papaya" "$svc"; then
+			die "$svc runs a papaya other than $BIN_DIR/papaya; set PAPAYA_BIN_DIR to that folder and run this again"
+		fi
+	done
 	cp "$TMP/x/papaya" "$BIN_DIR/papaya" && chmod 755 "$BIN_DIR/papaya"
 	if [ "$OS" = darwin ]; then
 		STATE="$HOME/Library/Application Support/papaya"
