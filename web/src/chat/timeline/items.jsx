@@ -9,6 +9,7 @@ import { Markdown } from '../markdown/Markdown.jsx'
 import { formatElapsed } from '../helpers/tick.js'
 import { Elapsed, Spinner, Toggle, WithBody } from './bits.jsx'
 import { TimelineCtx } from './context.js'
+import { errorWords } from './errorWords.js'
 import { RequestCard } from '../requests/RequestCard.jsx'
 import { interruptText } from '../rowText.js'
 import { useThreadValue } from './Timeline.jsx'
@@ -329,6 +330,7 @@ function WorkDetail({ item }) {
         <div class="chat-detail">
           {p.input !== undefined ? <pre class="chat-pre chat-code">{pretty(p.input)}</pre> : null}
           {p.output ? <pre class="chat-pre">{str(p.output)}</pre> : null}
+          {p.error && p.error !== p.output ? <pre class="chat-pre">{pretty(p.error)}</pre> : null}
         </div>
       )
     default:
@@ -347,6 +349,9 @@ function WorkRow({ entry }) {
   const live = entry.status === 'running' || entry.status === 'pending'
   const failed = entry.status === 'failed' || p.failed === true || (Number.isInteger(p.exitCode) && p.exitCode !== 0)
   const extra = kind.extra?.(p, entry) ?? ''
+  // A failure reads as one line (T3): what was tried, "failed", the reason in
+  // words; the raw output stays folded under it.
+  const reason = failed ? (entry.type === 'command' ? (Number.isInteger(p.exitCode) && p.exitCode !== 0 ? `exit ${p.exitCode}` : errorWords(p.error)) : errorWords(p.error ?? p.output ?? p.message)) : ''
   return (
     <div class="chat-work" data-live={live ? 'true' : undefined}>
       <Toggle open={open} onToggle={() => setOpen(!open)} class="chat-work-line">
@@ -356,6 +361,11 @@ function WorkRow({ entry }) {
         <span class="chat-work-verb">{kind.verb(entry, live)}</span>
         <span class={kind.code ? 'chat-work-target chat-inline-code' : 'chat-work-target'}>{kind.target(p)}</span>
         {extra ? <span class="chat-meta">{extra}</span> : null}
+        {failed ? (
+          <span class="chat-work-failed" title={reason || undefined}>
+            failed{reason ? `: ${reason}` : ''}
+          </span>
+        ) : null}
         <span class="chat-work-end">
           {live && entry.startedAt ? (
             <span class="chat-meta">
@@ -365,8 +375,8 @@ function WorkRow({ entry }) {
             <span class="chat-meta">{duration(entry)}</span>
           )}
           {failed ? (
-            <span class="chat-mark chat-mark-failed" title="Failed">
-              ✕<span class="chat-sr">failed</span>
+            <span class="chat-mark chat-mark-failed" aria-hidden="true">
+              ✕
             </span>
           ) : entry.status === 'waiting' ? (
             <span class="chat-mark chat-mark-waiting">needs approval</span>
@@ -444,9 +454,21 @@ function ErrorRow({ entry }) {
     return () => clearTimeout(t)
   }, [retryAt])
   const counter = r && Number.isFinite(r.attempt) ? ` (${r.attempt}${r.max ? ` of ${r.max}` : ''})` : ''
+  // The reason in words; the raw message (a JSON body, a stack) folded under it.
+  const raw = str(p.message)
+  const words = errorWords(raw)
+  const [open, setOpen] = useState(false)
   return (
     <div class="chat-error" role="alert">
-      <p>{str(p.message) || 'Something failed'}</p>
+      <p>{words || 'Something failed'}</p>
+      {raw && raw.trim() !== words ? (
+        <>
+          <button type="button" class="chat-error-more" aria-expanded={open ? 'true' : 'false'} onClick={() => setOpen(!open)}>
+            {open ? 'Hide details' : 'Details'}
+          </button>
+          {open ? <pre class="chat-pre">{raw}</pre> : null}
+        </>
+      ) : null}
       {retryAt && retryAt > now ? (
         <p class="chat-meta">
           retrying in <Elapsed since={retryAt} format={remaining} />

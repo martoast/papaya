@@ -178,3 +178,19 @@ test('undisclosed thinking (no text, no body) shows nothing: a turn that was onl
   const withBody = [item('u3', 'user_message'), item('t3', 'reasoning', { bodyOmitted: true }), item('a3', 'assistant_message', { payload: { text: 'Hi', final: true } })]
   assert.equal(kinds(buildRows(withBody, [run('completed')]))[1].startsWith('fold:'), true)
 })
+
+test('in a failed run, a failed tool or command stays in view, its own row: never folded, never grouped (T3)', () => {
+  const entries = [
+    item('u', 'user_message'),
+    item('c1', 'command', { payload: { exitCode: 0 } }),
+    item('t1', 'tool', { status: 'failed', payload: { failed: true } }),
+    item('c2', 'command', { payload: { exitCode: 0 } }),
+    item('c3', 'command', { payload: { exitCode: 2 } }),
+    item('a', 'assistant_message'),
+  ]
+  const rows = kinds(buildRows(entries, [run('failed')]))
+  // The run folds what went well; both failures stay visible, in order.
+  assert.deepEqual(rows, ['item:u', 'fold:Failed after 3 m 12 s', 'item:t1', 'item:c3', 'item:a'])
+  // A completed run folds them as usual (a command exiting 1 is often not news).
+  assert.deepEqual(kinds(buildRows(entries, [run('completed')])), ['item:u', 'fold:Worked for 3 m 12 s', 'item:a'])
+})

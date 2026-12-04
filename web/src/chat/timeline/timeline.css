@@ -209,3 +209,39 @@
   opacity: 0.7;
   cursor: default;
 }
+
+/* A failed tool or command: the reason on its one line, in the theme's red (T3). */
+.chat .chat-work-failed {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--chat-status-failed, #f85149);
+  font-size: 0.8125rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat .chat-error-more {
+  margin: 4px 0 0;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  color: var(--chat-text-muted);
+  font: inherit;
+  font-size: 0.8125rem;
+  text-decoration: underline;
+  cursor: pointer;
+}
+/* On a failed row the target gives way first: the reason is the news. */
+.chat .chat-work-line:has(.chat-work-failed) .chat-work-target {
+  flex: 0 8 auto;
+  min-width: 2.5em;
+}
+.chat .chat-work-failed {
+  flex: 0 1 auto;
+}
+/* What a tool or the agent handed back wraps: a long JSON body is read, not scrolled sideways. */
+.chat .chat-detail .chat-pre:not(.chat-code):not(.chat-diff),
+.chat .chat-error .chat-pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
