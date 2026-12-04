@@ -213,3 +213,5 @@ Main is live on the [reduced release](switch-tonight.md#main-switch-outcome) bui
 [Runner hotfix slice through `9534efb`](hotfix-0.4.1-9534efb.md) needs changes for fail-closed descriptor sanitization. Startup retry `477e984` and both test changes pass inspection. The reattach diagnostic is in place and its intermittent timeout is still open.
 
 [Hub authority fixes `60b520b`](hub-review-fixes-60b520b.md) need changes. Fresh approvals fail closed during worker identification, but earlier authority can still commit or dispatch after terminal worker eligibility changes. Deferred quarantine reconciliation must reject stale latch evidence.
+
+[Attachment follow-up `0cc0889`](hub-attach-ci-0cc0889.md) closes the previous membership-revocation handoff and dormant migration findings. Keep deletion off wherever attachments are on until thread deletion invalidates an in-flight download at the handoff. The owner-enabled instance has a reported stopped backup, with restore rehearsal still open.
