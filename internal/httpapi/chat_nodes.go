@@ -618,13 +618,6 @@ func (c *Chat) isLatched(h string) bool {
 	return c.latch[h]
 }
 
-// latched reports whether the fail-closed latch holds any host.
-func (c *Chat) latched() bool {
-	c.latchMu.Lock()
-	defer c.latchMu.Unlock()
-	return len(c.latch) > 0
-}
-
 // approvalsHeld reports whether approvals are off install-wide for a reason
 // kept in memory: the fail-closed latch holds a host, or a machine loaded
 // from disk at start is not yet verified in this run. Only machines chat may

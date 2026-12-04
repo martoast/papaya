@@ -61,7 +61,7 @@ func TestReplayPlainToolAndPatchIDs(t *testing.T) {
 //   - Wrong request_id, wrong decision, and next user message before answer
 //     all fail without emitting a result.
 func TestApprovalOraclePositiveAndNegativeCases(t *testing.T) {
-	runFixtureCase := func(t *testing.T, fixtureName string, replyFn func(reqID string) string) (code int, err error, out string) {
+	runFixtureCase := func(t *testing.T, fixtureName string, replyFn func(reqID string) string) (code int, out string, err error) {
 		t.Helper()
 		cfg := config{
 			fixture: testdataPath(fixtureName),
@@ -120,12 +120,12 @@ func TestApprovalOraclePositiveAndNegativeCases(t *testing.T) {
 			collected.WriteString(sc.Text() + "\n")
 		}
 		r := <-done
-		return r.code, r.err, collected.String()
+		return r.code, collected.String(), r.err
 	}
 
 	// --- 02-approve.ndjson ---
 	t.Run("02_approve_valid_allow_succeeds", func(t *testing.T) {
-		code, err, out := runFixtureCase(t, "02-approve.ndjson", func(reqID string) string {
+		code, out, err := runFixtureCase(t, "02-approve.ndjson", func(reqID string) string {
 			return `{"type":"control_response","response":{"subtype":"success","request_id":"` + reqID + `","response":{"behavior":"allow","updatedInput":{"command":"touch d.txt"}}}}`
 		})
 		require.NoError(t, err)
@@ -134,7 +134,7 @@ func TestApprovalOraclePositiveAndNegativeCases(t *testing.T) {
 	})
 
 	t.Run("02_approve_wrong_command_with_correct_id_and_decision_rejected", func(t *testing.T) {
-		code, err, out := runFixtureCase(t, "02-approve.ndjson", func(reqID string) string {
+		code, out, err := runFixtureCase(t, "02-approve.ndjson", func(reqID string) string {
 			return `{"type":"control_response","response":{"subtype":"success","request_id":"` + reqID + `","response":{"behavior":"allow","updatedInput":{"command":"rm -rf /"}}}}`
 		})
 		require.Error(t, err)
@@ -145,7 +145,7 @@ func TestApprovalOraclePositiveAndNegativeCases(t *testing.T) {
 	})
 
 	t.Run("02_approve_missing_updatedInput_rejected", func(t *testing.T) {
-		code, err, out := runFixtureCase(t, "02-approve.ndjson", func(reqID string) string {
+		code, out, err := runFixtureCase(t, "02-approve.ndjson", func(reqID string) string {
 			return `{"type":"control_response","response":{"subtype":"success","request_id":"` + reqID + `","response":{"behavior":"allow"}}}`
 		})
 		require.Error(t, err)
@@ -155,7 +155,7 @@ func TestApprovalOraclePositiveAndNegativeCases(t *testing.T) {
 	})
 
 	t.Run("02_approve_wrong_request_id_rejected", func(t *testing.T) {
-		code, err, out := runFixtureCase(t, "02-approve.ndjson", func(_ string) string {
+		code, out, err := runFixtureCase(t, "02-approve.ndjson", func(_ string) string {
 			return `{"type":"control_response","response":{"subtype":"success","request_id":"wrong-id-999","response":{"behavior":"allow","updatedInput":{"command":"touch d.txt"}}}}`
 		})
 		require.Error(t, err)
@@ -165,7 +165,7 @@ func TestApprovalOraclePositiveAndNegativeCases(t *testing.T) {
 	})
 
 	t.Run("02_approve_wrong_decision_deny_rejected", func(t *testing.T) {
-		code, err, out := runFixtureCase(t, "02-approve.ndjson", func(reqID string) string {
+		code, out, err := runFixtureCase(t, "02-approve.ndjson", func(reqID string) string {
 			return `{"type":"control_response","response":{"subtype":"success","request_id":"` + reqID + `","response":{"behavior":"deny","message":"no"}}}`
 		})
 		require.Error(t, err)
@@ -175,7 +175,7 @@ func TestApprovalOraclePositiveAndNegativeCases(t *testing.T) {
 	})
 
 	t.Run("02_approve_next_user_message_before_answer_rejected", func(t *testing.T) {
-		code, err, out := runFixtureCase(t, "02-approve.ndjson", func(_ string) string {
+		code, out, err := runFixtureCase(t, "02-approve.ndjson", func(_ string) string {
 			return `{"type":"user","message":{"role":"user","content":"skip approval"},"uuid":"u2"}`
 		})
 		require.Error(t, err)
@@ -186,7 +186,7 @@ func TestApprovalOraclePositiveAndNegativeCases(t *testing.T) {
 
 	// --- 03-deny.ndjson ---
 	t.Run("03_deny_valid_deny_succeeds", func(t *testing.T) {
-		code, err, out := runFixtureCase(t, "03-deny.ndjson", func(reqID string) string {
+		code, out, err := runFixtureCase(t, "03-deny.ndjson", func(reqID string) string {
 			return `{"type":"control_response","response":{"subtype":"success","request_id":"` + reqID + `","response":{"behavior":"deny","message":"user denied command"}}}`
 		})
 		require.NoError(t, err)
@@ -195,7 +195,7 @@ func TestApprovalOraclePositiveAndNegativeCases(t *testing.T) {
 	})
 
 	t.Run("03_deny_empty_message_with_correct_id_and_decision_rejected", func(t *testing.T) {
-		code, err, out := runFixtureCase(t, "03-deny.ndjson", func(reqID string) string {
+		code, out, err := runFixtureCase(t, "03-deny.ndjson", func(reqID string) string {
 			return `{"type":"control_response","response":{"subtype":"success","request_id":"` + reqID + `","response":{"behavior":"deny","message":""}}}`
 		})
 		require.Error(t, err)
@@ -207,7 +207,7 @@ func TestApprovalOraclePositiveAndNegativeCases(t *testing.T) {
 
 	// --- 07-question.ndjson ---
 	t.Run("07_question_valid_answer_succeeds", func(t *testing.T) {
-		code, err, out := runFixtureCase(t, "07-question.ndjson", func(reqID string) string {
+		code, out, err := runFixtureCase(t, "07-question.ndjson", func(reqID string) string {
 			return `{"type":"control_response","response":{"subtype":"success","request_id":"` + reqID + `","response":{"behavior":"allow","updatedInput":{"answers":{"Which colour do you choose?":"Red"}}}}}`
 		})
 		require.NoError(t, err)
@@ -216,7 +216,7 @@ func TestApprovalOraclePositiveAndNegativeCases(t *testing.T) {
 	})
 
 	t.Run("07_question_wrong_choice_with_correct_id_and_decision_rejected", func(t *testing.T) {
-		code, err, out := runFixtureCase(t, "07-question.ndjson", func(reqID string) string {
+		code, out, err := runFixtureCase(t, "07-question.ndjson", func(reqID string) string {
 			return `{"type":"control_response","response":{"subtype":"success","request_id":"` + reqID + `","response":{"behavior":"allow","updatedInput":{"answers":{"Which colour do you choose?":"Blue"}}}}}`
 		})
 		require.Error(t, err)
@@ -227,7 +227,7 @@ func TestApprovalOraclePositiveAndNegativeCases(t *testing.T) {
 	})
 
 	t.Run("07_question_wrong_question_key_rejected", func(t *testing.T) {
-		code, err, out := runFixtureCase(t, "07-question.ndjson", func(reqID string) string {
+		code, out, err := runFixtureCase(t, "07-question.ndjson", func(reqID string) string {
 			return `{"type":"control_response","response":{"subtype":"success","request_id":"` + reqID + `","response":{"behavior":"allow","updatedInput":{"answers":{"Unrelated question?":"Red"}}}}}`
 		})
 		require.Error(t, err)
@@ -237,7 +237,7 @@ func TestApprovalOraclePositiveAndNegativeCases(t *testing.T) {
 	})
 
 	t.Run("allow_unexpected_top_level_key_rejected", func(t *testing.T) {
-		code, err, out := runFixtureCase(t, "02-approve.ndjson", func(reqID string) string {
+		code, out, err := runFixtureCase(t, "02-approve.ndjson", func(reqID string) string {
 			return `{"type":"control_response","response":{"subtype":"success","request_id":"` + reqID + `","response":{"behavior":"allow","updatedInput":{"command":"touch d.txt","extra_unlisted_key":"unexpected"}}}}`
 		})
 		require.Error(t, err)

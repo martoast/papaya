@@ -17,6 +17,7 @@ import (
 	"github.com/martoast/papaya/internal/config"
 	"github.com/martoast/papaya/internal/runner"
 	"github.com/martoast/papaya/internal/sshx"
+	"github.com/martoast/papaya/internal/store"
 )
 
 // spyDialer records every connection asked of it and refuses them all.
@@ -128,4 +129,30 @@ func TestTheStoreLivesInTheStateDir(t *testing.T) {
 	require.NoError(t, w.Close())
 	_, err = w.Store.PolicyVersion(context.Background())
 	require.Error(t, err, "the store is closed")
+}
+
+// Review chat-attach-5ebe9a9, blocking 2: with attachments switched off,
+// Open creates no attachments directory and leaves the store at the schema
+// before attachments; switched on, it creates the directory, private, and
+// the store takes attachments.
+func TestAttachmentsLeaveNoTraceWhileOff(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0o700))
+	w, err := Open(Options{StateDir: dir})
+	require.NoError(t, err)
+	_, err = os.Stat(filepath.Join(dir, "chat", "attachments"))
+	require.ErrorIs(t, err, os.ErrNotExist, "an attachments directory was created with attachments off")
+	_, err = w.Store.ListAttachments(ctx, store.AttachmentFilter{})
+	require.ErrorIs(t, err, store.ErrAttachmentsOff, "the store moved to the attachments schema with them off")
+	require.NoError(t, w.Close())
+
+	w, err = Open(Options{StateDir: dir, AttachmentsOn: true})
+	require.NoError(t, err)
+	defer w.Close()
+	info, err := os.Stat(filepath.Join(dir, "chat", "attachments"))
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o700), info.Mode().Perm())
+	_, err = w.Store.ListAttachments(ctx, store.AttachmentFilter{})
+	require.NoError(t, err)
 }

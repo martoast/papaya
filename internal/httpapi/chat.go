@@ -153,9 +153,14 @@ type Chat struct {
 	// Test seams, nil in production (chat_attach.go): beforeUploadCommit
 	// runs once an upload's bytes are received and inspected, just before
 	// its commit takes the gate; beforeServe once a download is authorised,
-	// just before its headers and bytes are handed to the connection.
+	// just before its headers and bytes are handed to the connection;
+	// beforeServeHandoff before each bounded write of a download takes the
+	// gate (n: 0 the headers, 1 the first chunk, ...), duringServeHandoff
+	// once that write was admitted, with the read side held, just before it.
 	beforeUploadCommit func()
 	beforeServe        func()
+	beforeServeHandoff func(n int)
+	duringServeHandoff func(n int)
 
 	ctx    context.Context
 	cancel context.CancelFunc

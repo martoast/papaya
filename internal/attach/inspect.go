@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"fmt"
 	"image"
-	_ "image/gif"  // registers the GIF decoder for image.Decode
 	_ "image/jpeg" // registers the JPEG decoder
 	_ "image/png"  // registers the PNG decoder
 	"io"
@@ -37,6 +36,7 @@ const (
 	CodeSVG         = "svg_not_image" // SVG can run script: it is accepted only as a file
 	CodeHEIC        = "heic"          // HEIC/HEIF must be converted by the page before upload
 	CodeWebP        = "webp"          // WebP cannot be fully decoded by the hub yet: the page converts it first
+	CodeGIF         = "gif"           // GIF is not accepted for now: only the first frame would be checked
 	CodeFilesOff    = "files_off"     // only images are accepted: files are not carried to the machine yet
 	CodeQuota       = "quota"         // over the thread's or the hub's total
 	CodeBadRequest  = "bad_request"   // not a well-formed upload
@@ -75,8 +75,11 @@ var decodeSlots = make(chan struct{}, 1)
 // most agent.MaxImageBytes, and decode fully as that type within
 // MaxImageEdge. SVG and HEIC/HEIF are never images, and WebP is refused
 // (the standard library cannot decode it, and a header check does not
-// prove the rest of the file; the page converts it first). A file is
-// anything not empty, typed by sniffing.
+// prove the rest of the file; the page converts it first). GIF is refused
+// too, for now (review chat-attach-5ebe9a9): image.Decode reads only its
+// first frame, so the rest of the file would go unchecked; initial
+// activation takes static PNG and JPEG only. A file is anything not empty,
+// typed by sniffing.
 func Inspect(u *Upload, declared, want string) (Verdict, *Refusal) {
 	sniffed := http.DetectContentType(u.Head)
 	base, _, _ := strings.Cut(sniffed, ";")
@@ -86,19 +89,22 @@ func Inspect(u *Upload, declared, want string) (Verdict, *Refusal) {
 	asImage := want == WantImage || (want == WantAuto && strings.HasPrefix(decl, "image/") && decl != "image/svg+xml")
 
 	webp := base == "image/webp" || canonImage(decl) == "image/webp"
+	gif := base == "image/gif" || canonImage(decl) == "image/gif"
 
 	switch {
 	case want == WantFile:
 		return Verdict{Kind: agent.AttachFile, Mime: sniffed}, nil
 	case webp:
 		return Verdict{}, refuse(CodeWebP, "WebP images are not accepted yet: the hub cannot fully decode them; convert it to PNG or JPEG first")
+	case gif:
+		return Verdict{}, refuse(CodeGIF, "GIF images are not accepted for now; convert it to PNG or JPEG first")
 	case asImage && heic:
 		return Verdict{}, refuse(CodeHEIC, "HEIC and HEIF images must be converted by the page before upload; send it again from the page")
 	case asImage && svg:
 		return Verdict{}, refuse(CodeSVG, "an SVG can run script, so it is accepted only as a file, never as an image")
 	case asImage:
 		if !slices.Contains(agent.ImageTypes, base) {
-			return Verdict{}, refuse(CodeNotImage, "this is not a PNG, JPEG or GIF image (its bytes are %s)", base)
+			return Verdict{}, refuse(CodeNotImage, "this is not a PNG or JPEG image (its bytes are %s)", base)
 		}
 		if strings.HasPrefix(decl, "image/") && canonImage(decl) != base {
 			return Verdict{}, refuse(CodeTypeClaim, "the file says it is %s, but its bytes are %s", decl, base)

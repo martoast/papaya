@@ -202,7 +202,7 @@ func TestUploadImage(t *testing.T) {
 func TestUploadHostileNames(t *testing.T) {
 	f, _, th := attachFix(t)
 	img := redPNG(t)
-	for _, name := range []string{"../../../../etc/passwd", "/abs/path.png", `..\..\win.png`, "a/../../b.png", ".", "x\x00y.png", "‮gnp.exe", strings.Repeat("n", 500)} {
+	for _, name := range []string{"../../../../etc/passwd", "/abs/path.png", `..\..\win.png`, "a/../../b.png", ".", "x\x00y.png", "\u202egnp.exe", strings.Repeat("n", 500)} {
 		ref := f.mustUpload(rootPhone, th.ID, upload{name: name, ctype: "image/png", data: img})
 		require.NotContains(t, ref.Name, "/")
 		require.NotContains(t, ref.Name, "\x00")

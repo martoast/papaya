@@ -21,6 +21,10 @@ var (
 	// of the batch was written, its receipt included. It is distinct from
 	// ErrConflict: what was stored did not change, the caller's time ran out.
 	ErrExpired = errors.New("store: authority expired before the commit")
+	// ErrAttachmentsOff: the database was opened without attachments
+	// (SQLiteOptions.Attachments) and is still at the schema before them,
+	// so it cannot record, read or claim one.
+	ErrAttachmentsOff = errors.New("store: attachments are not switched on for this database")
 )
 
 // ReplayOutcome says whether a replay from a cursor is complete.
@@ -153,8 +157,8 @@ type Batch struct {
 }
 
 // AttachmentClaim records that message MessageID (a user item id) refers to
-// attachment ID. RemotePath is where a file is placed on the thread's
-// machine ("" for an image sent inline).
+// attachment ID. RemotePath is where a file would be placed on the thread's
+// machine: always "" while only images are sent, inline.
 type AttachmentClaim struct {
 	ID         string
 	Owner      string

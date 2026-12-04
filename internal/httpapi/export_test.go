@@ -116,3 +116,11 @@ func SetBeforeUploadCommit(c *Chat, f func()) { c.beforeUploadCommit = f }
 // SetBeforeServe makes every attachment download call f once it is
 // authorised, just before its headers and bytes go out.
 func SetBeforeServe(c *Chat, f func()) { c.beforeServe = f }
+
+// SetServeHandoff makes every attachment download call before(n) before its
+// n-th bounded write (0: the headers, 1: the first chunk, ...) takes the
+// gate's read side, and during(n) once that write was admitted, with the
+// read side held, just before the write. Either may be nil.
+func SetServeHandoff(c *Chat, before, during func(n int)) {
+	c.beforeServeHandoff, c.duringServeHandoff = before, during
+}

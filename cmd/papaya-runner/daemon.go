@@ -1339,19 +1339,6 @@ func (d *daemon) setIdleOKLocked(ok bool, proc string, seq int64) {
 	d.idleTimer = d.clk.AfterFunc(d.cfg.idleCloseDur, d.onIdleTimeout)
 }
 
-func (d *daemon) clearEligible() {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.eligible = false
-	if d.idleTimer != nil {
-		d.idleTimer.Stop()
-		d.idleTimer = nil
-	}
-	if d.state == runner.StateIdle {
-		d.state = runner.StateRunning
-	}
-}
-
 func (d *daemon) onIdleTimeout() {
 	d.mu.Lock()
 	if !d.eligible || d.closing || d.state == runner.StateStopped || d.writesInFlight > 0 || d.readsPending > 0 {
@@ -1491,13 +1478,6 @@ func (d *daemon) snapshotSubsLocked() []*subscriber {
 		out = append(out, s)
 	}
 	return out
-}
-
-func (d *daemon) broadcast(f runner.RunnerFrame) {
-	d.mu.Lock()
-	subs := d.snapshotSubsLocked()
-	d.mu.Unlock()
-	d.broadcastTo(subs, f)
 }
 
 func (d *daemon) broadcastTo(subs []*subscriber, f runner.RunnerFrame) {

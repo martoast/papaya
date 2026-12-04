@@ -119,10 +119,12 @@ const (
 )
 
 // ImageTypes are the media types the hub accepts as images, as sniffed from
-// the bytes, each fully decoded at upload. SVG, HEIC/HEIF and WebP are not
-// among them (the page converts HEIC and WebP before upload, 04 section 4.5;
-// WebP waits for a full decoder).
-var ImageTypes = []string{"image/png", "image/jpeg", "image/gif"}
+// the bytes, each fully decoded at upload: static PNG and JPEG. SVG,
+// HEIC/HEIF, WebP and GIF are not among them (the page converts HEIC and
+// WebP before upload, 04 section 4.5; WebP waits for a full decoder; GIF is
+// refused with its own code, attach.CodeGIF, because only its first frame
+// would be decoded).
+var ImageTypes = []string{"image/png", "image/jpeg"}
 
 // AttachmentLimits are the attachment limits the page applies before it
 // uploads, sent in the hello frame so it never hard-codes them. The hub

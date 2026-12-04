@@ -21,7 +21,18 @@ import (
 	"github.com/martoast/papaya/internal/agent"
 )
 
-const currentSchemaVersion = 5
+// currentSchemaVersion is the newest schema this build knows. Schema 5 adds
+// the attachment checks and claims; a database moves to it only when it is
+// opened with attachments switched on (SQLiteOptions.Attachments), because
+// the release before attachments knows schema 4 at most and refuses a newer
+// one. Without the switch a new database is created at, and an existing
+// one kept at, preAttachmentsSchema. One that is already at 5 opens either
+// way. The step to 5 is one way: going back to the earlier release
+// afterwards needs the database from a backup taken before it.
+const (
+	currentSchemaVersion = 5
+	preAttachmentsSchema = 4
+)
 
 // SQLite implements Store backed by a single WAL-mode SQLite file using the
 // pure-Go modernc.org/sqlite driver (docs/chat/03-data-model.md §3.2,
@@ -36,6 +47,10 @@ type SQLite struct {
 	// now is the store's clock, unix milliseconds: Batch.NotAfter is
 	// compared with it inside the commit's transaction.
 	now func() int64
+	// attachments: the schema holds the attachment checks and claims
+	// (schema 5). Without them every attachment operation answers
+	// ErrAttachmentsOff.
+	attachments bool
 }
 
 var _ Store = (*SQLite)(nil)
@@ -56,6 +71,12 @@ type SQLiteOptions struct {
 	// Batch.NotAfter. Nil uses the system clock. Give it the clock the
 	// thread manager and the hub use.
 	Now func() time.Time
+	// Attachments lets the store move the database to the schema with
+	// attachments (currentSchemaVersion). Off, a database before it stays
+	// where it is (a new one is created at preAttachmentsSchema), so the
+	// release before attachments can still open it; give it only once
+	// attachments are switched on (PAPAYA_CHAT_ATTACHMENTS).
+	Attachments bool
 }
 
 // trustedBoundary returns the directory up to which dbDir's ancestors are
@@ -331,7 +352,8 @@ func OpenSQLiteWithOptions(path string, opts SQLiteOptions) (*SQLite, error) {
 		return nil, fmt.Errorf("store: writer synchronous mode is %d; must be >= 2 (FULL)", syncMode)
 	}
 
-	if err := migrate(writer); err != nil {
+	schema, err := migrate(writer, opts.Attachments)
+	if err != nil {
 		writer.Close()
 		return nil, fmt.Errorf("store: migrate: %w", err)
 	}
@@ -354,7 +376,8 @@ func OpenSQLiteWithOptions(path string, opts SQLiteOptions) (*SQLite, error) {
 	if clock == nil {
 		clock = time.Now
 	}
-	return &SQLite{path: absPath, writer: writer, reader: reader, now: func() int64 { return clock().UnixMilli() }}, nil
+	return &SQLite{path: absPath, writer: writer, reader: reader, now: func() int64 { return clock().UnixMilli() },
+		attachments: schema >= 5}, nil
 }
 
 // Close closes both the reader and writer database pools.
@@ -643,27 +666,34 @@ CREATE INDEX IF NOT EXISTS idx_attachments_thread ON attachments(thread_id, crea
 CREATE INDEX IF NOT EXISTS idx_attachments_unclaimed ON attachments(message_id, created_at, id);
 `
 
-func migrate(db *sql.DB) error {
+// migrate brings the database to the newest schema it may have: with
+// attachments, currentSchemaVersion; without, preAttachmentsSchema, unless it
+// is past that already. It returns the schema the database is at.
+func migrate(db *sql.DB, attachments bool) (int, error) {
 	tx, err := db.Begin()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer tx.Rollback()
 
 	var version int
 	if err := tx.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
-		return fmt.Errorf("read user_version: %w", err)
+		return 0, fmt.Errorf("read user_version: %w", err)
 	}
 	if version > currentSchemaVersion {
-		return fmt.Errorf("unsupported schema version %d (max supported %d)", version, currentSchemaVersion)
+		return 0, fmt.Errorf("unsupported schema version %d (max supported %d)", version, currentSchemaVersion)
 	}
-	if version == currentSchemaVersion {
-		return tx.Commit()
+	target := currentSchemaVersion
+	if !attachments {
+		target = max(preAttachmentsSchema, version)
+	}
+	if version == target {
+		return version, tx.Commit()
 	}
 
 	if version == 0 {
 		if _, err := tx.Exec(schemaV1); err != nil {
-			return err
+			return 0, err
 		}
 		version = 1
 	}
@@ -673,35 +703,35 @@ func migrate(db *sql.DB) error {
 		// stored before reads as authority unknown, which the hub's
 		// dispatch gate refuses for anything it cannot prove harmless.
 		if _, err := tx.Exec(schemaV2); err != nil {
-			return fmt.Errorf("migrate to v2: %w", err)
+			return 0, fmt.Errorf("migrate to v2: %w", err)
 		}
 	}
 	if version < 3 {
 		// v3: the authorisation a queued run was asked for under, so the
 		// lines written when it starts are judged by its sender's.
 		if _, err := tx.Exec(schemaV3); err != nil {
-			return fmt.Errorf("migrate to v3: %w", err)
+			return 0, fmt.Errorf("migrate to v3: %w", err)
 		}
 	}
 	if version < 4 {
 		// v4: the sidebar's view of the runs, the machine's display name and
 		// the agent process last seen running. Forward only.
 		if _, err := tx.Exec(schemaV4); err != nil {
-			return fmt.Errorf("migrate to v4: %w", err)
+			return 0, fmt.Errorf("migrate to v4: %w", err)
 		}
 	}
-	if version < 5 {
+	if version < 5 && target >= 5 {
 		// v5: attachment checks and claims. An attachment stored before has
 		// no claim and no hash; none was ever sent (the feature did not
 		// exist), so the sweeper removing it loses nothing.
 		if _, err := tx.Exec(schemaV5); err != nil {
-			return fmt.Errorf("migrate to v5: %w", err)
+			return 0, fmt.Errorf("migrate to v5: %w", err)
 		}
 	}
-	if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", currentSchemaVersion)); err != nil {
-		return fmt.Errorf("set user_version: %w", err)
+	if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", target)); err != nil {
+		return 0, fmt.Errorf("set user_version: %w", err)
 	}
-	return tx.Commit()
+	return target, tx.Commit()
 }
 
 func jsonEqual(a, b []byte) bool {
@@ -990,6 +1020,9 @@ func (s *SQLite) GetReadSeqs(ctx context.Context, user string) (map[string]int64
 // --- CommitBatch ---
 
 func (s *SQLite) CommitBatch(ctx context.Context, threadID string, b Batch) ([]agent.Event, error) {
+	if len(b.Attachments) > 0 && !s.attachments {
+		return nil, ErrAttachmentsOff
+	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
@@ -2325,6 +2358,9 @@ func (s *SQLite) MachineAccountOwner(ctx context.Context, machine, sshUser strin
 // --- Attachments ---
 
 func (s *SQLite) CreateAttachment(ctx context.Context, a agent.Attachment) error {
+	if !s.attachments {
+		return ErrAttachmentsOff
+	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
@@ -2358,6 +2394,9 @@ func scanAttachment(r rowScanner) (agent.Attachment, error) {
 }
 
 func (s *SQLite) GetAttachment(ctx context.Context, id string) (agent.Attachment, error) {
+	if !s.attachments {
+		return agent.Attachment{}, ErrAttachmentsOff
+	}
 	a, err := scanAttachment(s.reader.QueryRowContext(ctx, `SELECT `+attachmentCols+` FROM attachments WHERE id = ?`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return agent.Attachment{}, ErrNotFound
@@ -2369,6 +2408,9 @@ func (s *SQLite) GetAttachment(ctx context.Context, id string) (agent.Attachment
 }
 
 func (s *SQLite) ListAttachments(ctx context.Context, f AttachmentFilter) ([]agent.Attachment, error) {
+	if !s.attachments {
+		return nil, ErrAttachmentsOff
+	}
 	q := `SELECT ` + attachmentCols + ` FROM attachments WHERE 1 = 1`
 	var args []any
 	if f.ThreadID != "" {
@@ -2397,6 +2439,9 @@ func (s *SQLite) ListAttachments(ctx context.Context, f AttachmentFilter) ([]age
 }
 
 func (s *SQLite) DeleteAttachment(ctx context.Context, id string, unclaimedOnly bool) error {
+	if !s.attachments {
+		return ErrAttachmentsOff
+	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	q := `DELETE FROM attachments WHERE id = ?`
@@ -2420,6 +2465,9 @@ func (s *SQLite) DeleteAttachment(ctx context.Context, id string, unclaimedOnly 
 }
 
 func (s *SQLite) AttachmentBytes(ctx context.Context, threadID string) (thread, total int64, err error) {
+	if !s.attachments {
+		return 0, 0, ErrAttachmentsOff
+	}
 	err = s.reader.QueryRowContext(ctx,
 		`SELECT COALESCE(SUM(CASE WHEN thread_id = ? THEN size ELSE 0 END), 0), COALESCE(SUM(size), 0) FROM attachments`,
 		threadID).Scan(&thread, &total)
@@ -2427,6 +2475,9 @@ func (s *SQLite) AttachmentBytes(ctx context.Context, threadID string) (thread, 
 }
 
 func (s *SQLite) MarkAttachmentSent(ctx context.Context, id, remotePath string) error {
+	if !s.attachments {
+		return ErrAttachmentsOff
+	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
