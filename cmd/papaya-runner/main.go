@@ -15,7 +15,6 @@ import (
 	"regexp"
 	"runtime"
 	"sort"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -251,9 +250,10 @@ func cmdServe(stateDir string, args []string, stdin io.Reader) error {
 	// agent child never inherits the ready pipe write end, and on every other
 	// descriptor above stderr: whatever this process inherited without it (from
 	// an SSH session, a CI job, the shell that ran start) would otherwise pass
-	// on to the agent, since exec closes only descriptors marked so.
-	syscall.CloseOnExec(3)
-	closeInheritedOnExec()
+	// on to the agent, since exec closes only descriptors marked so. This
+	// fails closed (fdsan.go): unless it is established, the daemon refuses
+	// below, before reading the spec, and no agent is spawned.
+	fdErr := markInheritedCloseOnExec(sysFDOps)
 	readyFile := os.NewFile(3, "ready")
 	reportReady := func(ok bool, meta Meta, errMsg string) {
 		if readyFile == nil {
@@ -269,6 +269,12 @@ func cmdServe(stateDir string, args []string, stdin io.Reader) error {
 		})
 		readyFile.Close()
 		readyFile = nil
+	}
+
+	if fdErr != nil {
+		err := fmt.Errorf("refusing to start the agent: inherited descriptors could not be marked close-on-exec: %w", fdErr)
+		reportReady(false, Meta{}, err.Error())
+		return err
 	}
 
 	specBytes, err := io.ReadAll(io.LimitReader(stdin, 4<<20))
@@ -304,21 +310,6 @@ func cmdServe(stateDir string, args []string, stdin io.Reader) error {
 		reportReady(false, Meta{}, err.Error())
 	}
 	return err
-}
-
-// closeInheritedOnExec marks every open descriptor above stderr
-// close-on-exec. /dev/fd lists this process's descriptors on Linux and macOS
-// alike; the one the listing itself opens is marked too, harmlessly.
-func closeInheritedOnExec() {
-	entries, err := os.ReadDir("/dev/fd")
-	if err != nil {
-		return
-	}
-	for _, e := range entries {
-		if fd, err := strconv.Atoi(e.Name()); err == nil && fd > 2 {
-			syscall.CloseOnExec(fd)
-		}
-	}
 }
 
 func cmdAttach(stateDir string, args []string, stdin io.Reader, stdout io.Writer) error {
