@@ -183,7 +183,7 @@ func twoTurnFixture(t *testing.T, dir string) string {
 	require.Len(t, lines, 47, "the recording changed; adjust the second turn")
 	second := append([]string{lines[2], lines[3], lines[4]}, lines[38:47]...)
 	text := strings.Join(lines, "\n") + "\n" +
-		strings.ReplaceAll(strings.Join(second, "\n"), "msg_011ChcPehkF5vcCCJAn2yqzg", "msg_second_turn_0000000000") + "\n"
+		strings.ReplaceAll(strings.Join(second, "\n"), "msg_01Fake000000000000000003", "msg_second_turn_0000000000") + "\n"
 	p := filepath.Join(dir, "two-turns.ndjson")
 	require.NoError(t, os.WriteFile(p, []byte(text), 0o600))
 	return p
