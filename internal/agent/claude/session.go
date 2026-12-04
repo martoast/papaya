@@ -38,6 +38,16 @@ type session struct {
 	lastText     *agent.Item       // newest assistant text item of the turn
 	phaseSent    bool
 
+	// Turns the agent begins by itself (docs/chat/progress/agent-turns.md).
+	// The agent runs a turn of its own after one of its background tasks
+	// finishes, with no message of ours: its system/init names no message
+	// and its result carries an origin and no user_message_uuid.
+	turnSelf bool   // the open turn is one the agent began by itself
+	selfInit bool   // the agent's last system/init named no message, and no turn has taken it
+	notified bool   // a background task reported its end while no turn was open
+	sawTurn  bool   // a turn has run in this process
+	queued   string // a message of ours delivered while the agent's own turn ran: its turn opens when that one ends
+
 	// streaming blocks of the message being streamed, by block index
 	msgID    string
 	msgBlock map[int]*block
@@ -129,6 +139,17 @@ type wireLine struct {
 	Usage           json.RawMessage `json:"usage"`
 	Errors          []string        `json:"errors"`
 
+	// result of a turn the agent began by itself: {"kind": ...}; kept raw so
+	// that a line with another shape here is still read
+	Origin json.RawMessage `json:"origin"`
+
+	// system/init: the messages the turn carries (none for a turn the agent
+	// began by itself); raw for the same reason
+	UserMessageUUIDs json.RawMessage `json:"user_message_uuids"`
+
+	// set on the output of a subagent
+	ParentToolUseID string `json:"parent_tool_use_id"`
+
 	// rate_limit_event
 	RateLimitInfo json.RawMessage `json:"rate_limit_info"`
 
@@ -219,10 +240,21 @@ func (s *session) Apply(line runner.Line) ([]agent.Update, error) {
 	if line.Src == runner.SrcHub {
 		return s.applyHub(line, m), nil
 	}
+	// The result of a turn the agent began by itself, when no turn of its own
+	// is open: the turn produced nothing (a system/init and then the result),
+	// or it ran ahead of a message of ours whose turn is open and goes on. It
+	// ends nothing here.
+	if m.Type == "result" && selfResult(m) && !s.turnSelf {
+		s.selfInit = false
+		return nil, nil
+	}
+	var pre []agent.Update
+	if !s.turnOpen && s.selfInit && opensTurn(m) && !s.messagePending() {
+		pre = s.openSelf(line)
+	}
 	// The runner logs in causal order. Should a log ever not be (a runner bug,
 	// a damaged file), deliverPresupposed reconciles what the agent line proves
 	// and leaves out what cannot be placed.
-	var pre []agent.Update
 	if len(s.intents) > 0 || (m.Type == "result" && !s.turnOpen) {
 		var skip bool
 		if pre, skip = s.deliverPresupposed(line, m); skip {
@@ -231,6 +263,68 @@ func (s *session) Apply(line runner.Line) ([]agent.Update, error) {
 	}
 	ups, err := s.applyAgent(line, m)
 	return append(pre, ups...), err
+}
+
+// selfResult reports whether a result ends a turn the agent began by itself:
+// it names an origin and no message.
+func selfResult(m wireLine) bool {
+	if m.UserMessageUUID != "" {
+		return false
+	}
+	var o struct {
+		Kind string `json:"kind"`
+	}
+	return json.Unmarshal(m.Origin, &o) == nil && o.Kind != ""
+}
+
+// opensTurn reports whether an agent line is the agent's own work, the kind
+// of line that shows a turn is running: a request to the model, its output,
+// a tool's result, a permission request. A subagent's output is not: a
+// background subagent works on while no turn runs.
+func opensTurn(m wireLine) bool {
+	switch m.Type {
+	case "assistant", "stream_event", "user":
+		return m.ParentToolUseID == ""
+	case "control_request":
+		var r struct {
+			Subtype string `json:"subtype"`
+		}
+		return json.Unmarshal(m.Request, &r) == nil && r.Subtype == "can_use_tool"
+	case "system":
+		return m.Subtype == "status" && m.Status != nil && *m.Status == "requesting"
+	}
+	return false
+}
+
+// messagePending reports whether a message of ours is logged for this
+// process and not yet known to be delivered: output may then be its turn's.
+func (s *session) messagePending() bool {
+	for _, in := range s.intents {
+		if in.m.Type == "user" && in.proc == s.proc {
+			return true
+		}
+	}
+	return false
+}
+
+// openSelf opens a turn the agent began by itself, announced by a
+// system/init that named no message and now shown by its first work. The
+// turn's id is made from the line, so a replay gives it the same one.
+func (s *session) openSelf(line runner.Line) []agent.Update {
+	cause, text := agent.AgentTurnSelf, "The agent carried on by itself."
+	switch {
+	case s.notified:
+		cause, text = agent.AgentTurnTask, "A background task finished, and the agent carried on by itself."
+	case !s.sawTurn:
+		cause, text = agent.AgentTurnResume, "The agent resumed by itself, without a new message."
+	}
+	s.turnUUID, s.turnOpen, s.turnSelf, s.interrupting, s.lastText = "agent:"+fmt.Sprint(line.Seq), true, true, false, nil
+	s.selfInit, s.notified, s.sawTurn = false, false, true
+	// just before anything this line itself produces
+	it := s.item(s.id("agentturn", fmt.Sprint(line.Seq)), pos(line.Seq, 0)-1, agent.ItemNotice, agent.ItemCompleted,
+		agent.Notice{Level: "info", Text: text, Cause: cause}, line.Time)
+	it.CompletedAt = line.Time
+	return []agent.Update{{AgentTurn: &agent.AgentTurn{Cause: cause, ItemID: it.ID}}, itemUpdate(it)}
 }
 
 func (s *session) applyAgent(line runner.Line, m wireLine) ([]agent.Update, error) {
@@ -368,7 +462,7 @@ func (s *session) deliverPresupposed(line runner.Line, m wireLine) ([]agent.Upda
 	}
 	text := "The log reached Papaya out of order here; nothing was lost."
 	if quarantine {
-		text = "A line from the agent could not be placed in the conversation and was left out. The log on the machine has it."
+		text = "The agent reported the end of a turn that matches no message here, so it was left out. If an answer seems to be missing, ask the agent to repeat it."
 	}
 	note := s.item(s.id("order", fmt.Sprint(line.Seq)), pos(line.Seq, 90), agent.ItemNotice, agent.ItemCompleted,
 		agent.Notice{Level: "warn", Text: text}, line.Time)
@@ -383,9 +477,10 @@ func (s *session) applyExit(line runner.Line, ev runner.Event) []agent.Update {
 	out := s.settleOpen(line, agent.ItemFailed)
 	if s.turnOpen {
 		f := &agent.Failure{Class: agent.FailAgentExit, Message: fmt.Sprintf("the agent exited (%s, code %d)", ev.Reason, ev.Code), Stderr: ev.Stderr}
-		out = append(out, agent.Update{TurnEnd: &agent.TurnEnd{Status: agent.RunFailed, Failure: f}})
+		out = append(out, agent.Update{TurnEnd: &agent.TurnEnd{Status: agent.RunFailed, Failure: f, Self: s.turnSelf}})
 	}
 	s.endTurn()
+	s.sawTurn = false
 	s.intents = map[string]intent{}
 	s.pending = map[string]string{}
 	s.interruptFor = map[string]string{}
@@ -427,8 +522,14 @@ func (s *session) applyWritten(line runner.Line, writeID string, m wireLine) []a
 			s.steers[m.UUID] = true
 			return nil
 		}
-		if !s.turnOpen {
+		switch {
+		case !s.turnOpen:
 			s.turnUUID, s.turnOpen, s.interrupting, s.lastText = m.UUID, true, false, nil
+			s.selfInit, s.sawTurn = false, true
+		case s.turnSelf && s.queued == "":
+			// The agent takes it when its own turn ends (it reports it
+			// queued); its turn opens then.
+			s.queued = m.UUID
 		}
 	case "control_response":
 		var env struct {
@@ -459,6 +560,9 @@ func (s *session) applyWritten(line runner.Line, writeID string, m wireLine) []a
 func (s *session) applySystem(line runner.Line, m wireLine) []agent.Update {
 	switch m.Subtype {
 	case "init":
+		var named []string
+		_ = json.Unmarshal(m.UserMessageUUIDs, &named)
+		s.selfInit = len(named) == 0
 		d := &agent.ThreadDelta{Commands: m.SlashCommands}
 		if m.SessionID != "" {
 			d.NativeSessionID = &m.SessionID
@@ -513,6 +617,9 @@ func (s *session) applySystem(line runner.Line, m wireLine) []agent.Update {
 		}
 	case "task_notification":
 		delete(s.bg, m.TaskID)
+		if !s.turnOpen {
+			s.notified = true
+		}
 	}
 	return nil
 }
@@ -1180,13 +1287,20 @@ func (s *session) applyResult(line runner.Line, m wireLine) []agent.Update {
 		s.lastText.Payload, s.lastText.UpdatedAt = mustJSON(a), line.Time
 		out = append(out, itemUpdate(s.lastText))
 	}
+	end.Self = s.turnSelf
 	out = append(out, agent.Update{TurnEnd: end})
+	queued := s.queued
 	s.endTurn()
+	if queued != "" {
+		// the message of ours the agent held while its own turn ran
+		s.turnUUID, s.turnOpen = queued, true
+	}
 	return out
 }
 
 func (s *session) endTurn() {
 	s.turnOpen, s.interrupting, s.phaseSent, s.lastText, s.turnUUID = false, false, false, nil, ""
+	s.turnSelf, s.selfInit, s.notified, s.queued = false, false, false, ""
 	s.msgBlock = map[int]*block{}
 	s.msgID = ""
 	// steers the turn never took become the next runs: the thread manager

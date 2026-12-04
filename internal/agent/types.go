@@ -211,6 +211,11 @@ const (
 	OriginAgent    = "agent"    // a message from another agent
 	OriginWake     = "wake"     // a reply or needs-human notice coming back
 	OriginSchedule = "schedule" // reserved
+	// OriginSelf: the agent began the turn by itself (AgentTurn). The run has
+	// no message: its UserItemID is the notice that marks where it began. It
+	// carries no person's authority (Decider.Authority "none") and runs at the
+	// thread's own permission mode.
+	OriginSelf = "self"
 )
 
 // Failure classes.
@@ -500,6 +505,10 @@ type Question struct {
 type Notice struct {
 	Level string `json:"level"` // info | warn
 	Text  string `json:"text"`
+	// Cause is set on the notice that opens a turn the agent began by itself
+	// (one of the AgentTurn* causes): the page can show it as started by the
+	// agent rather than as a plain notice.
+	Cause string `json:"cause,omitempty"`
 }
 
 type Retry struct {
