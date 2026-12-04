@@ -4,7 +4,7 @@
 // played through Playwright's routeWebSocket: hello, the shell, thread
 // snapshots, and a message that runs and streams its answer.
 
-export const ATTACH_LIMITS = { maxAttachments: 100, maxImageBytes: 3500000, maxImageEdge: 2048, maxInlineBytes: 20971520, maxThreadBytes: 268435456, unsentTtlSeconds: 86400, imageTypes: ['image/png', 'image/jpeg', 'image/gif'], files: false }
+export const ATTACH_LIMITS = { maxAttachments: 100, maxImageBytes: 3500000, maxImageEdge: 2048, maxInlineBytes: 20971520, maxThreadBytes: 268435456, unsentTtlSeconds: 86400, imageTypes: ['image/png', 'image/jpeg'], files: false }
 export const HELLO = { login: 'owner@example.com', nodeRole: 'person', commandStatus: true, planMode: false, steer: false, queueEdit: false, attachments: false, approveHere: true, approval: 'here', deleteThread: true, models: ['default', 'opus', 'sonnet', 'haiku'] }
 
 const T0 = 1764655200000
@@ -140,8 +140,8 @@ export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.nam
     if (uploadDelay) await new Promise((r) => setTimeout(r, uploadDelay))
     const refuse = hub.uploadRefuse[name]
     // Images only (limits.files false); WebP refused (chat-attach contract).
-    if (!refuse && (kind === 'file' || !/^image\/(png|jpeg|gif)$/.test(mime))) {
-      const code = mime === 'image/webp' ? 'webp' : mime.startsWith('image/') ? 'not_an_image' : 'files_off'
+    if (!refuse && (kind === 'file' || !/^image\/(png|jpeg)$/.test(mime))) {
+      const code = mime === 'image/webp' ? 'webp' : mime === 'image/gif' ? 'gif' : mime.startsWith('image/') ? 'not_an_image' : 'files_off'
       return json(route, 415, { error: `refused: ${code}`, code })
     }
     if (refuse === 'network') return route.abort('connectionreset')

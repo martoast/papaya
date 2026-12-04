@@ -4,7 +4,7 @@ import { planIntake, refusalWords, retryable, sendState, limitsFrom, kindOf, pic
 import { fitDims } from './imagePrep.js'
 
 // The hub's limits in this release (chat-attach): images only, no WebP.
-const HELLO_LIMITS = { maxAttachments: 100, maxImageBytes: 3500000, maxImageEdge: 2048, maxInlineBytes: 20971520, maxThreadBytes: 268435456, unsentTtlSeconds: 86400, imageTypes: ['image/png', 'image/jpeg', 'image/gif'], files: false }
+const HELLO_LIMITS = { maxAttachments: 100, maxImageBytes: 3500000, maxImageEdge: 2048, maxInlineBytes: 20971520, maxThreadBytes: 268435456, unsentTtlSeconds: 86400, imageTypes: ['image/png', 'image/jpeg'], files: false }
 const f = (name, size, type = 'application/pdf') => ({ name, size, type })
 const png = (name, size = 1) => f(name, size, 'image/png')
 const tick = () => new Promise((r) => setTimeout(r, 0))
@@ -13,7 +13,8 @@ test('the hello limits: images only (files false), no WebP; the picker offers im
   const lim = limitsFrom({ limits: HELLO_LIMITS })
   assert.equal(lim.files, false)
   assert.equal(lim.maxThreadBytes, 268435456)
-  assert.deepEqual(lim.imageTypes, ['image/png', 'image/jpeg', 'image/gif'])
+  assert.deepEqual(lim.imageTypes, ['image/png', 'image/jpeg'])
+  assert.ok(!limitsFrom(null).imageTypes.includes('image/gif')) // refused by the hub for now
   assert.equal(limitsFrom(null).files, false) // missing: off
   assert.ok(!limitsFrom(null).imageTypes.includes('image/webp'))
   const accept = pickerAccept(lim).split(',')
@@ -39,8 +40,10 @@ test('kinds, every refusal code in words, which can be retried, send state and t
   assert.equal(kindOf(png('p.png'), lim), 'image')
   assert.equal(kindOf(f('IMG_1.HEIC', 1, ''), lim), 'image')
   assert.equal(kindOf(f('s.webp', 1, 'image/webp'), lim), 'image') // converted to JPEG/PNG here
+  assert.equal(kindOf(f('a.gif', 1, 'image/gif'), lim), 'image') // its first frame, still
+  assert.ok(pickerAccept(lim).split(',').includes('image/gif'))
   assert.equal(kindOf(f('d.svg', 1, 'image/svg+xml'), lim), 'file')
-  for (const code of ['bad_request', 'empty', 'forbidden', 'not_found', 'too_large', 'files_off', 'webp', 'not_an_image', 'type_mismatch', 'bad_image', 'svg_not_image', 'heic', 'image_size', 'unavailable', 'quota']) {
+  for (const code of ['bad_request', 'empty', 'forbidden', 'not_found', 'too_large', 'files_off', 'webp', 'gif', 'not_an_image', 'type_mismatch', 'bad_image', 'svg_not_image', 'heic', 'image_size', 'unavailable', 'quota']) {
     assert.notEqual(refusalWords(400, code, 'RAW'), 'RAW', code) // its own words, not the hub's message
   }
   assert.equal(refusalWords(415, 'files_off'), FILES_OFF)
