@@ -117,3 +117,31 @@ func TestDeleteSwitchedOffLetsAPendingDeletionComplete(t *testing.T) {
 	_, err = f.mem.GetThread(ctx, th.ID)
 	require.ErrorIs(t, err, store.ErrNotFound)
 }
+
+// Attachments and deletion are never on together in this release
+// (reviews/hub-attach-ci-0cc0889.md: a started download can survive a
+// thread's deletion). With attachments on, deletion is off whatever the
+// deletion switch or its override says: the hello does not offer it and the
+// route refuses with delete_off, changing nothing.
+func TestDeleteOffWhileAttachmentsOn(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		o    fixOpts
+	}{
+		{"default switch", fixOpts{attachments: true, deleteDefault: true}},
+		{"override on", fixOpts{attachments: true}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newChatFix(t, c.o)
+			th := f.createThread(alicePhone, "", map[string]string{"machine": "box"})
+			w := f.dial(alicePhone, dialOpts{})
+			require.True(t, w.hello.Capabilities.Attachments, "the fixture did not turn attachments on")
+			require.False(t, w.hello.Capabilities.DeleteThread, "the hello offers deletion while attachments are on")
+			code, body, _ := f.call(alicePhone, "DELETE", "/api/threads/"+th.ID, nil, "")
+			require.Equalf(t, http.StatusForbidden, code, "%s", body)
+			require.Contains(t, string(body), `"delete_off"`)
+			_, err := f.mem.GetThread(context.Background(), th.ID)
+			require.NoError(t, err, "the thread was deleted while attachments are on")
+		})
+	}
+}

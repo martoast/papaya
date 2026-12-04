@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 	"sync"
@@ -427,6 +428,16 @@ func NewChat(o ChatOptions) *Chat {
 		uploadSlots: make(chan struct{}, maxUploadsInFlight)}
 	if o.DeleteThread != nil {
 		c.deleteThread = *o.DeleteThread
+	}
+	// Attachments and deletion are never on together in this release: a
+	// download already started can outlive its thread's deletion
+	// (reviews/hub-attach-ci-0cc0889.md). Switched-on attachments keep
+	// deletion off whatever its switch or override says.
+	if AttachmentsSwitchedOn(o.AttachmentsOn) && c.deleteThread {
+		if o.DeleteThread != nil {
+			log.Printf("chat: PAPAYA_CHAT_DELETE=1 ignored: deleting chats stays off while attachments are on")
+		}
+		c.deleteThread = false
 	}
 	c.ids.src = o.Identify
 	c.ids.mem = map[string]setup.MachineID{}
