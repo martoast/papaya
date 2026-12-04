@@ -112,9 +112,18 @@ if [ "$NATIVE" = 0 ] && command -v docker >/dev/null 2>&1 && docker info >/dev/n
 	step "Starting Papaya in Docker"
 	IMG="ghcr.io/$REPO:$VER"
 	docker pull -q "$IMG" >/dev/null
+	# An upgrade keeps the container's own settings (chat, machines, allow lists...):
+	# every PAPAYA_* and TS_* value of the old container is passed to the new one.
+	KEEP="$TMP/env"
+	: >"$KEEP"
+	if docker inspect papaya >/dev/null 2>&1; then
+		docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' papaya 2>/dev/null |
+			grep -E '^(PAPAYA|TS)_[A-Z0-9_]*=' | grep -v '^PAPAYA_TMUX=' >"$KEEP" || true
+		[ -s "$KEEP" ] && ok "Keeping $(wc -l <"$KEEP" | tr -d ' ') setting(s) from the current container"
+	fi
 	docker rm -f papaya >/dev/null 2>&1 || true # an upgrade: the data volume stays
 	docker run -d --name papaya --restart unless-stopped \
-		-e PAPAYA_TMUX=true -v papaya-data:/var/lib/papaya "$IMG" >/dev/null
+		-e PAPAYA_TMUX=true --env-file "$KEEP" -v papaya-data:/var/lib/papaya "$IMG" >/dev/null
 	logs="docker logs papaya"
 	ok "Running in Docker (container papaya, data in volume papaya-data)"
 else
@@ -125,6 +134,12 @@ else
 		LOG="$HOME/Library/Logs/papaya.log"
 		PLIST="$HOME/Library/LaunchAgents/io.papaya.plist"
 		mkdir -p "$STATE" "$(dirname "$PLIST")" "$(dirname "$LOG")"
+		# An upgrade keeps the LaunchAgent as it is: its environment holds this
+		# install's own settings (chat, machines, attachments...). Only a first
+		# install writes it.
+		if [ -f "$PLIST" ]; then
+			ok "Keeping your settings ($PLIST)"
+		else
 		cat >"$PLIST" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -141,6 +156,7 @@ else
   <key>StandardErrorPath</key><string>$LOG</string>
 </dict></plist>
 EOF
+		fi
 		: >"$LOG"
 		launchctl unload "$PLIST" 2>/dev/null || true
 		launchctl load "$PLIST"
@@ -149,6 +165,10 @@ EOF
 	elif command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
 		UNIT="$HOME/.config/systemd/user/papaya.service"
 		mkdir -p "$(dirname "$UNIT")" "$HOME/.local/share/papaya"
+		# As on macOS: an upgrade keeps the unit and its Environment= settings.
+		if [ -f "$UNIT" ]; then
+			ok "Keeping your settings ($UNIT)"
+		else
 		cat >"$UNIT" <<EOF
 [Unit]
 Description=Papaya: every agent, every machine, one browser tab
@@ -164,6 +184,7 @@ RestartSec=5
 [Install]
 WantedBy=default.target
 EOF
+		fi
 		systemctl --user daemon-reload
 		systemctl --user enable papaya >/dev/null 2>&1
 		systemctl --user restart papaya
