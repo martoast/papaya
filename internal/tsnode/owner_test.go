@@ -14,8 +14,10 @@ import (
 func TestOwnerKnown(t *testing.T) {
 	owner, known := OwnerKnown(nil)
 	require.False(t, known)
+	require.Equal(t, "", owner)
 	owner, known = OwnerKnown(&ipnstate.Status{})
 	require.False(t, known, "no self node yet")
+	require.Equal(t, "", owner)
 
 	st := &ipnstate.Status{Self: &ipnstate.PeerStatus{UserID: 7}}
 	owner, known = OwnerKnown(st)

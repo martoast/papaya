@@ -266,16 +266,6 @@ func (s *Server) deviceOf(node string) (setup.Device, bool) {
 	return st.Device(node)
 }
 
-// personNode reports whether the calling node is a person's device: its node
-// id is enrolled, and it is not a machine Papaya runs work on. A node that
-// hosts work is a worker even when someone enrolled it.
-func (s *Server) personNode(ctx context.Context, f connFacts) bool {
-	if _, ok := s.deviceOf(f.node); !ok {
-		return false
-	}
-	return !s.workerNode(ctx, f)
-}
-
 // threadHosts lists the machines chat threads run on. It reads the store once
 // and then follows the threads this hub creates, the only way one is made.
 // ok is false when the store could not be read: the list is then incomplete.

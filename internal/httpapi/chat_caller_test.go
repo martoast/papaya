@@ -129,7 +129,7 @@ func TestTheFirstDeviceAndWhoMayEnrolLater(t *testing.T) {
 	status, _, _ := f.callOrigin(rootPhone, "PUT", "/api/chat/devices/"+rootPhone.node, map[string]string{"label": "x", "proof": enrolCode}, "", false)
 	require.Equal(t, http.StatusForbidden, status, "a request with no Origin is not the page")
 	require.Empty(t, f.settings.Devices())
-	before = f.policy()
+	require.Equal(t, before, f.policy(), "a refused enrolment changes no policy")
 
 	require.Equal(t, http.StatusOK, withCode(rootPhone, rootPhone.node, enrolCode))
 	require.Equal(t, before+1, f.policy(), "an enrolment is a policy change")

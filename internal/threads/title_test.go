@@ -32,7 +32,7 @@ func TestTitleFrom(t *testing.T) {
 		{"mention", "@helper: can you check the build", "can you check the build"},
 		{"only a command", "/compact", "/compact"},
 		{"a path is not a command", "/etc/hosts has a stale entry", "/etc/hosts has a stale entry"},
-		{"control characters", "Fix\x00 the\x1b[31m bug​ now", "Fix the [31m bug now"},
+		{"control characters", "Fix\x00 the\x1b[31m bug\u200b now", "Fix the [31m bug now"},
 		{"only whitespace", " \n\t \n ", ""},
 		{"only symbols", "*** --- ### ...\n```\n```", ""},
 		{"empty", "", ""},
