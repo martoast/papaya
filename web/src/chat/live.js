@@ -90,6 +90,14 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
     const front = [...(tabs.tabs?.values?.() ?? [])].map((e) => e.tab).find((t) => t?.kind === 'chat' && t.active)
     const homeOver = !!nav && !!phone?.matches && document.body.dataset.view === 'home'
     setForeground(front && !homeOver ? front.session.threadId : null)
+    // The pages under the phone's home are inert, not only hidden: focus left
+    // in one (some browsers keep it on a hidden element) goes, and none can
+    // come back while the home is in front.
+    const stack = document.getElementById('stack')
+    if (stack) {
+      if (homeOver && stack.contains(document.activeElement)) document.activeElement.blur()
+      stack.inert = homeOver
+    }
   }
   phone?.addEventListener?.('change', syncForeground)
   // A terminal on a phone has no chat header: a way back to the list.
