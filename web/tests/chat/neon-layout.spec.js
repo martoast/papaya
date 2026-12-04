@@ -235,9 +235,10 @@ test('desktop new chat: empty state centred, header title matches sidebar, botto
     if (!before.overflow && after.overflow) {
       crossed = true
       expect(Math.abs(after.scrollTop - after.maxTop)).toBeLessThanOrEqual(2)
-      // The previous last row moved up smoothly, never jumped wildly out of place.
+      // The previous last row moved up. How far depends on the viewport: rule 23
+      // puts the new message 24 px from the top, so on a tall viewport the
+      // previous row travels most of the screen. No upper bound is asserted.
       expect(after.prevBottom).toBeLessThan(before.lastBottom)
-      expect(before.lastBottom - after.prevBottom).toBeLessThan(260)
     }
   }
   expect(crossed).toBe(true)
