@@ -138,8 +138,25 @@ type Update struct {
 	Stream           *StreamUpdate   // text still streaming; never stored (12 R2)
 	Control          *ControlOutcome // the agent answered one of our control requests
 	Fatal            *FatalOutcome   // the agent process can no longer be trusted and must be retired
+	AgentTurn        *AgentTurn      // the agent began a turn of its own; the turn's TurnEnd has Self set
 	TurnEnd          *TurnEnd
 }
+
+// AgentTurn reports a turn the agent began by itself, which no message of
+// the hub started: it carried on after one of its background tasks finished,
+// or after it was started. It carries no authority: its requests are answered
+// by people through Session.Respond like any other.
+type AgentTurn struct {
+	Cause  string // AgentTurnTask | AgentTurnResume | AgentTurnSelf
+	ItemID string // the notice that marks where it began, in the same updates
+}
+
+// Causes of an AgentTurn, also the Cause of the notice that marks it.
+const (
+	AgentTurnTask   = "task_finished" // a background task of the agent's finished
+	AgentTurnResume = "resumed"       // the first turn of a process, with no message of ours
+	AgentTurnSelf   = "self"          // anything else the agent began by itself
+)
 
 type RunUpdate struct {
 	Status RunStatus
@@ -223,4 +240,7 @@ type TurnEnd struct {
 	Failure *Failure
 	Result  string // the final answer text, for agent-to-agent replies
 	Usage   json.RawMessage
+	// Self: the turn ended is one the agent began by itself (AgentTurn). It
+	// ends the active run only when that run is the agent's own.
+	Self bool
 }

@@ -324,7 +324,14 @@ func (b *batch) applyUpdates(ups []agent.Update, line runner.Line) error {
 			b.streams = append(b.streams, *u.Stream)
 		case u.Control != nil:
 			b.control(*u.Control, line)
+		case u.AgentTurn != nil:
+			b.agentTurn(*u.AgentTurn)
 		case u.TurnEnd != nil:
+			if u.TurnEnd.Self && b.runs[b.t.ActiveRunID].Origin != agent.OriginSelf {
+				// The agent's own turn ran inside a run of a message (agentTurn):
+				// that run ends with its own turn.
+				break
+			}
 			err = b.endRun(u.TurnEnd.Status, u.TurnEnd.Failure, u.TurnEnd.Usage)
 		case u.Output != nil:
 			// live command output belongs to output.subscribe, a later slice
@@ -571,6 +578,30 @@ func (b *batch) endRun(status agent.RunStatus, f *agent.Failure, usage json.RawM
 		return err
 	}
 	return b.startNextQueued()
+}
+
+// agentTurn opens a run for a turn the agent began by itself, so the thread
+// shows it working, it can be stopped, idle close waits for it and messages
+// sent meanwhile queue behind it. The run carries no person's authority and
+// is capped at nothing above the thread's own permission mode; its requests
+// are answered by people like any other. When a run is active already (a
+// message of ours was handed over as the agent began), the agent's turn runs
+// inside that run, and its end does not end it (applyUpdates).
+func (b *batch) agentTurn(at agent.AgentTurn) {
+	if b.t.ActiveRunID != "" {
+		return
+	}
+	ordinal := 0
+	for _, r := range b.runs {
+		ordinal = max(ordinal, r.Ordinal)
+	}
+	run := agent.Run{
+		ID: b.a.m.cfg.NewID("r"), Ordinal: ordinal + 1, UserItemID: at.ItemID, Status: agent.RunRunning,
+		Origin: agent.OriginSelf, SenderMode: b.t.PermMode, RequestedAt: b.now, StartedAt: b.now,
+		Decider: agent.Decider{Authority: store.AuthorityNone},
+	}
+	b.putRun(run)
+	b.t.ActiveRunID, b.t.Status, b.t.LastError, b.t.LastErrorClass = run.ID, agent.ThreadRunning, "", ""
 }
 
 // requeueSteers handles the steers a turn ended without taking. One that
