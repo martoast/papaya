@@ -213,10 +213,12 @@ test('desktop new chat: empty state centred, header title matches sidebar, botto
         const s = root.querySelector('.chat-scroll')
         const prev = root.querySelector(`[data-row-key="${CSS.escape(prevKey)}"]`)
         const last = [...root.querySelectorAll('.chat-row')].at(-1)
+        const sent = [...root.querySelectorAll('.chat-row[data-type="user_message"], .chat-pending')].at(-1)
         return {
           overflow: s.scrollHeight > s.clientHeight,
           scrollTop: s.scrollTop,
           maxTop: s.scrollHeight - s.clientHeight,
+          sentTop: sent ? sent.getBoundingClientRect().top - s.getBoundingClientRect().top : null,
           prevBottom: prev ? prev.getBoundingClientRect().bottom : null,
           lastBottom: last.getBoundingClientRect().bottom,
           scrollBottom: s.getBoundingClientRect().bottom,
@@ -224,8 +226,12 @@ test('desktop new chat: empty state centred, header title matches sidebar, botto
       },
       before.lastKey,
     )
-    // Latest message always stays right above the composer (no jump to the top at crossover).
-    expect(Math.abs(after.scrollBottom - after.lastBottom)).toBeLessThanOrEqual(44)
+    // 14-interface-feel rule 23 (and 12, Scroll 23): a new turn puts its
+    // message 24 px from the top while following, clamped when the content
+    // is too short to scroll that far. Short: the latest row sits right above
+    // the composer; long enough: the sent message is 24 px from the top.
+    if (!after.overflow) expect(Math.abs(after.scrollBottom - after.lastBottom)).toBeLessThanOrEqual(44)
+    else expect(Math.abs(after.sentTop - 24) <= 2 || Math.abs(after.scrollTop - after.maxTop) <= 2, `sent at ${after.sentTop} px, scroll ${after.scrollTop}/${after.maxTop}`).toBe(true)
     if (!before.overflow && after.overflow) {
       crossed = true
       expect(Math.abs(after.scrollTop - after.maxTop)).toBeLessThanOrEqual(2)

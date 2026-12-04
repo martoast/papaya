@@ -81,8 +81,36 @@ test('a finger swipe scrolls the terminal scrollback', async ({ browser }) => {
   await page.keyboard.type('storm 400')
   await page.keyboard.press('Enter')
 
-  // Wait until the buffer has scrolled to the bottom of that output.
+  // Wait until the output has finished (a marker printed after it) and the
+  // view has stopped moving: a drag while lines still arrive is pinned to the
+  // newest line by xterm, which made this flaky on a slow runner.
   await expect.poll(() => viewportY(page), { timeout: 15_000 }).toBeGreaterThan(50)
+  await textarea.focus()
+  await page.keyboard.type('echo STORM-DONE')
+  await page.keyboard.press('Enter')
+  await expect
+    .poll(
+      () =>
+        page.evaluate(() => {
+          const b = document.querySelector('.term-host[data-active="true"]')._terminal.buffer.active
+          for (let i = b.length - 1; i >= Math.max(0, b.length - 40); i--) if ((b.getLine(i)?.translateToString(true) || '').trim() === 'STORM-DONE') return true
+          return false
+        }),
+      { timeout: 15_000 },
+    )
+    .toBe(true)
+  let still = -1
+  await expect
+    .poll(
+      async () => {
+        const y = await viewportY(page)
+        const same = y === still
+        still = y
+        return same
+      },
+      { intervals: [250], timeout: 10_000 },
+    )
+    .toBe(true)
   const atBottom = await viewportY(page)
 
   // Drag DOWN (finger moves down the screen) → reveal older lines → scroll up.

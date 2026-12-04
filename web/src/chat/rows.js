@@ -12,8 +12,9 @@
 // - A finished run (completed, interrupted, failed) folds everything between
 //   its user message and its answer under one line, "Worked for 3 m 12 s"
 //   ("You stopped after 40 s", "Failed after 9 s"). Never folded: the final
-//   answer, errors, approvals and questions still pending, todo lists,
-//   notices, the checkpoint and compaction dividers. A steer starts a new
+//   answer, errors, a tool or command that failed (never grouped either),
+//   approvals and questions still pending, todo lists, notices, the
+//   checkpoint and compaction dividers. A steer starts a new
 //   part, folded on its own. A stopped or failed run keeps its line even
 //   when nothing folds under it (a text-only answer): count 0, not openable.
 // - While a run is active and nothing in it is live (streaming text, a
@@ -30,13 +31,18 @@ export const isWork = (entry) => WORK.has(entry.type)
 const isEmptyThinking = (entry) => entry.type === 'reasoning' && !entry.bodyOmitted && !(typeof entry.payload?.text === 'string' && entry.payload.text)
 const isLive = (entry) => entry.overlay === true || entry.streaming === true || LIVE_ITEM.has(entry.status)
 const isUser = (entry) => entry.type === 'user_message'
+// A tool or command that failed. In a run that failed it never folds or
+// groups away (T3 keeps a failed run's failures in view); its own row says
+// what failed and why, in one line. In a run that completed it folds as usual
+// (a grep with no match is not news), with its mark inside the group.
+export const workFailed = (e) => isWork(e) && (e.status === 'failed' || e.payload?.failed === true || (Number.isInteger(e.payload?.exitCode) && e.payload.exitCode !== 0))
 
 /**
  * Whether an entry stays visible when its finished turn folds.
  * @param {object} entry
  * @param {boolean} isAnswer  the part's closing assistant message
  */
-export function neverFolds(entry, isAnswer) {
+export function neverFolds(entry, isAnswer, runFailed = false) {
   switch (entry.type) {
     case 'assistant_message':
       return isAnswer
@@ -51,7 +57,7 @@ export function neverFolds(entry, isAnswer) {
     case 'plan':
       return entry.status === 'waiting' || entry.status === 'pending'
     default:
-      return false
+      return runFailed && workFailed(entry)
   }
 }
 
@@ -128,9 +134,9 @@ function withGroups(entries, ctx, depth, out) {
   let i = 0
   while (i < entries.length) {
     const e = entries[i]
-    if (isWork(e) && !isLive(e)) {
+    if (isWork(e) && !isLive(e) && !(ctx.keepFailed && workFailed(e))) {
       let j = i
-      while (j < entries.length && isWork(entries[j]) && !isLive(entries[j])) j++
+      while (j < entries.length && isWork(entries[j]) && !isLive(entries[j]) && !(ctx.keepFailed && workFailed(entries[j]))) j++
       const members = entries.slice(i, j)
       if (members.length >= 2) {
         const key = `g:${members[0].id}`
@@ -187,7 +193,7 @@ function runRows(run, entries, ctx, out) {
     // a turn that was only an answer gets no work line at all.
     body.forEach((e, k) => {
       if (isEmptyThinking(e)) return
-      ;(neverFolds(e, k === answer) ? kept : hidden).push(e)
+      ;(neverFolds(e, k === answer, run?.status === 'failed') ? kept : hidden).push(e)
     })
     if (user) out.push({ kind: 'item', key: user.id, id: user.id, depth: 0 })
     // A stopped or failed turn says so even when it was only text (nothing to
@@ -207,7 +213,8 @@ function runRows(run, entries, ctx, out) {
       })
       if (isOpen) withGroups(hidden, ctx, 1, out)
     }
-    withGroups(kept, ctx, 0, out)
+    // A failed run's failures stand alone, each its own one-line row.
+    withGroups(kept, { ...ctx, keepFailed: run?.status === 'failed' }, 0, out)
   })
   if (run && ACTIVE_RUN.has(run.status) && !entries.some(isLive)) {
     out.push({ kind: 'working', key: `w:${run.id}`, depth: 0, runId: run.id, since: run.startedAt || run.requestedAt || 0 })

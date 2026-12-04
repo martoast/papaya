@@ -176,14 +176,19 @@ test.describe('desktop', () => {
         const dt = new DataTransfer()
         dt.items.add(new File([await make(2600, 1300, 'image/png', true)], 'logo.png', { type: 'image/png' }))
         dt.items.add(new File([await make(400, 300, 'image/webp', false)], 'small.webp', { type: 'image/webp' }))
+        // A GIF (the hub refuses GIF): its first frame goes up, still.
+        const gif = Uint8Array.from(atob('R0lGODlhAQABAIAAAP8AAP///yH5BAAAAAAALAAAAAABAAEAAAICRAEAOw=='), (ch) => ch.charCodeAt(0))
+        dt.items.add(new File([gif], 'wave.gif', { type: 'image/gif' }))
         el.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }))
       })
-    await expect(view(page).locator('.chat-attach-tile[data-status="ready"]')).toHaveCount(4, { timeout: 10_000 })
+    await expect(view(page).locator('.chat-attach-tile[data-status="ready"]')).toHaveCount(5, { timeout: 10_000 })
+    const wave = hub.uploads.find((u) => u.name.startsWith('wave'))
+    expect([wave.name, wave.mime]).toEqual(['wave.jpg', 'image/jpeg'])
     const logo = hub.uploads.find((u) => u.name.startsWith('logo'))
     expect([logo.name, logo.mime]).toEqual(['logo.png', 'image/png'])
     const small = hub.uploads.find((u) => u.name.startsWith('small'))
     expect([small.name, small.mime]).toEqual(['small.jpg', 'image/jpeg'])
-    expect(hub.uploads.some((u) => u.mime === 'image/webp')).toBe(false)
+    expect(hub.uploads.some((u) => u.mime === 'image/webp' || u.mime === 'image/gif')).toBe(false)
   })
 
   test('a refused send gives the images back with the text; refused naming an image (conflict), that one is marked "Upload again", goes up again and the send goes', async ({ page }) => {

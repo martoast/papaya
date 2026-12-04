@@ -26,12 +26,14 @@ export function limitsFrom(caps) {
     files: l.files === true,
     maxFileBytes: l.maxFileBytes ?? 50 * 1024 * 1024,
     maxMessageFiles: l.maxMessageFiles ?? 100 * 1024 * 1024,
-    imageTypes: Array.isArray(l.imageTypes) && l.imageTypes.length ? l.imageTypes : ['image/png', 'image/jpeg', 'image/gif'],
+    imageTypes: Array.isArray(l.imageTypes) && l.imageTypes.length ? l.imageTypes : ['image/png', 'image/jpeg'],
   }
 }
 
-// Images the page converts before upload (to JPEG, or PNG with transparency).
-const CONVERTED = ['image/heic', 'image/heif', 'image/webp', 'image/avif', 'image/bmp']
+// Images the page converts before upload (to JPEG, or PNG with transparency),
+// when the hub does not take them as they are: a GIF goes as its first frame,
+// still (the hub refuses GIF for now, 415 gif).
+const CONVERTED = ['image/heic', 'image/heif', 'image/webp', 'image/avif', 'image/bmp', 'image/gif']
 
 /** "image" when the page sends it as an image (converted if need be), else "file". */
 export function kindOf(file, limits) {
@@ -92,6 +94,7 @@ const CODE_WORDS = {
   empty: 'It is empty.',
   files_off: FILES_OFF,
   webp: 'WebP images are not taken yet; send it as PNG or JPEG.',
+  gif: 'GIFs are not taken yet; send it as PNG or JPEG.',
   not_an_image: 'It is not an image the agent can read.',
   type_mismatch: 'Its contents are not the kind of image its name says.',
   bad_image: 'The image cannot be read.',
