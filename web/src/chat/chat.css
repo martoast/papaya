@@ -1671,6 +1671,15 @@ body[data-nav='side'] #stack,
 body[data-nav='side'] #grid {
   left: var(--side-w);
 }
+/* Beside the open sidebar the content meets it with a straight edge: the
+   card's rounded corners belong to its outer edge only. */
+@media (min-width: 768px) {
+  body[data-nav='side']:not([data-side='closed']) .lg-surface #stack,
+  body[data-nav='side']:not([data-side='closed']) .lg-surface #grid {
+    border-top-left-radius: 0;
+    border-bottom-left-radius: 0;
+  }
+}
 body[data-nav='side'][data-side='closed'] .side {
   display: none;
 }
