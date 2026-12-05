@@ -9,7 +9,7 @@
 // the + menu (live.js, a sheet with a grabber on small screens).
 
 import { useEffect, useReducer, useRef, useState } from 'preact/hooks'
-import { createThread, lastMachine, machineChoices, rememberMachine, requestBody } from './newThread.js'
+import { agentChoices, createThread, lastAgent, lastMachine, machineChoices, rememberAgent, rememberMachine, requestBody } from './newThread.js'
 
 export const fetchHosts = async () => {
   const res = await fetch('/api/hosts', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
@@ -49,11 +49,42 @@ function useHosts(loadHosts) {
  * Starts a chat on machine. Resolves with {thread, body} or rejects with
  * {status, message, words} (newThread.js createThread).
  */
-export async function startOn(machine, { create = createThread, storage = globalThis.localStorage } = {}) {
-  const body = requestBody(machine)
+export async function startOn(machine, { create = createThread, storage = globalThis.localStorage, agent = null } = {}) {
+  const body = requestBody(machine, agent)
   const thread = await create(body)
   rememberMachine(machine, storage)
+  if (agent?.key) rememberAgent(agent.key, storage)
   return { thread, body }
+}
+
+/** The team accounts the hub holds; none when it holds none or will not say. */
+async function fetchAccounts() {
+  try {
+    const res = await fetch('/api/chat/accounts', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
+    if (!res.ok) return []
+    const data = await res.json()
+    return Array.isArray(data?.accounts) ? data.accounts : []
+  } catch {
+    return []
+  }
+}
+
+function useAgents(loadAccounts, storage) {
+  const [agents, setAgents] = useState(() => agentChoices([]))
+  const [agent, setAgent] = useState(() => agentChoices([])[0])
+  useEffect(() => {
+    let live = true
+    loadAccounts().then((accounts) => {
+      if (!live) return
+      const choices = agentChoices(accounts)
+      setAgents(choices)
+      setAgent(lastAgent(choices, storage))
+    })
+    return () => {
+      live = false
+    }
+  }, [])
+  return { agents, agent, setAgent }
 }
 
 /**
@@ -63,11 +94,12 @@ export async function startOn(machine, { create = createThread, storage = global
  *   refusal: one already said (a start tried before the list showed); openSetupTerminal: a plain
  *   terminal on a machine that is not ready for chat, to set it up
  */
-export function NewThread({ store, socket = null, onClose, onCreated = () => {}, create = createThread, loadHosts = fetchHosts, storage = globalThis.localStorage, refusal: initialRefusal = null, openSetupTerminal = null }) {
+export function NewThread({ store, socket = null, onClose, onCreated = () => {}, create = createThread, loadHosts = fetchHosts, loadAccounts = fetchAccounts, storage = globalThis.localStorage, refusal: initialRefusal = null, openSetupTerminal = null }) {
   const shell = useShellMachines(store)
   const { hosts, done } = useHosts(loadHosts)
   const connected = useSocketOpen(socket)
   const choices = done ? machineChoices(shell, hosts, lastMachine(storage)) : []
+  const { agents, agent, setAgent } = useAgents(loadAccounts, storage)
   const [busy, setBusy] = useState('')
   const [refusal, setRefusal] = useState(initialRefusal) // {words, machine, notReady} or null
 
@@ -96,7 +128,7 @@ export function NewThread({ store, socket = null, onClose, onCreated = () => {},
     setBusy(machine)
     setRefusal(null)
     try {
-      const { thread, body } = await startOn(machine, { create, storage })
+      const { thread, body } = await startOn(machine, { create, storage, agent })
       onCreated(thread, body)
     } catch (err) {
       setRefusal({ words: err?.words || 'The chat could not be started.', machine, notReady: err?.code === 'machine_not_ready' })
@@ -114,6 +146,16 @@ export function NewThread({ store, socket = null, onClose, onCreated = () => {},
           Close
         </button>
       </div>
+      {agents.length > 1 ? (
+        <div class="chat-new-agents" role="radiogroup" aria-label="Agent">
+          {agents.map((a) => (
+            <button key={a.key} type="button" role="radio" aria-checked={a.key === agent.key ? 'true' : 'false'}
+              class={`chat-btn chat-new-agent${a.key === agent.key ? ' is-on' : ''}`} disabled={!!busy} onClick={() => setAgent(a)}>
+              {a.label}
+            </button>
+          ))}
+        </div>
+      ) : null}
       {!choices.length ? (
         <p class="chat-muted" role="status">
           {!connected && !shell.length ? 'Not connected to Papaya yet. The machines appear when it connects.' : 'Loading machines…'}

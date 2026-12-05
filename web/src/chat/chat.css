@@ -1430,6 +1430,16 @@
     background-color: var(--chat-hairline);
   }
 }
+.chat-new-agents {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+  margin: 0.75rem 0 0;
+}
+.chat-new-agent[aria-checked='true'] {
+  border-color: var(--chat-status-answer);
+  background-color: color-mix(in srgb, var(--color-ansi-blue, #58a6ff) 12%, transparent);
+}
 .chat-new-machines {
   margin: 0.75rem 0 0;
   padding: 0;

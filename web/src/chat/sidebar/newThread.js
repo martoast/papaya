@@ -9,10 +9,48 @@
  * autonomous mode that needs no extra step (Full access needs a confirmed
  * session). No name: the thread is titled from its first message. All of it
  * can be changed in the chat itself.
+ * The agent is Claude on the machine's own sign-in unless a choice names
+ * another: {kind: 'codex', account: 'hub:<id>'} runs Codex on a team account.
  * @param {string} machine
+ * @param {{kind?: string, account?: string}} [agent]
  */
-export function requestBody(machine) {
-  return { machine, sshUser: '', cwd: '', agent: 'claude', name: '', model: 'default', permMode: 'auto' }
+export function requestBody(machine, agent = null) {
+  const kind = agent?.kind || 'claude'
+  const body = { machine, sshUser: '', cwd: '', agent: kind, name: '', model: 'default', permMode: 'auto' }
+  if (agent?.account) body.account = agent.account
+  return body
+}
+
+/**
+ * The agents a new chat can run: Claude (the machine's own sign-in) first,
+ * then Codex on each team account the hub holds that is signed in.
+ * @param {object[]} accounts  GET /api/chat/accounts {accounts}
+ * @returns {{key: string, label: string, kind: string, account?: string}[]}
+ */
+export function agentChoices(accounts = []) {
+  const out = [{ key: 'claude', label: 'Claude', kind: 'claude' }]
+  for (const a of Array.isArray(accounts) ? accounts : []) {
+    if (a?.driver !== 'codex' || a?.state === 'needs_sign_in' || !a?.id) continue
+    out.push({ key: `hub:${a.id}`, label: `Codex · ${a.label || 'ChatGPT'}`, kind: 'codex', account: `hub:${a.id}` })
+  }
+  return out
+}
+
+const AGENT_KEY = 'papaya.chat.lastAgent'
+
+/** The agent choice used last, if it is still offered; else the first. */
+export function lastAgent(choices, storage = globalThis.localStorage) {
+  let key = ''
+  try {
+    key = storage?.getItem(AGENT_KEY) || ''
+  } catch {}
+  return choices.find((c) => c.key === key) || choices[0]
+}
+
+export function rememberAgent(key, storage = globalThis.localStorage) {
+  try {
+    storage?.setItem(AGENT_KEY, key)
+  } catch {}
 }
 
 /**

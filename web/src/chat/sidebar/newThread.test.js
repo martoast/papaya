@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { requestBody, refusalWords, createThread, lastMachine, rememberMachine, machineChoices } from './newThread.js'
+import { requestBody, refusalWords, createThread, lastMachine, rememberMachine, machineChoices, agentChoices, lastAgent, rememberAgent } from './newThread.js'
 
 test('a chat starts at the home folder, the default model, Auto, no name: all of it changed in the chat', () => {
   assert.deepEqual(requestBody('hub'), { machine: 'hub', sshUser: '', cwd: '', agent: 'claude', name: '', model: 'default', permMode: 'auto' })
@@ -96,4 +96,27 @@ test('machines the operator has not allowed chat on are terminal only, last', ()
     { name: 'box', reason: '' },
     { name: 'nas', reason: 'terminal only' },
   ])
+})
+
+test('Codex on a team account: the request names the agent and the account', () => {
+  assert.deepEqual(requestBody('hub', { kind: 'codex', account: 'hub:acct_1', key: 'hub:acct_1' }),
+    { machine: 'hub', sshUser: '', cwd: '', agent: 'codex', name: '', model: 'default', permMode: 'auto', account: 'hub:acct_1' })
+})
+
+test('the agents offered: Claude first, then Codex on each signed-in team account; the last pick is kept', () => {
+  const accounts = [
+    { id: 'acct_1', driver: 'codex', label: 'ChatGPT (team)', state: 'ok' },
+    { id: 'acct_2', driver: 'codex', label: 'Old', state: 'needs_sign_in' },
+    { id: 'acct_3', driver: 'claude', label: 'Claude max', state: 'ok' },
+  ]
+  const choices = agentChoices(accounts)
+  assert.deepEqual(choices.map((c) => c.label), ['Claude', 'Codex · ChatGPT (team)'])
+  assert.deepEqual(agentChoices(undefined).map((c) => c.key), ['claude'])
+  const mem = new Map()
+  const storage = { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, v) }
+  assert.equal(lastAgent(choices, storage).key, 'claude')
+  rememberAgent('hub:acct_1', storage)
+  assert.equal(lastAgent(choices, storage).key, 'hub:acct_1')
+  rememberAgent('hub:gone', storage)
+  assert.equal(lastAgent(choices, storage).key, 'claude', 'an account no longer offered falls back to Claude')
 })
