@@ -422,20 +422,3 @@ func clip(s string, n int) string {
 	}
 	return s
 }
-
-// Provider is the Codex configuration that makes it use a token handed out
-// by a command instead of its own sign-in: the -c values, in order. command
-// and args run on the machine, as the agent's account, and must print the
-// access token. The provider id is stored in Codex's session files and must
-// not change, or a session cannot be resumed.
-func Provider(command string, args []string) []string {
-	cj, _ := json.Marshal(command)
-	aj, _ := json.Marshal(args)
-	return []string{
-		`model_provider="openai_token_sharing"`,
-		`model_providers.openai_token_sharing={name="OpenAI Token Sharing",base_url="` + Resource +
-			`",model_catalog_url="` + Resource + `/models",wire_api="responses",requires_openai_auth=false,supports_websockets=false,auth={command=` +
-			string(cj) + `,args=` + string(aj) + `,timeout_ms=80000,refresh_interval_ms=30000}}`,
-		"features.api_key_model_discovery=true",
-	}
-}

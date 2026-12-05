@@ -4,6 +4,7 @@
 package codex
 
 import (
+	"encoding/json"
 	"fmt"
 
 	"github.com/martoast/papaya/internal/agent"
@@ -89,10 +90,7 @@ func (Adapter) LaunchSpec(t agent.Thread, opt agent.LaunchOptions) (runner.Spec,
 		return runner.Spec{}, fmt.Errorf("codex: full access for thread %s needs explicit authorization", t.ID)
 	}
 	env := map[string]string{"CODEX_INTERNAL_ORIGINATOR_OVERRIDE": "Papaya"}
-	if t.Account != "" {
-		env["CODEX_HOME"] = t.Account
-	}
-	return runner.Spec{
+	spec := runner.Spec{
 		Thread:       t.ID,
 		Agent:        agent.KindCodex,
 		Argv:         []string{"codex", "app-server"},
@@ -100,7 +98,45 @@ func (Adapter) LaunchSpec(t agent.Thread, opt agent.LaunchOptions) (runner.Spec,
 		Env:          env,
 		UnsetEnv:     unsetEnv,
 		IdleCloseSec: runner.DefaultIdleCloseSec,
-	}, nil
+	}
+	switch _, hub := agent.HubAccountID(t.Account); {
+	case hub:
+		// A sign-in the hub holds: Codex runs in the thread's own private
+		// home (no auth.json, its own history) and asks the runner for a
+		// token with a command, whenever it wants one. The token never
+		// touches the machine's disk, the environment or the spec.
+		env["CODEX_HOME"] = runner.AgentHomePlaceholder
+		spec.Argv = append(spec.Argv, tokenProviderArgs(runner.RunnerPlaceholder, runner.CredSocketPlaceholder)...)
+		spec.CredSocket = true
+	case t.Account != "":
+		env["CODEX_HOME"] = t.Account
+	}
+	return spec, nil
+}
+
+// tokenProviderID is the model provider a hub-account thread runs with. Codex
+// writes it into its session files and needs it unchanged to resume one.
+const tokenProviderID = "openai_token_sharing"
+
+// tokenProviderArgs are the -c overrides that make Codex take its token from
+// `<runner> token <socket>` (a documented Codex setting: a model provider
+// whose auth is a command) against the OpenAI API, instead of from its own
+// ChatGPT sign-in. Codex runs the command about every 30 seconds.
+func tokenProviderArgs(runnerExe, socket string) []string {
+	cmd, _ := json.Marshal(runnerExe)
+	args, _ := json.Marshal([]string{"token", socket})
+	vals := []string{
+		`model_provider="` + tokenProviderID + `"`,
+		`model_providers.` + tokenProviderID + `={name="OpenAI Token Sharing",base_url="https://api.openai.com/v1",` +
+			`model_catalog_url="https://api.openai.com/v1/models",wire_api="responses",requires_openai_auth=false,` +
+			`supports_websockets=false,auth={command=` + string(cmd) + `,args=` + string(args) + `,timeout_ms=80000,refresh_interval_ms=30000}}`,
+		"features.api_key_model_discovery=true",
+	}
+	out := make([]string, 0, 2*len(vals))
+	for _, v := range vals {
+		out = append(out, "-c", v)
+	}
+	return out
 }
 
 // NewSession wraps one thread's stream.

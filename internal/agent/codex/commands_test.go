@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -930,5 +931,56 @@ func TestIgnoredLines(t *testing.T) {
 	}
 	if _, err := h.s.Apply(runner.Line{Seq: 999, Src: runner.SrcRunner, Line: json.RawMessage(`{"event":"start"}`)}); err != nil || h.s.proc != testProc {
 		t.Errorf("a runner record that names no process changed the session (%v)", err)
+	}
+}
+
+func TestLaunchSpecHubAccount(t *testing.T) {
+	th := agent.Thread{ID: "t_1", Cwd: "/work", PermMode: agent.ModeAuto, Account: agent.HubAccountPrefix + "acct_1"}
+	spec, err := Adapter{}.LaunchSpec(th, agent.LaunchOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !spec.CredSocket {
+		t.Fatal("a hub account must ask for a credential socket")
+	}
+	if spec.Env["CODEX_HOME"] != runner.AgentHomePlaceholder {
+		t.Fatalf("CODEX_HOME = %q: a hub account runs in the thread's private home", spec.Env["CODEX_HOME"])
+	}
+	for _, k := range []string{"OPENAI_API_KEY", "OPENAI_BASE_URL"} {
+		if !slices.Contains(spec.UnsetEnv, k) {
+			t.Errorf("%s is not unset: an ambient key would be used instead of the hub's", k)
+		}
+	}
+	argv := strings.Join(spec.Argv, "\x00")
+	for _, want := range []string{
+		"codex\x00app-server\x00-c\x00" + `model_provider="openai_token_sharing"`,
+		`auth={command="` + runner.RunnerPlaceholder + `",args=["token","` + runner.CredSocketPlaceholder + `"],`,
+		`requires_openai_auth=false`,
+		"-c\x00features.api_key_model_discovery=true",
+	} {
+		if !strings.Contains(argv, want) {
+			t.Errorf("argv lacks %q:\n%q", want, spec.Argv)
+		}
+	}
+	// Nothing secret is in the spec: the token arrives later, on its own.
+	b, _ := json.Marshal(spec)
+	if strings.Contains(strings.ToLower(string(b)), "token\":") {
+		t.Errorf("the spec looks like it carries a token: %s", b)
+	}
+
+	// The machine's own sign-in: no socket, no provider override.
+	for _, acct := range []string{"", "/home/dev/.codex-work"} {
+		th.Account = acct
+		spec, err := Adapter{}.LaunchSpec(th, agent.LaunchOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if spec.CredSocket || len(spec.Argv) != 2 || spec.Env["CODEX_HOME"] != acct {
+			t.Errorf("account %q: %+v", acct, spec)
+		}
+	}
+	// "hub:" alone names no account.
+	if _, ok := agent.HubAccountID(agent.HubAccountPrefix); ok {
+		t.Error(`"hub:" was taken for an account`)
 	}
 }

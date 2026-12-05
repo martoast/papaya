@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"github.com/martoast/papaya/internal/runner"
 )
@@ -302,4 +303,16 @@ type TurnEnd struct {
 	// Self: the turn ended is one the agent began by itself (AgentTurn). It
 	// ends the active run only when that run is the agent's own.
 	Self bool
+}
+
+// HubAccountPrefix marks a thread's Account that names a sign-in the hub
+// holds (internal/vault) rather than a folder of the machine's: "hub:" and
+// the vault's account id (docs/chat/19-providers.md, 19.13).
+const HubAccountPrefix = "hub:"
+
+// HubAccountID returns the vault account id a thread's Account names, and
+// whether it names one.
+func HubAccountID(account string) (string, bool) {
+	id, ok := strings.CutPrefix(account, HubAccountPrefix)
+	return id, ok && id != ""
 }

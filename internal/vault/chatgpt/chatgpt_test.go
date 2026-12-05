@@ -253,18 +253,12 @@ func TestRefreshOutcomes(t *testing.T) {
 	})
 }
 
-func TestRevokeAndProvider(t *testing.T) {
+func TestRevoke(t *testing.T) {
 	f, c := newFake(t)
 	if !c.Revoke(context.Background(), vault.Stored{ClientID: "oaiapp_abc", RefreshToken: "RT"}) {
 		t.Fatal("not confirmed")
 	}
 	if g := f.forms[0]; g.Get("token") != "RT" || g.Get("token_type_hint") != "refresh_token" || g.Get("client_id") != "oaiapp_abc" {
 		t.Errorf("form %v", g)
-	}
-	p := Provider("/home/dev/.papaya/bin/papaya-runner", []string{"token", "/run/user/1000/papaya/t_1.sock"})
-	if len(p) != 3 || p[0] != `model_provider="openai_token_sharing"` ||
-		!strings.Contains(p[1], `auth={command="/home/dev/.papaya/bin/papaya-runner",args=["token","/run/user/1000/papaya/t_1.sock"],`) ||
-		!strings.Contains(p[1], `requires_openai_auth=false`) {
-		t.Errorf("provider config: %q", p)
 	}
 }
