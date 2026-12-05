@@ -780,36 +780,63 @@ func TestCredSocketDirectoryChoice(t *testing.T) {
 	credTmpRoot = tmpRoot
 	t.Cleanup(func() { credTmpRoot = oldRoot })
 
-	// 1. A private XDG_RUNTIME_DIR is preferred.
+	// A state directory too deep for a socket path in itself.
+	deepOf := func(base string) string {
+		t.Helper()
+		deep := base
+		for len(deep) < credSunPathMax {
+			deep = filepath.Join(deep, strings.Repeat("d", 40))
+			require.NoError(t, os.Mkdir(deep, 0o700))
+		}
+		return deep
+	}
+
+	// 1. The thread's own state directory comes first, even with a private
+	// XDG_RUNTIME_DIR: it lives as long as the thread, /run/user may not.
 	xdg := shortDir(t)
 	t.Setenv("XDG_RUNTIME_DIR", xdg)
 	dir, _ := listen(threadDir)
-	require.Equal(t, filepath.Join(xdg, "papaya"), filepath.Dir(dir))
-	require.True(t, strings.HasPrefix(filepath.Base(dir), credThreadKey(threadDir)+"-"))
-	bi, err := os.Lstat(filepath.Join(xdg, "papaya"))
-	require.NoError(t, err)
-	require.Equal(t, fs.FileMode(0o700), bi.Mode().Perm())
+	require.Equal(t, threadDir, filepath.Dir(dir))
+	require.True(t, strings.HasPrefix(filepath.Base(dir), credThreadPrefix))
+	_, err := os.Lstat(filepath.Join(xdg, "papaya"))
+	require.ErrorIs(t, err, fs.ErrNotExist, "XDG_RUNTIME_DIR is not touched while the thread directory fits")
 	// A second one for the same thread is another directory.
 	dir2, _ := listen(threadDir)
 	require.NotEqual(t, dir, dir2)
-
-	// Another thread's directory in the same base.
-	_, otherThread := shortThreadDir(t)
-	otherDir, _ := listen(otherThread)
-	require.Equal(t, filepath.Join(xdg, "papaya"), filepath.Dir(otherDir))
-
-	// Leftovers of this thread are removed, the other thread's are not.
 	removeCredLeftovers(threadDir)
+	for _, d := range []string{dir, dir2} {
+		_, err = os.Lstat(d)
+		require.ErrorIs(t, err, fs.ErrNotExist)
+	}
+	entries, err := os.ReadDir(threadDir)
+	require.NoError(t, err)
+	require.Empty(t, entries)
+
+	// 2. A state directory too deep: a private XDG_RUNTIME_DIR is next.
+	deep := deepOf(threadDir)
+	dir, _ = listen(deep)
+	require.Equal(t, filepath.Join(xdg, "papaya"), filepath.Dir(dir))
+	require.True(t, strings.HasPrefix(filepath.Base(dir), credThreadKey(deep)+"-"))
+	bi, err := os.Lstat(filepath.Join(xdg, "papaya"))
+	require.NoError(t, err)
+	require.Equal(t, fs.FileMode(0o700), bi.Mode().Perm())
+	// Another deep thread's directory in the same base.
+	_, otherThread := shortThreadDir(t)
+	otherDeep := deepOf(otherThread)
+	otherDir, _ := listen(otherDeep)
+	require.Equal(t, filepath.Join(xdg, "papaya"), filepath.Dir(otherDir))
+	// Leftovers of this thread are removed, the other thread's are not.
+	removeCredLeftovers(deep)
 	_, err = os.Lstat(dir)
-	require.ErrorIs(t, err, fs.ErrNotExist)
-	_, err = os.Lstat(dir2)
 	require.ErrorIs(t, err, fs.ErrNotExist)
 	_, err = os.Lstat(otherDir)
 	require.NoError(t, err)
+	removeCredLeftovers(otherDeep)
 
-	// 2. An XDG_RUNTIME_DIR others can enter, a relative one, one that is a
-	// symlink, or a "papaya" in it that is not private: the thread's own
-	// state directory is used.
+	// 3. Too deep, and an XDG_RUNTIME_DIR others can enter, a relative one,
+	// one that is a symlink, a "papaya" in it that is not private, a missing
+	// or no XDG_RUNTIME_DIR: the short directory under the temporary folder,
+	// private to this account.
 	open := shortDir(t)
 	require.NoError(t, os.Chmod(open, 0o750))
 	linked := filepath.Join(shortDir(t), "l")
@@ -817,32 +844,17 @@ func TestCredSocketDirectoryChoice(t *testing.T) {
 	loose := shortDir(t)
 	require.NoError(t, os.Mkdir(filepath.Join(loose, "papaya"), 0o700))
 	require.NoError(t, os.Chmod(filepath.Join(loose, "papaya"), 0o755))
-	for _, v := range []string{open, "relative/dir", linked, loose, filepath.Join(xdg, "missing"), ""} {
-		t.Setenv("XDG_RUNTIME_DIR", v)
-		dir, _ := listen(threadDir)
-		require.Equal(t, threadDir, filepath.Dir(dir), "XDG_RUNTIME_DIR=%q", v)
-		require.True(t, strings.HasPrefix(filepath.Base(dir), credThreadPrefix))
-	}
-	removeCredLeftovers(threadDir)
-	entries, err := os.ReadDir(threadDir)
-	require.NoError(t, err)
-	require.Empty(t, entries)
-
-	// 3. A state directory too deep for a socket path: the short directory
-	// under the temporary folder, private to this account.
-	deep := threadDir
-	for len(deep) < credSunPathMax {
-		deep = filepath.Join(deep, strings.Repeat("d", 40))
-		require.NoError(t, os.Mkdir(deep, 0o700))
-	}
 	_, err = os.Lstat(uidDir(tmpRoot))
 	require.ErrorIs(t, err, fs.ErrNotExist, "the temporary folder is not touched while something else fits")
-	dir, _ = listen(deep)
-	require.Equal(t, uidDir(tmpRoot), filepath.Dir(dir))
-	require.True(t, strings.HasPrefix(filepath.Base(dir), credThreadKey(deep)+"-"))
-	removeCredLeftovers(deep)
-	_, err = os.Lstat(dir)
-	require.ErrorIs(t, err, fs.ErrNotExist)
+	for _, v := range []string{open, "relative/dir", linked, loose, filepath.Join(xdg, "missing"), ""} {
+		t.Setenv("XDG_RUNTIME_DIR", v)
+		dir, _ := listen(deep)
+		require.Equal(t, uidDir(tmpRoot), filepath.Dir(dir), "XDG_RUNTIME_DIR=%q", v)
+		require.True(t, strings.HasPrefix(filepath.Base(dir), credThreadKey(deep)+"-"))
+		removeCredLeftovers(deep)
+		_, err = os.Lstat(dir)
+		require.ErrorIs(t, err, fs.ErrNotExist)
+	}
 
 	// A temporary folder anyone can rename things in (writable, not sticky),
 	// or a papaya-<uid> in it that is not private, is never used.
