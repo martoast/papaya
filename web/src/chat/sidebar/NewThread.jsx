@@ -58,7 +58,7 @@ export async function startOn(machine, { create = createThread, storage = global
 }
 
 /** The team accounts the hub holds; none when it holds none or will not say. */
-async function fetchAccounts() {
+export async function fetchAccounts() {
   try {
     const res = await fetch('/api/chat/accounts', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
     if (!res.ok) return []

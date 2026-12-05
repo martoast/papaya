@@ -17,7 +17,8 @@ import { chatPage, prefetchThread } from './index.js'
 import { openThemeSheet } from './sheet/ThemeSheet.jsx'
 import * as threadCache from './threadCache.js'
 import { setForeground } from './foreground.js'
-import { NewThread, fetchHosts, startOn } from './sidebar/NewThread.jsx'
+import { NewThread, fetchAccounts, fetchHosts, startOn } from './sidebar/NewThread.jsx'
+import { agentChoices } from './sidebar/newThread.js'
 import { lastMachine, machineChoices } from './sidebar/newThread.js'
 import { tabIdFor, sessionFor, recallChatTabs, rememberChatTabs, recentThreads, recallSelected, rememberSelected, rememberThreadMachine, machineNameOf } from './liveState.js'
 import { PageSidebar } from './sidebar/PageSidebar.jsx'
@@ -429,14 +430,15 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
     })
 
   /**
-   * Starts a chat: with one machine a chat can start on, at once; otherwise
-   * the machine list in a sheet over the page. Resolves with the thread, or null.
+   * Starts a chat: with one machine a chat can start on and one agent, at
+   * once; otherwise the machines (and agents) in a sheet over the page.
+   * Resolves with the thread, or null.
    */
   async function newThread() {
-    const [hosts] = await Promise.all([fetchHosts().catch(() => null), shellReady()])
+    const [hosts, accounts] = await Promise.all([fetchHosts().catch(() => null), fetchAccounts(), shellReady()])
     const choices = machineChoices(page.store.selectShell().machines ?? [], hosts, lastMachine(storage))
     const usable = choices.filter((c) => !c.reason)
-    if (usable.length === 1) {
+    if (usable.length === 1 && agentChoices(accounts).length === 1) {
       try {
         const { thread, body } = await startOn(usable[0].name, { storage })
         openThread(thread, { machineName: body.machine })
