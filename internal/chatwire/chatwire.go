@@ -372,6 +372,10 @@ func Open(o Options) (*Chat, error) {
 				}
 			}
 		}
+		// One-tap sign-in on a configured machine over the hub's runner client.
+		acct.BeginMachineSignIn = func(ctx context.Context, target runner.Target) (httpapi.MachineSignInSession, error) {
+			return rc.BeginSignIn(ctx, target)
+		}
 	}
 
 	co := chatOptions(o, filepath.Join(root, "chat"), st, m, rc)

@@ -882,6 +882,8 @@ func (s *Server) chatRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/chat/machines/verify", s.chatOn(s.adminOnly(s.browserOnly(s.verifyMachinesRoute))))
 	mux.HandleFunc("GET /api/chat/accounts", s.chatOn(s.chatAdminOnly(s.listAccounts)))
 	mux.HandleFunc("POST /api/chat/accounts/signin", s.chatOn(s.chatAdminOnly(s.chatBrowserOnly(s.startSignIn))))
+	mux.HandleFunc("GET /api/chat/accounts/signin/{attempt}", s.chatOn(s.chatAdminOnly(s.pollSignIn)))
+	mux.HandleFunc("DELETE /api/chat/accounts/signin/{attempt}", s.chatOn(s.chatAdminOnly(s.chatBrowserOnly(s.cancelSignIn))))
 	mux.HandleFunc("POST /api/chat/accounts/signin/{attempt}", s.chatOn(s.chatAdminOnly(s.chatBrowserOnly(s.finishSignIn))))
 	mux.HandleFunc("PUT /api/chat/accounts/{id}/machines/{machine}", s.chatOn(s.chatAdminOnly(s.chatBrowserOnly(s.setAccountGrant(true)))))
 	mux.HandleFunc("DELETE /api/chat/accounts/{id}/machines/{machine}", s.chatOn(s.chatAdminOnly(s.chatBrowserOnly(s.setAccountGrant(false)))))

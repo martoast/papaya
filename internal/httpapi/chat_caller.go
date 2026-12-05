@@ -38,8 +38,9 @@ const sessionCookie = "papaya_chat_session"
 // connFacts are the facts about a connection that cannot change while it is
 // open: who the tailnet says is calling, from which node.
 type connFacts struct {
-	login  string
-	member bool // the middleware matched a team member, not an admin
+	login    string
+	member   bool // the middleware matched a team member, not an admin
+	operator bool // local hub operator over the private operator.sock
 	// node is the tailnet's stable id for the calling node (WhoIs); "" when
 	// unknown. Names are never used to recognise a node: they can collide
 	// across tailnets and be aliased.
@@ -720,7 +721,10 @@ const (
 // logged: the change itself is already made.
 func (c *Chat) audit(ctx context.Context, f connFacts, action, target string, version int64) {
 	role := "admin"
-	if f.member {
+	switch {
+	case f.operator:
+		role = "operator"
+	case f.member:
 		role = "member"
 	}
 	e := store.AuditEntry{At: c.now().UnixMilli(), Actor: f.login, Role: role, Action: action, Target: target, Outcome: "ok", Policy: version, Node: f.node}

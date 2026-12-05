@@ -24,9 +24,10 @@ type callSite struct {
 	File string
 	Line int
 	Expr string
-	// FirstArg is the call's first argument when it is a string literal, with
-	// its quotes; empty otherwise.
-	FirstArg string
+	// FirstArg and SecondArg are the call's first two arguments when they are
+	// string literals, with their quotes; empty otherwise.
+	FirstArg  string
+	SecondArg string
 }
 
 // findCalls walks the production source and reports every selector call whose
@@ -89,6 +90,11 @@ func findCalls(t *testing.T, names ...string) []callSite {
 				if len(call.Args) > 0 {
 					if lit, ok := call.Args[0].(*ast.BasicLit); ok && lit.Kind == token.STRING {
 						site.FirstArg = lit.Value
+					}
+				}
+				if len(call.Args) > 1 {
+					if lit, ok := call.Args[1].(*ast.BasicLit); ok && lit.Kind == token.STRING {
+						site.SecondArg = lit.Value
 					}
 				}
 				found = append(found, site)
@@ -154,7 +160,7 @@ func TestArchNoParseMultipartForm(t *testing.T) {
 // code would expose the terminal to the LAN.
 func TestArchNoNetListen(t *testing.T) {
 	for _, c := range findCalls(t, "Listen", "ListenAndServe", "ListenAndServeTLS", "ListenPacket") {
-		if runnerUnixSocket(c) {
+		if runnerUnixSocket(c) || runnerSignInLoopback(c) || operatorUnixSocket(c) {
 			continue
 		}
 		require.NotContainsf(t, c.Expr, "net.",
@@ -165,6 +171,18 @@ func TestArchNoNetListen(t *testing.T) {
 			"%s:%d calls %s; serve on the tsnet listener instead",
 			c.File, c.Line, c.Expr)
 	}
+}
+
+// runnerSignInLoopback is the one-shot OAuth callback listener in
+// papaya-runner signin: strictly IPv4 loopback 127.0.0.1:0, never LAN.
+func runnerSignInLoopback(c callSite) bool {
+	return c.File == "cmd/papaya-runner/signin.go" && c.Expr == "net.Listen" && c.FirstArg == `"tcp4"` && c.SecondArg == `"127.0.0.1:0"`
+}
+
+// operatorUnixSocket is the private 0600 Unix domain socket on the hub host
+// for local operator CLI commands (`papaya accounts ...`), never TCP/LAN.
+func operatorUnixSocket(c callSite) bool {
+	return c.File == "cmd/papaya/accounts.go" && c.Expr == "net.Listen" && c.FirstArg == `"unix"`
 }
 
 // runnerUnixSocket is the one listener allowed outside the tsnet node: the

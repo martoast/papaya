@@ -11,11 +11,13 @@ import {
   changeNotice,
   chatMachines,
   countdown,
+  defaultSignInMachine,
   expired,
   labelProblem,
   machineToggles,
   providerName,
   remaining,
+  signInMachines,
   stateBadge,
   stoppingWords,
 } from './model.js'
@@ -41,11 +43,14 @@ function fakeFetch(answers) {
 }
 
 test('every route, with its method, path and body; ids and machine names are escaped', async () => {
-  const f = fakeFetch(Array.from({ length: 7 }, () => ({ status: 200, body: {} })))
+  const f = fakeFetch(Array.from({ length: 10 }, () => ({ status: 200, body: {} })))
   const api = createAccountsApi(f.fetch)
   await api.list()
   await api.machines()
   await api.startSignIn('ChatGPT')
+  await api.startSignIn('ChatGPT', 'ariosto')
+  await api.pollSignIn('a/1')
+  await api.cancelSignIn('a/1')
   await api.finishSignIn('a/1', 'http://127.0.0.1:1455/auth/callback?code=c')
   await api.grant('acc 1', 'mac mini')
   await api.revoke('acc1', 'omarchy2')
@@ -54,6 +59,9 @@ test('every route, with its method, path and body; ids and machine names are esc
     ['GET', '/api/chat/accounts', undefined],
     ['GET', '/api/chat/machines', undefined],
     ['POST', '/api/chat/accounts/signin', { driver: 'codex', label: 'ChatGPT' }],
+    ['POST', '/api/chat/accounts/signin', { driver: 'codex', label: 'ChatGPT', machine: 'ariosto' }],
+    ['GET', '/api/chat/accounts/signin/a%2F1', undefined],
+    ['DELETE', '/api/chat/accounts/signin/a%2F1', undefined],
     ['POST', '/api/chat/accounts/signin/a%2F1', { address: 'http://127.0.0.1:1455/auth/callback?code=c' }],
     ['PUT', '/api/chat/accounts/acc%201/machines/mac%20mini', undefined],
     ['DELETE', '/api/chat/accounts/acc1/machines/omarchy2', undefined],
@@ -154,6 +162,15 @@ test('the machine switches: one per chat machine, on when granted; none on for a
     machines.map((n) => [n, n !== 'mini']))
   assert.deepEqual(chatMachines(null), [])
   assert.deepEqual(chatMachines({ configured: 'x' }), [])
+  assert.deepEqual(
+    signInMachines({ configured: [{ name: 'mini', chat: 'not_allowed' }, { name: 'hp', chat: 'allowed' }, { name: 'omarchy2', chat: 'allowed' }] }),
+    ['hp', 'omarchy2', 'mini'],
+  )
+  assert.deepEqual(signInMachines(null), [])
+  assert.equal(defaultSignInMachine(['hp', 'omarchy2', 'ariosto'], { currentMachine: 'ariosto', lastMachine: 'hp' }), 'ariosto')
+  assert.equal(defaultSignInMachine(['hp', 'omarchy2'], { currentMachine: 'phone', lastMachine: 'omarchy2' }), 'omarchy2')
+  assert.equal(defaultSignInMachine(['hp', 'omarchy2'], {}), 'hp')
+  assert.equal(defaultSignInMachine([], { currentMachine: 'hp' }), '')
 })
 
 test('what a row says: provider, identity and plan when present, last used as a relative time', () => {

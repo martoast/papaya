@@ -49,6 +49,33 @@ export function chatMachines(view) {
 }
 
 /**
+ * Configured machines that can run a one-tap sign-in, chat-allowed first,
+ * then any other configured machine.
+ */
+export function signInMachines(view) {
+  const list = Array.isArray(view?.configured) ? view.configured : []
+  const allowed = []
+  const other = []
+  for (const m of list) {
+    if (!m || typeof m.name !== 'string' || !m.name) continue
+    if (m.chat === 'allowed') allowed.push(m.name)
+    else other.push(m.name)
+  }
+  return [...allowed, ...other]
+}
+
+/**
+ * Best guess for which machine to open the sign-in browser on:
+ * the machine the person is currently on (if it is a team machine),
+ * else the last machine used, else the first available machine.
+ */
+export function defaultSignInMachine(machines = [], { currentMachine = '', lastMachine = '' } = {}) {
+  if (currentMachine && machines.includes(currentMachine)) return currentMachine
+  if (lastMachine && machines.includes(lastMachine)) return lastMachine
+  return machines[0] || ''
+}
+
+/**
  * One switch per chat machine, on when the account is granted there. A grant
  * on a machine chat is no longer allowed on keeps its switch (on), so it can
  * still be taken away; it is never offered once it is off.

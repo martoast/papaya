@@ -120,10 +120,24 @@ func token(n int) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
-// Begin starts a sign-in.
+// Begin starts a sign-in on a random ephemeral loopback port.
 func (c *Client) Begin() (Attempt, error) {
+	var pb [2]byte
+	if _, err := rand.Read(pb[:]); err != nil {
+		return Attempt{}, err
+	}
+	// Nothing listens there: the address only has to come back unchanged.
+	port := 49152 + (int(pb[0])<<8|int(pb[1]))%16384
+	return c.BeginOnPort(port)
+}
+
+// BeginOnPort starts a sign-in whose redirect_uri targets 127.0.0.1:port.
+func (c *Client) BeginOnPort(port int) (Attempt, error) {
 	if c.HostID == "" || c.AgentName == "" {
 		return Attempt{}, errors.New("chatgpt: the client needs a host id and an agent name")
+	}
+	if port < 1024 || port > 65535 {
+		return Attempt{}, errors.New("chatgpt: invalid callback port")
 	}
 	state, err := token(32)
 	if err != nil {
@@ -134,12 +148,6 @@ func (c *Client) Begin() (Attempt, error) {
 	if err != nil {
 		return Attempt{}, err
 	}
-	var pb [2]byte
-	if _, err := rand.Read(pb[:]); err != nil {
-		return Attempt{}, err
-	}
-	// Nothing listens there: the address only has to come back unchanged.
-	port := 49152 + (int(pb[0])<<8|int(pb[1]))%16384
 	a := Attempt{
 		Redirect: fmt.Sprintf("http://127.0.0.1:%d/auth/callback", port),
 		State:    state, Nonce: nonce, Verifier: verifier, StartedAt: c.Now(),

@@ -48,6 +48,9 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "chat-thread" {
 		os.Exit(threadCommand(os.Args[2:], os.Stdout, os.Stderr))
 	}
+	if len(os.Args) > 1 && os.Args[1] == "accounts" {
+		os.Exit(accountsCommand(os.Args[2:], os.Stdout, os.Stderr))
+	}
 	var (
 		addr        = flag.String("addr", ":80", "tailnet listen address")
 		verbose     = flag.Bool("verbose", false, "log verbose tailscale backend output")
@@ -319,11 +322,19 @@ func run(addr string, verbose bool) error {
 	// stops accepting first (srv.Shutdown below), then chat closes its
 	// sockets, its thread manager (agents keep running on their machines)
 	// and its store.
-	_, closeChat, err := enableChat(ctx, cfg, api, store, owner, pool)
+	chatEnabled, closeChat, err := enableChat(ctx, cfg, api, store, owner, pool)
 	if err != nil {
 		return err
 	}
 	defer closeChat()
+	if chatEnabled != nil {
+		closeOp, err := startOperatorSocket(cfg.StateDir, api)
+		if err != nil {
+			log.Printf("WARNING: operator socket not started: %v", err)
+		} else {
+			defer closeOp()
+		}
+	}
 
 	// The listener is the tsnet one, never net.Listen. This is what keeps the
 	// terminal off the host's LAN.

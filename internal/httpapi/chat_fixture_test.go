@@ -619,6 +619,15 @@ func (f *chatFix) server(id ident) *httptest.Server {
 	return s
 }
 
+func (f *chatFix) operatorServer() *httptest.Server {
+	api := httpapi.NewWithTranscriber(nil, nil, nil, nil, f.opts.transcriber, httpapi.Options{Hostname: "papaya", DefaultSSHUser: "dev", StaticHosts: f.opts.staticHosts})
+	api.EnableSetup(httpapi.SetupDeps{Store: f.settings, PublicKey: "ssh-ed25519 AAAAtest papaya"})
+	api.EnableChat(f.chat)
+	s := httptest.NewServer(api.OperatorHandler())
+	f.t.Cleanup(s.Close)
+	return s
+}
+
 // call makes one request as id. A request that changes something carries
 // the page's Origin, as a browser would; cookie is a session token or "".
 func (f *chatFix) call(id ident, method, path string, body any, cookie string) (int, []byte, *http.Response) {

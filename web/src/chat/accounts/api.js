@@ -47,12 +47,17 @@ export function createAccountsApi(fetchImpl = (...a) => globalThis.fetch(...a)) 
   const account = (id) => `/api/chat/accounts/${encodeURIComponent(id)}`
   const grant = (id, machine) => `${account(id)}/machines/${encodeURIComponent(machine)}`
   return {
-    /** {accounts: [Account], signIn: boolean} */
+    /** {accounts: [Account], signIn: boolean, machineSignIn?: boolean} */
     list: () => call(fetchImpl, 'GET', '/api/chat/accounts'),
     /** The chat machine settings: {configured: [{name, chat}]}. */
     machines: () => call(fetchImpl, 'GET', '/api/chat/machines'),
-    /** {attempt, url, expiresAt} */
-    startSignIn: (label) => call(fetchImpl, 'POST', '/api/chat/accounts/signin', { driver: 'codex', label }),
+    /** {attempt, mode, machine?, url?, expiresAt} */
+    startSignIn: (label, machine = '') =>
+      call(fetchImpl, 'POST', '/api/chat/accounts/signin', machine ? { driver: 'codex', label, machine } : { driver: 'codex', label }),
+    /** {status: 'waiting'|'done'|'failed'|'expired', machine?, account?, error?} */
+    pollSignIn: (attempt) => call(fetchImpl, 'GET', `/api/chat/accounts/signin/${encodeURIComponent(attempt)}`),
+    /** Cancel a waiting sign-in and close any remote loopback listener. */
+    cancelSignIn: (attempt) => call(fetchImpl, 'DELETE', `/api/chat/accounts/signin/${encodeURIComponent(attempt)}`),
     /** The new Account. An attempt is spent by one try, whatever comes of it. */
     finishSignIn: (attempt, address) => call(fetchImpl, 'POST', `/api/chat/accounts/signin/${encodeURIComponent(attempt)}`, { address }),
     /** {accounts, stopping, note} */
