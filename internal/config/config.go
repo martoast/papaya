@@ -144,6 +144,10 @@ type Config struct {
 	// agent as well as Claude Code (docs/chat/19-providers.md). Off until
 	// the pilot is accepted.
 	ChatCodex bool
+	// ChatAccounts is PAPAYA_CHAT_ACCOUNTS: the hub holds provider sign-ins
+	// for every machine (docs/chat/19-providers.md, 19.13). Single-person
+	// pilot only.
+	ChatAccounts bool
 }
 
 // ChatPilotSinglePerson is the single-person pilot of chat.
@@ -290,6 +294,9 @@ func loadFrom(get func(string) string) (*Config, error) {
 		bind(err)
 	}
 	if c.ChatCodex, err = envBool(get, "PAPAYA_CHAT_CODEX", false); err != nil {
+		bind(err)
+	}
+	if c.ChatAccounts, err = envBool(get, "PAPAYA_CHAT_ACCOUNTS", false); err != nil {
 		bind(err)
 	}
 	if raw := strings.TrimSpace(get("PAPAYA_CHAT_DELETE")); raw != "" {

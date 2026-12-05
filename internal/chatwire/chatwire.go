@@ -14,11 +14,15 @@ package chatwire
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"net/http"
+	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -35,6 +39,8 @@ import (
 	"github.com/martoast/papaya/internal/sshx"
 	"github.com/martoast/papaya/internal/store"
 	"github.com/martoast/papaya/internal/threads"
+	"github.com/martoast/papaya/internal/vault"
+	"github.com/martoast/papaya/internal/vault/chatgpt"
 	"github.com/martoast/papaya/internal/version"
 )
 
@@ -85,6 +91,10 @@ type Options struct {
 	// Codex is PAPAYA_CHAT_CODEX (config.Config.ChatCodex): the Codex agent
 	// kind is offered beside Claude Code.
 	Codex bool
+	// Accounts is PAPAYA_CHAT_ACCOUNTS (config.Config.ChatAccounts): the hub
+	// holds provider sign-ins in <StateDir>/vault. Only in the single-person
+	// pilot; ignored otherwise.
+	Accounts bool
 
 	// Identify identifies machines (httpapi.ChatOptions.Identify). Nil takes
 	// the tailnet node of the Server chat is enabled on.
@@ -121,6 +131,8 @@ type Chat struct {
 	Store   *store.SQLite
 	Manager *threads.Manager
 	Runner  *runner.SSHClient
+	// Vault holds the provider sign-ins, when they are on (Options.Accounts).
+	Vault *vault.Vault
 
 	closeOnce sync.Once
 	closeErr  error
@@ -321,13 +333,38 @@ func Open(o Options) (*Chat, error) {
 		Attachments: managerAttach,
 	})
 
+	// The provider sign-ins live beside the chat state, not inside it: the
+	// chat directory is what gets copied and exported.
+	var vlt *vault.Vault
+	var acct *httpapi.AccountOptions
+	if o.Accounts && o.Pilot == config.ChatPilotSinglePerson {
+		vdir := filepath.Join(root, "vault")
+		vlt, err = vault.Open(vdir, vault.Options{Now: func() int64 { return o.Now().UnixMilli() }})
+		if err == nil {
+			var host string
+			if host, err = hostID(vdir); err == nil {
+				acct = &httpapi.AccountOptions{Vault: vlt, ChatGPT: &chatgpt.Client{
+					HTTP: &http.Client{Timeout: 30 * time.Second}, Endpoints: chatgpt.Default, Now: o.Now,
+					HostID: host, AgentName: "Papaya",
+				}}
+			}
+		}
+		if err != nil {
+			if vlt != nil {
+				vlt.Close()
+			}
+			st.Close()
+			return nil, fmt.Errorf("chat: provider accounts: %w", err)
+		}
+	}
 	co := chatOptions(o, filepath.Join(root, "chat"), st, m, rc)
+	co.ProviderAccounts = acct
 	if o.Codex {
 		co.Agents = []string{agent.KindClaude, agent.KindCodex}
 	}
 	co.Attachments = dir
 	c = httpapi.NewChat(co)
-	return &Chat{Chat: c, Store: st, Manager: m, Runner: rc}, nil
+	return &Chat{Chat: c, Store: st, Manager: m, Runner: rc, Vault: vlt}, nil
 }
 
 // chatOptions are the hub's chat options: the real account resolver and the
@@ -387,6 +424,27 @@ func (w *Chat) Close() error {
 		err := w.Chat.Close()
 		w.Manager.Close()
 		w.closeErr = errors.Join(err, w.Store.Close())
+		if w.Vault != nil {
+			w.closeErr = errors.Join(w.closeErr, w.Vault.Close())
+		}
 	})
 	return w.closeErr
+}
+
+// hostID is this hub's stable identity towards a sign-in provider: a random
+// UUID kept beside the vault. Not a secret.
+func hostID(dir string) (string, error) {
+	p := filepath.Join(dir, "host-id")
+	if b, err := os.ReadFile(p); err == nil {
+		if id := strings.TrimSpace(string(b)); len(id) == 36 {
+			return id, nil
+		}
+	}
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	b[6], b[8] = b[6]&0x0f|0x40, b[8]&0x3f|0x80
+	id := fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+	return id, os.WriteFile(p, []byte(id+"\n"), 0o600)
 }
