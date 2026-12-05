@@ -356,3 +356,47 @@ Each step ends with tests that pass and something that can be shown.
 5. Where the secret enters the launch: in the spec's environment (kind 2) it
    is in the agent's process environment, readable by the account's other
    processes on that machine. Acceptable for a single-person pilot?
+
+## 19.12 After the review (2026-12-05)
+
+The reviewer's rulings are in `reviews/providers-design-c8c406f.md` (branch
+`chat-qa`). Where they differ from the sections above, they win. In short:
+
+| Ruling | What changed |
+|---|---|
+| One app-server per thread: accepted | As designed. Native history and resume stay bound to the same owner, account, machine, OS account and provider home: no shared-history shortcut between accounts (19.7) and no resume across accounts (19.8). A handoff must show what leaves the first account and ask. |
+| **Start-up in stages** (blocking) | `Initialize` writes the handshake alone. Only when the process has answered it does the manager call `agent.SessionStager.OpenSession`, which writes `initialized` and `thread/start` or `thread/resume`, in the same commit as the answer. A start-up that fails ends the waiting run and retires the process. |
+| **A downgrade must be proven before any input** (blocking) | No live mode switch for Codex. A chat's mode is fixed when it starts; `thread.set` of the mode is refused for such a kind, and it is never started in full access. The answer to `thread/start` carries the effective approval policy, reviewer and sandbox: the session is open only when they are exactly what was asked for. |
+| Model and effort | Pinned to each run when it starts (`agent.TurnInput.Model`, `.Effort`) and sent with its `turn/start`. No carrier request: the extra-field trick of 19.3 is not used. |
+| Approvals | One-shot only: allow, deny, cancel. Never `acceptForSession`, never a policy amendment. A server request of an unknown kind is never allowed. The request id keeps its JSON type. |
+| Declared capabilities | Interrupt and resume. Images, questions, steering, MCP, subagents, plans: off until each is exercised on the version that offers it. |
+| **Hub-held credentials: held** | Neither kind 2 nor kind 3 of 19.7 is built. No secret in a launch environment or a stored launch spec; no copying of a CLI's OAuth state. A separate threat model and protocol come first. Until then: the machine's own sign-in only (kind 1). |
+
+Because a turn's line is stored before the session id exists, the line names
+the session by `agent.SessionPlaceholder`; the sender holds the row until the
+running process reports its session open (`agent.SessionOpener`) and puts the
+id in at the moment of the write, after checking it cannot change the line.
+
+### What each mode really does (recorded, Codex 0.160.1, macOS)
+
+Three tasks per mode, every approval declined
+(`internal/agent/codex/testdata/mode-*.ndjson`):
+
+| Mode sent | A file in the chat's folder | A command that needs the network | Approvals asked |
+|---|---|---|---|
+| supervised (`untrusted`, `readOnly`) | asked, declined, not written | asked, declined, not run | one per command |
+| accept-edits (`on-request`, `workspaceWrite`) | written | ran, got nothing: the sandbox has no network | none |
+| auto (`on-request`, `auto_review`, `workspaceWrite`) | written | ran, got nothing | none |
+
+- The effective settings in the `thread/start` answer matched what was asked
+  in all nine runs.
+- `workspaceWrite` also lets the agent write under the temporary directory
+  (`excludeTmpdirEnvVar: false`): a write to another folder under it
+  succeeded without a question. "Outside the folder" was therefore not really
+  tested, and neither was the automatic reviewer: no run reached it.
+- So in chat a Codex in auto is sandboxed and has **no network**, unlike
+  `codex --yolo` in a terminal. Giving it the network
+  (`sandboxPolicy.networkAccess: true`) is a decision for the owner and the
+  reviewer, not a default.
+- Not yet recorded: Linux (another sandbox), 0.174, a true write outside the
+  writable roots, the automatic reviewer deciding.
