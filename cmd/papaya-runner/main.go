@@ -49,7 +49,7 @@ func main() {
 
 func runCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: papaya-runner [--state-dir DIR] <start|attach|list|stop|remove|fetch|mcp|resolve|probe|version> [flags]")
+		return errors.New("usage: papaya-runner [--state-dir DIR] <start|attach|list|stop|remove|fetch|mcp|token|resolve|probe|version> [flags]")
 	}
 
 	stateDir := defaultStateDir()
@@ -92,6 +92,8 @@ func runCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		return cmdFetch(rest, stdout)
 	case "mcp":
 		return cmdMCP(stateDir, rest, stdin, stdout)
+	case "token":
+		return cmdToken(rest, stdout)
 	case "resolve":
 		return cmdResolve(rest, stdout)
 	case "probe":
@@ -413,6 +415,7 @@ func attachStopped(dir, threadID string, after int64, stdout io.Writer) error {
 		LogID:     logID,
 		ProcSeq:   0,
 		ResumeSeq: resumeSeq,
+		Caps:      runnerCaps(),
 	}); err != nil {
 		return err
 	}

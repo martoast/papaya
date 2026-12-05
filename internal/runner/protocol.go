@@ -94,6 +94,11 @@ type Spec struct {
 	UnsetEnv     []string          `json:"unsetEnv,omitempty"`
 	IdleCloseSec int               `json:"idleCloseSec,omitempty"`
 	Scope        *ScopeSpec        `json:"scope,omitempty"`
+	// CredSocket asks the runner to make a private credential socket for
+	// this process before it starts and to replace CredSocketPlaceholder and
+	// RunnerPlaceholder in Argv (cred.go). Old runners ignore it: the hub
+	// must check the hello's Caps for CapCred before it relies on it.
+	CredSocket bool `json:"credSocket,omitempty"`
 }
 
 // Line is one record in events.<firstSeq>.ndjson and in "line" frames.
@@ -162,6 +167,9 @@ type RunnerFrame struct {
 	// adapter ignores lines of a process whose start it never saw, so resuming
 	// in the middle of an ended process would lose its result or its exit.
 	ResumeSeq int64 `json:"resumeSeq,omitempty"`
+	// hello only. Caps lists what this runner can do beyond the base
+	// contract (CapCred). Old runners send none.
+	Caps []string `json:"caps,omitempty"`
 
 	// line / synced / ack
 	Seq  int64           `json:"seq,omitempty"`
@@ -192,7 +200,7 @@ type RunnerFrame struct {
 
 // HubFrame is a message sent from the hub to papaya-runner over attach stdin.
 type HubFrame struct {
-	Kind string `json:"k"` // "attach" | "write" | "idle_ok" | "tail" | "untail" | "mcp_result" | "stop" | "ping"
+	Kind string `json:"k"` // "attach" | "write" | "idle_ok" | "tail" | "untail" | "mcp_result" | "cred" | "stop" | "ping"
 
 	// attach
 	Gen int64 `json:"gen,omitempty"`
@@ -214,7 +222,10 @@ type HubFrame struct {
 	Path string `json:"path,omitempty"`
 	From int64  `json:"from,omitempty"`
 
-	// mcp_result (ID matches the mcp_call)
+	// mcp_result (ID matches the mcp_call).
+	// cred: Payload is a CredPayload for the running process Proc; the
+	// runner answers with an ack or an err naming ID. A cred frame, its
+	// payload and the token in it are never logged, on either side (cred.go).
 	Payload json.RawMessage `json:"payload,omitempty"`
 
 	// stop

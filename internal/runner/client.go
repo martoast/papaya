@@ -1295,7 +1295,8 @@ type writeAck struct {
 type pendingReq struct {
 	ch           chan writeAck
 	isStop       bool
-	expectedProc string // for process-qualified Stop, reply Proc must match
+	isCred       bool   // SetCredential: acked without a sequence, like a stop
+	expectedProc string // for process-qualified Stop and for SetCredential, reply Proc must match
 }
 
 type sshConn struct {
@@ -1388,10 +1389,14 @@ func (c *sshConn) readLoop(r *bufio.Reader) {
 			if ok {
 				delete(c.pending, f.ID)
 				if f.Kind == "ack" {
-					if pw.isStop {
+					if pw.isStop || pw.isCred {
 						if pw.expectedProc != "" && f.Proc != pw.expectedProc {
+							what := "stop"
+							if pw.isCred {
+								what = "cred"
+							}
 							outcome = writeAck{
-								err: fmt.Errorf("%w: stop ack proc %q != requested %q", ErrStaleProcess, f.Proc, pw.expectedProc),
+								err: fmt.Errorf("%w: %s ack proc %q != requested %q", ErrStaleProcess, what, f.Proc, pw.expectedProc),
 							}
 						} else {
 							outcome = writeAck{seq: f.Seq}
@@ -1410,8 +1415,8 @@ func (c *sshConn) readLoop(r *bufio.Reader) {
 						outcome = writeAck{seq: f.Seq}
 					}
 				} else {
-					mapped, unknown := mapRunnerRequestError(f.Msg, !pw.isStop)
-					if unknown && !pw.isStop && c.quarantined != nil {
+					mapped, unknown := mapRunnerRequestError(f.Msg, !pw.isStop && !pw.isCred)
+					if unknown && !pw.isStop && !pw.isCred && c.quarantined != nil {
 						c.quarantined[f.ID] = struct{}{}
 					}
 					outcome = writeAck{err: mapped, unknown: unknown}
@@ -1477,6 +1482,12 @@ func (c *sshConn) sendHubFrame(ctx context.Context, f HubFrame) (handedOff bool,
 		return false, err
 	}
 	raw = append(raw, '\n')
+	if f.Kind == "cred" {
+		// The encoded frame carries a token: it is wiped once the write has
+		// returned (every path below waits for the write before returning).
+		// The frame is never traced or logged here.
+		defer clear(raw)
+	}
 
 	// Wait for the send slot without blocking past ctx or Close.
 	select {
@@ -1716,6 +1727,8 @@ func mapRunnerError(msg string) error {
 		return ErrClosing
 	case strings.Contains(msg, ErrStopped.Error()):
 		return ErrStopped
+	case strings.Contains(msg, ErrCredRefused.Error()):
+		return fmt.Errorf("%w%s", ErrCredRefused, strings.TrimPrefix(msg, ErrCredRefused.Error()))
 	case strings.Contains(msg, ErrUninspectable.Error()):
 		return fmt.Errorf("%w: %s", ErrUninspectable, strings.TrimPrefix(msg, ErrUninspectable.Error()+": "))
 	case strings.Contains(msg, ErrNotFound.Error()):

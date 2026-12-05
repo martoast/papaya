@@ -109,6 +109,9 @@ func removeThreadState(stateDir, threadID string) error {
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
+	// A credential-socket directory a dead runner left outside the thread's
+	// own directory goes too (cred.go).
+	removeCredLeftovers(dir)
 	if err := os.RemoveAll(dir); err != nil {
 		return fmt.Errorf("%w: remove %s: %v", errRemoveRefused, dir, err)
 	}

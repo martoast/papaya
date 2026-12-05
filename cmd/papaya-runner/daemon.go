@@ -202,6 +202,7 @@ type daemonConfig struct {
 	maxSubBytes       int
 	subWriteTimeout   time.Duration
 	groupDrainTimeout time.Duration
+	credReqTimeout    time.Duration // credential socket: time allowed for the request line (default 2 s)
 	clk               clock
 	readyNotify       func(Meta)
 
@@ -223,6 +224,10 @@ type daemon struct {
 
 	cmd   *exec.Cmd
 	stdin *deadlinePipe
+
+	// cred is the credential socket and the one credential held for this
+	// process (cred.go); nil when the spec did not ask for it.
+	cred *credServer
 
 	// T4: per-process random token for `papaya-runner mcp --thread <id>` on runner.sock.
 	mcpToken   string
@@ -328,6 +333,10 @@ func runDaemon(cfg daemonConfig) error {
 		_ = lockFile.Close()
 	}()
 
+	// Under the lock no other runner of this thread lives: whatever
+	// credential-socket directory is left is a dead runner's.
+	removeCredLeftovers(cfg.threadDir)
+
 	evLog, err := OpenEventLog(cfg.threadDir, cfg.maxSegmentBytes)
 	if err != nil {
 		return err
@@ -394,12 +403,36 @@ func runDaemon(cfg daemonConfig) error {
 		return err
 	}
 
+	// The credential socket exists before the agent does, and its path and
+	// the runner's own go into the agent's arguments (cred.go). Neither the
+	// arguments nor the socket path are logged: the start record names the
+	// executable only.
+	argv := cfg.spec.Argv
+	var credSrv *credServer
+	if cfg.spec.CredSocket {
+		runnerExe, err := runnerExecutable()
+		if err != nil {
+			return fmt.Errorf("credential socket: cannot find the runner's own path: %w", err)
+		}
+		credSrv, err = startCredServer(cfg.threadDir, cfg.clk, cfg.credReqTimeout)
+		if err != nil {
+			return err
+		}
+		// Runs on every way out: when the process has exited, and when the
+		// runner fails before or after starting it.
+		defer credSrv.close()
+		argv, err = substituteCredArgv(argv, credSrv.path, runnerExe)
+		if err != nil {
+			return fmt.Errorf("credential socket: %w", err)
+		}
+	}
+
 	stdinRead, stdinWrite, err := newAgentStdinPipe()
 	if err != nil {
 		return err
 	}
 
-	cmd := exec.Command(exe, cfg.spec.Argv[1:]...)
+	cmd := exec.Command(exe, argv[1:]...)
 	if cfg.spec.Cwd != "" {
 		cmd.Dir = cfg.spec.Cwd
 	}
@@ -465,6 +498,7 @@ func runDaemon(cfg daemonConfig) error {
 		stderr:       stderrWriter,
 		cmd:          cmd,
 		stdin:        stdinWrite,
+		cred:         credSrv,
 		mcpToken:     mcpToken,
 		mcpSem:       make(chan struct{}, maxMCPInFlight),
 		mcpPending:   make(map[string]*mcpWaiter),
@@ -514,6 +548,12 @@ func runDaemon(cfg daemonConfig) error {
 	}
 
 	stdinWrite.Close()
+	// The process this credential was for is gone: the token is wiped and
+	// the socket and its directory removed now, before waiting for whatever
+	// the process left behind in its group.
+	if credSrv != nil {
+		credSrv.close()
+	}
 	d.failAllPendingMCP("agent process exited")
 
 	// B2 BLOCKING 2: wait until the entire agent process group has drained
@@ -998,6 +1038,7 @@ func (d *daemon) handleAttach(conn net.Conn, r *bufio.Reader, hello sockHello) {
 		LogID:     logID,
 		ProcSeq:   procSeq,
 		ResumeSeq: resumeSeq,
+		Caps:      runnerCaps(),
 	}); err != nil {
 		return
 	}
@@ -1076,6 +1117,9 @@ func (d *daemon) handleAttach(conn net.Conn, r *bufio.Reader, hello sockHello) {
 		}
 		var hf runner.HubFrame
 		if err := json.Unmarshal(raw, &hf); err != nil {
+			// It may have been a damaged cred frame.
+			wipe(raw)
+			wipe(hf.Payload)
 			_ = sendNow(runner.RunnerFrame{Kind: "err", Msg: "invalid hub frame"})
 			continue
 		}
@@ -1092,6 +1136,20 @@ func (d *daemon) handleAttach(conn net.Conn, r *bufio.Reader, hello sockHello) {
 				continue
 			}
 			d.resolveMCPFrom(sub, hf.ID, hf.Payload)
+		case "cred":
+			// Never logged, never echoed: the frame's bytes are wiped as
+			// soon as it is applied, and the answer names only its id.
+			currentProc, err := d.handleCred(sub, hf)
+			wipe(hf.Payload)
+			wipe(raw)
+			if hf.ID == "" {
+				continue
+			}
+			if err != nil {
+				_ = sendNow(runner.RunnerFrame{Kind: "err", ID: hf.ID, Proc: currentProc, Msg: err.Error()})
+				continue
+			}
+			_ = sendNow(runner.RunnerFrame{Kind: "ack", ID: hf.ID, Proc: currentProc})
 		case "stop":
 			currentProc, err := d.requestStopFrom(sub, hf.Force, hf.Proc, "")
 			if hf.ID == "" {
