@@ -485,6 +485,19 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
       if (text.includes('\n') || inner > lh * 1.5) setExpanded(true)
     }
   }, [text])
+  // Files the page hands over (upload.js: a paste outside the text box, a drop
+  // beside the chat, the attach button) are attachments too.
+  useEffect(() => {
+    const host = root.current?.closest('.chat-host')
+    if (!host) return
+    const take = (e) => {
+      if (!can('attachments') || !e.detail?.files?.length) return
+      e.detail.taken = true
+      addFiles(e.detail.files)
+    }
+    host.addEventListener('papaya:chat-files', take)
+    return () => host.removeEventListener('papaya:chat-files', take)
+  }, [threadId, caps?.attachments])
   // Files dropped anywhere on the chat are attachments (T3), when the hub takes them.
   useEffect(() => {
     const chat = root.current?.closest('.chat')
