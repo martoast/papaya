@@ -330,26 +330,30 @@ func credThreadKey(threadDir string) string {
 // credential socket may go under. Each is, once ready, owned by this account
 // with no access for anyone else:
 //
-//  1. $XDG_RUNTIME_DIR/papaya, when XDG_RUNTIME_DIR is an absolute path to a
+//  1. the thread's own state directory (0700, checked at start). It is tried
+//     first because it lives as long as the thread: $XDG_RUNTIME_DIR
+//     (/run/user/<uid>) is removed when the account's last login session
+//     ends unless lingering is on, and the runner outlives the SSH session
+//     that started it, so a socket there can vanish under a running agent and
+//     break "the runner keeps answering until the token expires";
+//  2. $XDG_RUNTIME_DIR/papaya, when XDG_RUNTIME_DIR is an absolute path to a
 //     real directory of this account with no group or other access (tmpfs:
-//     nothing of it outlives a reboot);
-//  2. the thread's own state directory (0700, checked at start);
-//  3. <credTmpRoot>/papaya-<uid>, for a state directory too deep for a
-//     socket path: only when the temporary folder is root's or this
-//     account's and, if others can write to it, sticky, so nobody else can
-//     rename or replace our 0700 directory in it.
+//     nothing of it outlives a reboot), for a state directory too deep for a
+//     socket path;
+//  3. <credTmpRoot>/papaya-<uid>, same reason: only when the temporary folder
+//     is root's or this account's and, if others can write to it, sticky, so
+//     nobody else can rename or replace our 0700 directory in it.
 //
 // Nothing is made here: ready does that, for the one base that is used.
 func credBases(threadDir string) []credBase {
 	key := credThreadKey(threadDir) + "-"
-	var out []credBase
+	out := []credBase{{dir: threadDir, prefix: credThreadPrefix, own: true}}
 	if xdg := os.Getenv("XDG_RUNTIME_DIR"); xdg != "" && filepath.IsAbs(xdg) {
 		xdg = filepath.Clean(xdg)
 		if info, err := os.Lstat(xdg); err == nil && info.IsDir() && ownedByUs(info) && info.Mode().Perm()&0o077 == 0 {
 			out = append(out, credBase{dir: filepath.Join(xdg, "papaya"), prefix: key})
 		}
 	}
-	out = append(out, credBase{dir: threadDir, prefix: credThreadPrefix, own: true})
 	if root, err := filepath.EvalSymlinks(credTmpRoot); err == nil && sharedTmpUsable(root) {
 		out = append(out, credBase{dir: filepath.Join(root, "papaya-"+strconv.Itoa(os.Geteuid())), prefix: key})
 	}
