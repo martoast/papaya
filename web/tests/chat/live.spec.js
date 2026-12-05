@@ -207,7 +207,7 @@ test.describe('phone', () => {
   })
 })
 
-test('in the chat: rename from the title (the sidebar follows), the folder in the header, Full access asks for Confirm it is you in place', async ({ page }) => {
+test('in the chat: rename from the title (the sidebar follows), the folder in the header; in Auto there is no permission picker', async ({ page }) => {
   const hub = await liveHub(page, { hello: { ...HELLO, approveHere: false, approval: 'confirm' } })
   await page.goto('/')
   await newChat(page).click()
@@ -223,16 +223,9 @@ test('in the chat: rename from the title (the sidebar follows), the folder in th
   await expect(row(page, 'Deploy check')).toBeVisible()
   expect(hub.commands.filter((c) => c.type === 'thread.set').map(({ clientId, ...c }) => c)).toEqual([{ type: 'thread.set', threadId: 't_new1', name: 'Deploy check' }])
 
-  const mode = view.locator('.chat-pick-mode')
-  await expect(mode.locator('option[value="full"]')).toHaveText('Full access · needs Confirm it is you')
-  await mode.selectOption('full')
-  await expect(view.locator('.chat-full-need')).toContainText('Full access needs this device to approve.')
-  await expect(mode).toHaveValue('auto')
+  // A new chat is in Auto: no permission picker to look at.
+  await expect(view.locator('.chat-pick-mode')).toHaveCount(0)
   expect(hub.commands.filter((c) => c.type === 'thread.set' && c.permMode)).toEqual([])
-  await view.locator('.chat-full-need').getByRole('button', { name: 'Confirm it is you' }).click()
-  await expect(mode).toHaveValue('full')
-  expect(hub.sessions).toBe(1)
-  expect(hub.commands.filter((c) => c.type === 'thread.set' && c.permMode).map((c) => c.permMode)).toEqual(['full'])
 })
 
 test('Confirm it is you with chat on: the page socket reconnects and its hello turns approving on here', async ({ page }) => {

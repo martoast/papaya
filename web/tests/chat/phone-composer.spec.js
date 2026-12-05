@@ -9,7 +9,8 @@ import { liveHub, threadOf, HELLO } from './live-hub.js'
 
 const DIR = process.env.EVIDENCE_DIR || 'test-results/phone-composer'
 const LONG = 'Please look through the deploy scripts in this folder, tell me which ones still point at the old server, and suggest the smallest change that moves each of them to the new one without touching the database settings. '.repeat(2)
-const threads = () => [{ ...threadOf({ id: 't_a', name: 'Deploy', machine: 'node:a', cwd: '/home/dev/projects/site', model: 'claude-opus-5-5' }), machineName: 'devbox' }]
+// A chat is in Auto unless a test asks otherwise; the permission control exists only outside Auto.
+const threads = (permMode = 'auto') => [{ ...threadOf({ id: 't_a', name: 'Deploy', machine: 'node:a', cwd: '/home/dev/projects/site', model: 'claude-opus-5-5', permMode }), machineName: 'devbox' }]
 
 function measure(page) {
   return page.evaluate(() => {
@@ -32,10 +33,10 @@ function measure(page) {
   })
 }
 
-async function openChat(page, hello = HELLO) {
+async function openChat(page, hello = HELLO, permMode = 'auto') {
   await page.goto('/healthz')
   await page.evaluate(() => localStorage.clear())
-  await liveHub(page, { threads: threads(), hello })
+  await liveHub(page, { threads: threads(permMode), hello })
   await page.goto('/')
   await page.locator('.ph-row', { hasText: 'Deploy' }).tap()
   await expect(page.locator('.chat-host[data-active="true"] [data-composer]')).toBeVisible()
@@ -82,7 +83,7 @@ test.describe('phone settings sheet', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
 
   test('the model control opens the chat settings: models grouped by provider, the mode with its marking; two taps to change the mode', async ({ page }) => {
-    await openChat(page, { ...HELLO, approveHere: false, approval: 'enrol' })
+    await openChat(page, { ...HELLO, approveHere: false, approval: 'enrol' }, 'supervised')
     await page.locator('.chat-host[data-active="true"] .chat-model-btn').tap()
     const sheet = page.getByRole('dialog', { name: 'Chat settings' })
     await expect(sheet).toBeVisible()
@@ -102,7 +103,7 @@ test.describe('phone settings sheet', () => {
 test('desktop: the model and the mode sit at the left, right after +; nothing centred', async ({ page }) => {
   await page.goto('/healthz')
   await page.evaluate(() => localStorage.clear())
-  await liveHub(page, { threads: threads() })
+  await liveHub(page, { threads: threads('supervised') })
   await page.goto('/')
   await page.locator('#side .nav-card', { hasText: 'Deploy' }).click()
   const view = page.locator('.chat-host[data-active="true"]')
@@ -114,4 +115,16 @@ test('desktop: the model and the mode sit at the left, right after +; nothing ce
   expect(mode.x).toBeGreaterThan(model.x)
   expect(mode.x + mode.width).toBeLessThan(form.x + form.width / 2 + 40)
   await expect(view.locator('.chat-model-btn')).toBeHidden()
+})
+
+test('a chat in Auto has no permission control: none beside the model on desktop, none in the phone sheet', async ({ page }) => {
+  await page.goto('/healthz')
+  await page.evaluate(() => localStorage.clear())
+  await liveHub(page, { threads: threads() })
+  await page.goto('/')
+  await page.locator('#side .nav-card', { hasText: 'Deploy' }).click()
+  const view = page.locator('.chat-host[data-active="true"]')
+  await expect(view.locator('.chat-pick-model-wrap')).toBeVisible()
+  await expect(view.locator('.chat-pick-mode-wrap')).toHaveCount(0)
+  await expect(view.getByRole('radiogroup', { name: 'Permission mode' })).toHaveCount(0)
 })

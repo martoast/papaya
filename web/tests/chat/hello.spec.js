@@ -59,3 +59,11 @@ test('after "confirm it is you": the socket is closed and reopened, and the new 
   await expect.poll(subs).toBe(before + 1)
   await expect(banner(page).getByRole('button', { name: 'Allow' })).toBeEnabled()
 })
+
+test('a chat in Auto shows no permission picker; a chat in another mode shows it, so it can be put back', async ({ page }) => {
+  await open(page, '14-undisclosed-thinking')
+  await expect(page.locator('.chat-pick-model')).toBeVisible()
+  await expect(page.locator('.chat-pick-mode')).toHaveCount(0)
+  await open(page, '01-plain-answer')
+  await expect(page.locator('.chat-pick-mode')).toHaveValue('supervised')
+})

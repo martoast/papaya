@@ -123,6 +123,15 @@ export function permModes(can, current) {
   return PERM_MODES.filter(([v]) => v !== 'plan' || can('planMode') || current === 'plan')
 }
 
+/**
+ * Whether a chat shows a permission picker at all. Every chat starts in Auto
+ * and Auto needs no control: the picker appears only on a chat that is in
+ * another mode, so the mode is never hidden and can be put back to Auto.
+ */
+export function showsPermPicker(mode) {
+  return typeof mode === 'string' && mode !== '' && mode !== 'auto'
+}
+
 // The picker lists the model aliases the hub's hello offers. "Default"
 // clears the choice (11.4: never sent as a model id); the thread's own model
 // is kept in the list so the picker can show it.
@@ -785,6 +794,10 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
   const live = online && !closed // controls that send commands
   const model = picking.model ?? thread?.model ?? ''
   const permMode = picking.permMode ?? thread?.permMode ?? 'supervised'
+  // A chat that has just closed has no thread record any more: what it showed stays, disabled.
+  const modePickerWas = useRef(false)
+  if (thread) modePickerWas.current = showsPermPicker(thread.permMode)
+  const modePicker = modePickerWas.current
   const groups = modelGroups(caps?.models ?? [], thread?.model ?? '', caps?.providers ?? null)
   const provider = currentProvider(caps?.models ?? [], model, caps?.providers ?? null)
   const modelLabel = model && model !== 'default' ? groups.flatMap((g) => g.models).find((m) => m.id === model)?.label || modelName(model) : 'Default'
@@ -968,22 +981,24 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
               </select>
               {thread?.effort ? <span class="chat-meta">· {label(thread.effort)}</span> : null}
             </label>
-            <label class="chat-pick chat-pick-mode-wrap">
-              <span class="chat-sr">Permission mode</span>
-              <select
-                class="chat-pick-mode"
-                value={permMode}
-                disabled={!live || picking.permMode !== undefined}
-                data-tip="Permission mode"
-                onChange={(e) => pickMode(e.currentTarget.value)}
-              >
-                {permModes(can, thread?.permMode).map(([v, label]) => (
-                  <option key={v} value={v}>
-                    {v === 'full' && !approvingHere ? `${label} · ${FULL_NEEDS[caps?.approval] ?? FULL_NEEDS.other_device}` : label}
-                  </option>
-                ))}
-              </select>
-            </label>
+            {modePicker ? (
+              <label class="chat-pick chat-pick-mode-wrap">
+                <span class="chat-sr">Permission mode</span>
+                <select
+                  class="chat-pick-mode"
+                  value={permMode}
+                  disabled={!live || picking.permMode !== undefined}
+                  data-tip="Permission mode"
+                  onChange={(e) => pickMode(e.currentTarget.value)}
+                >
+                  {permModes(can, thread?.permMode).map(([v, label]) => (
+                    <option key={v} value={v}>
+                      {v === 'full' && !approvingHere ? `${label} · ${FULL_NEEDS[caps?.approval] ?? FULL_NEEDS.other_device}` : label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
           </span>
           <span class="chat-composer-right">
             <VoiceButton
@@ -1097,31 +1112,35 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
                     </ul>
                   </section>
                 ))}
-                <h3 class="chat-settings-label">Permissions</h3>
-                <ul class="chat-settings-list" role="radiogroup" aria-label="Permission mode">
-                  {permModes(can, thread?.permMode).map(([v, name]) => (
-                    <li key={v}>
-                      <button
-                        type="button"
-                        role="radio"
-                        aria-checked={permMode === v ? 'true' : 'false'}
-                        class="chat-settings-row"
-                        disabled={picking.permMode !== undefined}
-                        onClick={() => {
-                          pickMode(v)
-                          // Full access that this device cannot approve: the composer says what is needed.
-                          if (v === 'full' && !approvingHere) setSettingsOpen(false)
-                        }}
-                      >
-                        <span>
-                          {name}
-                          {v === 'full' && !approvingHere ? <span class="chat-settings-need"> · {FULL_NEEDS[caps?.approval] ?? FULL_NEEDS.other_device}</span> : null}
-                        </span>
-                        {permMode === v ? <span class="chat-settings-check" aria-hidden="true">✓</span> : null}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
+                {modePicker ? (
+                  <>
+                    <h3 class="chat-settings-label">Permissions</h3>
+                    <ul class="chat-settings-list" role="radiogroup" aria-label="Permission mode">
+                      {permModes(can, thread?.permMode).map(([v, name]) => (
+                        <li key={v}>
+                          <button
+                            type="button"
+                            role="radio"
+                            aria-checked={permMode === v ? 'true' : 'false'}
+                            class="chat-settings-row"
+                            disabled={picking.permMode !== undefined}
+                            onClick={() => {
+                              pickMode(v)
+                              // Full access that this device cannot approve: the composer says what is needed.
+                              if (v === 'full' && !approvingHere) setSettingsOpen(false)
+                            }}
+                          >
+                            <span>
+                              {name}
+                              {v === 'full' && !approvingHere ? <span class="chat-settings-need"> · {FULL_NEEDS[caps?.approval] ?? FULL_NEEDS.other_device}</span> : null}
+                            </span>
+                            {permMode === v ? <span class="chat-settings-check" aria-hidden="true">✓</span> : null}
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                ) : null}
                 <ul class="chat-settings-list chat-settings-more">
                   <li>
                     <button
