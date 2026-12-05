@@ -1,0 +1,358 @@
+# 19. Other providers in chat: Codex, Gemini, and one place for sign-ins
+
+The owner's request (2026-12-05): chat only offers Claude. The machines also
+have Codex (OpenAI) and Antigravity / Gemini (Google) installed and signed
+in, and in a terminal they already work (`codex --yolo`,
+`agy --dangerously-skip-permissions`). Chat must offer them too, with "very
+clean and elegant model and account auth storage for different accounts and
+providers", studied from T3 Code. A second request the same day: keep one
+store of sign-ins on the hub so each machine does not need its own.
+
+This document says what was verified, what Papaya builds, and in what order.
+[11](11-accounts-models.md) stays the plan for accounts and the picker; this
+one makes it concrete for drivers other than Claude and changes the parts
+noted in 19.9.
+
+Sources:
+
+- **Codex, live**: `codex app-server` 0.160.1 on a signed-in macOS machine,
+  driven from a script on 2026-12-05: handshake, account, models, limits, a
+  plain turn, a command approval. Recordings become the adapter's fixtures.
+- **Codex, schema**: `codex app-server generate-json-schema` from 0.174.0
+  (110 client requests, 10 server requests, 87 notifications).
+- **T3 Code** at its main of 2026-12-05, read by a sub-agent; file references
+  were not re-checked by a second reader.
+
+## 19.1 What is there today
+
+- `agent.Adapter` and `agent.Session` are the only seam; `claude.Adapter` is
+  the only implementation. `agent.KindCodex` and `runner.Spec.Agent` already
+  name Codex. `createThread` refuses any agent but `claude`.
+- The hello carries one hub-wide `models` list of four Claude aliases.
+- The page already groups models by provider and reads an optional
+  `providers` list (`composer/modelGroups.js`): nothing sends it.
+- The runner finds an agent executable by a fixed search and a
+  trusted-executable rule (`cmd/papaya-runner/resolve.go`); readiness asks the
+  same code.
+
+## 19.2 Three things kept apart (T3's rule, kept)
+
+| Thing | What it is | In Papaya |
+|---|---|---|
+| **Driver** | the integration for one kind of agent | `claude`, `codex`, `antigravity`; one Go package each under `internal/agent/` |
+| **Account** | one sign-in for a driver | a record on the hub: id, driver, label, colour, where its credential lives |
+| **Selection** | what a chat runs on | `{account, model, effort}` on the thread and on each run |
+
+"Route by provider instance, not driver kind. Session state, catalogs, and
+credentials belong to a provider instance so two accounts on the same driver
+cannot share mutable state. Strip ambient credentials the instance did not
+configure." (T3, `docs/internals/03_providers.md`.)
+
+A thread has one driver for its whole life. Changing the model inside the
+driver is a setting; changing the driver is a new native session with a
+handoff (19.8).
+
+## 19.3 Codex on the wire (verified)
+
+Start: `codex app-server`, speaking newline-delimited JSON on stdin and
+stdout. Frames are JSON-RPC without the `jsonrpc` field: a request is
+`{id, method, params}`, a notification `{method, params}`, a response
+`{id, result}` or `{id, error: {code, message}}`. Ids may be strings. The
+server also sends requests, which the client must answer.
+
+This is the same shape of pipe the runner already carries for Claude, so the
+runner needs no change: one `codex app-server` per thread, started by the
+thread's runner. (T3 shares one app-server per account between threads.
+Papaya keeps one per thread: the runner, its log, idle close and ownership
+rules all stay per thread, and a thread's process holds no other thread's
+state.)
+
+| Step | Line | Verified |
+|---|---|---|
+| Handshake | `initialize {clientInfo:{name,title,version}}` → `{userAgent, codexHome, platformOs}`; then the notification `initialized` | live |
+| Who is signed in | `account/read` → `{account: {type:"chatgpt", email, planType} \| {type:"apiKey"} \| null, requiresOpenaiAuth}` | live |
+| Models | `model/list` → `[{id, displayName, isDefault, hidden, defaultReasoningEffort, supportedReasoningEfforts[]}]`, paged by `nextCursor` | live |
+| Limits | `account/rateLimits/read` → `{rateLimits:{primary:{usedPercent, windowDurationMins, resetsAt}, secondary}}` | live |
+| New session | `thread/start {cwd, model?, approvalPolicy, sandbox}` → `{thread:{id}, model, ...}` | live |
+| Resume | `thread/resume {threadId, cwd, ...}`; an archived thread needs `thread/unarchive` first | schema, T3 |
+| A message | `turn/start {threadId, input:[{type:"text",text}], clientUserMessageId?, model?, effort?, approvalPolicy?, sandboxPolicy?}` → `{turn:{id}}` | live |
+| Into a running turn | `turn/steer {threadId, expectedTurnId, input}` | schema |
+| Stop | `turn/interrupt {threadId, turnId}` | schema, T3 |
+| Text | `item/started {item:{type:"agentMessage", id}}`, `item/agentMessage/delta {itemId, delta}`, `item/completed {item:{text}}` | live |
+| A command | `item/started {item:{type:"commandExecution", id, command, cwd}}`, `item/commandExecution/outputDelta`, `item/completed {item:{aggregatedOutput, exitCode, durationMs}}` | live |
+| Approval | server request `item/commandExecution/requestApproval {itemId, command, cwd, availableDecisions}` answered `{decision:"accept"\|"acceptForSession"\|"decline"\|"cancel"}`; `item/fileChange/requestApproval` the same; then `serverRequest/resolved` | live (command) |
+| A question | server request `item/tool/requestUserInput {questions}` answered `{answers:{<id>:{answers:[...]}}}` | schema, T3 |
+| Usage | `thread/tokenUsage/updated {tokenUsage:{last, total, modelContextWindow}}` | live |
+| End | `turn/completed {turn:{id, status:"completed"\|"interrupted"\|"failed", error}}` | live |
+| Failure | `error {error:{message}, willRetry}`: only `willRetry:false` ends the turn | schema, T3 |
+
+Rules taken from T3's code, each one a bug they met:
+
+- Always send an effort with a turn: "Without an explicit effort Codex falls
+  back to config.toml, which may name one the model rejects."
+- `never` as the approval policy "also rejects browser and app access prompts
+  before the client sees them": full access uses the granular policy instead.
+- "The outcome of an unanswered request is unknown, so it fails rather than
+  retries."
+- Gate Stop on the turn-started signal: a cancel before the provider has
+  registered the prompt can be ignored.
+- Every way a turn ends must settle its open tool calls and requests.
+
+### Permission modes
+
+T3: "Never emulate missing permission modes. Expose only modes the provider
+enforces natively." Codex enforces these itself:
+
+| Papaya | approvalPolicy | reviewer | sandboxPolicy |
+|---|---|---|---|
+| supervised | `untrusted` | `user` | `readOnly` |
+| accept-edits | `on-request` | `user` | `workspaceWrite` |
+| auto | `on-request` | `auto_review` | `workspaceWrite` |
+| full | `{granular:{mcp_elicitations:true, rules:false, sandbox_approval:false}}` | `user` | `dangerFullAccess` |
+
+Full access keeps Papaya's own rule: only after the hub has checked that the
+thread's owner may run it there (`LaunchOptions.AllowFullAccess`).
+
+### How it fits `agent.Session`
+
+- `Initialize(id)` writes three lines: `initialize` (id), `initialized`, and
+  `thread/start` or `thread/resume` (ids derived from `id`, so a retry is the
+  same writes). The control outcome for `id` is reported when the thread
+  answer arrives, with the native session id in a `ThreadDelta`. Until then no
+  turn is written.
+- Codex mints the native session id. `Adapter.NewSessionID` returns `""` for
+  Codex and the thread manager must accept that (today it assumes the hub
+  mints it).
+- `StartTurn` writes `turn/start` with the message id as the JSON-RPC id and
+  as `clientUserMessageId`; the turn is open when its answer or
+  `turn/started` comes back through `Apply`.
+- `SetModel` and `SetPermissionMode` take effect on the next `turn/start`
+  (T3: `apply_on_next_turn`). Each must still write a line and be confirmed
+  through `Apply`, because the manager waits for the confirmation. Open
+  question for the build: which request carries it (T3 uses
+  `thread/settings/update`, which the 0.174 schema lists only as a
+  notification; to be settled against a recording, 19.10).
+- `Respond` writes the JSON-RPC result for the stored server request. The
+  request's identity is the stored id and the process, as for Claude: Codex's
+  own request ids start at 0 in every process.
+- `Interrupt` writes `turn/interrupt` with the open turn's id.
+
+Capabilities declared for Codex at first: interrupt, resume, images,
+questions, live model and mode switch. Not declared until built and proven:
+steer, documents, subagents, plans, MCP.
+
+## 19.4 Antigravity and Gemini (from T3, not yet verified here)
+
+- `agy acp` is an Agent Client Protocol server: JSON-RPC 2.0 over stdio,
+  `initialize`, `authenticate`, `session/new`, `session/resume`,
+  `session/prompt`, `session/cancel`, `session/set_config_option`; streaming
+  through `session/update`; approvals through `session/request_permission`.
+  One process per session. `agy` 1.5.22 is on the hub box; its `acp`
+  subcommand is there.
+- Models and the thinking level are config options the session advertises,
+  not a list that can be read without a session.
+- "The probe must not spawn. The agent is a PyInstaller one-file bundle that
+  unpacks about 1 GB per launch." So for Antigravity the readiness check
+  reports installed and its version; signed-in is unknown until a chat runs.
+- Gemini CLI has no driver of its own in T3: it is one more ACP agent.
+
+One ACP driver in Papaya then serves Antigravity, Gemini CLI and any other
+ACP agent. It is the second driver to build, after Codex.
+
+## 19.5 What a machine has: detection
+
+Per machine and driver, three questions, cheapest first:
+
+1. **Installed?** The runner's `resolve` for the driver's executable name
+   (`codex`, `agy`, `gemini`), with the same search and the same trusted-
+   executable rule as for `claude`. No shell, no rc file.
+2. **Version?** From the handshake where one is cheap (Codex: the `userAgent`
+   of `initialize`); otherwise `--version`. Below the driver's minimum the
+   provider shows "Update needed" and cannot be picked.
+3. **Signed in, as whom, with which models?** A passive probe: start the
+   agent, handshake, read, close. Codex: `initialize`, `account/read`,
+   `model/list`, `account/rateLimits/read`; no thread is started, so no MCP
+   server, hook or login flow runs. Claude: as in 11.3. Antigravity: not
+   probed (19.4).
+
+When: on connecting to a machine, when the picker or the accounts page opens
+and the last answer is older than 5 minutes, and on an explicit refresh. One
+failed probe keeps the last good answer and marks it stale.
+
+The probe runs through the runner (`papaya-runner probe --driver codex`), so
+it is the account's own process on that machine, found by the same rule that
+will launch it.
+
+## 19.6 What the page is told
+
+The hello's `models` (hub-wide names) is replaced by providers per machine:
+
+```json
+"providers": [
+  {"machine": "node:workstation", "driver": "codex", "account": "codex",
+   "label": "Codex", "state": "ready",
+   "version": "0.174.0",
+   "who": {"kind": "chatgpt", "email": "a…@example.com", "plan": "plus"},
+   "models": [
+     {"id": "gpt-x", "label": "GPT-X", "isDefault": true,
+      "efforts": ["low", "medium", "high"], "defaultEffort": "medium"}
+   ],
+   "limits": {"primary": {"usedPercent": 12, "resetsAt": 1799091359}},
+   "checkedAt": 1796499357830}
+]
+```
+
+`state`: `ready` | `sign_in` | `not_installed` | `update_needed` |
+`unknown` | `unreachable`. The email is masked on the hub. `default` stays a
+sentinel that is never sent to a provider.
+
+The old `models` field stays for one release with the Claude aliases, so an
+older page keeps working.
+
+## 19.7 Accounts and the one store of sign-ins
+
+### What T3 does
+
+- A sign-in belongs to an account, never to the driver. Two Codex accounts on
+  one machine are two `CODEX_HOME`s; T3's "shadow home" symlinks everything
+  except `auth.json` so both see the same history.
+- Its own secret store is files of mode 600 in a directory of mode 700,
+  written atomically, **not encrypted**; the browser only ever sees
+  `{redacted: true}`.
+- For ChatGPT sign-ins it owns the tokens itself: its own OAuth flow, and a
+  "token broker" (a private socket) that Codex asks for the current access
+  token. One lock makes token rotation atomic "across servers sharing a secret
+  store". The reason is real: a refresh token is used once. Two copies of one
+  sign-in that both refresh break each other.
+
+### What Papaya builds
+
+An account record on the hub:
+
+```
+id          slug, unique per owner            codex-personal
+driver      claude | codex | antigravity
+label       "Personal"
+color
+credential  where the sign-in comes from: see below
+machines    which machines may use it ("all my machines" is a choice, not the default)
+```
+
+Three kinds of credential, in the order they are built:
+
+1. **The machine's own sign-in** (`credential: machine`). What exists today
+   for Claude: the CLI on that machine is signed in, Papaya stores nothing.
+   Every installed and signed-in CLI appears as such an account without setup.
+   This is all the first release needs.
+2. **A secret the hub holds and hands to the launch** (`credential: hub`).
+   For credentials that do not rotate:
+   - Claude: the token from `claude setup-token`, passed as
+     `CLAUDE_CODE_OAUTH_TOKEN`.
+   - Codex: an API key, given with `account/login/start {type:"apiKey"}`
+     on the app-server's own stdin after `initialize`.
+   - Gemini / Antigravity: an API key in `GEMINI_API_KEY`.
+   The secret is stored on the hub only, mode 600, outside the settings file,
+   and reaches a machine inside the launch spec, marked so the runner keeps it
+   out of its log (the redaction the runner already has for attachments and
+   MCP headers). The machine holds it in the agent's memory, never in a file.
+3. **A rotating sign-in the hub owns** (`credential: hub-session`). For a
+   ChatGPT subscription, which is what the owner's machines use. Codex has
+   this built in: `account/login/start {type:"chatgptAuthTokens",
+   accessToken, chatgptAccountId, chatgptPlanType}` makes the client the
+   owner of the tokens, and when the access token nears its end the
+   app-server asks the client with the server request
+   `account/chatgptAuthTokens/refresh`. So the hub keeps the one refresh
+   token, refreshes in one place, and answers every machine's app-server from
+   it. No machine holds a refresh token, and two machines cannot break each
+   other's sign-in. The owner signs in once: **Sign in** opens a terminal on
+   the hub's own machine with a `CODEX_HOME` that belongs to that account and
+   runs `codex login`; the hub takes the tokens from that home and from then
+   on is the only reader and writer of it.
+   Google sign-ins for Antigravity have no such hook known yet: until one is
+   found they stay per machine (kind 1) or use an API key (kind 2).
+
+### What this costs, said plainly
+
+- A sign-in on the hub can be used from every machine the account is allowed
+  on. A machine that is taken over can then use the account while it runs an
+  agent, as it can today with its own sign-in. It cannot take the refresh
+  token (kind 3) but it does hold a short-lived access token, or the whole
+  secret (kind 2). Hence `machines` on the account, off by default for a new
+  machine.
+- The hub becomes the place where all sign-ins sit, unencrypted on disk like
+  T3's. Its state directory is already what holds every chat and the device
+  enrolments; this adds to what a copy of that directory is worth.
+- A provider may limit how many places one subscription runs at once. That is
+  the provider's rule for the account and Papaya does not work around it.
+
+Kinds 2 and 3 are authority-bearing and are not built before the reviewer has
+accepted this section.
+
+## 19.8 Choosing and switching
+
+- **New chat**: machine first, as today; the model control lists that
+  machine's ready providers and their models, grouped by provider. The driver
+  of the chosen model becomes the thread's driver. Last used selection per
+  machine is remembered; with nothing remembered, Claude's default.
+- **Same driver, other model or effort**: applied to the next message, in the
+  same native session. No restart.
+- **Same driver, other account**: restart and resume when both accounts see
+  the same history (Codex accounts that share a home); otherwise as below.
+- **Other driver**: the conversation cannot be resumed there. Offered as
+  "Continue with …": a new native session whose first message carries a
+  handoff. T3's budget and order are taken as they are: 16,000 tokens (4 bytes
+  a token), filled in this order: the last user message, the last answer, the
+  first user message, the newest tool item, then the conversation newest
+  first; a command's output is cut to its last 2,000 characters; file changes
+  are paths only; what was left out is listed by id. The timeline shows a
+  divider: "Context handed off from Claude".
+  Built after Codex works on its own.
+- A row that cannot be chosen says why: "Sign in on this machine", "Not
+  installed", "Update needed".
+
+## 19.9 What changes in earlier documents
+
+- 11.2: an account is not tied to a machine. `machine` becomes `machines`,
+  and the credential kinds of 19.7 replace `homeDir` + `env[]` as the way a
+  sign-in is described. (`homeDir` stays as an advanced field for kind 1.)
+- 11.3: the probe is per driver (19.5); Antigravity is not probed.
+- 11.4: the list of models comes from the CLI. The bundled manifest only
+  classifies (legacy, new, minimum version); it adds no model.
+- 02: gains section 2.3, the Codex lines of 19.3, with the recordings.
+- 03: `threads.account` holds the account id; `threads.agent` the driver.
+
+## 19.10 Build order
+
+Each step ends with tests that pass and something that can be shown.
+
+1. **Codex driver** (`internal/agent/codex`): launch spec, session, commands,
+   replay tests from recordings of the real CLI (plain turn, command approval
+   accepted and declined, file change, interrupt, resume in a new process, a
+   failed turn, reasoning). Settles the open question of 19.3.
+2. **Thread manager**: a session id minted by the agent; the adapter chosen by
+   the thread's driver everywhere `claude.Adapter{}` is named today.
+3. **Detection**: `papaya-runner probe`, the per-machine provider list, the
+   hello's `providers`.
+4. **Page**: the picker from `providers`; the driver's mark; "sign in" rows.
+   Create a chat with `agent: "codex"`.
+5. **Pilot on one machine** with its own Codex sign-in (kind 1), reviewed.
+6. **ACP driver** for Antigravity and Gemini CLI.
+7. **Accounts page and the hub's store** (19.7 kinds 2 and 3), after review.
+8. **Handoff between drivers** (19.8).
+
+## 19.11 Open questions for the reviewer
+
+1. One `codex app-server` per thread instead of T3's one per account: accepted
+   cost, or a reason to share?
+2. `Initialize` writing three lines under ids derived from one outbox row.
+3. A model or mode change confirmed by a carrier request rather than by the
+   agent stating its new mode: is "applied on the next turn, confirmed by the
+   turn's own answer" acceptable for a permission *downgrade*, which the
+   manager must be able to rely on?
+4. 19.7 kind 3: the hub answering `account/chatgptAuthTokens/refresh` for
+   every machine's app-server. What must hold before an access token is handed
+   to a machine (the thread's owner, the account's `machines`, the machine's
+   verified identity this run)?
+5. Where the secret enters the launch: in the spec's environment (kind 2) it
+   is in the agent's process environment, readable by the account's other
+   processes on that machine. Acceptable for a single-person pilot?
