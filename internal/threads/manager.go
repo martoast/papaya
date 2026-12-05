@@ -158,6 +158,10 @@ type Config struct {
 	// a message carries (attachments.go). Nil: a message with attachments
 	// is refused.
 	Attachments Attachments
+	// Credentials hands sign-ins the hub holds to the agent processes of
+	// threads whose Account names one (agent.HubAccountID; cred.go). Nil:
+	// such a thread's work fails, saying this Papaya holds no accounts.
+	Credentials Credentials
 }
 
 // DispatchInfo is what the dispatch gate is asked about: one outbox row at

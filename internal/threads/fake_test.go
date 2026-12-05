@@ -148,6 +148,20 @@ type fakeRunner struct {
 	// agent process, closing every connection after the exit record, and an
 	// attach to a stopped runner ends after its replay.
 	endOnExit bool
+	// credCap: hello advertises the credential channel (runner.CapCred).
+	// creds records every SetCredential; credErr, when set, refuses the next
+	// ones with it.
+	credCap bool
+	creds   []fakeCred
+	credErr error
+}
+
+// fakeCred is one credential hand-over as the runner received it: writes is
+// how many writes the runner had received before it.
+type fakeCred struct {
+	thread, proc, token string
+	expires             int64
+	writes              int
 }
 
 // fakeHint is one idle hint as the runner received it, and whether it was
@@ -578,8 +592,36 @@ func (c *fakeConn) Hello() runner.RunnerFrame {
 	c.r.mu.Lock()
 	defer c.r.mu.Unlock()
 	t := c.r.thread(c.threadID)
-	return runner.RunnerFrame{Kind: "hello", Thread: c.threadID, LastSeq: int64(len(t.log)), Proc: t.proc, LogID: t.logID,
+	hello := runner.RunnerFrame{Kind: "hello", Thread: c.threadID, LastSeq: int64(len(t.log)), Proc: t.proc, LogID: t.logID,
 		ProcSeq: t.procSeq, ResumeSeq: t.resumeSeq(c.after)}
+	if c.r.credCap {
+		hello.Caps = []string{runner.CapCred}
+	}
+	return hello
+}
+
+// SetCredential is runner.CredentialConn: held for the running process only.
+func (c *fakeConn) SetCredential(_ context.Context, proc, _, token string, expiresAt int64) error {
+	c.r.mu.Lock()
+	defer c.r.mu.Unlock()
+	if !c.r.credCap {
+		return runner.ErrCredUnsupported
+	}
+	if c.r.credErr != nil {
+		return c.r.credErr
+	}
+	t := c.r.thread(c.threadID)
+	if t.proc == "" || proc != t.proc {
+		return runner.ErrStaleProcess
+	}
+	n := 0
+	for _, w := range c.r.writes {
+		if w.thread == c.threadID && !w.refused {
+			n++
+		}
+	}
+	c.r.creds = append(c.r.creds, fakeCred{thread: c.threadID, proc: proc, token: token, expires: expiresAt, writes: n})
+	return nil
 }
 
 // resumeSeq is hello's ResumeSeq for an attach after the cursor: the sequence
@@ -976,6 +1018,8 @@ type harness struct {
 	idleClose time.Duration
 	// machine is the manager's Config.Machine (nil: none).
 	machine func(string) MachineState
+	// creds is the manager's Config.Credentials (nil: none).
+	creds Credentials
 }
 
 func newHarness(t *testing.T) *harness {
@@ -1002,6 +1046,7 @@ func (h *harness) newManager() *Manager {
 		DispatchGate:   h.dispatchGate,
 		IdleCloseAfter: h.idleClose,
 		Machine:        h.machine,
+		Credentials:    h.creds,
 	})
 	h.t.Cleanup(m.Close)
 	return m

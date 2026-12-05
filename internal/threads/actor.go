@@ -371,6 +371,9 @@ type actor struct {
 
 	cmds     chan cmdMsg
 	machines chan machineMsg
+	revokes  chan revokeMsg  // Manager.CredentialRevoked (cred.go)
+	credRes  chan credResult // the outcome of a credential hand-over
+	cred     credState       // the hub-held sign-in of the running process
 	subReqs  chan subReq
 	frames   chan frameMsg
 	sendRes  chan sendResult
@@ -470,7 +473,7 @@ func newActor(m *Manager, t agent.Thread, ad agent.Adapter) *actor {
 	ctx, cancel := context.WithCancel(m.ctx)
 	a := &actor{
 		m: m, id: t.ID, adapter: ad, ctx: ctx, cancel: cancel, done: make(chan struct{}),
-		cmds: make(chan cmdMsg), machines: make(chan machineMsg), subReqs: make(chan subReq), frames: make(chan frameMsg),
+		cmds: make(chan cmdMsg), machines: make(chan machineMsg), revokes: make(chan revokeMsg), credRes: make(chan credResult), subReqs: make(chan subReq), frames: make(chan frameMsg),
 		sendRes: make(chan sendResult, 1), stopRes: make(chan stopResult, 1), connRes: make(chan connResult, 1),
 		thread: t, subs: map[*Subscription]struct{}{}, streamRev: map[string]int{},
 		logged: map[string]logRec{}, runnerErrs: map[string]bool{}, idleAt: t.UpdatedAt,
@@ -533,6 +536,12 @@ func (a *actor) run() {
 			a.handleCmd(c)
 		case mm := <-a.machines:
 			mm.reply <- a.setMachine(mm.st)
+		case rv := <-a.revokes:
+			rv.reply <- a.credRevoked(rv.proc)
+		case r := <-a.credRes:
+			a.handleCredResult(r)
+		case <-a.cred.c:
+			a.credDue()
 		case r := <-a.subReqs:
 			r.reply <- a.handleSub(r)
 		case f := <-a.frames:
@@ -557,8 +566,10 @@ func (a *actor) run() {
 			a.idleTimer, a.idleC = nil, nil
 			a.idleDue()
 		}
-		// Whatever just happened may have made the thread idle or busy.
+		// Whatever just happened may have made the thread idle or busy,
+		// or ended the process a credential was handed to.
 		a.syncIdle()
+		a.syncCred()
 	}
 }
 
@@ -574,8 +585,15 @@ func (a *actor) shutdown() {
 	}
 	a.stopStopTimer()
 	a.stopIdleTimer()
+	a.stopCredTimer()
 	a.dropLink()
 	a.bg.Wait()
+	if a.cred.issued != "" && a.m.cfg.Credentials != nil {
+		// The actor ends; the process may go on, but this hub no longer
+		// refreshes for it. A new actor hands over again.
+		a.m.cfg.Credentials.Release(a.thread, a.cred.issued)
+		a.cred.issued = ""
+	}
 	for _, c := range a.parked {
 		c.reply <- nack(c.cmd, CodeBusy, "the thread stopped before this was carried out; retry with the same clientId")
 	}
@@ -1863,6 +1881,15 @@ func (a *actor) pump() {
 			}
 			if err := a.settle(dead); err != nil {
 				a.fail(err)
+			}
+			return
+		}
+		if !a.credReady() {
+			// A process on a hub account is handed its credential before
+			// anything is written to it, the handshake included (cred.go).
+			// A retry already armed is waited for.
+			if a.cred.timer == nil {
+				a.ensureCred()
 			}
 			return
 		}
