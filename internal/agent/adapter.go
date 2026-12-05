@@ -70,6 +70,45 @@ func InlinePlaceholder(messageID, attID string) string {
 	return "papaya-inline:" + messageID + ":" + attID
 }
 
+// SessionPlaceholder is the string that stands for a thread's native session
+// id in a stored line, for an agent kind that mints the id itself (Codex:
+// the answer to thread/start). A turn's line is built when its run starts,
+// which can be before any agent process exists, so the adapter writes this in
+// the id's place. The hub's sender holds such a row until the running
+// process has opened its session (SessionOpener) and replaces exactly one
+// quoted occurrence with the id at the moment of the write, so the line the
+// runner logs, and Apply reads back, carries the real id.
+func SessionPlaceholder(threadID string) string {
+	return "papaya-native-session:" + threadID
+}
+
+// SessionOpener is implemented by the Session of an agent kind whose lines
+// use SessionPlaceholder.
+type SessionOpener interface {
+	// NativeSession returns the native session id the running agent process
+	// has confirmed open (it answered the request that started or resumed
+	// it), or "" while it has not. It is state read from the log, like all
+	// of a session's state, so a replay gives the same answer.
+	NativeSession() string
+}
+
+// ValidNativeSession reports whether id is safe to put into a line as a JSON
+// string and plausible as a session id: 1 to 128 letters, digits, '-' and
+// '_'. The id comes from the agent process on the machine, so it is checked
+// before it is written back to it.
+func ValidNativeSession(id string) bool {
+	if len(id) == 0 || len(id) > 128 {
+		return false
+	}
+	for _, c := range []byte(id) {
+		ok := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
 // Adapter knows one agent kind.
 type Adapter interface {
 	Kind() string

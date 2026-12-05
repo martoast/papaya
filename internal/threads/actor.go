@@ -140,6 +140,9 @@ type sendJob struct {
 	// For a message with images (attachments.go): the stored bytes that go
 	// into the line, read and checked before the gate is asked.
 	inline []inlineRef
+	// For a line that names the native session by its placeholder
+	// (agent.SessionPlaceholder): the id the running process has opened.
+	session string
 }
 
 type sendResult struct {
@@ -1139,6 +1142,16 @@ func (a *actor) dispatch(ctx context.Context, l *link, job sendJob) (res sendRes
 		}
 		line = full
 	}
+	if job.session != "" {
+		// The native session id goes into the line only here: it was not
+		// known when the row was stored (agent.SessionPlaceholder).
+		full, err := placeSession(line, a.id, job.session)
+		if err != nil {
+			res.refused = "the message could not be addressed to the agent's session: " + err.Error()
+			return res, true
+		}
+		line = full
+	}
 	if gate := a.m.cfg.DispatchGate; gate != nil {
 		// The row's own stored authorisation goes with the question
 		// (12 T7): a revocation since its decision refuses it here.
@@ -1880,6 +1893,9 @@ func (a *actor) pump() {
 			if a.mode.wait != nil && (r.Kind == kindTurn || r.Kind == kindSteer) {
 				continue // waits for the agent to confirm its mode
 			}
+			if a.needsSession(r) && a.openSession() == "" {
+				continue // waits for the running process to open its session
+			}
 			row := r
 			next = &row
 			break
@@ -1914,10 +1930,57 @@ func (a *actor) pump() {
 			continue
 		}
 		job.inline = inl
+		if a.needsSession(*next) {
+			job.session = a.openSession()
+		}
 		a.inflight = next
 		a.link.jobs <- job
 		return
 	}
+}
+
+// needsSession reports whether a row's line names the native session by its
+// placeholder, so it can only be written once the running process has opened
+// the session.
+//
+// Only for an agent kind whose session says it uses the placeholder
+// (agent.SessionOpener): for any other kind the string is ordinary text, and
+// a person's message that happens to consist of it must not wait for a
+// session that will never be reported.
+func (a *actor) needsSession(r store.OutboxEntry) bool {
+	if _, ok := a.sess.(agent.SessionOpener); !ok {
+		return false
+	}
+	return bytes.Contains(r.Line, sessionQuoted(a.id))
+}
+
+// openSession is the native session id the running process has confirmed
+// open, or "" (an agent kind that takes its id from the hub never has rows
+// that ask).
+func (a *actor) openSession() string {
+	if so, ok := a.sess.(agent.SessionOpener); ok {
+		return so.NativeSession()
+	}
+	return ""
+}
+
+func sessionQuoted(threadID string) []byte {
+	return []byte(`"` + agent.SessionPlaceholder(threadID) + `"`)
+}
+
+// placeSession returns line with the session placeholder of threadID
+// replaced by id. The placeholder must occur exactly once, as a JSON string,
+// and the id, which the agent process reported, must be one that cannot
+// change the line's structure.
+func placeSession(line []byte, threadID, id string) ([]byte, error) {
+	if !agent.ValidNativeSession(id) {
+		return nil, errors.New("the agent reported a session id that is not valid")
+	}
+	quoted := sessionQuoted(threadID)
+	if bytes.Count(line, quoted) != 1 {
+		return nil, errors.New("the line does not hold the session's place exactly once")
+	}
+	return bytes.Replace(line, quoted, []byte(`"`+id+`"`), 1), nil
 }
 
 // rowLive reports whether a row still means something to the agent. A turn,
