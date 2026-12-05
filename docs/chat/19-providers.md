@@ -542,3 +542,36 @@ driver alone.
 - **The existing Claude tokens.** The two one-year `claude setup-token`
   tokens that are copied to every machine today become two vault accounts;
   the copies on the machines can then go.
+
+### How the ChatGPT sign-in really works (checked 2026-12-05)
+
+Two things in the table above were wrong for a ChatGPT subscription and are
+replaced by this.
+
+- **Sign-in.** OpenAI's agent client registration: authorization code with
+  PKCE at `auth.openai.com`, `client_id=dynamic_agent_client`, an agent name
+  and a stable host id (`urn:uuid:…`), scope `chatgpt.tokens.use.direct`,
+  resource `https://api.openai.com/v1`. The provider registers the install
+  and sends back its own client id (`oaiapp_…`), which every refresh names.
+  A request with Papaya's name is accepted up to the sign-in page (checked,
+  not signed in). Built: `internal/vault/chatgpt` (begin, complete with the
+  identity token verified, refresh with the four outcomes the vault needs,
+  revoke).
+- **Delivery.** The token is for the API, not for Codex's own ChatGPT login,
+  so `chatgptAuthTokens` is not the path. Codex is started with a model
+  provider whose `auth` is a **command** (a documented Codex setting; T3 Code
+  does the same):
+  `-c model_provider="openai_token_sharing" -c model_providers.openai_token_sharing={… auth={command, args, refresh_interval_ms=30000}}`.
+  Codex runs the command whenever it wants a token, about every 30 seconds.
+  The command is `papaya-runner token <socket>`: it asks the thread's own
+  runner process over a private Unix socket (directory 0700, owner checked)
+  and prints the access token. The runner holds the token in memory only; it
+  got it from the hub in a typed credential message on the checked
+  connection. Nothing is written to disk on the machine, nothing is in the
+  environment or the launch spec, and the refresh token never leaves the hub.
+- **Hub away.** The hub pushes a new access token before the old one runs
+  out. If the hub cannot be reached, the runner keeps answering with the
+  token it has until it expires, then the command fails and Codex stops the
+  turn with a sign-in error. It never falls back to another sign-in.
+- **Models** for such an account come from `GET /v1/models` with the token,
+  not from the machine's Codex.

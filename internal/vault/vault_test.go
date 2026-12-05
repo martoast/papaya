@@ -45,7 +45,8 @@ func sub(t *testing.T, v *Vault) Info {
 }
 
 func rotateTo(n *atomic.Int64) Refresher {
-	return func(_ context.Context, old string) (Rotation, error) {
+	return func(_ context.Context, st Stored) (Rotation, error) {
+		old := st.RefreshToken
 		i := n.Add(1)
 		return Rotation{Outcome: Rotated, RefreshToken: fmt.Sprintf("R%d(after %s)", i, old), AccessToken: fmt.Sprintf("A%d", i), ExpiresAt: 1_000_000}, nil
 	}
@@ -228,8 +229,8 @@ func TestRefreshOneWriter(t *testing.T) {
 	}
 	c.ms.Store(999_999)
 	var seen string
-	cr, err := v.Refresh(ctx, hs[0], 60_000, func(_ context.Context, old string) (Rotation, error) {
-		seen = old
+	cr, err := v.Refresh(ctx, hs[0], 60_000, func(_ context.Context, st Stored) (Rotation, error) {
+		seen = st.RefreshToken
 		return Rotation{Outcome: Rotated, RefreshToken: "R2", AccessToken: "A2", ExpiresAt: 9_000_000}, nil
 	})
 	if err != nil || cr.AccessToken != "A2" || seen != "R1(after R0)" {
@@ -254,7 +255,7 @@ func TestRefreshFailsClosed(t *testing.T) {
 	}
 	t.Run("no connection keeps the sign-in", func(t *testing.T) {
 		v, h, _, _ := setup(t)
-		_, err := v.Refresh(ctx, h, 0, func(context.Context, string) (Rotation, error) {
+		_, err := v.Refresh(ctx, h, 0, func(context.Context, Stored) (Rotation, error) {
 			return Rotation{Outcome: NotRotated}, errors.New("dial: no route")
 		})
 		if err == nil || errors.Is(err, ErrNeedsSignIn) {
@@ -267,7 +268,7 @@ func TestRefreshFailsClosed(t *testing.T) {
 	for name, rot := range map[string]Rotation{"rejected": {Outcome: Rejected}, "unknown": {Outcome: Unknown}, "no token": {Outcome: Rotated}} {
 		t.Run(name, func(t *testing.T) {
 			v, h, _, _ := setup(t)
-			if _, err := v.Refresh(ctx, h, 0, func(context.Context, string) (Rotation, error) { return rot, errors.New("x") }); !errors.Is(err, ErrNeedsSignIn) {
+			if _, err := v.Refresh(ctx, h, 0, func(context.Context, Stored) (Rotation, error) { return rot, errors.New("x") }); !errors.Is(err, ErrNeedsSignIn) {
 				t.Fatalf("err %v", err)
 			}
 			if _, err := v.Issue(ctx, Holder{Account: h.Account, Machine: "mini", Thread: "t", Proc: "p9"}, 0, nil); !errors.Is(err, ErrNeedsSignIn) {
@@ -278,7 +279,7 @@ func TestRefreshFailsClosed(t *testing.T) {
 	t.Run("the hub stops while the provider is asked", func(t *testing.T) {
 		v, h, dir, c := setup(t)
 		reached := make(chan struct{})
-		go v.Refresh(ctx, h, 0, func(ctx context.Context, _ string) (Rotation, error) {
+		go v.Refresh(ctx, h, 0, func(ctx context.Context, _ Stored) (Rotation, error) {
 			close(reached)
 			select {} // never answers: the hub is killed here
 		})
@@ -294,7 +295,7 @@ func TestRefreshFailsClosed(t *testing.T) {
 	})
 	t.Run("the grant is taken away while the provider is asked", func(t *testing.T) {
 		v, h, _, _ := setup(t)
-		_, err := v.Refresh(ctx, h, 0, func(context.Context, string) (Rotation, error) {
+		_, err := v.Refresh(ctx, h, 0, func(context.Context, Stored) (Rotation, error) {
 			v.mu.Lock() // what SetGrant(false) does, without its lock order
 			r := v.recs[h.Account]
 			r.Machines = nil

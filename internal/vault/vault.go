@@ -96,6 +96,9 @@ type NewAccount struct {
 	// access token it came with (AccessToken, AccountID, ExpiresAt).
 	APIKey, RefreshToken, AccessToken, AccountID string
 	ExpiresAt                                    int64
+	// ClientID is the provider's registration this sign-in belongs to: a
+	// refresh must name it. Not a secret.
+	ClientID string
 }
 
 // Holder names the one process a credential is for.
@@ -144,9 +147,19 @@ type Rotation struct {
 	ExpiresAt    int64
 }
 
+// Stored is what a Refresher is given: the only way a refresh token leaves
+// this package.
+type Stored struct {
+	ClientID     string
+	RefreshToken string
+}
+
+func (Stored) String() string   { return "[secret]" }
+func (Stored) GoString() string { return "[secret]" }
+
 // Refresher asks the provider for new tokens with the stored refresh token.
 // It is called with the account's lock held and must not call the vault.
-type Refresher func(ctx context.Context, refreshToken string) (Rotation, error)
+type Refresher func(ctx context.Context, st Stored) (Rotation, error)
 
 type record struct {
 	ID           string   `json:"id"`
@@ -165,6 +178,7 @@ type record struct {
 	AccessToken  string   `json:"accessToken,omitempty"`
 	AccountID    string   `json:"accountId,omitempty"`
 	ExpiresAt    int64    `json:"expiresAt,omitempty"`
+	ClientID     string   `json:"clientId,omitempty"`
 }
 
 type file struct {
@@ -383,7 +397,7 @@ func (v *Vault) Enroll(by string, a NewAccount) (Info, error) {
 	r := &record{
 		ID: "acct_" + hex.EncodeToString(b[:]), Driver: a.Driver, Kind: a.Kind, Label: a.Label, Identity: a.Identity,
 		Plan: a.Plan, State: StateOK, Machines: []string{}, AddedAt: v.now(),
-		APIKey: a.APIKey, RefreshToken: a.RefreshToken, AccessToken: a.AccessToken, AccountID: a.AccountID, ExpiresAt: a.ExpiresAt,
+		APIKey: a.APIKey, RefreshToken: a.RefreshToken, AccessToken: a.AccessToken, AccountID: a.AccountID, ExpiresAt: a.ExpiresAt, ClientID: a.ClientID,
 	}
 	v.mu.Lock()
 	v.recs[r.ID] = r
@@ -574,7 +588,7 @@ func (v *Vault) current(ctx context.Context, h Holder, marginMs int64, refresh R
 	}
 	// The intent goes to disk before the provider is asked: a hub that
 	// stops in between finds it at Open and fails closed.
-	old := r.RefreshToken
+	old := Stored{ClientID: r.ClientID, RefreshToken: r.RefreshToken}
 	r.State = StateRotating
 	if err := v.saveLocked(); err != nil {
 		r.State = StateOK
