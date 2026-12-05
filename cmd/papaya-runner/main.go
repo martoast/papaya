@@ -49,7 +49,7 @@ func main() {
 
 func runCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: papaya-runner [--state-dir DIR] <start|attach|list|stop|remove|fetch|mcp|resolve|version> [flags]")
+		return errors.New("usage: papaya-runner [--state-dir DIR] <start|attach|list|stop|remove|fetch|mcp|resolve|probe|version> [flags]")
 	}
 
 	stateDir := defaultStateDir()
@@ -94,6 +94,8 @@ func runCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		return cmdMCP(stateDir, rest, stdin, stdout)
 	case "resolve":
 		return cmdResolve(rest, stdout)
+	case "probe":
+		return cmdProbe(rest, stdout)
 	default:
 		return fmt.Errorf("unknown subcommand %q", sub)
 	}
