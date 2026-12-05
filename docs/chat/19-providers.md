@@ -466,8 +466,15 @@ runner writes it to the process and logs only that it did.
 ### Enrollment and removal
 
 - Owner only, from an enrolled device, with a fresh confirmation. Audited.
-- Codex subscription: the hub runs the device-code sign-in itself and shows
-  the code; no CLI's stored state is read or copied. API keys are pasted
+- Codex subscription: the hub runs the sign-in itself; no CLI's stored state
+  is read or copied. OpenAI's sign-in has no device-code endpoint
+  (`auth.openai.com/.well-known/openid-configuration`: authorization code
+  with PKCE and refresh only), so it is the browser flow: the page shows a
+  link, the owner signs in, and pastes the address he is sent back to. The
+  attempt is bound to the owner who started it and expires in ten minutes.
+  Open question, to settle by trying it once: whether OpenAI's agent client
+  registration (`client_id=dynamic_agent_client`, what T3 Code uses) accepts
+  Papaya. API keys are pasted
   once. Claude: paste the `setup-token` output once.
 - Removing an account or a machine's grant stops every process started with
   it and refuses the next refresh. The page says plainly that an access token
@@ -484,3 +491,54 @@ runner writes it to the process and logs only that it did.
 4. Codex API key; then Claude; then ACP.
 5. A machine's own sign-in (kind 1) stays as the fallback when no hub account
    is granted.
+
+### Ruling on this plan (`reviews/providers-auth-9625bef.md`, chat-qa)
+
+Accepted, step by step, with these changes, which are now part of the plan:
+
+- Vault: one broker (an exclusive lock on the vault for the hub's life), no
+  symlinks, owner checked, the rotation marker on disk before the provider is
+  asked. Built so: `internal/vault`.
+- Handoff: a typed credential message of its own on the checked runner
+  connection, never a stored outbox row made unreadable afterwards. The grant
+  is checked again at the moment of the handoff, and again after a refresh
+  returns.
+- A Codex API key in an ordinary persistent `CODEX_HOME` fails the design.
+- Claude by pipe only if the pinned CLI documents it; a provider that can
+  only take a credential from its environment stays on the machine's own
+  sign-in.
+- A hub account that expires or is revoked stops the chat and says why. It
+  never falls back to the machine's own sign-in by itself.
+- Stated plainly: a credential delivered to a process can be used or copied
+  by the account that runs it. Grant only machines you trust.
+
+### Several accounts of one provider (owner, 2026-12-05)
+
+The owner has two Claude accounts today and may have several Codex ones.
+The vault holds any number of accounts per driver; nothing in it is keyed by
+driver alone.
+
+- **Picking.** The new-chat picker lists, per driver, every account granted
+  to the chosen machine, by label ("Claude · work", "Claude · personal",
+  "Codex · Plus"), then the machine's own sign-in if it has one. The last
+  account used for that driver is the default. A chat shows its account in
+  its header.
+- **Limits.** Each account carries its own usage and reset time (19.6), so
+  "this one is out, use the other" is visible before a message is sent.
+- **Switching in a running chat.** An explicit choice in the chat's header,
+  never automatic, also not when an account runs out. The process is stopped
+  and the next message starts a new one with the other account.
+  - Claude Code: the history is the transcript file on the machine, not the
+    account's, so the same session resumes under the other account, provided
+    both accounts use the same config folder there. One process at a time
+    per session.
+  - Codex: history lives with the account at the provider. A switch starts a
+    new native session and carries the conversation over as a handoff
+    (19.9), after showing what will be sent to the other account.
+- **Storage on the machine.** A hub account never uses a signed-in config
+  folder of the machine: Codex gets a private home per (thread, account)
+  with no `auth.json`; Claude Code runs in the machine's ordinary config
+  folder with the hub's token in place of the stored login.
+- **The existing Claude tokens.** The two one-year `claude setup-token`
+  tokens that are copied to every machine today become two vault accounts;
+  the copies on the machines can then go.
