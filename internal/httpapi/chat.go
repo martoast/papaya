@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -251,6 +252,9 @@ type ChatOptions struct {
 	// after the account is resolved and before anything is claimed or
 	// written. A refusal answers the creation with 503 and its reason.
 	Prepare TargetPreparer
+	// Agents are the agent kinds a thread may be created with, each of which
+	// the Manager has an adapter for. Empty: claude only.
+	Agents []string
 	// Targets opens the SSH connections of chat work, each checked against
 	// its target's verified identity on the connection itself (DialTarget).
 	// *sshx.Pool is one. Nil: no machine can be reached for chat work, so no
@@ -300,9 +304,10 @@ type AccountResolver interface {
 // TargetPreparer checks, over a connection DialTarget checked, that chat work
 // can run on the connection's machine.
 type TargetPreparer interface {
-	// PrepareTarget returns nil when work can run there, or why not, in
-	// words a person can act on.
-	PrepareTarget(ctx context.Context, conn *TargetConn) error
+	// PrepareTarget returns nil when work of the agent kind can run there,
+	// or why not, in words a person can act on. An empty kind asks only
+	// about the machine (the runner), not about any agent.
+	PrepareTarget(ctx context.Context, conn *TargetConn, agentKind string) error
 }
 
 // unresolvedAccounts is the AccountResolver of a hub built without a runner
@@ -876,4 +881,16 @@ func (s *Server) chatRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/threads/{id}/attachments", s.chatOn(s.chatBrowserOnly(s.uploadAttachment)))
 	mux.HandleFunc("GET /api/attachments/{id}", s.chatOn(s.getAttachment))
 	mux.HandleFunc("GET /ws/chat", s.chatOn(s.serveChatWS))
+}
+
+// agentKinds are the agent kinds a thread may be created with.
+func (c *Chat) agentKinds() []string {
+	if len(c.opts.Agents) == 0 {
+		return []string{agent.KindClaude}
+	}
+	return c.opts.Agents
+}
+
+func (c *Chat) agentOffered(kind string) bool {
+	return kind != "" && slices.Contains(c.agentKinds(), kind)
 }

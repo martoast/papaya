@@ -754,7 +754,7 @@ type refusingPreparer struct {
 	asked []string // target/user of each connection
 }
 
-func (p *refusingPreparer) PrepareTarget(_ context.Context, conn *httpapi.TargetConn) error {
+func (p *refusingPreparer) PrepareTarget(_ context.Context, conn *httpapi.TargetConn, _ string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.asked = append(p.asked, conn.Target+"/"+conn.User)

@@ -278,8 +278,13 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 		// a relative one would depend on where the agent happens to start.
 		writeError(w, http.StatusBadRequest, "cwd must be an absolute path, or empty for the account's home folder")
 		return
-	case req.Agent != agent.KindClaude:
-		writeError(w, http.StatusBadRequest, "agent must be claude")
+	case !s.chat.agentOffered(req.Agent):
+		writeError(w, http.StatusBadRequest, "agent must be one of: "+strings.Join(s.chat.agentKinds(), ", "))
+		return
+	case req.Agent != agent.KindClaude && req.PermMode == agent.ModeFull:
+		// Such a kind keeps the mode it starts in and cannot be brought down
+		// for a sender who may not run full access (threads/mode.go).
+		writeError(w, http.StatusBadRequest, "full access is not available for "+req.Agent+" chats yet")
 		return
 	case req.PermMode != "" && req.PermMode != agent.ModePlan && agent.ModeRank(req.PermMode) == 0:
 		writeError(w, http.StatusBadRequest, "unknown permMode")
@@ -372,7 +377,7 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 	// sent. When the identity cannot be resolved nothing is created and
 	// nothing is claimed: falling back to the typed name would let a second
 	// name escape its owner.
-	uid, home, code, err := s.resolveAccount(ctx, target, acct, req.Cwd == "")
+	uid, home, code, err := s.resolveAccount(ctx, target, acct, req.Agent, req.Cwd == "")
 	if err != nil {
 		log.Printf("chat: refused a thread on %s: %v", canon, err)
 		if errors.As(err, new(errNotReady)) {
@@ -508,7 +513,7 @@ const (
 // thread created with no folder opens there), and, on the same connection,
 // asks ChatOptions.Prepare whether chat work can run there. code is the HTTP
 // status of a refusal: 409 for a quarantined target, 503 otherwise.
-func (s *Server) resolveAccount(ctx context.Context, target, acct string, wantHome bool) (uid, home string, code int, err error) {
+func (s *Server) resolveAccount(ctx context.Context, target, acct, agentKind string, wantHome bool) (uid, home string, code int, err error) {
 	conn, err := s.dialTarget(ctx, target, acct)
 	if err != nil {
 		var q errQuarantined
@@ -536,7 +541,7 @@ func (s *Server) resolveAccount(ctx context.Context, target, acct string, wantHo
 		}
 	}
 	if p := s.chat.opts.Prepare; p != nil {
-		if err := p.PrepareTarget(ctx, conn); err != nil {
+		if err := p.PrepareTarget(ctx, conn, agentKind); err != nil {
 			return "", "", http.StatusServiceUnavailable, errNotReady{fmt.Errorf("chat cannot run on %s: %w", conn.Host, err)}
 		}
 	}

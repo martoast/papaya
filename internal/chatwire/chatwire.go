@@ -197,12 +197,24 @@ type preparer struct {
 	agentExe string
 }
 
-func (p preparer) PrepareTarget(ctx context.Context, conn *httpapi.TargetConn) error {
+func (p preparer) PrepareTarget(ctx context.Context, conn *httpapi.TargetConn, agentKind string) error {
 	if err := p.rc.BinaryAvailableOn(ctx, conn.Client); err != nil {
 		return err
 	}
-	return p.rc.ReadyOn(ctx, conn.Client, p.agentExe)
+	exe, ok := p.agentExe, true
+	if agentKind != "" && agentKind != agent.KindClaude {
+		exe, ok = agentExecutables[agentKind]
+	}
+	if !ok {
+		return fmt.Errorf("this hub does not know how to find a %s agent", agentKind)
+	}
+	return p.rc.ReadyOn(ctx, conn.Client, exe)
 }
+
+// agentExecutables are the names the runner looks up on a machine
+// (papaya-runner resolve) for the agent kinds other than Claude Code, whose
+// name is an option (Options.AgentExecutable).
+var agentExecutables = map[string]string{agent.KindCodex: "codex"}
 
 // attachments is the thread manager's threads.Attachments: the hub's
 // attachments directory, from which the sender reads an image's stored
