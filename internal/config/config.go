@@ -140,6 +140,10 @@ type Config struct {
 	// in chat, which this release keeps off (httpapi pilotAttachments). The
 	// owner's own choice on a single-person install until accepted.
 	ChatAttachments bool
+	// ChatCodex is PAPAYA_CHAT_CODEX: chats may be started with the Codex
+	// agent as well as Claude Code (docs/chat/19-providers.md). Off until
+	// the pilot is accepted.
+	ChatCodex bool
 }
 
 // ChatPilotSinglePerson is the single-person pilot of chat.
@@ -283,6 +287,9 @@ func loadFrom(get func(string) string) (*Config, error) {
 		bind(err)
 	}
 	if c.ChatAttachments, err = envBool(get, "PAPAYA_CHAT_ATTACHMENTS", false); err != nil {
+		bind(err)
+	}
+	if c.ChatCodex, err = envBool(get, "PAPAYA_CHAT_CODEX", false); err != nil {
 		bind(err)
 	}
 	if raw := strings.TrimSpace(get("PAPAYA_CHAT_DELETE")); raw != "" {

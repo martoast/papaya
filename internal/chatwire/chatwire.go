@@ -26,6 +26,7 @@ import (
 
 	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/agent/claude"
+	"github.com/martoast/papaya/internal/agent/codex"
 	"github.com/martoast/papaya/internal/attach"
 	"github.com/martoast/papaya/internal/config"
 	"github.com/martoast/papaya/internal/httpapi"
@@ -81,6 +82,9 @@ type Options struct {
 	// AttachmentsOn turns attachments on while the hub's switch is off
 	// (httpapi.ChatOptions.AttachmentsOn): PAPAYA_CHAT_ATTACHMENTS, and tests.
 	AttachmentsOn bool
+	// Codex is PAPAYA_CHAT_CODEX (config.Config.ChatCodex): the Codex agent
+	// kind is offered beside Claude Code.
+	Codex bool
 
 	// Identify identifies machines (httpapi.ChatOptions.Identify). Nil takes
 	// the tailnet node of the Server chat is enabled on.
@@ -286,9 +290,13 @@ func Open(o Options) (*Chat, error) {
 	if ad == nil {
 		ad = claude.Adapter{}
 	}
+	adapters := map[string]agent.Adapter{agent.KindClaude: pilotAdapter{ad}}
+	if o.Codex {
+		adapters[agent.KindCodex] = codex.Adapter{}
+	}
 	m := threads.New(threads.Config{
 		Store:    st,
-		Adapters: map[string]agent.Adapter{agent.KindClaude: pilotAdapter{ad}},
+		Adapters: adapters,
 		Runners:  rc,
 		Now:      func() int64 { return o.Now().UnixMilli() },
 		NewID:    o.NewID,
@@ -314,6 +322,9 @@ func Open(o Options) (*Chat, error) {
 	})
 
 	co := chatOptions(o, filepath.Join(root, "chat"), st, m, rc)
+	if o.Codex {
+		co.Agents = []string{agent.KindClaude, agent.KindCodex}
+	}
 	co.Attachments = dir
 	c = httpapi.NewChat(co)
 	return &Chat{Chat: c, Store: st, Manager: m, Runner: rc}, nil
