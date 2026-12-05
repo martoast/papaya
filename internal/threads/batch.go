@@ -323,7 +323,7 @@ func (b *batch) applyUpdates(ups []agent.Update, line runner.Line) error {
 		case u.Stream != nil:
 			b.streams = append(b.streams, *u.Stream)
 		case u.Control != nil:
-			b.control(*u.Control, line)
+			err = b.control(*u.Control, line)
 		case u.AgentTurn != nil:
 			b.agentTurn(*u.AgentTurn)
 		case u.TurnEnd != nil:
@@ -525,13 +525,19 @@ var controlWhat = map[string]string{
 
 // control makes a refused or unconfirmed control request visible. The stored
 // setting is left alone: it only ever changes from a confirmed value.
-func (b *batch) control(oc agent.ControlOutcome, line runner.Line) {
+func (b *batch) control(oc agent.ControlOutcome, line runner.Line) error {
 	if oc.ID == b.modeHandled {
-		return
+		return nil
+	}
+	if staged, failed := b.stagedStart(oc, line); staged {
+		if failed != nil {
+			return b.startFailed(*failed, line)
+		}
+		return nil
 	}
 	unverified := oc.OK && !oc.Verified && (oc.Subtype == "set_permission_mode" || oc.Subtype == "set_model")
 	if oc.OK && !unverified {
-		return
+		return nil
 	}
 	what := controlWhat[oc.Subtype]
 	if what == "" {
@@ -542,6 +548,51 @@ func (b *batch) control(oc agent.ControlOutcome, line runner.Line) {
 		text = fmt.Sprintf("The agent did not confirm that it could %s; the thread keeps its previous setting.", what)
 	}
 	b.putItem(b.notice(noticeID(b.a.id, "control", oc.ID), line.Seq*100+91, "warn", text))
+	return nil
+}
+
+// stagedStart carries an agent kind's two-stage start-up (agent.SessionStager)
+// one step on: when the running process has answered the handshake, the
+// lines that open its native session are written, in the same commit as the
+// answer, so they are written once. It reports whether the outcome was one
+// of the start-up's, and the failure when the start-up cannot go on: the
+// handshake or the opening was refused, or the opening could not be written.
+// A replayed line never comes here (actor.go: a replay returns before the
+// updates are applied), so nothing is written twice.
+func (b *batch) stagedStart(oc agent.ControlOutcome, line runner.Line) (staged bool, failed *string) {
+	st, ok := b.a.sess.(agent.SessionStager)
+	if !ok || (oc.Subtype != "initialize" && oc.Subtype != "open_session") {
+		return false, nil
+	}
+	if !oc.OK || !oc.Verified {
+		why := cmp.Or(oc.Error, "it did not confirm the settings it runs with")
+		return true, &why
+	}
+	if oc.Subtype == "open_session" {
+		return true, nil // open: the sender may hand the turn over now (actor.pump)
+	}
+	err := b.write(kindInit, "", func() error {
+		// Full access is never started for such a kind (Manager.CreateThread).
+		return st.OpenSession(b.a.m.cfg.NewID("o"), agent.LaunchOptions{})
+	})
+	if err != nil {
+		why := err.Error()
+		return true, &why
+	}
+	return true, nil
+}
+
+// startFailed ends the run that was waiting for a session the agent process
+// could not open: its message is never handed to that process. The session
+// has retired the process (agent.FatalOutcome), so the next run starts in a
+// new one.
+func (b *batch) startFailed(why string, line runner.Line) error {
+	text := "The agent could not start its session: " + why
+	b.putItem(b.notice(noticeID(b.a.id, "start", fmt.Sprint(line.Seq)), line.Seq*100+91, "warn", text))
+	if b.t.ActiveRunID == "" {
+		return nil
+	}
+	return b.endRun(agent.RunFailed, &agent.Failure{Class: agent.FailStartup, Message: text}, nil)
 }
 
 // ---- runs and the queue ----
@@ -756,7 +807,7 @@ func (b *batch) startRun(run agent.Run) error {
 		if err != nil {
 			return err
 		}
-		return b.a.sess.StartTurn(agent.TurnInput{RunID: run.ID, MessageID: msgID, Text: um.Text, Attachments: atts})
+		return b.a.sess.StartTurn(agent.TurnInput{RunID: run.ID, MessageID: msgID, Text: um.Text, Attachments: atts, Model: b.t.Model, Effort: b.t.Effort})
 	})
 	b.rowAuth = nil
 	if err != nil {

@@ -43,6 +43,12 @@ type TurnInput struct {
 	MessageID   string // the agent echoes this; also the user item's native id
 	Text        string
 	Attachments []SentAttachment
+	// Model and Effort are the thread's at the moment the run started: the
+	// run is pinned to them. An agent kind that names the model with every
+	// turn (Codex) sends them; one that holds the model in its process
+	// (Claude Code) ignores them. "" or "default" means the agent's own.
+	Model  string
+	Effort string
 }
 
 // SentAttachment is an attachment of a message for the agent.
@@ -90,6 +96,20 @@ type SessionOpener interface {
 	// it), or "" while it has not. It is state read from the log, like all
 	// of a session's state, so a replay gives the same answer.
 	NativeSession() string
+}
+
+// SessionStager is implemented by the Session of an agent kind whose start-up
+// has two stages (Codex): Initialize writes the handshake alone, and only
+// when the process has answered it successfully (the "initialize" control
+// outcome) does the thread manager call OpenSession, which writes what opens
+// the native session. Nothing that depends on the first answer is written
+// before it (reviews/providers-design-c8c406f.md, ruling 2).
+type SessionStager interface {
+	// OpenSession writes the lines that start or resume the native session.
+	// id is the id of its outbox row. It refuses, without writing, while the
+	// running process has not answered the handshake. Its control outcome has
+	// the subtype "open_session".
+	OpenSession(id string, opt LaunchOptions) error
 }
 
 // ValidNativeSession reports whether id is safe to put into a line as a JSON

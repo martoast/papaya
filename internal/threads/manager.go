@@ -443,6 +443,12 @@ func (m *Manager) CreateThread(ctx context.Context, caller agent.Caller, spec Th
 		return agent.Thread{}, fmt.Errorf("%w: unknown permission mode %q", ErrInvalid, mode)
 	}
 	now := m.now()
+	// An agent kind whose mode cannot be changed while it runs is never
+	// started above auto: a run whose sender may not run full access could
+	// not be brought down to its ceiling (mode.go).
+	if mode == agent.ModeFull && !ad.Capabilities().LiveModeSwitch {
+		return agent.Thread{}, fmt.Errorf("%w: full access is not available for %s chats yet", ErrInvalid, spec.Agent)
+	}
 	// Full access is authority-bearing (12 T1): only a person on an enrolled
 	// device may start a thread in it.
 	if mode == agent.ModeFull && !caller.MayApprove(now) {

@@ -611,6 +611,13 @@ func (a *actor) decideSet(c cmdMsg, b *batch) agent.Ack {
 	// A retired process is being stopped: the next one is launched with the
 	// stored value.
 	live := a.proc != "" && !a.retiredRunning()
+	caps := a.adapter.Capabilities()
+	if cmd.PermMode != nil && *cmd.PermMode != b.t.PermMode && !caps.LiveModeSwitch {
+		// An agent kind that cannot be shown to have changed its mode before
+		// the next input reaches it (reviews/providers-design-c8c406f.md,
+		// ruling 3) keeps the mode its chat was started in.
+		return nack(cmd, CodeInvalid, "this chat's permission mode is fixed when it starts; start a new chat to use another")
+	}
 	if cmd.PermMode != nil && *cmd.PermMode != b.t.PermMode {
 		mode := *cmd.PermMode
 		if raisesMode(b.t.PermMode, mode) && !c.caller.MayApprove(b.now) {
@@ -639,7 +646,10 @@ func (a *actor) decideSet(c cmdMsg, b *batch) agent.Ack {
 	}
 	if cmd.Model != nil && *cmd.Model != b.t.Model {
 		model := *cmd.Model
-		if live {
+		// An agent kind that takes the model with every turn has nothing to
+		// be told now: the next run is pinned to the stored value
+		// (agent.TurnInput.Model).
+		if live && caps.LiveModelSwitch {
 			id := a.m.cfg.NewID("o")
 			if err := b.write(kindSet, "", func() error { return a.sess.SetModel(id, model) }); err != nil {
 				return nack(cmd, CodeInvalid, err.Error())
