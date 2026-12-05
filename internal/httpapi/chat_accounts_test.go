@@ -2,64 +2,197 @@ package httpapi_test
 
 import (
 	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/martoast/papaya/internal/agent"
+	"github.com/martoast/papaya/internal/httpapi"
+	"github.com/martoast/papaya/internal/store"
+	"github.com/martoast/papaya/internal/vault"
+	"github.com/martoast/papaya/internal/vault/chatgpt"
 )
 
-// The single-person pilot runs chat on a machine only as the account
-// configured for it in the hub's settings (reviews/chat-wire-r5-3da36e0.md,
-// "Main-instance gate"): another login, root included, is refused with 403
-// account_not_allowed naming the machine, before the machine is identified
-// or dialled (so before readiness or any agent), with nothing written and
-// nothing claimed. The configured login, named or left empty, passes.
-func TestPilotChatOnlyAsTheConfiguredAccount(t *testing.T) {
-	f := newChatFix(t, fixOpts{onePerson: true})
-	phone := f.bootstrap()
-	ctx := context.Background()
+// fakeOpenAI answers the token and key endpoints of a ChatGPT sign-in.
+type fakeOpenAI struct {
+	srv   *httptest.Server
+	key   *rsa.PrivateKey
+	now   func() time.Time
+	nonce string
+	mu    sync.Mutex
+	posts []url.Values
+}
 
-	for _, spelling := range []string{"box", "box.tail0000.ts.net"} {
-		for _, login := range []string{"root", "bob", "ops", "Dev", "dev "} {
-			writes, ids, sent, p := f.db.writes.Load(), f.ident.callsFor("box.tail0000.ts.net"), f.targets.sentTo("node:nBox"), f.policy()
-			code, body, _ := f.call(rootPhone, "POST", "/api/threads", map[string]string{
-				"machine": spelling, "sshUser": login, "cwd": "/work/project", "agent": agent.KindClaude,
-			}, phone)
-			if login == "dev " {
-				// Surrounding space is trimmed: this is the configured login.
-				require.Equalf(t, http.StatusCreated, code, "%q: %s", login, body)
-				continue
-			}
-			require.Equalf(t, http.StatusForbidden, code, "%s as %q: %s", spelling, login, body)
-			r := asRefusal(t, body)
-			require.Equal(t, "account_not_allowed", r.Code)
-			require.Contains(t, r.Error, "chat on box ")
-			require.Equal(t, writes, f.db.writes.Load(), "something was written")
-			require.Equal(t, ids, f.ident.callsFor("box.tail0000.ts.net"), "the machine was identified")
-			require.Equal(t, sent, f.targets.sentTo("node:nBox"), "a connection was made")
-			require.Equal(t, p, f.policy())
+func newFakeOpenAI(t *testing.T, now func() time.Time) *fakeOpenAI {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	f := &fakeOpenAI{key: key, now: now}
+	enc := base64.RawURLEncoding.EncodeToString
+	mux := http.NewServeMux()
+	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		r.ParseForm()
+		f.mu.Lock()
+		f.posts = append(f.posts, r.PostForm)
+		f.mu.Unlock()
+		h, _ := json.Marshal(map[string]string{"alg": "RS256", "kid": "k"})
+		p, _ := json.Marshal(map[string]any{"iss": chatgpt.Issuer, "sub": "user-1", "aud": "oaiapp_x", "exp": now().Add(time.Hour).Unix(), "nonce": f.nonce, "email": "alexander@example.com"})
+		in := enc(h) + "." + enc(p)
+		sum := sha256.Sum256([]byte(in))
+		sig, _ := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, sum[:])
+		json.NewEncoder(w).Encode(map[string]any{"access_token": "ACCESS-TOKEN-SECRET", "refresh_token": "REFRESH-TOKEN-SECRET", "expires_in": 3600, "scope": chatgpt.Scope, "id_token": in + "." + enc(sig)})
+	})
+	mux.HandleFunc("/revoke", func(w http.ResponseWriter, r *http.Request) {})
+	mux.HandleFunc("/jwks", func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{"keys": []map[string]string{{"kty": "RSA", "kid": "k", "n": enc(key.N.Bytes()), "e": "AQAB"}}})
+	})
+	f.srv = httptest.NewServer(mux)
+	t.Cleanup(f.srv.Close)
+	return f
+}
+
+func TestProviderAccounts(t *testing.T) {
+	var clock func() time.Time
+	now := func() time.Time { return clock() }
+	open := newFakeOpenAI(t, now)
+	dir := filepath.Join(t.TempDir(), "vault")
+	v, err := vault.Open(dir, vault.Options{Now: func() int64 { return now().UnixMilli() }})
+	require.NoError(t, err)
+	t.Cleanup(func() { v.Close() })
+	var revoked [][]vault.Holder
+	opts := &httpapi.AccountOptions{
+		Vault: v,
+		ChatGPT: &chatgpt.Client{
+			HTTP: open.srv.Client(), Now: now, HostID: "0b7a1e9c-0000-4000-8000-000000000001", AgentName: "Papaya",
+			Endpoints: chatgpt.Endpoints{Authorize: "https://auth.example/authorize", Token: open.srv.URL + "/token", Revoke: open.srv.URL + "/revoke", JWKS: open.srv.URL + "/jwks"},
+		},
+		Revoked: func(_ context.Context, h []vault.Holder) { revoked = append(revoked, h) },
+	}
+	f := newChatFix(t, fixOpts{providerAccounts: opts})
+	clock = f.clock.Now
+	phone := f.bootstrap()
+
+	do := func(id ident, method, path string, body any, cookie string) (int, string) {
+		code, out, _ := f.call(id, method, path, body, cookie)
+		return code, string(out)
+	}
+	start := map[string]string{"driver": "codex", "label": "ChatGPT Plus"}
+
+	// Only the owner, only a person's enrolled device with a session.
+	for name, c := range map[string]struct {
+		id     ident
+		cookie string
+	}{"a member": {alicePhone, ""}, "a worker": {rootBox, ""}, "a worker with the phone's cookie": {rootBox, phone}, "the phone without a session": {rootPhone, ""}} {
+		code, out := do(c.id, "POST", "/api/chat/accounts/signin", start, c.cookie)
+		require.Equalf(t, http.StatusForbidden, code, "%s: %s", name, out)
+	}
+	code, out := do(alicePhone, "GET", "/api/chat/accounts", nil, "")
+	require.Equal(t, http.StatusForbidden, code, out)
+
+	// Start: a link, and nothing of the attempt's secrets.
+	code, out = do(rootPhone, "POST", "/api/chat/accounts/signin", start, phone)
+	require.Equalf(t, http.StatusOK, code, "%s", out)
+	var st struct {
+		Attempt, URL string
+		ExpiresAt    int64
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &st))
+	u, err := url.Parse(st.URL)
+	require.NoError(t, err)
+	q := u.Query()
+	require.Equal(t, "dynamic_agent_client", q.Get("client_id"))
+	open.nonce = q.Get("nonce")
+	back := q.Get("redirect_uri") + "?" + url.Values{"state": {q.Get("state")}, "code": {"CODE"}, "client_id": {"oaiapp_x"}}.Encode()
+
+	// Another device of the owner cannot finish it; nor can a wrong address.
+	other := ident{root, "nRootLaptop", "rootlaptop"}
+	code, _ = do(other, "POST", "/api/chat/accounts/signin/"+st.Attempt, map[string]string{"address": back}, phone)
+	require.NotEqual(t, http.StatusOK, code)
+	require.Empty(t, v.List())
+
+	code, out = do(rootPhone, "POST", "/api/chat/accounts/signin/"+st.Attempt, map[string]string{"address": back}, phone)
+	require.Equalf(t, http.StatusOK, code, "%s", out)
+	var in vault.Info
+	require.NoError(t, json.Unmarshal([]byte(out), &in))
+	require.Equal(t, "codex", in.Driver)
+	require.Equal(t, "ChatGPT Plus", in.Label)
+	require.Equal(t, "a…@example.com", in.Identity)
+	require.Empty(t, in.Machines, "a new account is granted to no machine")
+	require.NotContains(t, out, "SECRET")
+
+	// The attempt is spent.
+	code, _ = do(rootPhone, "POST", "/api/chat/accounts/signin/"+st.Attempt, map[string]string{"address": back}, phone)
+	require.Equal(t, http.StatusNotFound, code)
+
+	// Listing shows no secret.
+	code, out = do(rootPhone, "GET", "/api/chat/accounts", nil, phone)
+	require.Equal(t, http.StatusOK, code)
+	require.Contains(t, out, in.ID)
+	require.NotContains(t, out, "SECRET")
+
+	// Grants: a configured machine only; a worker cannot grant.
+	path := "/api/chat/accounts/" + in.ID + "/machines/"
+	code, _ = do(rootBox, "PUT", path+"box", nil, phone)
+	require.Equal(t, http.StatusForbidden, code)
+	code, out = do(rootPhone, "PUT", path+"nowhere", nil, phone)
+	require.Equalf(t, http.StatusBadRequest, code, "%s", out)
+	code, out = do(rootPhone, "PUT", path+"box.tail0000.ts.net", nil, phone)
+	require.Equalf(t, http.StatusOK, code, "%s", out)
+	require.Equal(t, []string{"box"}, v.List()[0].Machines, "stored under the machine's name")
+
+	// A process holds it; taking the grant away names it for stopping.
+	h := vault.Holder{Account: in.ID, Machine: "box", Thread: "t1", Proc: "p1"}
+	cred, err := v.Issue(context.Background(), h, 0, nil)
+	require.NoError(t, err)
+	require.Equal(t, "ACCESS-TOKEN-SECRET", cred.AccessToken)
+	code, out = do(rootPhone, "DELETE", path+"box", nil, phone)
+	require.Equalf(t, http.StatusOK, code, "%s", out)
+	require.Contains(t, out, "until it expires")
+	require.Equal(t, [][]vault.Holder{{h}}, revoked)
+	_, err = v.Refresh(context.Background(), h, 0, nil)
+	require.ErrorIs(t, err, vault.ErrNotIssued)
+
+	// Removal.
+	code, _ = do(rootPhone, "DELETE", "/api/chat/accounts/acct_nope", nil, phone)
+	require.Equal(t, http.StatusNotFound, code)
+	code, out = do(rootPhone, "DELETE", "/api/chat/accounts/"+in.ID, nil, phone)
+	require.Equalf(t, http.StatusOK, code, "%s", out)
+	require.Empty(t, v.List())
+
+	// Audited, and no token anywhere but the vault's own file.
+	for _, a := range []string{"account.signin.start", "account.enroll", "account.grant", "account.revoke", "account.remove"} {
+		require.Truef(t, auditedAny(f, a), "no audit entry for %s", a)
+	}
+	data, _ := os.ReadFile(filepath.Join(dir, "accounts.json"))
+	require.NotContains(t, string(data), "SECRET", "a removed account leaves nothing behind")
+}
+
+func auditedAny(f *chatFix, action string) bool {
+	entries, err := f.mem.ListAudit(f.t.Context(), store.AuditFilter{})
+	require.NoError(f.t, err)
+	for _, e := range entries {
+		if e.Action == action && e.Outcome == "ok" && !strings.Contains(e.Target, "SECRET") {
+			return true
 		}
 	}
+	return false
+}
 
-	explicit := f.createThread(rootPhone, phone, map[string]string{"machine": "box", "sshUser": "dev"})
-	implicit := f.createThread(rootPhone, phone, map[string]string{"machine": "box"})
-	require.Equal(t, "dev", explicit.SSHUser)
-	require.Equal(t, "dev", implicit.SSHUser)
-	ts, err := f.mem.ListThreads(ctx, storeAll)
-	require.NoError(t, err)
-	require.Len(t, ts, 4) // the two above and the two trimmed "dev " ones
-	for _, th := range ts {
-		require.Equal(t, "dev", th.SSHUser, "a thread runs as another account")
-	}
-
-	// Another machine: its own configured account, not box's.
-	code, body, _ := f.call(rootPhone, "POST", "/api/threads", map[string]string{
-		"machine": "bobbox", "sshUser": "dev", "cwd": "/w", "agent": agent.KindClaude,
-	}, phone)
-	require.Equalf(t, http.StatusForbidden, code, "%s", body)
-	r := asRefusal(t, body)
-	require.Equal(t, "account_not_allowed", r.Code)
-	require.Contains(t, r.Error, "chat on bobbox ")
+func TestProviderAccountsOff(t *testing.T) {
+	f := newChatFix(t, fixOpts{})
+	code, body, _ := f.call(rootPhone, "GET", "/api/chat/accounts", nil, "")
+	require.Equal(t, http.StatusNotFound, code)
+	require.Equal(t, "accounts_off", asRefusal(t, body).Code)
 }

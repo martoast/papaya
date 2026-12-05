@@ -28,6 +28,10 @@ import (
 type Chat struct {
 	opts ChatOptions
 
+	// signIns are the provider sign-ins started and not finished
+	// (chat_accounts.go).
+	signIns signIns
+
 	// gate is the policy gate of 12 T7, as far as this package reaches: a
 	// change of who may do what (a device enrolled or removed, the team or the
 	// machines saved) takes the write side for the change, the policy bump and
@@ -252,6 +256,9 @@ type ChatOptions struct {
 	// after the account is resolved and before anything is claimed or
 	// written. A refusal answers the creation with 503 and its reason.
 	Prepare TargetPreparer
+	// ProviderAccounts, when set, turns on the provider accounts the hub
+	// holds (chat_accounts.go). Nil: every such route answers 404.
+	ProviderAccounts *AccountOptions
 	// Agents are the agent kinds a thread may be created with, each of which
 	// the Manager has an adapter for. Empty: claude only.
 	Agents []string
@@ -873,6 +880,12 @@ func (s *Server) chatRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/chat/machines", s.chatOn(s.chatAdminOnly(s.getChatMachines)))
 	mux.HandleFunc("PUT /api/chat/machines", s.chatOn(s.chatAdminOnly(s.chatBrowserOnly(s.putChatMachines))))
 	mux.HandleFunc("POST /api/chat/machines/verify", s.chatOn(s.adminOnly(s.browserOnly(s.verifyMachinesRoute))))
+	mux.HandleFunc("GET /api/chat/accounts", s.chatOn(s.chatAdminOnly(s.listAccounts)))
+	mux.HandleFunc("POST /api/chat/accounts/signin", s.chatOn(s.chatAdminOnly(s.chatBrowserOnly(s.startSignIn))))
+	mux.HandleFunc("POST /api/chat/accounts/signin/{attempt}", s.chatOn(s.chatAdminOnly(s.chatBrowserOnly(s.finishSignIn))))
+	mux.HandleFunc("PUT /api/chat/accounts/{id}/machines/{machine}", s.chatOn(s.chatAdminOnly(s.chatBrowserOnly(s.setAccountGrant(true)))))
+	mux.HandleFunc("DELETE /api/chat/accounts/{id}/machines/{machine}", s.chatOn(s.chatAdminOnly(s.chatBrowserOnly(s.setAccountGrant(false)))))
+	mux.HandleFunc("DELETE /api/chat/accounts/{id}", s.chatOn(s.chatAdminOnly(s.chatBrowserOnly(s.removeAccount))))
 	mux.HandleFunc("POST /api/threads", s.chatOn(s.browserOnly(s.createThread)))
 	mux.HandleFunc("GET /api/threads", s.chatOn(s.listThreads))
 	mux.HandleFunc("DELETE /api/threads/{id}", s.chatOn(s.browserOnly(s.deleteThread)))

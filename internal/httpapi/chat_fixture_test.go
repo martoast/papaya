@@ -149,6 +149,8 @@ type fixOpts struct {
 	noResolver bool
 	// prepare is the chat's TargetPreparer (nil: none).
 	prepare httpapi.TargetPreparer
+	// providerAccounts turns on the hub's provider accounts (nil: off).
+	providerAccounts *httpapi.AccountOptions
 	// threads wraps the thread service the chat uses.
 	threads func(httpapi.ThreadService) httpapi.ThreadService
 	// writeTimeout bounds a protected frame's write (0: the default).
@@ -525,9 +527,10 @@ func (f *chatFix) start() {
 	f.chat = httpapi.NewChat(httpapi.ChatOptions{
 		Store: f.db, Manager: f.mgr, Threads: svc, Now: f.clock.Now, Identify: f.ident, Accounts: accounts,
 		Targets: f.targets, Terminals: f.terminals, StateDir: f.stateDir, SocketWriteTimeout: o.writeTimeout, Prepare: o.prepare,
-		LinkedTerminal:  o.linkedTerminal,
-		DeleteThread:    deleteSwitch(o),
-		NewVerifyTicker: func(time.Duration) httpapi.Ticker { return manualTicker{f.verifyTicks} },
+		LinkedTerminal:   o.linkedTerminal,
+		DeleteThread:     deleteSwitch(o),
+		ProviderAccounts: o.providerAccounts,
+		NewVerifyTicker:  func(time.Duration) httpapi.Ticker { return manualTicker{f.verifyTicks} },
 		RetryAfter: func(d time.Duration) (<-chan time.Time, func()) {
 			select {
 			case f.retryAsked <- d:
