@@ -380,7 +380,7 @@ export function AccountsPanel({ api, devicesApi, onClose, win = globalThis, now 
           Close
         </button>
       </div>
-      <p class="dev-note">Sign in once here; every machine you allow uses it through Papaya. Allow only machines you trust.</p>
+      <p class="dev-note">Sign in once here; every machine of the team uses it through Papaya. Switch a machine off to keep it out.</p>
       {secure ? null : (
         <p class="dev-warn" role="alert">
           {HTTPS_WORDS}

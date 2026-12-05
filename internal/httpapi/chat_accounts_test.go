@@ -129,7 +129,8 @@ func TestProviderAccounts(t *testing.T) {
 	require.Equal(t, "codex", in.Driver)
 	require.Equal(t, "ChatGPT Plus", in.Label)
 	require.Equal(t, "a…@example.com", in.Identity)
-	require.Empty(t, in.Machines, "a new account is granted to no machine")
+	require.True(t, in.AllMachines, "a new account is for every machine of the team")
+	require.Empty(t, in.Excluded)
 	require.NotContains(t, out, "SECRET")
 
 	// The attempt is spent.
@@ -150,7 +151,8 @@ func TestProviderAccounts(t *testing.T) {
 	require.Equalf(t, http.StatusBadRequest, code, "%s", out)
 	code, out = do(rootPhone, "PUT", path+"box.tail0000.ts.net", nil, phone)
 	require.Equalf(t, http.StatusOK, code, "%s", out)
-	require.Equal(t, []string{"box"}, v.List()[0].Machines, "stored under the machine's name")
+	require.True(t, v.List()[0].Allowed("box"), "on for every machine of the team")
+	require.Empty(t, v.List()[0].Excluded)
 
 	// A process holds it; taking the grant away names it for stopping.
 	h := vault.Holder{Account: in.ID, Machine: "box", Thread: "t1", Proc: "p1"}
@@ -161,6 +163,7 @@ func TestProviderAccounts(t *testing.T) {
 	require.Equalf(t, http.StatusOK, code, "%s", out)
 	require.Contains(t, out, "until it expires")
 	require.Equal(t, [][]vault.Holder{{h}}, revoked)
+	require.Equal(t, []string{"box"}, v.List()[0].Excluded, "switched off under the machine's name")
 	_, err = v.Refresh(context.Background(), h, 0, nil)
 	require.ErrorIs(t, err, vault.ErrNotIssued)
 
@@ -202,7 +205,7 @@ func TestHubAccountAtThreadCreation(t *testing.T) {
 	v, err := vault.Open(dir, vault.Options{Now: func() int64 { return 1 }})
 	require.NoError(t, err)
 	t.Cleanup(func() { v.Close() })
-	in, err := v.Enroll("root", vault.NewAccount{Driver: "codex", Kind: vault.KindSubscription, Label: "ChatGPT", RefreshToken: "R", ClientID: "oaiapp_x"})
+	in, err := v.Enroll("root", vault.NewAccount{Driver: "codex", Kind: vault.KindSubscription, Label: "ChatGPT", RefreshToken: "R", ClientID: "oaiapp_x", OnlyGranted: true})
 	require.NoError(t, err)
 	_, err = v.SetGrant("root", in.ID, "box", true)
 	require.NoError(t, err)

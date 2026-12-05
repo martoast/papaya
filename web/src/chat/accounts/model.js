@@ -55,6 +55,11 @@ export function chatMachines(view) {
  * @returns {{name: string, on: boolean, stale: boolean}[]}
  */
 export function machineToggles(account, machines = []) {
+  if (account?.allMachines) {
+    // Every machine of the team, except the ones switched off.
+    const off = Array.isArray(account.excluded) ? account.excluded : []
+    return machines.map((name) => ({ name, on: !off.includes(name), stale: false }))
+  }
   const granted = Array.isArray(account?.machines) ? account.machines : []
   const out = machines.map((name) => ({ name, on: granted.includes(name), stale: false }))
   for (const name of granted) if (!machines.includes(name)) out.push({ name, on: true, stale: true })

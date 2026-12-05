@@ -511,6 +511,12 @@ Accepted, step by step, with these changes, which are now part of the plan:
   never falls back to the machine's own sign-in by itself.
 - Stated plainly: a credential delivered to a process can be used or copied
   by the account that runs it. Grant only machines you trust.
+- **Pooled by default (owner, 2026-12-05).** A new account is usable on every
+  machine of the team, machines added later included ("that's the whole reason
+  we are on a team: pool our resources"). A machine is switched off per
+  account (vault `Excluded`); switching it off stops its processes like a
+  revoked grant. `NewAccount.OnlyGranted` keeps an account to granted machines
+  instead. Where it was signed in has nothing to do with where it is used.
 
 ### Several accounts of one provider (owner, 2026-12-05)
 

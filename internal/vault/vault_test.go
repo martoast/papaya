@@ -37,7 +37,7 @@ func open(t *testing.T, dir string, c *clock, ev *[]Event) *Vault {
 
 func sub(t *testing.T, v *Vault) Info {
 	t.Helper()
-	in, err := v.Enroll("alex", NewAccount{Driver: "codex", Kind: KindSubscription, Label: "ChatGPT", RefreshToken: "R0", AccessToken: "A0", AccountID: "acc", ExpiresAt: 1000})
+	in, err := v.Enroll("alex", NewAccount{Driver: "codex", Kind: KindSubscription, Label: "ChatGPT", RefreshToken: "R0", AccessToken: "A0", AccountID: "acc", ExpiresAt: 1000, OnlyGranted: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -322,7 +322,7 @@ func TestAPIKeyAndEnrollRules(t *testing.T) {
 			t.Errorf("%+v enrolled: %v", bad.Kind, err)
 		}
 	}
-	a, err := v.Enroll("alex", NewAccount{Driver: "codex", Kind: KindAPIKey, Label: "key", APIKey: "sk-1"})
+	a, err := v.Enroll("alex", NewAccount{Driver: "codex", Kind: KindAPIKey, Label: "key", APIKey: "sk-1", OnlyGranted: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -356,5 +356,56 @@ func TestOneBrokerAndNoSymlinks(t *testing.T) {
 	os.Symlink(dir, link)
 	if _, err := Open(link, Options{Now: c.now}); !errors.Is(err, ErrUnsafeFile) {
 		t.Fatalf("a symlinked directory was opened: %v", err)
+	}
+}
+
+// A new account is for every machine of the team; switching a machine off
+// keeps it out (and stops its holders), switching it on lets it back.
+func TestNewAccountIsForEveryMachine(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "vault")
+	v, err := Open(dir, Options{Now: func() int64 { return 1000 }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in, err := v.Enroll("alex", NewAccount{Driver: "codex", Kind: KindAPIKey, Label: "team", APIKey: "sk-test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !in.AllMachines || !in.Allowed("hp") || !in.Allowed("any-new-machine") {
+		t.Fatalf("new account: %+v", in)
+	}
+	ctx := context.Background()
+	h := Holder{Account: in.ID, Machine: "mini", Thread: "t1", Proc: "p1"}
+	if _, err := v.Issue(ctx, h, 0, nil); err != nil {
+		t.Fatalf("issue on a team machine: %v", err)
+	}
+	held, err := v.SetGrant("alex", in.ID, "mini", false)
+	if err != nil || len(held) != 1 || held[0] != h {
+		t.Fatalf("switching mini off: %v %v", held, err)
+	}
+	if _, err := v.Issue(ctx, h, 0, nil); !errors.Is(err, ErrNotGranted) {
+		t.Fatalf("issue on an excluded machine: %v", err)
+	}
+	if got := v.For("codex", "mini"); len(got) != 0 {
+		t.Fatalf("For on an excluded machine: %v", got)
+	}
+	if got := v.For("codex", "hp"); len(got) != 1 {
+		t.Fatalf("For on another machine: %v", got)
+	}
+	if _, err := v.SetGrant("alex", in.ID, "mini", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.Issue(ctx, h, 0, nil); err != nil {
+		t.Fatalf("issue after switching back on: %v", err)
+	}
+	// It survives a reopen.
+	v.Close()
+	v2, err := Open(dir, Options{Now: func() int64 { return 1000 }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v2.Close()
+	if got := v2.List(); len(got) != 1 || !got[0].AllMachines || len(got[0].Excluded) != 0 {
+		t.Fatalf("after reopen: %+v", got)
 	}
 }

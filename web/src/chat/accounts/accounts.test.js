@@ -149,6 +149,9 @@ test('the machine switches: one per chat machine, on when granted; none on for a
     { name: 'mini', on: true, stale: true },
   ])
   assert.deepEqual(machineToggles({}, []), [])
+  // The default: every machine of the team, except the excluded ones.
+  assert.deepEqual(machineToggles({ allMachines: true, excluded: ['mini'], machines: [] }, machines).map((t) => [t.name, t.on]),
+    machines.map((n) => [n, n !== 'mini']))
   assert.deepEqual(chatMachines(null), [])
   assert.deepEqual(chatMachines({ configured: 'x' }), [])
 })

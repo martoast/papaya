@@ -76,17 +76,22 @@ func (Credential) GoString() string { return "[secret]" }
 
 // Info is what may be shown about an account: no secret.
 type Info struct {
-	ID        string   `json:"id"`
-	Driver    string   `json:"driver"`
-	Kind      string   `json:"kind"`
-	Label     string   `json:"label"`
-	Identity  string   `json:"identity,omitempty"` // already masked by the caller
-	Plan      string   `json:"plan,omitempty"`
-	State     string   `json:"state"`
-	Machines  []string `json:"machines"`
-	AddedAt   int64    `json:"addedAt"`
-	RotatedAt int64    `json:"rotatedAt,omitempty"`
-	UsedAt    int64    `json:"usedAt,omitempty"`
+	ID       string `json:"id"`
+	Driver   string `json:"driver"`
+	Kind     string `json:"kind"`
+	Label    string `json:"label"`
+	Identity string `json:"identity,omitempty"` // already masked by the caller
+	Plan     string `json:"plan,omitempty"`
+	State    string `json:"state"`
+	// AllMachines: every machine of the team may use it (the default, Alex
+	// 2026-12-05: "all machines in the team have access to the accounts by
+	// default"), except those in Excluded. Otherwise only Machines.
+	AllMachines bool     `json:"allMachines"`
+	Excluded    []string `json:"excluded"`
+	Machines    []string `json:"machines"`
+	AddedAt     int64    `json:"addedAt"`
+	RotatedAt   int64    `json:"rotatedAt,omitempty"`
+	UsedAt      int64    `json:"usedAt,omitempty"`
 }
 
 // NewAccount is an enrollment.
@@ -99,6 +104,9 @@ type NewAccount struct {
 	// ClientID is the provider's registration this sign-in belongs to: a
 	// refresh must name it. Not a secret.
 	ClientID string
+	// OnlyGranted keeps the account to the machines granted it (none at
+	// first), instead of every machine of the team.
+	OnlyGranted bool
 }
 
 // Holder names the one process a credential is for.
@@ -169,6 +177,8 @@ type record struct {
 	Identity     string   `json:"identity,omitempty"`
 	Plan         string   `json:"plan,omitempty"`
 	State        string   `json:"state"`
+	AllMachines  bool     `json:"allMachines,omitempty"`
+	Excluded     []string `json:"excluded,omitempty"`
 	Machines     []string `json:"machines"`
 	AddedAt      int64    `json:"addedAt"`
 	RotatedAt    int64    `json:"rotatedAt,omitempty"`
@@ -354,8 +364,25 @@ func (v *Vault) note(e Event) {
 func info(r *record) Info {
 	return Info{
 		ID: r.ID, Driver: r.Driver, Kind: r.Kind, Label: r.Label, Identity: r.Identity, Plan: r.Plan,
-		State: r.State, Machines: append([]string{}, r.Machines...), AddedAt: r.AddedAt, RotatedAt: r.RotatedAt, UsedAt: r.UsedAt,
+		State: r.State, AllMachines: r.AllMachines, Excluded: append([]string{}, r.Excluded...),
+		Machines: append([]string{}, r.Machines...), AddedAt: r.AddedAt, RotatedAt: r.RotatedAt, UsedAt: r.UsedAt,
 	}
+}
+
+// allowed reports whether the account may be used on the machine.
+func (r *record) allowed(machine string) bool {
+	if r.AllMachines {
+		return !slices.Contains(r.Excluded, machine)
+	}
+	return slices.Contains(r.Machines, machine)
+}
+
+// Allowed reports whether the account may be used on the machine.
+func (in Info) Allowed(machine string) bool {
+	if in.AllMachines {
+		return !slices.Contains(in.Excluded, machine)
+	}
+	return slices.Contains(in.Machines, machine)
 }
 
 // List returns every account, without secrets, by id.
@@ -374,14 +401,15 @@ func (v *Vault) List() []Info {
 func (v *Vault) For(driver, machine string) []Info {
 	var out []Info
 	for _, in := range v.List() {
-		if in.Driver == driver && slices.Contains(in.Machines, machine) {
+		if in.Driver == driver && in.Allowed(machine) {
 			out = append(out, in)
 		}
 	}
 	return out
 }
 
-// Enroll stores a new account, granted to no machine.
+// Enroll stores a new account, usable on every machine of the team until one
+// is excluded (SetGrant).
 func (v *Vault) Enroll(by string, a NewAccount) (Info, error) {
 	ok := a.Driver != "" && a.Label != "" &&
 		((a.Kind == KindAPIKey && a.APIKey != "" && a.RefreshToken == "") ||
@@ -396,7 +424,7 @@ func (v *Vault) Enroll(by string, a NewAccount) (Info, error) {
 	}
 	r := &record{
 		ID: "acct_" + hex.EncodeToString(b[:]), Driver: a.Driver, Kind: a.Kind, Label: a.Label, Identity: a.Identity,
-		Plan: a.Plan, State: StateOK, Machines: []string{}, AddedAt: v.now(),
+		Plan: a.Plan, State: StateOK, AllMachines: !a.OnlyGranted, Machines: []string{}, AddedAt: v.now(),
 		APIKey: a.APIKey, RefreshToken: a.RefreshToken, AccessToken: a.AccessToken, AccountID: a.AccountID, ExpiresAt: a.ExpiresAt, ClientID: a.ClientID,
 	}
 	v.mu.Lock()
@@ -453,19 +481,27 @@ func (v *Vault) SetGrant(by, id, machine string, granted bool) ([]Holder, error)
 		v.note(Event{Action: action, Account: id, Machine: machine, By: by, Why: "not found"})
 		return nil, ErrNotFound
 	}
-	before := append([]string{}, r.Machines...)
-	has := slices.Contains(r.Machines, machine)
-	switch {
-	case granted && !has:
-		r.Machines = append(r.Machines, machine)
-		sort.Strings(r.Machines)
-	case !granted && has:
-		r.Machines = slices.DeleteFunc(r.Machines, func(m string) bool { return m == machine })
+	before, beforeEx := append([]string{}, r.Machines...), append([]string{}, r.Excluded...)
+	set := func(list []string, on bool) []string {
+		has := slices.Contains(list, machine)
+		switch {
+		case on && !has:
+			list = append(list, machine)
+			sort.Strings(list)
+		case !on && has:
+			list = slices.DeleteFunc(list, func(m string) bool { return m == machine })
+		}
+		return list
+	}
+	if r.AllMachines {
+		r.Excluded = set(r.Excluded, !granted)
+	} else {
+		r.Machines = set(r.Machines, granted)
 	}
 	err := v.saveLocked()
 	var held []Holder
 	if err != nil {
-		r.Machines = before
+		r.Machines, r.Excluded = before, beforeEx
 	} else if !granted {
 		held = v.dropLocked(func(h Holder) bool { return h.Account == id && h.Machine == machine })
 	}
@@ -493,7 +529,7 @@ func (v *Vault) usableLocked(h Holder) (*record, error) {
 		return nil, fmt.Errorf("%w: a holder names an account, a machine, a thread and a process", ErrInvalid)
 	case r == nil:
 		return nil, ErrNotFound
-	case !slices.Contains(r.Machines, h.Machine):
+	case !r.allowed(h.Machine):
 		return nil, ErrNotGranted
 	case r.State == StateNeedsSignIn:
 		return nil, ErrNeedsSignIn
