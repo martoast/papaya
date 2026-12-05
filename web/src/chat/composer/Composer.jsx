@@ -164,17 +164,150 @@ function useOutbox(outbox, threadId) {
   return list
 }
 
-function Queue({ store, threadId, runs }) {
+/** Why a change to a queued message did not happen, in words. */
+export function queueErrorText(err, done) {
+  if (err?.code === 'offline') return `Not connected: the queued message was not ${done}.`
+  if (err?.code === 'unknown' || err?.code === 'pending') return `No answer from Papaya: the queued message may not have been ${done}. Check it before trying again.`
+  if (err?.code === 'conflict' || err?.code === 'not_found') return `That message had already gone to the agent, so it was not ${done}.`
+  return `Not ${done}: ${err?.ack?.error || err?.message || err?.code || 'refused'}`
+}
+
+function PencilIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M12 20h9" />
+      <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z" />
+    </svg>
+  )
+}
+
+// The words of the messages waiting, as one value: rewording one changes its
+// item and no run, and the queue must still be drawn again.
+const selectQueuedWords = (store, id) =>
+  (store.selectThreadState(id)?.runs ?? [])
+    .filter((r) => r.status === 'queued')
+    .map((r) => `${r.id}\u0000${store.selectEntry(id, r.userItemId)?.payload?.text ?? ''}`)
+    .join('\u0001')
+
+// Messages waiting behind the run that is working (04 4.8). Where the hub
+// carries out queue.edit, each can be reworded in place (it keeps its turn in
+// the queue and its attachments) or removed before it reaches the agent.
+// A message that starts while its new wording is still being typed gives the
+// wording back through onLost, so it is never thrown away.
+function Queue({ store, threadId, runs, socket, editable, live, onError, onLost, announce }) {
+  const [editing, setEditing] = useState(null) // { runId, was, text } while a message is being reworded
+  const [busy, setBusy] = useState('') // the run whose change waits for its answer
+  const field = useRef(null)
+  useThreadValue(store, threadId, selectQueuedWords)
   const queued = runs.filter((r) => r.status === 'queued').sort((a, b) => (a.queuePos ?? 0) - (b.queuePos ?? 0))
+  const textOf = (r) => String(store.selectEntry(threadId, r.userItemId)?.payload?.text ?? '')
+  const gone = editing !== null && !queued.some((r) => r.id === editing.runId)
+  useEffect(() => {
+    if (!gone) return
+    if (editing.text.replace(/\s+$/, '') !== editing.was) onLost(editing.text)
+    setEditing(null)
+  }, [gone])
+  // Another chat: nothing of this one's stays open.
+  useEffect(() => {
+    setEditing(null)
+    setBusy('')
+  }, [threadId])
+  // The field opens with the caret after the last word, as tall as its text.
+  const editingId = editing?.runId ?? ''
+  useEffect(() => {
+    const el = field.current
+    if (!el) return
+    el.focus()
+    el.setSelectionRange(el.value.length, el.value.length)
+  }, [editingId])
+  useLayoutEffect(() => {
+    const el = field.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(el.scrollHeight, Math.round(window.innerHeight * 0.3))}px`
+  }, [editingId, editing?.text])
   if (!queued.length) return null
+
+  const change = (run, command, done, then) => {
+    setBusy(run.id)
+    socket
+      .send({ type: 'queue.edit', threadId, runId: run.id, ...command })
+      .then(then, (err) => {
+        // The message started first: its row has left the queue, and new
+        // wording, if any, went back to the composer (above).
+        if (command.op === 'edit' && (err?.code === 'conflict' || err?.code === 'not_found')) return
+        onError(queueErrorText(err, done))
+      })
+      .finally(() => setBusy((b) => (b === run.id ? '' : b)))
+  }
+  const remove = (run) => change(run, { op: 'cancel' }, 'removed', () => announce('Queued message removed', 'queue'))
+  const save = (run) => {
+    const value = editing.text.replace(/\s+$/, '')
+    if (value === editing.was) return setEditing(null)
+    const hasFiles = (store.selectEntry(threadId, run.userItemId)?.payload?.attachments ?? []).length > 0
+    if (!value.trim() && !hasFiles) return onError('The message would be empty. Remove it instead.')
+    change(run, { op: 'edit', newText: value }, 'changed', () => {
+      setEditing((e) => (e?.runId === run.id ? null : e))
+      announce('Queued message changed', 'queue')
+    })
+  }
+  const onKeyDown = (e, run) => {
+    if (e.isComposing || e.keyCode === 229) return
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      e.stopPropagation()
+      setEditing(null)
+    } else if (matches(e, 'send') && !coarse()) {
+      e.preventDefault()
+      e.stopPropagation()
+      if (busy !== run.id) save(run)
+    }
+  }
+
   return (
     <ol class="chat-queue" aria-label="Queued messages">
       {queued.map((r) => {
-        const text = store.selectEntry(threadId, r.userItemId)?.payload?.text ?? ''
+        const text = textOf(r)
+        const waiting = busy === r.id
+        if (editing?.runId === r.id)
+          return (
+            <li key={r.id} class="chat-queue-item" data-editing="true">
+              <textarea
+                ref={field}
+                class="chat-queue-field"
+                rows={1}
+                aria-label="Waiting message"
+                value={editing.text}
+                disabled={waiting}
+                onInput={(e) => setEditing({ ...editing, text: e.currentTarget.value })}
+                onKeyDown={(e) => onKeyDown(e, r)}
+              />
+              <span class="chat-queue-acts">
+                <button type="button" class="chat-btn" disabled={waiting} onClick={() => setEditing(null)}>
+                  Cancel
+                </button>
+                <button type="button" class="chat-btn chat-queue-save" disabled={waiting || !live} onClick={() => save(r)}>
+                  {waiting ? 'Saving…' : 'Save'}
+                </button>
+              </span>
+            </li>
+          )
         return (
-          <li key={r.id} class="chat-queue-item">
+          <li key={r.id} class="chat-queue-item" data-busy={waiting ? 'true' : undefined}>
             <span class="chat-meta">Queued</span>
             <span class="chat-queue-text">{text.split('\n')[0]}</span>
+            {editable ? (
+              <span class="chat-queue-acts">
+                <button type="button" class="chat-queue-act" aria-label="Edit waiting message" title="Edit" disabled={waiting || !live} onClick={() => setEditing({ runId: r.id, was: text, text })}>
+                  <PencilIcon />
+                </button>
+                <button type="button" class="chat-queue-act" aria-label="Remove waiting message" title="Remove" disabled={waiting || !live} onPointerDown={(e) => e.preventDefault()} onClick={() => remove(r)}>
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+                    <path d="M6 6l12 12M18 6L6 18" />
+                  </svg>
+                </button>
+              </span>
+            ) : null}
           </li>
         )
       })}
@@ -695,7 +828,21 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
           </p>
         ) : null}
       </div>
-      <Queue store={store} threadId={threadId} runs={runs} />
+      <Queue
+        store={store}
+        threadId={threadId}
+        runs={runs}
+        socket={socket}
+        editable={can('queueEdit')}
+        live={live}
+        announce={announce}
+        onError={setError}
+        onLost={(words) => {
+          // In front of anything typed since, like a message that was refused.
+          drafts.restore(threadId, words)
+          setError('That message went to the agent before your change was saved. Your new wording is in the box below.')
+        }}
+      />
       <form
         class="chat-composer"
         data-expanded={expanded ? 'true' : 'false'}

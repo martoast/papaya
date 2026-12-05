@@ -20,7 +20,7 @@ const MAX_BIG_ROWS = 5000
 
 const CAPS = ['commandStatus', 'planMode', 'steer', 'queueEdit', 'attachments']
 const APPROVAL = ['here', 'confirm', 'enrol', 'other_device', 'paused']
-const PILOT = { commandStatus: true, planMode: false, steer: false, queueEdit: false, attachments: false, approveHere: true, approval: 'here' }
+const PILOT = { commandStatus: true, planMode: false, steer: false, queueEdit: true, attachments: false, approveHere: true, approval: 'here' }
 const MODELS = ['opus', 'sonnet', 'haiku']
 
 // &chat-caps=commandStatus,approval=confirm: those granted, the rest off

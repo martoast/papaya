@@ -519,7 +519,9 @@ func (m *Manager) Do(ctx context.Context, caller agent.Caller, cmd agent.ClientC
 	case agent.CmdMessageSend, agent.CmdRunInterrupt, agent.CmdRequestRespond, agent.CmdThreadSet,
 		agent.CmdThreadSettle, agent.CmdThreadUnsettle:
 	case agent.CmdQueueEdit:
-		return nack(cmd, CodeInvalid, "queue editing is not available yet")
+		if cmd.Op != agent.QueueCancel && cmd.Op != agent.QueueEdit {
+			return nack(cmd, CodeInvalid, "moving a queued message is not available yet")
+		}
 	default:
 		return nack(cmd, CodeInvalid, cmd.Type+" is not a command for Do")
 	}
@@ -533,6 +535,16 @@ func (m *Manager) Do(ctx context.Context, caller agent.Caller, cmd agent.ClientC
 			return nack(cmd, CodeBusy, "could not read the request: "+err.Error())
 		}
 		threadID = req.ThreadID
+	}
+	if cmd.Type == agent.CmdQueueEdit && threadID == "" {
+		run, err := m.cfg.Store.GetRun(ctx, cmd.RunID)
+		if errors.Is(err, store.ErrNotFound) {
+			return nack(cmd, CodeNotFound, msgNotQueued)
+		}
+		if err != nil {
+			return nack(cmd, CodeBusy, "could not read the queued message: "+err.Error())
+		}
+		threadID = run.ThreadID
 	}
 	// One retry: an actor that ended itself after a store failure is replaced
 	// by a fresh one that replays the log (see actor.fail).

@@ -375,13 +375,16 @@ const (
 )
 
 type UserMessage struct {
-	Text           string          `json:"text"`
-	Attachments    []AttachmentRef `json:"attachments,omitempty"`
-	Intent         string          `json:"intent"`
-	Steer          string          `json:"steer,omitempty"`
-	Sender         Sender          `json:"sender"`
-	AgentMessageID string          `json:"agentMessageId,omitempty"`
-	ExpectReply    bool            `json:"expectReply,omitempty"`
+	Text        string          `json:"text"`
+	Attachments []AttachmentRef `json:"attachments,omitempty"`
+	Intent      string          `json:"intent"`
+	Steer       string          `json:"steer,omitempty"`
+	// Removed: its sender took the message off the queue before it started
+	// (queue.edit cancel). It was never sent and is not shown as a failure.
+	Removed        bool   `json:"removed,omitempty"`
+	Sender         Sender `json:"sender"`
+	AgentMessageID string `json:"agentMessageId,omitempty"`
+	ExpectReply    bool   `json:"expectReply,omitempty"`
 }
 
 type AssistantMessage struct {

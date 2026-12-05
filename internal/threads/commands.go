@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/store"
@@ -359,8 +360,89 @@ func (a *actor) decide(c cmdMsg, b *batch) agent.Ack {
 		return a.decideSet(c, b)
 	case agent.CmdThreadSettle, agent.CmdThreadUnsettle:
 		return a.decideSettle(c, b)
+	case agent.CmdQueueEdit:
+		return a.decideQueueEdit(c, b)
 	}
 	return nack(c.cmd, CodeInvalid, c.cmd.Type+" is not a command for Do")
+}
+
+const (
+	// msgNotQueued answers a queue.edit for a run that is not waiting: it
+	// started (or ended, or was removed) before the command was decided.
+	msgNotQueued = "this message is no longer waiting: it was already sent to the agent or removed"
+	// msgEditNotYours refuses an edit that would put new words under an
+	// authorisation the caller does not hold now.
+	msgEditNotYours = "only the person who queued this message can change it, from a device with the same rights; remove it and send it again instead"
+)
+
+// decideQueueEdit takes a queued message off the queue or replaces its words
+// (03 section 3.5). Only a run still queued can be changed: nothing of it has
+// been written for the agent (startRun writes its turn), so both are changes
+// to the store alone, and a run that started first is refused as a conflict.
+//
+// Removing is open to whoever may use the thread, like stopping the active
+// run. The run ends cancelled, its message is marked removed (and so is not
+// shown as one that failed to send), and the queue closes up.
+//
+// Changing the words keeps the run's place and its attachments. The run still
+// starts under the authorisation it was queued with (its decider is written
+// once and never changed), so new words are accepted only from that same
+// person, holding now at least what the run was queued with; anyone else
+// removes it and sends their own.
+func (a *actor) decideQueueEdit(c cmdMsg, b *batch) agent.Ack {
+	cmd := c.cmd
+	run, ok := b.runs[cmd.RunID]
+	if !ok {
+		return nack(cmd, CodeNotFound, msgNotQueued)
+	}
+	if run.Status != agent.RunQueued {
+		return nack(cmd, CodeConflict, msgNotQueued)
+	}
+	it, err := b.getItem(run.UserItemID)
+	if err != nil {
+		return nack(cmd, CodeBusy, err.Error())
+	}
+	var um agent.UserMessage
+	if err := json.Unmarshal(it.Payload, &um); err != nil {
+		return nack(cmd, CodeBusy, fmt.Sprintf("user item %s: %v", it.ID, err))
+	}
+	switch cmd.Op {
+	case agent.QueueCancel:
+		um.Removed = true
+		it.Status, it.CompletedAt = agent.ItemCancelled, b.now
+		run.Status, run.QueuePos, run.CompletedAt = agent.RunCancelled, 0, b.now
+		b.putRun(run)
+	case agent.QueueEdit:
+		if b.t.PermMode == agent.ModeFull && !c.caller.MayApprove(b.now) {
+			return nack(cmd, CodeForbidden, "this thread runs with full access: change the message from an enrolled device")
+		}
+		if um.Sender.Kind != agent.OriginHuman || run.Decider.Login != c.caller.Login ||
+			(run.Decider.Authority == store.AuthorityPerson && !c.caller.MayApprove(b.now)) {
+			return nack(cmd, CodeForbidden, msgEditNotYours)
+		}
+		text := strings.TrimRight(cmd.NewText, " \t\r\n")
+		if strings.TrimSpace(text) == "" && len(um.Attachments) == 0 {
+			return nack(cmd, CodeInvalid, "the message would be empty: remove it instead")
+		}
+		if text == um.Text {
+			return agent.Ack{OK: true, RunID: run.ID, ItemID: it.ID}
+		}
+		um.Text = text
+	default:
+		return nack(cmd, CodeInvalid, "moving a queued message is not available yet")
+	}
+	if it.Payload, err = marshal(um); err != nil {
+		return nack(cmd, CodeInvalid, err.Error())
+	}
+	it.UpdatedAt = b.now
+	b.putItem(it)
+	// Renumbers the queue; with a run active, as there is whenever one is
+	// queued, it starts nothing.
+	if err := b.startNextQueued(); err != nil {
+		return nack(cmd, CodeBusy, err.Error())
+	}
+	b.audit = append(b.audit, auditOf(c.caller, a.thread, b.now, cmd.Type+"."+cmd.Op, run.ID))
+	return agent.Ack{OK: true, RunID: run.ID, ItemID: it.ID}
 }
 
 // decideSend starts a run, queues one, or steers the active run (03 section

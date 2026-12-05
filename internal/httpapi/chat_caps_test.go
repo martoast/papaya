@@ -199,7 +199,7 @@ func TestThePilotRefusesPlanMode(t *testing.T) {
 // unless a test turns it off (fixOpts.deleteOff).
 func pilotCaps(approval, login, nodeRole string) httpapi.ChatCapabilities {
 	return httpapi.ChatCapabilities{
-		CommandStatus: true, PlanMode: false, Steer: false, QueueEdit: false, Attachments: false, DeleteThread: true,
+		CommandStatus: true, PlanMode: false, Steer: false, QueueEdit: true, Attachments: false, DeleteThread: true,
 		ApproveHere: approval == agent.ApprovalHere, Approval: approval, Models: []string{"default", "opus", "sonnet", "haiku"},
 		Login: login, NodeRole: nodeRole,
 	}
@@ -309,8 +309,6 @@ func TestUnavailableCommandsAreRefusedAsInvalid(t *testing.T) {
 	}{
 		{"steer-1", map[string]any{"type": agent.CmdMessageSend, "threadId": th.ID, "text": "now", "mode": agent.SendSteer},
 			"steering is not available yet; send the message to queue it behind the current run"},
-		{"queue-1", map[string]any{"type": agent.CmdQueueEdit, "runId": "r-0001", "op": "cancel"},
-			"queue editing is not available yet"},
 		{"attach-1", map[string]any{"type": agent.CmdMessageSend, "threadId": th.ID, "text": "see", "attachments": []string{"a-1"}},
 			"attachments are not available yet"},
 	} {

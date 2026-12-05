@@ -137,8 +137,9 @@ func chatCapabilities(approval string, linkedTerminal, deleteThread, attachments
 		CommandStatus: true,
 		PlanMode:      planModeAvailable(),
 		Steer:         caps.Steer && pilotSteer,
-		// The thread manager refuses queue.edit (threads.Manager.Do).
-		QueueEdit:   false,
+		// A queued message can be removed or reworded (threads
+		// decideQueueEdit); moving one is refused there.
+		QueueEdit:   true,
 		Attachments: attachments,
 		ApproveHere: approval == agent.ApprovalHere,
 		Approval:    approval,

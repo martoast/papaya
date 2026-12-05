@@ -171,6 +171,16 @@ test('a queued run is left out of the timeline (it shows above the composer)', (
   assert.deepEqual(kinds(rows), ['item:u', 'working:undefined'])
 })
 
+test('a message taken off the queue is gone; one that could not be sent stays, to say so', () => {
+  const runs = [run('running', { completedAt: 0 }), { id: 'r_2', status: 'cancelled' }, { id: 'r_3', status: 'cancelled' }]
+  const entries = [
+    item('u', 'user_message'),
+    item('gone', 'user_message', { runId: 'r_2', status: 'cancelled', payload: { intent: 'queued', removed: true } }),
+    item('kept', 'user_message', { runId: 'r_3', payload: { intent: 'queued' } }),
+  ]
+  assert.deepEqual(kinds(buildRows(entries, runs)), ['item:u', 'working:undefined', 'item:kept'])
+})
+
 test('undisclosed thinking (no text, no body) shows nothing: a turn that was only an answer has no work line', () => {
   const entries = [item('u2', 'user_message'), item('t2', 'reasoning'), item('a2', 'assistant_message', { payload: { text: 'Hi', final: true } })]
   assert.deepEqual(kinds(buildRows(entries, [run('completed')])), ['item:u2', 'item:a2'])

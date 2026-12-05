@@ -427,7 +427,7 @@ Browser to hub:
 | `run.interrupt` | `threadId`, `force?` | Stop, or force stop |
 | `request.respond` | `requestId`, `decision`, `feedback?`, `answers?`, `scope?: once\|session` | Approval or question answer |
 | `thread.set` | `threadId`, `model?`, `mode?`, `title?`, `pinned?` | |
-| `queue.edit` | `runId`, `op: cancel\|edit\|reorder\|promote`, ... | |
+| `queue.edit` | `runId`, `op: cancel\|edit\|reorder\|promote`, `newText` (edit) | Only a run still queued: `conflict` once it started. `cancel` ends it cancelled with its message marked `removed`; `edit` replaces the words in place, from the person who queued it. `reorder` and `promote` are refused for now. |
 | `output.subscribe` | `itemId` | Live output of one command, only while its row is open |
 | `ping` | | |
 

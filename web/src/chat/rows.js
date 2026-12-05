@@ -248,7 +248,11 @@ export function buildRows(all, runs, open = new Set()) {
     while (j < entries.length && entries[j].runId === runId) j++
     const block = entries.slice(i, j)
     // A queued message waits above the composer, not in the timeline (4.8).
-    if (runId && byId.get(runId)?.status === 'queued') {
+    // One its sender took off the queue (queue.edit cancel) is gone: it was
+    // never sent, and unlike a message that could not be sent, nobody needs
+    // to be told.
+    const runStatus = runId ? byId.get(runId)?.status : null
+    if (runStatus === 'queued' || (runStatus === 'cancelled' && block.every((e) => e.type === 'user_message' && e.payload?.removed === true))) {
       i = j
       continue
     }

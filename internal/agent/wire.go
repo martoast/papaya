@@ -87,6 +87,16 @@ type ClientCommand struct {
 	ItemID string `json:"itemId,omitempty"`
 }
 
+// queue.edit ops. Cancel takes a queued message off the queue; edit replaces
+// its words (NewText). Reorder and promote are named by the contract and not
+// carried out yet.
+const (
+	QueueCancel  = "cancel"
+	QueueEdit    = "edit"
+	QueueReorder = "reorder"
+	QueuePromote = "promote"
+)
+
 // Mutates reports whether the command changes state and so needs a ClientID.
 func (c ClientCommand) Mutates() bool {
 	switch c.Type {
@@ -233,7 +243,12 @@ func (c ClientCommand) Validate() error {
 			return invalid("queue.edit needs runId")
 		}
 		switch c.Op {
-		case "cancel", "edit", "reorder", "promote":
+		case QueueCancel, QueueReorder, QueuePromote:
+			return nil
+		case QueueEdit:
+			if len(c.NewText) > MaxPromptChars {
+				return invalid("text is over %d characters", MaxPromptChars)
+			}
 			return nil
 		}
 		return invalid("unknown op %q", c.Op)

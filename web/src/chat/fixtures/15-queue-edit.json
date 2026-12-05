@@ -1,0 +1,544 @@
+{
+ "about": "Queue editing: a message queued behind a working run is reworded in place (queue.edit edit), a second one queues behind it, then the first is removed (queue.edit cancel): its run ends cancelled, its item is marked removed, and the queue closes up. A removed message is not shown in the timeline.",
+ "note": "Every _expect is exactly what the composer sends.",
+ "frames": [
+  {
+   "at": 0,
+   "frame": {
+    "type": "thread.snapshot",
+    "threadId": "t_demo1",
+    "seq": 0,
+    "thread": {
+     "id": "t_demo1",
+     "owner": "owner@example.com",
+     "name": "Robin",
+     "title": "Lint and fix",
+     "machine": "hub",
+     "machineName": "hub",
+     "sshUser": "dev",
+     "cwd": "/home/dev/projects/demo",
+     "branch": "main",
+     "agent": "claude",
+     "model": "claude-opus-5-5",
+     "permMode": "supervised",
+     "nativeOpened": true,
+     "status": "idle",
+     "lastSeq": 0,
+     "contextTokens": 41200,
+     "contextWindow": 200000,
+     "createdAt": 1764655200000,
+     "updatedAt": 1764655200000
+    },
+    "runs": [],
+    "items": [],
+    "requests": []
+   }
+  },
+  {
+   "at": 0,
+   "frame": {
+    "type": "thread.synced",
+    "threadId": "t_demo1",
+    "seq": 0
+   }
+  },
+  {
+   "at": 200,
+   "frame": {
+    "type": "_expect",
+    "command": {
+     "type": "message.send",
+     "clientId": "c1",
+     "threadId": "t_demo1",
+     "text": "Run the linter and tell me what it finds.",
+     "mode": "auto"
+    }
+   }
+  },
+  {
+   "at": 300,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 1,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "u1",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000000,
+      "type": "user_message",
+      "status": "completed",
+      "payload": {
+       "text": "Run the linter and tell me what it finds.",
+       "intent": "turn",
+       "sender": {
+        "kind": "human",
+        "login": "owner@example.com"
+       }
+      },
+      "updatedAt": 1764655200300
+     }
+    }
+   }
+  },
+  {
+   "at": 350,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 2,
+    "event": {
+     "kind": "run",
+     "payload": {
+      "id": "r_1",
+      "threadId": "t_demo1",
+      "ordinal": 1,
+      "userItemId": "u1",
+      "status": "starting",
+      "origin": "human",
+      "hop": 0,
+      "requestedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 650,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 3,
+    "event": {
+     "kind": "run",
+     "payload": {
+      "id": "r_1",
+      "threadId": "t_demo1",
+      "ordinal": 1,
+      "userItemId": "u1",
+      "status": "running",
+      "origin": "human",
+      "hop": 0,
+      "requestedAt": 1764655200000,
+      "startedAt": 1764655200650
+     }
+    }
+   }
+  },
+  {
+   "at": 660,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 4,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_demo1",
+      "owner": "owner@example.com",
+      "name": "Robin",
+      "title": "Lint and fix",
+      "machine": "hub",
+      "machineName": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "running",
+      "lastSeq": 4,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655200660,
+      "activeRunId": "r_1"
+     }
+    }
+   }
+  },
+  {
+   "at": 1160,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 5,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "claude:tool:l1",
+      "threadId": "t_demo1",
+      "runId": "r_1",
+      "pos": 1000200,
+      "type": "command",
+      "status": "running",
+      "payload": {
+       "input": "npm run lint"
+      },
+      "startedAt": 1764655201500,
+      "updatedAt": 1764655201160
+     }
+    }
+   }
+  },
+  {
+   "at": 1460,
+   "frame": {
+    "type": "_expect",
+    "command": {
+     "type": "message.send",
+     "clientId": "c2",
+     "threadId": "t_demo1",
+     "text": "Then fix what it finds.",
+     "mode": "auto"
+    }
+   }
+  },
+  {
+   "at": 1560,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 6,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "u2",
+      "threadId": "t_demo1",
+      "runId": "r_2",
+      "pos": 1000300,
+      "type": "user_message",
+      "status": "pending",
+      "payload": {
+       "text": "Then fix what it finds.",
+       "intent": "queued",
+       "sender": {
+        "kind": "human",
+        "login": "owner@example.com"
+       }
+      },
+      "updatedAt": 1764655201560
+     }
+    }
+   }
+  },
+  {
+   "at": 1610,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 7,
+    "event": {
+     "kind": "run",
+     "payload": {
+      "id": "r_2",
+      "threadId": "t_demo1",
+      "ordinal": 2,
+      "userItemId": "u2",
+      "status": "queued",
+      "origin": "human",
+      "hop": 0,
+      "requestedAt": 1764655203000,
+      "queuePos": 1
+     }
+    }
+   }
+  },
+  {
+   "at": 1620,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 8,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_demo1",
+      "owner": "owner@example.com",
+      "name": "Robin",
+      "title": "Lint and fix",
+      "machine": "hub",
+      "machineName": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "running",
+      "lastSeq": 8,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655201620,
+      "queuedCount": 1,
+      "activeRunId": "r_1"
+     }
+    }
+   }
+  },
+  {
+   "at": 2200,
+   "frame": {
+    "type": "_expect",
+    "command": {
+     "type": "queue.edit",
+     "clientId": "c3",
+     "threadId": "t_demo1",
+     "runId": "r_2",
+     "op": "edit",
+     "newText": "Then fix only the first warning."
+    }
+   }
+  },
+  {
+   "at": 2250,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 9,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "u2",
+      "threadId": "t_demo1",
+      "runId": "r_2",
+      "pos": 1000300,
+      "type": "user_message",
+      "status": "pending",
+      "payload": {
+       "text": "Then fix only the first warning.",
+       "intent": "queued",
+       "sender": {
+        "kind": "human",
+        "login": "owner@example.com"
+       }
+      },
+      "updatedAt": 1764655202060
+     }
+    }
+   }
+  },
+  {
+   "at": 2550,
+   "frame": {
+    "type": "_expect",
+    "command": {
+     "type": "message.send",
+     "clientId": "c4",
+     "threadId": "t_demo1",
+     "text": "And run the tests.",
+     "mode": "auto"
+    }
+   }
+  },
+  {
+   "at": 2600,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 10,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "u3",
+      "threadId": "t_demo1",
+      "runId": "r_3",
+      "pos": 1000400,
+      "type": "user_message",
+      "status": "pending",
+      "payload": {
+       "text": "And run the tests.",
+       "intent": "queued",
+       "sender": {
+        "kind": "human",
+        "login": "owner@example.com"
+       }
+      },
+      "updatedAt": 1764655202460
+     }
+    }
+   }
+  },
+  {
+   "at": 2650,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 11,
+    "event": {
+     "kind": "run",
+     "payload": {
+      "id": "r_3",
+      "threadId": "t_demo1",
+      "ordinal": 3,
+      "userItemId": "u3",
+      "status": "queued",
+      "origin": "human",
+      "hop": 0,
+      "requestedAt": 1764655203900,
+      "queuePos": 2
+     }
+    }
+   }
+  },
+  {
+   "at": 2700,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 12,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_demo1",
+      "owner": "owner@example.com",
+      "name": "Robin",
+      "title": "Lint and fix",
+      "machine": "hub",
+      "machineName": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "running",
+      "lastSeq": 12,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655204270,
+      "queuedCount": 2,
+      "activeRunId": "r_1"
+     }
+    }
+   }
+  },
+  {
+   "at": 3000,
+   "frame": {
+    "type": "_expect",
+    "command": {
+     "type": "queue.edit",
+     "clientId": "c5",
+     "threadId": "t_demo1",
+     "runId": "r_2",
+     "op": "cancel"
+    }
+   }
+  },
+  {
+   "at": 3050,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 13,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "u2",
+      "threadId": "t_demo1",
+      "runId": "r_2",
+      "pos": 1000300,
+      "type": "user_message",
+      "status": "cancelled",
+      "payload": {
+       "text": "Then fix only the first warning.",
+       "intent": "queued",
+       "sender": {
+        "kind": "human",
+        "login": "owner@example.com"
+       },
+       "removed": true
+      },
+      "updatedAt": 1764655203560,
+      "completedAt": 1764655203560
+     }
+    }
+   }
+  },
+  {
+   "at": 3100,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 14,
+    "event": {
+     "kind": "run",
+     "payload": {
+      "id": "r_2",
+      "threadId": "t_demo1",
+      "ordinal": 2,
+      "userItemId": "u2",
+      "status": "cancelled",
+      "origin": "human",
+      "hop": 0,
+      "requestedAt": 1764655203000,
+      "completedAt": 1764655204500
+     }
+    }
+   }
+  },
+  {
+   "at": 3150,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 15,
+    "event": {
+     "kind": "run",
+     "payload": {
+      "id": "r_3",
+      "threadId": "t_demo1",
+      "ordinal": 3,
+      "userItemId": "u3",
+      "status": "queued",
+      "origin": "human",
+      "hop": 0,
+      "requestedAt": 1764655203900,
+      "queuePos": 1
+     }
+    }
+   }
+  },
+  {
+   "at": 3200,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_demo1",
+    "seq": 16,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_demo1",
+      "owner": "owner@example.com",
+      "name": "Robin",
+      "title": "Lint and fix",
+      "machine": "hub",
+      "machineName": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev/projects/demo",
+      "branch": "main",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "supervised",
+      "nativeOpened": true,
+      "status": "running",
+      "lastSeq": 16,
+      "contextTokens": 41200,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655204770,
+      "queuedCount": 1,
+      "activeRunId": "r_1"
+     }
+    }
+   }
+  }
+ ]
+}
