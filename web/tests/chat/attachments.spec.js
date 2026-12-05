@@ -224,6 +224,20 @@ test.describe('desktop', () => {
     await expect(view(page).locator('.chat-attach-tile')).toHaveCount(0)
   })
 
+  test('an image pasted while the text box is not focused (or dropped beside the chat) still becomes an attachment, never "not available"', async ({ page }) => {
+    const hub = await desktop(page)
+    await view(page).locator('.chat-scroll').click()
+    await page.evaluate((b64) => {
+      const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))
+      const dt = new DataTransfer()
+      dt.items.add(new File([bytes], 'outside.png', { type: 'image/png' }))
+      document.body.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }))
+    }, PNG.toString('base64'))
+    await expect(view(page).locator('.chat-attach-tile', { hasText: 'outside.png' })).toHaveAttribute('data-status', 'ready')
+    expect(hub.uploads.map((u) => u.name)).toEqual(['outside.png'])
+    await expect(page.getByText('not available yet')).toHaveCount(0)
+  })
+
   test('off until the hello says attachments: then the + opens the picker', async ({ page }) => {
     const hub = await desktop(page, { hello: { ...HELLO, attachments: false } })
     const attach = view(page).locator('.chat-comp-attach')
