@@ -56,6 +56,8 @@ export function wireUploads({ overlayEl, progressEl, barEl, getActiveTab, getTab
 
   // Paste is the path used daily: screenshot to clipboard, then paste.
   document.addEventListener('paste', (e) => {
+    // The chat's text box already took it as an attachment.
+    if (e.defaultPrevented) return
     const items = Array.from(e.clipboardData?.items || [])
     const images = items.filter((i) => i.kind === 'file' && i.type.startsWith('image/'))
     if (!images.length) return
@@ -79,10 +81,12 @@ export function wireUploads({ overlayEl, progressEl, barEl, getActiveTab, getTab
   // progress bar, and their injected paths would interleave at the shell cursor.
   async function sendAll(entries, target = null) {
     const tab = target || getActiveTab()
-    // A chat thread takes attachments through its composer, which needs the
-    // hub's attachment store (docs/chat S3); never send them to a terminal.
+    // A chat thread takes them as attachments of its composer (a paste outside
+    // the text box, a drop beside the chat, the attach button); never a terminal.
     if (tab?.kind === 'chat') {
-      onNotice?.('Attachments in chat are not available yet', 'error')
+      const hand = new CustomEvent('papaya:chat-files', { detail: { files: entries.map((e) => e.file ?? e), taken: false } })
+      tab.el?.dispatchEvent(hand)
+      if (!hand.detail.taken) onNotice?.('Attachments are turned off for chat on this Papaya', 'error')
       return
     }
     if (!tab) {
