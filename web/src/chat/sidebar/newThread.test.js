@@ -110,7 +110,7 @@ test('the agents offered: Claude first, then Codex on each signed-in team accoun
     { id: 'acct_3', driver: 'claude', label: 'Claude max', state: 'ok' },
   ]
   const choices = agentChoices(accounts)
-  assert.deepEqual(choices.map((c) => c.label), ['Claude', 'Codex · ChatGPT (team)'])
+  assert.deepEqual(choices.map((c) => c.label), ['Claude', 'GPT · ChatGPT (team)'])
   assert.deepEqual(agentChoices(undefined).map((c) => c.key), ['claude'])
   const mem = new Map()
   const storage = { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, v) }

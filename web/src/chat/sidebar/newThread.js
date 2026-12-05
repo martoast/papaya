@@ -31,7 +31,7 @@ export function agentChoices(accounts = []) {
   const out = [{ key: 'claude', label: 'Claude', kind: 'claude' }]
   for (const a of Array.isArray(accounts) ? accounts : []) {
     if (a?.driver !== 'codex' || a?.state === 'needs_sign_in' || !a?.id) continue
-    out.push({ key: `hub:${a.id}`, label: `Codex · ${a.label || 'ChatGPT'}`, kind: 'codex', account: `hub:${a.id}` })
+    out.push({ key: `hub:${a.id}`, label: `GPT · ${a.label || 'ChatGPT'}`, kind: 'codex', account: `hub:${a.id}` })
   }
   return out
 }

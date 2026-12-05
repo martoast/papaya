@@ -798,8 +798,8 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
   const modePickerWas = useRef(false)
   if (thread) modePickerWas.current = showsPermPicker(thread.permMode)
   const modePicker = modePickerWas.current
-  const groups = modelGroups(caps?.models ?? [], thread?.model ?? '', caps?.providers ?? null)
-  const provider = currentProvider(caps?.models ?? [], model, caps?.providers ?? null)
+  const groups = modelGroups(caps?.models ?? [], thread?.model ?? '', caps?.providers ?? null, thread?.agent ?? '')
+  const provider = currentProvider(caps?.models ?? [], model, caps?.providers ?? null, thread?.agent ?? '')
   const modelLabel = model && model !== 'default' ? groups.flatMap((g) => g.models).find((m) => m.id === model)?.label || modelName(model) : 'Default'
   const stopping = stop !== null || status === 'stopping'
   const name = thread ? chatTitle(thread) : 'New chat'
