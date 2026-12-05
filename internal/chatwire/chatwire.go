@@ -306,6 +306,34 @@ func Open(o Options) (*Chat, error) {
 	if o.Codex {
 		adapters[agent.KindCodex] = codex.Adapter{}
 	}
+	// The provider sign-ins live beside the chat state, not inside it: the
+	// chat directory is what gets copied and exported.
+	var vlt *vault.Vault
+	var acct *httpapi.AccountOptions
+	if o.Accounts && o.Pilot == config.ChatPilotSinglePerson {
+		vdir := filepath.Join(root, "vault")
+		vlt, err = vault.Open(vdir, vault.Options{Now: func() int64 { return o.Now().UnixMilli() }})
+		if err == nil {
+			var host string
+			if host, err = hostID(vdir); err == nil {
+				acct = &httpapi.AccountOptions{Vault: vlt, ChatGPT: &chatgpt.Client{
+					HTTP: &http.Client{Timeout: 30 * time.Second}, Endpoints: chatgpt.Default, Now: o.Now,
+					HostID: host, AgentName: "Papaya",
+				}}
+			}
+		}
+		if err != nil {
+			if vlt != nil {
+				vlt.Close()
+			}
+			st.Close()
+			return nil, fmt.Errorf("chat: provider accounts: %w", err)
+		}
+	}
+	var creds threads.Credentials
+	if acct != nil {
+		creds = hubCreds{v: vlt, refresh: acct.ChatGPT.Refresh, machine: func(key string) string { return c.MachineState(key).Name }}
+	}
 	m := threads.New(threads.Config{
 		Store:    st,
 		Adapters: adapters,
@@ -331,32 +359,21 @@ func Open(o Options) (*Chat, error) {
 			return c.DispatchGate(ctx, d)
 		},
 		Attachments: managerAttach,
+		// Sign-ins the hub holds, handed to the processes that run on them.
+		Credentials: creds,
 	})
-
-	// The provider sign-ins live beside the chat state, not inside it: the
-	// chat directory is what gets copied and exported.
-	var vlt *vault.Vault
-	var acct *httpapi.AccountOptions
-	if o.Accounts && o.Pilot == config.ChatPilotSinglePerson {
-		vdir := filepath.Join(root, "vault")
-		vlt, err = vault.Open(vdir, vault.Options{Now: func() int64 { return o.Now().UnixMilli() }})
-		if err == nil {
-			var host string
-			if host, err = hostID(vdir); err == nil {
-				acct = &httpapi.AccountOptions{Vault: vlt, ChatGPT: &chatgpt.Client{
-					HTTP: &http.Client{Timeout: 30 * time.Second}, Endpoints: chatgpt.Default, Now: o.Now,
-					HostID: host, AgentName: "Papaya",
-				}}
+	if acct != nil {
+		// The owner taking an account away stops the processes holding it;
+		// the vault refuses them a new token already.
+		acct.Revoked = func(ctx context.Context, held []vault.Holder) {
+			for _, h := range held {
+				if err := m.CredentialRevoked(ctx, h.Thread, h.Proc); err != nil {
+					log.Printf("chat: stopping %s after its account was taken away: %v", h.Thread, err)
+				}
 			}
-		}
-		if err != nil {
-			if vlt != nil {
-				vlt.Close()
-			}
-			st.Close()
-			return nil, fmt.Errorf("chat: provider accounts: %w", err)
 		}
 	}
+
 	co := chatOptions(o, filepath.Join(root, "chat"), st, m, rc)
 	co.ProviderAccounts = acct
 	if o.Codex {
@@ -447,4 +464,68 @@ func hostID(dir string) (string, error) {
 	b[6], b[8] = b[6]&0x0f|0x40, b[8]&0x3f|0x80
 	id := fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 	return id, os.WriteFile(p, []byte(id+"\n"), 0o600)
+}
+
+// hubCreds is the manager's threads.Credentials: the vault, with the
+// provider's refresh, for a thread whose Account names a hub account. A
+// grant names the machine as the owner configured it; machine maps a
+// thread's verified target key to that name.
+type hubCreds struct {
+	v       *vault.Vault
+	refresh vault.Refresher
+	machine func(key string) string
+}
+
+// credMargin is how close to its expiry the vault asks the provider for a new
+// token: more than the manager's refresh margin, so the manager's refresh
+// gets a new one.
+const credMargin = 6 * time.Minute
+
+func (h hubCreds) holder(t agent.Thread, proc string) (vault.Holder, error) {
+	id, ok := agent.HubAccountID(t.Account)
+	if !ok {
+		return vault.Holder{}, fmt.Errorf("%w: the chat does not name a hub account", threads.ErrCredentialFinal)
+	}
+	name := h.machine(t.Machine)
+	if name == "" {
+		return vault.Holder{}, fmt.Errorf("%w: its machine is not one of the configured machines", threads.ErrCredentialFinal)
+	}
+	return vault.Holder{Account: id, Machine: name, Thread: t.ID, Proc: proc}, nil
+}
+
+func (h hubCreds) Token(ctx context.Context, t agent.Thread, proc string) (string, int64, error) {
+	hd, err := h.holder(t, proc)
+	if err != nil {
+		return "", 0, err
+	}
+	margin := credMargin.Milliseconds()
+	cred, err := h.v.Refresh(ctx, hd, margin, h.refresh)
+	if errors.Is(err, vault.ErrNotIssued) {
+		// The first hand-over to this process, or the first since the hub
+		// started.
+		cred, err = h.v.Issue(ctx, hd, margin, h.refresh)
+	}
+	switch {
+	case errors.Is(err, vault.ErrNotFound):
+		return "", 0, fmt.Errorf("%w: it was removed from Settings > Accounts", threads.ErrCredentialFinal)
+	case errors.Is(err, vault.ErrNotGranted):
+		return "", 0, fmt.Errorf("%w: it is not allowed on %s", threads.ErrCredentialFinal, hd.Machine)
+	case errors.Is(err, vault.ErrNeedsSignIn):
+		return "", 0, fmt.Errorf("%w: it needs a new sign-in", threads.ErrCredentialFinal)
+	case errors.Is(err, vault.ErrInvalid):
+		return "", 0, fmt.Errorf("%w: %v", threads.ErrCredentialFinal, err)
+	case err != nil:
+		return "", 0, err
+	}
+	token := cred.AccessToken
+	if token == "" {
+		token = cred.APIKey
+	}
+	return token, cred.ExpiresAt, nil
+}
+
+func (h hubCreds) Release(t agent.Thread, proc string) {
+	if hd, err := h.holder(t, proc); err == nil {
+		h.v.Release(hd)
+	}
 }

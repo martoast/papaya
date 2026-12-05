@@ -312,3 +312,29 @@ func (c *Chat) auditOutcome(ctx context.Context, f connFacts, action, target, ou
 		log.Printf("chat: audit %s: %v", action, err)
 	}
 }
+
+// hubAccountUsable checks the account a new thread names: empty (the
+// machine's own sign-in), or a hub account of the thread's agent granted to
+// the machine (its configured name). It returns the refusal, or "".
+func (s *Server) hubAccountUsable(account, agentKind, machine string) string {
+	if account == "" {
+		return ""
+	}
+	id, ok := agent.HubAccountID(account)
+	if !ok {
+		return "account must name a hub account (hub:<id>), or be empty for the machine's own sign-in"
+	}
+	o := s.chat.opts.ProviderAccounts
+	if o == nil || o.Vault == nil {
+		return "this Papaya does not hold accounts"
+	}
+	for _, in := range o.Vault.For(agentKind, machine) {
+		if in.ID == id {
+			if in.State == vault.StateNeedsSignIn {
+				return "that account needs a new sign-in; add it again in Settings > Accounts"
+			}
+			return ""
+		}
+	}
+	return "that account is not one of this Papaya's " + agentKind + " accounts allowed on " + machine
+}

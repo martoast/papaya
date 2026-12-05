@@ -253,6 +253,10 @@ type createThreadRequest struct {
 	Name     string `json:"name"`
 	Model    string `json:"model"`
 	PermMode string `json:"permMode"`
+	// Account, when set, is a sign-in the hub holds ("hub:<id>",
+	// agent.HubAccountPrefix) granted to the machine; empty is the
+	// machine's own sign-in.
+	Account string `json:"account"`
 }
 
 func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
@@ -363,6 +367,10 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, http.StatusForbidden, refusalMachineNotAllowed, errMachineNotAllowed(canon))
 		return
 	}
+	if msg := s.hubAccountUsable(req.Account, req.Agent, canon); msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
+		return
+	}
 	if msg := s.pilotAccount(canon, acct); msg != "" {
 		writeRefusal(w, http.StatusForbidden, refusalAccountNotAllowed, msg)
 		return
@@ -460,6 +468,7 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 	cwd := cmp.Or(req.Cwd, home)
 	t, err := c.opts.Threads.CreateThread(withReadSideHeld(ctx), caller, threads.ThreadSpec{
 		Name: req.Name, Machine: target, SSHUser: acct, Cwd: cwd, Agent: req.Agent, Model: req.Model, PermMode: req.PermMode,
+		Account: req.Account,
 	})
 	if err != nil {
 		c.claimFailed(ctx, p)

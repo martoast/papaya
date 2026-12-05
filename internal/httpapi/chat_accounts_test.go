@@ -196,3 +196,23 @@ func TestProviderAccountsOff(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, code)
 	require.Equal(t, "accounts_off", asRefusal(t, body).Code)
 }
+
+func TestHubAccountAtThreadCreation(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "vault")
+	v, err := vault.Open(dir, vault.Options{Now: func() int64 { return 1 }})
+	require.NoError(t, err)
+	t.Cleanup(func() { v.Close() })
+	in, err := v.Enroll("root", vault.NewAccount{Driver: "codex", Kind: vault.KindSubscription, Label: "ChatGPT", RefreshToken: "R", ClientID: "oaiapp_x"})
+	require.NoError(t, err)
+	_, err = v.SetGrant("root", in.ID, "box", true)
+	require.NoError(t, err)
+	usable := httpapi.HubAccountUsableForTest(&httpapi.AccountOptions{Vault: v})
+
+	require.Empty(t, usable("", "claude", "box"), "the machine's own sign-in needs no account")
+	require.Empty(t, usable("hub:"+in.ID, "codex", "box"))
+	require.Contains(t, usable("hub:"+in.ID, "codex", "spare"), "allowed on spare")
+	require.Contains(t, usable("hub:"+in.ID, "claude", "box"), "claude accounts")
+	require.Contains(t, usable("hub:acct_nope", "codex", "box"), "not one of")
+	require.Contains(t, usable("/home/dev/.codex", "codex", "box"), "hub:<id>")
+	require.Contains(t, httpapi.HubAccountUsableForTest(nil)("hub:"+in.ID, "codex", "box"), "does not hold accounts")
+}
