@@ -1,0 +1,112 @@
+// The small decisions of Settings > Accounts, without a page: what a row
+// says, which machine switches it has, how long a sign-in has left, and what
+// a failed finish leaves possible.
+
+/** The name a new account is offered. */
+export const DEFAULT_LABEL = 'ChatGPT'
+/** The hub's limit on an account's name. */
+export const LABEL_MAX = 60
+
+const PROVIDERS = { codex: 'Codex · ChatGPT' }
+const KINDS = { api_key: 'API key' }
+
+/** "Codex · ChatGPT"; a driver this page does not know keeps its own name. */
+export const providerName = (driver) => PROVIDERS[driver] ?? String(driver || 'Account')
+
+/** The badge of an account that is not ok, or '' for one that is. */
+export function stateBadge(state) {
+  if (state === 'needs_sign_in') return 'Needs sign-in'
+  if (state === 'rotating') return 'Refreshing'
+  return ''
+}
+
+/** "5 min ago", "3 h ago", "2 d ago"; '' without a time. */
+export function ago(ms, now = Date.now()) {
+  if (!ms) return ''
+  const m = Math.floor(Math.max(0, now - ms) / 60000)
+  if (m < 1) return 'just now'
+  if (m < 60) return `${m} min ago`
+  const h = Math.floor(m / 60)
+  if (h < 24) return `${h} h ago`
+  return `${Math.floor(h / 24)} d ago`
+}
+
+/** The second line of a row: provider, then what the hub knows of the account. */
+export function accountMeta(a, now = Date.now()) {
+  const parts = [providerName(a?.driver)]
+  if (KINDS[a?.kind]) parts.push(KINDS[a.kind])
+  if (a?.identity) parts.push(a.identity)
+  if (a?.plan) parts.push(a.plan)
+  const used = ago(a?.usedAt, now)
+  if (used) parts.push(`last used ${used}`)
+  return parts.join(' · ')
+}
+
+/** The machines chat is allowed on, from GET /api/chat/machines, in its order. */
+export function chatMachines(view) {
+  const list = Array.isArray(view?.configured) ? view.configured : []
+  return list.filter((m) => m && typeof m.name === 'string' && m.chat === 'allowed').map((m) => m.name)
+}
+
+/**
+ * One switch per chat machine, on when the account is granted there. A grant
+ * on a machine chat is no longer allowed on keeps its switch (on), so it can
+ * still be taken away; it is never offered once it is off.
+ * @returns {{name: string, on: boolean, stale: boolean}[]}
+ */
+export function machineToggles(account, machines = []) {
+  const granted = Array.isArray(account?.machines) ? account.machines : []
+  const out = machines.map((name) => ({ name, on: granted.includes(name), stale: false }))
+  for (const name of granted) if (!machines.includes(name)) out.push({ name, on: true, stale: true })
+  return out
+}
+
+/** Milliseconds a sign-in has left (never negative). */
+export const remaining = (expiresAt, now = Date.now()) => Math.max(0, (Number(expiresAt) || 0) - now)
+
+/** A sign-in whose time has passed. */
+export const expired = (expiresAt, now = Date.now()) => remaining(expiresAt, now) <= 0
+
+/** "9:05" for the time left; "0:00" at the end. */
+export function countdown(expiresAt, now = Date.now()) {
+  const s = Math.ceil(remaining(expiresAt, now) / 1000)
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
+}
+
+// The hub checks who is asking before it takes the attempt: these refusals
+// leave it waiting. Anything else (an answer about the address, no answer at
+// all) may have spent it, so the page never sends it again.
+const ATTEMPT_KEPT = new Set(['needs_session', 'worker', 'paused'])
+
+/** After a failed finish: 'again' (the same attempt may be tried) or 'spent'. */
+export const afterFinishFailure = (err) => (ATTEMPT_KEPT.has(err?.code) ? 'again' : 'spent')
+
+/** "Stopping 2 chats on omarchy2." or '' when nothing is being stopped. */
+export function stoppingWords(n, machine = '') {
+  if (!(n > 0)) return ''
+  return `Stopping ${n} chat${n === 1 ? '' : 's'}${machine ? ` on ${machine}` : ''}.`
+}
+
+/** What is said once after a grant is taken away or an account removed. */
+export function changeNotice(res, machine = '') {
+  return [stoppingWords(res?.stopping, machine), typeof res?.note === 'string' ? res.note : ''].filter(Boolean).join(' ')
+}
+
+/** What a name is missing before it is sent, or ''. */
+export function labelProblem(label) {
+  const l = String(label ?? '').trim()
+  if (!l) return 'Give the account a name.'
+  if (l.length > LABEL_MAX) return `A name is at most ${LABEL_MAX} characters.`
+  return ''
+}
+
+/** Where the provider sends the browser back to: only such an address is sent to the hub. */
+export const RETURN_PREFIX = 'http://127.0.0.1'
+
+/** What is wrong with a pasted address before it is sent (a try spends the sign-in), or ''. */
+export function addressProblem(address) {
+  const a = String(address ?? '').trim()
+  if (!a) return 'Paste the address from the address bar.'
+  if (!a.startsWith(RETURN_PREFIX)) return `That is not it: the address starts with ${RETURN_PREFIX}. Copy the whole address bar of the error page.`
+  return ''
+}

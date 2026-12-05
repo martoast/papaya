@@ -99,7 +99,8 @@ function EnrolForm({ api, self, onEnrolled, secure }) {
   )
 }
 
-function ConfirmStep({ api, secure }) {
+/** "Confirm it is you": a person session for this device. Settings > Accounts offers the same on a refusal that needs one. */
+export function ConfirmStep({ api, secure }) {
   const [state, setState] = useState({ phase: 'idle', words: '' })
   const timer = useRef(null)
   const waiting = useRef(null) // the chat's cancel for listeners still waiting for a hello

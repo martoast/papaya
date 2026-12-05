@@ -16,10 +16,21 @@ export const SESSION_EVENT = 'papaya:chat-session'
  * @param {{api?: ReturnType<typeof createDevicesApi>}} [o]
  */
 export function openDevices(overlaysEl, { api = createDevicesApi() } = {}) {
+  return openModal(overlaysEl, 'devices', (close) => h(DevicesPanel, { api, onClose: close }))
+}
+
+/**
+ * A settings panel over the page, as a modal boundary: `view(close)` is what
+ * it shows. Resolves when it closes. Settings > Accounts opens the same way.
+ * @param {HTMLElement} overlaysEl
+ * @param {string} name  data-modal of the scrim
+ * @param {(close: () => void) => import('preact').ComponentChild} view
+ */
+export function openModal(overlaysEl, name, view) {
   const opener = document.activeElement
   const root = document.createElement('div')
   root.className = 'lg-scrim fixed inset-0 z-30 grid place-items-center'
-  root.dataset.modal = 'devices'
+  root.dataset.modal = name
   overlaysEl.appendChild(root)
   // A modal boundary: everything outside the panel is inert (no focus, no
   // pointer, no keys reach the chat's approval controls underneath) until it
@@ -73,6 +84,6 @@ export function openDevices(overlaysEl, { api = createDevicesApi() } = {}) {
     root.addEventListener('pointerdown', (e) => {
       if (e.target === root) close()
     })
-    render(h(DevicesPanel, { api, onClose: close }), root)
+    render(view(close), root)
   })
 }

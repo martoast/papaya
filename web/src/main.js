@@ -1077,6 +1077,14 @@ async function initRole() {
       } catch {
         // The hub is unreachable: the item stays hidden until the next load.
       }
+      // Provider accounts: only a hub that holds them answers the list (404
+      // accounts_off otherwise), and only to its owner (403 otherwise).
+      try {
+        const res = await fetch('/api/chat/accounts', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
+        if (res.ok) el('accounts-item').classList.remove('hidden')
+      } catch {
+        // The hub is unreachable: the item stays hidden until the next load.
+      }
     }
   }
 }
@@ -1088,6 +1096,12 @@ const openDevicesPanel = () =>
     .then((m) => m.openDevices(el('overlays')))
     .catch((err) => notice(`could not open devices: ${err.message}`, 'error'))
 el('devices-item').addEventListener('click', openDevicesPanel)
+// Accounts (chat): the hub's provider sign-ins. Loaded only when opened.
+el('accounts-item').addEventListener('click', () =>
+  import('./chat/accounts/index.js')
+    .then((m) => m.openAccounts(el('overlays')))
+    .catch((err) => notice(`could not open accounts: ${err.message}`, 'error')),
+)
 // An approval card on a device that could be enrolled links here.
 document.addEventListener('papaya:open-devices', openDevicesPanel)
 
@@ -1192,7 +1206,7 @@ const fixtureMode = __PAPAYA_CHAT_FIXTURES__ && new URLSearchParams(location.sea
 // The top bar's controls, with chat on: the same buttons do the work (they
 // stay in the page, hidden with the bar); these lists offer them elsewhere.
 // Where each went: the tab strip → the sidebar's list; New (+) → the
-// sidebar's pen; Machines, Team, Devices, Themes, Add to Home Screen → the
+// sidebar's pen; Machines, Team, Devices, Accounts, Themes, Add to Home Screen → the
 // sidebar's foot; Voice, Full screen, Attach, Balance (grid) → the chat
 // header's overflow.
 const shown = (id) => {
@@ -1203,6 +1217,7 @@ function sideMenu() {
   return [
     { id: 'settings', label: 'Machines', onSelect: () => el('settings').click(), dot: shown('settings-dot') },
     { id: 'devices', label: 'Devices', onSelect: () => el('devices-item').click(), hidden: !shown('devices-item') },
+    { id: 'accounts', label: 'Accounts', onSelect: () => el('accounts-item').click(), hidden: !shown('accounts-item') },
     { id: 'team', label: 'Team', onSelect: () => el('team-item').click(), hidden: !shown('team-item') },
     { id: 'themes', label: 'Themes', onSelect: () => el('themes-item').click(), hidden: !el('themes-item') },
     { id: 'install', label: 'Add to Home Screen', onSelect: () => el('install-app').click(), hidden: !shown('install-app') },
