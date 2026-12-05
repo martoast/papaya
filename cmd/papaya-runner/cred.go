@@ -607,3 +607,15 @@ func (d *daemon) handleCred(sub *subscriber, hf runner.HubFrame) (string, error)
 	}
 	return proc, nil
 }
+
+// agentHome is the thread's private agent home (runner.AgentHomePlaceholder):
+// <threadDir>/agent-home, made 0700 when missing. It is used only when it is
+// a real directory of this account with mode 0700: a symlink or a directory
+// someone else made under that name fails the start.
+func agentHome(threadDir string) (string, error) {
+	d := filepath.Join(threadDir, "agent-home")
+	if !privateSubdir(d, true) {
+		return "", fmt.Errorf("%s is not a private directory of this account", d)
+	}
+	return d, nil
+}

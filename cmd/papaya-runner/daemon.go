@@ -440,6 +440,20 @@ func runDaemon(cfg daemonConfig) error {
 	for k, v := range cfg.spec.Env {
 		envMap[k] = v
 	}
+	if cfg.spec.CredSocket {
+		for k, v := range envMap {
+			if v != runner.AgentHomePlaceholder {
+				continue
+			}
+			home, err := agentHome(cfg.threadDir)
+			if err != nil {
+				stdinRead.Close()
+				stdinWrite.Close()
+				return fmt.Errorf("agent home: %w", err)
+			}
+			envMap[k] = home
+		}
+	}
 	envMap["PAPAYA_MCP_TOKEN"] = mcpToken
 	envMap["PAPAYA_MCP_PROC"] = procID
 	runToken, err := randomHex(16)

@@ -39,6 +39,12 @@ const (
 	// as the inside of a JSON string, without the quotes.
 	CredSocketPlaceholder = "{{papaya:cred-socket}}"
 	RunnerPlaceholder     = "{{papaya:runner}}"
+	// AgentHomePlaceholder, as the whole value of a Spec.Env entry, is
+	// replaced (when Spec.CredSocket is set) by a private directory of the
+	// thread (0700, inside its state directory) that lives as long as the
+	// thread: an agent's own home, holding its history for resume and never
+	// a sign-in of the machine's (docs/chat/19-providers.md, 19.13).
+	AgentHomePlaceholder = "{{papaya:agent-home}}"
 )
 
 var (

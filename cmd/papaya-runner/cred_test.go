@@ -995,3 +995,31 @@ func TestCredEndToEndWithRealBinary(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, left, "the socket directory is removed when the process ends")
 }
+
+func TestAgentHome(t *testing.T) {
+	_, threadDir := shortThreadDir(t)
+	home, err := agentHome(threadDir)
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join(threadDir, "agent-home"), home)
+	fi, err := os.Lstat(home)
+	require.NoError(t, err)
+	require.True(t, fi.IsDir())
+	require.Equal(t, fs.FileMode(0o700), fi.Mode().Perm())
+	// It lives on: the same directory for the thread's next process, with
+	// what the agent left in it (its history, for resume).
+	require.NoError(t, os.WriteFile(filepath.Join(home, "history"), []byte("x"), 0o600))
+	again, err := agentHome(threadDir)
+	require.NoError(t, err)
+	require.Equal(t, home, again)
+	_, err = os.Stat(filepath.Join(again, "history"))
+	require.NoError(t, err)
+
+	// Not private, or a symlink someone left there: refused.
+	require.NoError(t, os.Chmod(home, 0o755))
+	_, err = agentHome(threadDir)
+	require.Error(t, err)
+	require.NoError(t, os.RemoveAll(home))
+	require.NoError(t, os.Symlink(t.TempDir(), home))
+	_, err = agentHome(threadDir)
+	require.Error(t, err)
+}
