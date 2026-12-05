@@ -400,3 +400,87 @@ Three tasks per mode, every approval declined
   reviewer, not a default.
 - Not yet recorded: Linux (another sandbox), 0.174, a true write outside the
   writable roots, the automatic reviewer deciding.
+
+## 19.13 One source of sign-ins for every machine (owner's decision, 2026-12-05)
+
+The owner decided: **the hub holds the sign-ins, once, and every machine uses
+them through Papaya.** A machine needs the agent CLI installed, not signed in.
+This replaces "held" in 19.12 with "build it, in this order, each step
+reviewed". The review's conditions are kept as the acceptance tests of each
+step, not as a reason to wait.
+
+Scope that makes this reasonable: one person, his own subscriptions and keys,
+his own machines, all on his tailnet. Not a shared or multi-tenant broker.
+
+### Why the hub, and not a copied file
+
+A ChatGPT refresh token is single-use. Two machines holding copies of one
+`auth.json` log each other out the first time either refreshes. So "share the
+file" cannot work for the provider that matters most; "one holder that
+refreshes, everyone else asks it" does. The hub is that holder.
+
+### The vault
+
+- One file, `<state>/vault/accounts.json`, mode 0600, in a 0700 directory,
+  owned by the hub's user. Outside the chat database, outside every backup,
+  export, support bundle and git tree. Written whole (temp file, fsync,
+  rename). No encryption at rest in step one: the key would sit beside it.
+  (T3 Code does the same.)
+- An entry: `id`, `driver`, `label`, `kind` (`subscription` | `api_key`),
+  the secret, `addedAt`, `rotatedAt`, and `machines` (the machines it may be
+  used on; empty means none, never all).
+- Nothing reads the file but one small package, `internal/vault`, whose API
+  hands out a secret only for (account, machine, thread, process) and logs
+  who asked, for what, and the outcome, never the secret.
+- The page sees: label, driver, masked identity, plan, which machines, last
+  used, last refreshed. Never a secret, not even on enrollment.
+
+### How a secret reaches an agent process
+
+Never in the launch spec, the launch environment, the outbox, the runner's
+log, a frame to the page, or a transcript. Per driver, the narrowest path
+the CLI offers:
+
+| Driver | Kind | Path | To prove before it ships |
+|---|---|---|---|
+| Codex | ChatGPT subscription | `account/login/start {type:"chatgptAuthTokens"}` after the handshake, on the process's stdin; Codex then asks the client with `account/chatgptAuthTokens/refresh` when it needs a new access token. The hub refreshes; the machine only ever holds a short-lived access token, in memory. | Nothing is written under `CODEX_HOME` in this mode; the refresh request is answered only for the process and account it was issued to. |
+| Codex | API key | `account/login/start {type:"apiKey"}` on stdin, with a private `CODEX_HOME` for the thread. | Whether Codex writes the key to `auth.json`; if it does, the private home is on tmpfs and removed at exit. |
+| Claude Code | subscription | A long-lived token from `claude setup-token`, handed to the process on an inherited pipe, not in the environment. | That the CLI reads a token from a file descriptor; otherwise a 0600 file on tmpfs that the runner deletes once the process has read it. |
+| Antigravity / Gemini | either | ACP `authenticate`. | What `agy acp` offers; not known yet. Last. |
+
+The line that carries a secret uses the runner's existing redaction: the
+runner writes it to the process and logs only that it did.
+
+### Refresh, with one writer
+
+- Only the hub refreshes, under one lock per account. The new refresh token
+  is written to the vault **before** the new access token is handed to
+  anyone.
+- If the hub dies between the provider's answer and the write, the account is
+  marked `needs_sign_in`. It fails closed and says so; nothing retries with
+  the old token.
+- A refresh request from a machine is a question, not an authorisation: it is
+  answered only when the asking process, its thread, its machine and the
+  account all still match what the vault granted.
+
+### Enrollment and removal
+
+- Owner only, from an enrolled device, with a fresh confirmation. Audited.
+- Codex subscription: the hub runs the device-code sign-in itself and shows
+  the code; no CLI's stored state is read or copied. API keys are pasted
+  once. Claude: paste the `setup-token` output once.
+- Removing an account or a machine's grant stops every process started with
+  it and refuses the next refresh. The page says plainly that an access token
+  already handed out works until it expires (about an hour for ChatGPT).
+
+### Build order
+
+1. `internal/vault`: file, API, audit, tests (wrong owner, wrong machine,
+   wrong process, concurrent refresh, crash between rotate and write).
+2. Codex subscription end to end on one machine that is **not** signed in
+   (omarchy2): enroll on the hub, start a chat, prove nothing lands on disk
+   there, prove refresh.
+3. The accounts page: add, grant to machines, remove.
+4. Codex API key; then Claude; then ACP.
+5. A machine's own sign-in (kind 1) stays as the fallback when no hub account
+   is granted.
