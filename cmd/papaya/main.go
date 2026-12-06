@@ -507,6 +507,8 @@ func enableChat(ctx context.Context, cfg *config.Config, api *httpapi.Server, se
 		LinkedTerminal: cfg.ChatLinkedTerminal,
 		// PAPAYA_CHAT_DELETE=1 or 0 overrides the deletion switch.
 		DeleteThread: cfg.ChatDelete,
+		// PAPAYA_CHAT_TOOLS=0 turns off agents' Papaya tools (agent-to-agent).
+		NoPapayaTools: os.Getenv("PAPAYA_CHAT_TOOLS") == "0",
 		Codex:                   cfg.ChatCodex,
 		Gemini:                  cfg.ChatGemini,
 		Accounts:                cfg.ChatAccounts,

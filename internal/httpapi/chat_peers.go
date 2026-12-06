@@ -396,8 +396,8 @@ func (b peerBackend) deliver(ctx context.Context, caller agent.Caller, tg target
 	})
 	if !ack.OK {
 		msg := "the message was not accepted"
-		if ack.Error != nil && ack.Error.Message != "" {
-			msg = ack.Error.Message
+		if ack.Error != "" {
+			msg = ack.Error
 		}
 		return peers.Delivery{}, errors.New(msg)
 	}
@@ -488,8 +488,8 @@ func (b peerBackend) Interrupt(ctx context.Context, me agent.Thread, name string
 	}
 	ack := b.s.chat.opts.Manager.Do(ctx, agentCaller(me, sc), agent.ClientCommand{Type: agent.CmdRunInterrupt, ClientID: clientID(), ThreadID: tg.chat.ID})
 	if !ack.OK {
-		if ack.Error != nil {
-			return errors.New(ack.Error.Message)
+		if ack.Error != "" {
+			return errors.New(ack.Error)
 		}
 		return errors.New("not interrupted")
 	}
@@ -556,4 +556,67 @@ func peerRequestContext(ctx context.Context, me agent.Thread, sc scope) context.
 	ctx = tsnode.WithRole(ctx, role)
 	node := strings.TrimPrefix(me.Machine, targetNode)
 	return tsnode.WithCaller(ctx, tsnode.Caller{Name: me.MachineName, Hostname: me.MachineName, NodeID: node})
+}
+
+// ---- papaya-say over HTTP (terminal agents and scripts) ----
+
+// sayChats lists the chats papaya-say may reach for sc, as text lines in the
+// same columns as tabs: name, state, chat@machine, provider/model.
+func (s *Server) sayChats(ctx context.Context, sc scope) string {
+	if s.chat == nil || s.chat.opts.Store == nil {
+		return ""
+	}
+	cs, err := peerBackend{s: s}.chats(ctx, sc)
+	if err != nil {
+		return ""
+	}
+	var b strings.Builder
+	for _, t := range cs {
+		fmt.Fprintf(&b, "%-20s %-10s chat@%s  %s/%s\n", peers.ThreadName(t), chatState(t), t.MachineName, t.Agent, t.Model)
+	}
+	return b.String()
+}
+
+// sayToChat delivers a papaya-say message to a chat. The sender is what the
+// message is signed with ("<name> here: ..."), as for tabs; it is not
+// verified (a terminal has no thread), so it is always a tab-kind sender and
+// capped at auto like any agent.
+func (s *Server) sayToChat(ctx context.Context, sc scope, to, text string) (peers.Delivery, error) {
+	if s.chat == nil || s.chat.opts.Manager == nil {
+		return peers.Delivery{}, errors.New("chat is off on this hub")
+	}
+	b := peerBackend{s: s}
+	tg, err := b.resolve(ctx, sc, "chat:"+strings.TrimPrefix(to, "chat:"))
+	if err != nil {
+		return peers.Delivery{}, err
+	}
+	from := sayFrom(text)
+	body := text
+	if from != "" {
+		_, rest, _ := strings.Cut(text, " here:")
+		body = strings.TrimSpace(rest)
+	} else {
+		from = "a terminal agent"
+	}
+	if !peerLimiter.allow("tab:"+sc.user+"/"+from, time.Now()) {
+		return peers.Delivery{}, errors.New("too many messages from " + from + " in the last minute; wait a little")
+	}
+	caller := agent.Caller{Login: sc.user, Admin: !sc.member, AgentOf: "tab:" + from, AgentName: from, AgentMode: agent.ModeAuto}
+	return b.deliver(ctx, caller, tg, body, agent.SendAuto)
+}
+
+// screenChat is papaya-say --peek for a chat.
+func (s *Server) screenChat(ctx context.Context, sc scope, to string, lines int) (string, error) {
+	if s.chat == nil || s.chat.opts.Store == nil {
+		return "", errors.New("chat is off on this hub")
+	}
+	b := peerBackend{s: s}
+	tg, err := b.resolve(ctx, sc, "chat:"+strings.TrimPrefix(to, "chat:"))
+	if err != nil {
+		return "", err
+	}
+	if lines <= 0 {
+		lines = peers.DefaultLines
+	}
+	return b.chatText(ctx, tg.chat.ID, min(lines, peers.MaxReadLines), "")
 }

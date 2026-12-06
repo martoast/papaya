@@ -15,6 +15,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -59,6 +60,10 @@ type Dialer interface {
 // Targets are the production inputs; every other field is a test seam whose
 // zero value is the production behaviour.
 type Options struct {
+	// NoPapayaTools turns off Papaya's own MCP tools for agents
+	// (PAPAYA_CHAT_TOOLS=0): agent-to-agent messaging from chats.
+	NoPapayaTools bool
+
 	// StateDir is the hub's state directory: the store is
 	// <StateDir>/chat/papaya.db, with StateDir as its trusted root.
 	StateDir string
@@ -399,6 +404,15 @@ func Open(o Options) (*Chat, error) {
 		SwitchCheck: func(ctx context.Context, caller agent.Caller, t agent.Thread, kind, account string) string {
 			return c.SwitchCheck(ctx, caller, t, kind, account)
 		},
+		// Papaya's own MCP tools (agent-to-agent messaging): every agent is
+		// offered them and the hub answers them (httpapi/chat_peers.go).
+		PapayaTools: !o.NoPapayaTools,
+		MCP: mcpFunc(func(ctx context.Context, t agent.Thread, payload json.RawMessage) json.RawMessage {
+			if c == nil {
+				return nil
+			}
+			return c.HandleMCP(ctx, t, payload)
+		}),
 	})
 	if acct != nil {
 		// The owner taking an account away stops the processes holding it;
@@ -650,4 +664,11 @@ func (h hubCreds) Release(t agent.Thread, proc string) {
 	if hd, err := h.holder(t, proc); err == nil {
 		h.v.Release(hd)
 	}
+}
+
+// mcpFunc adapts a function to threads.MCPHandler.
+type mcpFunc func(ctx context.Context, t agent.Thread, payload json.RawMessage) json.RawMessage
+
+func (f mcpFunc) HandleMCP(ctx context.Context, t agent.Thread, payload json.RawMessage) json.RawMessage {
+	return f(ctx, t, payload)
 }

@@ -627,6 +627,8 @@ func (s *Server) sayTabs(w http.ResponseWriter, r *http.Request) {
 		v := sess.View()
 		fmt.Fprintf(&b, "%-20s %-10s %s@%s  %s\n", v.Name, v.State, v.User, v.Host, v.Workspace)
 	}
+	// Chats are agents too (agent-to-agent messaging): listed after the tabs.
+	b.WriteString(s.sayChats(r.Context(), sc))
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Write([]byte(b.String()))
 }
@@ -654,8 +656,21 @@ func (s *Server) say(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid json or message too long")
 		return
 	}
-	sess, err := findTab(s.sessionsFor(sc), req.To)
-	if err != nil {
+	to := strings.TrimSpace(req.To)
+	if strings.HasPrefix(strings.ToLower(to), "tab:") {
+		to = strings.TrimSpace(to[4:])
+	}
+	sess, err := findTab(s.sessionsFor(sc), to)
+	if err != nil || strings.HasPrefix(strings.ToLower(req.To), "chat:") {
+		// Not a tab: a chat of that name (agent-to-agent messaging).
+		if d, cerr := s.sayToChat(r.Context(), sc, req.To, req.Text); cerr == nil {
+			s.events.publish(user, map[string]any{"type": "say", "from": sayFrom(req.Text), "to": d.To})
+			writeJSON(w, http.StatusOK, d)
+			return
+		} else if err == nil || !strings.HasPrefix(cerr.Error(), "no chat or tab is called") {
+			writeError(w, http.StatusNotFound, cerr.Error())
+			return
+		}
 		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
@@ -723,12 +738,23 @@ func (s *Server) screen(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	sess, err := findTab(s.sessionsFor(sc), r.URL.Query().Get("to"))
-	if err != nil {
-		writeError(w, http.StatusNotFound, err.Error())
+	lines, _ := strconv.Atoi(r.URL.Query().Get("lines"))
+	to := r.URL.Query().Get("to")
+	sess, err := findTab(s.sessionsFor(sc), strings.TrimPrefix(to, "tab:"))
+	if err != nil || strings.HasPrefix(to, "chat:") {
+		out, cerr := s.screenChat(r.Context(), sc, to, lines)
+		if cerr != nil {
+			if err == nil {
+				err = cerr
+			}
+			writeError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Write([]byte(out))
 		return
 	}
-	lines, _ := strconv.Atoi(r.URL.Query().Get("lines"))
 	out, err := sess.Screen(r.Context(), lines)
 	if err != nil {
 		if errors.Is(err, hub.ErrNoWorkspace) {

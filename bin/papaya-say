@@ -3,6 +3,7 @@
 #
 #   papaya-say --list                    open tabs: name, state, machine, workspace
 #   papaya-say <tab> <message...>        paste the message into that tab and press Enter
+#                                        (a chat: starts or queues a turn; chat:<name>/tab:<name> force the kind)
 #   papaya-say <tab> -                   read the message from stdin (multi-line is fine)
 #   papaya-say --peek <tab> [lines]      show the last lines of that tab (default 30)
 #
