@@ -456,6 +456,13 @@ type Caller struct {
 	SessionExpiresAt int64  `json:"sessionExpiresAt"`
 	Policy           int64  `json:"policy"`  // policy version the caller was checked against
 	AgentOf          string `json:"agentOf"` // set when the caller is an agent: its thread id
+	// Set with AgentOf by the hub from the calling thread's own record, never
+	// from anything the agent sends: how the message is signed (AgentName,
+	// AgentMachine) and the calling thread's permission mode, which caps the
+	// run the message starts (AgentMode; agent-to-agent ceiling, ModeRank).
+	AgentName    string `json:"agentName,omitempty"`
+	AgentMachine string `json:"agentMachine,omitempty"`
+	AgentMode    string `json:"agentMode,omitempty"`
 }
 
 // MayApprove reports whether this caller may answer authority-bearing requests

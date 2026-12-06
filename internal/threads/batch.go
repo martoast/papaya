@@ -746,9 +746,17 @@ func (b *batch) addRun(status agent.RunStatus, queuePos int, text string, sender
 	})
 	b.putRun(agent.Run{
 		ID: runID, Ordinal: ordinal + 1, UserItemID: itemID, Status: status, QueuePos: queuePos,
-		Origin: agent.OriginHuman, SenderMode: senderMode, RequestedAt: b.now, Decider: dec,
+		Origin: originOf(sender), SenderMode: senderMode, RequestedAt: b.now, Decider: dec,
 	})
 	return runID, itemID, nil
+}
+
+// originOf is the run origin of a message from sender.
+func originOf(sender agent.Sender) string {
+	if sender.Kind == agent.OriginAgent {
+		return agent.OriginAgent
+	}
+	return agent.OriginHuman
 }
 
 // queued returns the queued runs in queue order.
@@ -814,6 +822,9 @@ func (b *batch) startRun(run agent.Run) error {
 		}
 	}
 	text := um.Text
+	if um.Sender.Kind == agent.OriginAgent {
+		text = agentSenderNote(um.Sender) + "\n\n" + text
+	}
 	if run.HandoffItemID != "" {
 		h, err := b.getItem(run.HandoffItemID)
 		if err != nil {

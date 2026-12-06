@@ -969,6 +969,14 @@ func (s *Session) attach(c *wsConn) {
 // AgentStates are what a program may say about itself with papaya-status.
 var AgentStates = map[string]bool{"working": true, "done": true, "needs-you": true, "idle": true}
 
+// AgentStatus is what the program in this tab last said it is doing
+// (papaya-status), "" when it never said.
+func (s *Session) AgentStatus() (state, msg string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.agentState, s.agentMsg
+}
+
 // SetAgentStatus records what the program in this tab says it is doing and
 // tells every attached browser. needs-you also raises attention, as a bell
 // does, so it survives a browser that was not open.

@@ -1305,6 +1305,8 @@ func (a *actor) handleFrame(f frameMsg) {
 	case "line":
 		a.applyLine(f.frame)
 		a.pump()
+	case "mcp_call":
+		a.answerMCP(f.frame)
 	case "synced":
 		a.linkSynced = true
 		a.caughtUp()
@@ -1314,7 +1316,7 @@ func (a *actor) handleFrame(f frameMsg) {
 		// says the connection is unusable (retry.go).
 		a.runnerErr(f.frame.Msg)
 	}
-	// hello, state, ack, tail, mcp_call and pong carry nothing this slice
+	// hello, state, ack, tail and pong carry nothing this slice
 	// acts on: process lifecycle is read from the log's own records, which
 	// replay identically after a restart.
 }

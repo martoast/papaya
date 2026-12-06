@@ -1,0 +1,559 @@
+package httpapi
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/martoast/papaya/internal/agent"
+	"github.com/martoast/papaya/internal/hub"
+	"github.com/martoast/papaya/internal/peers"
+	"github.com/martoast/papaya/internal/store"
+	"github.com/martoast/papaya/internal/tsnode"
+	"github.com/martoast/papaya/internal/version"
+)
+
+// Agent-to-agent messaging, the hub's end (internal/peers is the MCP layer).
+// Every call acts for the calling thread's OWNER, under the same rules as the
+// owner's own chats and tabs (chatSees, sessionsFor), as an agent caller
+// (agent.Caller.AgentOf): it can never approve a request, never raise a
+// thread above the sender's mode, and is capped by threads.MaxAgentChain.
+
+// HandleMCP answers the Papaya MCP tools for the agent of thread t
+// (threads.MCPHandler).
+func (c *Chat) HandleMCP(ctx context.Context, t agent.Thread, payload json.RawMessage) json.RawMessage {
+	s := c.srv.Load()
+	if s == nil {
+		return (&peers.Server{B: offBackend{}, Version: version.Version}).Handle(ctx, t, payload)
+	}
+	return (&peers.Server{B: peerBackend{s: s}, Version: version.Version}).Handle(ctx, t, payload)
+}
+
+type offBackend struct{}
+
+var errPeersOff = errors.New("Papaya chat is not ready on this hub yet")
+
+func (offBackend) List(context.Context, agent.Thread) ([]peers.Agent, error) { return nil, errPeersOff }
+func (offBackend) Read(context.Context, agent.Thread, string, int) (string, error) {
+	return "", errPeersOff
+}
+func (offBackend) Send(context.Context, agent.Thread, string, string, string) (peers.Delivery, error) {
+	return peers.Delivery{}, errPeersOff
+}
+func (offBackend) Wait(context.Context, agent.Thread, string, string, time.Duration) (peers.WaitResult, error) {
+	return peers.WaitResult{}, errPeersOff
+}
+func (offBackend) Start(context.Context, agent.Thread, peers.StartRequest) (peers.Delivery, error) {
+	return peers.Delivery{}, errPeersOff
+}
+func (offBackend) Interrupt(context.Context, agent.Thread, string) error { return errPeersOff }
+
+type peerBackend struct{ s *Server }
+
+// ownerScope is the terminal and chat scope of the calling thread's owner.
+func (b peerBackend) ownerScope(me agent.Thread) (scope, error) {
+	if me.Owner == "" {
+		return scope{}, errors.New("this chat has no owner")
+	}
+	if off := b.s.chatOff(); off != "" {
+		return scope{}, errors.New(off)
+	}
+	sc := scope{user: me.Owner}
+	if st := b.s.store(); st != nil && st.IsMember(me.Owner) {
+		sc.member = true
+		sc.machines = st.MemberMachines(me.Owner)
+	}
+	return sc, nil
+}
+
+// agentCaller is the calling thread as a caller of the thread manager.
+func agentCaller(me agent.Thread, sc scope) agent.Caller {
+	return agent.Caller{
+		Login: me.Owner, Admin: !sc.member, AgentOf: me.ID,
+		AgentName: peers.ThreadName(me), AgentMachine: me.MachineName, AgentMode: me.PermMode,
+	}
+}
+
+// target is one resolved name.
+type target struct {
+	chat *agent.Thread
+	tab  *hub.Session
+}
+
+func (b peerBackend) chats(ctx context.Context, sc scope) ([]agent.Thread, error) {
+	st := b.s.chat.opts.Store
+	ts, err := st.ListThreads(ctx, store.ThreadFilter{IncludeSettled: true})
+	if err != nil {
+		return nil, err
+	}
+	out := ts[:0]
+	for _, t := range ts {
+		if t.ArchivedAt != 0 || t.DeletingAt != 0 || !b.s.chatSees(sc, t) {
+			continue
+		}
+		out = append(out, t)
+	}
+	return out, nil
+}
+
+// tabs are the owner's terminal tabs, except the one a chat itself opened
+// (its linked terminal), which is not another agent.
+func (b peerBackend) tabs(sc scope) []*hub.Session {
+	all := b.s.sessionsFor(sc)
+	out := all[:0]
+	for _, sess := range all {
+		if sess.View().Thread != "" {
+			continue
+		}
+		out = append(out, sess)
+	}
+	return out
+}
+
+// resolve finds one agent by name: a chat's name (or title) or a tab's label
+// or tmux workspace, without case; a unique prefix is accepted; "chat:" or
+// "tab:" forces the kind; anything ambiguous is refused, never guessed.
+func (b peerBackend) resolve(ctx context.Context, sc scope, name string) (target, error) {
+	want := strings.ToLower(strings.TrimSpace(name))
+	kind := ""
+	if k, rest, ok := strings.Cut(want, ":"); ok && (k == "chat" || k == "tab") {
+		kind, want = k, strings.TrimSpace(rest)
+	}
+	want = strings.TrimPrefix(want, "papaya-")
+	if want == "" {
+		return target{}, errors.New("name an agent (list_agents shows them)")
+	}
+	type cand struct {
+		label string
+		t     target
+	}
+	var exact, prefix []cand
+	add := func(labels []string, t target, display string) {
+		for _, l := range labels {
+			l = strings.ToLower(strings.TrimSpace(l))
+			if l == "" {
+				continue
+			}
+			if l == want {
+				exact = append(exact, cand{display, t})
+				return
+			}
+		}
+		for _, l := range labels {
+			l = strings.ToLower(strings.TrimSpace(l))
+			if l != "" && strings.HasPrefix(l, want) {
+				prefix = append(prefix, cand{display, t})
+				return
+			}
+		}
+	}
+	if kind != "tab" {
+		cs, err := b.chats(ctx, sc)
+		if err != nil {
+			return target{}, err
+		}
+		for i := range cs {
+			t := cs[i]
+			add([]string{t.Name, t.Title, t.ID}, target{chat: &t}, "chat "+peers.ThreadName(t))
+		}
+	}
+	if kind != "chat" {
+		for _, sess := range b.tabs(sc) {
+			v := sess.View()
+			add([]string{v.Name, strings.TrimPrefix(v.Workspace, "papaya-")}, target{tab: sess}, "tab "+v.Name)
+		}
+	}
+	pick := func(cs []cand) (target, error) {
+		if len(cs) == 1 {
+			return cs[0].t, nil
+		}
+		names := make([]string, 0, len(cs))
+		for _, c := range cs {
+			names = append(names, c.label)
+		}
+		sort.Strings(names)
+		return target{}, fmt.Errorf("%q could mean %s; use the full name, or prefix chat: or tab:", name, strings.Join(names, ", "))
+	}
+	if len(exact) > 0 {
+		return pick(exact)
+	}
+	if len(prefix) > 0 {
+		return pick(prefix)
+	}
+	return target{}, fmt.Errorf("no chat or tab is called %q (list_agents shows them)", name)
+}
+
+func chatState(t agent.Thread) string {
+	switch {
+	case t.PendingRequestID != "":
+		return "needs-you"
+	case t.ActiveRunID != "" || t.Status == agent.ThreadRunning || t.Status == agent.ThreadStarting:
+		return "working"
+	case t.Status == agent.ThreadFailed || t.Status == agent.ThreadLimited:
+		return string(t.Status)
+	}
+	return "idle"
+}
+
+func tabState(sess *hub.Session) string {
+	if as, _ := sess.AgentStatus(); as != "" {
+		return as
+	}
+	return string(sess.View().State)
+}
+
+func (b peerBackend) List(ctx context.Context, me agent.Thread) ([]peers.Agent, error) {
+	sc, err := b.ownerScope(me)
+	if err != nil {
+		return nil, err
+	}
+	cs, err := b.chats(ctx, sc)
+	if err != nil {
+		return nil, err
+	}
+	var out []peers.Agent
+	for _, t := range cs {
+		a := peers.Agent{Name: peers.ThreadName(t), Kind: "chat", Machine: t.MachineName, State: chatState(t), Provider: t.Agent, Model: t.Model, Self: t.ID == me.ID}
+		if t.Owner != me.Owner {
+			a.Owner = t.Owner
+		}
+		out = append(out, a)
+	}
+	for _, sess := range b.tabs(sc) {
+		v := sess.View()
+		a := peers.Agent{Name: v.Name, Kind: "tab", Machine: v.Host, State: tabState(sess)}
+		if o := sess.Owner; o != me.Owner {
+			a.Owner = o
+		}
+		out = append(out, a)
+	}
+	return out, nil
+}
+
+func (b peerBackend) Read(ctx context.Context, me agent.Thread, name string, lines int) (string, error) {
+	sc, err := b.ownerScope(me)
+	if err != nil {
+		return "", err
+	}
+	tg, err := b.resolve(ctx, sc, name)
+	if err != nil {
+		return "", err
+	}
+	if tg.tab != nil {
+		out, err := tg.tab.Screen(ctx, lines)
+		if errors.Is(err, hub.ErrNoWorkspace) {
+			return "", err
+		}
+		if err != nil {
+			return "", errors.New("could not reach that tab's machine")
+		}
+		return out, nil
+	}
+	return b.chatText(ctx, tg.chat.ID, lines, "")
+}
+
+// chatText renders a chat's last n messages as text: who said what. runID,
+// when set, keeps only that run's messages.
+func (b peerBackend) chatText(ctx context.Context, threadID string, n int, runID string) (string, error) {
+	snap, err := b.s.chat.opts.Store.Snapshot(ctx, threadID, max(n*4, 50))
+	if err != nil {
+		return "", err
+	}
+	var parts []string
+	for _, it := range snap.Items {
+		if runID != "" && it.RunID != runID {
+			continue
+		}
+		switch it.Type {
+		case agent.ItemUserMessage:
+			var um agent.UserMessage
+			if json.Unmarshal(it.Payload, &um) == nil {
+				who := "person"
+				if um.Sender.Kind == agent.OriginAgent {
+					who = "agent " + um.Sender.Name
+				}
+				parts = append(parts, "["+who+"] "+um.Text)
+			}
+		case agent.ItemAssistantMessage:
+			var am agent.AssistantMessage
+			if json.Unmarshal(it.Payload, &am) == nil && strings.TrimSpace(am.Text) != "" {
+				parts = append(parts, "[assistant] "+am.Text)
+			}
+		}
+	}
+	if len(parts) > n {
+		parts = parts[len(parts)-n:]
+	}
+	if len(parts) == 0 {
+		return "(no messages yet)", nil
+	}
+	return strings.Join(parts, "\n\n"), nil
+}
+
+// lastAnswer is the last assistant text of a run.
+func (b peerBackend) lastAnswer(ctx context.Context, threadID, runID string) string {
+	snap, err := b.s.chat.opts.Store.Snapshot(ctx, threadID, 200)
+	if err != nil {
+		return ""
+	}
+	ans := ""
+	for _, it := range snap.Items {
+		if it.Type != agent.ItemAssistantMessage || (runID != "" && it.RunID != runID) {
+			continue
+		}
+		var am agent.AssistantMessage
+		if json.Unmarshal(it.Payload, &am) == nil && strings.TrimSpace(am.Text) != "" {
+			ans = am.Text
+		}
+	}
+	return ans
+}
+
+// peerLimiter caps how often one thread may message others.
+var peerLimiter = &sendLimiter{per: time.Minute, max: 12, hits: map[string][]time.Time{}}
+
+type sendLimiter struct {
+	mu   sync.Mutex
+	per  time.Duration
+	max  int
+	hits map[string][]time.Time
+}
+
+func (l *sendLimiter) allow(key string, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	h := l.hits[key]
+	kept := h[:0]
+	for _, t := range h {
+		if now.Sub(t) < l.per {
+			kept = append(kept, t)
+		}
+	}
+	if len(kept) >= l.max {
+		l.hits[key] = kept
+		return false
+	}
+	l.hits[key] = append(kept, now)
+	return true
+}
+
+func clientID() string {
+	var b [12]byte
+	_, _ = rand.Read(b[:])
+	return "peer-" + hex.EncodeToString(b[:])
+}
+
+func (b peerBackend) Send(ctx context.Context, me agent.Thread, to, text, mode string) (peers.Delivery, error) {
+	sc, err := b.ownerScope(me)
+	if err != nil {
+		return peers.Delivery{}, err
+	}
+	if !peerLimiter.allow(me.ID, time.Now()) {
+		return peers.Delivery{}, errors.New("too many messages from this chat in the last minute; wait a little")
+	}
+	tg, err := b.resolve(ctx, sc, to)
+	if err != nil {
+		return peers.Delivery{}, err
+	}
+	return b.deliver(ctx, agentCaller(me, sc), tg, text, mode)
+}
+
+// deliver sends text to tg as caller (an agent caller).
+func (b peerBackend) deliver(ctx context.Context, caller agent.Caller, tg target, text, mode string) (peers.Delivery, error) {
+	if tg.tab != nil {
+		v := tg.tab.View()
+		signed := caller.AgentName + " here: " + text
+		if err := tg.tab.Say(ctx, signed, true, false); err != nil {
+			if errors.Is(err, hub.ErrNoWorkspace) || errors.Is(err, hub.ErrDraftPending) {
+				return peers.Delivery{}, err
+			}
+			return peers.Delivery{}, errors.New("could not reach that tab's machine")
+		}
+		b.s.events.publish(caller.Login, map[string]any{"type": "say", "from": caller.AgentName, "to": v.Name})
+		return peers.Delivery{To: v.Name, Kind: "tab", Delivery: "pasted"}, nil
+	}
+	t := *tg.chat
+	if t.ID == caller.AgentOf {
+		return peers.Delivery{}, errors.New("that is this chat itself")
+	}
+	wasActive := t.ActiveRunID != ""
+	sendMode := mode
+	if sendMode == agent.SendAuto {
+		sendMode = ""
+	}
+	ack := b.s.chat.opts.Manager.Do(ctx, caller, agent.ClientCommand{
+		Type: agent.CmdMessageSend, ClientID: clientID(), ThreadID: t.ID, Text: text, Mode: sendMode,
+	})
+	if !ack.OK {
+		msg := "the message was not accepted"
+		if ack.Error != nil && ack.Error.Message != "" {
+			msg = ack.Error.Message
+		}
+		return peers.Delivery{}, errors.New(msg)
+	}
+	d := peers.Delivery{To: peers.ThreadName(t), Kind: "chat", RunID: ack.RunID, Delivery: "started"}
+	switch {
+	case mode == agent.SendSteer && wasActive:
+		d.Delivery = "steered"
+	case wasActive || mode == agent.SendQueue:
+		d.Delivery = "queued"
+	}
+	return d, nil
+}
+
+func runEnded(st agent.RunStatus) bool {
+	switch st {
+	case agent.RunCompleted, agent.RunFailed, agent.RunInterrupted, agent.RunCancelled:
+		return true
+	}
+	return false
+}
+
+func (b peerBackend) Wait(ctx context.Context, me agent.Thread, name, runID string, timeout time.Duration) (peers.WaitResult, error) {
+	sc, err := b.ownerScope(me)
+	if err != nil {
+		return peers.WaitResult{}, err
+	}
+	tg, err := b.resolve(ctx, sc, name)
+	if err != nil {
+		return peers.WaitResult{}, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	st := b.s.chat.opts.Store
+	if tg.tab != nil {
+		sess := tg.tab
+		v := sess.View()
+		// A tab is done when its program says it is no longer working.
+		for {
+			if s := tabState(sess); s != "working" {
+				out, _ := sess.Screen(ctx, peers.DefaultLines)
+				return peers.WaitResult{Name: v.Name, Status: s, Text: out}, nil
+			}
+			select {
+			case <-ctx.Done():
+				out, _ := sess.Screen(context.Background(), peers.DefaultLines)
+				return peers.WaitResult{Name: v.Name, Status: "working", TimedOut: true, Text: out}, nil
+			case <-tick.C:
+			}
+		}
+	}
+	t := *tg.chat
+	if t.ID == me.ID {
+		return peers.WaitResult{}, errors.New("a chat cannot wait for itself")
+	}
+	for {
+		if runID != "" {
+			r, err := st.GetRun(ctx, runID)
+			if err == nil && r.ThreadID != t.ID {
+				return peers.WaitResult{}, errors.New("that run is not this chat's")
+			}
+			if err == nil && runEnded(r.Status) {
+				return peers.WaitResult{Name: peers.ThreadName(t), Status: string(r.Status), Text: b.lastAnswer(context.Background(), t.ID, runID)}, nil
+			}
+		} else if cur, err := st.GetThread(ctx, t.ID); err == nil && chatState(cur) != "working" {
+			return peers.WaitResult{Name: peers.ThreadName(t), Status: chatState(cur), Text: b.lastAnswer(context.Background(), t.ID, cur.ActiveRunID)}, nil
+		}
+		select {
+		case <-ctx.Done():
+			return peers.WaitResult{Name: peers.ThreadName(t), Status: "working", TimedOut: true}, nil
+		case <-tick.C:
+		}
+	}
+}
+
+func (b peerBackend) Interrupt(ctx context.Context, me agent.Thread, name string) error {
+	sc, err := b.ownerScope(me)
+	if err != nil {
+		return err
+	}
+	tg, err := b.resolve(ctx, sc, "chat:"+strings.TrimPrefix(strings.TrimPrefix(name, "chat:"), "tab:"))
+	if err != nil {
+		return err
+	}
+	if tg.chat.ID == me.ID {
+		return errors.New("a chat cannot interrupt itself")
+	}
+	ack := b.s.chat.opts.Manager.Do(ctx, agentCaller(me, sc), agent.ClientCommand{Type: agent.CmdRunInterrupt, ClientID: clientID(), ThreadID: tg.chat.ID})
+	if !ack.OK {
+		if ack.Error != nil {
+			return errors.New(ack.Error.Message)
+		}
+		return errors.New("not interrupted")
+	}
+	return nil
+}
+
+// Start opens a new chat through the very route the page uses (createThread),
+// with every check it makes, as the owner calling from the calling agent's
+// own machine: a node that runs agents is never an approver, so the new chat
+// can never be above auto, and it is kept at or below the caller's mode.
+func (b peerBackend) Start(ctx context.Context, me agent.Thread, req peers.StartRequest) (peers.Delivery, error) {
+	sc, err := b.ownerScope(me)
+	if err != nil {
+		return peers.Delivery{}, err
+	}
+	if !peerLimiter.allow(me.ID, time.Now()) {
+		return peers.Delivery{}, errors.New("too many messages from this chat in the last minute; wait a little")
+	}
+	mode := me.PermMode
+	if agent.ModeRank(mode) <= 0 {
+		mode = agent.ModeSupervised
+	}
+	if agent.ModeRank(mode) > agent.ModeRank(agent.ModeAuto) {
+		mode = agent.ModeAuto
+	}
+	kind := req.Agent
+	if kind == "" {
+		kind = agent.KindClaude
+	}
+	body, _ := json.Marshal(createThreadRequest{
+		Machine: req.Machine, Cwd: req.Folder, Agent: kind, Name: req.Name, Model: req.Model,
+		Effort: req.Effort, PermMode: mode, Account: req.Account,
+	})
+	r := httptest.NewRequest(http.MethodPost, "/api/threads", bytes.NewReader(body)).WithContext(peerRequestContext(ctx, me, sc))
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	b.s.createThread(w, r)
+	if w.Code/100 != 2 {
+		var e struct {
+			Error string `json:"error"`
+		}
+		_ = json.Unmarshal(w.Body.Bytes(), &e)
+		if e.Error == "" {
+			e.Error = http.StatusText(w.Code)
+		}
+		return peers.Delivery{}, fmt.Errorf("could not start the chat: %s", e.Error)
+	}
+	var t agent.Thread
+	if err := json.Unmarshal(w.Body.Bytes(), &t); err != nil || t.ID == "" {
+		return peers.Delivery{}, errors.New("the chat was created but its answer was unreadable")
+	}
+	return b.deliver(ctx, agentCaller(me, sc), target{chat: &t}, req.Task, agent.SendAuto)
+}
+
+// peerRequestContext is the request context of an agent's call made through
+// an HTTP route: the owner's identity and role, from the calling thread's
+// machine node (a worker), as the tailnet middleware would attach them.
+func peerRequestContext(ctx context.Context, me agent.Thread, sc scope) context.Context {
+	ctx = tsnode.WithUser(ctx, me.Owner)
+	role := tsnode.RoleAdmin
+	if sc.member {
+		role = tsnode.RoleMember
+	}
+	ctx = tsnode.WithRole(ctx, role)
+	node := strings.TrimPrefix(me.Machine, targetNode)
+	return tsnode.WithCaller(ctx, tsnode.Caller{Name: me.MachineName, Hostname: me.MachineName, NodeID: node})
+}

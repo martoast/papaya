@@ -452,11 +452,27 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 	// Using a thread that runs with full access is authority-bearing (12 T1):
 	// a worker machine, an agent or an expired session may not, and is
 	// refused before anything is written.
-	if b.t.PermMode == agent.ModeFull && !c.caller.MayApprove(b.now) {
+	// An agent's message is the exception: its run is capped at the sending
+	// agent's own mode, never above auto (senderMode), so it carries no
+	// authority the thread's full access would lend it.
+	fromAgent := c.caller.AgentOf != ""
+	if b.t.PermMode == agent.ModeFull && !fromAgent && !c.caller.MayApprove(b.now) {
 		return nack(cmd, CodeForbidden, "this thread runs with full access: send from an enrolled device, or lower the thread's permission mode first")
 	}
 	sm := senderMode(c.caller, b.now)
 	sender := agent.Sender{Kind: agent.OriginHuman, Login: c.caller.Login}
+	if fromAgent {
+		if c.caller.AgentOf == a.id {
+			return nack(cmd, CodeInvalid, "a chat cannot send a message to itself")
+		}
+		if b.agentChain() >= MaxAgentChain {
+			return nack(cmd, CodeConflict, msgAgentChain)
+		}
+		sender = agent.Sender{Kind: agent.OriginAgent, Name: c.caller.AgentName, Machine: c.caller.AgentMachine, Login: c.caller.Login}
+		if !strings.HasPrefix(c.caller.AgentOf, "tab:") {
+			sender.ThreadID = c.caller.AgentOf
+		}
+	}
 	active := b.t.ActiveRunID
 	ack := agent.Ack{OK: true}
 	switch {

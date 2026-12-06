@@ -95,6 +95,9 @@ type Config struct {
 	// admin's), so no caller of the manager depends on remembering to apply
 	// it first. A thread it hides answers exactly as a missing one.
 	Visible func(agent.Caller, agent.Thread) bool
+	// MCP answers the Papaya tools an agent calls (peer.go); nil: every
+	// call is answered "not available".
+	MCP MCPHandler
 	// CommitGate, when set, is the hub's commit fence against its policy
 	// transitions. The manager calls it immediately before the store commit
 	// of every batch that carries a caller's authority (the batches that
