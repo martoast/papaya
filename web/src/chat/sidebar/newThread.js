@@ -23,15 +23,19 @@ export function requestBody(machine, agent = null) {
 
 /**
  * The agents a new chat can run: Claude (the machine's own sign-in) first,
- * then Codex on each team account the hub holds that is signed in.
+ * then Codex and Gemini on each team account the hub holds that is signed in.
  * @param {object[]} accounts  GET /api/chat/accounts {accounts}
  * @returns {{key: string, label: string, kind: string, account?: string}[]}
  */
 export function agentChoices(accounts = []) {
   const out = [{ key: 'claude', label: 'Claude', kind: 'claude' }]
   for (const a of Array.isArray(accounts) ? accounts : []) {
-    if (a?.driver !== 'codex' || a?.state === 'needs_sign_in' || !a?.id) continue
-    out.push({ key: `hub:${a.id}`, label: `GPT · ${a.label || 'ChatGPT'}`, kind: 'codex', account: `hub:${a.id}` })
+    if (a?.state === 'needs_sign_in' || !a?.id) continue
+    if (a.driver === 'codex') {
+      out.push({ key: `hub:${a.id}`, label: `GPT · ${a.label || 'ChatGPT'}`, kind: 'codex', account: `hub:${a.id}` })
+    } else if (a.driver === 'gemini') {
+      out.push({ key: `hub:${a.id}`, label: `Gemini · ${a.label || 'Gemini'}`, kind: 'gemini', account: `hub:${a.id}` })
+    }
   }
   return out
 }

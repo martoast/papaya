@@ -7,7 +7,7 @@ export const DEFAULT_LABEL = 'ChatGPT'
 /** The hub's limit on an account's name. */
 export const LABEL_MAX = 60
 
-const PROVIDERS = { codex: 'Codex · ChatGPT' }
+const PROVIDERS = { codex: 'Codex · ChatGPT', gemini: 'Gemini · Antigravity' }
 const KINDS = { api_key: 'API key' }
 
 /** "Codex · ChatGPT"; a driver this page does not know keeps its own name. */

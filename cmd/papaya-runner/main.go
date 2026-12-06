@@ -49,7 +49,7 @@ func main() {
 
 func runCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: papaya-runner [--state-dir DIR] <start|attach|list|stop|remove|fetch|mcp|token|resolve|probe|signin|version> [flags]")
+		return errors.New("usage: papaya-runner [--state-dir DIR] <start|attach|list|stop|remove|fetch|mcp|token|resolve|probe|signin|read-token|version> [flags]")
 	}
 
 	stateDir := defaultStateDir()
@@ -100,6 +100,8 @@ func runCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		return cmdProbe(rest, stdout)
 	case "signin":
 		return cmdSignIn(rest, stdin, stdout)
+	case "read-token":
+		return cmdReadToken(rest, stdout)
 	default:
 		return fmt.Errorf("unknown subcommand %q", sub)
 	}

@@ -452,6 +452,9 @@ func runDaemon(cfg daemonConfig) error {
 				return fmt.Errorf("agent home: %w", err)
 			}
 			envMap[k] = home
+			if cfg.spec.Agent == runner.DriverGemini && credSrv != nil {
+				credSrv.store.tokenFile = filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token")
+			}
 		}
 	}
 	envMap["PAPAYA_MCP_TOKEN"] = mcpToken

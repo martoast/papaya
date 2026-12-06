@@ -200,10 +200,11 @@ func accountsList(client *http.Client, args []string, stdout, stderr io.Writer) 
 func accountsAdd(client *http.Client, args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("accounts add", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	driver := fs.String("driver", "codex", "provider driver (e.g. codex)")
-	label := fs.String("label", "ChatGPT", "name for the account")
-	machine := fs.String("on", "", "machine whose browser will open the sign-in")
+	driver := fs.String("driver", "codex", "provider driver (codex or gemini)")
+	label := fs.String("label", "", "name for the account (default: ChatGPT for codex, Gemini for gemini)")
+	machine := fs.String("on", "", "machine whose browser will open the sign-in (or whose CLI token will be imported with --from-cli)")
 	noOpen := fs.Bool("no-open", false, "bind the loopback listener on --on without opening a browser; print open: <url>")
+	fromCLI := fs.Bool("from-cli", false, "import an existing CLI sign-in from --on instead of opening a browser")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -211,13 +212,53 @@ func accountsAdd(client *http.Client, args []string, stdout, stderr io.Writer) i
 		fmt.Fprintln(stderr, "papaya accounts add: --on <machine> is required")
 		return 2
 	}
+	drv := strings.TrimSpace(*driver)
+	lbl := strings.TrimSpace(*label)
+	if lbl == "" {
+		if drv == "gemini" {
+			lbl = "Gemini"
+		} else {
+			lbl = "ChatGPT"
+		}
+	}
 
 	ctx, stopSig := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSig()
 
+	if *fromCLI {
+		status, body, err := operatorCall(ctx, client, http.MethodPost, "/operator/accounts/import", map[string]string{
+			"driver":  drv,
+			"label":   lbl,
+			"machine": strings.TrimSpace(*machine),
+		})
+		if err != nil {
+			fmt.Fprintf(stderr, "papaya accounts add: %v\n", err)
+			return 1
+		}
+		if status != http.StatusOK {
+			fmt.Fprintf(stderr, "papaya accounts add: %s\n", operatorErrorText(status, body))
+			return 1
+		}
+		var acct struct {
+			ID       string `json:"id"`
+			Label    string `json:"label"`
+			Identity string `json:"identity"`
+		}
+		if err := json.Unmarshal(body, &acct); err != nil || acct.ID == "" {
+			fmt.Fprintln(stderr, "papaya accounts add: unreadable response from hub")
+			return 1
+		}
+		if acct.Identity != "" {
+			fmt.Fprintf(stdout, "added %s (%s, %s); every machine can use it\n", acct.ID, acct.Label, acct.Identity)
+		} else {
+			fmt.Fprintf(stdout, "added %s (%s); every machine can use it\n", acct.ID, acct.Label)
+		}
+		return 0
+	}
+
 	status, body, err := operatorCall(ctx, client, http.MethodPost, "/operator/accounts/signin", map[string]any{
-		"driver":  strings.TrimSpace(*driver),
-		"label":   strings.TrimSpace(*label),
+		"driver":  drv,
+		"label":   lbl,
 		"machine": strings.TrimSpace(*machine),
 		"noOpen":  *noOpen,
 	})

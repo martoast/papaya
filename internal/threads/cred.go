@@ -55,8 +55,12 @@ var ErrCredentialFinal = errors.New("threads: the account can no longer be used"
 
 const (
 	// credRefreshMargin is how long before its expiry a credential is handed
-	// over again.
+	// over again by default.
 	credRefreshMargin = 5 * time.Minute
+	// credRefreshMarginGemini is how long before its expiry a Gemini credential
+	// is handed over again: agy refuses tokens with <5 min left, so refresh at
+	// 15 min remaining.
+	credRefreshMarginGemini = 15 * time.Minute
 	// credMinWait bounds how soon a refresh is tried again.
 	credMinWait = 30 * time.Second
 	// credRetryWait is the pause after a failure that may pass.
@@ -66,6 +70,13 @@ const (
 	// works.
 	credFirstTries = 4
 )
+
+func credRefreshMarginFor(agentKind string) time.Duration {
+	if agentKind == agent.KindGemini {
+		return credRefreshMarginGemini
+	}
+	return credRefreshMargin
+}
 
 // Retirement reason and thread error of a process whose account went.
 const (
@@ -202,7 +213,7 @@ func (a *actor) handleCredResult(r credResult) {
 	}
 	a.cred.ok, a.cred.link, a.cred.proc, a.cred.expires, a.cred.failures = true, r.link, r.proc, r.expires, 0
 	if r.expires > 0 {
-		wait := time.Duration(r.expires-now)*time.Millisecond - credRefreshMargin
+		wait := time.Duration(r.expires-now)*time.Millisecond - credRefreshMarginFor(a.thread.Agent)
 		a.armCredTimer(max(wait, credMinWait))
 	}
 	a.pump()

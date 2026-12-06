@@ -103,14 +103,17 @@ test('Codex on a team account: the request names the agent and the account', () 
     { machine: 'hub', sshUser: '', cwd: '', agent: 'codex', name: '', model: 'default', permMode: 'auto', account: 'hub:acct_1' })
 })
 
-test('the agents offered: Claude first, then Codex on each signed-in team account; the last pick is kept', () => {
+test('the agents offered: Claude first, then Codex and Gemini on each signed-in team account; the last pick is kept', () => {
   const accounts = [
     { id: 'acct_1', driver: 'codex', label: 'ChatGPT (team)', state: 'ok' },
     { id: 'acct_2', driver: 'codex', label: 'Old', state: 'needs_sign_in' },
     { id: 'acct_3', driver: 'claude', label: 'Claude max', state: 'ok' },
+    { id: 'acct_4', driver: 'gemini', label: 'Gemini (team)', state: 'ok' },
+    { id: 'acct_5', driver: 'gemini', label: 'Expired', state: 'needs_sign_in' },
   ]
   const choices = agentChoices(accounts)
-  assert.deepEqual(choices.map((c) => c.label), ['Claude', 'GPT · ChatGPT (team)'])
+  assert.deepEqual(choices.map((c) => c.label), ['Claude', 'GPT · ChatGPT (team)', 'Gemini · Gemini (team)'])
+  assert.deepEqual(choices[2], { key: 'hub:acct_4', label: 'Gemini · Gemini (team)', kind: 'gemini', account: 'hub:acct_4' })
   assert.deepEqual(agentChoices(undefined).map((c) => c.key), ['claude'])
   const mem = new Map()
   const storage = { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, v) }

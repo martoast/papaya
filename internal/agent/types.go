@@ -13,6 +13,7 @@ import "encoding/json"
 const (
 	KindClaude = "claude"
 	KindCodex  = "codex"
+	KindGemini = "gemini"
 )
 
 // Permission modes, as Papaya names them. The adapter maps them to the

@@ -19,6 +19,7 @@ import (
 	"github.com/martoast/papaya/internal/store"
 	"github.com/martoast/papaya/internal/vault"
 	"github.com/martoast/papaya/internal/vault/chatgpt"
+	geminivault "github.com/martoast/papaya/internal/vault/gemini"
 )
 
 // Provider accounts held by the hub (docs/chat/19-providers.md, 19.13): the
@@ -113,6 +114,7 @@ type MachineSignInSession interface {
 type AccountOptions struct {
 	Vault   *vault.Vault
 	ChatGPT *chatgpt.Client
+	Gemini  *geminivault.Client
 	// Providers registers additional browser sign-in providers by driver name
 	// (optional; ChatGPT is wired automatically for agent.KindCodex).
 	Providers map[string]SignInProvider
@@ -123,6 +125,9 @@ type AccountOptions struct {
 	// BeginMachineSignIn starts `papaya-runner signin` on a verified machine
 	// target. Nil disables machine-assisted sign-in (paste-back remains).
 	BeginMachineSignIn func(ctx context.Context, target runner.Target) (MachineSignInSession, error)
+	// ReadMachineToken reads a CLI sign-in token file on a verified machine
+	// target via `papaya-runner read-token <driver>`.
+	ReadMachineToken func(ctx context.Context, target runner.Target, driver string) ([]byte, error)
 }
 
 func signInProvider(o *AccountOptions, driver string) SignInProvider {
@@ -796,6 +801,89 @@ func (s *Server) OperatorHandler() http.Handler {
 		id := r.PathValue("id")
 		held, err := o.Vault.Remove(opFacts.login, id)
 		s.accountChanged(w, r, opFacts, o, "account.remove", id, held, err)
+	}))
+	mux.HandleFunc("POST /operator/accounts/import", s.chatOn(func(w http.ResponseWriter, r *http.Request) {
+		o, ok := s.accountsOn(w)
+		if !ok {
+			return
+		}
+		var req struct {
+			Driver  string `json:"driver"`
+			Label   string `json:"label"`
+			Machine string `json:"machine"`
+		}
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&req); err != nil {
+			writeRefusal(w, http.StatusBadRequest, refusalForbidden, `expected {"driver":"gemini","label":"Gemini (team)","machine":"<name>"}`)
+			return
+		}
+		if req.Driver != agent.KindGemini || o.Gemini == nil {
+			writeRefusal(w, http.StatusBadRequest, refusalForbidden, fmt.Sprintf("CLI import is not supported for driver %q", clipText(req.Driver, 40)))
+			return
+		}
+		if o.ReadMachineToken == nil {
+			writeRefusal(w, http.StatusBadRequest, refusalSignInFailed, "CLI token import is not enabled on this hub")
+			return
+		}
+		label := strings.TrimSpace(req.Label)
+		if label == "" || len(label) > 60 || strings.ContainsAny(label, "\r\n\t") {
+			writeRefusal(w, http.StatusBadRequest, refusalForbidden, "the account needs a name of at most 60 characters")
+			return
+		}
+		machineName := strings.TrimSpace(req.Machine)
+		if machineName == "" {
+			writeRefusal(w, http.StatusBadRequest, refusalForbidden, "missing machine name (--on <machine>)")
+			return
+		}
+		st := s.store()
+		if st == nil {
+			writeRefusal(w, http.StatusNotFound, refusalForbidden, "setup is not available")
+			return
+		}
+		m, found := configuredMachine(st.Get().Machines, machineName)
+		if !found {
+			writeRefusal(w, http.StatusBadRequest, refusalUnknownMachine, fmt.Sprintf("%s is not one of this Papaya's machines; add it with Papaya's join line (Settings > Machines)", clipText(machineName, 80)))
+			return
+		}
+		canon, mid, err := s.canonicalTarget(r.Context(), m.Name)
+		if err != nil {
+			writeRefusal(w, http.StatusConflict, refusalSignInFailed, err.Error())
+			return
+		}
+		user := s.sshUserFor(canon)
+		if user == "" {
+			writeRefusal(w, http.StatusBadRequest, refusalSignInFailed, fmt.Sprintf("%s has no SSH account configured", canon))
+			return
+		}
+		raw, err := o.ReadMachineToken(r.Context(), runner.Target{Host: claimKey(mid), User: user}, req.Driver)
+		if err != nil {
+			writeRefusal(w, http.StatusServiceUnavailable, refusalSignInFailed, strings.TrimPrefix(err.Error(), "runner: read-token: "))
+			return
+		}
+		defer clear(raw)
+		si, err := o.Gemini.ImportCLIToken(r.Context(), raw)
+		if err != nil {
+			s.chat.auditOutcome(r.Context(), opFacts, "account.signin", req.Driver, "denied")
+			writeRefusal(w, http.StatusBadRequest, refusalSignInFailed, strings.TrimPrefix(err.Error(), "gemini: "))
+			return
+		}
+		in, err := o.Vault.Enroll(opFacts.login, vault.NewAccount{
+			Driver:       agent.KindGemini,
+			Kind:         vault.KindSubscription,
+			Label:        label,
+			Identity:     providers.MaskEmail(si.Email),
+			RefreshToken: si.RefreshToken,
+			AccessToken:  si.AccessToken,
+			ExpiresAt:    si.ExpiresAt,
+		})
+		if err != nil {
+			s.chat.auditOutcome(r.Context(), opFacts, "account.signin", req.Driver, "denied")
+			writeError(w, http.StatusInternalServerError, "the sign-in worked but could not be stored; nothing was kept")
+			return
+		}
+		s.chat.audit(r.Context(), opFacts, "account.enroll", in.ID, 0)
+		writeJSON(w, http.StatusOK, in)
 	}))
 	return mux
 }

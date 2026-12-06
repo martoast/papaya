@@ -144,10 +144,18 @@ type Config struct {
 	// agent as well as Claude Code (docs/chat/19-providers.md). Off until
 	// the pilot is accepted.
 	ChatCodex bool
+	// ChatGemini is PAPAYA_CHAT_GEMINI: chats may be started with Gemini
+	// (Antigravity CLI, `agy acp`).
+	ChatGemini bool
 	// ChatAccounts is PAPAYA_CHAT_ACCOUNTS: the hub holds provider sign-ins
 	// for every machine (docs/chat/19-providers.md, 19.13). Single-person
 	// pilot only.
 	ChatAccounts bool
+	// GeminiOAuthClientID and GeminiOAuthClientSecret are Google OAuth client
+	// credentials from the hub's private environment used to refresh Gemini
+	// CLI tokens. Never committed or logged.
+	GeminiOAuthClientID     string
+	GeminiOAuthClientSecret string
 }
 
 // ChatPilotSinglePerson is the single-person pilot of chat.
@@ -296,9 +304,14 @@ func loadFrom(get func(string) string) (*Config, error) {
 	if c.ChatCodex, err = envBool(get, "PAPAYA_CHAT_CODEX", false); err != nil {
 		bind(err)
 	}
+	if c.ChatGemini, err = envBool(get, "PAPAYA_CHAT_GEMINI", false); err != nil {
+		bind(err)
+	}
 	if c.ChatAccounts, err = envBool(get, "PAPAYA_CHAT_ACCOUNTS", false); err != nil {
 		bind(err)
 	}
+	c.GeminiOAuthClientID = strings.TrimSpace(get("PAPAYA_GEMINI_OAUTH_CLIENT_ID"))
+	c.GeminiOAuthClientSecret = strings.TrimSpace(get("PAPAYA_GEMINI_OAUTH_CLIENT_SECRET"))
 	if raw := strings.TrimSpace(get("PAPAYA_CHAT_DELETE")); raw != "" {
 		switch raw {
 		case "1":

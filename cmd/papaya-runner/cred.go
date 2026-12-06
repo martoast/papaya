@@ -117,23 +117,33 @@ type credWire struct {
 }
 
 // credStore is the one credential a runner holds: in memory, for the one
-// agent process this runner runs.
+// agent process this runner runs. For agents that read an access-token-only
+// file from their private agent home (Gemini / Antigravity CLI), tokenFile
+// mirrors the active access token atomically (0600, refresh_token "") and is
+// removed on clear/close.
 type credStore struct {
 	mu        sync.Mutex
 	token     []byte // nil: none
 	expiresAt int64  // unix ms; 0: unknown
 	expired   bool   // the token was dropped because it ran out
 	closed    bool   // the process ended: nothing is held or taken any more
+	tokenFile string // optional 0600 access-token-only file path (Gemini)
 }
 
 // set takes ownership of tok. It reports false, and wipes tok, once the
-// store is closed.
+// store is closed or if writing tokenFile fails.
 func (s *credStore) set(tok []byte, expiresAt int64) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		wipe(tok)
 		return false
+	}
+	if s.tokenFile != "" {
+		if err := writeGeminiTokenFile(s.tokenFile, tok, expiresAt); err != nil {
+			wipe(tok)
+			return false
+		}
 	}
 	wipe(s.token)
 	s.token = tok
@@ -166,6 +176,73 @@ func (s *credStore) dropLocked() {
 	s.token = nil
 	s.expiresAt = 0
 	s.expired = false
+	if s.tokenFile != "" {
+		_ = os.Remove(s.tokenFile)
+	}
+}
+
+// writeGeminiTokenFile atomically writes an access-token-only antigravity-oauth-token
+// file (0600, refresh_token "") inside a 0700 directory.
+func writeGeminiTokenFile(dst string, tok []byte, expiresAtMS int64) error {
+	dir := filepath.Dir(dst)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	_ = os.Chmod(dir, 0o700)
+	exp := time.Now().Add(time.Hour).UTC()
+	if expiresAtMS > 0 {
+		exp = time.UnixMilli(expiresAtMS).UTC()
+	}
+	expiresIn := int64(time.Until(exp).Seconds())
+	if expiresIn < 0 {
+		expiresIn = 0
+	}
+	payload := struct {
+		Token struct {
+			AccessToken  string `json:"access_token"`
+			TokenType    string `json:"token_type"`
+			RefreshToken string `json:"refresh_token"`
+			Expiry       string `json:"expiry"`
+			ExpiresIn    int64  `json:"expires_in"`
+		} `json:"token"`
+		AuthMethod string `json:"auth_method"`
+	}{AuthMethod: "consumer"}
+	payload.Token.AccessToken = string(tok)
+	payload.Token.TokenType = "Bearer"
+	payload.Token.RefreshToken = ""
+	payload.Token.Expiry = exp.Format(time.RFC3339Nano)
+	payload.Token.ExpiresIn = expiresIn
+
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	defer wipe(raw)
+
+	tmp, err := os.CreateTemp(dir, ".tok-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if _, err := tmp.Write(raw); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := os.Rename(tmpPath, dst); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
 }
 
 // answer is the one line the socket sends. The caller wipes it after use.

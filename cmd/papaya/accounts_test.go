@@ -62,6 +62,19 @@ func TestAccountsCLIAddListRemove(t *testing.T) {
 			},
 		})
 	})
+	mux.HandleFunc("POST /operator/accounts/import", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Driver, Label, Machine string
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Driver != "gemini" || req.Label != "Gemini (team)" || req.Machine != "hp" {
+			http.Error(w, `{"error":"bad import request"}`, http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id": "acct_g1", "label": "Gemini (team)", "identity": "a…@example.com",
+		})
+	})
 	mux.HandleFunc("DELETE /operator/accounts/{id}", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"stopping": 0})
 	})
@@ -96,6 +109,17 @@ func TestAccountsCLIAddListRemove(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "listening on ariosto; waiting for Continue") {
 		t.Fatalf("missing listening line: %q", out.String())
+	}
+
+	// add --from-cli
+	out.Reset()
+	errBuf.Reset()
+	code = runAccountsCommand(sock, []string{"add", "--driver", "gemini", "--label", "Gemini (team)", "--on", "hp", "--from-cli"}, &out, &errBuf)
+	if code != 0 {
+		t.Fatalf("add --from-cli exit=%d stderr=%q stdout=%q", code, errBuf.String(), out.String())
+	}
+	if !strings.Contains(out.String(), "added acct_g1 (Gemini (team), a…@example.com); every machine can use it") {
+		t.Fatalf("unexpected --from-cli output: %q", out.String())
 	}
 
 	// list

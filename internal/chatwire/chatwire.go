@@ -31,6 +31,7 @@ import (
 	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/agent/claude"
 	"github.com/martoast/papaya/internal/agent/codex"
+	"github.com/martoast/papaya/internal/agent/gemini"
 	"github.com/martoast/papaya/internal/attach"
 	"github.com/martoast/papaya/internal/config"
 	"github.com/martoast/papaya/internal/httpapi"
@@ -41,6 +42,7 @@ import (
 	"github.com/martoast/papaya/internal/threads"
 	"github.com/martoast/papaya/internal/vault"
 	"github.com/martoast/papaya/internal/vault/chatgpt"
+	geminivault "github.com/martoast/papaya/internal/vault/gemini"
 	"github.com/martoast/papaya/internal/version"
 )
 
@@ -91,10 +93,17 @@ type Options struct {
 	// Codex is PAPAYA_CHAT_CODEX (config.Config.ChatCodex): the Codex agent
 	// kind is offered beside Claude Code.
 	Codex bool
+	// Gemini is PAPAYA_CHAT_GEMINI (config.Config.ChatGemini): the Gemini
+	// (Antigravity CLI) agent kind is offered beside Claude Code.
+	Gemini bool
 	// Accounts is PAPAYA_CHAT_ACCOUNTS (config.Config.ChatAccounts): the hub
 	// holds provider sign-ins in <StateDir>/vault. Only in the single-person
 	// pilot; ignored otherwise.
 	Accounts bool
+	// GeminiOAuthClientID and GeminiOAuthClientSecret are Google OAuth client
+	// credentials from the hub's private environment for refreshing Gemini tokens.
+	GeminiOAuthClientID     string
+	GeminiOAuthClientSecret string
 
 	// Identify identifies machines (httpapi.ChatOptions.Identify). Nil takes
 	// the tailnet node of the Server chat is enabled on.
@@ -230,7 +239,10 @@ func (p preparer) PrepareTarget(ctx context.Context, conn *httpapi.TargetConn, a
 // agentExecutables are the names the runner looks up on a machine
 // (papaya-runner resolve) for the agent kinds other than Claude Code, whose
 // name is an option (Options.AgentExecutable).
-var agentExecutables = map[string]string{agent.KindCodex: "codex"}
+var agentExecutables = map[string]string{
+	agent.KindCodex:  "codex",
+	agent.KindGemini: "agy",
+}
 
 // attachments is the thread manager's threads.Attachments: the hub's
 // attachments directory, from which the sender reads an image's stored
@@ -306,6 +318,9 @@ func Open(o Options) (*Chat, error) {
 	if o.Codex {
 		adapters[agent.KindCodex] = codex.Adapter{}
 	}
+	if o.Gemini {
+		adapters[agent.KindGemini] = gemini.Adapter{}
+	}
 	// The provider sign-ins live beside the chat state, not inside it: the
 	// chat directory is what gets copied and exported.
 	var vlt *vault.Vault
@@ -316,10 +331,20 @@ func Open(o Options) (*Chat, error) {
 		if err == nil {
 			var host string
 			if host, err = hostID(vdir); err == nil {
-				acct = &httpapi.AccountOptions{Vault: vlt, ChatGPT: &chatgpt.Client{
-					HTTP: &http.Client{Timeout: 30 * time.Second}, Endpoints: chatgpt.Default, Now: o.Now,
-					HostID: host, AgentName: "Papaya",
-				}}
+				acct = &httpapi.AccountOptions{
+					Vault: vlt,
+					ChatGPT: &chatgpt.Client{
+						HTTP: &http.Client{Timeout: 30 * time.Second}, Endpoints: chatgpt.Default, Now: o.Now,
+						HostID: host, AgentName: "Papaya",
+					},
+					Gemini: &geminivault.Client{
+						HTTP:         &http.Client{Timeout: 30 * time.Second},
+						TokenURL:     geminivault.DefaultTokenURL,
+						ClientID:     o.GeminiOAuthClientID,
+						ClientSecret: o.GeminiOAuthClientSecret,
+						Now:          o.Now,
+					},
+				}
 			}
 		}
 		if err != nil {
@@ -332,7 +357,14 @@ func Open(o Options) (*Chat, error) {
 	}
 	var creds threads.Credentials
 	if acct != nil {
-		creds = hubCreds{v: vlt, refresh: acct.ChatGPT.Refresh, machine: func(key string) string { return c.MachineState(key).Name }}
+		creds = hubCreds{
+			v: vlt,
+			refreshers: map[string]vault.Refresher{
+				agent.KindCodex:  acct.ChatGPT.Refresh,
+				agent.KindGemini: acct.Gemini.Refresh,
+			},
+			machine: func(key string) string { return c.MachineState(key).Name },
+		}
 	}
 	m := threads.New(threads.Config{
 		Store:    st,
@@ -376,12 +408,21 @@ func Open(o Options) (*Chat, error) {
 		acct.BeginMachineSignIn = func(ctx context.Context, target runner.Target) (httpapi.MachineSignInSession, error) {
 			return rc.BeginSignIn(ctx, target)
 		}
+		// CLI token import on a configured machine over the hub's runner client.
+		acct.ReadMachineToken = rc.ReadToken
 	}
 
 	co := chatOptions(o, filepath.Join(root, "chat"), st, m, rc)
 	co.ProviderAccounts = acct
+	agents := []string{agent.KindClaude}
 	if o.Codex {
-		co.Agents = []string{agent.KindClaude, agent.KindCodex}
+		agents = append(agents, agent.KindCodex)
+	}
+	if o.Gemini {
+		agents = append(agents, agent.KindGemini)
+	}
+	if len(agents) > 1 {
+		co.Agents = agents
 	}
 	co.Attachments = dir
 	c = httpapi.NewChat(co)
@@ -475,15 +516,33 @@ func hostID(dir string) (string, error) {
 // grant names the machine as the owner configured it; machine maps a
 // thread's verified target key to that name.
 type hubCreds struct {
-	v       *vault.Vault
-	refresh vault.Refresher
-	machine func(key string) string
+	v          *vault.Vault
+	refresh    vault.Refresher
+	refreshers map[string]vault.Refresher
+	machine    func(key string) string
 }
 
 // credMargin is how close to its expiry the vault asks the provider for a new
 // token: more than the manager's refresh margin, so the manager's refresh
 // gets a new one.
-const credMargin = 6 * time.Minute
+const (
+	credMargin       = 6 * time.Minute
+	credMarginGemini = 20 * time.Minute
+)
+
+func credMarginFor(agentKind string) time.Duration {
+	if agentKind == agent.KindGemini {
+		return credMarginGemini
+	}
+	return credMargin
+}
+
+func (h hubCreds) refresherFor(agentKind string) vault.Refresher {
+	if r := h.refreshers[agentKind]; r != nil {
+		return r
+	}
+	return h.refresh
+}
 
 func (h hubCreds) holder(t agent.Thread, proc string) (vault.Holder, error) {
 	id, ok := agent.HubAccountID(t.Account)
@@ -502,12 +561,13 @@ func (h hubCreds) Token(ctx context.Context, t agent.Thread, proc string) (strin
 	if err != nil {
 		return "", 0, err
 	}
-	margin := credMargin.Milliseconds()
-	cred, err := h.v.Refresh(ctx, hd, margin, h.refresh)
+	margin := credMarginFor(t.Agent).Milliseconds()
+	ref := h.refresherFor(t.Agent)
+	cred, err := h.v.Refresh(ctx, hd, margin, ref)
 	if errors.Is(err, vault.ErrNotIssued) {
 		// The first hand-over to this process, or the first since the hub
 		// started.
-		cred, err = h.v.Issue(ctx, hd, margin, h.refresh)
+		cred, err = h.v.Issue(ctx, hd, margin, ref)
 	}
 	switch {
 	case errors.Is(err, vault.ErrNotFound):

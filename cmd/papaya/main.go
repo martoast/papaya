@@ -507,8 +507,11 @@ func enableChat(ctx context.Context, cfg *config.Config, api *httpapi.Server, se
 		LinkedTerminal: cfg.ChatLinkedTerminal,
 		// PAPAYA_CHAT_DELETE=1 or 0 overrides the deletion switch.
 		DeleteThread: cfg.ChatDelete,
-		Codex:        cfg.ChatCodex,
-		Accounts:     cfg.ChatAccounts,
+		Codex:                   cfg.ChatCodex,
+		Gemini:                  cfg.ChatGemini,
+		Accounts:                cfg.ChatAccounts,
+		GeminiOAuthClientID:     cfg.GeminiOAuthClientID,
+		GeminiOAuthClientSecret: cfg.GeminiOAuthClientSecret,
 		// Off unless PAPAYA_CHAT_ATTACHMENTS=1.
 		AttachmentsOn: cfg.ChatAttachments,
 	})
