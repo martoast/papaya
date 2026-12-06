@@ -32,7 +32,6 @@ import (
 
 	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/chatwire"
-	"github.com/martoast/papaya/internal/config"
 	"github.com/martoast/papaya/internal/httpapi"
 	"github.com/martoast/papaya/internal/hub"
 	"github.com/martoast/papaya/internal/runner"
@@ -305,7 +304,6 @@ func (h *hubEnv) start() {
 	api.EnableSetup(httpapi.SetupDeps{Store: settings, PublicKey: "ssh-ed25519 AAAAtest papaya"})
 	h.chat, err = chatwire.Open(chatwire.Options{
 		StateDir:     h.hubState,
-		Pilot:        config.ChatPilotSinglePerson,
 		RunnerBinDir: h.binDir,
 		Targets:      h.pool,
 		// The seams: the simulated tailnet, the fake agent, where

@@ -105,9 +105,14 @@ func TestADecisionHeldBeforeItsCommitDiesWithTheAuthority(t *testing.T) {
 			rv.revoke(f, phone, aliceSession)
 			close(held.release)
 
-			ack := w.ack("c-held")
-			require.False(t, ack.OK, "%s", ack.raw)
-			require.Equal(t, "forbidden", ack.Code, "%s", ack.raw)
+			// A removed member's socket may end before the refusal
+			// reaches it (9.2); the decision never commits either way.
+			if ack, got := ackOrEnd(t, w, "c-held"); got {
+				require.False(t, ack.OK, "%s", ack.raw)
+				require.Equal(t, "forbidden", ack.Code, "%s", ack.raw)
+			} else {
+				require.Equal(t, "member removed", rv.name, "only a removal ends the socket")
+			}
 			f.requireNoDecision(th.ID, req.ID, "c-held")
 		})
 	}
@@ -278,6 +283,29 @@ func (f *chatFix) stalledSocket(th agent.Thread, held *gateOnce, queued chan any
 	return w
 }
 
+// drainUntilEnd is drainUntilClosed for a person removed from the team:
+// their socket is nudged and ends at once (docs/chat/09-teams.md 9.2), which
+// may come before the thread.closed frame. It returns every raw frame read
+// and whether the socket ended first; either way nothing more is written.
+func drainUntilEnd(w *wsc, threadID string) (closed frame, raw []string, ended bool) {
+	w.t.Helper()
+	for {
+		w.conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+		_, data, err := w.conn.ReadMessage()
+		if err != nil {
+			require.NotContains(w.t, err.Error(), "timeout", "the socket neither closed the thread nor ended")
+			return frame{}, raw, true
+		}
+		raw = append(raw, string(data))
+		var fr frame
+		require.NoError(w.t, json.Unmarshal(data, &fr))
+		fr.raw = data
+		if fr.Type == agent.FrameThreadClosed && fr.ThreadID == threadID {
+			return fr, raw, false
+		}
+	}
+}
+
 // drainUntilClosed reads frames until thread.closed for threadID, and
 // returns every raw frame read.
 func drainUntilClosed(w *wsc, threadID string) (closed frame, raw []string) {
@@ -314,8 +342,10 @@ func TestQueuedFramesOfARemovedMemberAreNeverWritten(t *testing.T) {
 	require.Equalf(t, http.StatusOK, code, "%s", body)
 	close(held.release)
 
-	closed, raw := drainUntilClosed(w, th.ID)
-	require.Equal(t, "forbidden", closed.Code)
+	closed, raw, ended := drainUntilEnd(w, th.ID)
+	if !ended {
+		require.Equal(t, "forbidden", closed.Code)
+	}
 	for _, r := range raw {
 		require.NotContains(t, r, agent.FrameThreadSnapshot, "the queued snapshot was written")
 		require.NotContains(t, r, "secret-from-admin", "the queued event was written")
@@ -517,55 +547,24 @@ func hasAction(es []store.AuditEntry, action string) bool {
 	return false
 }
 
-// While chat runs as the single-person pilot, a team change that would add
-// a person is refused, with a socket open; the socket keeps working.
-func TestThePilotRefusesASecondPerson(t *testing.T) {
+// Team mode: adding a person is a team change like any other. Chat stays
+// on, the admin's open socket keeps working and they keep their chats.
+func TestAddingAPersonKeepsChatOn(t *testing.T) {
 	f := newChatFix(t, fixOpts{onePerson: true})
 	phone := f.bootstrap()
 	w := f.dial(rootPhone, dialOpts{cookie: phone})
+	th := f.createThread(rootPhone, phone, map[string]string{"machine": "box"})
 	p := f.policy()
 	code, body, _ := f.call(rootPhone, "PUT", "/api/team", map[string]any{"members": []setup.Member{{Login: alice, Machines: []string{"box"}}}}, phone)
-	require.Equalf(t, http.StatusConflict, code, "%s", body)
-	require.Contains(t, string(body), "single-person pilot")
-	require.Empty(t, f.settings.Team())
-	require.Equal(t, p, f.policy())
+	require.Equalf(t, http.StatusOK, code, "%s", body)
+	require.Len(t, f.settings.Team(), 1)
+	require.Greater(t, f.policy(), p, "a policy change")
 	w.send(map[string]any{"type": agent.CmdPing})
 	w.until(func(fr frame) bool { return fr.Type == agent.FramePong })
-	f.createThread(rootPhone, phone, map[string]string{"machine": "box"})
-}
-
-// If a second person reaches the settings any other way (a reload, an edit,
-// a start with a team), chat is off: its routes refuse, an open socket ends,
-// and the terminal side is untouched.
-func TestThePilotTurnsChatOffWithASecondPerson(t *testing.T) {
-	f := newChatFix(t, fixOpts{onePerson: true})
-	phone := f.bootstrap()
-	w := f.dial(rootPhone, dialOpts{cookie: phone})
-	require.NoError(t, f.settings.SetTeam([]setup.Member{{Login: alice, Machines: []string{"box"}}}, func(l string) bool { return l == root }))
-
-	w.send(map[string]any{"type": agent.CmdPing})
-	w.conn.SetReadDeadline(time.Now().Add(10 * time.Second))
-	for {
-		_, data, err := w.conn.ReadMessage()
-		if err != nil {
-			break // the socket ended
-		}
-		require.NotContains(t, string(data), agent.FramePong, "a frame after chat went off")
-	}
-	for _, r := range []struct{ method, path string }{{"GET", "/api/threads"}, {"POST", "/api/chat/session"}, {"GET", "/api/chat/devices"}} {
-		code, body, _ := f.call(rootPhone, r.method, r.path, nil, phone)
-		require.Equalf(t, http.StatusServiceUnavailable, code, "%s %s", r.method, r.path)
-		require.Contains(t, string(body), "chat is off")
-	}
-	_, _, err := f.dialRaw(rootPhone, dialOpts{cookie: phone})
-	require.Error(t, err, "no new socket")
-	code, _, _ := f.call(rootPhone, "GET", "/api/setup", nil, "")
-	require.Equal(t, http.StatusOK, code, "the rest of Papaya is unaffected")
-
-	// Back to one person: chat is on again.
-	require.NoError(t, f.settings.SetTeam(nil, func(l string) bool { return l == root }))
-	code, _, _ = f.call(rootPhone, "GET", "/api/threads", nil, "")
+	code, body, _ = f.call(rootPhone, "GET", "/api/threads", nil, phone)
 	require.Equal(t, http.StatusOK, code)
+	require.Contains(t, string(body), th.ID)
+	f.createThread(rootPhone, phone, map[string]string{"machine": "box", "cwd": "/work/two"})
 }
 
 // ---- SHOULD: Origin on person-authorised changes ----

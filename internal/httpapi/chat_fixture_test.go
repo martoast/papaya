@@ -171,10 +171,10 @@ type fixOpts struct {
 	// transcriber gives the fixture's servers voice transcription (nil:
 	// none).
 	transcriber *transcribe.Client
-	// chatDefault leaves a single-person fixture with no chat machine
-	// selection saved, so the pilot's default applies (no machine of the
-	// three allowed). Otherwise a single-person fixture selects all three,
-	// as an operator does before using chat on several machines.
+	// chatDefault leaves the fixture with no chat machine selection saved,
+	// so the default applies (no machine of the three allowed). Otherwise
+	// the fixture selects all three, as an operator does before using chat
+	// on several machines.
 	chatDefault bool
 	// chatCeiling is the environment's PAPAYA_CHAT_MACHINES (nil: unset).
 	chatCeiling []string
@@ -445,7 +445,7 @@ func newChatFix(t *testing.T, o fixOpts) *chatFix {
 		}, func(l string) bool { return l == root || l == ops }))
 	}
 
-	if o.onePerson && !o.chatDefault {
+	if !o.chatDefault {
 		require.NoError(t, settings.SetChatMachines([]string{"box", "bobbox", "spare"}))
 	}
 	if o.script == nil {
@@ -564,9 +564,6 @@ func (f *chatFix) start() {
 		AttachmentsOn:  o.attachments,
 		NewSweepTicker: func(time.Duration) httpapi.Ticker { return manualTicker{f.sweepTicks} },
 	})
-	if !o.onePerson {
-		httpapi.AllowManyPeople(f.chat)
-	}
 }
 
 // deleteSwitch is the fixture's override of the deletion switch.

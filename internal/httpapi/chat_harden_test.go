@@ -99,6 +99,7 @@ func TestAnUnresolvedTargetQuarantinesApprovals(t *testing.T) {
 	require.NoError(t, f.settings.Update(func(s *setup.Settings) {
 		s.Machines = append(s.Machines, setup.Machine{Name: "ghost", FQDN: "ghost.tail0000.ts.net", User: "dev"})
 	}))
+	require.NoError(t, f.settings.SetChatMachines([]string{"box", "bobbox", "spare", "ghost"}))
 	require.Equal(t, http.StatusForbidden, f.fullThread(rootPhone, phone, "spare"), "fail closed, with the session minted before")
 	require.False(t, f.mayMint(rootPhone))
 	code, body, _ := f.call(rootPhone, "POST", "/api/threads", map[string]string{"machine": "ghost", "cwd": "/w", "agent": "claude"}, phone)

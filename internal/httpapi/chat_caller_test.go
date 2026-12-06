@@ -153,12 +153,13 @@ func TestTheFirstDeviceAndWhoMayEnrolLater(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, code, "a worker gets no session")
 	require.Equal(t, http.StatusForbidden, enrol(rootBox, phone, "nAnything"), "a worker, even with someone's cookie")
 
-	// A teammate can never enrol, even on an enrolled device with a session.
+	// A teammate never enrols another device, even on an enrolled device
+	// with a session, and another person's device does not exist for them.
 	require.Equal(t, http.StatusOK, enrol(rootPhone, phone, alicePhone.node))
 	aliceSession := f.mint(alicePhone)
 	require.Equal(t, http.StatusForbidden, enrol(alicePhone, aliceSession, "nAnything"))
 	code, _, _ = f.call(alicePhone, "DELETE", "/api/chat/devices/"+rootPhone.node, nil, aliceSession)
-	require.Equal(t, http.StatusForbidden, code)
+	require.Equal(t, http.StatusNotFound, code)
 
 	// Removal needs a session too, and has no bootstrap.
 	code, _, _ = f.call(rootPhone, "DELETE", "/api/chat/devices/"+other.node, nil, "")
@@ -170,15 +171,20 @@ func TestTheFirstDeviceAndWhoMayEnrolLater(t *testing.T) {
 	code, _, _ = f.call(rootPhone, "DELETE", "/api/chat/devices/"+other.node, nil, phone)
 	require.Equal(t, http.StatusNotFound, code)
 
-	// The list is the admin's.
+	// The admin's list has every device; a member's only their own.
 	code, body, _ := f.call(rootPhone, "GET", "/api/chat/devices", nil, "")
 	require.Equal(t, http.StatusOK, code)
 	var v httpapi.DevicesView
 	require.NoError(t, json.Unmarshal(body, &v))
 	require.True(t, v.Self.Enrolled)
 	require.False(t, v.Self.Worker)
-	code, _, _ = f.call(alicePhone, "GET", "/api/chat/devices", nil, "")
-	require.Equal(t, http.StatusForbidden, code)
+	require.Greater(t, len(v.Devices), 1)
+	code, body, _ = f.call(alicePhone, "GET", "/api/chat/devices", nil, "")
+	require.Equal(t, http.StatusOK, code)
+	v = httpapi.DevicesView{}
+	require.NoError(t, json.Unmarshal(body, &v))
+	require.Len(t, v.Devices, 1)
+	require.Equal(t, alicePhone.node, v.Devices[0].NodeID)
 }
 
 func TestAPersonSessionCookie(t *testing.T) {

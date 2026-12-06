@@ -14,7 +14,6 @@ import (
 
 	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/agent/claude"
-	"github.com/martoast/papaya/internal/config"
 	"github.com/martoast/papaya/internal/runner"
 	"github.com/martoast/papaya/internal/sshx"
 	"github.com/martoast/papaya/internal/store"
@@ -59,7 +58,7 @@ func openTest(t *testing.T, o Options) *Chat {
 // reached a machine by name or otherwise.
 func TestEveryRunnerOperationAsksTheCheckedDial(t *testing.T) {
 	d := &spyDialer{}
-	w := openTest(t, Options{Targets: d, Pilot: config.ChatPilotSinglePerson})
+	w := openTest(t, Options{Targets: d})
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	tg := runner.Target{Host: "node:nWorkstation", User: "dev"}
@@ -97,20 +96,14 @@ func TestThePilotAdapterRefusesPlanMode(t *testing.T) {
 	require.Contains(t, spec.Argv, "auto", "autonomous start mode")
 }
 
-// The real account resolver and the runner-binary check exist only in the
-// single-person pilot; otherwise the hub keeps its refusing default.
-func TestOnlyThePilotGetsTheRealResolver(t *testing.T) {
-	w := openTest(t, Options{Pilot: config.ChatPilotSinglePerson})
-	co := chatOptions(Options{Pilot: config.ChatPilotSinglePerson}, "", w.Store, w.Manager, w.Runner)
+// The real account resolver and the runner-binary check are always wired
+// (team mode: no pilot setting decides it any more).
+func TestTheRealResolverIsAlwaysWired(t *testing.T) {
+	w := openTest(t, Options{})
+	co := chatOptions(Options{}, "", w.Store, w.Manager, w.Runner)
 	require.NotNil(t, co.Accounts)
 	require.NotNil(t, co.Prepare)
 	require.Nil(t, co.Targets, "no dialer given, none set")
-
-	for _, pilot := range []string{"", "several-people"} {
-		co := chatOptions(Options{Pilot: pilot}, "", w.Store, w.Manager, w.Runner)
-		require.Nilf(t, co.Accounts, "pilot %q", pilot)
-		require.Nilf(t, co.Prepare, "pilot %q", pilot)
-	}
 }
 
 // Open lays the store out under the state directory, private, and Close

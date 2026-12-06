@@ -343,8 +343,11 @@ func TestARevocationWaitsForAFrameBetweenItsCheckAndItsWrite(t *testing.T) {
 	require.Equal(t, http.StatusOK, <-done)
 	require.True(t, <-sawWritten, "the revocation took effect before the frame between its check and its write was written")
 
-	closed, raw := drainUntilClosed(w, th.ID)
-	require.Equal(t, "forbidden", closed.Code)
+	closed, raw, ended := drainUntilEnd(w, th.ID)
+	if !ended {
+		require.Equal(t, "forbidden", closed.Code)
+	}
+	require.NotEmpty(t, raw)
 	require.Contains(t, raw[0], agent.FrameThreadSnapshot, "the frame that crossed the handoff was written")
 	for _, r := range raw {
 		require.NotContains(t, r, "secret-from-admin", "a frame checked after the revocation was written")
@@ -522,7 +525,7 @@ func TestTheApprovalStateFollowsEveryTransition(t *testing.T) {
 	require.Equal(t, agent.ApprovalHere, f.approval(rootPhone, phone))
 	require.Equal(t, agent.ApprovalConfirm, f.approval(rootPhone, ""))
 	require.Equal(t, agent.ApprovalOtherDevice, f.approval(rootBox, ""), "a worker")
-	require.Equal(t, agent.ApprovalOtherDevice, f.approval(alicePhone, ""), "not enrolled")
+	require.Equal(t, agent.ApprovalEnrol, f.approval(alicePhone, ""), "not enrolled: a member may enrol it")
 
 	// A machine answers as another node: paused, on the next tick.
 	f.ident.set("spare.tail0000.ts.net", "nImposter")

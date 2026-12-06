@@ -496,10 +496,10 @@ func TestHubForcedStop(t *testing.T) {
 	require.Equal(t, m.Proc, ps[0])
 }
 
-// Case 8. The single-person rule: a second person cannot be added while chat
-// is on; when one reaches the settings another way, chat routes answer 503
-// and an open socket closes, while terminals keep working.
-func TestHubSinglePerson(t *testing.T) {
+// Case 8. Team mode: a second person is added like any other team change;
+// chat stays on for the admin (routes, the open socket's approvals), and
+// terminals keep working.
+func TestHubTeamMode(t *testing.T) {
 	h := newHubEnv(t)
 	cookie := h.bootstrap()
 	s := h.dial(phone, cookie)
@@ -507,25 +507,20 @@ func TestHubSinglePerson(t *testing.T) {
 
 	team := map[string]any{"members": []setup.Member{{Login: "atlas@example.com", Machines: []string{machine}}}}
 	code, body, _ := h.call(phone, "PUT", "/api/team", team, cookie)
-	require.Equalf(t, http.StatusConflict, code, "adding a second person: %s", body)
-	require.Zero(t, h.settings.TeamSize())
+	require.Equalf(t, http.StatusOK, code, "adding a second person: %s", body)
+	require.Equal(t, 1, h.settings.TeamSize())
 
-	// A second person reaches the settings some other way (an edit, a
-	// reload).
-	require.NoError(t, h.settings.SetTeam([]setup.Member{{Login: "atlas@example.com"}}, func(l string) bool { return l == robinLogin }))
 	code, body, _ = h.call(phone, "GET", "/api/threads", nil, cookie)
-	require.Equalf(t, http.StatusServiceUnavailable, code, "chat with two people: %s", body)
-	s.send(map[string]any{"type": agent.CmdPing})
-	s.waitEnded()
-
-	// Terminals are unaffected, and the page is told chat is off.
+	require.Equalf(t, http.StatusOK, code, "chat with two people: %s", body)
 	code, body, _ = h.call(phone, "GET", "/api/sessions", nil, "")
 	require.Equalf(t, http.StatusOK, code, "terminal sessions: %s", body)
 	code, body, _ = h.call(phone, "GET", "/api/capabilities", nil, "")
 	require.Equal(t, http.StatusOK, code)
 	var caps map[string]any
 	require.NoError(t, json.Unmarshal(body, &caps))
-	require.Equal(t, false, caps["chat"])
+	require.Equal(t, true, caps["chat"])
+	code, body, _ = h.call(phone, "POST", "/api/threads", map[string]string{"machine": machine, "cwd": h.project, "agent": agent.KindClaude}, cookie)
+	require.Equalf(t, http.StatusCreated, code, "the admin still starts chats: %s", body)
 }
 
 // Task 1: a machine the hub has no papaya-runner for (its runner-binaries

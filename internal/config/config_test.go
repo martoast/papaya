@@ -481,14 +481,15 @@ func TestChatIsOffUnlessAskedFor(t *testing.T) {
 
 	e := base()
 	e["PAPAYA_CHAT"] = "1"
-	_, err = loadFrom(env(e))
-	require.Error(t, err, "chat must be selected as the single-person pilot")
+	cfg, err = loadFrom(env(e))
+	require.NoError(t, err, "team mode: chat needs no pilot setting")
+	require.True(t, cfg.Chat)
 	e["PAPAYA_CHAT_PILOT"] = "team"
 	_, err = loadFrom(env(e))
 	require.Error(t, err, "an unknown mode is refused")
 	e["PAPAYA_CHAT_PILOT"] = "single-person"
 	cfg, err = loadFrom(env(e))
-	require.NoError(t, err)
+	require.NoError(t, err, "the old setting is still accepted")
 	require.True(t, cfg.Chat)
 	require.Equal(t, ChatPilotSinglePerson, cfg.ChatPilot)
 	require.Equal(t, filepath.Join(cfg.StateDir, "chat", "papaya.db"), cfg.ChatDBPath())

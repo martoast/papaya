@@ -75,3 +75,51 @@ Chat rules (**proposal**):
 | `/mcp` token-owner auth + source-machine check | Teammate-to-teammate agent messaging policy |
 | Shared-machine `list` filter + admin `CLAUDE_CONFIG_DIR` isolation | Multi-person approval rules (e.g. machine owner required) |
 | `owner` field in `papaya_agents` + `owner/name` addressing | |
+
+## 9.7 Team mode as built (v1, 2026-12-06)
+
+The single-person pilot's gate is gone: chat runs with any number of people
+and needs no setting. `PAPAYA_CHAT_PILOT=single-person` is still accepted
+and changes nothing, so existing `.env` files keep working; any other value
+is refused.
+
+What each person reaches:
+
+- **Members** see, steer, answer, rename and delete only their own chats,
+  tabs, history, items, attachments and runs. Another person's ids answer
+  exactly as missing ones (404 on routes, `not_found` on the socket).
+- **Admins** see their own chats and every member's (9.1), never another
+  admin's. Settings, machines, accounts and the team stay admin-only.
+- **Agents** (peers tools: list, read, send, wait, start, interrupt,
+  watch, overview, ledger) reach only their owner's own chats and tabs, an
+  admin's agents included (12 T5). Agents of two people never talk; `owner/
+  name` addressing (9.5) is therefore not needed yet.
+- **The Conductor**: one per person; its overview, ledger and watches are
+  its owner's alone. A voice call goes only to the caller's own Conductor,
+  and members may call theirs (it uses the hub's voice key).
+- **Devices**: a member enrols only the device they are using, with an
+  enrolment code issued for their login (`papaya chat-enrol-code -login
+  <their login>` on the hub host) or an approving session; lists and removes
+  only their own devices. An admin manages every device.
+
+Machines: a member starts chats only on machines that are both theirs in
+the team (`Member.Machines`) and selected for chat (PUT /api/chat/machines),
+and only as each machine's configured account. One machine account belongs
+to one owner (12 T3, the existing claim): the first person to start a chat
+on it claims it. So a teammate gets chat on a machine only through an
+account nobody else has claimed. The brief's fallback ("their own machine
+plus HP") was not applied: doc 12 T3 is explicit, and an HP account shared
+with the admin would hand the teammate the admin's files and sign-ins.
+
+Revocation (9.2): every successful team or machine change nudges every open
+`/ws/chat` socket, so a removed member's socket ends at once, not at their
+next frame. Their routes then refuse, and their agents' Papaya tools refuse
+with "this chat's owner is no longer on the team" (the owner is checked on
+every tool call; an owner that is neither an admin nor a member is never
+treated as an admin).
+
+Known limits: a removed member's agents that are already running are not
+stopped (they lose Papaya's tools, not their machine access); terminal tabs
+do not take part in the account claim (12 T3 "completed" is not built), so
+a member given a machine whose account the admin uses for terminals shares
+that account's files.

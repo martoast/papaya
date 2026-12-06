@@ -25,11 +25,11 @@ import (
 //   - the admin's selection, saved in the settings file through
 //     PUT /api/chat/machines, is the list within that ceiling;
 //   - with no selection saved, the ceiling is the list when it is set; with
-//     neither, in the single-person pilot, NO machine is allowed (fail
-//     closed), except that an install with exactly one configured machine
-//     allows that one, so a fresh single-machine try-out works with no
-//     configuration. (A hub outside the pilot, which only tests build,
-//     allows every configured machine.)
+//     neither, NO machine is allowed (fail closed), except that an install
+//     with exactly one configured machine allows that one, so a fresh
+//     single-machine try-out works with no configuration. Team mode keeps
+//     this: a teammate added to the team gets no chat machine the admin did
+//     not select.
 //
 // Names are matched as the chat code matches a typed host to a configured
 // machine everywhere else (normHost against the machine's name and full
@@ -99,11 +99,6 @@ func (s *Server) chatAllowed() map[string]bool {
 		allowed = canonicalNames(set.Machines, set.ChatMachines)
 	case ceiling != nil:
 		allowed = canonicalNames(set.Machines, ceiling)
-	case !s.chat.onePerson:
-		allowed = map[string]bool{}
-		for _, m := range set.Machines {
-			allowed[m.Name] = true
-		}
 	case len(set.Machines) == 1:
 		allowed = map[string]bool{set.Machines[0].Name: true}
 	default:

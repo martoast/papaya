@@ -173,6 +173,7 @@ func TestAHangingMachineDoesNotBlockWorkOnAnother(t *testing.T) {
 	w := f.dial(rootPhone, dialOpts{cookie: phone})
 
 	f.addDesk()
+	require.NoError(t, f.settings.SetChatMachines([]string{"box", "bobbox", "spare", "desk"}))
 	entered, release := f.ident.hang(t, deskHost)
 	f.kickVerify() // the verifier, or the next caller, starts identifying desk
 	waitFor(t, entered, "desk's identification")
