@@ -31,6 +31,9 @@ type scope struct {
 	// ownOnly keeps the scope to user's own chats and tabs, an admin's
 	// included: the Conductor's (chat_conductor.go).
 	ownOnly bool
+	// policy is the policy version the scope was read under (an agent's
+	// scope, chat_peers.go): what it does commits only under that version.
+	policy int64
 }
 
 // scopeOf resolves the caller's scope, writing a 403 if there is none.

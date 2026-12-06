@@ -170,6 +170,9 @@ type Chat struct {
 	// gate (n: 0 the headers, 1 the first chunk, ...), duringServeHandoff
 	// once that write was admitted, with the read side held, just before it.
 	beforeUploadCommit func()
+	// beforeAccountWrite runs before an account change takes the gate to
+	// check its caller again and write the vault (atAccountWrite).
+	beforeAccountWrite func()
 	beforeServe        func()
 	beforeServeHandoff func(n int)
 	duringServeHandoff func(n int)
@@ -904,6 +907,8 @@ func (s *Server) chatRoutes(mux *http.ServeMux) {
 	// Members too: a call is to the caller's own Conductor only (startVoice).
 	mux.HandleFunc("POST /api/chat/voice/session", s.chatBrowserOnly(s.startVoice))
 	mux.HandleFunc("DELETE /api/chat/voice/{callId}", s.chatBrowserOnly(s.endVoice))
+	mux.HandleFunc("POST /api/chat/voice/{callId}/drafts/{draftId}", s.chatBrowserOnly(s.confirmDraft))
+	mux.HandleFunc("DELETE /api/chat/voice/{callId}/drafts/{draftId}", s.chatBrowserOnly(s.discardDraft))
 	mux.HandleFunc("GET /api/chat/accounts/signin/{attempt}", s.chatAdminOnly(s.pollSignIn))
 	mux.HandleFunc("DELETE /api/chat/accounts/signin/{attempt}", s.chatAdminOnly(s.chatBrowserOnly(s.cancelSignIn)))
 	mux.HandleFunc("POST /api/chat/accounts/signin/{attempt}", s.chatAdminOnly(s.chatBrowserOnly(s.finishSignIn)))

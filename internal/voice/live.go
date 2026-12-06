@@ -11,8 +11,10 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -34,17 +36,46 @@ type Live struct {
 	Dialer  *websocket.Dialer
 }
 
+// maxKeyBytes bounds the key file.
+const maxKeyBytes = 4 << 10
+
+// ErrKeyFile is the refusal of a key file that is not a private regular
+// file holding one key. It never says more about the file's content.
+var ErrKeyFile = errors.New("the voice key file must be a private regular file (no access for others, writable by its owner only) holding one key")
+
+// key reads the provider key, per call, from the operator's mounted file
+// (reviews/conductor-integ-2ed56b7.md, key ruling): the path is resolved,
+// the target must be a regular file that nobody but its owner (and group,
+// read-only) may access, and the read is bounded. Anything else fails
+// closed.
 func (l *Live) key() (string, error) {
 	if l == nil || l.KeyFile == "" {
 		return "", ErrOff
 	}
-	b, err := os.ReadFile(l.KeyFile)
+	return readKeyFile(l.KeyFile)
+}
+
+func readKeyFile(path string) (string, error) {
+	real, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return "", ErrOff
 	}
-	k := strings.TrimSpace(string(b))
-	if k == "" {
+	f, err := os.OpenFile(real, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
 		return "", ErrOff
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() || fi.Mode().Perm()&0o037 != 0 || fi.Size() > maxKeyBytes {
+		return "", ErrKeyFile
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxKeyBytes+1))
+	if err != nil || len(b) > maxKeyBytes {
+		return "", ErrKeyFile
+	}
+	k := strings.TrimSpace(string(b))
+	if k == "" || strings.ContainsFunc(k, func(r rune) bool { return r <= ' ' || r > '~' }) {
+		return "", ErrKeyFile
 	}
 	return k, nil
 }
@@ -118,21 +149,36 @@ func (l *Live) Start(ctx context.Context, sdpOffer string, o Options) (Call, str
 }
 
 // providerError is the provider's error message, clipped; never the request.
+// providerError is a provider error body in words safe for users and logs:
+// the error's code only, never its message, which may quote the key or the
+// session ("Incorrect API key provided: sk-…").
 func providerError(raw []byte) string {
 	var e struct {
 		Error struct {
-			Message string `json:"message"`
-			Code    string `json:"code"`
+			Code string `json:"code"`
+			Type string `json:"type"`
 		} `json:"error"`
 	}
-	if json.Unmarshal(raw, &e) == nil && e.Error.Message != "" {
-		m := e.Error.Message
-		if len(m) > 300 {
-			m = m[:300]
+	if json.Unmarshal(raw, &e) == nil {
+		if c := safeCode(or(e.Error.Code, e.Error.Type)); c != "" {
+			return c
 		}
-		return m
 	}
 	return "no reason given"
+}
+
+// safeCode keeps an error code only if it looks like one (a short word of
+// letters, digits, dots, dashes and underscores).
+func safeCode(c string) string {
+	if c == "" || len(c) > 64 {
+		return ""
+	}
+	for _, r := range c {
+		if !(r == '_' || r == '-' || r == '.' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9') {
+			return ""
+		}
+	}
+	return c
 }
 
 // hangup ends a session whose sideband never attached.
@@ -332,7 +378,7 @@ func (c *liveCall) read() {
 		case "session.usage.updated":
 			c.emit(Event{Kind: EventState, Seconds: m.Usage.Seconds})
 		case "error":
-			c.emit(Event{Kind: EventError, Text: clip(m.Error.Message+" "+m.Error.Code, 300)})
+			c.emit(Event{Kind: EventError, Text: or(safeCode(m.Error.Code), "provider error")})
 		case "session.closed":
 			c.finish()
 			c.ended = true

@@ -375,16 +375,13 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 	}
 	// One source of truth (Alex, 2026-12-05): every provider runs on a hub
 	// account; with none chosen, the hub's first usable one for that agent.
-	// A member runs on their machine's own sign-in, never on the admin's
-	// pooled accounts: a bearer handed to a member-controlled account can be
-	// copied out (Sol, team-mode requirements, pooled provider access).
-	if !caller.Admin {
-		if _, hub := agent.HubAccountID(req.Account); hub {
-			writeError(w, http.StatusForbidden, errMemberPooledAccount)
-			return
-		}
+	// A team member's chats never run on the hub's (the admin's) accounts.
+	pooled := s.chat.PooledAccounts(caller.Login)
+	if _, hub := agent.HubAccountID(req.Account); hub && !pooled {
+		writeError(w, http.StatusForbidden, errPooledForMember)
+		return
 	}
-	if caller.Admin && req.Account == "" && s.chat.opts.ProviderAccounts != nil && s.chat.opts.ProviderAccounts.Vault != nil {
+	if pooled && req.Account == "" && s.chat.opts.ProviderAccounts != nil && s.chat.opts.ProviderAccounts.Vault != nil {
 		for _, in := range s.chat.opts.ProviderAccounts.Vault.For(req.Agent, canon) {
 			if in.State != vault.StateNeedsSignIn {
 				req.Account = agent.HubAccountPrefix + in.ID

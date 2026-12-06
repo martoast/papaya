@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 )
 
 // The browser socket (/ws/chat). docs/chat/02-protocols.md section 2.3 as
@@ -469,14 +468,6 @@ type Caller struct {
 	Via string `json:"via,omitempty"`
 }
 
-// WakeCallerPrefix starts the AgentOf of a caller that is Papaya itself
-// telling a Conductor about another agent (watch_agent): the message is
-// signed by Papaya (Sender kind SenderSystem) and its run's origin is
-// OriginWake. Only the hub makes such a caller.
-const WakeCallerPrefix = "wake:"
-
-// IsWake reports whether the caller is Papaya's own notice (WakeCallerPrefix).
-func (c Caller) IsWake() bool { return strings.HasPrefix(c.AgentOf, WakeCallerPrefix) }
 
 // MayApprove reports whether this caller may answer authority-bearing requests
 // at all: a person, on an enrolled device, with a person session that has not

@@ -369,6 +369,7 @@ func Open(o Options) (*Chat, error) {
 				agent.KindGemini: acct.Gemini.Refresh,
 			},
 			machine: func(key string) string { return c.MachineState(key).Name },
+			pooled:  c.PooledAccounts,
 		}
 	}
 	m := threads.New(threads.Config{
@@ -600,6 +601,10 @@ type hubCreds struct {
 	refresh    vault.Refresher
 	refreshers map[string]vault.Refresher
 	machine    func(key string) string
+	// pooled reports whether owner may run on the hub's accounts: the
+	// admin's only. A team member never gets a pooled reusable credential
+	// (reviews/team-mode-requirements.md, "pooled provider access").
+	pooled func(owner string) bool
 }
 
 // credMargin is how close to its expiry the vault asks the provider for a new
@@ -641,6 +646,9 @@ func (h hubCreds) Token(ctx context.Context, t agent.Thread, proc string) (strin
 	if err != nil {
 		return "", 0, err
 	}
+	if h.pooled != nil && !h.pooled(t.Owner) {
+		return "", 0, fmt.Errorf("%w: the hub's accounts are the admin's; a team member's chat runs on its machine's own sign-in", threads.ErrCredentialFinal)
+	}
 	margin := credMarginFor(t.Agent).Milliseconds()
 	ref := h.refresherFor(t.Agent)
 	cred, err := h.v.Refresh(ctx, hd, margin, ref)
@@ -668,8 +676,8 @@ func (h hubCreds) Token(ctx context.Context, t agent.Thread, proc string) (strin
 	return token, cred.ExpiresAt, nil
 }
 
-func (h hubCreds) DefaultAccount(agentKind, machineKey string) string {
-	if h.v == nil {
+func (h hubCreds) DefaultAccount(agentKind, machineKey, owner string) string {
+	if h.v == nil || (h.pooled != nil && !h.pooled(owner)) {
 		return ""
 	}
 	name := h.machine(machineKey)
