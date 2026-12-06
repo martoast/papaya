@@ -725,7 +725,7 @@ func (s *session) handleSessionUpdate(raw json.RawMessage, seq, nowMS int64) []a
 			s.textBlock = &streamBlock{
 				itemID: fmt.Sprintf("it_%s_%d", s.turnMsg, s.blockSeq),
 				typ:    agent.ItemAssistantMessage,
-				pos:    seq,
+				pos:    seqPos(seq),
 			}
 		}
 		s.textBlock.text.WriteString(text)
@@ -747,7 +747,7 @@ func (s *session) handleSessionUpdate(raw json.RawMessage, seq, nowMS int64) []a
 			s.thoughtBlock = &streamBlock{
 				itemID: fmt.Sprintf("it_%s_%d", s.turnMsg, s.blockSeq),
 				typ:    agent.ItemReasoning,
-				pos:    seq,
+				pos:    seqPos(seq),
 			}
 		}
 		s.thoughtBlock.text.WriteString(text)
@@ -778,7 +778,7 @@ func (s *session) handleSessionUpdate(raw json.RawMessage, seq, nowMS int64) []a
 				ThreadID:  s.thread.ID,
 				Type:      agent.ItemTool,
 				Status:    agent.ItemRunning,
-				Pos:       seq,
+				Pos:       seqPos(seq),
 				StartedAt: nowMS,
 			}
 			s.tools[u.ToolCallID] = it
@@ -885,6 +885,11 @@ func (s *session) finishBlocks(nowMS int64) []agent.Update {
 	}
 	return out
 }
+
+// seqPos places an item in the timeline as the other adapters do (the log
+// line that first produced it, times 100), so it sorts after the person's
+// message, which the manager puts at (applied seq)*100+50.
+func seqPos(seq int64) int64 { return seq * 100 }
 
 func (s *session) finishBlock(b *streamBlock, nowMS int64) agent.Update {
 	var body json.RawMessage
