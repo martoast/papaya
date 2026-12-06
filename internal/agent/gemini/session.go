@@ -426,20 +426,26 @@ func (s *session) handleResponse(req *pendingReq, m rpc, nowMS int64) []agent.Up
 				ID: req.writeID, Subtype: "initialize", OK: false, Error: m.Error.Message,
 			}}}
 		}
-		s.initOK = true
 		var res struct {
-			AgentInfo struct {
+			ProtocolVersion int `json:"protocolVersion"`
+			AgentInfo       struct {
 				Version string `json:"version"`
 			} `json:"agentInfo"`
 		}
 		_ = json.Unmarshal(m.Result, &res)
+		if res.ProtocolVersion <= 0 {
+			return []agent.Update{{Control: &agent.ControlOutcome{
+				ID: req.writeID, Subtype: "initialize", OK: false, Error: "gemini did not confirm ACP protocol version",
+			}}}
+		}
+		s.initOK = true
 		out := []agent.Update{}
 		if res.AgentInfo.Version != "" {
 			v := res.AgentInfo.Version
 			out = append(out, agent.Update{Thread: &agent.ThreadDelta{AgentVersion: &v}})
 		}
 		out = append(out, agent.Update{Control: &agent.ControlOutcome{
-			ID: req.writeID, Subtype: "initialize", OK: true,
+			ID: req.writeID, Subtype: "initialize", OK: true, Verified: true,
 		}})
 		return out
 
@@ -451,7 +457,11 @@ func (s *session) handleResponse(req *pendingReq, m rpc, nowMS int64) []agent.Up
 		}
 		var res struct {
 			SessionID string `json:"sessionId"`
-			Models    struct {
+			Modes     struct {
+				CurrentModeID string `json:"currentModeId"`
+			} `json:"modes"`
+			Models struct {
+				CurrentModelID  string `json:"currentModelId"`
 				AvailableModels []struct {
 					ModelID string `json:"modelId"`
 					Name    string `json:"name"`
@@ -478,9 +488,18 @@ func (s *session) handleResponse(req *pendingReq, m rpc, nowMS int64) []agent.Up
 			}
 			models = append(models, agent.ModelOption{ID: am.ModelID, Label: lbl, Provider: "gemini"})
 		}
+		td := &agent.ThreadDelta{NativeSessionID: &sid, Models: models}
+		if res.Models.CurrentModelID != "" {
+			cm := res.Models.CurrentModelID
+			td.Model = &cm
+		}
+		if res.Modes.CurrentModeID != "" {
+			pm := mapACPMode(res.Modes.CurrentModeID)
+			td.PermMode = &pm
+		}
 		return []agent.Update{
-			{Thread: &agent.ThreadDelta{NativeSessionID: &sid, Models: models}},
-			{Control: &agent.ControlOutcome{ID: req.writeID, Subtype: "open_session", OK: true}},
+			{Thread: td},
+			{Control: &agent.ControlOutcome{ID: req.writeID, Subtype: "open_session", OK: true, Verified: true}},
 		}
 
 	case "set_model":
@@ -760,4 +779,17 @@ func extractTextChunk(raw json.RawMessage) string {
 		return c.Text
 	}
 	return ""
+}
+
+func mapACPMode(modeID string) string {
+	switch modeID {
+	case "accept-edits":
+		return agent.ModeAcceptEdits
+	case "plan":
+		return agent.ModePlan
+	case "auto":
+		return agent.ModeAuto
+	default:
+		return agent.ModeSupervised
+	}
 }

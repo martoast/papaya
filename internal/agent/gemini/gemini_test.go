@@ -168,3 +168,69 @@ func TestSessionLifecycleAndPermission(t *testing.T) {
 		t.Fatalf("unexpected turn end updates: %+v", ups)
 	}
 }
+
+func TestInitializeAndOpenSessionVerifiedFromRealLog(t *testing.T) {
+	w := &fakeWriter{}
+	th := agent.Thread{ID: "t_real", Agent: agent.KindGemini, Cwd: "/var/tmp/gemini-hub-test", PermMode: agent.ModeAuto}
+	s := newSession(th, w)
+
+	lines := []string{
+		`{"seq":1,"t":1796515871237,"src":"runner","line":{"event":"start","proc":"b054add32ab6ed52.1","exe":"/home/hp/.local/bin/agy"},"proc":"b054add32ab6ed52.1"}`,
+		`{"seq":2,"t":1796515871342,"src":"hub","line":{"id":"o_28ed9749-c94c-4e4e-9acb-01d160fd53d0","jsonrpc":"2.0","method":"initialize","params":{"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false}},"protocolVersion":1}},"id":"o_28ed9749-c94c-4e4e-9acb-01d160fd53d0","proc":"b054add32ab6ed52.1"}`,
+		`{"seq":3,"t":1796515871343,"src":"runner","line":{"event":"written","proc":"b054add32ab6ed52.1","id":"o_28ed9749-c94c-4e4e-9acb-01d160fd53d0"},"proc":"b054add32ab6ed52.1"}`,
+		`{"seq":4,"t":1796515871530,"src":"agent","line":{"jsonrpc":"2.0","result":{"protocolVersion":1,"agentCapabilities":{"loadSession":true,"load_session":true,"promptCapabilities":{"image":true,"audio":false,"embeddedContext":true},"sessionCapabilities":{"resume":{},"close":{},"load":{},"list":{},"additionalDirectories":{},"fork":{}},"session_capabilities":{"resume":{},"close":{},"load":{},"list":{},"additionalDirectories":{},"fork":{}},"auth":{"logout":{}},"_meta":{"antigravity":{"tier":true,"systemPrompt":{"append":true},"autoReview":true}}},"agentInfo":{"name":"Antigravity ACP Server","version":"1.5.25"},"authMethods":[{"id":"oauth-personal","name":"Log in with Google","description":"Log in with your Google account"}]},"id":"o_28ed9749-c94c-4e4e-9acb-01d160fd53d0"},"proc":"b054add32ab6ed52.1"}`,
+	}
+	var lastUps []agent.Update
+	for _, raw := range lines {
+		var l runner.Line
+		if err := json.Unmarshal([]byte(raw), &l); err != nil {
+			t.Fatalf("unmarshal line: %v", err)
+		}
+		ups, err := s.Apply(l)
+		if err != nil {
+			t.Fatalf("Apply seq %d: %v", l.Seq, err)
+		}
+		lastUps = ups
+	}
+	var initOC *agent.ControlOutcome
+	for _, u := range lastUps {
+		if u.Control != nil && u.Control.Subtype == "initialize" {
+			initOC = u.Control
+		}
+	}
+	if initOC == nil || !initOC.OK || !initOC.Verified {
+		t.Fatalf("expected verified initialize ControlOutcome, got %+v", initOC)
+	}
+
+	// Stage 2: OpenSession must succeed and emit Verified=true + Models + CurrentModelID + CurrentModeID.
+	if err := s.OpenSession("o_open", agent.LaunchOptions{}); err != nil {
+		t.Fatalf("OpenSession: %v", err)
+	}
+	if len(w.lines) != 1 {
+		t.Fatalf("expected 1 write from OpenSession, got %d", len(w.lines))
+	}
+	_, _ = s.Apply(runner.Line{Seq: 5, Time: 1796515871600, Src: runner.SrcHub, ID: "o_open", Proc: "b054add32ab6ed52.1", Line: w.lines[0].line})
+	writtenEv, _ := json.Marshal(runner.Event{Event: runner.EventWritten, ID: "o_open", Proc: "b054add32ab6ed52.1"})
+	_, _ = s.Apply(runner.Line{Seq: 6, Time: 1796515871601, Src: runner.SrcRunner, Proc: "b054add32ab6ed52.1", Line: writtenEv})
+	openResp := json.RawMessage(`{"jsonrpc":"2.0","id":"o_open","result":{"sessionId":"37f2f543-8ee3-4cb3-9235-692f535c5a43","modes":{"currentModeId":"default"},"models":{"currentModelId":"gemini-4-neon-medium","availableModels":[{"modelId":"gemini-4-neon-medium","name":"Gemini 4 Neon (Medium)"}]}}}`)
+	openUps, err := s.Apply(runner.Line{Seq: 7, Time: 1796515871700, Src: runner.SrcAgent, Proc: "b054add32ab6ed52.1", Line: openResp})
+	if err != nil {
+		t.Fatalf("Apply open_session: %v", err)
+	}
+	var openOC *agent.ControlOutcome
+	var openTD *agent.ThreadDelta
+	for _, u := range openUps {
+		if u.Control != nil && u.Control.Subtype == "open_session" {
+			openOC = u.Control
+		}
+		if u.Thread != nil {
+			openTD = u.Thread
+		}
+	}
+	if openOC == nil || !openOC.OK || !openOC.Verified {
+		t.Fatalf("expected verified open_session ControlOutcome, got %+v", openOC)
+	}
+	if openTD == nil || openTD.Model == nil || *openTD.Model != "gemini-4-neon-medium" || len(openTD.Models) != 1 {
+		t.Fatalf("unexpected open_session ThreadDelta: %+v", openTD)
+	}
+}
