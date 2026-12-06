@@ -432,8 +432,10 @@ type Item struct {
 }
 
 // Sender says who wrote a user message.
-// SenderSystem is the Sender kind of a message Papaya itself wrote (a
-// watch_agent notice to a Conductor).
+// SenderSystem is the Sender kind of a message Papaya itself wrote. Only
+// stored history has it: watch_agent notices used to arrive as such
+// messages; they are now an inert inbox (reviews/conductor-integ-2ed56b7.md
+// finding 3) and no new message is ever signed by Papaya.
 const SenderSystem = "system"
 
 type Sender struct {

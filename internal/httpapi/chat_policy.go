@@ -57,7 +57,11 @@ func (c *Chat) policyChangeLocked(ctx context.Context, apply func(version int64)
 	if h := c.afterBump; h != nil {
 		h()
 	}
-	return apply(v)
+	err = apply(v)
+	// Every voice call checks its device session again once the gate is
+	// released (it waits for it): a revocation ends the call.
+	calls.nudgeAll()
+	return err
 }
 
 // policyChanges are the existing routes whose success changes who may do

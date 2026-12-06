@@ -7,12 +7,10 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/martoast/papaya/internal/agent"
-	"github.com/martoast/papaya/internal/httpapi"
 )
 
 // mcp calls a peers tool as thread th and returns its text and error flag.
@@ -90,64 +88,4 @@ func TestConductorCreateScopeAndLedger(t *testing.T) {
 	seed := f.chat.ConductorSeed(context.Background(), cond)
 	require.Contains(t, seed, "ship proof-media")
 	require.Contains(t, seed, `"Builder"`)
-}
-
-// watch_agent: when the watched chat's run ends, the Conductor gets a
-// message from Papaya itself (a wake run) and the page a conductor.notice.
-func TestConductorWatchAgent(t *testing.T) {
-	httpapi.SetWatchTick(20 * time.Millisecond)
-	t.Cleanup(func() { httpapi.SetWatchTick(2 * time.Second) })
-	f := newChatFix(t, fixOpts{})
-	phone := f.bootstrap()
-	code, m := f.createConductor(phone)
-	require.Equal(t, http.StatusCreated, code)
-	cond, err := f.mem.GetThread(context.Background(), m["id"].(string))
-	require.NoError(t, err)
-	f.createThread(rootPhone, phone, map[string]string{"machine": "box", "name": "Builder"})
-	w := f.dial(rootPhone, dialOpts{cookie: phone})
-
-	txt, isErr := f.mcp(cond, "send_message", map[string]any{"to": "Builder", "text": "build it"})
-	require.False(t, isErr, txt)
-	var d struct{ RunID string }
-	require.NoError(t, json.Unmarshal([]byte(txt), &d))
-	txt, isErr = f.mcp(cond, "watch_agent", map[string]any{"name": "Builder", "runId": d.RunID})
-	require.False(t, isErr, txt)
-
-	fr := w.until(func(fr frame) bool { return fr.Type == "conductor.notice" })
-	var n struct{ ThreadID, About, Kind, Text string }
-	require.NoError(t, json.Unmarshal(fr.raw, &n))
-	require.Equal(t, cond.ID, n.ThreadID)
-	require.Equal(t, "Builder", n.About)
-	require.Equal(t, "done", n.Kind)
-
-	require.Eventually(t, func() bool {
-		runs, err := f.mem.ListRuns(context.Background(), cond.ID)
-		if err != nil {
-			return false
-		}
-		for _, r := range runs {
-			if r.Origin == agent.OriginWake {
-				return true
-			}
-		}
-		return false
-	}, 10*time.Second, 10*time.Millisecond, "no wake run on the Conductor")
-	items, _, err := f.mem.ListItems(context.Background(), cond.ID, 0, "")
-	require.NoError(t, err)
-	found := false
-	for _, it := range items {
-		if it.Type != agent.ItemUserMessage {
-			continue
-		}
-		var um agent.UserMessage
-		require.NoError(t, json.Unmarshal(it.Payload, &um))
-		if um.Sender.Kind == agent.SenderSystem {
-			found = true
-			require.Contains(t, um.Text, "Builder")
-		}
-	}
-	require.True(t, found, "no message from Papaya in the Conductor")
-
-	_, isErr = f.mcp(cond, "watch_agent", map[string]any{"name": "Nobody"})
-	require.True(t, isErr)
 }

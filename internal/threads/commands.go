@@ -465,11 +465,7 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 	if c.caller.Via == agent.OriginVoice && !fromAgent {
 		sender.Via = agent.OriginVoice
 	}
-	if c.caller.IsWake() {
-		// Papaya's own notice (watch_agent): not an agent's message, so it
-		// neither counts in nor is stopped by the agent chain.
-		sender = agent.Sender{Kind: agent.SenderSystem, Name: "Papaya", Login: c.caller.Login}
-	} else if fromAgent {
+	if fromAgent {
 		if c.caller.AgentOf == a.id {
 			return nack(cmd, CodeInvalid, "a chat cannot send a message to itself")
 		}
