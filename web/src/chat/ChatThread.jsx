@@ -29,6 +29,8 @@ export function useCapabilities(socket) {
       approval,
       approveHere: approval === 'here',
       models: socket?.models?.() ?? [],
+      // Discovered per-machine providers and their models (hello + providers frames).
+      providers: Array.isArray(raw.providers) ? raw.providers : null,
     }
   }
   const [caps, setCaps] = useState(read)
