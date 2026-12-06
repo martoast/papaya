@@ -28,9 +28,6 @@ const (
 	defaultTermWait        = 5 * time.Second
 	maxMCPInFlight         = 8
 	defaultMCPTimeout      = 60 * time.Second
-	// defaultMCPCallTimeout bounds a tools/call: a Papaya tool may wait for
-	// another agent for up to 10 minutes (wait_for_agent), so it gets 11.
-	defaultMCPCallTimeout = 11 * time.Minute
 	defaultMaxSubFrames    = 256
 	defaultMaxSubBytes     = 4 << 20 // 4 MB queued per subscriber before stalling disconnect
 	defaultSubWriteTimeout = 30 * time.Second
@@ -915,6 +912,10 @@ func (d *daemon) forwardMCPCall(payload json.RawMessage) json.RawMessage {
 
 	return <-w.ch
 }
+
+// defaultMCPCallTimeout bounds a tools/call: a Papaya tool may wait for
+// another agent for up to 10 minutes (wait_for_agent), so it gets 11.
+const defaultMCPCallTimeout = 11 * time.Minute
 
 // mcpAttachWait is how long a Papaya tool request waits for the hub to
 // attach before it is refused.
