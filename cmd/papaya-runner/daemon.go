@@ -495,6 +495,15 @@ func runDaemon(cfg daemonConfig) error {
 	// from a line on its stdin, where no placeholder is replaced (ACP).
 	if exe, err := runnerExecutable(); err == nil {
 		envMap["PAPAYA_RUNNER_EXE"] = exe
+		// papaya-share on the agent's PATH (share.go). Without it the
+		// agent can still call the share_file tool.
+		if dir, err := shareShim(cfg.threadDir, exe); err == nil {
+			path := envMap["PATH"]
+			if path == "" {
+				path = os.Getenv("PATH")
+			}
+			envMap["PATH"] = dir + string(os.PathListSeparator) + path
+		}
 	}
 	runToken, err := randomHex(16)
 	if err != nil {

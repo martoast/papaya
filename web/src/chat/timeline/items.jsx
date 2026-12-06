@@ -648,6 +648,26 @@ function Unknown({ entry }) {
   return <p class="chat-notice chat-muted">{str(entry.type)}</p>
 }
 
+// A picture or video the agent shared with papaya-share (proof of its work):
+// the picture as a thumbnail (tap: full screen), the video playable in
+// place, streamed from the hub (it answers ranges, so seeking works), with
+// the agent's caption under it.
+function MediaItem({ entry }) {
+  const f = entry.payload?.file ?? {}
+  const caption = str(entry.payload?.caption)
+  if (!str(f.id).startsWith('med')) return null
+  return (
+    <figure class="chat-media">
+      {f.kind === 'video' ? (
+        <video class="chat-media-video" src={attachmentUrl(f)} controls playsinline preload="metadata" aria-label={caption || str(f.name) || 'Video'} />
+      ) : (
+        <Attachments list={[{ ...f, kind: 'image' }]} />
+      )}
+      {caption ? <figcaption class="chat-media-caption chat-meta">{caption}</figcaption> : null}
+    </figure>
+  )
+}
+
 export const VIEWS = {
   user_message: UserMessage,
   assistant_message: AssistantText,
@@ -667,6 +687,7 @@ export const VIEWS = {
   error: ErrorRow,
   compaction: Compaction,
   handoff: Handoff,
+  media: MediaItem,
   checkpoint: Checkpoint,
   interrupt: Interrupt,
   agent_message: AgentMessageItem,

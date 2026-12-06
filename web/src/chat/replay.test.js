@@ -93,6 +93,13 @@ const THREAD_FIXTURES = {
     runs: { r_1: 'running', r_2: 'cancelled', r_3: 'queued' },
     requests: {},
   },
+  '17-proof-media.json': {
+    status: 'idle',
+    seq: 1,
+    types: { assistant_message: 1, command: 1, media: 2, tool: 2, user_message: 1 },
+    runs: { r_1: 'completed' },
+    requests: {},
+  },
   '16-handoff.json': {
     status: 'idle',
     seq: 8,

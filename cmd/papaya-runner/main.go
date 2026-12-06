@@ -28,7 +28,8 @@ import (
 //     start, attach, list, stop, fetch.
 //   - Process-token boundary (OS-account + per-process random token and proc ID
 //     injected into the agent's launch environment):
-//     mcp (requires PAPAYA_MCP_TOKEN and PAPAYA_MCP_PROC matching the live agent).
+//     mcp and share (require PAPAYA_MCP_TOKEN and PAPAYA_MCP_PROC matching
+//     the live agent).
 
 var (
 	validThreadIDRe    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
@@ -91,6 +92,8 @@ func runCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 		return cmdFetch(rest, stdout)
 	case "mcp":
 		return cmdMCP(stateDir, rest, stdin, stdout)
+	case "share":
+		return cmdShare(rest, stdout)
 	case "token":
 		return cmdToken(rest, stdout)
 	case "resolve":
@@ -645,13 +648,14 @@ func cmdFetch(args []string, stdout io.Writer) error {
 	root := fs.String("root", "", "allowed root directory")
 	rootDev := fs.Uint64("root-dev", 0, "pinned root device id")
 	rootIno := fs.Uint64("root-ino", 0, "pinned root inode")
+	maxBytes := fs.Int64("max", 0, "refuse a file larger than this many bytes (0: no limit)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return errors.New("usage: papaya-runner fetch --root <dir> [--root-dev N --root-ino N] <relpath>")
+		return errors.New("usage: papaya-runner fetch --root <dir> [--root-dev N --root-ino N] [--max N] <relpath>")
 	}
-	return fetchFile(*root, *rootDev, *rootIno, fs.Arg(0), stdout)
+	return fetchFile(*root, *rootDev, *rootIno, fs.Arg(0), *maxBytes, stdout)
 }
 
 // cmdMCP connects to the thread's runner.sock using the per-process token and

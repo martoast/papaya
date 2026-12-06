@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { buildRows, createRowBuilder, groupLabel, foldLabel } from './rows.js'
+import { buildRows, createRowBuilder, groupLabel, foldLabel, neverFolds } from './rows.js'
 
 let pos = 0
 const item = (id, type, extra = {}) => ({ id, type, runId: 'r_1', pos: ++pos, status: 'completed', payload: {}, ...extra })
@@ -239,4 +239,11 @@ test('a cleared outage notice is not drawn', () => {
   const text = JSON.stringify(rows)
   assert.ok(!text.includes('n1'), text)
   assert.ok(text.includes('n2'), text)
+})
+
+test('proof stays in view: a tool that returned pictures and a shared file never fold; a tool without pictures does', () => {
+  assert.equal(neverFolds({ type: 'tool', status: 'completed', payload: { images: [{ id: 'med1', kind: 'image' }] } }, false), true)
+  assert.equal(neverFolds({ type: 'tool', status: 'completed', payload: { images: [] } }, false), false)
+  assert.equal(neverFolds({ type: 'tool', status: 'completed', payload: {} }, false), false)
+  assert.equal(neverFolds({ type: 'media', status: 'completed', payload: { file: { id: 'med2', kind: 'video' } } }, false), true)
 })

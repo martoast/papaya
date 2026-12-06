@@ -55,6 +55,7 @@ export function neverFolds(entry, isAnswer, runFailed = false) {
     case 'compaction': // a divider in the conversation, not work
     case 'handoff': // where the conversation went to another agent
     case 'voice_call': // end-of-call divider ("Voice call · 3m 12s")
+    case 'media': // a picture or video the agent shared: the proof
       return true
     case 'approval':
     case 'question':

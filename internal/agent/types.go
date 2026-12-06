@@ -404,6 +404,7 @@ const (
 	ItemCheckpoint       = "checkpoint"        // Checkpoint
 	ItemInterrupt        = "interrupt"         // Interrupt
 	ItemHandoff          = "handoff"           // Handoff
+	ItemMedia            = "media"             // Media
 )
 
 // Item is one entry of a thread's timeline. Payload holds the type-specific

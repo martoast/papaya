@@ -312,6 +312,10 @@ type ChatOptions struct {
 	// (chat_media.go), named by agent.MediaID. It is on whether or not
 	// attachments are. Nil: no media are kept or served.
 	Media *attach.Dir
+	// FetchFile reads a file of at most max bytes on thread t's machine, as
+	// its account (runner.SSHClient.FetchFile), for share_file
+	// (chat_peers_share.go). Nil: agents cannot share files.
+	FetchFile func(ctx context.Context, t agent.Thread, path string, max int64) ([]byte, error)
 	// AttachmentsOn turns attachments on while the pilot switch
 	// (pilotAttachments) is off: PAPAYA_CHAT_ATTACHMENTS, and tests. The
 	// owner's own choice on a single-person install until accepted.

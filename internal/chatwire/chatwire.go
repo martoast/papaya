@@ -498,6 +498,9 @@ func Open(o Options) (*Chat, error) {
 	}
 	co.Attachments = dir
 	co.Media = media
+	co.FetchFile = func(ctx context.Context, t agent.Thread, path string, max int64) ([]byte, error) {
+		return rc.FetchFile(ctx, runner.Target{Host: t.Machine, User: t.SSHUser}, path, max)
+	}
 	probeDrivers := append([]string(nil), agents...)
 	disc := providers.NewDiscoverer(providers.DiscovererConfig{
 		CachePath: filepath.Join(root, "chat", "providers.json"),

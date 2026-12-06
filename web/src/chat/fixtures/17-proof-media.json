@@ -1,0 +1,199 @@
+{
+ "about": "Proof media: an agent's tool returned a screenshot (one more picture was too large and left out), then it shared a screen recording and a screenshot with papaya-share. The pictures and the video stay in view when the finished turn folds.",
+ "note": "The screenshot thumbnail sits under its tool row with a note for the omitted picture; the shared video plays in place (controls, playsinline) with its caption; the shared picture is a thumbnail with its caption; the command and the second tool fold away.",
+ "frames": [
+  {
+   "at": 0,
+   "frame": {
+    "type": "thread.snapshot",
+    "threadId": "t_pm",
+    "seq": 1,
+    "thread": {
+     "id": "t_pm",
+     "owner": "owner@example.com",
+     "name": "",
+     "title": "Fix the login page",
+     "machine": "hub",
+     "machineName": "hub",
+     "sshUser": "dev",
+     "cwd": "/home/dev",
+     "branch": "",
+     "agent": "claude",
+     "model": "claude-opus-5-5",
+     "permMode": "auto",
+     "nativeOpened": true,
+     "status": "idle",
+     "lastSeq": 1,
+     "contextTokens": 0,
+     "contextWindow": 200000,
+     "createdAt": 1764655200000,
+     "updatedAt": 1764655200000
+    },
+    "runs": [
+     {
+      "id": "r_1",
+      "threadId": "t_pm",
+      "ordinal": 1,
+      "userItemId": "u1",
+      "status": "completed",
+      "origin": "human",
+      "hop": 0,
+      "requestedAt": 1764655200500,
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "startedAt": 1764655201000,
+      "completedAt": 1764655204000
+     }
+    ],
+    "items": [
+     {
+      "id": "u1",
+      "threadId": "t_pm",
+      "runId": "r_1",
+      "pos": 1000,
+      "type": "user_message",
+      "status": "completed",
+      "payload": {
+       "text": "fix the login button and show me",
+       "intent": "turn",
+       "sender": {
+        "kind": "human",
+        "login": "owner@example.com"
+       }
+      },
+      "startedAt": 1764655201000,
+      "completedAt": 1764655203000,
+      "updatedAt": 1764655200000
+     },
+     {
+      "id": "c1",
+      "threadId": "t_pm",
+      "runId": "r_1",
+      "pos": 1100,
+      "type": "command",
+      "status": "completed",
+      "payload": {
+       "input": "npm test",
+       "output": "ok",
+       "exitCode": 0
+      },
+      "startedAt": 1764655201000,
+      "completedAt": 1764655203000,
+      "updatedAt": 1764655200000
+     },
+     {
+      "id": "tool1",
+      "threadId": "t_pm",
+      "runId": "r_1",
+      "pos": 1200,
+      "type": "tool",
+      "status": "completed",
+      "payload": {
+       "name": "mcp__colibri__screenshot",
+       "server": "colibri",
+       "input": {},
+       "output": "Took a screenshot",
+       "images": [
+        {
+         "id": "med11111111111111111111111111111111",
+         "kind": "image",
+         "name": "image-1.png",
+         "mime": "image/png",
+         "size": 68
+        }
+       ],
+       "imagesOmitted": 1
+      },
+      "startedAt": 1764655201000,
+      "completedAt": 1764655203000,
+      "updatedAt": 1764655200000
+     },
+     {
+      "id": "tool2",
+      "threadId": "t_pm",
+      "runId": "r_1",
+      "pos": 1300,
+      "type": "tool",
+      "status": "completed",
+      "payload": {
+       "name": "mcp__colibri__click",
+       "server": "colibri",
+       "input": {
+        "ref": "e3"
+       },
+       "output": "Clicked"
+      },
+      "startedAt": 1764655201000,
+      "completedAt": 1764655203000,
+      "updatedAt": 1764655200000
+     },
+     {
+      "id": "media:med22222222222222222222222222222222",
+      "threadId": "t_pm",
+      "runId": "r_1",
+      "pos": 1350,
+      "type": "media",
+      "status": "completed",
+      "payload": {
+       "file": {
+        "id": "med22222222222222222222222222222222",
+        "kind": "video",
+        "name": "login.mp4",
+        "mime": "video/mp4",
+        "size": 2048
+       },
+       "caption": "Logging in after the fix"
+      },
+      "startedAt": 1764655201000,
+      "completedAt": 1764655203000,
+      "updatedAt": 1764655200000
+     },
+     {
+      "id": "media:med33333333333333333333333333333333",
+      "threadId": "t_pm",
+      "runId": "r_1",
+      "pos": 1360,
+      "type": "media",
+      "status": "completed",
+      "payload": {
+       "file": {
+        "id": "med33333333333333333333333333333333",
+        "kind": "image",
+        "name": "after.png",
+        "mime": "image/png",
+        "size": 68
+       },
+       "caption": "The button, fixed"
+      },
+      "startedAt": 1764655201000,
+      "completedAt": 1764655203000,
+      "updatedAt": 1764655200000
+     },
+     {
+      "id": "a1",
+      "threadId": "t_pm",
+      "runId": "r_1",
+      "pos": 1400,
+      "type": "assistant_message",
+      "status": "completed",
+      "payload": {
+       "text": "Fixed: the button now submits. The recording and screenshot are above."
+      },
+      "startedAt": 1764655201000,
+      "completedAt": 1764655203000,
+      "updatedAt": 1764655200000
+     }
+    ],
+    "requests": []
+   }
+  },
+  {
+   "at": 0,
+   "frame": {
+    "type": "thread.synced",
+    "threadId": "t_pm",
+    "seq": 1
+   }
+  }
+ ]
+}
