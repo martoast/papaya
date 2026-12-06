@@ -48,6 +48,10 @@ type Config struct {
 	Store store.Store
 	// Adapters knows each agent kind, by kind.
 	Adapters map[string]agent.Adapter
+	// SwitchCheck, when set, judges a switch of a thread to another agent
+	// and account (switch.go) the way a new thread's agent and account are
+	// judged: it returns the words of a refusal, or "" to allow it.
+	SwitchCheck func(ctx context.Context, caller agent.Caller, t agent.Thread, kind, account string) string
 	// Runners reaches papaya-runner on the machines.
 	Runners runner.Client
 	// Now returns the time in unix milliseconds. Nil uses the system clock.

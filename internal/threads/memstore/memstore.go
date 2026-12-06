@@ -195,6 +195,15 @@ func applyPatch(t agent.Thread, p store.ThreadPatch) agent.Thread {
 	set(&t.Effort, p.Effort)
 	set(&t.PermMode, p.PermMode)
 	set(&t.NativeSessionID, p.NativeSessionID)
+	set(&t.Agent, p.Agent)
+	set(&t.Account, p.Account)
+	if p.Natives != nil {
+		t.Natives = agent.NativeList(*p.Natives)
+	}
+	set(&t.SwitchAgent, p.SwitchAgent)
+	set(&t.SwitchAccount, p.SwitchAccount)
+	set(&t.SwitchModel, p.SwitchModel)
+	set(&t.SwitchEffort, p.SwitchEffort)
 	set(&t.NativeOpened, p.NativeOpened)
 	if p.Status != nil {
 		t.Status = agent.ThreadStatus(*p.Status)

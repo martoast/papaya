@@ -78,6 +78,11 @@ type batch struct {
 	a   *actor
 	now int64
 
+	// A switch of agent made in this batch (switch.go): the session left,
+	// and for a resumed session the last run it had seen.
+	switchFrom  *agent.NativeSession
+	resumeAfter int
+
 	t      agent.Thread
 	runs   map[string]agent.Run
 	steers []steerRef
@@ -767,7 +772,11 @@ func (b *batch) startNextQueued() error {
 	for b.t.ActiveRunID == "" && len(q) > 0 {
 		next := q[0]
 		q = q[1:]
-		if err := b.startRun(next); err != nil {
+		if err := b.startRun(next); errors.Is(err, errSwitchHeld) {
+			// The queue waits for the switch of agent (switch.go).
+			q = append([]agent.Run{next}, q...)
+			break
+		} else if err != nil {
 			return err
 		}
 	}
@@ -783,6 +792,10 @@ func (b *batch) startNextQueued() error {
 // startRun makes run the active run and writes its user message for the
 // agent. A message the adapter cannot send at all fails the run at once.
 func (b *batch) startRun(run agent.Run) error {
+	if switchPending(b.t) {
+		// Its turn is written by the next agent's session (switch.go).
+		return errSwitchHeld
+	}
 	it, err := b.getItem(run.UserItemID)
 	if err != nil {
 		return err
@@ -795,6 +808,24 @@ func (b *batch) startRun(run agent.Run) error {
 		it.Status, it.UpdatedAt = agent.ItemCompleted, b.now
 		b.putItem(it)
 	}
+	if b.needsHandoff(run) {
+		if err := b.addHandoff(&run, um); err != nil {
+			return err
+		}
+	}
+	text := um.Text
+	if run.HandoffItemID != "" {
+		h, err := b.getItem(run.HandoffItemID)
+		if err != nil {
+			return err
+		}
+		var ho agent.Handoff
+		if err := json.Unmarshal(h.Payload, &ho); err != nil {
+			return fmt.Errorf("handoff item %s: %w", h.ID, err)
+		}
+		text = composeHandoff(ho.Text, um.Text)
+	}
+	run.Agent, run.Account, run.Model, run.Effort = b.t.Agent, b.t.Account, b.t.Model, b.t.Effort
 	run.Status, run.QueuePos = agent.RunStarting, 0
 	b.t.ActiveRunID, b.t.Status, b.t.LastError, b.t.LastErrorClass = run.ID, agent.ThreadStarting, "", ""
 	if b.a.proc == "" {
@@ -810,7 +841,7 @@ func (b *batch) startRun(run agent.Run) error {
 		if err != nil {
 			return err
 		}
-		return b.a.sess.StartTurn(agent.TurnInput{RunID: run.ID, MessageID: msgID, Text: um.Text, Attachments: atts, Model: b.t.Model, Effort: b.t.Effort})
+		return b.a.sess.StartTurn(agent.TurnInput{RunID: run.ID, MessageID: msgID, Text: text, Attachments: atts, Model: b.t.Model, Effort: b.t.Effort})
 	})
 	b.rowAuth = nil
 	if err != nil {
@@ -935,6 +966,9 @@ func lastFinished(runs map[string]agent.Run) (agent.RunStatus, int64) {
 // stored later, by the cursor rule at the top of this file. Every batch that
 // is written carries the progress of the quiet lines before it.
 func (a *actor) commit(b *batch) error {
+	if err := b.settleHandoffs(); err != nil {
+		return err
+	}
 	b.syncStatus()
 	visible := threadChanged(a.thread, b.t)
 	// touched: the thread changed in a way that moves it in the sidebar
@@ -1134,6 +1168,13 @@ func diffPatch(old, cur agent.Thread) *store.ThreadPatch {
 	str(&p.Effort, old.Effort, cur.Effort)
 	str(&p.PermMode, old.PermMode, cur.PermMode)
 	str(&p.NativeSessionID, old.NativeSessionID, cur.NativeSessionID)
+	str(&p.Agent, old.Agent, cur.Agent)
+	str(&p.Account, old.Account, cur.Account)
+	str(&p.Natives, string(old.Natives), string(cur.Natives))
+	str(&p.SwitchAgent, old.SwitchAgent, cur.SwitchAgent)
+	str(&p.SwitchAccount, old.SwitchAccount, cur.SwitchAccount)
+	str(&p.SwitchModel, old.SwitchModel, cur.SwitchModel)
+	str(&p.SwitchEffort, old.SwitchEffort, cur.SwitchEffort)
 	str(&p.Status, string(old.Status), string(cur.Status))
 	str(&p.ActiveRunID, old.ActiveRunID, cur.ActiveRunID)
 	str(&p.PendingRequestID, old.PendingRequestID, cur.PendingRequestID)

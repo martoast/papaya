@@ -133,11 +133,24 @@ type Thread struct {
 	Model    string    `json:"model,omitempty"`
 	Models   ModelList `json:"models,omitempty"`
 	Effort   string    `json:"effort,omitempty"`
-	PermMode string `json:"permMode"`
-	Access   string `json:"access,omitempty"` // agent-to-agent level: read | message | control
+	PermMode string    `json:"permMode"`
+	Access   string    `json:"access,omitempty"` // agent-to-agent level: read | message | control
 
 	NativeSessionID string `json:"nativeSessionId,omitempty"`
 	NativeOpened    bool   `json:"nativeOpened"`
+
+	// Natives are the native sessions of the provider accounts the thread
+	// used before (NativeList; docs/chat/19-providers.md 19.8): switching
+	// back to one resumes it. The current one is NativeSessionID. Hub only.
+	Natives NativeList `json:"-"`
+	// Switch* is a change of agent the person chose that takes effect on the
+	// next message (handoff.go in internal/threads): the old process ends
+	// once idle, the next run starts the new agent with the conversation
+	// handed over. All empty when none is pending.
+	SwitchAgent   string `json:"switchAgent,omitempty"`
+	SwitchAccount string `json:"switchAccount,omitempty"`
+	SwitchModel   string `json:"switchModel,omitempty"`
+	SwitchEffort  string `json:"switchEffort,omitempty"`
 
 	Status           ThreadStatus `json:"status"`
 	Phase            string       `json:"phase,omitempty"`
@@ -309,6 +322,16 @@ type Run struct {
 	CheckpointBefore string          `json:"checkpointBefore,omitempty"`
 	CheckpointAfter  string          `json:"checkpointAfter,omitempty"`
 
+	// Agent, Account, Model and Effort are what the run was started with
+	// (set when it starts), so each answer knows which agent wrote it.
+	Agent   string `json:"agent,omitempty"`
+	Account string `json:"account,omitempty"`
+	Model   string `json:"model,omitempty"`
+	Effort  string `json:"effort,omitempty"`
+	// HandoffItemID names the handoff item of a run that began with another
+	// agent's conversation handed over (ItemHandoff).
+	HandoffItemID string `json:"handoffItemId,omitempty"`
+
 	// Decider is the authorisation under which the run was asked for: the
 	// caller whose command created it (12 T7). Store only, never on the
 	// wire (as Request.Proc): every line written on the run's behalf when
@@ -368,6 +391,7 @@ const (
 	ItemCompaction       = "compaction"        // Compaction
 	ItemCheckpoint       = "checkpoint"        // Checkpoint
 	ItemInterrupt        = "interrupt"         // Interrupt
+	ItemHandoff          = "handoff"           // Handoff
 )
 
 // Item is one entry of a thread's timeline. Payload holds the type-specific
@@ -589,6 +613,118 @@ type Checkpoint struct {
 	Ref    string           `json:"ref"`
 	Before string           `json:"before,omitempty"`
 	Files  []CheckpointFile `json:"files"`
+}
+
+// HandoffEnd is one side of a handoff: an agent account and its model.
+type HandoffEnd struct {
+	Agent   string `json:"agent"`
+	Account string `json:"account,omitempty"`
+	Model   string `json:"model,omitempty"`
+}
+
+// Handoff strategies.
+const (
+	// HandoffFull: the new agent's session is new; the whole conversation
+	// (within the budget) is handed over.
+	HandoffFull = "full"
+	// HandoffDelta: the agent resumes its own earlier session and gets only
+	// the runs it missed.
+	HandoffDelta = "delta"
+)
+
+// Handoff marks where a thread's conversation was handed from one agent to
+// another (docs/chat/19-providers.md 19.8). Its item's status says whether
+// it reached the new agent: pending, completed (delivered) or failed. Text is
+// what the new agent is given before the person's message.
+type Handoff struct {
+	From        []HandoffEnd `json:"from"`
+	To          HandoffEnd   `json:"to"`
+	Strategy    string       `json:"strategy"`
+	FromRun     int          `json:"fromRun,omitempty"` // covered run ordinals
+	ToRun       int          `json:"toRun,omitempty"`
+	Included    int          `json:"included"`
+	Omitted     []string     `json:"omitted,omitempty"` // item ids left out, newest last
+	OmittedMore int          `json:"omittedMore,omitempty"`
+	Bytes       int          `json:"bytes"`
+	Text        string       `json:"text,omitempty"`
+	Error       string       `json:"error,omitempty"`
+}
+
+// NativeSession is a native session a thread had with one agent account.
+type NativeSession struct {
+	Agent   string `json:"agent"`
+	Account string `json:"account,omitempty"`
+	ID      string `json:"id"`
+	Opened  bool   `json:"opened,omitempty"`
+	// LastRun is the ordinal of the last run this session took part in: a
+	// switch back hands over only the runs after it.
+	LastRun int `json:"lastRun,omitempty"`
+	// Broken: its delivery failed in a way that may have left history in
+	// it; a switch back starts a new session instead.
+	Broken bool `json:"broken,omitempty"`
+}
+
+// NativeList is a thread's earlier native sessions as JSON, so Thread stays
+// comparable ("" = none).
+type NativeList string
+
+// List decodes the sessions; a malformed value reads as none.
+func (n NativeList) List() []NativeSession {
+	if n == "" {
+		return nil
+	}
+	var out []NativeSession
+	if err := json.Unmarshal([]byte(n), &out); err != nil {
+		return nil
+	}
+	return out
+}
+
+// Find returns the session of one agent account, if there is one.
+func (n NativeList) Find(agentKind, account string) (NativeSession, bool) {
+	for _, s := range n.List() {
+		if s.Agent == agentKind && s.Account == account {
+			return s, true
+		}
+	}
+	return NativeSession{}, false
+}
+
+// With returns the list with s put in place of the session of its agent
+// account (or added).
+func (n NativeList) With(s NativeSession) NativeList {
+	list := n.List()
+	out := make([]NativeSession, 0, len(list)+1)
+	for _, x := range list {
+		if x.Agent != s.Agent || x.Account != s.Account {
+			out = append(out, x)
+		}
+	}
+	out = append(out, s)
+	b, err := json.Marshal(out)
+	if err != nil {
+		return n
+	}
+	return NativeList(b)
+}
+
+// Without returns the list without the session of one agent account.
+func (n NativeList) Without(agentKind, account string) NativeList {
+	list := n.List()
+	out := make([]NativeSession, 0, len(list))
+	for _, x := range list {
+		if x.Agent != agentKind || x.Account != account {
+			out = append(out, x)
+		}
+	}
+	if len(out) == 0 {
+		return ""
+	}
+	b, err := json.Marshal(out)
+	if err != nil {
+		return n
+	}
+	return NativeList(b)
 }
 
 type Interrupt struct {

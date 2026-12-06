@@ -1,0 +1,382 @@
+package threads
+
+// Switching a thread to another agent, with the conversation handed over
+// (docs/chat/19-providers.md 19.8; the T3 Code study in the henry briefs).
+//
+// Choosing. thread.set with an agent (or account) other than the thread's
+// stores the choice (agent.Thread.Switch*) and changes nothing else: the
+// running process is never cut off by a picker change. The page shows the
+// choice as pending. Choosing the thread's own agent again clears it.
+//
+// The old process. While a switch is pending the idle close has no wait
+// (idle.go): the old process is closed as soon as nothing is open in it.
+// A run asked for meanwhile is queued and held (errSwitchHeld): its turn is
+// written by the new agent's session, never the old one's.
+//
+// Switching. Once no process runs and the session has caught up with the
+// runner log (canSwitch), one batch of its own (syncSwitch, never a
+// command's, so a refused command cannot leave the actor on another agent):
+//   - keeps the old agent's native session in the thread's Natives, with the
+//     last run it took part in;
+//   - takes the new agent's earlier session from Natives when it has one
+//     (switching back: it is resumed and gets only the runs it missed), or
+//     mints a new one;
+//   - sets the thread's agent, account, model and effort, clears the choice,
+//     and puts the new adapter and its session in the actor;
+//   - starts the held run, whose turn begins with the handoff (handoff
+//     item, HandoffItemID).
+// After a hub restart the actor is made with the adapter of the stored
+// agent. The old process's exit was committed before the switch, so the
+// runner log is never replayed from inside it into the new session
+// (attachPoint starts at the running process, and none runs).
+//
+// A new session that never opened (its first turn failed before the agent
+// took it) gets the handoff again with the next message: a run carries a
+// handoff whenever the thread had other agents and its session has not
+// opened yet. The handoff item says whether it reached the agent: completed
+// once the run is running, failed with the run's failure otherwise.
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"github.com/martoast/papaya/internal/agent"
+	"github.com/martoast/papaya/internal/store"
+	ho "github.com/martoast/papaya/internal/threads/handoff"
+)
+
+// errSwitchHeld: the run waits for a pending switch of agent.
+var errSwitchHeld = errors.New("threads: the run waits for the switch of agent")
+
+// switchPending reports whether the thread has a switch of agent waiting.
+func switchPending(t agent.Thread) bool { return t.SwitchAgent != "" }
+
+// decideSwitch handles the agent and account of a thread.set. It reports
+// whether the command is answered (refused) and whether a switch was chosen;
+// on a switch, the model and effort of the command are the new agent's and
+// are taken here.
+func (a *actor) decideSwitch(c cmdMsg, b *batch) (ack agent.Ack, answered, chosen bool) {
+	cmd := c.cmd
+	kind := b.t.Agent
+	if cmd.Agent != nil {
+		kind = *cmd.Agent
+	}
+	account := b.t.Account
+	switch {
+	case cmd.Account != nil:
+		account = *cmd.Account
+	case cmd.Agent != nil && kind != b.t.Agent:
+		account = "" // another agent on the machine's own sign-in
+	}
+	if kind == b.t.Agent && account == b.t.Account {
+		// The thread's own agent: a pending choice is withdrawn.
+		b.t.SwitchAgent, b.t.SwitchAccount, b.t.SwitchModel, b.t.SwitchEffort = "", "", "", ""
+		return agent.Ack{}, false, false
+	}
+	ad, ok := a.m.cfg.Adapters[kind]
+	if !ok {
+		return nack(cmd, CodeInvalid, fmt.Sprintf("there is no %q agent on this hub", kind)), true, false
+	}
+	if b.t.PermMode == agent.ModeFull && !ad.Capabilities().LiveModeSwitch {
+		return nack(cmd, CodeInvalid, fmt.Sprintf("full access is not available for %s chats yet; lower the permission mode first", kind)), true, false
+	}
+	if check := a.m.cfg.SwitchCheck; check != nil {
+		if msg := check(a.ctx, c.caller, b.t, kind, account); msg != "" {
+			return nack(cmd, CodeForbidden, msg), true, false
+		}
+	}
+	b.t.SwitchAgent, b.t.SwitchAccount = kind, account
+	b.t.SwitchModel, b.t.SwitchEffort = "", ""
+	if cmd.Model != nil && *cmd.Model != "default" {
+		b.t.SwitchModel = *cmd.Model
+	}
+	if cmd.Effort != nil {
+		b.t.SwitchEffort = *cmd.Effort
+	}
+	return agent.Ack{}, false, true
+}
+
+// canSwitch reports whether the actor may change agent now: no process
+// runs or is being started, and the session knows that for certain.
+func (a *actor) canSwitch() bool {
+	return a.warm && a.proc == "" && !a.startAsked && a.broken == nil && !a.finished && a.forced == nil &&
+		a.inflight == nil && len(a.logged) == 0 && a.thread.ActiveRunID == ""
+}
+
+// syncSwitch makes a pending switch once a run waits for it and the old
+// process is gone. It runs after everything the actor does.
+func (a *actor) syncSwitch() {
+	if !switchPending(a.thread) || a.thread.QueuedCount == 0 || !a.canSwitch() {
+		return
+	}
+	b := a.newBatch()
+	if len(b.queued()) == 0 {
+		return
+	}
+	old := agent.NativeSession{
+		Agent: b.t.Agent, Account: b.t.Account, ID: b.t.NativeSessionID, Opened: b.t.NativeOpened,
+		LastRun: b.queued()[0].Ordinal - 1,
+	}
+	kind, account := b.t.SwitchAgent, b.t.SwitchAccount
+	ad, ok := a.m.cfg.Adapters[kind]
+	if !ok {
+		// The agent went away from the hub since it was chosen: the choice
+		// is dropped and the held runs go to the thread's own agent.
+		b.t.SwitchAgent, b.t.SwitchAccount, b.t.SwitchModel, b.t.SwitchEffort = "", "", "", ""
+		b.putItem(b.notice(noticeID(a.id, "switch", a.m.cfg.NewID("n")), b.managerPos(), "warn",
+			fmt.Sprintf("The %s agent is no longer on this hub; the chat stays with %s.", kind, b.t.Agent)))
+		if err := b.startNextQueued(); err != nil {
+			a.fail(err)
+			return
+		}
+		a.commitSwitch(b, nil)
+		return
+	}
+	natives := b.t.Natives
+	if old.ID != "" || old.Opened {
+		natives = natives.With(old)
+	}
+	b.switchFrom = &old
+	if prev, ok := natives.Find(kind, account); ok && prev.Opened && !prev.Broken {
+		b.t.NativeSessionID, b.t.NativeOpened = prev.ID, true
+		b.resumeAfter = prev.LastRun
+	} else {
+		b.t.NativeSessionID, b.t.NativeOpened = ad.NewSessionID(), false
+	}
+	b.t.Natives = natives.Without(kind, account)
+	b.t.Agent, b.t.Account = kind, account
+	b.t.Model, b.t.Effort = b.t.SwitchModel, b.t.SwitchEffort
+	b.t.SwitchAgent, b.t.SwitchAccount, b.t.SwitchModel, b.t.SwitchEffort = "", "", "", ""
+	swap := &adapterSwap{adapter: a.adapter, sess: a.sess}
+	a.adapter, a.sess = ad, ad.NewSession(b.t, batchWriter{a})
+	if err := b.startNextQueued(); err != nil {
+		a.adapter, a.sess = swap.adapter, swap.sess
+		a.fail(err)
+		return
+	}
+	a.commitSwitch(b, swap)
+}
+
+// adapterSwap is what the actor ran with before a switch, to go back to if
+// the switch cannot be stored.
+type adapterSwap struct {
+	adapter agent.Adapter
+	sess    agent.Session
+}
+
+func (a *actor) commitSwitch(b *batch, swap *adapterSwap) {
+	if err := a.commit(b); err != nil {
+		if swap != nil {
+			a.adapter, a.sess = swap.adapter, swap.sess
+		}
+		a.fail(fmt.Errorf("switch agent: %w", err))
+		return
+	}
+	a.wantRunner = false
+	a.kick()
+	a.pump()
+}
+
+// composeHandoff puts the handoff text before the person's message.
+func composeHandoff(text, message string) string { return ho.Compose(text, message) }
+
+// handoffItemID names the handoff a run begins with.
+func handoffItemID(threadID, runID string) string { return threadID + "/handoff:" + runID }
+
+// needsHandoff reports whether run must begin with a handoff: the thread
+// has just switched (switchFrom), or it had other agents and its session
+// has not opened yet.
+func (b *batch) needsHandoff(run agent.Run) bool {
+	if run.HandoffItemID != "" || run.Origin == agent.OriginSelf {
+		return false
+	}
+	if b.switchFrom != nil {
+		return true
+	}
+	return !b.t.NativeOpened && b.t.Natives != ""
+}
+
+// addHandoff builds the handoff for run, stores its item just before the
+// run's message, and names it on the run.
+func (b *batch) addHandoff(run *agent.Run, um agent.UserMessage) error {
+	strategy, after := agent.HandoffFull, 0
+	if b.switchFrom != nil && b.t.NativeOpened {
+		strategy, after = agent.HandoffDelta, b.resumeAfter
+	}
+	ordinal := map[string]int{}
+	label := map[string]string{}
+	fromSet := map[string]bool{}
+	var from []agent.HandoffEnd
+	var fromNames []string
+	for _, r := range b.runs {
+		if r.Ordinal <= after || r.Ordinal >= run.Ordinal {
+			continue
+		}
+		ordinal[r.ID] = r.Ordinal
+		end := agent.HandoffEnd{Agent: r.Agent, Account: r.Account, Model: r.Model}
+		if end.Agent == "" && b.switchFrom != nil {
+			// A run from before runs kept their agent: the old one's.
+			end = agent.HandoffEnd{Agent: b.switchFrom.Agent, Account: b.switchFrom.Account}
+		}
+		label[r.ID] = agentLabel(end.Agent, end.Model)
+		key := end.Agent + "\x00" + end.Account + "\x00" + end.Model
+		if !fromSet[key] && end.Agent != "" && (end.Agent != b.t.Agent || end.Account != b.t.Account) {
+			fromSet[key] = true
+			from = append(from, end)
+			fromNames = append(fromNames, agentLabel(end.Agent, end.Model))
+		}
+	}
+	items, err := b.coveredItems(ordinal)
+	if err != nil {
+		return err
+	}
+	msgBytes := len(um.Text)
+	for _, at := range um.Attachments {
+		if strings.HasPrefix(at.Mime, "image/") {
+			msgBytes += ho.ImageBytes
+		} else {
+			msgBytes += ho.FileBytes
+		}
+	}
+	res := ho.Build(ho.Input{
+		ThreadID: b.a.id, From: fromNames, To: agentLabel(b.t.Agent, b.t.Model), Items: items,
+		RunOrdinal: ordinal, RunAgent: label, WindowTokens: b.t.ContextWindow, MessageBytes: msgBytes,
+	})
+	h := agent.Handoff{
+		From: from, To: agent.HandoffEnd{Agent: b.t.Agent, Account: b.t.Account, Model: b.t.Model},
+		Strategy: strategy, FromRun: res.FromRun, ToRun: res.ToRun, Included: res.Included,
+		Omitted: res.Omitted, OmittedMore: res.OmittedMore, Bytes: res.Bytes, Text: res.Text,
+	}
+	payload, err := marshal(h)
+	if err != nil {
+		return err
+	}
+	id := handoffItemID(b.a.id, run.ID)
+	b.putItem(agent.Item{
+		ID: id, ThreadID: b.a.id, RunID: run.ID, Pos: b.managerPos(), Type: agent.ItemHandoff,
+		Status: agent.ItemPending, Payload: payload, StartedAt: b.now, UpdatedAt: b.now,
+	})
+	// The run's message moves after the handoff, so the timeline reads in
+	// the order the new agent was given them.
+	if msg, err := b.getItem(run.UserItemID); err == nil {
+		msg.Pos, msg.UpdatedAt = b.managerPos(), b.now
+		b.putItem(msg)
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	run.HandoffItemID = id
+	return nil
+}
+
+// coveredItems reads the thread's items of the covered runs, oldest first.
+func (b *batch) coveredItems(ordinal map[string]int) ([]agent.Item, error) {
+	if len(ordinal) == 0 {
+		return nil, nil
+	}
+	lowest := 0
+	for _, o := range ordinal {
+		if lowest == 0 || o < lowest {
+			lowest = o
+		}
+	}
+	var pages [][]agent.Item
+	cursor := ""
+	for {
+		page, next, err := b.a.store().ListItems(b.a.ctx, b.a.id, 200, cursor)
+		if err != nil {
+			return nil, fmt.Errorf("read items: %w", err)
+		}
+		pages = append(pages, page)
+		// Pages go back in time; once a page is wholly before the covered
+		// runs, nothing older is needed.
+		older := len(page) > 0
+		for _, it := range page {
+			if o, ok := b.runOrdinal(it.RunID); !ok || o >= lowest {
+				older = false
+				break
+			}
+		}
+		if next == "" || older {
+			break
+		}
+		cursor = next
+	}
+	var out []agent.Item
+	for i := len(pages) - 1; i >= 0; i-- {
+		for _, it := range pages[i] {
+			if _, ok := ordinal[it.RunID]; !ok {
+				continue
+			}
+			if cur, ok := b.items[it.ID]; ok {
+				it = cur
+			}
+			out = append(out, it)
+		}
+	}
+	return out, nil
+}
+
+func (b *batch) runOrdinal(runID string) (int, bool) {
+	r, ok := b.runs[runID]
+	return r.Ordinal, ok
+}
+
+// settleHandoffs marks the handoff of each run in the batch delivered once
+// the agent has taken the run, or failed when the run ended first.
+func (b *batch) settleHandoffs() error {
+	for _, e := range b.order {
+		if e.kind != agent.EventRun {
+			continue
+		}
+		run := b.runs[e.id]
+		if run.HandoffItemID == "" {
+			continue
+		}
+		it, err := b.getItem(run.HandoffItemID)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if it.Status != agent.ItemPending {
+			continue
+		}
+		switch {
+		case run.StartedAt != 0 || run.Status == agent.RunRunning || run.Status == agent.RunWaiting || run.Status == agent.RunCompleted:
+			it.Status, it.CompletedAt, it.UpdatedAt = agent.ItemCompleted, b.now, b.now
+		case run.Status == agent.RunFailed || run.Status == agent.RunInterrupted || run.Status == agent.RunCancelled:
+			var h agent.Handoff
+			if err := json.Unmarshal(it.Payload, &h); err != nil {
+				return fmt.Errorf("handoff item %s: %w", it.ID, err)
+			}
+			h.Error = "The conversation did not reach the agent; it is handed over again with the next message."
+			if run.Failure != nil && run.Failure.Message != "" {
+				h.Error = run.Failure.Message + ". " + h.Error
+			}
+			if it.Payload, err = marshal(h); err != nil {
+				return err
+			}
+			it.Status, it.CompletedAt, it.UpdatedAt = agent.ItemFailed, b.now, b.now
+		default:
+			continue
+		}
+		b.putItem(it)
+	}
+	return nil
+}
+
+// agentLabel names an agent and its model for a person and for the new
+// agent: "Claude (opus)", "Codex (gpt-6-astra)".
+func agentLabel(kind, model string) string {
+	name := map[string]string{agent.KindClaude: "Claude", agent.KindCodex: "Codex"}[kind]
+	if name == "" && kind != "" {
+		name = strings.ToUpper(kind[:1]) + kind[1:]
+	}
+	if model != "" && model != "default" {
+		return name + " (" + model + ")"
+	}
+	return name
+}

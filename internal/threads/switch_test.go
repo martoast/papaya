@@ -1,0 +1,421 @@
+package threads
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/martoast/papaya/internal/agent"
+	"github.com/martoast/papaya/internal/agent/claude"
+)
+
+// otherKind is Claude's adapter under another agent kind: the fake runner's
+// Claude scripts answer it, so these tests exercise the actor's switch of
+// adapter and session, not a second protocol.
+type otherKind struct {
+	agent.Adapter
+	kind string
+}
+
+func (o otherKind) Kind() string { return o.kind }
+
+const kindOther = "codex"
+
+// switchHarness closes idle agents (a switch waits for that) and has two
+// agent kinds.
+func switchHarness(t *testing.T) *harness {
+	h := newHarness(t)
+	h.idleClose = idleAfter
+	h.adapters = map[string]agent.Adapter{
+		agent.KindClaude: claude.Adapter{},
+		kindOther:        otherKind{claude.Adapter{}, kindOther},
+	}
+	h.m.Close()
+	h.m = h.newManager()
+	return h
+}
+
+// openingAgent is echoAgent that opens a native session of its own in every
+// process, named native-<n>, before its first answer; mute makes it take
+// turns without ever answering.
+func openingAgent(mute *atomic.Bool) scriptFunc {
+	echo := echoAgent()
+	n, fresh := 0, false // the fake runner calls scripts with its lock held
+	return func(line json.RawMessage) []json.RawMessage {
+		var m struct {
+			Type    string `json:"type"`
+			Request struct {
+				Subtype string `json:"subtype"`
+			} `json:"request"`
+		}
+		_ = json.Unmarshal(line, &m)
+		if m.Type == "control_request" && m.Request.Subtype == "initialize" {
+			fresh = true
+		}
+		if m.Type == "user" && mute != nil && mute.Load() {
+			return nil
+		}
+		out := echo(line)
+		if m.Type == "user" && fresh {
+			fresh = false
+			n++
+			init := jsonLine(map[string]any{"type": "system", "subtype": "init", "session_id": fmt.Sprintf("native-%d", n)})
+			out = append([]json.RawMessage{init}, out...)
+		}
+		return out
+	}
+}
+
+func chooseAgent(h *harness, threadID, kind, model string) agent.Ack {
+	h.t.Helper()
+	cmd := agent.ClientCommand{Type: agent.CmdThreadSet, ThreadID: threadID, Agent: &kind}
+	if model != "" {
+		cmd.Model = &model
+	}
+	return h.do(alice, cmd)
+}
+
+// closeOld waits for the idle hint a pending switch sends at once, and has
+// the runner close the process.
+func closeOld(t *testing.T, h *harness, threadID string, hints int) {
+	t.Helper()
+	waitHints(t, h, threadID, hints)
+	if !h.r.idleClose(threadID) {
+		t.Fatal("the runner did not close the old process")
+	}
+	waitFor(t, "the old process gone", func() bool { return h.thread(threadID).RunnerProc == "" })
+}
+
+// userLines returns the text of every user turn the runner logged.
+func userLines(h *harness, threadID string) []string {
+	var out []string
+	for _, l := range h.r.logOf(threadID) {
+		var m struct {
+			Type    string `json:"type"`
+			Message struct {
+				Content any `json:"content"`
+			} `json:"message"`
+		}
+		if json.Unmarshal(l.Line, &m) != nil || m.Type != "user" {
+			continue
+		}
+		raw, _ := json.Marshal(m.Message.Content)
+		var text string
+		if s, ok := m.Message.Content.(string); ok {
+			text = s
+		} else {
+			var parts []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			}
+			_ = json.Unmarshal(raw, &parts)
+			for _, p := range parts {
+				text += p.Text
+			}
+		}
+		out = append(out, text)
+	}
+	return out
+}
+
+func handoffOf(t *testing.T, h *harness, itemID string) (agent.Item, agent.Handoff) {
+	t.Helper()
+	it := h.item(itemID)
+	var ho agent.Handoff
+	if err := json.Unmarshal(it.Payload, &ho); err != nil {
+		t.Fatal(err)
+	}
+	return it, ho
+}
+
+// The person picks another agent mid-chat: nothing happens to the running
+// process but its idle close, at once. The next message starts the new agent
+// in a new session, its turn beginning with the conversation so far; the old
+// session is kept for a switch back.
+func TestSwitchHandsTheConversationToTheNewAgent(t *testing.T) {
+	h := switchHarness(t)
+	th := h.create(openingAgent(nil))
+	h.send(th.ID, "the code word is papaya-17")
+	h.waitIdle(th.ID, 1)
+
+	ack := chooseAgent(h, th.ID, kindOther, "gpt-x")
+	if !ack.OK {
+		t.Fatalf("choose: %+v", ack)
+	}
+	got := h.thread(th.ID)
+	if got.Agent != agent.KindClaude || got.SwitchAgent != kindOther || got.SwitchModel != "gpt-x" || got.Model != "" {
+		t.Fatalf("after the choice: agent %q switch %q/%q model %q", got.Agent, got.SwitchAgent, got.SwitchModel, got.Model)
+	}
+	closeOld(t, h, th.ID, 1)
+
+	h.send(th.ID, "what is the code word?")
+	h.waitIdle(th.ID, 2)
+
+	got = h.thread(th.ID)
+	if got.Agent != kindOther || got.Model != "gpt-x" || got.SwitchAgent != "" || got.SwitchModel != "" {
+		t.Fatalf("after the switch: %+v", got)
+	}
+	old, ok := got.Natives.Find(agent.KindClaude, "")
+	if !ok || old.ID != "native-1" || !old.Opened || old.LastRun != 1 {
+		t.Fatalf("the old session kept as %+v (%v) in %q", old, ok, got.Natives)
+	}
+	if got.NativeSessionID != "native-2" || !got.NativeOpened {
+		t.Fatalf("the new session: %q opened %v", got.NativeSessionID, got.NativeOpened)
+	}
+	runs := h.runs(th.ID)
+	if runs[0].Agent != agent.KindClaude || runs[1].Agent != kindOther || runs[1].Model != "gpt-x" || runs[1].HandoffItemID == "" {
+		t.Fatalf("runs: %+v / %+v", runs[0], runs[1])
+	}
+	it, ho := handoffOf(t, h, runs[1].HandoffItemID)
+	if it.Status != agent.ItemCompleted || ho.Strategy != agent.HandoffFull || ho.Included < 2 ||
+		len(ho.From) != 1 || ho.From[0].Agent != agent.KindClaude || ho.To.Agent != kindOther || ho.To.Model != "gpt-x" {
+		t.Fatalf("handoff %s: %+v", it.Status, ho)
+	}
+	turns := userLines(h, th.ID)
+	if len(turns) != 2 || turns[0] != "the code word is papaya-17" {
+		t.Fatalf("turns: %q", turns)
+	}
+	if !strings.HasPrefix(turns[1], "Papaya context handoff.") || !strings.Contains(turns[1], "papaya-17") ||
+		!strings.HasSuffix(turns[1], "\nUser message:\nwhat is the code word?") {
+		t.Fatalf("the new agent's first turn:\n%s", turns[1])
+	}
+	h.r.mu.Lock()
+	specs := slices.Clone(h.r.specs)
+	h.r.mu.Unlock()
+	if len(specs) != 2 || slices.Contains(specs[1].Argv, "--resume") {
+		t.Fatalf("the new agent must start a new session: %+v", specs)
+	}
+	// The divider reads before the message it went with.
+	var handoffPos, msgPos int64
+	for _, it := range h.items(th.ID) {
+		switch it.ID {
+		case runs[1].HandoffItemID:
+			handoffPos = it.Pos
+		case runs[1].UserItemID:
+			msgPos = it.Pos
+		}
+	}
+	if handoffPos == 0 || msgPos <= handoffPos {
+		t.Fatalf("handoff at %d, its message at %d", handoffPos, msgPos)
+	}
+
+	// The next message is the new agent's own: no handoff.
+	h.send(th.ID, "thanks")
+	h.waitIdle(th.ID, 3)
+	if r := h.runs(th.ID)[2]; r.HandoffItemID != "" || r.Agent != kindOther {
+		t.Fatalf("third run: %+v", r)
+	}
+	if turns := userLines(h, th.ID); turns[2] != "thanks" {
+		t.Fatalf("third turn %q", turns[2])
+	}
+}
+
+// Switching back resumes the agent's own session and hands it only the runs
+// it missed.
+func TestSwitchBackResumesWithOnlyWhatWasMissed(t *testing.T) {
+	h := switchHarness(t)
+	th := h.create(openingAgent(nil))
+	h.send(th.ID, "the code word is papaya-17")
+	h.waitIdle(th.ID, 1)
+	if ack := chooseAgent(h, th.ID, kindOther, ""); !ack.OK {
+		t.Fatal(ack)
+	}
+	closeOld(t, h, th.ID, 1)
+	h.send(th.ID, "rename main.go to app.go")
+	h.waitIdle(th.ID, 2)
+
+	if ack := chooseAgent(h, th.ID, agent.KindClaude, ""); !ack.OK {
+		t.Fatal(ack)
+	}
+	closeOld(t, h, th.ID, 2)
+	h.send(th.ID, "what did the other agent do?")
+	h.waitIdle(th.ID, 3)
+
+	got := h.thread(th.ID)
+	// (The fake agent names a new session in every process; the real one
+	// reports the resumed id. What was resumed is in the launch: below.)
+	if got.Agent != agent.KindClaude {
+		t.Fatalf("back on %q", got.Agent)
+	}
+	if other, ok := got.Natives.Find(kindOther, ""); !ok || other.ID != "native-2" || other.LastRun != 2 {
+		t.Fatalf("the other agent's session: %+v in %q", other, got.Natives)
+	}
+	if _, ok := got.Natives.Find(agent.KindClaude, ""); ok {
+		t.Fatalf("the current session must not stay in Natives: %q", got.Natives)
+	}
+	h.r.mu.Lock()
+	specs := slices.Clone(h.r.specs)
+	h.r.mu.Unlock()
+	if len(specs) != 3 || !slices.Contains(specs[2].Argv, "--resume") || !slices.Contains(specs[2].Argv, "native-1") {
+		t.Fatalf("switching back must resume native-1: %+v", specs[2].Argv)
+	}
+	run := h.runs(th.ID)[2]
+	_, ho := handoffOf(t, h, run.HandoffItemID)
+	if ho.Strategy != agent.HandoffDelta || ho.FromRun != 2 || ho.ToRun != 2 {
+		t.Fatalf("handoff back: %+v", ho)
+	}
+	turn := userLines(h, th.ID)[2]
+	if !strings.Contains(turn, "rename main.go to app.go") || strings.Contains(turn, "papaya-17") {
+		t.Fatalf("the delta must carry only run 2:\n%s", turn)
+	}
+}
+
+// A message sent while the old process still runs waits for it to close:
+// nothing for the next agent is ever written to the old process.
+func TestSwitchHoldsTheRunUntilTheOldProcessCloses(t *testing.T) {
+	h := switchHarness(t)
+	th := h.create(openingAgent(nil))
+	h.send(th.ID, "hello")
+	h.waitIdle(th.ID, 1)
+	if ack := chooseAgent(h, th.ID, kindOther, ""); !ack.OK {
+		t.Fatal(ack)
+	}
+	waitHints(t, h, th.ID, 1)
+
+	ack := h.send(th.ID, "held")
+	runs := h.runs(th.ID)
+	if runs[1].ID != ack.RunID || runs[1].Status != agent.RunQueued || runs[1].QueuePos != 1 {
+		t.Fatalf("the held run: %+v", runs[1])
+	}
+	if got := h.thread(th.ID); got.Agent != agent.KindClaude || got.QueuedCount != 1 {
+		t.Fatalf("thread while held: agent %q queued %d", got.Agent, got.QueuedCount)
+	}
+	if len(userLines(h, th.ID)) != 1 {
+		t.Fatalf("a turn reached the old process: %q", userLines(h, th.ID))
+	}
+	// The held message does not keep the old process open: the hint stands
+	// (or is sent again for the log as it now ends).
+	if !h.r.idleClose(th.ID) {
+		hs := h.r.hintsOf(th.ID)
+		t.Fatalf("the old process was not closable: hints %+v", hs)
+	}
+	h.waitIdle(th.ID, 2)
+	if r := h.runs(th.ID)[1]; r.Agent != kindOther || r.Status != agent.RunCompleted || r.HandoffItemID == "" {
+		t.Fatalf("the run after the close: %+v", r)
+	}
+}
+
+// Picking the thread's own agent again withdraws the choice; an agent the
+// hub does not have, or one the switch check refuses, is refused.
+func TestSwitchChoiceWithdrawnAndRefused(t *testing.T) {
+	h := switchHarness(t)
+	h.switchCheck = func(_ context.Context, _ agent.Caller, _ agent.Thread, kind, account string) string {
+		if account == "hub:nope" {
+			return "that account is not granted to this machine"
+		}
+		return ""
+	}
+	h.m.Close()
+	h.m = h.newManager()
+	th := h.create(openingAgent(nil))
+
+	if ack := chooseAgent(h, th.ID, kindOther, ""); !ack.OK {
+		t.Fatal(ack)
+	}
+	if ack := chooseAgent(h, th.ID, agent.KindClaude, ""); !ack.OK {
+		t.Fatal(ack)
+	}
+	if got := h.thread(th.ID); got.SwitchAgent != "" || got.Agent != agent.KindClaude {
+		t.Fatalf("the choice was not withdrawn: %+v", got)
+	}
+	if ack := chooseAgent(h, th.ID, "nosuch", ""); ack.OK || ack.Code != CodeInvalid {
+		t.Fatalf("unknown agent: %+v", ack)
+	}
+	kind, acct := kindOther, "hub:nope"
+	ack := h.do(alice, agent.ClientCommand{Type: agent.CmdThreadSet, ThreadID: th.ID, Agent: &kind, Account: &acct})
+	if ack.OK || ack.Code != CodeForbidden || !strings.Contains(ack.Error, "not granted") {
+		t.Fatalf("refused account: %+v", ack)
+	}
+	if got := h.thread(th.ID); got.SwitchAgent != "" {
+		t.Fatalf("a refused choice was stored: %+v", got)
+	}
+	// With nothing pending, a message goes to the thread's own agent.
+	h.send(th.ID, "hi")
+	h.waitIdle(th.ID, 1)
+	if r := h.runs(th.ID)[0]; r.Agent != agent.KindClaude || r.HandoffItemID != "" {
+		t.Fatalf("run: %+v", r)
+	}
+}
+
+// The new agent's first turn fails before it took the run: the handoff is
+// marked failed, and the next message carries it again.
+func TestSwitchFailedFirstTurnHandsOverAgain(t *testing.T) {
+	h := switchHarness(t)
+	var mute atomic.Bool
+	th := h.create(openingAgent(&mute))
+	h.send(th.ID, "the code word is papaya-17")
+	h.waitIdle(th.ID, 1)
+	if ack := chooseAgent(h, th.ID, kindOther, ""); !ack.OK {
+		t.Fatal(ack)
+	}
+	closeOld(t, h, th.ID, 1)
+
+	mute.Store(true)
+	h.send(th.ID, "first try")
+	waitFor(t, "the turn written to the new process", func() bool { return len(userLines(h, th.ID)) == 2 })
+	h.r.exit(th.ID, "crash", 1)
+	waitFor(t, "the first try failed", func() bool {
+		rs := h.runs(th.ID)
+		return len(rs) == 2 && !rs[1].Status.Active()
+	})
+	run := h.runs(th.ID)[1]
+	if run.Status != agent.RunFailed {
+		t.Fatalf("run: %+v", run)
+	}
+	it, ho := handoffOf(t, h, run.HandoffItemID)
+	if it.Status != agent.ItemFailed || !strings.Contains(ho.Error, "handed over again") {
+		t.Fatalf("handoff after the failure: %s %+v", it.Status, ho)
+	}
+
+	mute.Store(false)
+	h.send(th.ID, "second try")
+	h.waitIdle(th.ID, 3)
+	run = h.runs(th.ID)[2]
+	if run.Status != agent.RunCompleted || run.HandoffItemID == "" {
+		t.Fatalf("the retry: %+v", run)
+	}
+	it, ho = handoffOf(t, h, run.HandoffItemID)
+	if it.Status != agent.ItemCompleted || ho.Strategy != agent.HandoffFull {
+		t.Fatalf("second handoff: %s %+v", it.Status, ho)
+	}
+	if turn := userLines(h, th.ID)[2]; !strings.Contains(turn, "papaya-17") || !strings.HasSuffix(turn, "second try") {
+		t.Fatalf("the retry's turn:\n%s", turn)
+	}
+}
+
+// A hub restart between the choice and the next message keeps the choice,
+// and one after the switch keeps the new agent: the actor is made with the
+// adapter of the stored agent.
+func TestSwitchSurvivesARestart(t *testing.T) {
+	h := switchHarness(t)
+	th := h.create(openingAgent(nil))
+	h.send(th.ID, "the code word is papaya-17")
+	h.waitIdle(th.ID, 1)
+	if ack := chooseAgent(h, th.ID, kindOther, ""); !ack.OK {
+		t.Fatal(ack)
+	}
+	closeOld(t, h, th.ID, 1)
+
+	h.m.Close()
+	h.m = h.newManager()
+	if got := h.thread(th.ID); got.SwitchAgent != kindOther {
+		t.Fatalf("the choice was lost: %+v", got)
+	}
+	h.send(th.ID, "after restart")
+	h.waitIdle(th.ID, 2)
+	if r := h.runs(th.ID)[1]; r.Agent != kindOther || r.HandoffItemID == "" || r.Status != agent.RunCompleted {
+		t.Fatalf("run after restart: %+v", r)
+	}
+
+	h.m.Close()
+	h.m = h.newManager()
+	h.send(th.ID, "and again")
+	h.waitIdle(th.ID, 3)
+	if r := h.runs(th.ID)[2]; r.Agent != kindOther || r.HandoffItemID != "" || r.Status != agent.RunCompleted {
+		t.Fatalf("run after the second restart: %+v", r)
+	}
+}
