@@ -6,7 +6,7 @@
 // handoff and NewThread creates the chat on that provider directly.
 
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks'
-import { agentProvider, effortLabel } from './modelGroups.js'
+import { agentProvider, effortLabel, resolveCatalogModel } from './modelGroups.js'
 import { modelName } from './modelName.js'
 
 function ProviderIcon({ provider = 'claude', size = 15 }) {
@@ -47,13 +47,11 @@ function findActiveInstance(instances, agent, account) {
   return instances[0]
 }
 
-function resolveModelObj(inst, model) {
-  if (!inst?.models?.length) return null
-  if (model && model !== 'default') {
-    const found = inst.models.find((m) => m.id === model)
-    if (found) return found
-  }
-  return inst.models.find((m) => m.isDefault) || inst.models[0] || null
+function resolveModelObj(inst, model, effort = '') {
+  const { match, inferredEffort } = resolveCatalogModel(inst, model, effort)
+  if (match) return { modelObj: match, inferredEffort }
+  const fallback = inst?.models?.find((m) => m.isDefault) || inst?.models?.[0] || null
+  return { modelObj: fallback, inferredEffort: '' }
 }
 
 function effectiveEffort(modelObj, currentEffort) {
@@ -86,14 +84,21 @@ export function ModelPicker({
   const btnRef = useRef(null)
 
   const activeInst = useMemo(() => findActiveInstance(instances, agent, account), [instances, agent, account])
-  const activeModelObj = useMemo(() => resolveModelObj(activeInst, model), [activeInst, model])
-  const shownEffort = useMemo(() => effectiveEffort(activeModelObj, effort), [activeModelObj, effort])
+  const { modelObj: activeModelObj, inferredEffort } = useMemo(
+    () => resolveModelObj(activeInst, model, effort),
+    [activeInst, model, effort],
+  )
+  const shownEffort = useMemo(() => effectiveEffort(activeModelObj, effort || inferredEffort), [activeModelObj, effort, inferredEffort])
   const activeProvider = activeInst?.provider || agentProvider(agent)
   const pillLabel =
     model && model !== 'default'
       ? activeModelObj?.id === model
         ? activeModelObj.label
-        : modelName(model)
+        : activeProvider === 'claude' && /^claude-/i.test(model)
+          ? modelName(model)
+          : activeModelObj
+            ? activeModelObj.label
+            : modelName(model)
       : activeModelObj?.label || 'Default'
 
   // Sync the rail to the active provider when the popover opens.
@@ -113,25 +118,26 @@ export function ModelPicker({
     }
   }, [toggleRef, disabled])
 
-  // Close on click outside or Escape.
+  // Close on click outside or Escape (window capture so it intercepts before host sheet listeners).
   useEffect(() => {
     if (!open) return
     const onDocDown = (e) => {
       if (wrapRef.current && !wrapRef.current.contains(e.target)) setOpen(false)
     }
-    const onDocKey = (e) => {
+    const onWinKey = (e) => {
       if (e.key === 'Escape') {
         e.preventDefault()
         e.stopPropagation()
+        e.stopImmediatePropagation?.()
         setOpen(false)
         ;(triggerRef?.current || btnRef.current)?.focus?.({ preventScroll: true })
       }
     }
     document.addEventListener('pointerdown', onDocDown, true)
-    document.addEventListener('keydown', onDocKey, true)
+    window.addEventListener('keydown', onWinKey, true)
     return () => {
       document.removeEventListener('pointerdown', onDocDown, true)
-      document.removeEventListener('keydown', onDocKey, true)
+      window.removeEventListener('keydown', onWinKey, true)
     }
   }, [open])
 
@@ -152,7 +158,7 @@ export function ModelPicker({
 
   const effortTargetModel = useMemo(() => {
     if (selectedRail && activeInst && selectedRail.key === activeInst.key) return activeModelObj
-    return resolveModelObj(selectedRail, '')
+    return resolveModelObj(selectedRail, '').modelObj
   }, [selectedRail, activeInst, activeModelObj])
 
   const effortTargetOptions = Array.isArray(effortTargetModel?.efforts) ? effortTargetModel.efforts : []
@@ -264,7 +270,7 @@ export function ModelPicker({
                           <span>{inst.label}</span>
                         </div>
                         {models.map((m) => {
-                          const isCur = activeInst?.key === inst.key && (model === m.id || ((!model || model === 'default') && m.isDefault))
+                          const isCur = activeInst?.key === inst.key && activeModelObj?.id === m.id
                           return (
                             <button
                               key={`${inst.key}:${m.id}`}
@@ -295,7 +301,7 @@ export function ModelPicker({
                     </div>
                     {selectedRail.models.length > 0 ? (
                       selectedRail.models.map((m) => {
-                        const isCur = activeInst?.key === selectedRail.key && (model === m.id || ((!model || model === 'default') && m.isDefault))
+                        const isCur = activeInst?.key === selectedRail.key && activeModelObj?.id === m.id
                         return (
                           <button
                             key={m.id}

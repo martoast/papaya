@@ -512,7 +512,7 @@ func (s *session) applyResponse(line runner.Line, m rpc) []agent.Update {
 			mode = agent.ModeSupervised
 		}
 		d := &agent.ThreadDelta{NativeSessionID: &id, PermMode: &mode}
-		if model != "" {
+		if model != "" && modelID(s.thread.Model) == "" {
 			d.Model = &model
 		}
 		ph := agent.PhaseTools

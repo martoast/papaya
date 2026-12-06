@@ -27,7 +27,7 @@ import { RequestBanner } from '../requests/RequestCard.jsx'
 import { ApprovalGate } from '../requests/ApprovalGate.jsx'
 import { VoiceButton } from './VoiceButton.jsx'
 import { modelName } from './modelName.js'
-import { modelGroups, currentProvider, modelEfforts, providerInstances, effortLabel } from './modelGroups.js'
+import { modelGroups, currentProvider, modelEfforts, providerInstances, effortLabel, resolveCatalogModel } from './modelGroups.js'
 import { ModelPicker } from './ModelPicker.jsx'
 import { fetchAccounts } from '../sidebar/NewThread.jsx'
 import { Sheet } from '../sheet/Sheet.jsx'
@@ -871,14 +871,21 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
   const groups = modelGroups(availModels, model, caps?.providers ?? null, activeAgent, machineName)
   const provider = currentProvider(availModels, model, caps?.providers ?? null, activeAgent, machineName)
   const activeInst = instances.find((i) => i.driver === activeAgent && i.account === activeAccount) || instances.find((i) => i.driver === activeAgent) || instances[0]
-  const effortState = modelEfforts(activeInst ? [activeInst] : groups, model, effort)
+  const resolved = resolveCatalogModel(activeInst, model, effort)
+  const effectiveModelId = resolved.match?.id || model
+  const effectiveEffInput = effort || resolved.inferredEffort
+  const effortState = modelEfforts(activeInst ? [activeInst] : groups, effectiveModelId, effectiveEffInput)
   const refreshProviders = () => {
     fetch('/api/chat/providers/refresh', { method: 'POST', credentials: 'same-origin' }).catch(() => {})
     fetchAccounts().then((list) => setAccounts(list))
   }
   const modelLabel =
     model && model !== 'default'
-      ? (activeInst?.models ?? groups.flatMap((g) => g.models)).find((m) => m.id === model)?.label || modelName(model)
+      ? resolved.match?.id === model
+        ? resolved.match.label
+        : activeInst?.provider === 'claude' && /^claude-/i.test(model)
+          ? modelName(model)
+          : resolved.match?.label || modelName(model)
       : activeInst?.models?.find((m) => m.isDefault)?.label || 'Default'
   const stopping = stop !== null || status === 'stopping'
   const name = thread ? chatTitle(thread) : 'New chat'
@@ -1186,7 +1193,7 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
                     {inst.models.length > 0 ? (
                       <ul class="chat-settings-list" role="radiogroup" aria-label={`${inst.label} models`}>
                         {inst.models.map((m) => {
-                          const isCur = activeInst?.key === inst.key && (model === m.id || ((!model || model === 'default') && m.isDefault))
+                          const isCur = activeInst?.key === inst.key && resolved.match?.id === m.id
                           return (
                             <li key={m.id}>
                               <button
