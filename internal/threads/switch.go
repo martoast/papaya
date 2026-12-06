@@ -180,7 +180,7 @@ func (a *actor) syncSwitch() {
 // so switching between them resumes the same native session file without handoff.
 func sharesClaudeConfigDir(a, b string) bool {
 	isShared := func(acct string) bool {
-		if acct == "" {
+		if acct == "" || acct == agent.AccountMachine {
 			return true
 		}
 		_, hub := agent.HubAccountID(acct)
