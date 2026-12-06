@@ -178,10 +178,23 @@ func (v *voiceCalls) nudgeAll() {
 func isConductor(t agent.Thread) bool { return t.Conductor }
 
 // sameSession reports whether the request comes from the call's device
-// session.
+// session: the same login on the same device, and, for a call opened with a
+// person session, that session.
+//
+// A call carries the authority of the device that opened it, the same as
+// typing in the chat there (Alex, 2026-12-06: calls from the MacBook, a
+// machine that runs agents, were refused). A call opened on such a device
+// has no session token; its drafts are confirmed on that device and sent
+// with that device's authority, which the thread manager limits as it limits
+// a typed message (no full-access chat, worker authority on the run).
 func (vc *voiceCall) sameSession(f connFacts, token []byte) bool {
-	return f.login == vc.owner && f.node != "" && f.node == vc.facts.node &&
-		len(token) > 0 && subtle.ConstantTimeCompare(token, vc.token) == 1
+	if f.login != vc.owner || f.node == "" || f.node != vc.facts.node {
+		return false
+	}
+	if len(vc.token) == 0 {
+		return true
+	}
+	return len(token) > 0 && subtle.ConstantTimeCompare(token, vc.token) == 1
 }
 
 // voiceAllowedLocked reports whether the call may still send anything out:
@@ -202,10 +215,16 @@ func (s *Server) voiceAllowedLocked(vc *voiceCall, final bool) bool {
 		// Not the call's context: the end's last frames are checked too.
 		ctx := context.WithoutCancel(vc.ctx)
 		a, err := s.authoriseLocked(ctx, vc.facts, vc.token)
-		if err == nil && a.caller.MayApprove(now) {
+		// A call opened with a person session needs it to stay valid; one
+		// opened without (a device that runs agents) needs only its owner
+		// to still be allowed in.
+		if err == nil && a.caller.AgentOf == "" && a.caller.Login == vc.owner && (len(vc.token) == 0 || a.caller.MayApprove(now)) {
 			t, err := c.opts.Store.GetThread(ctx, vc.threadID)
 			if err == nil && t.Owner == vc.owner && isConductor(t) && t.DeletingAt == 0 {
 				vc.authOK, vc.expires = true, a.caller.SessionExpiresAt
+				if len(vc.token) == 0 {
+					vc.expires = 0 // bounded by voiceMaxCall instead
+				}
 			}
 		}
 	}
@@ -288,7 +307,7 @@ func (s *Server) startVoice(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, voice.ErrOff.Error())
 		return
 	}
-	f, ok := s.approver(w, r)
+	f, ok := s.voiceDevice(w, r)
 	if !ok {
 		return
 	}
@@ -605,7 +624,7 @@ const (
 // person sends a draft, exactly as shown, as their own message to the
 // Conductor.
 func (s *Server) confirmDraft(w http.ResponseWriter, r *http.Request) {
-	f, ok := s.approver(w, r)
+	f, ok := s.voiceDevice(w, r)
 	if !ok {
 		return
 	}
@@ -653,8 +672,10 @@ func (s *Server) confirmDraft(w http.ResponseWriter, r *http.Request) {
 	// The person's command, built now from this request: its policy version
 	// fences the commit; the send does not depend on the call, which may end
 	// meanwhile.
+	// The device's own authority, as for a typed message: a person session
+	// when the call has one (it must still be valid), else the device's.
 	caller, _, err := s.callerOf(r.Context(), f, sessionToken(r))
-	if err != nil || !caller.MayApprove(s.chat.now().UnixMilli()) {
+	if err != nil || caller.AgentOf != "" || (len(vc.token) > 0 && !caller.MayApprove(s.chat.now().UnixMilli())) {
 		closed("failed", map[string]any{"error": "your session is no longer valid"})
 		writeRefusal(w, http.StatusForbidden, refusalNeedsSession, errNeedsPersonDevice)
 		return
@@ -758,4 +779,22 @@ var voiceSecret = regexp.MustCompile(`(?i)(bearer\s+\S+|sk-[A-Za-z0-9_\-]{6,}|ek
 // redactVoice is provider text fit for a log: secrets replaced, bounded.
 func redactVoice(s string) string {
 	return clipRunes(voiceSecret.ReplaceAllString(s, "[redacted]"), 300)
+}
+
+// voiceDevice admits a person's browser on any of their devices to a voice
+// call: an enrolled device with its session, or a device that runs agents
+// (no session). Unlike approver it does not require an approving session; a
+// call carries the authority of the device it runs on (sameSession).
+func (s *Server) voiceDevice(w http.ResponseWriter, r *http.Request) (connFacts, bool) {
+	f, ok := factsOf(r)
+	if !ok || f.node == "" {
+		writeRefusal(w, http.StatusForbidden, refusalForbidden, "forbidden")
+		return f, false
+	}
+	a, err := s.authorise(r.Context(), f, sessionToken(r))
+	if err != nil || a.caller.AgentOf != "" || a.caller.Login == "" {
+		writeRefusal(w, http.StatusForbidden, refusalForbidden, "forbidden")
+		return f, false
+	}
+	return f, true
 }

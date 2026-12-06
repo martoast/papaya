@@ -12,6 +12,7 @@ import (
 
 	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/httpapi"
+	"github.com/martoast/papaya/internal/store"
 	"github.com/martoast/papaya/internal/voice"
 )
 
@@ -124,7 +125,7 @@ func TestVoiceSendsOnlyAConfirmedDraft(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, code)
 	// The phone without its session cookie: not the call's session either.
 	code, _ = f.confirmDraft(rootPhone, "", callID, draftID, text)
-	require.Equal(t, http.StatusForbidden, code)
+	require.Equal(t, http.StatusNotFound, code)
 
 	// Not the exact text: refused, still pending.
 	code, body := f.confirmDraft(rootPhone, phone, callID, draftID, text+" and also the database")
@@ -303,4 +304,38 @@ func TestVoiceReplacementEndsTheFirstCall(t *testing.T) {
 	noFrame(t, wPhone, 300*time.Millisecond, func(fr frame) bool { return fr.Type == "voice.draft" })
 	code, _, _ = f.call(rootTablet, "DELETE", "/api/chat/voice/"+second, nil, tablet)
 	require.Equal(t, http.StatusNoContent, code)
+}
+
+// A call from a device that runs agents (here the machine "box"), as from
+// Alex's MacBook (2026-12-06): it starts and drafts like any call, only that
+// device confirms, and what it sends carries that device's authority, never
+// a person's.
+func TestVoiceCallFromADeviceThatRunsAgents(t *testing.T) {
+	fv := &fakeVoice{}
+	f := newChatFix(t, fixOpts{script: echoAgent(), voice: fv})
+	phone := f.bootstrap()
+	cond := createConductor(t, f, phone)
+	wBox := f.dial(rootBox, dialOpts{})
+
+	code, callID := f.startCall(rootBox, "", cond.ID)
+	require.Equal(t, http.StatusOK, code)
+	call := fv.last()
+	call.events <- voice.Event{Kind: voice.EventDelegate, Delegation: "d1", Text: "check the build"}
+	draftID, text := nextDraft(t, wBox)
+	require.Empty(t, f.runsOf(cond.ID), "a draft started a run")
+
+	// The phone is another device: it cannot act on this call.
+	code, _ = f.confirmDraft(rootPhone, phone, callID, draftID, text)
+	require.Equal(t, http.StatusNotFound, code)
+
+	code, body := f.confirmDraft(rootBox, "", callID, draftID, text)
+	require.Equalf(t, http.StatusOK, code, "%s", body)
+	runs := f.runsOf(cond.ID)
+	require.Len(t, runs, 1)
+	require.Equal(t, agent.OriginVoice, runs[0].Origin)
+	require.NotEqual(t, store.AuthorityPerson, runs[0].Decider.Authority, "a worker device's send never carries a person's authority")
+
+	// A device of another person cannot start a call on this Conductor.
+	code, _ = f.startCall(alicePhone, "", cond.ID)
+	require.NotEqual(t, http.StatusOK, code)
 }
