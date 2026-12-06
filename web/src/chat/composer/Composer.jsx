@@ -985,13 +985,11 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
                         ))}
                       </optgroup>
                     ))
-                  : modelOptions(thread?.model, caps?.models ?? [])
-                      .filter(([v]) => v !== '')
-                      .map(([v, label]) => (
-                        <option key={v} value={v}>
-                          {label}
-                        </option>
-                      ))}
+                  : (groups[0]?.models ?? []).map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.label}
+                      </option>
+                    ))}
               </select>
               {thread?.effort ? <span class="chat-meta">· {label(thread.effort)}</span> : null}
             </label>
