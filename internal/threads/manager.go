@@ -49,6 +49,10 @@ type Config struct {
 	Store store.Store
 	// Adapters knows each agent kind, by kind.
 	Adapters map[string]agent.Adapter
+	// PapayaTools offers every agent the Papaya MCP server
+	// (agent.LaunchOptions.PapayaTools). Set it only when the hub answers
+	// the runner's mcp_call frames with the tools.
+	PapayaTools bool
 	// SwitchCheck, when set, judges a switch of a thread to another agent
 	// and account (switch.go) the way a new thread's agent and account are
 	// judged: it returns the words of a refusal, or "" to allow it.

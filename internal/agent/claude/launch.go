@@ -4,6 +4,7 @@ package claude
 
 import (
 	"crypto/rand"
+	"encoding/json"
 	"fmt"
 
 	"github.com/martoast/papaya/internal/agent"
@@ -126,7 +127,11 @@ func (Adapter) LaunchSpec(t agent.Thread, opt agent.LaunchOptions) (runner.Spec,
 	for _, d := range opt.AddDirs {
 		argv = append(argv, "--add-dir", d)
 	}
+	if opt.PapayaTools {
+		argv = append(argv, papayaToolsArgs(t.ID)...)
+	}
 	env := map[string]string{"CLAUDE_CODE_ENTRYPOINT": "papaya"}
+	agent.PapayaEnv(t, env)
 	if t.Account != "" {
 		env["CLAUDE_CONFIG_DIR"] = t.Account
 	}
@@ -139,6 +144,17 @@ func (Adapter) LaunchSpec(t agent.Thread, opt agent.LaunchOptions) (runner.Spec,
 		UnsetEnv:     unsetEnv,
 		IdleCloseSec: runner.DefaultIdleCloseSec,
 	}, nil
+}
+
+// papayaToolsArgs add the Papaya MCP server (stdio, `papaya-runner mcp`) to
+// the agent's own servers (not --strict-mcp-config: the person's servers
+// stay) and pre-approve its tools: they are Papaya's own and open nothing.
+// The runner replaces the placeholder inside the JSON already escaped.
+func papayaToolsArgs(threadID string) []string {
+	args, _ := json.Marshal(agent.PapayaToolsArgs(threadID))
+	cfg := `{"mcpServers":{"` + agent.PapayaToolsServer + `":{"type":"stdio","command":"` + agent.PapayaToolsCommand +
+		`","args":` + string(args) + `}}}`
+	return []string{"--mcp-config", cfg, "--allowedTools", "mcp__" + agent.PapayaToolsServer}
 }
 
 // NewSession wraps one thread's stream.

@@ -581,7 +581,7 @@ func (b *batch) stagedStart(oc agent.ControlOutcome, line runner.Line) (staged b
 	}
 	err := b.write(kindInit, "", func() error {
 		// Full access is never started for such a kind (Manager.CreateThread).
-		return st.OpenSession(b.a.m.cfg.NewID("o"), agent.LaunchOptions{})
+		return st.OpenSession(b.a.m.cfg.NewID("o"), agent.LaunchOptions{PapayaTools: b.a.m.cfg.PapayaTools})
 	})
 	if err != nil {
 		why := err.Error()

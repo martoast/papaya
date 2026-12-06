@@ -88,7 +88,8 @@ func TestLaunchSpec(t *testing.T) {
 	}
 	want := runner.Spec{
 		Thread: "t_test", Agent: agent.KindCodex, Argv: []string{"codex", "app-server"}, Cwd: "/work/repo",
-		Env:          map[string]string{"CODEX_INTERNAL_ORIGINATOR_OVERRIDE": "Papaya", "CODEX_HOME": "/home/u/.papaya/accounts/a1"},
+		Env: map[string]string{"CODEX_INTERNAL_ORIGINATOR_OVERRIDE": "Papaya", "CODEX_HOME": "/home/u/.papaya/accounts/a1",
+			"PAPAYA_FROM": "t_test", "PAPAYA_THREAD": "t_test"},
 		UnsetEnv:     []string{"TMUX", "TMUX_PANE", "STY", "ZELLIJ", "ZELLIJ_SESSION_NAME", "ZELLIJ_PANE_ID", "OPENAI_API_KEY", "OPENAI_BASE_URL"},
 		IdleCloseSec: runner.DefaultIdleCloseSec,
 	}

@@ -477,6 +477,11 @@ func runDaemon(cfg daemonConfig) error {
 	// Where `papaya-runner mcp` finds this runner, whatever state directory
 	// the runner was started with.
 	envMap["PAPAYA_MCP_SOCK"] = sockPath
+	// The runner's own path, for an agent that starts `papaya-runner mcp`
+	// from a line on its stdin, where no placeholder is replaced (ACP).
+	if exe, err := runnerExecutable(); err == nil {
+		envMap["PAPAYA_RUNNER_EXE"] = exe
+	}
 	runToken, err := randomHex(16)
 	if err != nil {
 		stdinRead.Close()

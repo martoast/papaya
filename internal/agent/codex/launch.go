@@ -6,6 +6,7 @@ package codex
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 
 	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/runner"
@@ -90,6 +91,7 @@ func (Adapter) LaunchSpec(t agent.Thread, opt agent.LaunchOptions) (runner.Spec,
 		return runner.Spec{}, fmt.Errorf("codex: full access for thread %s needs explicit authorization", t.ID)
 	}
 	env := map[string]string{"CODEX_INTERNAL_ORIGINATOR_OVERRIDE": "Papaya"}
+	agent.PapayaEnv(t, env)
 	spec := runner.Spec{
 		Thread:       t.ID,
 		Agent:        agent.KindCodex,
@@ -111,7 +113,37 @@ func (Adapter) LaunchSpec(t agent.Thread, opt agent.LaunchOptions) (runner.Spec,
 	case t.Account != "":
 		env["CODEX_HOME"] = t.Account
 	}
+	if opt.PapayaTools {
+		spec.Argv = append(spec.Argv, papayaToolsArgs(t.ID)...)
+	}
 	return spec, nil
+}
+
+// papayaToolsArgs are the -c overrides that add the Papaya MCP server
+// (stdio, `papaya-runner mcp`), one key each so the person's own servers
+// stay. Codex starts MCP servers with a filtered environment, so the names
+// of the runner's variables are passed on (env_vars: names, never values).
+// Its tools are approved without asking (they are Papaya's own), never run
+// from Code Mode or deferred (a blocking wait must be a plain tool call), and
+// may take as long as wait_for_agent does.
+func papayaToolsArgs(threadID string) []string {
+	key := "mcp_servers." + agent.PapayaToolsServer + "."
+	args, _ := json.Marshal(agent.PapayaToolsArgs(threadID))
+	envVars, _ := json.Marshal(agent.PapayaToolsEnv)
+	vals := []string{
+		key + `command="` + agent.PapayaToolsCommand + `"`,
+		key + "args=" + string(args),
+		key + "env_vars=" + string(envVars),
+		key + `default_tools_approval_mode="approve"`,
+		key + `omit_tools_from=["code_mode","deferred"]`,
+		key + "tool_timeout_sec=" + strconv.Itoa(agent.PapayaToolTimeoutSec),
+		key + "startup_timeout_sec=45",
+	}
+	out := make([]string, 0, 2*len(vals))
+	for _, v := range vals {
+		out = append(out, "-c", v)
+	}
+	return out
 }
 
 // tokenProviderID is the model provider a hub-account thread runs with. Codex

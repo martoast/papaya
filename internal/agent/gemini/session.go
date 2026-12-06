@@ -134,7 +134,11 @@ func (s *session) Initialize(id string, _ agent.LaunchOptions) error {
 }
 
 // OpenSession implements agent.SessionStager (stage 2: session/new or session/resume).
-func (s *session) OpenSession(id string, _ agent.LaunchOptions) error {
+func (s *session) OpenSession(id string, opt agent.LaunchOptions) error {
+	servers := []any{}
+	if opt.PapayaTools {
+		servers = append(servers, papayaToolsServer(s.thread.ID))
+	}
 	if !s.initOK {
 		return fmt.Errorf("gemini: cannot open session before initialize succeeds")
 	}
@@ -146,7 +150,7 @@ func (s *session) OpenSession(id string, _ agent.LaunchOptions) error {
 			"params": map[string]any{
 				"sessionId":  s.known,
 				"cwd":        s.thread.Cwd,
-				"mcpServers": []any{},
+				"mcpServers": servers,
 			},
 		})
 	}
@@ -156,9 +160,28 @@ func (s *session) OpenSession(id string, _ agent.LaunchOptions) error {
 		"method":  "session/new",
 		"params": map[string]any{
 			"cwd":        s.thread.Cwd,
-			"mcpServers": []any{},
+			"mcpServers": servers,
 		},
 	})
+}
+
+// papayaToolsServer is the Papaya MCP server as an ACP stdio server. The
+// session line is written to the agent's stdin, where the runner replaces no
+// placeholder, so the command is a shell that runs the runner by the path
+// the runner puts in the agent's environment (PAPAYA_RUNNER_EXE); the server
+// inherits the rest of that environment (PAPAYA_MCP_TOKEN, _PROC, _SOCK) from
+// the agent. Nothing secret is in the line.
+func papayaToolsServer(threadID string) map[string]any {
+	script := `exec "$PAPAYA_RUNNER_EXE"`
+	for _, a := range agent.PapayaToolsArgs(threadID) {
+		script += " '" + strings.ReplaceAll(a, "'", `'\''`) + "'"
+	}
+	return map[string]any{
+		"name":    agent.PapayaToolsServer,
+		"command": "/bin/sh",
+		"args":    []string{"-c", script},
+		"env":     []any{},
+	}
 }
 
 // resolveACPModel maps a folded base model ID + effort (e.g. "gemini-4-neon", "high")
