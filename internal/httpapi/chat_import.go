@@ -338,8 +338,8 @@ func (s *Server) importNativeSession(w http.ResponseWriter, r *http.Request) {
 		"text":  fmt.Sprintf("Imported %s session from %s · read-only history", req.Agent, canon),
 	})
 	noticeItem := agent.Item{
-		ID:        threadID + ":import:notice",
-		ThreadID:  threadID,
+		ID:       threadID + ":import:notice",
+		ThreadID: threadID,
 		// Imported history sits BEFORE anything the resumed session adds:
 		// the live run's items take positions from the runner's sequence
 		// (1, 2, ...), so imported ones are negative (-N-1 .. -1).

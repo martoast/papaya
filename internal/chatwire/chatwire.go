@@ -369,7 +369,9 @@ func Open(o Options) (*Chat, error) {
 				agent.KindGemini: acct.Gemini.Refresh,
 			},
 			machine: func(key string) string { return c.MachineState(key).Name },
-			pooled:  c.PooledAccounts,
+			// A closure, like machine: c is assigned below (NewChat), and a
+			// method value taken now would bind the nil *Chat.
+			pooled: func(owner string) bool { return c.PooledAccounts(owner) },
 		}
 	}
 	m := threads.New(threads.Config{

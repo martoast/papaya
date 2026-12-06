@@ -1142,6 +1142,9 @@ func (c *Chat) SwitchCheck(_ context.Context, _ agent.Caller, t agent.Thread, ki
 // reviews/team-mode-requirements.md, "pooled provider access"). A member's
 // chat runs on its machine's own sign-in.
 func (c *Chat) PooledAccounts(owner string) bool {
+	if c == nil {
+		return false
+	}
 	s := c.srv.Load()
 	if s == nil || owner == "" {
 		return false
