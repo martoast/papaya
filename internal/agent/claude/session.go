@@ -37,6 +37,10 @@ type session struct {
 	steers       map[string]bool   // steer uuids sent and not yet started
 	lastText     *agent.Item       // newest assistant text item of the turn
 	phaseSent    bool
+	// the context the agent's newest model call of its own carried, and
+	// that call's model: reported at the turn's end (rotation reads it)
+	ctxTokens int
+	ctxModel  string
 
 	// Turns the agent begins by itself (docs/chat/progress/agent-turns.md).
 	// The agent runs a turn of its own after one of its background tasks
@@ -138,6 +142,10 @@ type wireLine struct {
 	Result          string          `json:"result"`
 	Usage           json.RawMessage `json:"usage"`
 	Errors          []string        `json:"errors"`
+	// per model: only the context window is read
+	ModelUsage map[string]struct {
+		ContextWindow int `json:"contextWindow"`
+	} `json:"modelUsage"`
 
 	// result of a turn the agent began by itself: {"kind": ...}; kept raw so
 	// that a line with another shape here is still read
@@ -160,7 +168,22 @@ type wireLine struct {
 type wireMessage struct {
 	ID      string          `json:"id"`
 	Role    string          `json:"role"`
+	Model   string          `json:"model"`
 	Content json.RawMessage `json:"content"`
+	Usage   *wireUsage      `json:"usage"`
+}
+
+// wireUsage is one model call's token use; its input and cache counts
+// together are the context the call carried.
+type wireUsage struct {
+	InputTokens              int `json:"input_tokens"`
+	CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
+	CacheReadInputTokens     int `json:"cache_read_input_tokens"`
+	OutputTokens             int `json:"output_tokens"`
+}
+
+func (u wireUsage) context() int {
+	return u.InputTokens + u.CacheCreationInputTokens + u.CacheReadInputTokens + u.OutputTokens
 }
 
 type wireBlock struct {
@@ -720,6 +743,11 @@ func (s *session) applyAssistant(line runner.Line, m wireLine) []agent.Update {
 	var msg wireMessage
 	if json.Unmarshal(m.Message, &msg) != nil {
 		return nil
+	}
+	if msg.Usage != nil && m.ParentToolUseID == "" {
+		if n := msg.Usage.context(); n > 0 {
+			s.ctxTokens, s.ctxModel = n, msg.Model
+		}
 	}
 	var blocks []wireBlock
 	if json.Unmarshal(msg.Content, &blocks) != nil {
@@ -1288,6 +1316,9 @@ func (s *session) applyResult(line runner.Line, m wireLine) []agent.Update {
 		out = append(out, itemUpdate(s.lastText))
 	}
 	end.Self = s.turnSelf
+	if d := s.contextDelta(m); d != nil {
+		out = append(out, agent.Update{Thread: d})
+	}
 	out = append(out, agent.Update{TurnEnd: end})
 	queued := s.queued
 	s.endTurn()
@@ -1296,6 +1327,26 @@ func (s *session) applyResult(line runner.Line, m wireLine) []agent.Update {
 		s.turnUUID, s.turnOpen = queued, true
 	}
 	return out
+}
+
+// contextDelta is the context the turn left, and the window of the model
+// that carried it (from the result's modelUsage), or nil if unknown.
+func (s *session) contextDelta(m wireLine) *agent.ThreadDelta {
+	if s.ctxTokens <= 0 {
+		return nil
+	}
+	tokens := s.ctxTokens
+	d := &agent.ThreadDelta{ContextTokens: &tokens}
+	window := m.ModelUsage[s.ctxModel].ContextWindow
+	if window <= 0 && len(m.ModelUsage) == 1 {
+		for _, u := range m.ModelUsage {
+			window = u.ContextWindow
+		}
+	}
+	if window > 0 {
+		d.ContextWindow = &window
+	}
+	return d
 }
 
 func (s *session) endTurn() {

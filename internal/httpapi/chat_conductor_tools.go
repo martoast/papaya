@@ -91,8 +91,10 @@ func (c *Chat) ConductorSeed(ctx context.Context, t agent.Thread) string {
 
 // ---- watch_agent ----
 
+// watchTick is how often a watch looks (a variable for tests).
+var watchTick = 2 * time.Second
+
 const (
-	watchTick     = 2 * time.Second
 	watchLifetime = 24 * time.Hour
 	maxWatches    = 16
 	// watchAnswerRunes caps the answer a notice quotes.

@@ -80,7 +80,7 @@ type batch struct {
 
 	// A switch of agent made in this batch (switch.go): the session left,
 	// and for a resumed session the last run it had seen.
-	switchFrom  *agent.NativeSession
+	switchFrom *agent.NativeSession
 	// rotation: the switch is the Conductor's rotation to a fresh session
 	// of the same agent (rotate.go); its handoff begins with the seed.
 	rotation    bool

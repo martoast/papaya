@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"unicode/utf8"
 )
 
 // Ledger is the Conductor's own small, structured memory, kept by the hub
@@ -50,24 +51,44 @@ func (l Ledger) norm() Ledger {
 	return l
 }
 
+// Entry limits, in characters. Too long is refused, never cut: the
+// Conductor would not know what it lost.
+const (
+	maxEntryRunes = 1000
+	maxAliasRunes = 100
+)
+
 // Encode checks l and returns what is stored: entries trimmed, empty ones
 // dropped, at most MaxLedgerBytes.
 func (l Ledger) Encode() (string, error) {
-	clean := func(in []string) []string {
+	clean := func(what string, in []string) ([]string, error) {
 		out := []string{}
 		for _, s := range in {
-			if s = strings.TrimSpace(clip(s, 1000)); s != "" {
+			s = strings.TrimSpace(s)
+			if utf8.RuneCountInString(s) > maxEntryRunes {
+				return nil, fmt.Errorf("one of the %s is over %d characters: shorten it", what, maxEntryRunes)
+			}
+			if s != "" {
 				out = append(out, s)
 			}
 		}
-		return out
+		return out, nil
 	}
-	l.Intents, l.Standing = clean(l.Intents), clean(l.Standing)
+	var err error
+	if l.Intents, err = clean("intents", l.Intents); err != nil {
+		return "", err
+	}
+	if l.Standing, err = clean("standing instructions", l.Standing); err != nil {
+		return "", err
+	}
 	al := map[string]string{}
 	for k, v := range l.Aliases {
-		k, v = strings.TrimSpace(clip(k, 100)), strings.TrimSpace(clip(v, 100))
+		k, v = strings.TrimSpace(k), strings.TrimSpace(v)
 		if k == "" || v == "" {
 			return "", errors.New("an alias needs both a name and the agent it means")
+		}
+		if utf8.RuneCountInString(k) > maxAliasRunes || utf8.RuneCountInString(v) > maxAliasRunes {
+			return "", fmt.Errorf("an alias is over %d characters", maxAliasRunes)
 		}
 		al[k] = v
 	}

@@ -1,6 +1,8 @@
 package httpapi
 
 import (
+	"time"
+
 	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/setup"
 )
@@ -124,3 +126,6 @@ func SetBeforeServe(c *Chat, f func()) { c.beforeServe = f }
 func SetServeHandoff(c *Chat, before, during func(n int)) {
 	c.beforeServeHandoff, c.duringServeHandoff = before, during
 }
+
+// SetWatchTick sets how often watch_agent looks; set it before any watch.
+func SetWatchTick(d time.Duration) { watchTick = d }

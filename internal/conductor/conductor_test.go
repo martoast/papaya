@@ -149,4 +149,7 @@ func TestLedger(t *testing.T) {
 	if _, err := (Ledger{Aliases: map[string]string{"x": " "}}).Encode(); err == nil {
 		t.Error("an alias with no agent accepted")
 	}
+	if _, err := (Ledger{Standing: []string{strings.Repeat("é", 1001)}}).Encode(); err == nil || !strings.Contains(err.Error(), "shorten") {
+		t.Errorf("an overlong entry: %v", err)
+	}
 }

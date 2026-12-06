@@ -95,15 +95,8 @@ func (v *voiceCalls) get(id string) *voiceCall {
 	return v.byID[id]
 }
 
-// isConductor reports whether t is a Conductor chat. Until the conductor
-// flag lands (conductor-core), a chat named "Conductor" is one.
-var isConductor = func(t agent.Thread) bool {
-	return strings.EqualFold(strings.TrimSpace(t.Name), "conductor")
-}
-
-// ConductorOverview, when set, gives the Conductor's overview of its owner's
-// sessions and a version (conductor-core). Without it the hub lists them.
-var ConductorOverview func(ctx context.Context, owner string, since int64) (text string, version int64, err error)
+// isConductor reports whether t is a Conductor chat (the conductor flag).
+func isConductor(t agent.Thread) bool { return t.Conductor }
 
 func (s *Server) startVoice(w http.ResponseWriter, r *http.Request) {
 	c := s.chat
@@ -198,8 +191,8 @@ func (s *Server) voiceState(vc *voiceCall, state, reason string) {
 
 // voiceOverview is what the voice model knows of the owner's sessions.
 func (s *Server) voiceOverview(ctx context.Context, me agent.Thread) string {
-	if ConductorOverview != nil {
-		if text, _, err := ConductorOverview(ctx, me.Owner, 0); err == nil && text != "" {
+	if me.Conductor {
+		if text, _ := s.chat.Overview(ctx, me.Owner); text != "" {
 			return "Overview of the person's sessions now:\n" + text
 		}
 	}

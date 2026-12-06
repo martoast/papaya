@@ -1024,6 +1024,8 @@ type harness struct {
 	// alone); switchCheck is its Config.SwitchCheck.
 	adapters    map[string]agent.Adapter
 	switchCheck func(context.Context, agent.Caller, agent.Thread, string, string) string
+	// rotationSeed is the manager's Config.RotationSeed (nil: none).
+	rotationSeed func(context.Context, agent.Thread) string
 }
 
 func newHarness(t *testing.T) *harness {
@@ -1055,6 +1057,7 @@ func (h *harness) newManager() *Manager {
 		IdleCloseAfter: h.idleClose,
 		Machine:        h.machine,
 		Credentials:    h.creds,
+		RotationSeed:   h.rotationSeed,
 	})
 	h.t.Cleanup(m.Close)
 	return m
