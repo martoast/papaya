@@ -165,8 +165,18 @@ func (Adapter) LaunchSpec(t agent.Thread, opt agent.LaunchOptions) (runner.Spec,
 // The runner replaces the placeholder inside the JSON already escaped.
 func papayaToolsArgs(threadID string) []string {
 	args, _ := json.Marshal(agent.PapayaToolsArgs(threadID))
+	// The bridge's per-process credentials are passed by NAME: Claude
+	// expands ${VAR} from its own environment when it starts the server, so
+	// no value is ever in argv. Needed because some entrypoints (local-agent,
+	// which hub accounts use) start stdio servers with a minimal environment
+	// that drops everything else.
+	env := map[string]string{}
+	for _, k := range agent.PapayaToolsEnv {
+		env[k] = "${" + k + "}"
+	}
+	envJSON, _ := json.Marshal(env)
 	cfg := `{"mcpServers":{"` + agent.PapayaToolsServer + `":{"type":"stdio","command":"` + agent.PapayaToolsCommand +
-		`","args":` + string(args) + `}}}`
+		`","args":` + string(args) + `,"env":` + string(envJSON) + `}}}`
 	return []string{"--mcp-config", cfg, "--allowedTools", "mcp__" + agent.PapayaToolsServer}
 }
 
