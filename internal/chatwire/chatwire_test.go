@@ -17,9 +17,12 @@ import (
 
 	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/agent/claude"
+	"github.com/martoast/papaya/internal/httpapi"
 	"github.com/martoast/papaya/internal/runner"
+	"github.com/martoast/papaya/internal/setup"
 	"github.com/martoast/papaya/internal/sshx"
 	"github.com/martoast/papaya/internal/store"
+	"github.com/martoast/papaya/internal/tsnode"
 )
 
 // spyDialer records every connection asked of it and refuses them all.
@@ -156,54 +159,80 @@ func TestAttachmentsLeaveNoTraceWhileOff(t *testing.T) {
 // Main crash-looped on 049n (2026-12-06): the credential service was wired
 // with a method value of the *httpapi.Chat taken before NewChat assigned it,
 // so the first hub-account credential panicked on a nil receiver. This goes
-// through the real Open with accounts on and calls the service exactly as the
-// manager does, for an admin's and a member's thread.
+// through the real Open with accounts on, attaches a real server (admin and a
+// team member) as the hub does, and asks the wired service: the admin gets
+// the pooled accounts, the member does not. A nil-bound check answers false
+// for the admin, or panics, and fails here (Neon's review of 9b111af).
 func TestTheWiredCredentialsAnswerWithoutAPanic(t *testing.T) {
 	dir := t.TempDir()
 	require.NoError(t, os.Chmod(dir, 0o700))
 	w, err := Open(Options{StateDir: dir, Accounts: true, Codex: true, Gemini: true})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = w.Close() })
-	require.NotNil(t, w.creds, "accounts on: the manager gets a credential service")
 	hc, ok := w.creds.(hubCreds)
-	require.True(t, ok)
+	require.True(t, ok, "accounts on: the manager gets the hub's credential service")
 	require.NotNil(t, hc.pooled)
-	for _, owner := range []string{"", "alex@example.com", "member@example.com"} {
-		require.NotPanics(t, func() { _ = hc.pooled(owner) }, owner)
-		th := agent.Thread{ID: "t_wire", Owner: owner, Agent: agent.KindClaude, Account: agent.HubAccountPrefix + "acct_missing", Machine: "node:x"}
-		require.NotPanics(t, func() { _, _, _ = w.creds.Token(context.Background(), th, "p1") }, owner)
-	}
+
+	settings, err := setup.Open(filepath.Join(dir, "settings.json"))
+	require.NoError(t, err)
+	const admin, member = "alex@example.com", "member@example.com"
+	require.NoError(t, settings.Update(func(s *setup.Settings) {
+		s.Machines = []setup.Machine{{Name: "box", User: "dev", Ready: true}}
+	}))
+	isAdmin := func(l string) bool { return l == admin }
+	require.NoError(t, settings.SetTeam([]setup.Member{{Login: member, Machines: []string{"box"}}}, isAdmin))
+	auth := tsnode.NewAuth(nil, map[string]bool{admin: true}, nil)
+	auth.SetMembers(settings.MemberOf)
+	api := httpapi.New(nil, auth, nil, nil, httpapi.Options{Hostname: "papaya", DefaultSSHUser: "dev"})
+	api.EnableSetup(httpapi.SetupDeps{Store: settings, PublicKey: "ssh-ed25519 AAAAtest papaya"})
+	api.EnableChat(w.Chat)
+
+	require.True(t, hc.pooled(admin), "the admin's chats run on the hub's accounts")
+	require.False(t, hc.pooled(member), "a member's never do")
+	require.False(t, hc.pooled(""), "nor an unknown owner's")
+	th := agent.Thread{ID: "t_wire", Owner: member, Agent: agent.KindClaude, Account: agent.HubAccountPrefix + "acct_x", Machine: "box"}
+	require.NotPanics(t, func() { _, _, _ = w.creds.Token(context.Background(), th, "p1") })
 }
 
-// The *httpapi.Chat (c) in Open is assigned only after everything that holds
-// it is wired. Any method value of it taken before then (c.Method rather than
-// a closure calling c.Method) binds the nil receiver and crashes at first use,
-// as PooledAccounts did on main (049n). Only calls and closures may use c.
-func TestOpenTakesNoMethodValueOfTheUnassignedChat(t *testing.T) {
+// The *httpapi.Chat (c) in Open is nil until NewChat assigns it. Before that
+// statement c may appear only inside a closure (which runs later): a method
+// value (c.Method), a call, or c passed to anything binds or uses the nil
+// pointer, as PooledAccounts did on main (049n).
+func TestOpenUsesTheUnassignedChatOnlyInClosures(t *testing.T) {
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, "chatwire.go", nil, 0)
 	require.NoError(t, err)
-	called := map[ast.Expr]bool{}
-	ast.Inspect(f, func(n ast.Node) bool {
-		if call, ok := n.(*ast.CallExpr); ok {
-			called[call.Fun] = true
-		}
-		return true
-	})
+	var open *ast.FuncDecl
 	for _, d := range f.Decls {
-		fn, ok := d.(*ast.FuncDecl)
-		if !ok || fn.Name.Name != "Open" {
-			continue
+		if fn, ok := d.(*ast.FuncDecl); ok && fn.Name.Name == "Open" && fn.Recv == nil {
+			open = fn
 		}
-		ast.Inspect(fn.Body, func(n ast.Node) bool {
-			sel, ok := n.(*ast.SelectorExpr)
-			if !ok || called[sel] {
-				return true
+	}
+	require.NotNil(t, open)
+	assigned := false
+	for _, st := range open.Body.List {
+		if as, ok := st.(*ast.AssignStmt); ok && as.Tok == token.ASSIGN && len(as.Lhs) == 1 {
+			if id, ok := as.Lhs[0].(*ast.Ident); ok && id.Name == "c" {
+				assigned = true
+				break
 			}
-			if id, ok := sel.X.(*ast.Ident); ok && id.Name == "c" && ast.IsExported(sel.Sel.Name) {
-				t.Errorf("%s: method value c.%s binds the unassigned *httpapi.Chat; wrap it in a closure", fset.Position(sel.Pos()), sel.Sel.Name)
+		}
+		if ds, ok := st.(*ast.DeclStmt); ok {
+			if gd, ok := ds.Decl.(*ast.GenDecl); ok && gd.Tok == token.VAR {
+				if vs, ok := gd.Specs[0].(*ast.ValueSpec); ok && len(vs.Names) == 1 && vs.Names[0].Name == "c" {
+					continue // var c *httpapi.Chat
+				}
+			}
+		}
+		ast.Inspect(st, func(n ast.Node) bool {
+			if _, ok := n.(*ast.FuncLit); ok {
+				return false // runs later, after c is assigned
+			}
+			if id, ok := n.(*ast.Ident); ok && id.Name == "c" && id.Obj != nil && id.Obj.Kind == ast.Var {
+				t.Errorf("%s: c used outside a closure before NewChat assigns it", fset.Position(id.Pos()))
 			}
 			return true
 		})
 	}
+	require.True(t, assigned, "Open assigns c = httpapi.NewChat(...)")
 }
