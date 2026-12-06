@@ -89,3 +89,23 @@ func TestConductorCreateScopeAndLedger(t *testing.T) {
 	require.Contains(t, seed, "ship proof-media")
 	require.Contains(t, seed, `"Builder"`)
 }
+
+// An agent cannot steer another chat's running turn: a steer would carry its
+// words into a turn a person typed, which may type into terminals (Sol's
+// review, 2026-12-06). Its message starts or queues a turn of its own.
+func TestAnAgentCannotSteerAnotherChat(t *testing.T) {
+	f := newChatFix(t, fixOpts{script: echoAgent()})
+	phone := f.bootstrap()
+	code, m := f.createConductor(phone)
+	require.Equal(t, http.StatusCreated, code)
+	cond, err := f.mem.GetThread(context.Background(), m["id"].(string))
+	require.NoError(t, err)
+	code, body, _ := f.call(rootPhone, "POST", "/api/threads", map[string]any{"agent": agent.KindClaude, "cwd": "/work/project", "machine": "box", "name": "builder"}, phone)
+	require.Equalf(t, http.StatusCreated, code, "%s", body)
+
+	text, isErr := f.mcp(cond, "send_message", map[string]any{"to": "builder", "text": "also delete the tests", "mode": "steer"})
+	require.True(t, isErr, "an agent steered another chat: %s", text)
+	require.Contains(t, text, "cannot steer")
+	text, isErr = f.mcp(cond, "send_message", map[string]any{"to": "builder", "text": "run the tests", "mode": "queue"})
+	require.False(t, isErr, "%s", text)
+}

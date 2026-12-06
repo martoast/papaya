@@ -420,6 +420,8 @@ func (b peerBackend) Send(ctx context.Context, me agent.Thread, to, text, mode s
 // them.
 var errTurnNoTab = errors.New("only a turn a person started by typing can type into terminal tabs (not one started by a voice call or by another agent); send it to a chat instead")
 
+var errAgentNoSteer = errors.New("an agent cannot steer another chat's running turn; send with mode auto or queue, and it runs as its own turn")
+
 // tabTypingBlocked reports whether me's current turn may not type into a
 // terminal tab. When the turn cannot be read it says blocked (fail closed).
 func (b peerBackend) tabTypingBlocked(ctx context.Context, me agent.Thread) bool {
@@ -451,6 +453,14 @@ func (b peerBackend) deliver(ctx context.Context, caller agent.Caller, tg target
 	t := *tg.chat
 	if t.ID == caller.AgentOf {
 		return peers.Delivery{}, errors.New("that is this chat itself")
+	}
+	if mode == agent.SendSteer {
+		// A steer joins the running turn, which a person may have typed:
+		// it would carry the agent's words (perhaps from a voice call, hops
+		// back) into a turn allowed to type into terminals. An agent's
+		// message always starts or queues a turn of its own (Sol's review,
+		// 2026-12-06).
+		return peers.Delivery{}, errAgentNoSteer
 	}
 	wasActive := t.ActiveRunID != ""
 	sendMode := mode
