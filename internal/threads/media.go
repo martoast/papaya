@@ -14,9 +14,9 @@ import (
 // shows it, after everything the agent has produced so far.
 
 type mediaMsg struct {
-	m     agent.Media
+	m      agent.Media
 	itemID string
-	reply chan error
+	reply  chan error
 }
 
 // ErrNoProcess refuses media from a thread whose agent is not running.

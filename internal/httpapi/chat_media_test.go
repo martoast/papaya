@@ -238,11 +238,11 @@ func TestShareFile(t *testing.T) {
 	require.Contains(t, text, `"kind": "video"`)
 
 	for path, want := range map[string]string{
-		"/tmp/page.png":  "only PNG, JPEG, GIF and MP4",
-		"/tmp/huge.mp4":  "larger than 50 MB",
-		"/tmp/gone.png":  "no such file",
-		"relative.png":   "absolute",
-		"/tmp/../x.png":  "absolute",
+		"/tmp/page.png": "only PNG, JPEG, GIF and MP4",
+		"/tmp/huge.mp4": "larger than 50 MB",
+		"/tmp/gone.png": "no such file",
+		"relative.png":  "absolute",
+		"/tmp/../x.png": "absolute",
 	} {
 		text, isErr := f.shareCall(th, map[string]any{"path": path})
 		require.Truef(t, isErr, "%s accepted", path)

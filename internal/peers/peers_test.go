@@ -13,8 +13,8 @@ import (
 
 type fakeBackend struct {
 	shared []string
-	sent []string
-	wait time.Duration
+	sent   []string
+	wait   time.Duration
 }
 
 func (f *fakeBackend) List(context.Context, agent.Thread) ([]Agent, error) {

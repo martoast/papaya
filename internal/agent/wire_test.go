@@ -193,7 +193,7 @@ func checkFixture(raw []byte) []string {
 		return []string{"no frames"}
 	}
 	itemTypes := map[string]bool{}
-	for _, it := range []string{ItemUserMessage, ItemAssistantMessage, ItemReasoning, ItemCommand, ItemFileChange, ItemFileRead, ItemSearch, ItemWeb, ItemTool, ItemTodoList, ItemPlan, ItemSubagent, ItemApproval, ItemQuestion, ItemNotice, ItemError, ItemCompaction, ItemHandoff, ItemCheckpoint, ItemInterrupt} {
+	for _, it := range []string{ItemUserMessage, ItemAssistantMessage, ItemReasoning, ItemCommand, ItemFileChange, ItemFileRead, ItemSearch, ItemWeb, ItemTool, ItemTodoList, ItemPlan, ItemSubagent, ItemApproval, ItemQuestion, ItemNotice, ItemError, ItemCompaction, ItemHandoff, ItemMedia, ItemCheckpoint, ItemInterrupt} {
 		itemTypes[it] = true
 	}
 	checkItem := func(i int, it Item) {

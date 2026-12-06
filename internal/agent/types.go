@@ -531,8 +531,8 @@ type Tool struct {
 	Images []AttachmentRef `json:"images,omitempty"` // cut out of the result (media ids, GET /api/media/{id})
 	// ImagesOmitted counts images of the result that were not kept (too
 	// large, too many, or not a picture type Papaya shows).
-	ImagesOmitted int `json:"imagesOmitted,omitempty"`
-	Failed bool            `json:"failed,omitempty"`
+	ImagesOmitted int  `json:"imagesOmitted,omitempty"`
+	Failed        bool `json:"failed,omitempty"`
 }
 
 type TodoStep struct {
