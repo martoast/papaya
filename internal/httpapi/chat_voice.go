@@ -38,6 +38,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -132,9 +133,67 @@ type voiceCalls struct {
 	mu       sync.Mutex
 	byID     map[string]*voiceCall
 	byThread map[string]*voiceCall
+	starting map[voiceSlot]bool        // Conductors with a start at the provider now
+	tokless  map[voiceSlot][]time.Time // recent starts without a session, per Conductor
 }
 
-var calls = &voiceCalls{byID: map[string]*voiceCall{}, byThread: map[string]*voiceCall{}}
+var calls = &voiceCalls{byID: map[string]*voiceCall{}, byThread: map[string]*voiceCall{},
+	starting: map[voiceSlot]bool{}, tokless: map[voiceSlot][]time.Time{}}
+
+// voiceSlot is one hub's Conductor chat (calls is process-wide).
+type voiceSlot struct {
+	c      *Chat
+	thread string
+}
+
+// voiceToklessPerHour is how many calls one Conductor (one per owner) may
+// take in an hour from
+// devices with no person session (devices that run agents): an agent there
+// could otherwise start call after call on the provider's bill (Sol's
+// review of 271f8e9).
+const voiceToklessPerHour = 6
+
+var (
+	errCallStarting     = errors.New("a call to this Conductor is already starting; try again in a moment")
+	errSessionCallLive  = errors.New("a call from one of your enrolled devices is in progress; end it there first")
+	errTooManyVoiceCall = errors.New("too many calls from this device in the last hour; try again later or call from your phone")
+)
+
+// reserve takes thread's one start slot before the provider is contacted, so
+// concurrent starts cannot each open a provider session. A start without a
+// session (tokless) also may not replace a call opened with one, and counts
+// against voiceToklessPerHour. release gives the slot back.
+func (v *voiceCalls) reserve(slot voiceSlot, thread string, tokless bool, now time.Time) (status int, err error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.starting[slot] {
+		return http.StatusConflict, errCallStarting
+	}
+	if tokless {
+		if prev := v.byThread[thread]; prev != nil && len(prev.token) > 0 && !prev.dead.Load() {
+			return http.StatusConflict, errSessionCallLive
+		}
+		recent := v.tokless[slot][:0]
+		for _, at := range v.tokless[slot] {
+			if now.Sub(at) < time.Hour {
+				recent = append(recent, at)
+			}
+		}
+		if len(recent) >= voiceToklessPerHour {
+			v.tokless[slot] = recent
+			return http.StatusTooManyRequests, errTooManyVoiceCall
+		}
+		v.tokless[slot] = append(recent, now)
+	}
+	v.starting[slot] = true
+	return 0, nil
+}
+
+func (v *voiceCalls) release(slot voiceSlot) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	delete(v.starting, slot)
+}
 
 func (v *voiceCalls) add(vc *voiceCall) (prev *voiceCall) {
 	v.mu.Lock()
@@ -336,6 +395,12 @@ func (s *Server) startVoice(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "voice calls go to your Conductor chat only")
 		return
 	}
+	slot := voiceSlot{c, t.ID}
+	if status, err := calls.reserve(slot, t.ID, len(token) == 0, time.Now()); err != nil {
+		writeError(w, status, err.Error())
+		return
+	}
+	defer calls.release(slot)
 	overview := s.voiceStatus(r.Context(), t)
 	sctx, scancel := context.WithTimeout(r.Context(), 40*time.Second)
 	defer scancel()

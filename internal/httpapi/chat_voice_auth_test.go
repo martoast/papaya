@@ -339,3 +339,38 @@ func TestVoiceCallFromADeviceThatRunsAgents(t *testing.T) {
 	code, _ = f.startCall(alicePhone, "", cond.ID)
 	require.NotEqual(t, http.StatusOK, code)
 }
+
+// Sol's review of 271f8e9: a call from a device with no person session never
+// replaces one opened on an enrolled device, and such calls are rate limited
+// before the provider is contacted.
+func TestWorkerCallsCannotEvictAndAreRateLimited(t *testing.T) {
+	fv := &fakeVoice{}
+	f := newChatFix(t, fixOpts{script: echoAgent(), voice: fv})
+	phone := f.bootstrap()
+	cond := createConductor(t, f, phone)
+
+	code, phoneCall := f.startCall(rootPhone, phone, cond.ID)
+	require.Equal(t, http.StatusOK, code)
+	code, _ = f.startCall(rootBox, "", cond.ID)
+	require.Equal(t, http.StatusConflict, code, "a worker call replaced the phone's call")
+	require.False(t, fv.last().hasEnded(), "the phone's call was ended")
+	before := len(fv.calls)
+
+	code, _, _ = f.call(rootPhone, "DELETE", "/api/chat/voice/"+phoneCall, nil, phone)
+	require.Equal(t, http.StatusNoContent, code)
+	ok := 0
+	const perHour = 6 // voiceToklessPerHour
+	for range perHour + 2 {
+		c, _ := f.startCall(rootBox, "", cond.ID)
+		if c == http.StatusOK {
+			ok++
+		} else {
+			require.Equal(t, http.StatusTooManyRequests, c)
+		}
+	}
+	require.Equal(t, perHour, ok)
+	fv.mu.Lock()
+	n := len(fv.calls)
+	fv.mu.Unlock()
+	require.Equal(t, before+ok, n, "a refused start still reached the provider")
+}
