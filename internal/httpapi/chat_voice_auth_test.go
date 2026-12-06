@@ -1,6 +1,7 @@
 package httpapi_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -403,4 +404,35 @@ func TestWorkerCallsCannotEvictAndAreRateLimited(t *testing.T) {
 	n := len(fv.calls)
 	fv.mu.Unlock()
 	require.Equal(t, before+ok, n, "a refused start still reached the provider")
+}
+
+// Alex, 2026-12-06: "set it all up for me". A device that runs no agents (a
+// phone, not enrolled) calls with no setup at all; a Papaya machine still
+// needs calls turned on, which the hub host's operator can do
+// (papaya voice-calls on) as well as an enrolled device.
+func TestCallsNeedNoSetupOffMachinesAndTheOperatorTurnsMachinesOn(t *testing.T) {
+	fv := &fakeVoice{}
+	f := newChatFix(t, fixOpts{script: echoAgent(), voice: fv})
+	phone := f.bootstrap()
+	cond := createConductor(t, f, phone)
+
+	code, _ := f.startCall(rootTablet, "", cond.ID)
+	require.Equal(t, http.StatusOK, code, "a phone that runs no agents was refused a call")
+
+	code, _ = f.startCall(rootBox, "", cond.ID)
+	require.Equal(t, http.StatusForbidden, code, "a machine called before calls were turned on")
+
+	op := f.operatorServer()
+	put := func(body map[string]any) int {
+		b, _ := json.Marshal(body)
+		req, _ := http.NewRequest("PUT", op.URL+"/operator/voice/devices", bytes.NewReader(b))
+		res, err := op.Client().Do(req)
+		require.NoError(t, err)
+		res.Body.Close()
+		return res.StatusCode
+	}
+	require.Equal(t, http.StatusNotFound, put(map[string]any{"login": root, "machine": "nowhere", "on": true}))
+	require.Equal(t, http.StatusNoContent, put(map[string]any{"login": root, "machine": "box", "on": true}))
+	code, _ = f.startCall(rootBox, "", cond.ID)
+	require.Equal(t, http.StatusOK, code)
 }

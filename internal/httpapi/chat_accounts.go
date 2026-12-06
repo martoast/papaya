@@ -812,6 +812,7 @@ func (s *Server) OperatorHandler() http.Handler {
 	opFacts := connFacts{login: "operator", node: "operator", operator: true}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /operator/accounts", s.listAccounts)
+	mux.HandleFunc("PUT /operator/voice/devices", s.operatorVoiceDevice)
 	mux.HandleFunc("POST /operator/accounts/signin", func(w http.ResponseWriter, r *http.Request) {
 		o, ok := s.accountsOn(w)
 		if !ok {

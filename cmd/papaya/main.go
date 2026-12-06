@@ -49,6 +49,9 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "chat-thread" {
 		os.Exit(threadCommand(os.Args[2:], os.Stdout, os.Stderr))
 	}
+	if len(os.Args) > 1 && os.Args[1] == "voice-calls" {
+		os.Exit(voiceCallsCommand(os.Args[2:], os.Stdout, os.Stderr))
+	}
 	if len(os.Args) > 1 && os.Args[1] == "accounts" {
 		os.Exit(accountsCommand(os.Args[2:], os.Stdout, os.Stderr))
 	}

@@ -279,7 +279,7 @@ func (s *Server) voiceAllowedLocked(vc *voiceCall, final bool) bool {
 		// opened without (a device that runs agents) needs only its owner
 		// to still be allowed in.
 		if err == nil && a.caller.AgentOf == "" && a.caller.Login == vc.owner &&
-			((len(vc.token) == 0 && s.voiceOnDevice(vc.owner, vc.facts.node)) || (len(vc.token) > 0 && a.caller.MayApprove(now))) {
+			((len(vc.token) == 0 && s.voiceMayCall(ctx, vc.owner, vc.facts)) || (len(vc.token) > 0 && a.caller.MayApprove(now))) {
 			t, err := c.opts.Store.GetThread(ctx, vc.threadID)
 			if err == nil && t.Owner == vc.owner && isConductor(t) && t.DeletingAt == 0 {
 				vc.authOK, vc.expires = true, a.caller.SessionExpiresAt
@@ -383,7 +383,10 @@ func (s *Server) startVoice(w http.ResponseWriter, r *http.Request) {
 		// cookie): a call bound to the device, allowed only where the person
 		// turned calls on from an enrolled device.
 		token = nil
-		if !s.voiceOnDevice(f.login, f.node) {
+		c.readGate(f.login)
+		may := s.voiceMayCall(r.Context(), f.login, f)
+		c.gate.RUnlock()
+		if !may {
 			writeRefusal(w, http.StatusForbidden, refusalVoiceOff, errVoiceOff)
 			return
 		}
@@ -887,8 +890,25 @@ func (s *Server) voiceDevice(w http.ResponseWriter, r *http.Request) (connFacts,
 
 const (
 	refusalVoiceOff = "voice_off"
-	errVoiceOff     = "Conductor calls are off on this computer, because it runs agents. Turn them on from your phone: Devices, Conductor calls."
+	errVoiceOff     = "Conductor calls are off on this computer, because it runs agents. Ask Henry to turn them on (papaya voice-calls on), or switch them on in Devices from an enrolled device."
 )
+
+// voiceMayCall reports whether login may hold a call without a person
+// session on device f: always on a device that runs no agents (a phone, a
+// laptop that is not a Papaya machine: nothing there can press its buttons
+// for the person), and on a machine only where calls were turned on (Alex,
+// 2026-12-06: "set it all up for me"; his phone was refused for not being
+// enrolled). The caller holds the gate's read side; nothing here dials.
+func (s *Server) voiceMayCall(ctx context.Context, login string, f connFacts) bool {
+	if f.node == "" {
+		return false
+	}
+	incomplete, worker := s.machineStanding(ctx, f, true)
+	if !worker && !incomplete {
+		return true
+	}
+	return s.voiceOnDevice(login, f.node)
+}
 
 // voiceOnDevice reports whether login turned Conductor calls on for node.
 func (s *Server) voiceOnDevice(login, node string) bool {
@@ -948,6 +968,7 @@ func (s *Server) setVoiceDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	nodeID := r.PathValue("nodeId")
 	known := false
+	c := s.chat
 	for _, m := range st.MachineIDs() {
 		if m.NodeID == nodeID && !m.NotTailnet {
 			known = true
@@ -957,7 +978,6 @@ func (s *Server) setVoiceDevice(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, http.StatusNotFound, refusalForbidden, "no such computer")
 		return
 	}
-	c := s.chat
 	s.identifyFirst(r.Context())
 	c.writeGate()
 	defer c.gate.Unlock()
@@ -970,12 +990,19 @@ func (s *Server) setVoiceDevice(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, http.StatusForbidden, refusalNeedsSession, "turning Conductor calls on or off needs an enrolled device with an active session, such as your phone")
 		return
 	}
-	err = c.policyChangeLocked(r.Context(), func(version int64) error {
-		if err := st.SetVoiceDevice(f.login, nodeID, req.On, c.now().UnixMilli()); err != nil {
+	s.saveVoiceDeviceLocked(w, r, f, f.login, nodeID, req.On)
+}
+
+// saveVoiceDeviceLocked records the switch as a policy change and answers
+// 204. The caller holds the gate's write side and checked who may.
+func (s *Server) saveVoiceDeviceLocked(w http.ResponseWriter, r *http.Request, f connFacts, login, nodeID string, on bool) {
+	c, st := s.chat, s.store()
+	err := c.policyChangeLocked(r.Context(), func(version int64) error {
+		if err := st.SetVoiceDevice(login, nodeID, on, c.now().UnixMilli()); err != nil {
 			return err
 		}
 		what := "voice.device.off"
-		if req.On {
+		if on {
 			what = "voice.device.on"
 		}
 		c.audit(r.Context(), f, what, nodeID, version)
@@ -989,6 +1016,47 @@ func (s *Server) setVoiceDevice(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not save")
 		return
 	}
-	log.Printf("chat: %s turned Conductor calls %s on a computer", f.login, map[bool]string{true: "on", false: "off"}[req.On])
+	log.Printf("chat: %s turned Conductor calls %s on a computer for %s", f.login, map[bool]string{true: "on", false: "off"}[on], login)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// operatorVoiceDevice is PUT /operator/voice/devices {"login","machine","on"}
+// on the hub host's private operator socket (papaya voice-calls): the host's
+// operator turns Conductor calls on or off for a person on a Papaya machine.
+// Only someone with root on the hub host reaches the socket.
+func (s *Server) operatorVoiceDevice(w http.ResponseWriter, r *http.Request) {
+	st := s.store()
+	if st == nil {
+		writeError(w, http.StatusNotFound, "setup is not available")
+		return
+	}
+	var req struct {
+		Login   string `json:"login"`
+		Machine string `json:"machine"`
+		On      bool   `json:"on"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil || strings.TrimSpace(req.Login) == "" || strings.TrimSpace(req.Machine) == "" {
+		writeError(w, http.StatusBadRequest, `expected {"login":"…","machine":"…","on":true|false}`)
+		return
+	}
+	want := normHost(req.Machine)
+	nodeID := ""
+	for _, m := range st.MachineIDs() {
+		if m.NotTailnet || !setup.ValidNodeID(m.NodeID) {
+			continue
+		}
+		if want == normHost(m.Host) || want == normHost(s.canonMachine(m.Host)) || want == m.NodeID {
+			nodeID = m.NodeID
+		}
+	}
+	if nodeID == "" {
+		writeError(w, http.StatusNotFound, "no Papaya machine by that name")
+		return
+	}
+	c := s.chat
+	c.writeGate()
+	defer c.gate.Unlock()
+	s.saveVoiceDeviceLocked(w, r, connFacts{login: "operator", node: "operator", operator: true}, req.Login, nodeID, req.On)
 }
