@@ -118,6 +118,9 @@ type DefaultAccountResolver interface {
 // effectiveAccount returns t.Account, or the default hub account when t is a
 // Claude thread with no account recorded yet.
 func (a *actor) effectiveAccount(t agent.Thread) string {
+	if t.Account == agent.AccountMachine {
+		return ""
+	}
 	if t.Account != "" {
 		return t.Account
 	}

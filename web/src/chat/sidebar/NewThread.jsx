@@ -12,6 +12,7 @@ import { useEffect, useMemo, useReducer, useRef, useState } from 'preact/hooks'
 import { createThread, lastMachine, lastModelSelection, machineChoices, rememberMachine, rememberModelSelection, requestBody } from './newThread.js'
 import { providerInstances } from '../composer/modelGroups.js'
 import { ModelPicker } from '../composer/ModelPicker.jsx'
+import { ImportSession } from './ImportSession.jsx'
 
 export const fetchHosts = async () => {
   const res = await fetch('/api/hosts', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
@@ -110,7 +111,7 @@ function useSocketCaps(socket) {
  *   refusal: one already said (a start tried before the list showed); openSetupTerminal: a plain
  *   terminal on a machine that is not ready for chat, to set it up
  */
-export function NewThread({ store, socket = null, onClose, onCreated = () => {}, create = createThread, loadHosts = fetchHosts, loadAccounts = fetchAccounts, storage = globalThis.localStorage, refusal: initialRefusal = null, openSetupTerminal = null }) {
+export function NewThread({ store, socket = null, onClose, onCreated = () => {}, onOpenExisting = null, create = createThread, loadHosts = fetchHosts, loadAccounts = fetchAccounts, storage = globalThis.localStorage, refusal: initialRefusal = null, openSetupTerminal = null }) {
   const shell = useShellMachines(store)
   const { hosts, done } = useHosts(loadHosts)
   const connected = useSocketOpen(socket)
@@ -137,6 +138,7 @@ export function NewThread({ store, socket = null, onClose, onCreated = () => {},
   }, [instances])
   const [busy, setBusy] = useState('')
   const [refusal, setRefusal] = useState(initialRefusal) // {words, machine, notReady} or null
+  const [importing, setImporting] = useState(false)
 
   const heading = useRef(null)
   const list = useRef(null)
@@ -169,6 +171,26 @@ export function NewThread({ store, socket = null, onClose, onCreated = () => {},
       setRefusal({ words: err?.words || 'The chat could not be started.', machine, notReady: err?.code === 'machine_not_ready' })
       setBusy('')
     }
+  }
+
+  if (importing) {
+    return (
+      <section class="chat-new" aria-label="Continue an existing session" onKeyDown={onKey}>
+        <ImportSession
+          machines={choices}
+          initialMachine={previewMachine}
+          accounts={accounts}
+          onImported={(res) => {
+            if (res?.thread) onCreated(res.thread, { machine: res.thread.machineName || previewMachine })
+          }}
+          onOpenExisting={(tid) => {
+            onClose()
+            onOpenExisting?.(tid)
+          }}
+          onBack={() => setImporting(false)}
+        />
+      </section>
+    )
   }
 
   return (
@@ -221,6 +243,11 @@ export function NewThread({ store, socket = null, onClose, onCreated = () => {},
           </li>
         ))}
       </ul>
+      {choices.some((m) => !m.reason) ? (
+        <button type="button" class="chat-btn chat-new-import-btn" disabled={!!busy} onClick={() => setImporting(true)}>
+          Continue an existing session
+        </button>
+      ) : null}
       {refusal ? (
         <div class="chat-new-refused" role="alert">
           <p class="chat-new-refusal">{refusal.words}</p>

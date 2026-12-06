@@ -18,6 +18,7 @@ import { openThemeSheet } from './sheet/ThemeSheet.jsx'
 import * as threadCache from './threadCache.js'
 import { setForeground } from './foreground.js'
 import { NewThread, fetchAccounts, fetchHosts, startOn } from './sidebar/NewThread.jsx'
+import { ImportSession } from './sidebar/ImportSession.jsx'
 import { agentChoices } from './sidebar/newThread.js'
 import { lastMachine, machineChoices } from './sidebar/newThread.js'
 import { tabIdFor, sessionFor, recallChatTabs, rememberChatTabs, recentThreads, recallSelected, rememberSelected, rememberThreadMachine, machineNameOf } from './liveState.js'
@@ -369,6 +370,7 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
           if (session?.id) openTerminal(session.id)
         }
       : null,
+    moveTerminalToChat: (term) => openImportSheet(term),
   }
 
   // A chat that is gone (deleted here or elsewhere): its view closes and the
@@ -571,10 +573,79 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
               }
             : null,
           onClose: () => finish(null),
+          onOpenExisting: (tid) => {
+            finish(null)
+            openById(tid)
+          },
           onCreated: (thread, created) => {
             finish(thread)
             openThread(thread, { machineName: created?.machine ?? '' })
           },
+        }),
+        body,
+      )
+    })
+  }
+
+  /** Opens the "Move to chat" sheet for an existing terminal tab. */
+  async function openImportSheet(term) {
+    const accounts = await fetchAccounts().catch(() => [])
+    return new Promise((resolve) => {
+      const root = document.createElement('div')
+      root.className = 'chat-new-overlay'
+      root.dataset.modal = 'import-session'
+      const sheetEl = document.createElement('div')
+      sheetEl.className = 'chat-new-sheet'
+      sheetEl.setAttribute('role', 'dialog')
+      sheetEl.setAttribute('aria-modal', 'true')
+      sheetEl.setAttribute('aria-label', 'Move terminal session to chat')
+      const grabber = document.createElement('div')
+      grabber.className = 'chat-new-grabber'
+      grabber.setAttribute('aria-hidden', 'true')
+      const body = document.createElement('div')
+      sheetEl.append(grabber, body)
+      root.appendChild(sheetEl)
+      let done = false
+      const finish = (thread) => {
+        if (done) return
+        done = true
+        render(null, body)
+        root.remove()
+        document.removeEventListener('keydown', stopKeys, true)
+        resolve(thread)
+      }
+      const stopKeys = (e) => {
+        if (!root.contains(e.target)) return
+        e.stopPropagation()
+        if (e.key === 'Escape' && !e.repeat) {
+          e.preventDefault()
+          finish(null)
+        }
+      }
+      document.addEventListener('keydown', stopKeys, true)
+      root.addEventListener('click', (e) => {
+        if (e.target === root) finish(null)
+      })
+      overlays.appendChild(root)
+      render(
+        h(ImportSession, {
+          machines: (page.store.selectShell().machines ?? []).map((m) => ({ name: m.name })),
+          initialMachine: term?.host || '',
+          accounts,
+          tab: term,
+          onImported: (res) => {
+            const thread = res?.thread ?? null
+            finish(thread)
+            if (thread) {
+              openThread(thread, { machineName: thread.machineName || term?.host || '' })
+              notice('Session imported. Close the old terminal tab after the first chat turn succeeds.', 'info')
+            }
+          },
+          onOpenExisting: (tid) => {
+            finish(null)
+            openById(tid)
+          },
+          onBack: () => finish(null),
         }),
         body,
       )

@@ -15,6 +15,7 @@ import (
 	"github.com/martoast/papaya/internal/attach"
 	"github.com/martoast/papaya/internal/conductor"
 	"github.com/martoast/papaya/internal/providers"
+	"github.com/martoast/papaya/internal/runner"
 	"github.com/martoast/papaya/internal/setup"
 	"github.com/martoast/papaya/internal/store"
 	"github.com/martoast/papaya/internal/threads"
@@ -203,6 +204,11 @@ func (s sysTicker) Stop()               { s.t.Stop() }
 type ChatOptions struct {
 	// Voice opens voice calls to a Conductor (chat_voice.go); nil = off.
 	Voice voice.Driver
+	// ScanSessions, ReadSession, StopSessionProcess run on a verified machine
+	// target via papaya-runner for native session import (chat_import.go).
+	ScanSessions       func(ctx context.Context, target runner.Target, agentFilter string, limit int) ([]runner.NativeSession, error)
+	ReadSession        func(ctx context.Context, target runner.Target, agentKind, sessionID string, maxItems int) (*runner.NativeTranscript, error)
+	StopSessionProcess func(ctx context.Context, target runner.Target, pid int, tmuxPane string) error
 	// ChatMachines is the environment's ceiling on the machines chat may run
 	// on (PAPAYA_CHAT_MACHINES: configured machine names); nil when it is not
 	// set (chat_machines.go).
@@ -908,6 +914,8 @@ func (s *Server) chatRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/chat/accounts/{id}", s.chatOn(s.chatAdminOnly(s.chatBrowserOnly(s.removeAccount))))
 	mux.HandleFunc("POST /api/threads", s.chatOn(s.browserOnly(s.createThread)))
 	mux.HandleFunc("GET /api/threads", s.chatOn(s.listThreads))
+	mux.HandleFunc("GET /api/chat/sessions/scan", s.chatOn(s.scanNativeSessions))
+	mux.HandleFunc("POST /api/chat/sessions/import", s.chatOn(s.browserOnly(s.importNativeSession)))
 	mux.HandleFunc("DELETE /api/threads/{id}", s.chatOn(s.browserOnly(s.deleteThread)))
 	mux.HandleFunc("GET /api/threads/{id}/history", s.chatOn(s.threadHistory))
 	mux.HandleFunc("GET /api/items/{id}", s.chatOn(s.getItem))

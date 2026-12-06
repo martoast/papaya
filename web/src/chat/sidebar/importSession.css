@@ -1,0 +1,173 @@
+/* Native session scan & import panel (ImportSession.jsx) */
+
+.imp-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.imp-machine-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.imp-select,
+.imp-input {
+  width: 100%;
+  min-height: 40px;
+  padding: 0.45rem 0.65rem;
+  border-radius: 0.5rem;
+  border: 1px solid color-mix(in srgb, var(--color-text-hi, #f2f2f7) 16%, transparent);
+  background: color-mix(in srgb, var(--color-text-hi, #f2f2f7) 6%, transparent);
+  color: var(--color-text-hi, #f2f2f7);
+  font: inherit;
+  font-size: 14px;
+}
+
+.imp-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  max-height: 55vh;
+  overflow-y: auto;
+}
+
+.imp-row {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.65rem 0.75rem;
+  border-radius: 0.65rem;
+  border: 1px solid color-mix(in srgb, var(--color-text-hi, #f2f2f7) 10%, transparent);
+  background: color-mix(in srgb, var(--color-text-hi, #f2f2f7) 4%, transparent);
+  color: var(--color-text-hi, #f2f2f7);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.imp-row:hover {
+  background: color-mix(in srgb, var(--color-text-hi, #f2f2f7) 8%, transparent);
+}
+
+.imp-row-top,
+.imp-row-sub {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  width: 100%;
+}
+
+.imp-title {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+  font-size: 13.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.imp-cwd {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.imp-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.1rem 0.45rem;
+  border-radius: 9999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: color-mix(in srgb, var(--color-ansi-blue, #58a6ff) 16%, transparent);
+  color: var(--color-ansi-blue, #58a6ff);
+  flex-shrink: 0;
+}
+.imp-badge[data-agent='claude'] {
+  background: color-mix(in srgb, #e07b39 18%, transparent);
+  color: #f09c64;
+}
+.imp-badge[data-agent='gemini'] {
+  background: color-mix(in srgb, #7c9bff 18%, transparent);
+  color: #9fb7ff;
+}
+
+.imp-tag {
+  padding: 0.1rem 0.45rem;
+  border-radius: 9999px;
+  font-size: 11px;
+  font-weight: 500;
+  flex-shrink: 0;
+}
+.imp-tag-live {
+  border: 1px solid color-mix(in srgb, var(--color-state-warn, #d29922) 50%, transparent);
+  color: var(--color-state-warn, #d29922);
+}
+.imp-tag-done {
+  border: 1px solid color-mix(in srgb, var(--color-state-ok, #3fb950) 50%, transparent);
+  color: var(--color-state-ok, #3fb950);
+}
+
+.imp-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+.imp-confirm-title {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+.imp-field-label {
+  font-size: 12px;
+  color: var(--color-text-lo, #9a9aa6);
+}
+.imp-guard {
+  padding: 0.6rem 0.75rem;
+  border-radius: 0.65rem;
+  border: 1px solid color-mix(in srgb, var(--color-state-warn, #d29922) 50%, transparent);
+  background: color-mix(in srgb, var(--color-state-warn, #d29922) 12%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+.imp-guard-text {
+  margin: 0;
+  font-size: 13px;
+}
+.imp-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.imp-primary {
+  background: color-mix(in srgb, var(--color-ansi-blue, #58a6ff) 24%, transparent);
+  border-color: color-mix(in srgb, var(--color-ansi-blue, #58a6ff) 55%, transparent);
+  font-weight: 600;
+}
+
+.chat-new-import-btn {
+  width: 100%;
+  margin-top: 0.5rem;
+  justify-content: center;
+}
+
+@media (pointer: coarse) {
+  .imp-row,
+  .imp-select,
+  .imp-input,
+  .imp-actions .chat-btn,
+  .chat-new-import-btn {
+    min-height: 44px;
+    font-size: 16px;
+  }
+}

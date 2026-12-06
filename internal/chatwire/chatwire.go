@@ -448,6 +448,9 @@ func Open(o Options) (*Chat, error) {
 
 	co := chatOptions(o, filepath.Join(root, "chat"), st, m, rc)
 	co.ProviderAccounts = acct
+	co.ScanSessions = rc.ScanSessions
+	co.ReadSession = rc.ReadSession
+	co.StopSessionProcess = rc.StopSessionProcess
 	agents := []string{agent.KindClaude}
 	if o.Codex {
 		agents = append(agents, agent.KindCodex)

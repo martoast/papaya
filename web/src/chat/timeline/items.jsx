@@ -170,6 +170,7 @@ function UserBubble({ entry }) {
   const run = useRun(entry.runId)
   const notSent = NOT_SENT.has(run?.status ?? null)
   const isVoice = p.sender?.via === 'voice' || run?.origin === 'voice'
+  const isImported = p.sender?.via === 'import' || p.imported === true
   const body = useRef(null)
   const [long, setLong] = useState(false)
   const [open, setOpen] = useState(false)
@@ -201,15 +202,19 @@ function UserBubble({ entry }) {
             </button>
           ) : null}
         </p>
-      ) : isVoice || p.intent === 'steer' || p.intent === 'queued' ? (
+      ) : isVoice || isImported || p.intent === 'steer' || p.intent === 'queued' ? (
         <span class="chat-meta">
           {isVoice ? (
             <span class="chat-voice-pill" data-origin="voice">
               <VoiceMicIcon />
               Voice
             </span>
+          ) : isImported ? (
+            <span class="chat-import-pill" data-origin="import">
+              Imported
+            </span>
           ) : null}
-          {isVoice && (p.intent === 'steer' || p.intent === 'queued') ? ' · ' : null}
+          {(isVoice || isImported) && (p.intent === 'steer' || p.intent === 'queued') ? ' · ' : null}
           {p.intent === 'steer' ? 'Steer' : p.intent === 'queued' ? 'Queued' : null}
         </span>
       ) : null}
@@ -466,6 +471,13 @@ function Notice({ entry }) {
     return (
       <div class="chat-divider chat-voice-call" data-cause="voice_call" role="separator">
         <span>{str(p.text) || 'Voice call'}</span>
+      </div>
+    )
+  }
+  if (p.cause === 'session_import') {
+    return (
+      <div class="chat-divider chat-import-divider" data-cause="session_import" role="separator">
+        <span>{str(p.text) || 'Imported session history'}</span>
       </div>
     )
   }

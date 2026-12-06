@@ -316,6 +316,10 @@ type TurnEnd struct {
 // the vault's account id (docs/chat/19-providers.md, 19.13).
 const HubAccountPrefix = "hub:"
 
+// AccountMachine marks an imported thread that explicitly keeps the machine's
+// own CLI sign-in rather than falling back to a default hub account.
+const AccountMachine = "machine"
+
 // HubAccountID returns the vault account id a thread's Account names, and
 // whether it names one.
 func HubAccountID(account string) (string, bool) {

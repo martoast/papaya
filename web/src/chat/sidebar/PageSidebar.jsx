@@ -275,13 +275,18 @@ function SlimRow({ row, selected, onOpen, act }) {
   )
 }
 
-function TerminalRow({ term, selected, onOpen, onClose, onRename }) {
+function TerminalRow({ term, selected, onOpen, onClose, onRename, onMoveToChat }) {
   const label = term.name || term.host
   const close = { id: 'close', label: 'Close', danger: true, onSelect: () => onClose(term.id) }
+  const items = [
+    ...(onMoveToChat ? [{ id: 'move-to-chat', label: 'Move to chat', onSelect: () => onMoveToChat(term) }] : []),
+    { id: 'rename', label: 'Rename', onSelect: () => {} },
+    close,
+  ]
   return (
     <RowActions
       label={label}
-      items={[{ id: 'rename', label: 'Rename', onSelect: () => {} }, close]}
+      items={items}
       swipe={[close]}
       rename={onRename ? { value: term.name || '', onSave: (name) => onRename(term.id, name) } : null}
       onDeleteKey={() => onClose(term.id)}
@@ -439,7 +444,7 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
           {terms.length || actions.newTerminal ? (
             <Shelf id="terminals" label="Terminals" count={terms.length} open={termsOpen} onToggle={toggleTerms}>
               {terms.map((t) => (
-                <TerminalRow key={t.id} term={t} selected={t.id === selected} onOpen={onOpenTerminal} onClose={onCloseTerminal} onRename={actions.renameTerminal ? (id, name) => tried(actions.renameTerminal(id, name)) : null} />
+                <TerminalRow key={t.id} term={t} selected={t.id === selected} onOpen={onOpenTerminal} onClose={onCloseTerminal} onRename={actions.renameTerminal ? (id, name) => tried(actions.renameTerminal(id, name)) : null} onMoveToChat={actions.moveTerminalToChat ?? null} />
               ))}
               {actions.newTerminal ? (
                 <li class="nav-li">

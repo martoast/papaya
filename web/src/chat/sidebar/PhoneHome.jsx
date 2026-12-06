@@ -577,6 +577,11 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
                     {t.attention ? <span class="ph-attention" aria-label="needs you" /> : <span class="ph-time">{t.host}</span>}
                   </span>
                 </button>
+                {actions.moveTerminalToChat ? (
+                  <button type="button" class="ph-term-move chat-btn" aria-label={`Move ${t.name || t.host} to chat`} onClick={() => actions.moveTerminalToChat(t)}>
+                    Move to chat
+                  </button>
+                ) : null}
                 <button type="button" class="ph-term-close" aria-label={`Close ${t.name || t.host}`} onClick={() => onCloseTerminal(t.id)}>
                   {Icon.close}
                 </button>

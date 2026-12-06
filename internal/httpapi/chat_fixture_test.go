@@ -152,6 +152,7 @@ type fixOpts struct {
 	prepare httpapi.TargetPreparer
 	// providerAccounts turns on the hub's provider accounts (nil: off).
 	providerAccounts *httpapi.AccountOptions
+	extra            func(*httpapi.ChatOptions)
 	// threads wraps the thread service the chat uses.
 	threads func(httpapi.ThreadService) httpapi.ThreadService
 	// writeTimeout bounds a protected frame's write (0: the default).
@@ -527,7 +528,7 @@ func (f *chatFix) start() {
 	if o.noResolver {
 		accounts = nil
 	}
-	f.chat = httpapi.NewChat(httpapi.ChatOptions{
+	chatOpts := httpapi.ChatOptions{
 		Store: f.db, Manager: f.mgr, Threads: svc, Now: f.clock.Now, Identify: f.ident, Accounts: accounts,
 		Targets: f.targets, Terminals: f.terminals, StateDir: f.stateDir, SocketWriteTimeout: o.writeTimeout, Prepare: o.prepare,
 		LinkedTerminal:   o.linkedTerminal,
@@ -563,7 +564,11 @@ func (f *chatFix) start() {
 		Attachments:    f.attachDir,
 		AttachmentsOn:  o.attachments,
 		NewSweepTicker: func(time.Duration) httpapi.Ticker { return manualTicker{f.sweepTicks} },
-	})
+	}
+	if o.extra != nil {
+		o.extra(&chatOpts)
+	}
+	f.chat = httpapi.NewChat(chatOpts)
 	if !o.onePerson {
 		httpapi.AllowManyPeople(f.chat)
 	}
