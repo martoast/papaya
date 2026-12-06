@@ -109,6 +109,9 @@ func (b peerBackend) chats(ctx context.Context, sc scope) ([]agent.Thread, error
 // tabs are the owner's terminal tabs, except the one a chat itself opened
 // (its linked terminal), which is not another agent.
 func (b peerBackend) tabs(sc scope) []*hub.Session {
+	if b.s.hub == nil { // a hub without terminals
+		return nil
+	}
 	all := b.s.sessionsFor(sc)
 	out := all[:0]
 	for _, sess := range all {
