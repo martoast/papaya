@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import * as mod from './modelGroups.js'
-import { modelGroups, providerOf, currentProvider, modelEfforts, providerInstances, effortLabel } from './modelGroups.js'
+import { modelGroups, providerOf, currentProvider, modelEfforts, providerInstances, effortLabel, resolveCatalogModel } from './modelGroups.js'
 
 test('KNOWN_MODELS static list is deleted', () => {
   assert.equal(mod.KNOWN_MODELS, undefined)
@@ -90,4 +90,20 @@ test('providerInstances lists all machine providers with team accounts and unava
   assert.equal(effortLabel('xhigh'), 'Extra high')
   assert.equal(effortLabel('minimal'), 'Minimal')
   assert.equal(effortLabel('none'), 'None')
+})
+
+test('resolveCatalogModel maps Claude full IDs to aliases and old Gemini suffixed IDs to folded model + effort', () => {
+  const providers = [
+    { machine: 'hp', driver: 'claude', state: 'ready', models: [{ id: 'opus', label: 'Opus' }, { id: 'sonnet', label: 'Sonnet', isDefault: true, efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' }] },
+    { machine: 'hp', driver: 'gemini', state: 'ready', models: [{ id: 'gemini-4-neon', label: 'Gemini 4 Neon', isDefault: true, efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' }] },
+  ]
+  const claudeList = providerInstances({ providers, machine: 'hp', currentModel: 'claude-sonnet-5-5', currentAgent: 'claude' })
+  assert.equal(claudeList[0].models.some((m) => m.unavailable), false, 'claude-sonnet-5-5 should map to sonnet without Unavailable')
+  assert.equal(resolveCatalogModel(claudeList[0], 'claude-sonnet-5-5').match?.id, 'sonnet')
+
+  const gemList = providerInstances({ providers, machine: 'hp', currentModel: 'gemini-4-neon-high', currentAgent: 'gemini' })
+  assert.equal(gemList[1].models.some((m) => m.unavailable), false, 'gemini-4-neon-high should map to gemini-4-neon without Unavailable')
+  const res = resolveCatalogModel(gemList[1], 'gemini-4-neon-high')
+  assert.equal(res.match?.id, 'gemini-4-neon')
+  assert.equal(res.inferredEffort, 'high')
 })

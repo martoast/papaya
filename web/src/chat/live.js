@@ -482,7 +482,7 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
       const stopKeys = (e) => {
         if (!root.contains(e.target)) return
         e.stopPropagation()
-        if (e.key === 'Escape' && !e.repeat) {
+        if (e.key === 'Escape' && !e.repeat && !e.defaultPrevented && !root.querySelector('.chat-mp-popover')) {
           e.preventDefault()
           finish(null)
         }

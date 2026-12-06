@@ -590,7 +590,7 @@ func (s *session) handleResponse(req *pendingReq, m rpc, nowMS int64) []agent.Up
 			models = append(models, agent.ModelOption{ID: fid, Label: lbl, Provider: "gemini"})
 		}
 		td := &agent.ThreadDelta{NativeSessionID: &sid, Models: models}
-		if res.Models.CurrentModelID != "" {
+		if res.Models.CurrentModelID != "" && (s.thread.Model == "" || s.thread.Model == "default") {
 			cm := foldACPModelID(res.Models.CurrentModelID, s.availModels)
 			td.Model = &cm
 		}

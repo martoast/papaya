@@ -73,6 +73,46 @@ function normalizeProvider(p) {
   return { provider, label, ready, state, reason, models, machine: p.machine || '' }
 }
 
+const EFFORT_SUFFIXES = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+
+/**
+ * Matches a thread's stored model ID against a provider instance's catalog:
+ *  - exact id match;
+ *  - Claude full version IDs (e.g. "claude-sonnet-5-5") -> family alias ("sonnet");
+ *  - Gemini raw effort-suffixed IDs (e.g. "gemini-4-neon-high") -> folded base
+ *    model ("gemini-4-neon") + inferredEffort ("high").
+ */
+export function resolveCatalogModel(inst, model = '', _effort = '') {
+  const list = Array.isArray(inst?.models) ? inst.models : []
+  if (!model || model === 'default') {
+    return { match: list.find((m) => m.isDefault) || list[0] || null, inferredEffort: '' }
+  }
+  const exact = list.find((m) => m.id === model)
+  if (exact) return { match: exact, inferredEffort: '' }
+
+  const prov = inst?.provider || providerOf(model)
+  if (prov === 'claude') {
+    const m = String(model).match(/^claude-(?:[0-9.-]+-)?(opus|sonnet|haiku)(?:[-@].*)?$/i)
+    if (m) {
+      const alias = m[1].toLowerCase()
+      const found = list.find((x) => x.id.toLowerCase() === alias)
+      if (found) return { match: found, inferredEffort: '' }
+    }
+  }
+  if (prov === 'gemini') {
+    const low = String(model).toLowerCase()
+    for (const ef of EFFORT_SUFFIXES) {
+      const suf = `-${ef}`
+      if (low.endsWith(suf) && model.length > suf.length) {
+        const base = model.slice(0, -suf.length)
+        const found = list.find((x) => x.id === base)
+        if (found) return { match: found, inferredEffort: ef }
+      }
+    }
+  }
+  return { match: null, inferredEffort: '' }
+}
+
 /**
  * @param {Array<string|{id: string, provider?: string, label?: string}>} models  fallback models (thread.models or hello.models)
  * @param {string} current  the thread's model ('' = default)
@@ -114,7 +154,7 @@ export function modelGroups(models = [], current = '', providers = null, agent =
       if (current && current !== 'default') {
         const cur = entry(current, wantProvider || providerOf(current))
         const g = byProv.get(cur.provider)
-        if (g && !g.models.some((x) => x.id === cur.id)) {
+        if (g && !resolveCatalogModel(g, cur.id).match) {
           g.models.push({ id: cur.id, label: `${cur.label} (Unavailable)`, unavailable: true })
         }
       }
@@ -252,14 +292,20 @@ export function providerInstances({
     }
   }
 
-  // Keep the thread's current model marked Unavailable if it disappeared from its instance's catalog.
+  // Keep the thread's current model if it disappeared from its instance's catalog.
+  // Mark it Unavailable only when hub discovery actually reported providers.
+  const hasDiscovered = Array.isArray(providers) && providers.some((p) => p && (p.driver || Array.isArray(p.models)))
   if (currentModel && currentModel !== 'default') {
     const curDriver = currentAgent || providerAgent(providerOf(currentModel))
     let target = instances.find((inst) => inst.driver === curDriver && inst.account === (currentAccount || ''))
     if (!target) target = instances.find((inst) => inst.driver === curDriver)
-    if (target && !target.models.some((m) => m.id === currentModel)) {
+    if (target && !resolveCatalogModel(target, currentModel).match) {
       const cur = entry(currentModel, target.provider)
-      target.models.push({ id: cur.id, label: `${cur.label} (Unavailable)`, unavailable: true })
+      target.models.push(
+        hasDiscovered
+          ? { id: cur.id, label: `${cur.label} (Unavailable)`, unavailable: true }
+          : { id: cur.id, label: cur.label },
+      )
     }
   }
 

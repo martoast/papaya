@@ -152,7 +152,7 @@ export function NewThread({ store, socket = null, onClose, onCreated = () => {},
   }, [choices.length])
 
   const onKey = (e) => {
-    if (e.key === 'Escape' && !e.repeat) {
+    if (e.key === 'Escape' && !e.repeat && !e.defaultPrevented) {
       e.preventDefault()
       e.stopPropagation()
       onClose()
