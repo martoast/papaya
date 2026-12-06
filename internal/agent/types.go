@@ -508,7 +508,10 @@ type Tool struct {
 	Server string          `json:"server,omitempty"` // MCP server
 	Input  json.RawMessage `json:"input,omitempty"`
 	Output string          `json:"output,omitempty"`
-	Images []AttachmentRef `json:"images,omitempty"` // cut out of the result
+	Images []AttachmentRef `json:"images,omitempty"` // cut out of the result (media ids, GET /api/media/{id})
+	// ImagesOmitted counts images of the result that were not kept (too
+	// large, too many, or not a picture type Papaya shows).
+	ImagesOmitted int `json:"imagesOmitted,omitempty"`
 	Failed bool            `json:"failed,omitempty"`
 }
 

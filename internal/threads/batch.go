@@ -27,6 +27,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"slices"
 	"strings"
 	"time"
@@ -309,12 +310,54 @@ func (b *batch) noticeUndelivered(mk mark, line runner.Line, i int) {
 
 // ---- updates from the adapter ----
 
+// storeBlobs stores the media an item names (Config.StoreMedia) and returns
+// the item without any picture that could not be stored, counted as omitted:
+// an item never names bytes the hub does not have.
+func (b *batch) storeBlobs(it agent.Item, blobs []agent.Blob) agent.Item {
+	failed := map[string]bool{}
+	for _, bl := range blobs {
+		store := b.a.m.cfg.StoreMedia
+		if store == nil {
+			failed[bl.ID] = true
+			continue
+		}
+		if err := store(b.a.ctx, b.a.id, b.t.Owner, bl); err != nil {
+			log.Printf("threads: %s: keep picture of item %s: %v", b.a.id, it.ID, err)
+			failed[bl.ID] = true
+		}
+	}
+	if len(failed) == 0 || it.Type != agent.ItemTool {
+		return it
+	}
+	var t agent.Tool
+	if json.Unmarshal(it.Payload, &t) != nil {
+		return it
+	}
+	kept := t.Images[:0]
+	for _, ref := range t.Images {
+		if failed[ref.ID] {
+			t.ImagesOmitted++
+			continue
+		}
+		kept = append(kept, ref)
+	}
+	t.Images = kept
+	if raw, err := json.Marshal(t); err == nil {
+		it.Payload = raw
+	}
+	return it
+}
+
 func (b *batch) applyUpdates(ups []agent.Update, line runner.Line) error {
 	for _, u := range ups {
 		var err error
 		switch {
 		case u.Item != nil:
-			err = b.agentItem(*u.Item)
+			it := *u.Item
+			if len(u.Blobs) > 0 {
+				it = b.storeBlobs(it, u.Blobs)
+			}
+			err = b.agentItem(it)
 		case u.Request != nil:
 			err = b.agentRequest(*u.Request)
 		case u.RequestCancelled != "":

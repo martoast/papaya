@@ -286,6 +286,10 @@ type ChatOptions struct {
 	// Attachments is the hub's attachments directory (chat_attach.go); the
 	// thread manager must be given the same one. Nil: attachments are off.
 	Attachments *attach.Dir
+	// Media is the hub's directory of pictures and videos agents produced
+	// (chat_media.go), named by agent.MediaID. It is on whether or not
+	// attachments are. Nil: no media are kept or served.
+	Media *attach.Dir
 	// AttachmentsOn turns attachments on while the pilot switch
 	// (pilotAttachments) is off: PAPAYA_CHAT_ATTACHMENTS, and tests. The
 	// owner's own choice on a single-person install until accepted.
@@ -825,7 +829,7 @@ func (s *Server) EnableChat(c *Chat) {
 		start := s.seedStartup()
 		c.bg.Add(1)
 		go c.runVerifier(s, start)
-		if c.opts.Attachments != nil {
+		if c.opts.Attachments != nil || c.opts.Media != nil {
 			c.bg.Add(1)
 			go c.runSweeper()
 		}
@@ -900,6 +904,7 @@ func (s *Server) chatRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/items/{id}", s.chatOn(s.getItem))
 	mux.HandleFunc("POST /api/threads/{id}/attachments", s.chatOn(s.chatBrowserOnly(s.uploadAttachment)))
 	mux.HandleFunc("GET /api/attachments/{id}", s.chatOn(s.getAttachment))
+	mux.HandleFunc("GET /api/media/{id}", s.chatOn(s.getMedia))
 	mux.HandleFunc("GET /ws/chat", s.chatOn(s.serveChatWS))
 }
 

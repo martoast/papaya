@@ -40,7 +40,9 @@ const FOLD_AT_REM = 22 // folds only when it at least doubles what is shown (14.
 // A message's attachments (T3): images as thumbnails (tap: full screen),
 // files as chips that open the file. The bytes come from the hub
 // (GET /api/attachments/{id}), to whoever may see the chat.
-const attachmentUrl = (a) => `/api/attachments/${encodeURIComponent(str(a?.id))}`
+// Media an agent produced (tool pictures, papaya-share) have "med" ids and
+// their own route, served whether or not attachments are on.
+const attachmentUrl = (a) => (str(a?.id).startsWith('med') ? `/api/media/${encodeURIComponent(str(a?.id))}` : `/api/attachments/${encodeURIComponent(str(a?.id))}`)
 
 // The hub answers no-store, so each image is fetched once and kept as an
 // object URL for the page's life (not re-requested on every render). A
@@ -384,7 +386,22 @@ function WorkRow({ entry }) {
           ) : null}
         </span>
       </Toggle>
+      {entry.type === 'tool' ? <ToolImages payload={p} /> : null}
       {open ? <WithBody entry={entry}>{(item) => <WorkDetail item={item} />}</WithBody> : null}
+    </div>
+  )
+}
+
+// The pictures a tool returned (a screenshot, a recording's frame): the
+// proof, in view without opening the row; tap one for full screen.
+function ToolImages({ payload }) {
+  const images = Array.isArray(payload?.images) ? payload.images.filter((a) => a?.id) : []
+  const omitted = num(payload?.imagesOmitted)
+  if (!images.length && !omitted) return null
+  return (
+    <div class="chat-work-images">
+      <Attachments list={images.map((a) => ({ ...a, kind: 'image' }))} />
+      {omitted ? <p class="chat-meta">{omitted === 1 ? '1 picture was not kept (too large or not an image).' : `${omitted} pictures were not kept (too large or not images).`}</p> : null}
     </div>
   )
 }

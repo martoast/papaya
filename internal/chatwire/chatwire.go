@@ -317,6 +317,14 @@ func Open(o Options) (*Chat, error) {
 		managerAttach = attachments{dir: dir}
 	}
 
+	// Pictures and videos agents produce (proof of work) are kept whether
+	// or not attachments are on, in their own directory.
+	media, err := attach.OpenDirOf(filepath.Join(root, "chat", "media"), agent.ValidMediaID)
+	if err != nil {
+		st.Close()
+		return nil, fmt.Errorf("chat: %w", err)
+	}
+
 	ad := o.Adapter
 	if ad == nil {
 		ad = claude.Adapter{}
@@ -398,6 +406,9 @@ func Open(o Options) (*Chat, error) {
 			return c.DispatchGate(ctx, d)
 		},
 		Attachments: managerAttach,
+		StoreMedia: func(ctx context.Context, threadID, owner string, b agent.Blob) error {
+			return c.StoreMedia(ctx, threadID, owner, agent.MediaFromTool, b)
+		},
 		// Sign-ins the hub holds, handed to the processes that run on them.
 		Credentials: creds,
 		// A switch to another agent's account is judged as a new thread's.
@@ -448,6 +459,7 @@ func Open(o Options) (*Chat, error) {
 		co.Agents = agents
 	}
 	co.Attachments = dir
+	co.Media = media
 	probeDrivers := append([]string(nil), agents...)
 	disc := providers.NewDiscoverer(providers.DiscovererConfig{
 		CachePath: filepath.Join(root, "chat", "providers.json"),

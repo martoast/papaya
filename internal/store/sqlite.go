@@ -685,6 +685,27 @@ var handoffColumns = []struct{ table, column, ddl string }{
 	{"runs", "handoff_item_id", "TEXT NOT NULL DEFAULT ''"},
 }
 
+// mediaTable holds the pictures and videos agents produced (agent.Media).
+// Like the handoff columns it is made outside the numbered schema steps,
+// whatever the attachments switch: an older hub opens the database and
+// ignores it, so rolling back stays safe.
+const mediaTable = `
+CREATE TABLE IF NOT EXISTS media (
+	id TEXT PRIMARY KEY,
+	thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+	owner TEXT NOT NULL DEFAULT '',
+	item_id TEXT NOT NULL DEFAULT '',
+	source TEXT NOT NULL DEFAULT '',
+	name TEXT NOT NULL DEFAULT '',
+	mime TEXT NOT NULL DEFAULT '',
+	size INTEGER NOT NULL DEFAULT 0,
+	sha256 TEXT NOT NULL DEFAULT '',
+	path TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_media_thread ON media(thread_id, created_at, id);
+`
+
 // ensureHandoffColumns adds the handoff columns a database lacks.
 func ensureHandoffColumns(tx *sql.Tx) error {
 	have := map[string]map[string]bool{}
@@ -743,6 +764,9 @@ func migrate(db *sql.DB, attachments bool) (int, error) {
 		if err := ensureHandoffColumns(tx); err != nil {
 			return 0, err
 		}
+		if _, err := tx.Exec(mediaTable); err != nil {
+			return 0, fmt.Errorf("media table: %w", err)
+		}
 		return version, tx.Commit()
 	}
 
@@ -788,6 +812,9 @@ func migrate(db *sql.DB, attachments bool) (int, error) {
 	}
 	if err := ensureHandoffColumns(tx); err != nil {
 		return 0, err
+	}
+	if _, err := tx.Exec(mediaTable); err != nil {
+		return 0, fmt.Errorf("media table: %w", err)
 	}
 	return target, tx.Commit()
 }
@@ -2454,6 +2481,53 @@ func (s *SQLite) MachineAccountOwner(ctx context.Context, machine, sshUser strin
 }
 
 // --- Attachments ---
+
+// CreateMedia records m. A record with m's id already there is kept and is
+// no error (the same picture again, from a replay).
+func (s *SQLite) CreateMedia(ctx context.Context, m agent.MediaFile) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err := s.writer.ExecContext(ctx, `
+		INSERT OR IGNORE INTO media (id, thread_id, owner, item_id, source, name, mime, size, sha256, path, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		m.ID, m.ThreadID, m.Owner, m.ItemID, m.Source, m.Name, m.Mime, m.Size, m.SHA256, m.Path, m.CreatedAt)
+	if isConstraintErr(err) {
+		return ErrNotFound // the thread is gone
+	}
+	return err
+}
+
+// GetMedia returns the media record id, or ErrNotFound.
+func (s *SQLite) GetMedia(ctx context.Context, id string) (agent.MediaFile, error) {
+	var m agent.MediaFile
+	err := s.reader.QueryRowContext(ctx, `
+		SELECT id, thread_id, owner, item_id, source, name, mime, size, sha256, path, created_at
+		FROM media WHERE id = ?`, id).Scan(
+		&m.ID, &m.ThreadID, &m.Owner, &m.ItemID, &m.Source, &m.Name, &m.Mime, &m.Size, &m.SHA256, &m.Path, &m.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return m, ErrNotFound
+	}
+	m.Kind = agent.MediaKind(m.Mime)
+	return m, err
+}
+
+// ListMediaPaths returns the stored file name of every media record.
+func (s *SQLite) ListMediaPaths(ctx context.Context) (map[string]bool, error) {
+	rows, err := s.reader.QueryContext(ctx, `SELECT path FROM media`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, err
+		}
+		out[p] = true
+	}
+	return out, rows.Err()
+}
 
 func (s *SQLite) CreateAttachment(ctx context.Context, a agent.Attachment) error {
 	if !s.attachments {
