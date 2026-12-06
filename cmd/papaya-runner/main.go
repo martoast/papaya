@@ -667,9 +667,15 @@ func cmdMCP(stateDir string, args []string, stdin io.Reader, stdout io.Writer) e
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	dir, err := threadPath(stateDir, *threadID)
-	if err != nil {
-		return err
+	// The runner names its socket in the agent's environment; --thread and
+	// the state directory are the fallback for an older runner.
+	sock := os.Getenv("PAPAYA_MCP_SOCK")
+	if sock == "" {
+		dir, err := threadPath(stateDir, *threadID)
+		if err != nil {
+			return err
+		}
+		sock = filepath.Join(dir, "runner.sock")
 	}
 	token := os.Getenv("PAPAYA_MCP_TOKEN")
 	proc := os.Getenv("PAPAYA_MCP_PROC")
@@ -677,7 +683,7 @@ func cmdMCP(stateDir string, args []string, stdin io.Reader, stdout io.Writer) e
 		return errors.New("PAPAYA_MCP_TOKEN and PAPAYA_MCP_PROC are required")
 	}
 
-	conn, err := net.DialTimeout("unix", filepath.Join(dir, "runner.sock"), 2*time.Second)
+	conn, err := net.DialTimeout("unix", sock, 2*time.Second)
 	if err != nil {
 		return fmt.Errorf("connect runner.sock: %w", err)
 	}

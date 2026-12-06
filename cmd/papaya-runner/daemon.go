@@ -198,6 +198,7 @@ type daemonConfig struct {
 	idleCloseDur      time.Duration
 	stdinWriteTimeout time.Duration
 	mcpTimeout        time.Duration
+	mcpCallTimeout    time.Duration // tools/call; 0 = defaultMCPCallTimeout
 	maxSubFrames      int
 	maxSubBytes       int
 	subWriteTimeout   time.Duration
@@ -302,6 +303,9 @@ func runDaemon(cfg daemonConfig) error {
 	}
 	if cfg.stdinWriteTimeout <= 0 {
 		cfg.stdinWriteTimeout = defaultStdinWriteTimeout
+	}
+	if cfg.mcpCallTimeout <= 0 {
+		cfg.mcpCallTimeout = defaultMCPCallTimeout
 	}
 	if cfg.mcpTimeout <= 0 {
 		cfg.mcpTimeout = defaultMCPTimeout
@@ -425,6 +429,17 @@ func runDaemon(cfg daemonConfig) error {
 		if err != nil {
 			return fmt.Errorf("credential socket: %w", err)
 		}
+	} else if argvNames(argv, runner.RunnerPlaceholder) {
+		// The Papaya MCP server (`{{papaya:runner}} mcp`) is offered to every
+		// agent, with or without a credential socket (runner.CapMCP).
+		runnerExe, err := runnerExecutable()
+		if err != nil {
+			return fmt.Errorf("papaya tools: cannot find the runner's own path: %w", err)
+		}
+		argv, err = substituteRunnerArgv(argv, runnerExe)
+		if err != nil {
+			return fmt.Errorf("papaya tools: %w", err)
+		}
 	}
 
 	stdinRead, stdinWrite, err := newAgentStdinPipe()
@@ -459,6 +474,14 @@ func runDaemon(cfg daemonConfig) error {
 	}
 	envMap["PAPAYA_MCP_TOKEN"] = mcpToken
 	envMap["PAPAYA_MCP_PROC"] = procID
+	// Where `papaya-runner mcp` finds this runner, whatever state directory
+	// the runner was started with.
+	envMap["PAPAYA_MCP_SOCK"] = sockPath
+	// The runner's own path, for an agent that starts `papaya-runner mcp`
+	// from a line on its stdin, where no placeholder is replaced (ACP).
+	if exe, err := runnerExecutable(); err == nil {
+		envMap["PAPAYA_RUNNER_EXE"] = exe
+	}
 	runToken, err := randomHex(16)
 	if err != nil {
 		stdinRead.Close()
@@ -786,10 +809,23 @@ func (d *daemon) handleMCPClient(conn net.Conn, r *bufio.Reader, hello sockHello
 	}
 
 	var writeMu sync.Mutex
+	// One JSON-RPC message per line (MCP stdio): the hub's answer is
+	// compacted, so a newline inside it can never split it. An empty answer
+	// (the hub's to a notification) writes nothing.
 	sendResp := func(payload json.RawMessage) {
+		payload = bytes.TrimSpace(payload)
+		if len(payload) == 0 {
+			return
+		}
+		var line bytes.Buffer
+		if err := json.Compact(&line, payload); err != nil {
+			line.Reset()
+			line.Write(mcpErrorJSON(nil, "invalid answer from the hub"))
+		}
+		line.WriteByte('\n')
 		writeMu.Lock()
 		defer writeMu.Unlock()
-		_, _ = conn.Write(append(bytes.TrimRight(payload, "\r\n"), '\n'))
+		_, _ = conn.Write(line.Bytes())
 	}
 
 	for {
@@ -814,6 +850,13 @@ func (d *daemon) handleMCPClient(conn net.Conn, r *bufio.Reader, hello sockHello
 			return
 		}
 
+		// A notification (no id: notifications/initialized, cancelled, ...)
+		// is passed on and never answered.
+		if !isJSONRPCRequest(trimmed) {
+			d.forwardMCPNotification(append(json.RawMessage(nil), trimmed...))
+			continue
+		}
+
 		select {
 		case d.mcpSem <- struct{}{}:
 			payload := append(json.RawMessage(nil), trimmed...)
@@ -832,6 +875,10 @@ func (d *daemon) forwardMCPCall(payload json.RawMessage) json.RawMessage {
 	callID := "m_" + strconv.FormatInt(d.mcpSeq.Add(1), 10)
 	rpcID := extractJSONRPCID(payload)
 
+	// The agent starts its MCP servers at once; the hub may attach a moment
+	// later. Wait for it rather than fail the agent's first initialize.
+	d.waitMCPWriter()
+
 	// Guard writer lookup and MCP waiter registration together under d.mu -> d.mcpMu
 	// so a writer takeover cannot run failMCPForOwner before w is registered.
 	d.mu.Lock()
@@ -848,7 +895,11 @@ func (d *daemon) forwardMCPCall(payload json.RawMessage) json.RawMessage {
 		ch:    make(chan json.RawMessage, 1),
 	}
 	d.mcpMu.Lock()
-	w.timer = d.clk.AfterFunc(d.cfg.mcpTimeout, func() {
+	timeout := d.cfg.mcpTimeout
+	if jsonRPCMethod(payload) == "tools/call" {
+		timeout = d.cfg.mcpCallTimeout
+	}
+	w.timer = d.clk.AfterFunc(timeout, func() {
 		d.resolveMCP(callID, mcpErrorJSON(rpcID, "tool call timed out"))
 	})
 	d.mcpPending[callID] = w
@@ -865,6 +916,45 @@ func (d *daemon) forwardMCPCall(payload json.RawMessage) json.RawMessage {
 	}
 
 	return <-w.ch
+}
+
+// defaultMCPCallTimeout bounds a tools/call: a Papaya tool may wait for
+// another agent for up to 10 minutes (wait_for_agent), so it gets 11.
+const defaultMCPCallTimeout = 11 * time.Minute
+
+// mcpAttachWait is how long a Papaya tool request waits for the hub to
+// attach before it is refused.
+const mcpAttachWait = 30 * time.Second
+
+// waitMCPWriter returns once a hub writer is attached, the agent process has
+// ended, or mcpAttachWait has passed.
+func (d *daemon) waitMCPWriter() {
+	deadline := time.Now().Add(mcpAttachWait)
+	for {
+		d.mu.Lock()
+		ready := d.writerSub != nil || d.closing || d.state == runner.StateStopped
+		d.mu.Unlock()
+		if ready || time.Now().After(deadline) {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// forwardMCPNotification passes a notification on to the attached hub. No
+// answer is awaited, and none is written back: whatever the hub answers to
+// its call id finds no waiter and is dropped.
+func (d *daemon) forwardMCPNotification(payload json.RawMessage) {
+	callID := "m_" + strconv.FormatInt(d.mcpSeq.Add(1), 10)
+	d.waitMCPWriter()
+	d.mu.Lock()
+	writer := d.writerSub
+	proc := d.proc
+	d.mu.Unlock()
+	if writer == nil {
+		return
+	}
+	writer.emit(runner.RunnerFrame{Kind: "mcp_call", ID: callID, Proc: proc, Payload: payload})
 }
 
 func (d *daemon) resolveMCP(callID string, payload json.RawMessage) {
@@ -943,6 +1033,30 @@ func (d *daemon) failAllPendingMCP(reason string) {
 		default:
 		}
 	}
+}
+
+// isJSONRPCRequest reports whether a JSON-RPC message expects an answer:
+// it has an id and a method. A notification has no id; a response (to a
+// request the hub never makes through this bridge) has no method.
+func isJSONRPCRequest(payload json.RawMessage) bool {
+	var env struct {
+		ID     json.RawMessage `json:"id"`
+		Method *string         `json:"method"`
+	}
+	if json.Unmarshal(payload, &env) != nil {
+		return true // answered with a parse error by the hub, as before
+	}
+	id := bytes.TrimSpace(env.ID)
+	return len(id) > 0 && !bytes.Equal(id, []byte("null")) && env.Method != nil
+}
+
+// jsonRPCMethod is a JSON-RPC message's method, or "".
+func jsonRPCMethod(payload json.RawMessage) string {
+	var env struct {
+		Method string `json:"method"`
+	}
+	_ = json.Unmarshal(payload, &env)
+	return env.Method
 }
 
 func extractJSONRPCID(payload json.RawMessage) json.RawMessage {

@@ -63,6 +63,7 @@ func (Adapter) LaunchSpec(t agent.Thread, opt agent.LaunchOptions) (runner.Spec,
 	}
 
 	env := map[string]string{}
+	agent.PapayaEnv(t, env)
 	spec := runner.Spec{
 		Thread:       t.ID,
 		Agent:        agent.KindGemini,

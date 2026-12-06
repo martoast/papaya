@@ -29,6 +29,11 @@ type LaunchOptions struct {
 	AppendSystemPrompt string
 	AddDirs            []string
 	AllowFullAccess    bool // launch so the thread may later be switched to full access
+	// PapayaTools offers the agent Papaya's own MCP server ("papaya": its
+	// tools reach other agents, docs agent-messaging): a stdio server,
+	// `papaya-runner mcp`, that the runner bridges to the hub. Set only when
+	// the hub serves the tools and the runner has runner.CapMCP.
+	PapayaTools bool
 }
 
 // MCPServer is one server registered with the agent after boot.

@@ -687,7 +687,7 @@ func (a *actor) loadSteers() error {
 func (a *actor) launchFor() (agent.Thread, agent.LaunchOptions) {
 	t := a.thread
 	t.PermMode = effectiveMode(a.thread.PermMode, a.runs[a.thread.ActiveRunID])
-	return t, agent.LaunchOptions{AllowFullAccess: t.PermMode == agent.ModeFull}
+	return t, agent.LaunchOptions{AllowFullAccess: t.PermMode == agent.ModeFull, PapayaTools: a.m.cfg.PapayaTools}
 }
 
 // connect decides whether the runner must be reached, and starts at most one
@@ -1584,7 +1584,7 @@ func (a *actor) applyLine(f runner.RunnerFrame) {
 			if a.startAsked {
 				launched = a.launchMode
 			}
-			startOpt = agent.LaunchOptions{AllowFullAccess: launched == agent.ModeFull}
+			startOpt = agent.LaunchOptions{AllowFullAccess: launched == agent.ModeFull, PapayaTools: a.m.cfg.PapayaTools}
 			b.mode.processStarted(launched, b.t.PermMode)
 			a.proc, a.retired, a.retiredReason, a.retiredHeld = ev.Proc, "", "", ""
 			a.startAsked, a.launchMode, a.hold = false, "", holdNone

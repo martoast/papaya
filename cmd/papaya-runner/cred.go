@@ -82,10 +82,11 @@ func wipe(b []byte) { clear(b) }
 // runnerCaps is the hello's capability list. The credential channel is only
 // offered where the socket's peer can be checked.
 func runnerCaps() []string {
-	if !peerCredSupported {
-		return nil
+	caps := []string{runner.CapMCP}
+	if peerCredSupported {
+		caps = append(caps, runner.CapCred)
 	}
-	return []string{runner.CapCred}
+	return caps
 }
 
 // credBytes decodes a JSON string into bytes that can be wiped. A string
@@ -610,6 +611,38 @@ func substituteCredArgv(argv []string, sockPath, runnerExe string) ([]string, er
 			out[i] = runnerExe
 		default:
 			out[i] = repl.Replace(a)
+		}
+	}
+	return out, nil
+}
+
+// argvNames reports whether an argument after the executable contains the
+// placeholder.
+func argvNames(argv []string, placeholder string) bool {
+	for _, a := range argv[min(1, len(argv)):] {
+		if strings.Contains(a, placeholder) {
+			return true
+		}
+	}
+	return false
+}
+
+// substituteRunnerArgv replaces runner.RunnerPlaceholder only, as
+// substituteCredArgv does, for an agent started without a credential socket.
+func substituteRunnerArgv(argv []string, runnerExe string) ([]string, error) {
+	exeEsc, err := jsonStringInside(runnerExe)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, len(argv))
+	for i, a := range argv {
+		switch {
+		case i == 0:
+			out[i] = a
+		case a == runner.RunnerPlaceholder:
+			out[i] = runnerExe
+		default:
+			out[i] = strings.ReplaceAll(a, runner.RunnerPlaceholder, exeEsc)
 		}
 	}
 	return out, nil
