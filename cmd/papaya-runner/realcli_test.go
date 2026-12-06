@@ -126,10 +126,13 @@ func uuid() string {
 
 // runCLI starts one agent with the Papaya tools and returns the fake hub,
 // the session and a stop function.
-func startCLI(t *testing.T, a agent.Adapter, th agent.Thread) (*fakeHub, agent.Session, func()) {
+func startCLI(t *testing.T, a agent.Adapter, th agent.Thread, edit ...func(*runner.Spec)) (*fakeHub, agent.Session, func()) {
 	opt := agent.LaunchOptions{PapayaTools: true}
 	spec, err := a.LaunchSpec(th, opt)
 	require.NoError(t, err)
+	for _, e := range edit {
+		e(&spec)
+	}
 	parent, dir := makePrivateThreadDir(t)
 	ready := make(chan Meta, 1)
 	done := make(chan error, 1)
@@ -227,6 +230,23 @@ func TestRealCLIClaude(t *testing.T) {
 	th := agent.Thread{ID: "t_realcli_claude", Name: "realcli", Cwd: cwd(t), NativeSessionID: uuid(), PermMode: agent.ModeAuto, Agent: agent.KindClaude}
 	h, s, stop := startCLI(t, claude.Adapter{}, th)
 	defer stop()
+	claudeToolsConnected(t, h, s)
+}
+
+// With a hub account Claude runs as CLAUDE_CODE_ENTRYPOINT=local-agent,
+// which starts MCP servers with a minimal environment: the bridge's
+// credentials reach `papaya-runner mcp` only because --mcp-config names
+// them (${VAR}). The machine's own login is used here; only the entrypoint
+// is the hub account's.
+func TestRealCLIClaudeLocalAgent(t *testing.T) {
+	th := agent.Thread{ID: "t_realcli_claude_la", Name: "realcli-la", Cwd: cwd(t), NativeSessionID: uuid(), PermMode: agent.ModeAuto, Agent: agent.KindClaude}
+	h, s, stop := startCLI(t, claude.Adapter{}, th, func(sp *runner.Spec) { sp.Env["CLAUDE_CODE_ENTRYPOINT"] = "local-agent" })
+	defer stop()
+	claudeToolsConnected(t, h, s)
+}
+
+func claudeToolsConnected(t *testing.T, h *fakeHub, s agent.Session) {
+	t.Helper()
 	require.NoError(t, s.Initialize("init1", agent.LaunchOptions{PapayaTools: true}))
 	waitCall(t, h, "tools/list", 60*time.Second)
 	// mcp_status lists every server, the person's own included: only the

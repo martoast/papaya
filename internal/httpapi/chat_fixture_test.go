@@ -142,9 +142,9 @@ type chatFix struct {
 }
 
 type fixOpts struct {
-	script      func(json.RawMessage) []json.RawMessage
+	script func(json.RawMessage) []json.RawMessage
 	// fetch is the hub's FetchFile (share_file), when set.
-	fetch func(ctx context.Context, t agent.Thread, path string, max int64) ([]byte, error)
+	fetch       func(ctx context.Context, t agent.Thread, path string, max int64) ([]byte, error)
 	queueFrames int
 	queueBytes  int64
 	// noResolver leaves the chat with its built-in account resolver, which
