@@ -1020,7 +1020,10 @@ func (s *Server) hubAccountUsable(account, agentKind, machine string) string {
 // must be one of this Papaya's for that agent, allowed on the thread's
 // machine, and signed in. The machine's own sign-in is checked when the
 // agent starts there.
-func (c *Chat) SwitchCheck(_ context.Context, _ agent.Caller, t agent.Thread, kind, account string) string {
+func (c *Chat) SwitchCheck(_ context.Context, caller agent.Caller, t agent.Thread, kind, account string) string {
+	if _, hub := agent.HubAccountID(account); hub && !caller.Admin {
+		return errMemberPooledAccount
+	}
 	return hubAccountUsable(c.opts.ProviderAccounts, account, kind, c.MachineState(t.Machine).Name)
 }
 
@@ -1045,3 +1048,6 @@ func hubAccountUsable(o *AccountOptions, account, agentKind, machine string) str
 	}
 	return "that account is not one of this Papaya's " + agentKind + " accounts allowed on " + machine
 }
+
+// errMemberPooledAccount refuses a member the admin's pooled accounts.
+const errMemberPooledAccount = "team members use their own machine's sign-in; the admin's accounts are not shared with members"
