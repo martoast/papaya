@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/martoast/papaya/internal/agent"
+	"github.com/martoast/papaya/internal/runner"
 )
 
 func (f *chatFix) storeMedia(th agent.Thread, n int, mime string, data []byte) agent.Blob {
@@ -167,4 +169,113 @@ func TestToolScreenshotShownInThread(t *testing.T) {
 	require.Equal(t, http.StatusOK, code)
 	require.Equal(t, img, body)
 	require.Equal(t, "image/png", resp.Header.Get("Content-Type"))
+}
+
+// shareCall calls share_file as the agent of thread th (what the runner
+// relays for papaya-share) and returns the tool's text and whether it is a
+// refusal.
+func (f *chatFix) shareCall(th agent.Thread, args map[string]any) (string, bool) {
+	f.t.Helper()
+	t, err := f.mem.GetThread(context.Background(), th.ID)
+	require.NoError(f.t, err)
+	req, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": "share_file", "arguments": args}})
+	var resp struct {
+		Result struct {
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+			IsError bool `json:"isError"`
+		} `json:"result"`
+	}
+	require.NoError(f.t, json.Unmarshal(f.chat.HandleMCP(context.Background(), t, req), &resp))
+	require.NotEmpty(f.t, resp.Result.Content)
+	return resp.Result.Content[0].Text, resp.Result.IsError
+}
+
+// papaya-share: the agent's file is fetched from its machine, checked from
+// its bytes, kept, and shown in its own chat as a media item with the
+// caption; whatever is not a PNG, JPEG, GIF or MP4 of at most 50 MB is
+// refused with the reason, and nothing is kept.
+func TestShareFile(t *testing.T) {
+	img := redPNG(t)
+	// The head of an MP4 as ffmpeg writes it (brands isom, iso2, avc1, mp41).
+	mp4 := append([]byte("\x00\x00\x00\x20ftypisom\x00\x00\x02\x00isomiso2avc1mp41"), make([]byte, 64)...)
+	files := map[string][]byte{
+		"/home/dev/shots/login page.png": img,
+		"/tmp/rec/run.mp4":               mp4,
+		"/tmp/page.png":                  []byte("<html><script>alert(1)</script></html>"),
+	}
+	var fetched []string
+	fetch := func(_ context.Context, th agent.Thread, p string, max int64) ([]byte, error) {
+		fetched = append(fetched, th.Machine+":"+th.SSHUser+":"+p)
+		require.Equal(t, int64(50<<20), max)
+		if p == "/tmp/huge.mp4" {
+			return nil, runner.ErrFileTooLarge
+		}
+		b, ok := files[p]
+		if !ok {
+			return nil, errors.New("runner: fetch: open x: no such file or directory")
+		}
+		return b, nil
+	}
+	f := newChatFix(t, fixOpts{fetch: fetch})
+	phone := f.bootstrap()
+	th := f.createThread(rootPhone, phone, map[string]string{"machine": "box"})
+	f.server(rootPhone)
+	w := f.dial(rootPhone, dialOpts{cookie: phone})
+	w.send(map[string]any{"type": agent.CmdMessageSend, "threadId": th.ID, "text": "make a screenshot", "clientId": "share-1"})
+	ack := w.ack("share-1")
+	require.Truef(t, ack.OK, "%s", ack.raw)
+	var a agent.Ack
+	require.NoError(t, json.Unmarshal(ack.raw, &a))
+	f.waitRun(a.RunID, agent.RunCompleted)
+
+	text, isErr := f.shareCall(th, map[string]any{"path": "/home/dev/shots/login page.png", "caption": "The login page\nafter the fix‮"})
+	require.Falsef(t, isErr, "%s", text)
+	require.Contains(t, text, `"name": "login page.png"`)
+	text, isErr = f.shareCall(th, map[string]any{"path": "/tmp/rec/run.mp4"})
+	require.Falsef(t, isErr, "%s", text)
+	require.Contains(t, text, `"kind": "video"`)
+
+	for path, want := range map[string]string{
+		"/tmp/page.png":  "only PNG, JPEG, GIF and MP4",
+		"/tmp/huge.mp4":  "larger than 50 MB",
+		"/tmp/gone.png":  "no such file",
+		"relative.png":   "absolute",
+		"/tmp/../x.png":  "absolute",
+	} {
+		text, isErr := f.shareCall(th, map[string]any{"path": path})
+		require.Truef(t, isErr, "%s accepted", path)
+		require.Containsf(t, text, want, "%s", path)
+	}
+	require.NotContains(t, fetched, "box:dev:relative.png")
+
+	items, _, err := f.mem.ListItems(context.Background(), th.ID, 0, "")
+	require.NoError(t, err)
+	var shared []agent.Media
+	for _, it := range items {
+		if it.Type == agent.ItemMedia {
+			var m agent.Media
+			require.NoError(t, json.Unmarshal(it.Payload, &m))
+			shared = append(shared, m)
+		}
+	}
+	require.Len(t, shared, 2)
+	require.Equal(t, "The login page after the fix", shared[0].Caption)
+	require.Equal(t, "image", shared[0].File.Kind)
+	require.Equal(t, "video", shared[1].File.Kind)
+	require.Equal(t, "video/mp4", shared[1].File.Mime)
+
+	// Served to the thread's people with its type, ranges for the video.
+	code, body, resp := f.callOrigin(rootPhone, "GET", "/api/media/"+shared[1].File.ID, nil, "", false)
+	require.Equal(t, http.StatusOK, code)
+	require.Equal(t, mp4, body)
+	require.Equal(t, "video/mp4", resp.Header.Get("Content-Type"))
+	code, _, _ = f.callOrigin(alicePhone, "GET", "/api/media/"+shared[0].File.ID, nil, "", false)
+	require.Equal(t, http.StatusNotFound, code)
+
+	// Only the two shared files were kept.
+	paths, err := f.mem.ListMediaPaths(context.Background())
+	require.NoError(t, err)
+	require.Len(t, paths, 2)
 }

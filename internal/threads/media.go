@@ -1,0 +1,77 @@
+package threads
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/martoast/papaya/internal/agent"
+)
+
+// Media an agent shares (papaya-share): the hub has stored the file
+// (Config.StoreMedia's directory) and the thread's actor adds the item that
+// shows it, after everything the agent has produced so far.
+
+type mediaMsg struct {
+	m     agent.Media
+	itemID string
+	reply chan error
+}
+
+// ErrNoProcess refuses media from a thread whose agent is not running.
+var ErrNoProcess = errors.New("threads: the agent of this chat is not running")
+
+// PostMedia adds a media item showing m to thread threadID, under the
+// thread's current run, and returns the item's id. The thread must have a
+// live process: only its running agent shares.
+func (m *Manager) PostMedia(ctx context.Context, threadID string, md agent.Media) (string, error) {
+	itemID := "media:" + md.File.ID
+	for attempt := 0; attempt < 3; attempt++ {
+		m.mu.Lock()
+		if m.closed {
+			m.mu.Unlock()
+			return "", ErrClosed
+		}
+		a, ok := m.actors[threadID]
+		m.mu.Unlock()
+		if !ok {
+			return "", ErrNoProcess
+		}
+		reply := make(chan error, 1)
+		select {
+		case a.media <- mediaMsg{m: md, itemID: itemID, reply: reply}:
+		case <-a.done:
+			continue
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+		select {
+		case err := <-reply:
+			return itemID, err
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	return "", fmt.Errorf("threads: %s is restarting; share the file again", threadID)
+}
+
+func (a *actor) postMedia(mm mediaMsg) error {
+	if a.proc == "" {
+		return ErrNoProcess
+	}
+	payload, err := json.Marshal(mm.m)
+	if err != nil {
+		return err
+	}
+	b := a.newBatch()
+	b.putItem(agent.Item{
+		ID: mm.itemID, ThreadID: a.id, RunID: b.t.ActiveRunID, Pos: b.managerPos(), Type: agent.ItemMedia, Status: agent.ItemCompleted,
+		Payload: payload, StartedAt: b.now, CompletedAt: b.now, UpdatedAt: b.now,
+	})
+	if err := a.commit(b); err != nil {
+		a.fail(err)
+		return err
+	}
+	return nil
+}

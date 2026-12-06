@@ -57,6 +57,9 @@ func (offBackend) Start(context.Context, agent.Thread, peers.StartRequest) (peer
 	return peers.Delivery{}, errPeersOff
 }
 func (offBackend) Interrupt(context.Context, agent.Thread, string) error { return errPeersOff }
+func (offBackend) Share(context.Context, agent.Thread, string, string) (peers.ShareResult, error) {
+	return peers.ShareResult{}, errPeersOff
+}
 
 type peerBackend struct{ s *Server }
 

@@ -122,3 +122,14 @@ func MediaKind(mime string) string {
 	}
 	return AttachImage
 }
+
+// Media is the payload of a media item: a picture or video the agent shared
+// with the person (papaya-share), shown in the thread. File names the media
+// (GET /api/media/{id}); Kind is "image" or "video".
+type Media struct {
+	File    AttachmentRef `json:"file"`
+	Caption string        `json:"caption,omitempty"`
+}
+
+// MaxCaptionRunes caps a shared file's caption.
+const MaxCaptionRunes = 500

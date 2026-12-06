@@ -372,6 +372,7 @@ type actor struct {
 	cmds     chan cmdMsg
 	machines chan machineMsg
 	revokes  chan revokeMsg  // Manager.CredentialRevoked (cred.go)
+	media    chan mediaMsg   // Manager.PostMedia (media.go)
 	credRes  chan credResult // the outcome of a credential hand-over
 	cred     credState       // the hub-held sign-in of the running process
 	subReqs  chan subReq
@@ -473,7 +474,7 @@ func newActor(m *Manager, t agent.Thread, ad agent.Adapter) *actor {
 	ctx, cancel := context.WithCancel(m.ctx)
 	a := &actor{
 		m: m, id: t.ID, adapter: ad, ctx: ctx, cancel: cancel, done: make(chan struct{}),
-		cmds: make(chan cmdMsg), machines: make(chan machineMsg), revokes: make(chan revokeMsg), credRes: make(chan credResult), subReqs: make(chan subReq), frames: make(chan frameMsg),
+		cmds: make(chan cmdMsg), machines: make(chan machineMsg), revokes: make(chan revokeMsg), media: make(chan mediaMsg), credRes: make(chan credResult), subReqs: make(chan subReq), frames: make(chan frameMsg),
 		sendRes: make(chan sendResult, 1), stopRes: make(chan stopResult, 1), connRes: make(chan connResult, 1),
 		thread: t, subs: map[*Subscription]struct{}{}, streamRev: map[string]int{},
 		logged: map[string]logRec{}, runnerErrs: map[string]bool{}, idleAt: t.UpdatedAt,
@@ -538,6 +539,8 @@ func (a *actor) run() {
 			mm.reply <- a.setMachine(mm.st)
 		case rv := <-a.revokes:
 			rv.reply <- a.credRevoked(rv.proc)
+		case mm := <-a.media:
+			mm.reply <- a.postMedia(mm)
 		case r := <-a.credRes:
 			a.handleCredResult(r)
 		case <-a.cred.c:

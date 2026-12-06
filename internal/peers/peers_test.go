@@ -12,6 +12,7 @@ import (
 )
 
 type fakeBackend struct {
+	shared []string
 	sent []string
 	wait time.Duration
 }
@@ -37,6 +38,10 @@ func (f *fakeBackend) Start(_ context.Context, _ agent.Thread, r StartRequest) (
 	return Delivery{To: r.Name, Kind: "chat", Delivery: "started"}, nil
 }
 func (f *fakeBackend) Interrupt(context.Context, agent.Thread, string) error { return nil }
+func (f *fakeBackend) Share(_ context.Context, _ agent.Thread, path, caption string) (ShareResult, error) {
+	f.shared = append(f.shared, path+"|"+caption)
+	return ShareResult{Name: "shot.png", Kind: "image", Size: 3}, nil
+}
 
 func call(t *testing.T, s *Server, msg string) map[string]any {
 	t.Helper()
@@ -101,7 +106,7 @@ func TestToolsListAlwaysLoaded(t *testing.T) {
 			}
 		}
 	}
-	for _, n := range []string{"list_agents", "send_message", "wait_for_agent", "read_agent", "start_chat", "interrupt_agent", "whoami"} {
+	for _, n := range []string{"list_agents", "send_message", "wait_for_agent", "read_agent", "start_chat", "interrupt_agent", "whoami", "share_file"} {
 		if !names[n] {
 			t.Fatalf("missing tool %s", n)
 		}
@@ -170,5 +175,23 @@ func TestWhoami(t *testing.T) {
 	txt, isErr := toolText(t, call(t, s, `{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"whoami"}}`))
 	if isErr || !strings.Contains(txt, `"name": "me"`) {
 		t.Fatalf("whoami: %s", txt)
+	}
+}
+
+func TestShareFileArguments(t *testing.T) {
+	fb := &fakeBackend{}
+	s := &Server{B: fb}
+	txt, isErr := toolText(t, call(t, s, `{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"share_file","arguments":{"path":"/tmp/rec/shot.png","caption":"  the login page  "}}}`))
+	if isErr || !strings.Contains(txt, `"name": "shot.png"`) || fb.shared[0] != "/tmp/rec/shot.png|the login page" {
+		t.Fatalf("share: %v %s %v", isErr, txt, fb.shared)
+	}
+	for _, args := range []string{`{}`, `{"path":"shot.png"}`, `{"path":"/tmp/../etc/passwd"}`, `{"path":"/tmp/x.png","extra":1}`,
+		`{"path":"/tmp/x.png","caption":"` + strings.Repeat("x", 501) + `"}`} {
+		if _, isErr := toolText(t, call(t, s, `{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"share_file","arguments":`+args+`}}`)); !isErr {
+			t.Errorf("accepted %s", args)
+		}
+	}
+	if len(fb.shared) != 1 {
+		t.Errorf("the backend was called for refused arguments: %v", fb.shared)
 	}
 }

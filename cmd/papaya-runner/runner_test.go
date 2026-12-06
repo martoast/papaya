@@ -644,32 +644,39 @@ func TestFetchPinnedRootAndNonRegularRefused(t *testing.T) {
 	require.NoError(t, os.Symlink(root, rootLink))
 
 	var buf bytes.Buffer
-	require.NoError(t, fetchFile(root, uint64(rootSt.Dev), uint64(rootSt.Ino), "hello.txt", &buf))
+	require.NoError(t, fetchFile(root, uint64(rootSt.Dev), uint64(rootSt.Ino), "hello.txt", 0, &buf))
 	require.Equal(t, "hello world", buf.String())
 
 	// Wrong pinned inode must fail.
 	buf.Reset()
-	require.Error(t, fetchFile(root, uint64(rootSt.Dev), uint64(rootSt.Ino)+1, "hello.txt", &buf))
+	require.Error(t, fetchFile(root, uint64(rootSt.Dev), uint64(rootSt.Ino)+1, "hello.txt", 0, &buf))
 
 	// Root symlink must fail (O_NOFOLLOW on root).
 	buf.Reset()
-	require.Error(t, fetchFile(rootLink, uint64(rootSt.Dev), uint64(rootSt.Ino), "hello.txt", &buf))
+	require.Error(t, fetchFile(rootLink, uint64(rootSt.Dev), uint64(rootSt.Ino), "hello.txt", 0, &buf))
 
 	// Target symlink must fail.
 	buf.Reset()
-	require.Error(t, fetchFile(root, uint64(rootSt.Dev), uint64(rootSt.Ino), "escape.txt", &buf))
+	require.Error(t, fetchFile(root, uint64(rootSt.Dev), uint64(rootSt.Ino), "escape.txt", 0, &buf))
 
 	// Path traversal must fail (RESOLVE_BENEATH).
 	buf.Reset()
-	require.Error(t, fetchFile(root, uint64(rootSt.Dev), uint64(rootSt.Ino), "../secret.txt", &buf))
+	require.Error(t, fetchFile(root, uint64(rootSt.Dev), uint64(rootSt.Ino), "../secret.txt", 0, &buf))
 
 	// FIFO must fail immediately without blocking.
 	buf.Reset()
-	require.Error(t, fetchFile(root, uint64(rootSt.Dev), uint64(rootSt.Ino), "pipe.fifo", &buf))
+	require.Error(t, fetchFile(root, uint64(rootSt.Dev), uint64(rootSt.Ino), "pipe.fifo", 0, &buf))
 
 	// Directory must fail.
 	buf.Reset()
-	require.Error(t, fetchFile(root, uint64(rootSt.Dev), uint64(rootSt.Ino), ".", &buf))
+	require.Error(t, fetchFile(root, uint64(rootSt.Dev), uint64(rootSt.Ino), ".", 0, &buf))
+
+	// A cap: a file larger than it is refused before a byte is written.
+	buf.Reset()
+	require.Error(t, fetchFile(root, uint64(rootSt.Dev), uint64(rootSt.Ino), "hello.txt", 5, &buf))
+	require.Zero(t, buf.Len())
+	require.NoError(t, fetchFile(root, uint64(rootSt.Dev), uint64(rootSt.Ino), "hello.txt", 11, &buf))
+	require.Equal(t, "hello world", buf.String())
 }
 
 func TestPrivateDirAndAncestorPreflight(t *testing.T) {

@@ -54,6 +54,7 @@ export function neverFolds(entry, isAnswer, runFailed = false) {
     case 'checkpoint': // the end of the turn: "4 files changed" (4.9)
     case 'compaction': // a divider in the conversation, not work
     case 'handoff': // where the conversation went to another agent
+    case 'media': // a picture or video the agent shared: the proof
       return true
     case 'approval':
     case 'question':

@@ -143,6 +143,8 @@ type chatFix struct {
 
 type fixOpts struct {
 	script      func(json.RawMessage) []json.RawMessage
+	// fetch is the hub's FetchFile (share_file), when set.
+	fetch func(ctx context.Context, t agent.Thread, path string, max int64) ([]byte, error)
 	queueFrames int
 	queueBytes  int64
 	// noResolver leaves the chat with its built-in account resolver, which
@@ -567,6 +569,7 @@ func (f *chatFix) start() {
 		ChatMachines:   o.chatCeiling,
 		Attachments:    f.attachDir,
 		Media:          f.mediaDir,
+		FetchFile:      o.fetch,
 		AttachmentsOn:  o.attachments,
 		NewSweepTicker: func(time.Duration) httpapi.Ticker { return manualTicker{f.sweepTicks} },
 	})
