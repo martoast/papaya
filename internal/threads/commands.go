@@ -362,6 +362,8 @@ func (a *actor) decide(c cmdMsg, b *batch) agent.Ack {
 		return a.decideSettle(c, b)
 	case agent.CmdQueueEdit:
 		return a.decideQueueEdit(c, b)
+	case cmdNote:
+		return a.decideNote(c, b)
 	}
 	return nack(c.cmd, CodeInvalid, c.cmd.Type+" is not a command for Do")
 }
@@ -460,6 +462,9 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 	}
 	sm := senderMode(c.caller, b.now)
 	sender := agent.Sender{Kind: agent.OriginHuman, Login: c.caller.Login}
+	if c.caller.Via == agent.OriginVoice && !fromAgent {
+		sender.Via = agent.OriginVoice
+	}
 	if fromAgent {
 		if c.caller.AgentOf == a.id {
 			return nack(cmd, CodeInvalid, "a chat cannot send a message to itself")

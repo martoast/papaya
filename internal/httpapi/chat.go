@@ -17,6 +17,7 @@ import (
 	"github.com/martoast/papaya/internal/setup"
 	"github.com/martoast/papaya/internal/store"
 	"github.com/martoast/papaya/internal/threads"
+	"github.com/martoast/papaya/internal/voice"
 )
 
 // Chat is the browser-facing side of Papaya chat: the person-device and
@@ -193,6 +194,8 @@ func (s sysTicker) Stop()               { s.t.Stop() }
 
 // ChatOptions builds a Chat.
 type ChatOptions struct {
+	// Voice opens voice calls to a Conductor (chat_voice.go); nil = off.
+	Voice voice.Driver
 	// ChatMachines is the environment's ceiling on the machines chat may run
 	// on (PAPAYA_CHAT_MACHINES: configured machine names); nil when it is not
 	// set (chat_machines.go).
@@ -887,6 +890,8 @@ func (s *Server) chatRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/chat/providers/refresh", s.chatOn(s.chatBrowserOnly(s.refreshProviders)))
 	mux.HandleFunc("POST /api/chat/accounts/signin", s.chatOn(s.chatAdminOnly(s.chatBrowserOnly(s.startSignIn))))
 	mux.HandleFunc("POST /api/chat/accounts/token", s.chatOn(s.chatAdminOnly(s.chatBrowserOnly(s.addAccountToken))))
+	mux.HandleFunc("POST /api/chat/voice/session", s.chatOn(s.chatAdminOnly(s.chatBrowserOnly(s.startVoice))))
+	mux.HandleFunc("DELETE /api/chat/voice/{callId}", s.chatOn(s.chatAdminOnly(s.chatBrowserOnly(s.endVoice))))
 	mux.HandleFunc("GET /api/chat/accounts/signin/{attempt}", s.chatOn(s.chatAdminOnly(s.pollSignIn)))
 	mux.HandleFunc("DELETE /api/chat/accounts/signin/{attempt}", s.chatOn(s.chatAdminOnly(s.chatBrowserOnly(s.cancelSignIn))))
 	mux.HandleFunc("POST /api/chat/accounts/signin/{attempt}", s.chatOn(s.chatAdminOnly(s.chatBrowserOnly(s.finishSignIn))))

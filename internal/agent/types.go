@@ -274,6 +274,10 @@ const (
 	// carries no person's authority (Decider.Authority "none") and runs at the
 	// thread's own permission mode.
 	OriginSelf = "self"
+	// OriginVoice: the person, speaking on a voice call to their Conductor
+	// (internal/voice). Their authority, carried by the hub from the approved
+	// browser that started the call.
+	OriginVoice = "voice"
 )
 
 // Failure classes.
@@ -426,6 +430,7 @@ type Sender struct {
 	ThreadID string `json:"threadId,omitempty"`
 	Machine  string `json:"machine,omitempty"`
 	Login    string `json:"login,omitempty"` // tailnet login for a human
+	Via      string `json:"via,omitempty"`   // "voice" when a human spoke it on a call
 }
 
 // User message intents.

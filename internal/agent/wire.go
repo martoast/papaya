@@ -463,6 +463,9 @@ type Caller struct {
 	AgentName    string `json:"agentName,omitempty"`
 	AgentMachine string `json:"agentMachine,omitempty"`
 	AgentMode    string `json:"agentMode,omitempty"`
+	// Via is "voice" when the hub delivers what the person said on a voice
+	// call (set by the hub only, never from a frame).
+	Via string `json:"via,omitempty"`
 }
 
 // MayApprove reports whether this caller may answer authority-bearing requests

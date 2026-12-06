@@ -34,6 +34,7 @@ import (
 	"github.com/martoast/papaya/internal/transcribe"
 	"github.com/martoast/papaya/internal/tsnode"
 	"github.com/martoast/papaya/internal/version"
+	"github.com/martoast/papaya/internal/voice"
 	"github.com/martoast/papaya/web"
 )
 
@@ -508,7 +509,8 @@ func enableChat(ctx context.Context, cfg *config.Config, api *httpapi.Server, se
 		// PAPAYA_CHAT_DELETE=1 or 0 overrides the deletion switch.
 		DeleteThread: cfg.ChatDelete,
 		// PAPAYA_CHAT_TOOLS=0 turns off agents' Papaya tools (agent-to-agent).
-		NoPapayaTools: os.Getenv("PAPAYA_CHAT_TOOLS") == "0",
+		NoPapayaTools:           os.Getenv("PAPAYA_CHAT_TOOLS") == "0",
+		Voice:                   liveVoice(os.Getenv("PAPAYA_LIVE_KEY_FILE")),
 		Codex:                   cfg.ChatCodex,
 		Gemini:                  cfg.ChatGemini,
 		Accounts:                cfg.ChatAccounts,
@@ -836,4 +838,13 @@ func (h *httpsState) redirect(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// liveVoice is the GPT-Live voice driver when a key file is set
+// (PAPAYA_LIVE_KEY_FILE, mounted read-only); nil leaves voice calls off.
+func liveVoice(keyFile string) voice.Driver {
+	if keyFile == "" {
+		return nil
+	}
+	return &voice.Live{KeyFile: keyFile, Model: os.Getenv("PAPAYA_LIVE_MODEL"), Voice: os.Getenv("PAPAYA_LIVE_VOICE")}
 }

@@ -756,6 +756,9 @@ func originOf(sender agent.Sender) string {
 	if sender.Kind == agent.OriginAgent {
 		return agent.OriginAgent
 	}
+	if sender.Via == agent.OriginVoice {
+		return agent.OriginVoice
+	}
 	return agent.OriginHuman
 }
 
@@ -824,6 +827,8 @@ func (b *batch) startRun(run agent.Run) error {
 	text := um.Text
 	if um.Sender.Kind == agent.OriginAgent {
 		text = agentSenderNote(um.Sender) + "\n\n" + text
+	} else if um.Sender.Via == agent.OriginVoice {
+		text = voiceNote + "\n\n" + text
 	}
 	if run.HandoffItemID != "" {
 		h, err := b.getItem(run.HandoffItemID)

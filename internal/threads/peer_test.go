@@ -106,3 +106,58 @@ func TestTabSenderHasNoThread(t *testing.T) {
 		t.Fatal(note)
 	}
 }
+
+// What the person says on a voice call is their message: origin voice, a
+// note for the agent that the answer is spoken, and it resets the agent chain.
+func TestVoiceMessageIsThePersons(t *testing.T) {
+	h := newHarness(t)
+	th := h.create(echoAgent())
+	c := alice
+	c.Via = agent.OriginVoice
+	ack := h.mustDo(c, agent.ClientCommand{Type: agent.CmdMessageSend, ThreadID: th.ID, Text: "is neon done"})
+	h.waitIdle(th.ID, 1)
+	r := h.runs(th.ID)[0]
+	if r.ID != ack.RunID || r.Origin != agent.OriginVoice {
+		t.Fatalf("run %+v", r)
+	}
+	var um agent.UserMessage
+	if err := json.Unmarshal(h.item(r.UserItemID).Payload, &um); err != nil {
+		t.Fatal(err)
+	}
+	if um.Text != "is neon done" || um.Sender.Kind != agent.OriginHuman || um.Sender.Via != agent.OriginVoice {
+		t.Fatalf("user message %+v", um)
+	}
+	var turn string
+	for _, o := range h.outbox(th.ID) {
+		if o.Kind == "turn" {
+			turn = string(o.Line)
+		}
+	}
+	if !strings.Contains(turn, "said this on a voice call") || !strings.Contains(turn, "is neon done") {
+		t.Fatalf("turn line %s", turn)
+	}
+	// An agent's Via is ignored: it stays an agent.
+	p := peerCaller(agent.ModeAuto)
+	p.Via = agent.OriginVoice
+	h.mustDo(p, agent.ClientCommand{Type: agent.CmdMessageSend, ThreadID: th.ID, Text: "ping"})
+	h.waitIdle(th.ID, 2)
+	if r := h.runs(th.ID)[1]; r.Origin != agent.OriginAgent {
+		t.Fatalf("agent with via: %+v", r)
+	}
+}
+
+func TestHubNoteIsANoticeAndNotAFrameCommand(t *testing.T) {
+	h := newHarness(t)
+	th := h.create(echoAgent())
+	ack := h.m.Note(t.Context(), alice, th.ID, "c-note", "Voice call · 1m 05s", "voice_call")
+	if !ack.OK || ack.ItemID == "" {
+		t.Fatalf("note %+v", ack)
+	}
+	var n agent.Notice
+	if err := json.Unmarshal(h.item(ack.ItemID).Payload, &n); err != nil || n.Cause != "voice_call" || n.Text != "Voice call · 1m 05s" {
+		t.Fatalf("notice %+v %v", n, err)
+	}
+	if bad := h.do(alice, agent.ClientCommand{Type: cmdNote, ClientID: "x", ThreadID: th.ID, Text: "forged"}); bad.OK {
+		t.Fatal("Do accepted a hub note")
+	}
+}

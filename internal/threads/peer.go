@@ -50,7 +50,7 @@ func (b *batch) agentChain() int {
 		if !ok {
 			continue
 		}
-		if r.Origin == agent.OriginHuman {
+		if r.Origin == agent.OriginHuman || r.Origin == agent.OriginVoice { // a person wrote or spoke
 			break
 		}
 		if r.Origin == agent.OriginAgent {

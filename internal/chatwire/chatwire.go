@@ -46,6 +46,7 @@ import (
 	"github.com/martoast/papaya/internal/vault/chatgpt"
 	geminivault "github.com/martoast/papaya/internal/vault/gemini"
 	"github.com/martoast/papaya/internal/version"
+	"github.com/martoast/papaya/internal/voice"
 )
 
 // Dialer opens the SSH connections of chat work, each checked by the
@@ -63,6 +64,8 @@ type Options struct {
 	// NoPapayaTools turns off Papaya's own MCP tools for agents
 	// (PAPAYA_CHAT_TOOLS=0): agent-to-agent messaging from chats.
 	NoPapayaTools bool
+	// Voice opens voice calls to a Conductor; nil leaves them off.
+	Voice voice.Driver
 
 	// StateDir is the hub's state directory: the store is
 	// <StateDir>/chat/papaya.db, with StateDir as its trusted root.
@@ -504,6 +507,7 @@ func chatOptions(o Options, chatDir string, st store.Store, m *threads.Manager, 
 		LinkedTerminal: o.LinkedTerminal,
 		DeleteThread:   o.DeleteThread,
 		AttachmentsOn:  o.AttachmentsOn,
+		Voice:          o.Voice,
 	}
 	if o.Targets != nil {
 		co.Targets = o.Targets
