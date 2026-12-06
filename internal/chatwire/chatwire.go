@@ -661,7 +661,7 @@ func (h hubCreds) Token(ctx context.Context, t agent.Thread, proc string) (strin
 }
 
 func (h hubCreds) DefaultAccount(agentKind, machineKey string) string {
-	if h.v == nil || agentKind != agent.KindClaude {
+	if h.v == nil {
 		return ""
 	}
 	name := h.machine(machineKey)

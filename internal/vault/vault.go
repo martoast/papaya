@@ -30,6 +30,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"syscall"
 )
@@ -405,6 +406,16 @@ func (v *Vault) For(driver, machine string) []Info {
 			out = append(out, in)
 		}
 	}
+	// A stable order, by label: the picker lists them so, and the first
+	// usable one is the default account of its agent ("Claude 1" before
+	// "Claude 2").
+	sort.SliceStable(out, func(i, j int) bool {
+		li, lj := strings.ToLower(out[i].Label), strings.ToLower(out[j].Label)
+		if li != lj {
+			return li < lj
+		}
+		return out[i].ID < out[j].ID
+	})
 	return out
 }
 

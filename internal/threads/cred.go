@@ -121,10 +121,9 @@ func (a *actor) effectiveAccount(t agent.Thread) string {
 	if t.Account != "" {
 		return t.Account
 	}
-	if t.Agent == agent.KindClaude {
-		if r, ok := a.m.cfg.Credentials.(DefaultAccountResolver); ok {
-			return r.DefaultAccount(t.Agent, t.Machine)
-		}
+	// Every provider (one hub auth store), not only Claude.
+	if r, ok := a.m.cfg.Credentials.(DefaultAccountResolver); ok {
+		return r.DefaultAccount(t.Agent, t.Machine)
 	}
 	return ""
 }

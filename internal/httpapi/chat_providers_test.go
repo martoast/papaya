@@ -77,7 +77,17 @@ func TestEnrichProvidersExpandsClaudeAccounts(t *testing.T) {
 		t.Fatalf("Rename: %v", err)
 	}
 	got2 := c.enrichProviders(base)
-	if got2[0].Label != "Claude Work" {
-		t.Fatalf("expected renamed label 'Claude Work', got %q", got2[0].Label)
+	renamed := ""
+	for _, p := range got2 {
+		if p.Account == "hub:"+a1.ID {
+			renamed = p.Label
+		}
+	}
+	if renamed != "Claude Work" {
+		t.Fatalf("expected renamed label 'Claude Work', got %q", renamed)
+	}
+	// Listed by label: "Claude 2" now comes before "Claude Work".
+	if got2[0].Account != "hub:"+a2.ID {
+		t.Fatalf("not ordered by label: %+v", got2)
 	}
 }

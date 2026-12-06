@@ -369,8 +369,10 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, http.StatusForbidden, refusalMachineNotAllowed, errMachineNotAllowed(canon))
 		return
 	}
-	if req.Agent == agent.KindClaude && req.Account == "" && s.chat.opts.ProviderAccounts != nil && s.chat.opts.ProviderAccounts.Vault != nil {
-		for _, in := range s.chat.opts.ProviderAccounts.Vault.For(agent.KindClaude, canon) {
+	// One source of truth (Alex, 2026-12-05): every provider runs on a hub
+	// account; with none chosen, the hub's first usable one for that agent.
+	if req.Account == "" && s.chat.opts.ProviderAccounts != nil && s.chat.opts.ProviderAccounts.Vault != nil {
+		for _, in := range s.chat.opts.ProviderAccounts.Vault.For(req.Agent, canon) {
 			if in.State != vault.StateNeedsSignIn {
 				req.Account = agent.HubAccountPrefix + in.ID
 				break
