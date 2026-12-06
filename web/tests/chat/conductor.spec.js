@@ -158,7 +158,7 @@ test('timeline renders voice origin pill on user messages and voice_call divider
       runId: 'r1',
       type: 'user_message',
       status: 'completed',
-      payload: { text: 'Check on Neon for me.', sender: { kind: 'person', origin: 'voice' } },
+      payload: { text: 'Check on Neon for me.', sender: { kind: 'human', via: 'voice' } },
     },
     {
       id: 'i2',
@@ -171,9 +171,9 @@ test('timeline renders voice origin pill on user messages and voice_call divider
     {
       id: 'i3',
       pos: 3,
-      type: 'voice_call',
+      type: 'notice',
       status: 'completed',
-      payload: { callId: 'call_1', durationMs: 192_000, endedBy: 'you' },
+      payload: { cause: 'voice_call', text: 'Voice call · 3m 12s' },
     },
   ])
 

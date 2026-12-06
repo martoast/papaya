@@ -14,9 +14,11 @@ import {
 import { createVoiceClient } from './voiceClient.js'
 import { neverFolds } from '../rows.js'
 
-test('findConductor and ensureConductor: reuses existing, creates with conductor:true, handles 409', async () => {
+test('findConductor and ensureConductor: matches flag or name "Conductor", creates with conductor:true, handles 409', async () => {
   const existing = { id: 't_cond', name: 'Conductor', conductor: true }
+  const byName = { id: 't_named', name: 'Conductor' }
   assert.equal(findConductor([{ id: 't_1' }, existing]), existing)
+  assert.equal(findConductor([{ id: 't_1' }, byName]), byName)
   assert.equal(findConductor([{ id: 't_1' }]), null)
 
   // Reuses existing without fetching.
@@ -67,7 +69,9 @@ test('formatting and voice_call neverFolds', () => {
   assert.equal(voiceStateLabel('listening', false), 'Listening')
   assert.equal(voiceStateLabel('listening', true), 'Muted')
   assert.equal(voiceStateLabel('thinking', false), 'Thinking…')
+  assert.equal(voiceStateLabel('paused', false), 'Paused')
   assert.equal(voiceCallEndedWords('idle'), 'ended (idle)')
+  assert.equal(voiceCallEndedWords('replaced'), 'moved to another device')
   assert.equal(voiceCallEndedWords('you'), '')
   assert.equal(neverFolds({ type: 'voice_call' }, false, false), true)
 })
@@ -90,9 +94,10 @@ test('applyVoiceEvent reduces voice.state, voice.caption, and conductor.notice',
   assert.equal(s.notices.length, 1)
   assert.equal(s.notices[0].about, 'Neon')
 
-  s = applyVoiceEvent(s, { type: 'voice.state', threadId: 't_c', callId: 'call_1', state: 'ended', reason: 'you' }, 1004)
+  s = applyVoiceEvent(s, { type: 'voice.state', threadId: 't_c', callId: 'call_1', state: 'ended', reason: 'replaced' }, 1004)
   assert.equal(s.active, false)
   assert.equal(s.caption, null)
+  assert.equal(s.error?.message, 'Call moved to another device.')
 })
 
 test('pendingApprovals finds threads needing approval', () => {

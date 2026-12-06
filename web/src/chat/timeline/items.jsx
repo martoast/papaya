@@ -14,7 +14,6 @@ import { RequestCard } from '../requests/RequestCard.jsx'
 import { interruptText } from '../rowText.js'
 import { useThreadValue } from './Timeline.jsx'
 import { agentName, agentWord } from './agentWords.js'
-import { formatCallDuration, voiceCallEndedWords } from '../conductor/conductor.js'
 
 const str = (v) => (typeof v === 'string' ? v : '')
 const num = (v) => (Number.isFinite(v) ? v : 0)
@@ -170,7 +169,7 @@ function UserBubble({ entry }) {
   const ctx = useContext(TimelineCtx)
   const run = useRun(entry.runId)
   const notSent = NOT_SENT.has(run?.status ?? null)
-  const isVoice = p.sender?.origin === 'voice' || entry.origin === 'voice' || run?.origin === 'voice'
+  const isVoice = p.sender?.via === 'voice' || run?.origin === 'voice'
   const body = useRef(null)
   const [long, setLong] = useState(false)
   const [open, setOpen] = useState(false)
@@ -463,6 +462,13 @@ function Subagent({ entry, row }) {
 
 function Notice({ entry }) {
   const p = entry.payload ?? {}
+  if (p.cause === 'voice_call') {
+    return (
+      <div class="chat-divider chat-voice-call" data-cause="voice_call" role="separator">
+        <span>{str(p.text) || 'Voice call'}</span>
+      </div>
+    )
+  }
   return <p class={`chat-notice chat-notice-${p.level === 'warn' ? 'warn' : 'info'}`}>{str(p.text)}</p>
 }
 
@@ -583,20 +589,6 @@ function Checkpoint({ entry }) {
   )
 }
 
-function VoiceCall({ entry }) {
-  const p = entry.payload ?? {}
-  const dur = formatCallDuration(p.durationMs)
-  const ended = voiceCallEndedWords(p.endedBy)
-  return (
-    <div class="chat-divider chat-voice-call" data-ended-by={str(p.endedBy) || 'you'} role="separator">
-      <span>
-        Voice call · {dur}
-        {ended ? ` · ${ended}` : ''}
-      </span>
-    </div>
-  )
-}
-
 function Interrupt({ entry }) {
   const ctx = useContext(TimelineCtx)
   const owner = ctx?.store?.selectThread?.(ctx.threadId)?.owner ?? ''
@@ -638,7 +630,6 @@ export const VIEWS = {
   error: ErrorRow,
   compaction: Compaction,
   handoff: Handoff,
-  voice_call: VoiceCall,
   checkpoint: Checkpoint,
   interrupt: Interrupt,
   agent_message: AgentMessageItem,

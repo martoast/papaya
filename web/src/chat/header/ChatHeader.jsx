@@ -15,6 +15,7 @@ import { threadMachineName } from '../machineName.js'
 import { connectionState } from './connectionState.js'
 import { useDelayed } from '../timeline/bits.jsx'
 import { PhoneIcon } from '../conductor/CallBar.jsx'
+import { isConductor } from '../conductor/conductor.js'
 
 const selectThread = (store, threadId) => store.selectThread(threadId)
 const selectLoaded = (store, id) => store.selectThreadState(id) !== null
@@ -226,7 +227,7 @@ export function ChatHeader({
   const folder = thread?.cwd || ''
   const subtitle = phoneSubtitle(machine, thread?.cwd)
   const visibleMenu = Array.isArray(menu) ? menu.filter((item) => item && !item.hidden) : []
-  const showCall = thread?.conductor === true && Boolean(conductorCall)
+  const showCall = isConductor(thread) && Boolean(conductorCall)
   const hasActions = showCall || Boolean(terminal) || visibleMenu.length > 0
 
   return (

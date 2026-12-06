@@ -10,10 +10,16 @@ import { threadMachineName } from '../machineName.js'
 /** Idle silence hang-up timeout (ms): 8 minutes, matching the hub's rule. */
 export const IDLE_HANGUP_MS = 8 * 60 * 1000
 
+/** Whether a thread is the caller's Conductor (flag, or temporary name "Conductor"). */
+export function isConductor(t) {
+  if (!t || t.archivedAt || t.deletingAt) return false
+  return t.conductor === true || String(t.name || '').trim().toLowerCase() === 'conductor'
+}
+
 /** Find the caller's active Conductor thread in the shell thread list, or null. */
 export function findConductor(threads = []) {
   if (!Array.isArray(threads)) return null
-  return threads.find((t) => t && t.conductor === true && !t.archivedAt && !t.deletingAt) ?? null
+  return threads.find((t) => isConductor(t)) ?? null
 }
 
 /**
@@ -104,6 +110,8 @@ export function voiceStateLabel(state, muted = false) {
       return 'Thinking…'
     case 'speaking':
       return 'Speaking'
+    case 'paused':
+      return 'Paused'
     default:
       return 'On call'
   }
@@ -116,8 +124,25 @@ export function voiceCallEndedWords(endedBy) {
       return 'ended (idle)'
     case 'cap':
       return 'time limit'
+    case 'replaced':
+      return 'moved to another device'
     case 'error':
       return 'disconnected'
+    default:
+      return ''
+  }
+}
+
+function voiceEndMessage(reason) {
+  switch (reason) {
+    case 'replaced':
+      return 'Call moved to another device.'
+    case 'idle':
+      return 'Call ended after silence.'
+    case 'cap':
+      return 'Call reached the 60-minute limit.'
+    case 'error':
+      return 'Call disconnected.'
     default:
       return ''
   }
@@ -153,15 +178,17 @@ export function applyVoiceEvent(prev, frame, now = Date.now()) {
     if (prev.callId && frame.callId && frame.callId !== prev.callId) return prev
     const nextState = typeof frame.state === 'string' ? frame.state : prev.state
     const ended = nextState === 'ended'
+    const reason = typeof frame.reason === 'string' ? frame.reason : ''
+    const endMsg = ended ? voiceEndMessage(reason) : ''
     return {
       ...prev,
       active: !ended,
       callId: frame.callId || prev.callId,
       threadId: frame.threadId || prev.threadId,
       state: nextState,
-      reason: typeof frame.reason === 'string' ? frame.reason : '',
+      reason,
       caption: ended ? null : prev.caption,
-      error: ended && frame.reason && frame.reason !== 'you' ? { message: `Call ended (${frame.reason}).`, code: '' } : prev.error,
+      error: endMsg ? { message: endMsg, code: '' } : prev.error,
     }
   }
   if (frame.type === 'voice.caption') {
