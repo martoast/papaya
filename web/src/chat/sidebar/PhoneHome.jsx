@@ -20,6 +20,8 @@ import { buildNav, elapsed } from './navModel.js'
 import { useShell, useTick, useUnread, useConnectionPhase, STATUS_ICON, KIND, BASE_TITLE } from './PageSidebar.jsx'
 import { dragState, release, ACTION_W } from './swipeModel.js'
 import { openThemeSheet } from '../sheet/ThemeSheet.jsx'
+import { findConductor } from '../conductor/conductor.js'
+import { PhoneIcon } from '../conductor/CallBar.jsx'
 
 const LONG_PRESS_MS = 500
 const TAB_KEY = 'papaya.phone.tab'
@@ -335,7 +337,7 @@ function Shelf({ id, label, count, open, onToggle, children }) {
 /**
  * @param {object} p  PageSidebar's props, plus resumable: {list, resume, resumeAll}|null and storage
  */
-export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, terminals, onOpenTerminal, onCloseTerminal, machineName, menu, connection = null, approval = () => 'here', actions = {}, resumable = null, storage = globalThis.localStorage }) {
+export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, terminals, onOpenTerminal, onCloseTerminal, machineName, menu, connection = null, approval = () => 'here', actions = {}, resumable = null, storage = globalThis.localStorage, conductor = null }) {
   const shell = useShell(store)
   useUnread(unread)
   const phase = useConnectionPhase(connection)
@@ -403,6 +405,9 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
     document.title = nav.needsYou ? `(${nav.needsYou}) ${BASE_TITLE}` : BASE_TITLE
   }, [nav.needsYou])
   const shown = query ? model(query) : nav
+  const conductorThread = findConductor(shell.threads)
+  const regularRows = conductorThread ? shown.rows.filter((r) => r.id !== conductorThread.id) : shown.rows
+  const showConductor = Boolean(conductor) && (!query || (conductorThread?.name || 'Conductor').toLowerCase().includes(query.trim().toLowerCase()))
   const terms = terminals()
   const settings = menu().filter((m) => !m.hidden)
   const [detached, setDetached] = useState([])
@@ -503,6 +508,30 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
       </header>
 
       <div class="ph-pane" data-pane="chats" hidden={tab !== 'chats'} onScroll={onScroll}>
+        {showConductor ? (
+          <div class="cond-pin" data-conductor="true" data-selected={conductorThread && conductorThread.id === selected ? 'true' : undefined}>
+            <button
+              type="button"
+              class="cond-pin-open"
+              onClick={() => (conductorThread ? onOpen(conductorThread.id) : conductor.onOpen?.())}
+            >
+              <span class="cond-pin-title">{conductorThread?.name || 'Conductor'}</span>
+              <span class="cond-pin-sub">
+                {conductor.active ? 'On voice call' : conductorThread ? machineName(conductorThread) || 'All sessions' : 'Runs all sessions'}
+              </span>
+            </button>
+            <button
+              type="button"
+              class="cond-call-pill"
+              data-active={conductor.active ? 'true' : undefined}
+              aria-label={conductor.active ? 'Hang up Conductor call' : 'Call Conductor'}
+              onClick={() => (conductor.active ? conductor.onHangUp?.() : conductor.onCall?.())}
+            >
+              <PhoneIcon size={14} />
+              <span>{conductor.active ? 'End' : 'Call'}</span>
+            </button>
+          </div>
+        ) : null}
         {loading ? (
           <div class="ph-empty" role="status">
             <span class="ph-spinner" aria-hidden="true" />
@@ -516,7 +545,7 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
           </div>
         ) : null}
         <ul class="ph-list">
-          {shown.rows.map((r) => (
+          {regularRows.map((r) => (
             <PhoneRow {...rowProps(r)} />
           ))}
         </ul>

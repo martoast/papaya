@@ -26,6 +26,9 @@ import { PhoneHome } from './sidebar/PhoneHome.jsx'
 import { createFrame } from './frame.js'
 import { isDeleting } from './sidebar/navModel.js'
 import { hasMachineKey } from './machineName.js'
+import { ensureConductor, findConductor } from './conductor/conductor.js'
+import { createVoiceClient } from './conductor/voiceClient.js'
+import { CallBar } from './conductor/CallBar.jsx'
 
 export { tabIdFor, sessionFor, recallChatTabs, rememberChatTabs, recentThreads } from './liveState.js'
 
@@ -45,6 +48,7 @@ function socketUrl(loc = location) {
 export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), notice = () => {}, storage = globalThis.localStorage, surface = null, sideMenu = () => [], headerMenu = () => [], closeTerminal = null, terminals = null, openSetupTerminal = null, renameTerminal = null, newTerminal = null, resumable = null }) {
   const socket = createSocket({ url: socketUrl() })
   const page = chatPage(socket)
+  const voice = createVoiceClient({ socket })
   const frame = surface ? createFrame({ surface, storage }) : null
   const side = frame?.side ?? null
   const nav = !!side
@@ -55,6 +59,61 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
     const t = threadById(id)
     if (t && !deleting(t)) openThread(t)
   }
+
+  const resolveConductorThread = async () => {
+    const existing = findConductor(page.store.selectShell().threads)
+    if (existing) return existing
+    const hosts = await fetchHosts().catch(() => null)
+    const { thread, machine } = await ensureConductor({
+      threads: page.store.selectShell().threads,
+      machines: page.store.selectShell().machines ?? [],
+      hosts,
+      storage,
+    })
+    if (machine) rememberThreadMachine(thread.id, machine, storage)
+    return thread
+  }
+
+  const openConductor = async () => {
+    try {
+      const t = await resolveConductorThread()
+      if (t) openThread(t)
+    } catch (err) {
+      notice(err?.message || 'Could not open Conductor.', 'error')
+    }
+  }
+
+  // Must invoke voice.startCall synchronously inside the tap handler for iOS Safari.
+  const callConductor = () => {
+    voice.startCall(async () => {
+      const t = await resolveConductorThread()
+      if (t) openThread(t, { focus: false })
+      return t?.id || ''
+    })
+  }
+
+  const conductorCall = {
+    isActive: () => voice.getState().active,
+    subscribe: (fn) => voice.subscribe(fn),
+    onCall: callConductor,
+    onHangUp: () => voice.hangUp('you'),
+  }
+
+  // Docked CallBar above the page surface (pushes sidebar & chat down cleanly, never overlaps).
+  const dockHost = document.createElement('div')
+  dockHost.className = 'cond-dock-host'
+  if (surface?.parentElement) surface.parentElement.insertBefore(dockHost, surface)
+  else document.body.prepend(dockHost)
+  render(
+    h(CallBar, {
+      voice,
+      store: page.store,
+      machineName: (t) => machineNameOf(t, storage),
+      onOpenThread: openById,
+      onRetryCall: callConductor,
+    }),
+    dockHost,
+  )
   // Chats whose deletion the hub accepted but has not finished (a 202): kept
   // here from the answer until the shell drops them, so the row is muted at
   // once; the shell's own marker covers a reload and the other devices.
@@ -132,7 +191,7 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
   tabs.registerKind(
     'chat',
     (session, callbacks) =>
-      attachPending(new ChatTab(session, { ...callbacks, socket, openThread: openById, navOutside: nav, onFront: () => syncForeground(), onHome: nav ? () => setView('home') : null, menu: nav ? menu : null, terminals })),
+      attachPending(new ChatTab(session, { ...callbacks, socket, openThread: openById, navOutside: nav, onFront: () => syncForeground(), onHome: nav ? () => setView('home') : null, menu: nav ? menu : null, terminals, conductorCall })),
   )
 
   /** What the main area shows: a thread id or a terminal's id. */
@@ -379,12 +438,19 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
         connection: page.connection,
         actions,
         approval: () => socket.capabilities?.()?.approval ?? 'here',
+        conductor: {
+          active: voice.getState().active,
+          onOpen: openConductor,
+          onCall: callConductor,
+          onHangUp: () => voice.hangUp('you'),
+        },
       }),
       side,
     )
   }
   if (nav) {
     socket.watchCapabilities?.(() => renderSide())
+    voice.subscribe(() => renderSide())
     document.body.dataset.nav = 'side'
     setView('home')
     renderSide()
@@ -518,5 +584,5 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
   /** The threads to offer under + now. */
   const threads = () => recentThreads(page.store.selectShell().threads)
 
-  return { socket, store: page.store, connection: page.connection, openThread, newThread, threads, adoptTerminal, clearCache: () => threadCache.clearAll() }
+  return { socket, store: page.store, connection: page.connection, voice, openThread, newThread, threads, adoptTerminal, clearCache: () => threadCache.clearAll() }
 }
