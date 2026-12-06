@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"github.com/martoast/papaya/internal/hub"
 )
 
 // Live is the OpenAI GPT-Live driver: WebRTC from the browser through the
@@ -152,7 +154,7 @@ func (l *Live) attach(ctx context.Context, key, id string) (*liveCall, error) {
 	if d == nil {
 		d = &websocket.Dialer{HandshakeTimeout: 15 * time.Second}
 	}
-	conn, resp, err := d.DialContext(ctx, or(l.WSURL, "wss://api.openai.com")+"/v1/live/sessions/"+id+"/attach", http.Header{"Authorization": {"Bearer " + key}})
+	conn, resp, err := hub.DialSocket(ctx, d, or(l.WSURL, "wss://api.openai.com")+"/v1/live/sessions/"+id+"/attach", http.Header{"Authorization": {"Bearer " + key}}, hub.SocketOptions{MaxMessageBytes: 4 << 20})
 	if err != nil {
 		code := 0
 		if resp != nil {
@@ -163,18 +165,18 @@ func (l *Live) attach(ctx context.Context, key, id string) (*liveCall, error) {
 	return newLiveCall(id, conn), nil
 }
 
-// wsConn is what a liveCall needs of a socket (a test fakes it).
+// wsConn is what a liveCall needs of a socket (hub.Socket; a test fakes it).
+// Writes go through the hub's single write pump.
 type wsConn interface {
-	ReadMessage() (int, []byte, error)
-	WriteJSON(v any) error
-	Close() error
+	Send(v any) bool
+	Incoming() <-chan []byte
+	Close()
 }
 
 type liveCall struct {
 	id     string
 	conn   wsConn
 	events chan Event
-	wmu    sync.Mutex
 
 	// The reader's state.
 	who      string          // who spoke last
@@ -215,9 +217,10 @@ func clip(s string, n int) string {
 }
 
 func (c *liveCall) send(v map[string]any) error {
-	c.wmu.Lock()
-	defer c.wmu.Unlock()
-	return c.conn.WriteJSON(v)
+	if !c.conn.Send(v) {
+		return errors.New("the call's connection is closed")
+	}
+	return nil
 }
 
 func (c *liveCall) appendEvent(kind, delegation, text string) error {
@@ -289,8 +292,8 @@ func (c *liveCall) read() {
 		c.conn.Close()
 	}()
 	for {
-		_, msg, err := c.conn.ReadMessage()
-		if err != nil {
+		msg, ok := <-c.conn.Incoming()
+		if !ok {
 			return
 		}
 		var m struct {

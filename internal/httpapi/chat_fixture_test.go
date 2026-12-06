@@ -37,6 +37,7 @@ import (
 	"github.com/martoast/papaya/internal/threads/memstore"
 	"github.com/martoast/papaya/internal/transcribe"
 	"github.com/martoast/papaya/internal/tsnode"
+	"github.com/martoast/papaya/internal/voice"
 )
 
 // Logins used by the chat tests. Two admins, two teammates.
@@ -188,6 +189,8 @@ type fixOpts struct {
 	attachments bool
 	// gate, when set, is the manager's dispatch gate; opened, when set, is
 	// called each time the manager opens an attachment's stored bytes.
+	// voice gives the chat a voice driver (chat_voice_test.go).
+	voice  voice.Driver
 	gate   func(context.Context, threads.DispatchInfo) (func(), bool, string)
 	opened func(name string)
 }
@@ -530,6 +533,7 @@ func (f *chatFix) start() {
 		LinkedTerminal:   o.linkedTerminal,
 		DeleteThread:     deleteSwitch(o),
 		ProviderAccounts: o.providerAccounts,
+		Voice:            o.voice,
 		NewVerifyTicker:  func(time.Duration) httpapi.Ticker { return manualTicker{f.verifyTicks} },
 		RetryAfter: func(d time.Duration) (<-chan time.Time, func()) {
 			select {

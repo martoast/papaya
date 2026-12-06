@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"context"
 	"encoding/json"
 	"log"
 	"net/http"
@@ -482,3 +483,37 @@ func (s *Socket) Close() { s.c.close() }
 // Wait blocks until the socket's own goroutines have finished. Call it after
 // Close, or after Done, to know nothing of the socket is left running.
 func (s *Socket) Wait() { s.wg.Wait() }
+
+// DialSocket opens a client WebSocket (the hub calling out, e.g. to a voice
+// provider) served by the same single writer as every other socket here:
+// frames go through Send and are written by this file's write pump only.
+func DialSocket(ctx context.Context, d *websocket.Dialer, url string, h http.Header, o SocketOptions) (*Socket, *http.Response, error) {
+	if d == nil {
+		d = websocket.DefaultDialer
+	}
+	if o.QueueFrames <= 0 {
+		o.QueueFrames = 1000
+	}
+	if o.QueueBytes <= 0 {
+		o.QueueBytes = 8 << 20
+	}
+	if o.MaxMessageBytes <= 0 {
+		o.MaxMessageBytes = maxMessageSize
+	}
+	conn, resp, err := d.DialContext(ctx, url, h)
+	if err != nil {
+		return nil, resp, err
+	}
+	s := &Socket{c: newWSConnSized(conn, o.QueueFrames, o.QueueBytes), in: make(chan []byte)}
+	s.c.handoffWait = o.HandoffWriteTimeout
+	s.wg.Add(2)
+	go func() {
+		defer s.wg.Done()
+		s.c.writePump()
+	}()
+	go func() {
+		defer s.wg.Done()
+		s.readPump(o.MaxMessageBytes)
+	}()
+	return s, resp, nil
+}
