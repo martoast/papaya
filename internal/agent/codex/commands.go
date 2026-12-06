@@ -75,6 +75,9 @@ func (s *session) OpenSession(id string, opt agent.LaunchOptions) error {
 	if err := s.w.Write(id+".n", mustJSON(map[string]any{"method": "initialized"}), nil); err != nil {
 		return err
 	}
+	if err := s.request(id+".m", "model/list", map[string]any{"limit": 100}); err != nil {
+		return err
+	}
 	return s.request(id, method, params)
 }
 

@@ -94,12 +94,35 @@ func TestSessionLifecycleAndPermission(t *testing.T) {
 		t.Fatal(err)
 	}
 	flushWrites("p1")
-	feed(runner.SrcAgent, "", "p1", map[string]any{
+	openUps := feed(runner.SrcAgent, "", "p1", map[string]any{
 		"jsonrpc": "2.0", "id": "open1",
-		"result": map[string]any{"sessionId": "sess-123"},
+		"result": map[string]any{
+			"sessionId": "sess-123",
+			"models": map[string]any{
+				"availableModels": []map[string]any{
+					{"modelId": "gemini-4-neon-high", "name": "Gemini 4 Neon (High)"},
+					{"modelId": "gemini-4-carbon-medium", "name": "Gemini 4 Carbon (Medium)"},
+				},
+			},
+		},
 	})
 	if s.NativeSession() != "sess-123" {
 		t.Fatalf("NativeSession = %q, want sess-123", s.NativeSession())
+	}
+	if len(openUps) < 1 || openUps[0].Thread == nil || len(openUps[0].Thread.Models) != 2 || openUps[0].Thread.Models[0].Provider != "gemini" {
+		t.Fatalf("expected availableModels in ThreadDelta, got %+v", openUps)
+	}
+
+	// Switch model live via session/set_model.
+	if err := s.SetModel("sm1", "gemini-4-neon-high"); err != nil {
+		t.Fatalf("SetModel: %v", err)
+	}
+	flushWrites("p1")
+	smUps := feed(runner.SrcAgent, "", "p1", map[string]any{
+		"jsonrpc": "2.0", "id": "sm1", "result": map[string]any{},
+	})
+	if len(smUps) != 2 || smUps[0].Thread == nil || *smUps[0].Thread.Model != "gemini-4-neon-high" || !smUps[1].Control.OK {
+		t.Fatalf("unexpected set_model updates: %+v", smUps)
 	}
 
 	// Start turn, stream chunk, handle permission request, complete turn.

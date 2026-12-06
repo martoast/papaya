@@ -18,7 +18,7 @@ func (Adapter) Kind() string { return agent.KindGemini }
 func (Adapter) NewSessionID() string { return "" }
 
 func (Adapter) Capabilities() agent.Caps {
-	return agent.Caps{Interrupt: true, Resume: true}
+	return agent.Caps{Interrupt: true, Resume: true, LiveModelSwitch: true}
 }
 
 func checkMode(mode string) error {

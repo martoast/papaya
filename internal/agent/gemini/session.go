@@ -42,9 +42,10 @@ type intent struct {
 }
 
 type pendingReq struct {
-	kind    string // initialize | open_session | turn
+	kind    string // initialize | open_session | turn | set_model
 	writeID string
 	msg     string
+	model   string
 }
 
 type ask struct {
@@ -189,8 +190,20 @@ func (s *session) Interrupt(id string) error {
 	})
 }
 
-func (s *session) SetModel(_, _ string) error {
-	return fmt.Errorf("gemini: live model switching is not supported")
+func (s *session) SetModel(id, model string) error {
+	sid := s.native
+	if sid == "" {
+		return fmt.Errorf("gemini: no open session to switch model")
+	}
+	if model == "" || model == "default" {
+		return fmt.Errorf("gemini: model name is required")
+	}
+	return s.writeRPC(id, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      id,
+		"method":  "session/set_model",
+		"params":  map[string]any{"sessionId": sid, "modelId": model},
+	})
 }
 
 func (s *session) SetPermissionMode(_, _ string) error {
@@ -335,6 +348,14 @@ func (s *session) commitIntent(writeID string, m rpc, seq, nowMS int64) []agent.
 		if id, ok := ourID(m.ID); ok {
 			s.pending[id] = &pendingReq{kind: "open_session", writeID: writeID}
 		}
+	case "session/set_model":
+		if id, ok := ourID(m.ID); ok {
+			var p struct {
+				ModelID string `json:"modelId"`
+			}
+			_ = json.Unmarshal(m.Params, &p)
+			s.pending[id] = &pendingReq{kind: "set_model", writeID: writeID, model: p.ModelID}
+		}
 	case "session/prompt":
 		if id, ok := ourID(m.ID); ok {
 			s.pending[id] = &pendingReq{kind: "turn", writeID: writeID, msg: id}
@@ -430,6 +451,12 @@ func (s *session) handleResponse(req *pendingReq, m rpc, nowMS int64) []agent.Up
 		}
 		var res struct {
 			SessionID string `json:"sessionId"`
+			Models    struct {
+				AvailableModels []struct {
+					ModelID string `json:"modelId"`
+					Name    string `json:"name"`
+				} `json:"availableModels"`
+			} `json:"models"`
 		}
 		_ = json.Unmarshal(m.Result, &res)
 		if !agent.ValidNativeSession(res.SessionID) {
@@ -440,10 +467,37 @@ func (s *session) handleResponse(req *pendingReq, m rpc, nowMS int64) []agent.Up
 		s.native = res.SessionID
 		s.known = res.SessionID
 		sid := res.SessionID
+		var models []agent.ModelOption
+		for _, am := range res.Models.AvailableModels {
+			if am.ModelID == "" {
+				continue
+			}
+			lbl := am.Name
+			if lbl == "" {
+				lbl = am.ModelID
+			}
+			models = append(models, agent.ModelOption{ID: am.ModelID, Label: lbl, Provider: "gemini"})
+		}
 		return []agent.Update{
-			{Thread: &agent.ThreadDelta{NativeSessionID: &sid}},
+			{Thread: &agent.ThreadDelta{NativeSessionID: &sid, Models: models}},
 			{Control: &agent.ControlOutcome{ID: req.writeID, Subtype: "open_session", OK: true}},
 		}
+
+	case "set_model":
+		if m.Error != nil {
+			return []agent.Update{{Control: &agent.ControlOutcome{
+				ID: req.writeID, Subtype: "set_model", OK: false, Error: m.Error.Message,
+			}}}
+		}
+		mdl := req.model
+		out := []agent.Update{}
+		if mdl != "" {
+			out = append(out, agent.Update{Thread: &agent.ThreadDelta{Model: &mdl}})
+		}
+		out = append(out, agent.Update{Control: &agent.ControlOutcome{
+			ID: req.writeID, Subtype: "set_model", OK: true, Verified: true,
+		}})
+		return out
 
 	case "turn":
 		out := s.finishBlocks(nowMS)

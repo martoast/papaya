@@ -493,6 +493,9 @@ func (b *batch) threadDelta(d agent.ThreadDelta) {
 	if d.LimitResetAt != nil {
 		b.t.LimitResetAt = *d.LimitResetAt
 	}
+	if len(d.Models) > 0 {
+		b.t.Models = agent.EncodeModels(d.Models)
+	}
 }
 
 func (b *batch) steerUpdate(u agent.SteerUpdate) error {

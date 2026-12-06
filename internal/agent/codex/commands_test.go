@@ -189,7 +189,7 @@ func TestStagedStart(t *testing.T) {
 
 	h.must(h.s.OpenSession("s1", agent.LaunchOptions{AppendSystemPrompt: "be kind"}))
 	ws = h.take()
-	if len(ws) != 2 || ws[0].id != "s1.n" || ws[1].id != "s1" {
+	if len(ws) != 3 || ws[0].id != "s1.n" || ws[1].id != "s1.m" || ws[2].id != "s1" {
 		t.Fatalf("OpenSession wrote %+v", ws)
 	}
 	if string(ws[0].line) != `{"method":"initialized"}` {
@@ -199,11 +199,14 @@ func TestStagedStart(t *testing.T) {
 		"cwd": "/work/repo", "approvalPolicy": "untrusted", "approvalsReviewer": "user", "sandbox": "read-only",
 		"developerInstructions": "be kind",
 	}}
-	if got := decode[map[string]any](t, ws[1].line); !reflect.DeepEqual(got, want) {
-		t.Errorf("thread/start line = %s", ws[1].line)
+	if got := decode[map[string]any](t, ws[2].line); !reflect.DeepEqual(got, want) {
+		t.Errorf("thread/start line = %s", ws[2].line)
 	}
 	h.w.writes = ws
 	h.deliver()
+	if ups := h.agent(`{"id":"s1.m","result":{"data":[{"id":"gpt-6.2-sol","displayName":"GPT-6.2 Sol","hidden":false,"visibility":"list"},{"id":"gpt-hidden","hidden":true},{"id":"gpt-hide","visibility":"hide"}]}}`); len(ups) != 1 || ups[0].Thread == nil || len(ups[0].Thread.Models) != 1 || ups[0].Thread.Models[0].ID != "gpt-6.2-sol" || ups[0].Thread.Models[0].Provider != "openai" {
+		t.Fatalf("model/list answer produced %+v", ups)
+	}
 	if h.s.NativeSession() != "" {
 		t.Error("a session is confirmed before Codex answered")
 	}
@@ -242,8 +245,8 @@ func TestStagedStart(t *testing.T) {
 	want = map[string]any{"id": "s2", "method": "thread/resume", "params": map[string]any{
 		"threadId": testNative, "cwd": "/work/repo", "approvalPolicy": "untrusted", "approvalsReviewer": "user", "sandbox": "read-only",
 	}}
-	if got := decode[map[string]any](t, ws[1].line); !reflect.DeepEqual(got, want) {
-		t.Errorf("thread/resume line = %s", ws[1].line)
+	if got := decode[map[string]any](t, ws[2].line); !reflect.DeepEqual(got, want) {
+		t.Errorf("thread/resume line = %s", ws[2].line)
 	}
 }
 

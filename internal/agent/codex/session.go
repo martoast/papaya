@@ -412,6 +412,8 @@ func (s *session) applyHub(line runner.Line, m rpc) {
 		p = &pendingReq{kind: "turn", msg: in.Message}
 	case "turn/interrupt":
 		p = &pendingReq{kind: "interrupt"}
+	case "model/list":
+		p = &pendingReq{kind: "model_list"}
 	}
 	s.intents[line.ID] = intent{m: m, proc: s.proc}
 	if id, ok := ourID(m.ID); ok && p != nil {
@@ -486,6 +488,15 @@ func (s *session) applyResponse(line runner.Line, m rpc) []agent.Update {
 			out = append(out, agent.Update{Thread: &agent.ThreadDelta{AgentVersion: &v}})
 		}
 		return out
+	case "model_list":
+		if !oc.OK {
+			return nil
+		}
+		models := parseCodexModels(m.Result)
+		if len(models) == 0 {
+			return nil
+		}
+		return []agent.Update{{Thread: &agent.ThreadDelta{Models: models}}}
 	case "open_session":
 		if !oc.OK {
 			return s.failStart(line, oc, "the agent could not open the session")
@@ -1184,6 +1195,40 @@ func (s *session) finishTurn(line runner.Line, status agent.RunStatus, f *agent.
 	}
 	s.endTurn()
 	return append(out, agent.Update{TurnEnd: end})
+}
+
+func parseCodexModels(raw json.RawMessage) []agent.ModelOption {
+	var res struct {
+		Data []struct {
+			ID          string `json:"id"`
+			Model       string `json:"model"`
+			DisplayName string `json:"displayName"`
+			Hidden      bool   `json:"hidden"`
+			Visibility  string `json:"visibility"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(raw, &res) != nil {
+		return nil
+	}
+	var out []agent.ModelOption
+	for _, m := range res.Data {
+		if m.Hidden || (m.Visibility != "" && m.Visibility != "list") {
+			continue
+		}
+		id := m.Model
+		if id == "" {
+			id = m.ID
+		}
+		if id == "" {
+			continue
+		}
+		lbl := m.DisplayName
+		if lbl == "" {
+			lbl = id
+		}
+		out = append(out, agent.ModelOption{ID: id, Label: lbl, Provider: "openai"})
+	}
+	return out
 }
 
 // sortUpdates orders updates by position so output never depends on map

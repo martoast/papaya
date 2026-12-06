@@ -234,7 +234,8 @@ type ThreadDelta struct {
 	LimitResetAt    *int64
 	Limits          json.RawMessage // rate limit info for the header, as received
 	AgentVersion    *string
-	Commands        []string // slash commands and skills, from init
+	Commands        []string      // slash commands and skills, from init
+	Models          []ModelOption // models the running agent reports available
 }
 
 type SteerUpdate struct {

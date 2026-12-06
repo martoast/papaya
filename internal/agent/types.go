@@ -65,6 +65,49 @@ const (
 	PhaseConnecting = "connecting" // first "requesting" status
 )
 
+// ModelOption is one model an agent reports it can run, carried on Thread.Models.
+type ModelOption struct {
+	ID       string `json:"id"`
+	Label    string `json:"label,omitempty"`
+	Provider string `json:"provider,omitempty"`
+}
+
+// ModelList is a JSON-encoded []ModelOption kept as a string so Thread stays
+// comparable (== / !=). On the wire it marshals as a JSON array.
+type ModelList string
+
+// EncodeModels encodes a slice of ModelOption into a canonical ModelList.
+func EncodeModels(ms []ModelOption) ModelList {
+	if len(ms) == 0 {
+		return ""
+	}
+	b, err := json.Marshal(ms)
+	if err != nil {
+		return ""
+	}
+	return ModelList(b)
+}
+
+func (m ModelList) MarshalJSON() ([]byte, error) {
+	if m == "" {
+		return []byte("null"), nil
+	}
+	return []byte(m), nil
+}
+
+func (m *ModelList) UnmarshalJSON(b []byte) error {
+	if string(b) == "null" || len(b) == 0 {
+		*m = ""
+		return nil
+	}
+	var ms []ModelOption
+	if err := json.Unmarshal(b, &ms); err != nil {
+		return err
+	}
+	*m = EncodeModels(ms)
+	return nil
+}
+
 // Thread is one conversation with one agent on one machine.
 type Thread struct {
 	ID      string `json:"id"`
@@ -85,10 +128,11 @@ type Thread struct {
 	WorktreePath string `json:"worktreePath,omitempty"`
 	Branch       string `json:"branch,omitempty"`
 
-	Agent    string `json:"agent"`
-	Account  string `json:"account,omitempty"`
-	Model    string `json:"model,omitempty"`
-	Effort   string `json:"effort,omitempty"`
+	Agent    string    `json:"agent"`
+	Account  string    `json:"account,omitempty"`
+	Model    string    `json:"model,omitempty"`
+	Models   ModelList `json:"models,omitempty"`
+	Effort   string    `json:"effort,omitempty"`
 	PermMode string `json:"permMode"`
 	Access   string `json:"access,omitempty"` // agent-to-agent level: read | message | control
 
