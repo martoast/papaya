@@ -28,6 +28,15 @@ const (
 	// the credential socket a Spec asks for with CredSocket.
 	CapCred = "cred"
 
+	// CapMCP in a hello's Caps: the runner serves the Papaya MCP tools
+	// (`{{papaya:runner}} mcp`) to every agent it starts: RunnerPlaceholder
+	// is replaced with or without a credential socket, a JSON-RPC
+	// notification is passed on as an mcp_call and never answered (the hub
+	// answers it with an empty payload, which writes nothing), and a
+	// tools/call may take up to 11 minutes. Without it the hub must not offer
+	// the tools to the agent.
+	CapMCP = "mcp"
+
 	// MaxCredTokenBytes is the longest token a cred frame may carry.
 	MaxCredTokenBytes = 16384
 

@@ -220,7 +220,7 @@ func TestCredChannelScenario(t *testing.T) {
 	parent, dir := shortThreadDir(t)
 	d := startCredDaemon(t, parent, dir, "t_cred", true, 1)
 
-	require.Equal(t, []string{runner.CapCred}, d.hello.Caps)
+	require.Equal(t, []string{runner.CapMCP, runner.CapCred}, d.hello.Caps)
 
 	// The socket: random name, mode 0600, alone in a fresh 0700 directory
 	// under the thread's state directory, short enough for sockaddr_un.
@@ -482,7 +482,7 @@ func TestCredNoSocketWithoutSpecAndLeftoversRemoved(t *testing.T) {
 	}
 	// The runner still says it can; a credential for a process that has no
 	// socket is refused, not held.
-	require.Equal(t, []string{runner.CapCred}, d.hello.Caps)
+	require.Equal(t, []string{runner.CapMCP, runner.CapCred}, d.hello.Caps)
 	f := d.send("c-1", "nosock-"+credMarker, 0)
 	require.Equal(t, "err", f.Kind)
 	require.Contains(t, f.Msg, runner.ErrCredRefused.Error())
