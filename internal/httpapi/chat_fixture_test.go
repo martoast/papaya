@@ -132,6 +132,7 @@ type chatFix struct {
 	// attachDir is the hub's attachments directory (opts.attachments);
 	// sweepTicks ticks the sweeper.
 	attachDir  *attach.Dir
+	mediaDir   *attach.Dir
 	sweepTicks chan time.Time
 
 	mu      sync.Mutex
@@ -498,8 +499,16 @@ func (f *chatFix) start() {
 		f.attachDir = dir
 		opener = dirOpener{dir, o.opened}
 	}
+	if f.mediaDir == nil {
+		dir, err := attach.OpenDirOf(filepath.Join(f.stateDir, "media"), agent.ValidMediaID)
+		require.NoError(f.t, err)
+		f.mediaDir = dir
+	}
 	cfg := threads.Config{
 		Attachments: opener, DispatchGate: o.gate,
+		StoreMedia: func(ctx context.Context, threadID, owner string, b agent.Blob) error {
+			return f.chat.StoreMedia(ctx, threadID, owner, agent.MediaFromTool, b)
+		},
 		Store: f.db, Adapters: map[string]agent.Adapter{agent.KindClaude: claude.Adapter{}}, Runners: f.runners,
 		Now:     func() int64 { return f.clock.Now().UnixMilli() },
 		NewID:   func(p string) string { return fmt.Sprintf("%s-%04d", p, f.ids.Add(1)) },
@@ -557,6 +566,7 @@ func (f *chatFix) start() {
 		SocketQueueFrames: o.queueFrames, SocketQueueBytes: o.queueBytes,
 		ChatMachines:   o.chatCeiling,
 		Attachments:    f.attachDir,
+		Media:          f.mediaDir,
 		AttachmentsOn:  o.attachments,
 		NewSweepTicker: func(time.Duration) httpapi.Ticker { return manualTicker{f.sweepTicks} },
 	})
