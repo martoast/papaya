@@ -15,7 +15,9 @@ import (
 )
 
 // enrichProviders upgrades a probed provider's state from sign_in to ready
-// when the hub's vault holds a signed-in account for (driver, machine).
+// when the hub's vault holds a signed-in account for (driver, machine), and
+// expands Claude into per-account entries (each hub Claude account plus
+// "This machine") when the vault holds Claude accounts for that machine.
 func (c *Chat) enrichProviders(list []providers.Provider) []providers.Provider {
 	if len(list) == 0 {
 		return list
@@ -27,20 +29,35 @@ func (c *Chat) enrichProviders(list []providers.Provider) []providers.Provider {
 	if vlt == nil {
 		return list
 	}
-	out := make([]providers.Provider, len(list))
-	copy(out, list)
-	for i := range out {
-		p := &out[i]
-		if p.State != runner.ProbeSignIn {
-			continue
-		}
-		for _, acct := range vlt.For(p.Driver, p.Machine) {
-			if acct.State != vault.StateNeedsSignIn {
-				p.State = runner.ProbeReady
-				p.Message = ""
-				break
+	out := make([]providers.Provider, 0, len(list)+4)
+	for _, item := range list {
+		if item.Driver == agent.KindClaude {
+			accts := vlt.For(agent.KindClaude, item.Machine)
+			if len(accts) > 0 {
+				for _, a := range accts {
+					cp := item
+					cp.Account = agent.HubAccountPrefix + a.ID
+					cp.Label = a.Label
+					if a.State == vault.StateNeedsSignIn {
+						cp.State = runner.ProbeSignIn
+						cp.Message = "This account needs a new token"
+					}
+					out = append(out, cp)
+				}
+				continue
 			}
 		}
+		p := item
+		if p.State == runner.ProbeSignIn {
+			for _, acct := range vlt.For(p.Driver, p.Machine) {
+				if acct.State != vault.StateNeedsSignIn {
+					p.State = runner.ProbeReady
+					p.Message = ""
+					break
+				}
+			}
+		}
+		out = append(out, p)
 	}
 	return out
 }

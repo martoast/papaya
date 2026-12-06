@@ -419,3 +419,61 @@ func TestSwitchSurvivesARestart(t *testing.T) {
 		t.Fatalf("run after the second restart: %+v", r)
 	}
 }
+
+// Switching between two hub Claude accounts (or between a hub Claude account
+// and the machine login) shares ~/.claude/projects/, so the actor resumes the
+// exact same native session id with the new account and emits no handoff item.
+func TestSwitchClaudeAccountResumesSameSessionNoHandoff(t *testing.T) {
+	creds := &fakeCreds{next: []fakeAnswer{{token: "TOK-C1"}, {token: "TOK-C2"}}}
+	h := hubHarness(t, creds, true)
+	h.idleClose = idleAfter
+	h.m.Close()
+	h.m = h.newManager()
+
+	th, err := h.m.CreateThread(context.Background(), agent.Caller{Login: "alice"}, ThreadSpec{
+		Machine: "box", SSHUser: "dev", Cwd: "/work",
+		Agent: agent.KindClaude, Account: "hub:acct_c1", PermMode: agent.ModeAuto,
+	})
+	if err != nil {
+		t.Fatalf("CreateThread: %v", err)
+	}
+	h.r.setScript(th.ID, openingAgent(nil))
+	h.send(th.ID, "first turn on claude 1")
+	h.waitIdle(th.ID, 1)
+	firstSession := h.thread(th.ID).NativeSessionID
+	if firstSession == "" || !h.thread(th.ID).NativeOpened {
+		t.Fatalf("expected opened native session, got %+v", h.thread(th.ID))
+	}
+
+	kind, acct2 := agent.KindClaude, "hub:acct_c2"
+	if ack := h.do(alice, agent.ClientCommand{Type: agent.CmdThreadSet, ThreadID: th.ID, Agent: &kind, Account: &acct2}); !ack.OK {
+		t.Fatalf("switch claude account: %+v", ack)
+	}
+	closeOld(t, h, th.ID, 1)
+
+	h.send(th.ID, "second turn on claude 2")
+	h.waitIdle(th.ID, 2)
+
+	got := h.thread(th.ID)
+	if got.Agent != agent.KindClaude || got.Account != "hub:acct_c2" {
+		t.Fatalf("expected claude hub:acct_c2, got %s %s", got.Agent, got.Account)
+	}
+	if len(h.r.specs) < 2 {
+		t.Fatalf("expected 2 starts, got %d", len(h.r.specs))
+	}
+	spec2 := h.r.specs[1]
+	resumeIdx := slices.Index(spec2.Argv, "--resume")
+	if resumeIdx < 0 || resumeIdx+1 >= len(spec2.Argv) || spec2.Argv[resumeIdx+1] != firstSession {
+		t.Fatalf("expected second start to --resume %q, got argv=%v", firstSession, spec2.Argv)
+	}
+	if spec2.CredPipeEnv != "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR" || !spec2.CredSocket {
+		t.Fatalf("expected pipe fd cred delivery on second start, got %+v", spec2)
+	}
+	if got.Natives != "" {
+		t.Fatalf("expected no saved alternate native session, got %q", got.Natives)
+	}
+	r2 := h.runs(th.ID)[1]
+	if r2.Agent != agent.KindClaude || r2.Account != "hub:acct_c2" || r2.HandoffItemID != "" {
+		t.Fatalf("expected run 2 on hub:acct_c2 with no handoff, got %+v", r2)
+	}
+}

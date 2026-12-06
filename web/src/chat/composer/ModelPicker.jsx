@@ -90,6 +90,11 @@ export function ModelPicker({
   )
   const shownEffort = useMemo(() => effectiveEffort(activeModelObj, effort || inferredEffort), [activeModelObj, effort, inferredEffort])
   const activeProvider = activeInst?.provider || agentProvider(agent)
+  const multiAccount = useMemo(
+    () => !!activeInst && instances.filter((i) => i.driver === activeInst.driver).length > 1,
+    [instances, activeInst],
+  )
+  const shownAccount = multiAccount ? activeInst?.accountLabel || '' : ''
   const pillLabel =
     model && model !== 'default'
       ? activeModelObj?.id === model
@@ -202,7 +207,7 @@ export function ModelPicker({
         class="chat-mp-pill chat-pick-model"
         aria-haspopup="dialog"
         aria-expanded={open ? 'true' : 'false'}
-        aria-label={`Model: ${pillLabel}${shownEffort ? `, effort ${effortLabel(shownEffort)}` : ''}`}
+        aria-label={`Model: ${pillLabel}${shownAccount ? `, ${shownAccount}` : ''}${shownEffort ? `, effort ${effortLabel(shownEffort)}` : ''}`}
         data-tip="Model"
         data-tip-key="model"
         disabled={disabled}
@@ -216,6 +221,7 @@ export function ModelPicker({
           </span>
         ) : null}
         <span class="chat-mp-pill-label">{pillLabel}</span>
+        {shownAccount ? <span class="chat-mp-pill-acct">· {shownAccount}</span> : null}
         {shownEffort ? <span class="chat-mp-pill-effort">· {effortLabel(shownEffort)}</span> : null}
         <ChevronDown />
       </button>

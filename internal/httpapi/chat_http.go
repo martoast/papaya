@@ -17,6 +17,7 @@ import (
 	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/store"
 	"github.com/martoast/papaya/internal/threads"
+	"github.com/martoast/papaya/internal/vault"
 )
 
 // Every id in a chat request is resolved to its thread and owner on the
@@ -367,6 +368,14 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 	if !s.chatAllowed()[canon] {
 		writeRefusal(w, http.StatusForbidden, refusalMachineNotAllowed, errMachineNotAllowed(canon))
 		return
+	}
+	if req.Agent == agent.KindClaude && req.Account == "" && s.chat.opts.ProviderAccounts != nil && s.chat.opts.ProviderAccounts.Vault != nil {
+		for _, in := range s.chat.opts.ProviderAccounts.Vault.For(agent.KindClaude, canon) {
+			if in.State != vault.StateNeedsSignIn {
+				req.Account = agent.HubAccountPrefix + in.ID
+				break
+			}
+		}
 	}
 	if msg := s.hubAccountUsable(req.Account, req.Agent, canon); msg != "" {
 		writeError(w, http.StatusBadRequest, msg)

@@ -108,10 +108,31 @@ type revokeMsg struct {
 	reply chan error
 }
 
+// DefaultAccountResolver, optionally implemented by Credentials, supplies the
+// default hub account ("hub:<id>") for existing Claude threads that have no
+// account recorded yet so every chat uses the single hub auth store.
+type DefaultAccountResolver interface {
+	DefaultAccount(agentKind, machineKey string) string
+}
+
+// effectiveAccount returns t.Account, or the default hub account when t is a
+// Claude thread with no account recorded yet.
+func (a *actor) effectiveAccount(t agent.Thread) string {
+	if t.Account != "" {
+		return t.Account
+	}
+	if t.Agent == agent.KindClaude {
+		if r, ok := a.m.cfg.Credentials.(DefaultAccountResolver); ok {
+			return r.DefaultAccount(t.Agent, t.Machine)
+		}
+	}
+	return ""
+}
+
 // usesHubCred reports whether the thread's agent runs on a sign-in the hub
 // holds.
 func (a *actor) usesHubCred() bool {
-	_, ok := agent.HubAccountID(a.thread.Account)
+	_, ok := agent.HubAccountID(a.effectiveAccount(a.thread))
 	return ok
 }
 
@@ -131,7 +152,9 @@ func (a *actor) syncCred() {
 	if a.cred.issued != "" && a.cred.issued != a.proc {
 		// That process ended: what was handed to it is forgotten.
 		if c := a.m.cfg.Credentials; c != nil {
-			c.Release(a.thread, a.cred.issued)
+			lt := a.thread
+			lt.Account = a.effectiveAccount(lt)
+			c.Release(lt, a.cred.issued)
 		}
 		a.cred.issued, a.cred.failures = "", 0
 		a.cred.ok = false
@@ -159,6 +182,7 @@ func (a *actor) ensureCred() {
 		return
 	}
 	l, proc, t := a.link, a.proc, a.thread
+	t.Account = a.effectiveAccount(t)
 	cc, ok := l.conn.(runner.CredentialConn)
 	if !ok || !runner.HasCap(l.conn.Hello(), runner.CapCred) {
 		a.credFailed("the Papaya runner on " + t.Machine + " is too old for hub accounts; it is updated when the next chat starts there")

@@ -132,18 +132,31 @@ func (Adapter) LaunchSpec(t agent.Thread, opt agent.LaunchOptions) (runner.Spec,
 	}
 	env := map[string]string{"CLAUDE_CODE_ENTRYPOINT": "papaya"}
 	agent.PapayaEnv(t, env)
-	if t.Account != "" {
-		env["CLAUDE_CONFIG_DIR"] = t.Account
-	}
-	return runner.Spec{
+	unset := append([]string(nil), unsetEnv...)
+	spec := runner.Spec{
 		Thread:       t.ID,
 		Agent:        agent.KindClaude,
 		Argv:         argv,
 		Cwd:          t.Cwd,
 		Env:          env,
-		UnsetEnv:     unsetEnv,
+		UnsetEnv:     unset,
 		IdleCloseSec: runner.DefaultIdleCloseSec,
-	}, nil
+	}
+	if _, hub := agent.HubAccountID(t.Account); hub {
+		// Hub-vault Claude account: deliver the setup-token via an inherited
+		// pipe fd (never env value, argv, or disk), keep the machine's own
+		// ~/.claude config dir so settings/MCP/skills/sessions stay intact,
+		// and set entrypoint=local-agent + SDK OAuth refresh flag so Claude
+		// refuses to fall back to the machine's saved login on 401.
+		env["CLAUDE_CODE_ENTRYPOINT"] = "local-agent"
+		env["CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH"] = "1"
+		spec.UnsetEnv = append(spec.UnsetEnv, "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
+		spec.CredSocket = true
+		spec.CredPipeEnv = "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"
+	} else if t.Account != "" {
+		env["CLAUDE_CONFIG_DIR"] = t.Account
+	}
+	return spec, nil
 }
 
 // papayaToolsArgs add the Papaya MCP server (stdio, `papaya-runner mcp`) to

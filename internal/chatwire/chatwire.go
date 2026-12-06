@@ -660,6 +660,22 @@ func (h hubCreds) Token(ctx context.Context, t agent.Thread, proc string) (strin
 	return token, cred.ExpiresAt, nil
 }
 
+func (h hubCreds) DefaultAccount(agentKind, machineKey string) string {
+	if h.v == nil || agentKind != agent.KindClaude {
+		return ""
+	}
+	name := h.machine(machineKey)
+	if name == "" {
+		return ""
+	}
+	for _, in := range h.v.For(agentKind, name) {
+		if in.State != vault.StateNeedsSignIn {
+			return agent.HubAccountPrefix + in.ID
+		}
+	}
+	return ""
+}
+
 func (h hubCreds) Release(t agent.Thread, proc string) {
 	if hd, err := h.holder(t, proc); err == nil {
 		h.v.Release(hd)

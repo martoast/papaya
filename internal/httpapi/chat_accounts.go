@@ -802,6 +802,9 @@ func (s *Server) OperatorHandler() http.Handler {
 		held, err := o.Vault.Remove(opFacts.login, id)
 		s.accountChanged(w, r, opFacts, o, "account.remove", id, held, err)
 	}))
+	mux.HandleFunc("PATCH /operator/accounts/{id}", s.chatOn(func(w http.ResponseWriter, r *http.Request) {
+		s.renameAccountFor(w, r, opFacts)
+	}))
 	mux.HandleFunc("POST /operator/accounts/import", s.chatOn(func(w http.ResponseWriter, r *http.Request) {
 		o, ok := s.accountsOn(w)
 		if !ok {
@@ -815,7 +818,7 @@ func (s *Server) OperatorHandler() http.Handler {
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&req); err != nil {
-			writeRefusal(w, http.StatusBadRequest, refusalForbidden, `expected {"driver":"gemini","label":"Gemini (team)","machine":"<name>"}`)
+			writeRefusal(w, http.StatusBadRequest, refusalForbidden, `expected {"driver":"gemini","label":"Gemini","machine":"<name>"}`)
 			return
 		}
 		if req.Driver != agent.KindGemini || o.Gemini == nil {
@@ -885,7 +888,104 @@ func (s *Server) OperatorHandler() http.Handler {
 		s.chat.audit(r.Context(), opFacts, "account.enroll", in.ID, 0)
 		writeJSON(w, http.StatusOK, in)
 	}))
+	mux.HandleFunc("POST /operator/accounts/token", s.chatOn(func(w http.ResponseWriter, r *http.Request) {
+		o, ok := s.accountsOn(w)
+		if !ok {
+			return
+		}
+		var req struct {
+			Driver   string `json:"driver"`
+			Label    string `json:"label"`
+			Token    string `json:"token"`
+			Identity string `json:"identity"`
+		}
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&req); err != nil {
+			writeRefusal(w, http.StatusBadRequest, refusalForbidden, `expected {"driver":"claude","label":"Claude 1","token":"<token>"}`)
+			return
+		}
+		drv := strings.TrimSpace(req.Driver)
+		if drv != agent.KindClaude {
+			writeRefusal(w, http.StatusBadRequest, refusalForbidden, fmt.Sprintf("static token enrollment is not supported for driver %q", clipText(drv, 40)))
+			return
+		}
+		label := strings.TrimSpace(req.Label)
+		if label == "" || len(label) > 60 || strings.ContainsAny(label, "\r\n\t") {
+			writeRefusal(w, http.StatusBadRequest, refusalForbidden, "the account needs a name of at most 60 characters")
+			return
+		}
+		tok := strings.TrimSpace(req.Token)
+		if tok == "" || !runner.CredTokenValid([]byte(tok)) {
+			writeRefusal(w, http.StatusBadRequest, refusalSignInFailed, "token is empty or contains invalid characters")
+			return
+		}
+		in, err := o.Vault.Enroll(opFacts.login, vault.NewAccount{
+			Driver:   drv,
+			Kind:     vault.KindAPIKey,
+			Label:    label,
+			Identity: strings.TrimSpace(req.Identity),
+			APIKey:   tok,
+		})
+		if err != nil {
+			s.chat.auditOutcome(r.Context(), opFacts, "account.enroll", drv, "denied")
+			writeError(w, http.StatusInternalServerError, "the token could not be stored; nothing was kept")
+			return
+		}
+		s.chat.audit(r.Context(), opFacts, "account.enroll", in.ID, 0)
+		if s.chat.opts.Providers != nil {
+			s.chat.BroadcastProviders(s.chat.opts.Providers.Snapshot())
+		}
+		writeJSON(w, http.StatusOK, in)
+	}))
 	return mux
+}
+
+func (s *Server) renameAccount(w http.ResponseWriter, r *http.Request) {
+	f, ok := s.approver(w, r)
+	if !ok {
+		return
+	}
+	s.renameAccountFor(w, r, f)
+}
+
+func (s *Server) renameAccountFor(w http.ResponseWriter, r *http.Request, f connFacts) {
+	o, ok := s.accountsOn(w)
+	if !ok {
+		return
+	}
+	var req struct {
+		Label string `json:"label"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeRefusal(w, http.StatusBadRequest, refusalForbidden, `expected {"label":"Claude 1"}`)
+		return
+	}
+	label := strings.TrimSpace(req.Label)
+	if label == "" || len(label) > 60 || strings.ContainsAny(label, "\r\n\t") {
+		writeRefusal(w, http.StatusBadRequest, refusalForbidden, "the account needs a name of at most 60 characters")
+		return
+	}
+	id := r.PathValue("id")
+	in, err := o.Vault.Rename(f.login, id, label)
+	switch {
+	case errors.Is(err, vault.ErrNotFound):
+		writeRefusal(w, http.StatusNotFound, refusalNoSuchAccount, "no such account")
+		return
+	case errors.Is(err, vault.ErrInvalid):
+		writeRefusal(w, http.StatusBadRequest, refusalForbidden, err.Error())
+		return
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, "could not rename the account")
+		return
+	}
+	s.chat.audit(r.Context(), f, "account.rename", id, 0)
+	if s.chat.opts.Providers != nil {
+		s.chat.BroadcastProviders(s.chat.opts.Providers.Snapshot())
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"account": in, "accounts": o.Vault.List()})
 }
 
 // hubAccountUsable checks the account a new thread names: empty (the

@@ -252,13 +252,81 @@ export function providerInstances({
 } = {}) {
   const allGroups = modelGroups(fallbackModels, '', providers, '', machine)
   const accts = Array.isArray(accounts) ? accounts : []
+  const rawProvs = Array.isArray(providers)
+    ? providers.filter((p) => p && (!machine || !p.machine || p.machine === machine))
+    : []
   const instances = []
 
   for (const g of allGroups) {
     const driver = providerAgent(g.provider)
     const shortLabel = PROVIDERS[g.provider] || g.label || cap(g.provider)
-    const matching = driver === 'claude' ? [] : accts.filter((a) => a.driver === driver && accountAllowedOnMachine(a, machine))
 
+    if (driver === 'claude') {
+      // Collect per-account Claude entries from caps.providers (enriched by hub)
+      // and/or GET /api/chat/accounts, deduplicated by account id.
+      const hubEntries = []
+      const seenAcct = new Set()
+      for (const p of rawProvs) {
+        if (p.driver === 'claude' && typeof p.account === 'string' && p.account.startsWith('hub:')) {
+          seenAcct.add(p.account)
+          const np = normalizeProvider(p)
+          const aLabel = p.label || 'Claude'
+          hubEntries.push({
+            key: `claude:${p.account}`,
+            driver: 'claude',
+            provider: 'claude',
+            account: p.account,
+            label: aLabel,
+            shortLabel: aLabel,
+            accountLabel: aLabel,
+            ready: np.ready,
+            state: np.state,
+            reason: np.reason,
+            models: (np.models.length ? np.models : g.models).map((m) => ({ ...m })),
+          })
+        }
+      }
+      for (const a of accts) {
+        if (a.driver !== 'claude' || !accountAllowedOnMachine(a, machine)) continue
+        const acctRef = `hub:${a.id}`
+        if (seenAcct.has(acctRef)) continue
+        seenAcct.add(acctRef)
+        const aLabel = a.label || 'Claude'
+        hubEntries.push({
+          key: `claude:${acctRef}`,
+          driver: 'claude',
+          provider: 'claude',
+          account: acctRef,
+          label: aLabel,
+          shortLabel: aLabel,
+          accountLabel: aLabel,
+          ready: g.ready !== false,
+          state: g.state || (g.ready === false ? 'unknown' : 'ready'),
+          reason: g.reason || '',
+          models: g.models.map((m) => ({ ...m })),
+        })
+      }
+      if (hubEntries.length > 0) {
+        instances.push(...hubEntries)
+      } else {
+        instances.push({
+          key: 'claude',
+          driver: 'claude',
+          provider: 'claude',
+          account: '',
+          label: g.label || shortLabel,
+          shortLabel,
+          accountLabel: '',
+          ready: g.ready !== false,
+          state: g.state || (g.ready === false ? 'unknown' : 'ready'),
+          reason: g.reason || '',
+          models: g.models.map((m) => ({ ...m })),
+        })
+      }
+      continue
+    }
+
+    const matching = accts.filter((a) => a.driver === driver && accountAllowedOnMachine(a, machine))
     if (matching.length > 0) {
       for (const a of matching) {
         const acctRef = `hub:${a.id}`
@@ -269,7 +337,8 @@ export function providerInstances({
           provider: g.provider,
           account: acctRef,
           label: lbl,
-          shortLabel,
+          shortLabel: matching.length > 1 ? (a.label || shortLabel) : shortLabel,
+          accountLabel: a.label || shortLabel,
           ready: g.ready !== false,
           state: g.state || (g.ready === false ? 'unknown' : 'ready'),
           reason: g.reason || '',
@@ -284,6 +353,7 @@ export function providerInstances({
         account: '',
         label: g.label || shortLabel,
         shortLabel,
+        accountLabel: '',
         ready: g.ready !== false,
         state: g.state || (g.ready === false ? 'unknown' : 'ready'),
         reason: g.reason || '',

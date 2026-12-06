@@ -467,6 +467,33 @@ func (v *Vault) Remove(by, id string) ([]Holder, error) {
 	return held, nil
 }
 
+// Rename changes an enrolled account's display label.
+func (v *Vault) Rename(by, id, label string) (Info, error) {
+	if label == "" {
+		return Info{}, fmt.Errorf("%w: label is required", ErrInvalid)
+	}
+	v.mu.Lock()
+	r := v.recs[id]
+	if r == nil {
+		v.mu.Unlock()
+		v.note(Event{Action: "rename", Account: id, By: by, Why: "not found"})
+		return Info{}, ErrNotFound
+	}
+	before := r.Label
+	r.Label = label
+	err := v.saveLocked()
+	if err != nil {
+		r.Label = before
+		v.mu.Unlock()
+		v.note(Event{Action: "rename", Account: id, By: by, Why: err.Error()})
+		return Info{}, err
+	}
+	out := info(r)
+	v.mu.Unlock()
+	v.note(Event{Action: "rename", Account: id, By: by, OK: true})
+	return out, nil
+}
+
 // SetGrant grants an account to a machine, or takes the grant away. Taking
 // it away returns the holders on that machine.
 func (v *Vault) SetGrant(by, id, machine string, granted bool) ([]Holder, error) {

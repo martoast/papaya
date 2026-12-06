@@ -77,7 +77,7 @@ func operatorHTTPClient(sockPath string) *http.Client {
 // host operator (and agents running `docker exec <container> papaya accounts ...`).
 func accountsCommand(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: papaya accounts <add|list|remove> [flags]")
+		fmt.Fprintln(stderr, "usage: papaya accounts <add|list|rename|remove> [flags]")
 		return 2
 	}
 	cfg, err := config.Load()
@@ -95,10 +95,12 @@ func runAccountsCommand(sockPath string, args []string, stdout, stderr io.Writer
 		return accountsList(client, args[1:], stdout, stderr)
 	case "add":
 		return accountsAdd(client, args[1:], stdout, stderr)
+	case "rename":
+		return accountsRename(client, args[1:], stdout, stderr)
 	case "remove":
 		return accountsRemove(client, args[1:], stdout, stderr)
 	default:
-		fmt.Fprintf(stderr, "papaya accounts: unknown subcommand %q (expected add, list, or remove)\n", args[0])
+		fmt.Fprintf(stderr, "papaya accounts: unknown subcommand %q (expected add, list, rename, or remove)\n", args[0])
 		return 2
 	}
 }
@@ -198,32 +200,83 @@ func accountsList(client *http.Client, args []string, stdout, stderr io.Writer) 
 }
 
 func accountsAdd(client *http.Client, args []string, stdout, stderr io.Writer) int {
+	return accountsAddWithStdin(client, args, os.Stdin, stdout, stderr)
+}
+
+func accountsAddWithStdin(client *http.Client, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("accounts add", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	driver := fs.String("driver", "codex", "provider driver (codex or gemini)")
-	label := fs.String("label", "", "name for the account (default: ChatGPT for codex, Gemini for gemini)")
+	driver := fs.String("driver", "codex", "provider driver (claude, codex, or gemini)")
+	label := fs.String("label", "", "name for the account (default: Claude, ChatGPT, or Gemini)")
 	machine := fs.String("on", "", "machine whose browser will open the sign-in (or whose CLI token will be imported with --from-cli)")
 	noOpen := fs.Bool("no-open", false, "bind the loopback listener on --on without opening a browser; print open: <url>")
 	fromCLI := fs.Bool("from-cli", false, "import an existing CLI sign-in from --on instead of opening a browser")
+	fromStdin := fs.Bool("from-stdin", false, "read a static account token (e.g. claude setup-token) from stdin")
 	if err := fs.Parse(args); err != nil {
-		return 2
-	}
-	if strings.TrimSpace(*machine) == "" {
-		fmt.Fprintln(stderr, "papaya accounts add: --on <machine> is required")
 		return 2
 	}
 	drv := strings.TrimSpace(*driver)
 	lbl := strings.TrimSpace(*label)
 	if lbl == "" {
-		if drv == "gemini" {
+		switch drv {
+		case "claude":
+			lbl = "Claude"
+		case "gemini":
 			lbl = "Gemini"
-		} else {
+		default:
 			lbl = "ChatGPT"
 		}
 	}
 
 	ctx, stopSig := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSig()
+
+	if *fromStdin {
+		raw, err := io.ReadAll(io.LimitReader(stdin, 16<<10))
+		if err != nil {
+			fmt.Fprintf(stderr, "papaya accounts add: read stdin: %v\n", err)
+			return 1
+		}
+		tok := strings.TrimSpace(string(raw))
+		clear(raw)
+		if tok == "" {
+			fmt.Fprintln(stderr, "papaya accounts add: empty token on stdin")
+			return 2
+		}
+		status, body, err := operatorCall(ctx, client, http.MethodPost, "/operator/accounts/token", map[string]string{
+			"driver": drv,
+			"label":  lbl,
+			"token":  tok,
+		})
+		if err != nil {
+			fmt.Fprintf(stderr, "papaya accounts add: %v\n", err)
+			return 1
+		}
+		if status != http.StatusOK {
+			fmt.Fprintf(stderr, "papaya accounts add: %s\n", operatorErrorText(status, body))
+			return 1
+		}
+		var acct struct {
+			ID       string `json:"id"`
+			Label    string `json:"label"`
+			Identity string `json:"identity"`
+		}
+		if err := json.Unmarshal(body, &acct); err != nil || acct.ID == "" {
+			fmt.Fprintln(stderr, "papaya accounts add: unreadable response from hub")
+			return 1
+		}
+		if acct.Identity != "" {
+			fmt.Fprintf(stdout, "added %s (%s, %s); every machine can use it\n", acct.ID, acct.Label, acct.Identity)
+		} else {
+			fmt.Fprintf(stdout, "added %s (%s); every machine can use it\n", acct.ID, acct.Label)
+		}
+		return 0
+	}
+
+	if strings.TrimSpace(*machine) == "" {
+		fmt.Fprintln(stderr, "papaya accounts add: --on <machine> is required")
+		return 2
+	}
 
 	if *fromCLI {
 		status, body, err := operatorCall(ctx, client, http.MethodPost, "/operator/accounts/import", map[string]string{
@@ -387,6 +440,28 @@ func accountsRemove(client *http.Client, args []string, stdout, stderr io.Writer
 	} else {
 		fmt.Fprintf(stdout, "removed %s\n", id)
 	}
+	return 0
+}
+
+func accountsRename(client *http.Client, args []string, stdout, stderr io.Writer) int {
+	if len(args) != 2 || strings.TrimSpace(args[0]) == "" || strings.TrimSpace(args[1]) == "" {
+		fmt.Fprintln(stderr, "usage: papaya accounts rename <id> <label>")
+		return 2
+	}
+	id := strings.TrimSpace(args[0])
+	label := strings.TrimSpace(args[1])
+	status, body, err := operatorCall(context.Background(), client, http.MethodPatch, "/operator/accounts/"+url.PathEscape(id), map[string]string{
+		"label": label,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "papaya accounts rename: %v\n", err)
+		return 1
+	}
+	if status != http.StatusOK {
+		fmt.Fprintf(stderr, "papaya accounts rename: %s\n", operatorErrorText(status, body))
+		return 1
+	}
+	fmt.Fprintf(stdout, "renamed %s to %s\n", id, label)
 	return 0
 }
 
