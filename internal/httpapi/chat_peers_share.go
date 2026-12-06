@@ -32,6 +32,10 @@ import (
 // item to the thread. It is served only by GET /api/media/{id}, inline,
 // under a CSP that forbids everything (chat_media.go): never executed.
 
+// shareSlots bounds the shares in flight on the hub: each holds its file
+// (up to 50 MB) in memory while it is checked and kept.
+var shareSlots = make(chan struct{}, 2)
+
 // shareTypes are what a shared file may be, decided from its bytes.
 var shareTypes = []string{"image/png", "image/jpeg", "image/gif", "video/mp4"}
 
@@ -42,6 +46,12 @@ func (b peerBackend) Share(ctx context.Context, me agent.Thread, p, caption stri
 	}
 	if _, err := b.ownerScope(me); err != nil {
 		return peers.ShareResult{}, err
+	}
+	select {
+	case shareSlots <- struct{}{}:
+		defer func() { <-shareSlots }()
+	case <-ctx.Done():
+		return peers.ShareResult{}, ctx.Err()
 	}
 	data, err := c.opts.FetchFile(ctx, me, p, MaxShareBytes)
 	switch {
