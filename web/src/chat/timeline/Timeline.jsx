@@ -15,6 +15,8 @@ import { threadMachineName } from '../machineName.js'
 import { Elapsed, Spinner, Toggle, useDelayed } from './bits.jsx'
 import { TimelineCtx } from './context.js'
 import { viewFor } from './items.jsx'
+import { ProviderMark } from '../composer/Composer.jsx'
+import { agentName, providerOf } from './agentWords.js'
 
 const EMPTY = Object.freeze([])
 const selectEntries = (store, id) => store.selectTimeline(id)
@@ -124,6 +126,32 @@ function GroupRow({ row, ctx }) {
   )
 }
 
+// Which agent answered this turn, once the thread has had more than one.
+function ByRow({ row }) {
+  return (
+    <li class="chat-row chat-by" data-row-key={row.key} data-provider={row.provider}>
+      <ProviderMark provider={row.provider} size={12} />
+      <span>{row.label}</span>
+    </li>
+  )
+}
+
+// A switch the person chose that takes effect with their next message
+// (thread.set agent/account; docs/chat/19-providers.md 19.8).
+function SwitchPending({ thread }) {
+  if (!thread?.switchAgent) return null
+  const to = { agent: thread.switchAgent, model: thread.switchModel }
+  return (
+    <li class="chat-row chat-switch-pending" data-provider={providerOf(to.agent)} role="status">
+      <div class="chat-divider" role="separator">
+        <span>
+          <ProviderMark provider={providerOf(to.agent)} size={12} /> Continues with {agentName(to)} on your next message
+        </span>
+      </div>
+    </li>
+  )
+}
+
 function WorkingRow({ row }) {
   return (
     <li class="chat-row chat-working" data-row-key={row.key} role="status">
@@ -145,6 +173,8 @@ function Row({ row, ctx }) {
       return <GroupRow row={row} ctx={ctx} />
     case 'working':
       return <WorkingRow row={row} />
+    case 'by':
+      return <ByRow row={row} />
     default:
       return null
   }
@@ -390,6 +420,7 @@ export function Timeline({ store, threadId, loadItem = null, loadHistory = null,
               {rows.map((row) => (
                 <MemoRow key={row.key} row={row} ctx={ctx} />
               ))}
+              {closed ? null : <SwitchPending thread={thread} />}
               {/* A sent entry stays until its committed item replaces it, so it never blinks. */}
               {closed
                 ? null
