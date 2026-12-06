@@ -217,6 +217,44 @@ func (s *Server) approver(w http.ResponseWriter, r *http.Request) (connFacts, bo
 	return f, true
 }
 
+// atAccountWrite runs write, the durable account change of a browser
+// request, as a policy change under the gate's write side, after the
+// caller's authority was checked again there: still an admin, on an
+// enrolled device with a live session, under the current policy
+// (reviews/account-token-67feeb5.md, claude-accounts-201a17f.md 5). The
+// check made before the request's body was read does not cover a write
+// made later. The host operator's path (f.operator) is authorised by its own
+// handler. On a refusal it answers the request and reports false; the
+// write's own error is returned for the caller to answer.
+func (s *Server) atAccountWrite(w http.ResponseWriter, r *http.Request, f connFacts, write func() error) (bool, error) {
+	if f.operator {
+		return true, write()
+	}
+	c := s.chat
+	if h := c.beforeAccountWrite; h != nil {
+		h()
+	}
+	s.identifyFirst(r.Context())
+	c.writeGate()
+	defer c.gate.Unlock()
+	a, err := s.authoriseLocked(r.Context(), f, sessionToken(r))
+	if err != nil || a.sc.member || !a.caller.MayApprove(c.now().UnixMilli()) {
+		c.auditOutcome(r.Context(), f, "account.change", r.URL.Path, "denied")
+		writeRefusal(w, http.StatusForbidden, refusalNeedsSession, errAccessChangedAccount)
+		return false, nil
+	}
+	var werr error
+	if err := c.policyChangeLocked(r.Context(), func(int64) error { werr = write(); return nil }); err != nil {
+		writeError(w, http.StatusServiceUnavailable, errPolicyNotRaisedMsg)
+		return false, nil
+	}
+	return true, werr
+}
+
+// errAccessChangedAccount: the caller's authority ended while the request
+// was on its way; nothing was changed.
+const errAccessChangedAccount = "your session or access changed before this was saved; nothing was changed"
+
 func (s *Server) currentMachineFor(r *http.Request) string {
 	f, ok := factsOf(r)
 	if !ok || f.node == "" {
@@ -646,7 +684,16 @@ func (s *Server) finishSignIn(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, http.StatusBadRequest, refusalSignInFailed, err.Error())
 		return
 	}
-	in, err := o.Vault.Enroll(f.login, acc)
+	var in vault.Info
+	ok, err = s.atAccountWrite(w, r, f, func() error {
+		var e error
+		in, e = o.Vault.Enroll(f.login, acc)
+		return e
+	})
+	if !ok {
+		si.prov.Revoke(context.WithoutCancel(ctx), acc)
+		return
+	}
 	if err != nil {
 		// Signed in at the provider and not stored: end it there, so no
 		// sign-in exists that nobody holds.
@@ -685,7 +732,15 @@ func (s *Server) setAccountGrant(granted bool) http.HandlerFunc {
 		}
 		id := r.PathValue("id")
 		// The vault denies durably first; only then are processes stopped.
-		held, err := o.Vault.SetGrant(f.login, id, name, granted)
+		var held []vault.Holder
+		ok, err := s.atAccountWrite(w, r, f, func() error {
+			var e error
+			held, e = o.Vault.SetGrant(f.login, id, name, granted)
+			return e
+		})
+		if !ok {
+			return
+		}
 		s.accountChanged(w, r, f, o, map[bool]string{true: "account.grant", false: "account.revoke"}[granted], id+"@"+name, held, err)
 	}
 }
@@ -700,7 +755,15 @@ func (s *Server) removeAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	held, err := o.Vault.Remove(f.login, id)
+	var held []vault.Holder
+	ok, err := s.atAccountWrite(w, r, f, func() error {
+		var e error
+		held, e = o.Vault.Remove(f.login, id)
+		return e
+	})
+	if !ok {
+		return
+	}
 	s.accountChanged(w, r, f, o, "account.remove", id, held, err)
 }
 
@@ -898,6 +961,26 @@ func (s *Server) OperatorHandler() http.Handler {
 
 const claudeSetupTokenPrefix = "sk-ant-oat01-"
 
+// credentialShaped reports whether a label looks like a key or token that
+// was pasted into the wrong field.
+func credentialShaped(s string) bool {
+	if strings.Contains(strings.ToLower(s), "sk-") {
+		return true
+	}
+	run := 0
+	for _, r := range s {
+		if r == '-' || r == '_' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' {
+			run++
+			if run >= 24 {
+				return true
+			}
+		} else {
+			run = 0
+		}
+	}
+	return false
+}
+
 func (s *Server) addAccountToken(w http.ResponseWriter, r *http.Request) {
 	f, ok := s.approver(w, r)
 	if !ok {
@@ -925,12 +1008,12 @@ func (s *Server) enrollAccountTokenFor(w http.ResponseWriter, r *http.Request, f
 	}
 	drv := strings.TrimSpace(req.Driver)
 	if drv != agent.KindClaude {
-		writeRefusal(w, http.StatusBadRequest, refusalForbidden, fmt.Sprintf("static token enrollment is not supported for driver %q", clipText(drv, 40)))
+		writeRefusal(w, http.StatusBadRequest, refusalForbidden, "static token enrollment is supported for driver \"claude\" only")
 		return
 	}
 	label := strings.TrimSpace(req.Label)
-	if label == "" || len(label) > 60 || strings.ContainsAny(label, "\r\n\t") {
-		writeRefusal(w, http.StatusBadRequest, refusalForbidden, "the account needs a name of at most 60 characters")
+	if label == "" || len(label) > 60 || strings.ContainsAny(label, "\r\n\t") || credentialShaped(label) {
+		writeRefusal(w, http.StatusBadRequest, refusalForbidden, "the account needs a name of at most 60 characters (not a key or token)")
 		return
 	}
 	tok := strings.TrimSpace(req.Token)
@@ -942,13 +1025,27 @@ func (s *Server) enrollAccountTokenFor(w http.ResponseWriter, r *http.Request, f
 		writeRefusal(w, http.StatusBadRequest, refusalSignInFailed, "that does not look like a Claude setup token (expected sk-ant-oat01-…)")
 		return
 	}
-	in, err := o.Vault.Enroll(f.login, vault.NewAccount{
-		Driver:   drv,
-		Kind:     vault.KindAPIKey,
-		Label:    label,
-		Identity: strings.TrimSpace(req.Identity),
-		APIKey:   tok,
+	identity := strings.TrimSpace(req.Identity)
+	if !f.operator {
+		// The browser route never stores an identity the caller typed: it
+		// stays unknown until the provider confirms one.
+		identity = ""
+	}
+	var in vault.Info
+	ok, err := s.atAccountWrite(w, r, f, func() error {
+		var e error
+		in, e = o.Vault.Enroll(f.login, vault.NewAccount{
+			Driver:   drv,
+			Kind:     vault.KindAPIKey,
+			Label:    label,
+			Identity: identity,
+			APIKey:   tok,
+		})
+		return e
 	})
+	if !ok {
+		return
+	}
 	if err != nil {
 		s.chat.auditOutcome(r.Context(), f, "account.enroll", drv, "denied")
 		writeError(w, http.StatusInternalServerError, "the token could not be stored; nothing was kept")
@@ -988,8 +1085,20 @@ func (s *Server) renameAccountFor(w http.ResponseWriter, r *http.Request, f conn
 		writeRefusal(w, http.StatusBadRequest, refusalForbidden, "the account needs a name of at most 60 characters")
 		return
 	}
+	if credentialShaped(label) {
+		writeRefusal(w, http.StatusBadRequest, refusalForbidden, "the account needs a name, not a key or token")
+		return
+	}
 	id := r.PathValue("id")
-	in, err := o.Vault.Rename(f.login, id, label)
+	var in vault.Info
+	ok, err := s.atAccountWrite(w, r, f, func() error {
+		var e error
+		in, e = o.Vault.Rename(f.login, id, label)
+		return e
+	})
+	if !ok {
+		return
+	}
 	switch {
 	case errors.Is(err, vault.ErrNotFound):
 		writeRefusal(w, http.StatusNotFound, refusalNoSuchAccount, "no such account")
@@ -1021,8 +1130,30 @@ func (s *Server) hubAccountUsable(account, agentKind, machine string) string {
 // machine, and signed in. The machine's own sign-in is checked when the
 // agent starts there.
 func (c *Chat) SwitchCheck(_ context.Context, _ agent.Caller, t agent.Thread, kind, account string) string {
+	if _, hub := agent.HubAccountID(account); hub && !c.PooledAccounts(t.Owner) {
+		return errPooledForMember
+	}
 	return hubAccountUsable(c.opts.ProviderAccounts, account, kind, c.MachineState(t.Machine).Name)
 }
+
+// PooledAccounts reports whether owner's chats may run on the hub's
+// accounts: an admin's may; a team member's never (a reusable credential
+// handed to a member-controlled account can be copied out of Papaya;
+// reviews/team-mode-requirements.md, "pooled provider access"). A member's
+// chat runs on its machine's own sign-in.
+func (c *Chat) PooledAccounts(owner string) bool {
+	s := c.srv.Load()
+	if s == nil || owner == "" {
+		return false
+	}
+	if st := s.store(); st != nil && st.IsMember(owner) {
+		return false
+	}
+	return s.auth == nil || s.auth.IsAdmin(owner)
+}
+
+// errPooledForMember is the refusal of a hub account for a member's chat.
+const errPooledForMember = "the hub's accounts are the admin's; your chats use the machine's own sign-in"
 
 func hubAccountUsable(o *AccountOptions, account, agentKind, machine string) string {
 	if account == "" {

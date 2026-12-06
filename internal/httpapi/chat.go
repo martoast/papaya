@@ -170,6 +170,9 @@ type Chat struct {
 	// gate (n: 0 the headers, 1 the first chunk, ...), duringServeHandoff
 	// once that write was admitted, with the read side held, just before it.
 	beforeUploadCommit func()
+	// beforeAccountWrite runs before an account change takes the gate to
+	// check its caller again and write the vault (atAccountWrite).
+	beforeAccountWrite func()
 	beforeServe        func()
 	beforeServeHandoff func(n int)
 	duringServeHandoff func(n int)

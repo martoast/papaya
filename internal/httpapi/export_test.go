@@ -125,3 +125,8 @@ func SetServeHandoff(c *Chat, before, during func(n int)) {
 
 // SetWatchTick sets how often watch_agent looks; set it before any watch.
 func SetWatchTick(d time.Duration) { watchTick = d }
+
+// SetBeforeAccountWrite makes every browser account change call f after its
+// request was read and checked, before its caller is checked again and the
+// vault written.
+func SetBeforeAccountWrite(c *Chat, f func()) { c.beforeAccountWrite = f }

@@ -112,7 +112,7 @@ type revokeMsg struct {
 // default hub account ("hub:<id>") for existing Claude threads that have no
 // account recorded yet so every chat uses the single hub auth store.
 type DefaultAccountResolver interface {
-	DefaultAccount(agentKind, machineKey string) string
+	DefaultAccount(agentKind, machineKey, owner string) string
 }
 
 // effectiveAccount returns t.Account, or the default hub account when t is a
@@ -133,7 +133,7 @@ func (a *actor) effectiveAccount(t agent.Thread) string {
 		return ""
 	}
 	if r, ok := a.m.cfg.Credentials.(DefaultAccountResolver); ok {
-		return r.DefaultAccount(t.Agent, t.Machine)
+		return r.DefaultAccount(t.Agent, t.Machine, t.Owner)
 	}
 	return ""
 }

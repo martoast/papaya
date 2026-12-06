@@ -54,6 +54,8 @@ import (
 const (
 	// voiceIdle hangs up a call after this long with nothing said.
 	voiceIdle = 8 * time.Minute
+	// voiceMaxCall hangs up any call after this long (bounds the spend).
+	voiceMaxCall = 30 * time.Minute
 	// voiceTurnWait is how long a confirmed send's answer is waited for.
 	voiceTurnWait = 10 * time.Minute
 	// voiceRefresh is how often the voice model's status picture is
@@ -457,6 +459,10 @@ loop:
 			}
 			if time.Since(time.UnixMilli(vc.heard.Load())) > voiceIdle {
 				s.markEnded(vc, "idle")
+				break loop
+			}
+			if time.Since(vc.started) > voiceMaxCall {
+				s.markEnded(vc, "cap")
 				break loop
 			}
 			s.expireDrafts(vc)
