@@ -199,6 +199,12 @@ func classifyAgentCmd(cmdline string) string {
 	if strings.Contains(low, "papaya-runner") {
 		return ""
 	}
+	// Codex's background app-server daemon (installed by the Codex app)
+	// serves no one conversation; counting it as live would block every
+	// import in its folder.
+	if strings.Contains(low, "app-server-daemon") || strings.Contains(low, "app-server daemon") {
+		return ""
+	}
 	fields := strings.Fields(low)
 	for i, f := range fields {
 		if i > 2 {

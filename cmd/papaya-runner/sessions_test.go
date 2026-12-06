@@ -150,3 +150,12 @@ func TestClaudeProfileConfigDirAndTmuxPreference(t *testing.T) {
 		t.Fatalf("unexpected profile transcript: %+v", tr)
 	}
 }
+
+func TestClassifyIgnoresCodexDaemon(t *testing.T) {
+	if k := classifyAgentCmd("/home/a/.codex/packages/app-server-daemon/releases/0.174.0/bin/codex app-server daemon pid-update-loop"); k != "" {
+		t.Fatalf("daemon classified as %q", k)
+	}
+	if k := classifyAgentCmd("/usr/local/bin/codex app-server"); k != "codex" {
+		t.Fatalf("a chat's codex app-server classified as %q", k)
+	}
+}
