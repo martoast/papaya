@@ -723,7 +723,7 @@
   display: inline-flex;
   align-items: center;
   gap: 0.3rem;
-  max-width: 17rem;
+  max-width: 21rem;
   padding: 0.25rem 0.5rem;
   border: 1px solid transparent;
   border-radius: 0.5rem;
@@ -753,6 +753,7 @@
   white-space: nowrap;
 }
 
+.chat-mp-pill-acct,
 .chat-mp-pill-effort {
   color: var(--chat-text-muted, #9a9aa6);
   white-space: nowrap;

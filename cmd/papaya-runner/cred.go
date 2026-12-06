@@ -123,21 +123,35 @@ type credWire struct {
 // removed on clear/close.
 type credStore struct {
 	mu        sync.Mutex
-	token     []byte // nil: none
-	expiresAt int64  // unix ms; 0: unknown
-	expired   bool   // the token was dropped because it ran out
-	closed    bool   // the process ended: nothing is held or taken any more
-	tokenFile string // optional 0600 access-token-only file path (Gemini)
+	token     []byte   // nil: none
+	expiresAt int64    // unix ms; 0: unknown
+	expired   bool     // the token was dropped because it ran out
+	closed    bool     // the process ended: nothing is held or taken any more
+	tokenFile string   // optional 0600 access-token-only file path (Gemini)
+	tokenPipe *os.File // optional one-shot write end of inherited fd pipe (Claude)
 }
 
 // set takes ownership of tok. It reports false, and wipes tok, once the
-// store is closed or if writing tokenFile fails.
+// store is closed or if writing tokenFile/tokenPipe fails.
 func (s *credStore) set(tok []byte, expiresAt int64) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		wipe(tok)
 		return false
+	}
+	if s.tokenPipe != nil {
+		line := make([]byte, len(tok)+1)
+		copy(line, tok)
+		line[len(tok)] = '\n'
+		_, werr := s.tokenPipe.Write(line)
+		wipe(line)
+		cerr := s.tokenPipe.Close()
+		s.tokenPipe = nil
+		if werr != nil || cerr != nil {
+			wipe(tok)
+			return false
+		}
 	}
 	if s.tokenFile != "" {
 		if err := writeGeminiTokenFile(s.tokenFile, tok, expiresAt); err != nil {
@@ -178,6 +192,10 @@ func (s *credStore) dropLocked() {
 	s.expired = false
 	if s.tokenFile != "" {
 		_ = os.Remove(s.tokenFile)
+	}
+	if s.tokenPipe != nil {
+		_ = s.tokenPipe.Close()
+		s.tokenPipe = nil
 	}
 }
 

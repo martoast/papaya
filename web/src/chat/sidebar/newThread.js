@@ -9,8 +9,8 @@
  * autonomous mode that needs no extra step (Full access needs a confirmed
  * session). No name: the thread is titled from its first message. All of it
  * can be changed in the chat itself.
- * The agent is Claude on the machine's own sign-in unless a choice names
- * another: {kind: 'codex', account: 'hub:<id>'} runs Codex on a team account.
+ * The agent is Claude unless a choice names another:
+ * {kind: 'codex', account: 'hub:<id>'} runs Codex on a hub account.
  * @param {string} machine
  * @param {{kind?: string, account?: string}} [agent]
  */
@@ -24,8 +24,8 @@ export function requestBody(machine, choice = null) {
 }
 
 /**
- * The agents a new chat can run: Claude (the machine's own sign-in) first,
- * then Codex and Gemini on each team account the hub holds that is signed in.
+ * The agents a new chat can run: Claude first, then Codex and Gemini on each
+ * hub account that is signed in.
  * @param {object[]} accounts  GET /api/chat/accounts {accounts}
  * @returns {{key: string, label: string, kind: string, account?: string}[]}
  */

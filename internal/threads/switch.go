@@ -134,21 +134,33 @@ func (a *actor) syncSwitch() {
 		a.commitSwitch(b, nil)
 		return
 	}
-	natives := b.t.Natives
-	if old.ID != "" || old.Opened {
-		natives = natives.With(old)
-	}
-	b.switchFrom = &old
-	if prev, ok := natives.Find(kind, account); ok && prev.Opened && !prev.Broken {
-		b.t.NativeSessionID, b.t.NativeOpened = prev.ID, true
-		b.resumeAfter = prev.LastRun
+	sameClaudeSession := kind == agent.KindClaude && b.t.Agent == agent.KindClaude && sharesClaudeConfigDir(b.t.Account, account)
+	if sameClaudeSession {
+		// Claude 1 <-> Claude 2 <-> machine login all share ~/.claude/projects/:
+		// resume the exact same native session id with the new token, no handoff.
+		b.t.Account = account
+		if b.t.SwitchModel != "" {
+			b.t.Model = b.t.SwitchModel
+		}
+		b.t.Effort = b.t.SwitchEffort
+		b.t.SwitchAgent, b.t.SwitchAccount, b.t.SwitchModel, b.t.SwitchEffort = "", "", "", ""
 	} else {
-		b.t.NativeSessionID, b.t.NativeOpened = ad.NewSessionID(), false
+		natives := b.t.Natives
+		if old.ID != "" || old.Opened {
+			natives = natives.With(old)
+		}
+		b.switchFrom = &old
+		if prev, ok := natives.Find(kind, account); ok && prev.Opened && !prev.Broken {
+			b.t.NativeSessionID, b.t.NativeOpened = prev.ID, true
+			b.resumeAfter = prev.LastRun
+		} else {
+			b.t.NativeSessionID, b.t.NativeOpened = ad.NewSessionID(), false
+		}
+		b.t.Natives = natives.Without(kind, account)
+		b.t.Agent, b.t.Account = kind, account
+		b.t.Model, b.t.Effort = b.t.SwitchModel, b.t.SwitchEffort
+		b.t.SwitchAgent, b.t.SwitchAccount, b.t.SwitchModel, b.t.SwitchEffort = "", "", "", ""
 	}
-	b.t.Natives = natives.Without(kind, account)
-	b.t.Agent, b.t.Account = kind, account
-	b.t.Model, b.t.Effort = b.t.SwitchModel, b.t.SwitchEffort
-	b.t.SwitchAgent, b.t.SwitchAccount, b.t.SwitchModel, b.t.SwitchEffort = "", "", "", ""
 	swap := &adapterSwap{adapter: a.adapter, sess: a.sess}
 	a.adapter, a.sess = ad, ad.NewSession(b.t, batchWriter{a})
 	if err := b.startNextQueued(); err != nil {
@@ -157,6 +169,20 @@ func (a *actor) syncSwitch() {
 		return
 	}
 	a.commitSwitch(b, swap)
+}
+
+// sharesClaudeConfigDir reports whether two Claude accounts use the machine's
+// default ~/.claude directory (empty machine sign-in or hub:<id> pipe token),
+// so switching between them resumes the same native session file without handoff.
+func sharesClaudeConfigDir(a, b string) bool {
+	isShared := func(acct string) bool {
+		if acct == "" {
+			return true
+		}
+		_, hub := agent.HubAccountID(acct)
+		return hub
+	}
+	return isShared(a) && isShared(b)
 }
 
 // adapterSwap is what the actor ran with before a switch, to go back to if

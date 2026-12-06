@@ -107,3 +107,21 @@ test('resolveCatalogModel maps Claude full IDs to aliases and old Gemini suffixe
   assert.equal(res.match?.id, 'gemini-4-neon')
   assert.equal(res.inferredEffort, 'high')
 })
+
+test('providerInstances expands multiple Claude hub accounts without This machine', () => {
+  const providers = [
+    { machine: 'hp', driver: 'claude', account: 'hub:acct_c1', label: 'Claude 1', state: 'ready', models: [{ id: 'opus', label: 'Opus', isDefault: true, efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' }] },
+    { machine: 'hp', driver: 'claude', account: 'hub:acct_c2', label: 'Claude 2', state: 'ready', models: [{ id: 'opus', label: 'Opus', isDefault: true, efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' }] },
+    { machine: 'hp', driver: 'codex', state: 'ready', models: [{ id: 'gpt-5.4', label: 'GPT-5.4', isDefault: true }] },
+  ]
+  const accounts = [
+    { id: 'acct_c1', driver: 'claude', label: 'Claude 1', state: 'ok', allMachines: true },
+    { id: 'acct_c2', driver: 'claude', label: 'Claude 2', state: 'ok', allMachines: true },
+  ]
+  const list = providerInstances({ providers, accounts, machine: 'hp' })
+  assert.deepEqual(list.map((i) => [i.key, i.driver, i.account, i.shortLabel, i.accountLabel]), [
+    ['claude:hub:acct_c1', 'claude', 'hub:acct_c1', 'Claude 1', 'Claude 1'],
+    ['claude:hub:acct_c2', 'claude', 'hub:acct_c2', 'Claude 2', 'Claude 2'],
+    ['codex', 'codex', '', 'GPT', ''],
+  ])
+})

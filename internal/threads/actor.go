@@ -767,6 +767,7 @@ func (a *actor) connect() {
 		// needProc says there is one.
 		job.launch = rows[slices.IndexFunc(rows, func(r store.OutboxEntry) bool { return r.Proc == "" })]
 		lt, opt := a.launchFor()
+		lt.Account = a.effectiveAccount(lt)
 		spec, err := a.adapter.LaunchSpec(lt, opt)
 		if err != nil {
 			// failStart ends the run the rows belong to, so the next look

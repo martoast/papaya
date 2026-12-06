@@ -457,10 +457,27 @@ func runDaemon(cfg daemonConfig) error {
 			}
 		}
 	}
+	var credPipeR *os.File
+	if cfg.spec.CredSocket && cfg.spec.CredPipeEnv != "" && credSrv != nil {
+		pr, pw, perr := os.Pipe()
+		if perr != nil {
+			stdinRead.Close()
+			stdinWrite.Close()
+			return fmt.Errorf("credential pipe: %w", perr)
+		}
+		credPipeR = pr
+		credSrv.store.tokenPipe = pw
+		cmd.ExtraFiles = append(cmd.ExtraFiles, pr)
+		fdNum := 3 + len(cmd.ExtraFiles) - 1
+		envMap[cfg.spec.CredPipeEnv] = strconv.Itoa(fdNum)
+	}
 	envMap["PAPAYA_MCP_TOKEN"] = mcpToken
 	envMap["PAPAYA_MCP_PROC"] = procID
 	runToken, err := randomHex(16)
 	if err != nil {
+		if credPipeR != nil {
+			credPipeR.Close()
+		}
 		stdinRead.Close()
 		stdinWrite.Close()
 		return fmt.Errorf("run token: %w", err)
@@ -473,15 +490,24 @@ func runDaemon(cfg daemonConfig) error {
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		if credPipeR != nil {
+			credPipeR.Close()
+		}
 		stdinRead.Close()
 		stdinWrite.Close()
 		return fmt.Errorf("stdout pipe: %w", err)
 	}
 
 	if err := cmd.Start(); err != nil {
+		if credPipeR != nil {
+			credPipeR.Close()
+		}
 		stdinRead.Close()
 		stdinWrite.Close()
 		return fmt.Errorf("start agent: %w", err)
+	}
+	if credPipeR != nil {
+		credPipeR.Close() // child owns read end now
 	}
 	stdinRead.Close() // child owns read end now
 

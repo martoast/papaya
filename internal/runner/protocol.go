@@ -99,6 +99,11 @@ type Spec struct {
 	// RunnerPlaceholder in Argv (cred.go). Old runners ignore it: the hub
 	// must check the hello's Caps for CapCred before it relies on it.
 	CredSocket bool `json:"credSocket,omitempty"`
+	// CredPipeEnv, when set alongside CredSocket, asks the runner to pass the
+	// first credential token over an inherited pipe fd (never in env/argv/disk)
+	// and announce its fd number in this environment variable (e.g.
+	// CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR).
+	CredPipeEnv string `json:"credPipeEnv,omitempty"`
 }
 
 // Line is one record in events.<firstSeq>.ndjson and in "line" frames.
