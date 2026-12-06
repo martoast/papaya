@@ -969,7 +969,15 @@ func (s *Server) canonicalTarget(ctx context.Context, host string) (string, setu
 			}
 			id, ok := s.identityOf(ctx, name)
 			if !ok {
-				return "", m, errQuarantined{sm.Name}
+				// Another machine that cannot be verified now (asleep,
+				// offline) never blocks this one: it is passed over, and
+				// only a request for that machine itself is refused. The
+				// claim and execution target use m's verified node, so a
+				// name passed over can only make the answer fail closed.
+				if h := normHost(host); h == normHost(sm.Name) || h == normHost(name) {
+					return "", m, errQuarantined{sm.Name}
+				}
+				continue
 			}
 			if id.NodeID == m.NodeID {
 				return sm.Name, m, nil
