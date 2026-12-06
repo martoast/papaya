@@ -405,33 +405,33 @@ func (b peerBackend) Send(ctx context.Context, me agent.Thread, to, text, mode s
 	if err != nil {
 		return peers.Delivery{}, err
 	}
-	if tg.tab != nil && b.voiceTurn(ctx, me) {
-		return peers.Delivery{}, errVoiceNoTab
+	if tg.tab != nil && b.tabTypingBlocked(ctx, me) {
+		return peers.Delivery{}, errTurnNoTab
 	}
 	return b.deliver(ctx, agentCaller(me, sc), tg, text, mode)
 }
 
-// errVoiceNoTab refuses typing into a terminal from a turn a voice call
-// started: what is typed there runs in a shell, with no Papaya check between
-// (Sol's review, 2026-12-06). Chats are still reachable; the thread manager
-// limits what reaches them.
-var errVoiceNoTab = errors.New("a turn started by a voice call cannot type into terminal tabs; ask in the chat by typing, or send it to a chat instead")
+// errTurnNoTab refuses typing into a terminal from a turn no person typed:
+// what is typed there runs in a shell, with no Papaya check between. Only a
+// turn a person started by typing may (Sol's review, 2026-12-06): a turn a
+// voice call started, one another agent started (which may itself come from
+// a call, any number of hops back), or one the agent began by itself may
+// not. Chats are still reachable; the thread manager limits what reaches
+// them.
+var errTurnNoTab = errors.New("only a turn a person started by typing can type into terminal tabs (not one started by a voice call or by another agent); send it to a chat instead")
 
-// voiceTurn reports whether me's current turn was started by a voice call.
-// When that cannot be read it says yes: the tab is refused (fail closed).
-func (b peerBackend) voiceTurn(ctx context.Context, me agent.Thread) bool {
-	return voiceTurnOf(me, func(id string) (agent.Run, error) { return b.s.chat.opts.Store.GetRun(ctx, id) })
+// tabTypingBlocked reports whether me's current turn may not type into a
+// terminal tab. When the turn cannot be read it says blocked (fail closed).
+func (b peerBackend) tabTypingBlocked(ctx context.Context, me agent.Thread) bool {
+	return tabTypingBlockedFor(me, func(id string) (agent.Run, error) { return b.s.chat.opts.Store.GetRun(ctx, id) })
 }
 
-func voiceTurnOf(me agent.Thread, getRun func(id string) (agent.Run, error)) bool {
-	if !me.Conductor {
-		return false // calls go to Conductor chats only
-	}
+func tabTypingBlockedFor(me agent.Thread, getRun func(id string) (agent.Run, error)) bool {
 	if me.ActiveRunID == "" {
 		return true
 	}
 	run, err := getRun(me.ActiveRunID)
-	return err != nil || run.Origin == agent.OriginVoice
+	return err != nil || run.Origin != agent.OriginHuman
 }
 
 // deliver sends text to tg as caller (an agent caller).

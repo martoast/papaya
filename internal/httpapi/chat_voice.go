@@ -757,6 +757,15 @@ func (s *Server) confirmDraft(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, http.StatusForbidden, refusalNeedsSession, errNeedsPersonDevice)
 		return
 	}
+	// Recheck the call and its device's permission now, after the caller
+	// (and so its policy version) was built: a revocation before this point
+	// fails here; one after it moves the policy version, which the store
+	// refuses at the commit (12 T7). Sol's review of 8f8a462.
+	if !s.voiceAllowed(vc) {
+		closed("failed", map[string]any{"error": "this call ended or is no longer allowed on this device"})
+		writeRefusal(w, http.StatusForbidden, refusalVoiceOff, "this call ended or Conductor calls were turned off on this device; nothing was sent")
+		return
+	}
 	caller.Via = agent.OriginVoice
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 30*time.Second)
 	defer cancel()

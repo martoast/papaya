@@ -355,9 +355,16 @@ func TestVoiceCallFromADeviceThatRunsAgents(t *testing.T) {
 	code, _ = f.startCall(alicePhone, "", cond.ID)
 	require.NotEqual(t, http.StatusOK, code)
 
+	// A draft pending when calls are turned off is never sent afterwards.
+	call.events <- voice.Event{Kind: voice.EventDelegate, Delegation: "d2", Text: "deploy it"}
+	draft2, text2 := nextDraft(t, wBox)
+
 	// Turning calls off from the phone ends the live call on that computer.
 	require.Equal(t, http.StatusNoContent, f.allowVoice(phone, rootBox.node, false))
 	require.Eventually(t, call.hasEnded, 5*time.Second, 10*time.Millisecond, "the call outlived its device's permission")
+	code, _ = f.confirmDraft(rootBox, "", callID, draft2, text2)
+	require.NotEqual(t, http.StatusOK, code)
+	require.Len(t, f.runsOf(cond.ID), 1, "a draft was sent after calls were turned off")
 	code, _ = f.startCall(rootBox, "", cond.ID)
 	require.Equal(t, http.StatusForbidden, code)
 }
