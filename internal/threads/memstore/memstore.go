@@ -47,6 +47,7 @@ type Store struct {
 	policy           int64
 	claims           map[claimKey]string // machine account -> owner
 	attachments      map[string]agent.Attachment
+	media            map[string]agent.MediaFile
 	messages         map[string]agent.AgentMessage
 	reads            map[string]map[string]int64 // user -> thread -> last read seq
 	// pruned is, per thread, the highest event sequence PruneEventsBefore has
@@ -72,6 +73,7 @@ func New() *Store {
 		policy:      1,
 		claims:      map[claimKey]string{},
 		attachments: map[string]agent.Attachment{},
+		media:       map[string]agent.MediaFile{},
 		messages:    map[string]agent.AgentMessage{},
 		reads:       map[string]map[string]int64{},
 		pruned:      map[string]int64{},
@@ -1194,6 +1196,50 @@ func (s *Store) MachineAccountOwner(_ context.Context, machine, sshUser string) 
 // --- Attachments ---
 
 // CreateAttachment implements store.Store. A duplicate id is store.ErrConflict.
+// CreateMedia implements store.Store.
+func (s *Store) CreateMedia(_ context.Context, m agent.MediaFile) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.threads[m.ThreadID]; !ok {
+		return notFound("thread", m.ThreadID)
+	}
+	if _, ok := s.media[m.ID]; !ok {
+		s.media[m.ID] = m
+	}
+	return nil
+}
+
+// GetMedia implements store.Store.
+func (s *Store) GetMedia(_ context.Context, id string) (agent.MediaFile, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m, ok := s.media[id]
+	if !ok {
+		return m, notFound("media", id)
+	}
+	if _, ok := s.threads[m.ThreadID]; !ok {
+		delete(s.media, id) // went with its thread
+		return agent.MediaFile{}, notFound("media", id)
+	}
+	m.Kind = agent.MediaKind(m.Mime)
+	return m, nil
+}
+
+// ListMediaPaths implements store.Store.
+func (s *Store) ListMediaPaths(_ context.Context) (map[string]bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := map[string]bool{}
+	for id, m := range s.media {
+		if _, ok := s.threads[m.ThreadID]; ok {
+			out[m.Path] = true
+		} else {
+			delete(s.media, id)
+		}
+	}
+	return out, nil
+}
+
 func (s *Store) CreateAttachment(_ context.Context, a agent.Attachment) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

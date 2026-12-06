@@ -66,6 +66,12 @@ type Config struct {
 	// RotateAt is the share of the context window at which a Conductor
 	// rotates to a fresh session; 0 means DefaultRotateAt.
 	RotateAt float64
+	// StoreMedia keeps the bytes of a picture an adapter cut out of a tool
+	// result (agent.Blob), for the thread and its owner, before the item that
+	// names it is committed. The same blob may come again (a replay): it must
+	// then succeed without storing anything twice. Nil: such pictures are
+	// left out of their items.
+	StoreMedia func(ctx context.Context, threadID, owner string, b agent.Blob) error
 	// SwitchCheck, when set, judges a switch of a thread to another agent
 	// and account (switch.go) the way a new thread's agent and account are
 	// judged: it returns the words of a refusal, or "" to allow it.

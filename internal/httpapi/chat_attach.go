@@ -435,6 +435,18 @@ const defaultHandoffTimeout = 5 * time.Second
 // (which refuses to dial) and reads the attachment and its thread from the
 // store. It reports whether the caller may still read the attachment.
 func (s *Server) downloadCheck(r *http.Request, f connFacts, id string, gen int64, at time.Time) func() bool {
+	return s.serveCheck(r, f, gen, at, func(ctx context.Context, sc scope) (bool, error) {
+		a, err := s.chat.opts.Store.GetAttachment(ctx, id)
+		if err != nil {
+			return false, err
+		}
+		return s.mayRead(ctx, sc, f.login, a)
+	})
+}
+
+// serveCheck is downloadCheck for any file: may says whether the caller,
+// with its current scope, may still read it.
+func (s *Server) serveCheck(r *http.Request, f connFacts, gen int64, at time.Time, may func(context.Context, scope) (bool, error)) func() bool {
 	c := s.chat
 	return func() bool {
 		now := c.now()
@@ -446,11 +458,7 @@ func (s *Server) downloadCheck(r *http.Request, f connFacts, id string, gen int6
 		if err != nil {
 			return false
 		}
-		a, err := c.opts.Store.GetAttachment(r.Context(), id)
-		if err != nil {
-			return false
-		}
-		if may, err := s.mayRead(r.Context(), auth.sc, f.login, a); err != nil || !may {
+		if ok, err := may(r.Context(), auth.sc); err != nil || !ok {
 			return false
 		}
 		gen, at = g, now
@@ -655,6 +663,9 @@ func (c *Chat) runSweeper() {
 		case <-t.C():
 			if _, err := c.SweepAttachments(c.ctx, c.now()); err != nil {
 				log.Printf("chat: sweep attachments: %v", err)
+			}
+			if _, err := c.SweepMedia(c.ctx, c.now()); err != nil {
+				log.Printf("chat: sweep media: %v", err)
 			}
 		}
 	}

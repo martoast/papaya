@@ -195,6 +195,7 @@ type Session interface {
 // Update is one change produced by Session.Apply. Exactly one field is set.
 type Update struct {
 	Item             *Item        // upsert by ID; whole item
+	Blobs            []Blob       // with Item: the bytes of the media it names (agent.Media), stored first
 	Request          *Request     // upsert by ID
 	RequestCancelled string       // stored id of a request withdrawn by the agent or closed with its process
 	Run              *RunUpdate   // the active run changed

@@ -916,9 +916,22 @@ func (s *session) applyItem(line runner.Line, it wireItem, raw json.RawMessage, 
 			if hasID(it.Error) {
 				res, t.Failed = it.Error, true
 			}
+			var blobs []agent.Blob
 			if hasID(res) {
-				t.Output, _ = tail(string(res), maxStoredOutput)
+				text, images, ok := mcpResult(res)
+				if !ok {
+					text = string(res)
+				}
+				t.Output, _ = tail(text, maxStoredOutput)
+				// Pictures in the result (a screenshot) are cut out: the
+				// item names them, the bytes go to the hub's media store.
+				t.Images, blobs, t.ImagesOmitted = agent.ToolImages(s.thread.ID, s.id("item", it.ID), images)
 			}
+			st := itemStatus(it.Status, done)
+			t.Failed = t.Failed || st == agent.ItemFailed
+			u := s.upsert(line, it.ID, 0, agent.ItemTool, st, t, done)
+			u.Blobs = blobs
+			return []agent.Update{u}
 		}
 		st := itemStatus(it.Status, done)
 		t.Failed = t.Failed || st == agent.ItemFailed
@@ -933,6 +946,34 @@ func (s *session) applyItem(line runner.Line, it wireItem, raw json.RawMessage, 
 	st := itemStatus(it.Status, done)
 	t.Failed = st == agent.ItemFailed
 	return []agent.Update{s.upsert(line, it.ID, 0, agent.ItemTool, st, t, done)}
+}
+
+// mcpResult reads an MCP tool result ({"content":[...]}): its text blocks
+// joined, and its base64 images ({"type":"image","data":...,"mimeType":...}).
+// ok is false when the result has no content list.
+func mcpResult(raw json.RawMessage) (text string, images []string, ok bool) {
+	var r struct {
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+			Data string `json:"data"`
+		} `json:"content"`
+	}
+	if json.Unmarshal(raw, &r) != nil || r.Content == nil {
+		return "", nil, false
+	}
+	var parts []string
+	for _, c := range r.Content {
+		switch c.Type {
+		case "text":
+			parts = append(parts, c.Text)
+		case "image":
+			if c.Data != "" {
+				images = append(images, c.Data)
+			}
+		}
+	}
+	return strings.Join(parts, "\n"), images, true
 }
 
 // upsert creates or updates the open item with this key. An item keeps the

@@ -438,6 +438,12 @@ type Store interface {
 	GetLedger(ctx context.Context, owner string) (body string, updatedAt int64, err error)
 	// PutLedger replaces owner's ledger.
 	PutLedger(ctx context.Context, owner, body string, at int64) error
+	// --- Media (agent.Media: pictures and videos agents produced) ---
+	// CreateMedia records m; an existing record with its id is kept, no error.
+	CreateMedia(ctx context.Context, m agent.MediaFile) error
+	GetMedia(ctx context.Context, id string) (agent.MediaFile, error)
+	// ListMediaPaths returns the stored file names of every media record.
+	ListMediaPaths(ctx context.Context) (map[string]bool, error)
 
 	// --- Attachments ---
 	CreateAttachment(ctx context.Context, a agent.Attachment) error

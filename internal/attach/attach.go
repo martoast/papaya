@@ -70,13 +70,18 @@ func ValidID(id string) bool { return idRe.MatchString(id) }
 // its id, mode 0600, in a directory of mode 0700; partial uploads in its
 // ".part" subdirectory.
 type Dir struct {
-	root string
+	root  string
+	valid func(string) bool // the names a stored file may have
 }
 
 // OpenDir makes (or checks) the directory at root, which must be absolute.
 // An existing directory must be a real directory, not a symlink; its mode is
 // set to 0700.
-func OpenDir(root string) (*Dir, error) {
+func OpenDir(root string) (*Dir, error) { return OpenDirOf(root, ValidID) }
+
+// OpenDirOf is OpenDir for files named by another kind of id: valid says
+// which names are ids (the hub's media files are named by agent.MediaID).
+func OpenDirOf(root string, valid func(string) bool) (*Dir, error) {
 	if !filepath.IsAbs(root) {
 		return nil, fmt.Errorf("attach: %q is not an absolute path", root)
 	}
@@ -85,7 +90,7 @@ func OpenDir(root string) (*Dir, error) {
 			return nil, err
 		}
 	}
-	return &Dir{root: root}, nil
+	return &Dir{root: root, valid: valid}, nil
 }
 
 func privateDir(d string) error {
@@ -113,7 +118,7 @@ func (d *Dir) Root() string { return d.root }
 // path is the file of attachment id; ok is false for anything that is not
 // an id NewID could have made.
 func (d *Dir) path(id string) (string, bool) {
-	if !ValidID(id) {
+	if !d.valid(id) {
 		return "", false
 	}
 	return filepath.Join(d.root, id), true
@@ -257,7 +262,7 @@ func (d *Dir) Stored() (map[string]time.Time, error) {
 	}
 	out := map[string]time.Time{}
 	for _, e := range ents {
-		if !ValidID(e.Name()) || !e.Type().IsRegular() {
+		if !d.valid(e.Name()) || !e.Type().IsRegular() {
 			continue
 		}
 		if fi, err := e.Info(); err == nil {

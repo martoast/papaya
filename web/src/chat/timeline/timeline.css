@@ -245,3 +245,24 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* Pictures a tool returned, and media an agent shared: proof under the
+   agent's work, on the agent's side (left). */
+.chat .chat-work-images,
+.chat .chat-media {
+  margin: 4px 0 6px 26px;
+}
+.chat .chat-work-images .chat-attach-images,
+.chat .chat-media .chat-attach-images {
+  justify-content: flex-start;
+}
+.chat .chat-media-video {
+  display: block;
+  max-width: min(420px, 100%);
+  max-height: 60vh;
+  border-radius: 14px;
+  background: #000;
+}
+.chat .chat-media-caption {
+  margin: 4px 0 0;
+}

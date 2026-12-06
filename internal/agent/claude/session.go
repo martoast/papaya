@@ -927,7 +927,17 @@ func (s *session) applyToolResults(line runner.Line, m wireLine) []agent.Update 
 			_ = json.Unmarshal(it.Payload, &t)
 			t.Output, _ = tail(text, maxStoredOutput)
 			t.Failed = b.IsError
+			// Pictures in the result (a screenshot) are cut out: the item
+			// names them, the bytes go to the hub's media store.
+			var blobs []agent.Blob
+			t.Images, blobs, t.ImagesOmitted = agent.ToolImages(s.thread.ID, it.ID, resultImages(b.Content))
 			it.Payload = mustJSON(t)
+			if len(blobs) > 0 {
+				u := itemUpdate(it)
+				u.Blobs = blobs
+				out = append(out, u)
+				continue
+			}
 		case agent.ItemSubagent:
 			var sa agent.Subagent
 			_ = json.Unmarshal(it.Payload, &sa)
@@ -939,6 +949,28 @@ func (s *session) applyToolResults(line runner.Line, m wireLine) []agent.Update 
 			s.tools["todo:"+s.turnUUID] = it
 		}
 		out = append(out, itemUpdate(it))
+	}
+	return out
+}
+
+// resultImages are the base64 images of a tool_result's content blocks
+// ({"type":"image","source":{"type":"base64","media_type":...,"data":...}}).
+func resultImages(raw json.RawMessage) []string {
+	var blocks []struct {
+		Type   string `json:"type"`
+		Source struct {
+			Type string `json:"type"`
+			Data string `json:"data"`
+		} `json:"source"`
+	}
+	if json.Unmarshal(raw, &blocks) != nil {
+		return nil
+	}
+	var out []string
+	for _, b := range blocks {
+		if b.Type == "image" && b.Source.Type == "base64" && b.Source.Data != "" {
+			out = append(out, b.Source.Data)
+		}
 	}
 	return out
 }

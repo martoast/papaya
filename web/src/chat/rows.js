@@ -29,6 +29,7 @@ const ACTIVE_RUN = new Set(['starting', 'running'])
 const LIVE_ITEM = new Set(['running', 'pending', 'waiting'])
 
 export const isWork = (entry) => WORK.has(entry.type)
+const hasImages = (entry) => Array.isArray(entry.payload?.images) && entry.payload.images.length > 0
 const isEmptyThinking = (entry) => entry.type === 'reasoning' && !entry.bodyOmitted && !(typeof entry.payload?.text === 'string' && entry.payload.text)
 const isLive = (entry) => entry.overlay === true || entry.streaming === true || LIVE_ITEM.has(entry.status)
 const isUser = (entry) => entry.type === 'user_message'
@@ -59,6 +60,8 @@ export function neverFolds(entry, isAnswer, runFailed = false) {
     case 'question':
     case 'plan':
       return entry.status === 'waiting' || entry.status === 'pending'
+    case 'tool': // a tool that returned pictures: the proof stays in view
+      return hasImages(entry) || (runFailed && workFailed(entry))
     default:
       return runFailed && workFailed(entry)
   }
