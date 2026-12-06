@@ -697,7 +697,7 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
     const isCross = nextAgent !== curAgent || (nextAccount || '') !== curAccount
     const clearingSwitch = !isCross && !!thread?.switchAgent
     const cmd = { type: 'thread.set', threadId, model: nextModel }
-    if (nextEffort !== undefined) cmd.effort = nextEffort
+    if (nextEffort || thread?.effort || isCross) cmd.effort = nextEffort || ''
     if (isCross || clearingSwitch) {
       cmd.agent = nextAgent
       cmd.account = nextAccount || ''

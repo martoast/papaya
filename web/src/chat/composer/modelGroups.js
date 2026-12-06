@@ -252,14 +252,20 @@ export function providerInstances({
     }
   }
 
-  // Keep the thread's current model marked Unavailable if it disappeared from its instance's catalog.
+  // Keep the thread's current model if it disappeared from its instance's catalog.
+  // Mark it Unavailable only when hub discovery actually reported providers.
+  const hasDiscovered = Array.isArray(providers) && providers.some((p) => p && (p.driver || Array.isArray(p.models)))
   if (currentModel && currentModel !== 'default') {
     const curDriver = currentAgent || providerAgent(providerOf(currentModel))
     let target = instances.find((inst) => inst.driver === curDriver && inst.account === (currentAccount || ''))
     if (!target) target = instances.find((inst) => inst.driver === curDriver)
     if (target && !target.models.some((m) => m.id === currentModel)) {
       const cur = entry(currentModel, target.provider)
-      target.models.push({ id: cur.id, label: `${cur.label} (Unavailable)`, unavailable: true })
+      target.models.push(
+        hasDiscovered
+          ? { id: cur.id, label: `${cur.label} (Unavailable)`, unavailable: true }
+          : { id: cur.id, label: cur.label },
+      )
     }
   }
 

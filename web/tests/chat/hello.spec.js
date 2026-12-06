@@ -10,16 +10,18 @@ const banner = (page) => page.locator('.chat-banner-request')
 const PILOT = { commandStatus: true, planMode: false, steer: false, queueEdit: false, attachments: false, approveHere: true, models: ['opus', 'sonnet', 'haiku'] }
 const ELSEWHERE = 'Approve from your phone or another enrolled device'
 
-test('no hello: everything off; the picker offers only Default and the current model', async ({ page }) => {
+test('no hello: everything off; the picker offers only the current model', async ({ page }) => {
   await open(page, '01-plain-answer', '&chat-caps=none')
   await expect.poll(() => mock(page, () => window.papayaChatMock.finished)).toBe(true)
-  expect(await page.locator('.chat-pick-model option').allTextContents()).toEqual(['Default', 'Opus 5.5'])
+  await page.locator('.chat-pick-model').click()
+  expect(await page.locator('.chat-mp-popover .chat-mp-row-label').allTextContents()).toEqual(['Opus 5.5'])
   expect(await page.locator('.chat-pick-mode option').allTextContents()).not.toContain('Plan')
 })
 
 test('the pilot hello: models listed, no plan mode', async ({ page }) => {
   await open(page, '01-plain-answer')
-  await expect.poll(() => page.locator('.chat-pick-model option').allTextContents()).toEqual(['Default', 'Opus 5.5', 'Opus', 'Sonnet', 'Haiku'])
+  await page.locator('.chat-pick-model').click()
+  await expect.poll(() => page.locator('.chat-mp-popover .chat-mp-row-label').allTextContents()).toEqual(['Opus', 'Sonnet', 'Haiku', 'Opus 5.5'])
   expect(await page.locator('.chat-pick-mode option').allTextContents()).toEqual(['Supervised', 'Accept edits', 'Auto', 'Full access'])
 })
 

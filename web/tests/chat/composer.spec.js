@@ -74,9 +74,10 @@ test('the whole composer flow sends exactly the fixture commands', async ({ page
   await page.locator('.chat-pick-mode').selectOption('accept-edits')
   await expect.poll(() => mock(page, () => window.papayaChatMock.waitingFor?.model ?? null)).toBe('sonnet')
   await expect(page.locator('.chat-pick-mode')).toHaveValue('accept-edits')
-  await page.locator('.chat-pick-model').selectOption('sonnet')
+  await page.locator('.chat-pick-model').click()
+  await page.locator('.chat-mp-popover').getByRole('option', { name: 'Sonnet', exact: true }).click()
   await expect.poll(() => mock(page, () => window.papayaChatMock.finished)).toBe(true)
-  await expect(page.locator('.chat-pick-model')).toHaveValue('sonnet')
+  await expect(page.locator('.chat-pick-model')).toContainText('Sonnet')
   await noMismatches(page)
 })
 
