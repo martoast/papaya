@@ -432,6 +432,13 @@ type Store interface {
 	// sshUser), if any, without creating or modifying a claim.
 	MachineAccountOwner(ctx context.Context, machine, sshUser string) (owner string, ok bool, err error)
 
+	// --- The Conductor's ledger (internal/conductor): one per person ---
+	// GetLedger returns owner's ledger and when it was written; ErrNotFound
+	// when there is none.
+	GetLedger(ctx context.Context, owner string) (body string, updatedAt int64, err error)
+	// PutLedger replaces owner's ledger.
+	PutLedger(ctx context.Context, owner, body string, at int64) error
+
 	// --- Attachments ---
 	CreateAttachment(ctx context.Context, a agent.Attachment) error
 	GetAttachment(ctx context.Context, id string) (agent.Attachment, error)

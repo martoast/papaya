@@ -410,6 +410,14 @@ func Open(o Options) (*Chat, error) {
 		// Papaya's own MCP tools (agent-to-agent messaging): every agent is
 		// offered them and the hub answers them (httpapi/chat_peers.go).
 		PapayaTools: !o.NoPapayaTools,
+		// A Conductor whose context fills up starts a fresh session seeded
+		// with its ledger and the overview (threads/rotate.go).
+		RotationSeed: func(ctx context.Context, t agent.Thread) string {
+			if c == nil {
+				return ""
+			}
+			return c.ConductorSeed(ctx, t)
+		},
 		MCP: mcpFunc(func(ctx context.Context, t agent.Thread, payload json.RawMessage) json.RawMessage {
 			if c == nil {
 				return nil

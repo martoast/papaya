@@ -62,16 +62,25 @@ type peerBackend struct{ s *Server }
 
 // ownerScope is the terminal and chat scope of the calling thread's owner.
 func (b peerBackend) ownerScope(me agent.Thread) (scope, error) {
-	if me.Owner == "" {
+	sc, err := b.scopeOfOwner(me.Owner)
+	// The Conductor runs its owner's own chats and tabs, never a
+	// teammate's, whatever the owner may see.
+	sc.ownOnly = me.Conductor
+	return sc, err
+}
+
+// scopeOfOwner is the terminal and chat scope of owner.
+func (b peerBackend) scopeOfOwner(owner string) (scope, error) {
+	if owner == "" {
 		return scope{}, errors.New("this chat has no owner")
 	}
 	if off := b.s.chatOff(); off != "" {
 		return scope{}, errors.New(off)
 	}
-	sc := scope{user: me.Owner}
-	if st := b.s.store(); st != nil && st.IsMember(me.Owner) {
+	sc := scope{user: owner}
+	if st := b.s.store(); st != nil && st.IsMember(owner) {
 		sc.member = true
-		sc.machines = st.MemberMachines(me.Owner)
+		sc.machines = st.MemberMachines(owner)
 	}
 	return sc, nil
 }
@@ -98,7 +107,7 @@ func (b peerBackend) chats(ctx context.Context, sc scope) ([]agent.Thread, error
 	}
 	out := ts[:0]
 	for _, t := range ts {
-		if t.ArchivedAt != 0 || t.DeletingAt != 0 || !b.s.chatSees(sc, t) {
+		if t.ArchivedAt != 0 || t.DeletingAt != 0 || !b.s.chatSees(sc, t) || (sc.ownOnly && t.Owner != sc.user) {
 			continue
 		}
 		out = append(out, t)
@@ -112,7 +121,7 @@ func (b peerBackend) tabs(sc scope) []*hub.Session {
 	all := b.s.sessionsFor(sc)
 	out := all[:0]
 	for _, sess := range all {
-		if sess.View().Thread != "" {
+		if sess.View().Thread != "" || (sc.ownOnly && sess.Owner != sc.user) {
 			continue
 		}
 		out = append(out, sess)

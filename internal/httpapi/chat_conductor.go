@@ -1,0 +1,134 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+
+	"github.com/martoast/papaya/internal/agent"
+	"github.com/martoast/papaya/internal/conductor"
+	"github.com/martoast/papaya/internal/peers"
+	"github.com/martoast/papaya/internal/store"
+)
+
+// The Conductor, the hub's end (internal/conductor; henry
+// briefs/papaya-conductor.md): one chat per person, marked conductor when it
+// is created (POST /api/threads {"conductor":true}), that runs the person's
+// other chats and tabs. Its Papaya tools reach only its owner's own chats
+// and tabs, never a teammate's (scope.ownOnly), and add overview, the
+// ledger and watch_agent (chat_conductor_tools.go).
+
+// conductorOf is the id of login's live Conductor, or "".
+func (s *Server) conductorOf(ctx context.Context, login string) (string, error) {
+	ts, err := s.chat.opts.Store.ListThreads(ctx, store.ThreadFilter{IncludeSettled: true})
+	if err != nil {
+		return "", err
+	}
+	for _, t := range ts {
+		if t.Conductor && t.Owner == login && t.ArchivedAt == 0 && t.DeletingAt == 0 {
+			return t.ID, nil
+		}
+	}
+	return "", nil
+}
+
+// ConductorOf is the id of login's live Conductor, or "" (conductor-voice:
+// the call's thread must be the caller's Conductor).
+func (c *Chat) ConductorOf(ctx context.Context, login string) (string, error) {
+	s := c.srv.Load()
+	if s == nil {
+		return "", errors.New("chat is not ready")
+	}
+	return s.conductorOf(ctx, login)
+}
+
+// board is the Chat's overview board, made on first use.
+func (c *Chat) board() *conductor.Board {
+	c.boardOnce.Do(func() {
+		c.boardV = conductor.New(conductor.SourceFunc(c.conductorSnapshot), c.now, nil)
+	})
+	return c.boardV
+}
+
+// Overview is owner's whole overview and its version (conductor.Board).
+func (c *Chat) Overview(ctx context.Context, owner string) (string, int64) {
+	return c.board().Overview(ctx, owner)
+}
+
+// Diff is what changed in owner's overview since version since.
+func (c *Chat) Diff(ctx context.Context, owner string, since int64) (string, int64) {
+	return c.board().Diff(ctx, owner, since)
+}
+
+// conductorSnapshot is everything owner runs: their own chats and tabs
+// only, as the Conductor's tools see them.
+func (c *Chat) conductorSnapshot(ctx context.Context, owner string) (conductor.Snapshot, error) {
+	s := c.srv.Load()
+	if s == nil {
+		return conductor.Snapshot{}, errors.New("chat is not ready")
+	}
+	b := peerBackend{s: s}
+	sc, err := b.scopeOfOwner(owner)
+	if err != nil {
+		return conductor.Snapshot{}, err
+	}
+	sc.ownOnly = true
+	cs, err := b.chats(ctx, sc)
+	if err != nil {
+		return conductor.Snapshot{}, err
+	}
+	var snap conductor.Snapshot
+	for _, t := range cs {
+		ch := conductor.Chat{
+			ID: t.ID, Name: peers.ThreadName(t), Machine: t.MachineName, Provider: t.Agent, Model: t.Model,
+			State: chatState(t), Since: t.ActiveRunStartedAt, Title: t.Title, LastAnswer: t.LastLine, Self: t.Conductor,
+		}
+		switch ch.State {
+		case "needs-you":
+			ch.Question = c.pendingWords(ctx, t)
+		case "failed", string(agent.ThreadLimited):
+			ch.Failure = t.LastError
+		}
+		snap.Chats = append(snap.Chats, ch)
+	}
+	for _, sess := range b.tabs(sc) {
+		v := sess.View()
+		state, msg := sess.AgentStatus()
+		if state == "" {
+			state = string(v.State)
+		}
+		snap.Tabs = append(snap.Tabs, conductor.Tab{Name: v.Name, Machine: v.Host, State: state, Message: msg})
+	}
+	snap.Machines = c.ChatAllowedMachines()
+	return snap, nil
+}
+
+// pendingWords says in a few words what waits on the person in t: the
+// question asked, or what the agent asks to be allowed.
+func (c *Chat) pendingWords(ctx context.Context, t agent.Thread) string {
+	if t.PendingRequestID == "" {
+		return t.Attention.Text
+	}
+	r, err := c.opts.Store.GetRequest(ctx, t.PendingRequestID)
+	if err != nil {
+		return t.Attention.Text
+	}
+	if r.Kind == agent.ReqQuestion {
+		var q agent.Question
+		if json.Unmarshal(r.Payload, &q) == nil && len(q.Questions) > 0 {
+			return "asks: " + q.Questions[0].Question
+		}
+		return "has a question"
+	}
+	var a agent.Approval
+	if json.Unmarshal(r.Payload, &a) == nil && a.Title != "" {
+		w := "asks to allow: " + a.Title
+		if d := strings.TrimSpace(a.Detail); d != "" {
+			first, _, _ := strings.Cut(d, "\n")
+			w += " (" + first + ")"
+		}
+		return w
+	}
+	return "waits for an approval"
+}

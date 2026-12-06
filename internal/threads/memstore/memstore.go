@@ -33,6 +33,7 @@ type Store struct {
 	mu sync.Mutex
 
 	threads  map[string]agent.Thread
+	ledgers  map[string]ledger
 	runs     map[string]agent.Run
 	items    map[string]agent.Item
 	requests map[string]agent.Request
@@ -115,7 +116,41 @@ func (s *Store) CreateThread(_ context.Context, t agent.Thread) error {
 	if err := s.checkName(t); err != nil {
 		return err
 	}
+	if t.Conductor {
+		for _, o := range s.threads {
+			if o.Conductor && o.Owner == t.Owner && o.ArchivedAt == 0 {
+				return fmt.Errorf("%w: %s already has a Conductor", store.ErrConflict, t.Owner)
+			}
+		}
+	}
 	s.threads[t.ID] = t
+	return nil
+}
+
+type ledger struct {
+	body string
+	at   int64
+}
+
+// GetLedger implements store.Store.
+func (s *Store) GetLedger(_ context.Context, owner string) (string, int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	l, ok := s.ledgers[owner]
+	if !ok {
+		return "", 0, store.ErrNotFound
+	}
+	return l.body, l.at, nil
+}
+
+// PutLedger implements store.Store.
+func (s *Store) PutLedger(_ context.Context, owner, body string, at int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ledgers == nil {
+		s.ledgers = map[string]ledger{}
+	}
+	s.ledgers[owner] = ledger{body, at}
 	return nil
 }
 

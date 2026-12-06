@@ -683,7 +683,19 @@ var handoffColumns = []struct{ table, column, ddl string }{
 	{"runs", "model", "TEXT NOT NULL DEFAULT ''"},
 	{"runs", "effort", "TEXT NOT NULL DEFAULT ''"},
 	{"runs", "handoff_item_id", "TEXT NOT NULL DEFAULT ''"},
+	{"threads", "conductor", "INTEGER NOT NULL DEFAULT 0"},
 }
+
+// conductorSchema: at most one live Conductor per person, and the
+// Conductor's ledger. Created idempotently, outside the numbered steps,
+// after the conductor column exists.
+const conductorSchema = `
+CREATE UNIQUE INDEX IF NOT EXISTS idx_threads_one_conductor ON threads(owner) WHERE conductor = 1 AND archived_at = 0;
+CREATE TABLE IF NOT EXISTS conductor_ledger (
+	owner      TEXT PRIMARY KEY,
+	body       TEXT NOT NULL,
+	updated_at INTEGER NOT NULL
+);`
 
 // ensureHandoffColumns adds the handoff columns a database lacks.
 func ensureHandoffColumns(tx *sql.Tx) error {
@@ -743,6 +755,9 @@ func migrate(db *sql.DB, attachments bool) (int, error) {
 		if err := ensureHandoffColumns(tx); err != nil {
 			return 0, err
 		}
+		if _, err := tx.Exec(conductorSchema); err != nil {
+			return 0, fmt.Errorf("conductor schema: %w", err)
+		}
 		return version, tx.Commit()
 	}
 
@@ -788,6 +803,9 @@ func migrate(db *sql.DB, attachments bool) (int, error) {
 	}
 	if err := ensureHandoffColumns(tx); err != nil {
 		return 0, err
+	}
+	if _, err := tx.Exec(conductorSchema); err != nil {
+		return 0, fmt.Errorf("conductor schema: %w", err)
 	}
 	return target, tx.Commit()
 }
@@ -848,7 +866,7 @@ func (s *SQLite) CreateThread(ctx context.Context, t agent.Thread) error {
 			pinned_at, settled_at, archived_at, created_at, updated_at,
 			machine_name, runner_proc, active_run_started_at, last_run_status, last_run_ended_at,
 			attention_kind, attention_text, deleting_at,
-			natives, switch_agent, switch_account, switch_model, switch_effort
+			natives, switch_agent, switch_account, switch_model, switch_effort, conductor
 		) VALUES (
 			?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?, ?, ?, ?, ?,
@@ -859,7 +877,7 @@ func (s *SQLite) CreateThread(ctx context.Context, t agent.Thread) error {
 			?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?,
-			?, ?, ?
+			?, ?, ?, ?
 		)`,
 		t.ID, t.Owner, t.Name, t.Title, t.Machine, t.SSHUser, t.Cwd, t.WorktreePath, t.Branch,
 		t.Agent, t.Account, t.Model, t.Effort, t.PermMode, t.Access,
@@ -870,7 +888,7 @@ func (s *SQLite) CreateThread(ctx context.Context, t agent.Thread) error {
 		t.PinnedAt, t.SettledAt, t.ArchivedAt, t.CreatedAt, t.UpdatedAt,
 		t.MachineName, t.RunnerProc, t.ActiveRunStartedAt, string(t.LastRunStatus), t.LastRunEndedAt,
 		t.Attention.Kind, t.Attention.Text, t.DeletingAt,
-		string(t.Natives), t.SwitchAgent, t.SwitchAccount, t.SwitchModel, t.SwitchEffort,
+		string(t.Natives), t.SwitchAgent, t.SwitchAccount, t.SwitchModel, t.SwitchEffort, boolToInt(t.Conductor),
 	)
 	if isConstraintErr(err) {
 		return ErrConflict
@@ -888,7 +906,7 @@ const threadCols = `
 	pinned_at, settled_at, archived_at, created_at, updated_at,
 	machine_name, runner_proc, active_run_started_at, last_run_status, last_run_ended_at,
 	attention_kind, attention_text, deleting_at,
-	natives, switch_agent, switch_account, switch_model, switch_effort`
+	natives, switch_agent, switch_account, switch_model, switch_effort, conductor`
 
 type rowScanner interface {
 	Scan(dest ...any) error
@@ -896,7 +914,7 @@ type rowScanner interface {
 
 func scanThread(r rowScanner) (agent.Thread, error) {
 	var t agent.Thread
-	var nativeOpened, offline int
+	var nativeOpened, offline, conductor int
 	var status, lastRunStatus, natives string
 	err := r.Scan(
 		&t.ID, &t.Owner, &t.Name, &t.Title, &t.Machine, &t.SSHUser, &t.Cwd, &t.WorktreePath, &t.Branch,
@@ -908,7 +926,7 @@ func scanThread(r rowScanner) (agent.Thread, error) {
 		&t.PinnedAt, &t.SettledAt, &t.ArchivedAt, &t.CreatedAt, &t.UpdatedAt,
 		&t.MachineName, &t.RunnerProc, &t.ActiveRunStartedAt, &lastRunStatus, &t.LastRunEndedAt,
 		&t.Attention.Kind, &t.Attention.Text, &t.DeletingAt,
-		&natives, &t.SwitchAgent, &t.SwitchAccount, &t.SwitchModel, &t.SwitchEffort,
+		&natives, &t.SwitchAgent, &t.SwitchAccount, &t.SwitchModel, &t.SwitchEffort, &conductor,
 	)
 	if err != nil {
 		return agent.Thread{}, err
@@ -917,6 +935,7 @@ func scanThread(r rowScanner) (agent.Thread, error) {
 	t.LastRunStatus = agent.RunStatus(lastRunStatus)
 	t.NativeOpened = nativeOpened != 0
 	t.Offline = offline != 0
+	t.Conductor = conductor != 0
 	t.Status = agent.ThreadStatus(status)
 	return t, nil
 }
@@ -2435,6 +2454,27 @@ func (s *SQLite) ClaimMachineAccount(ctx context.Context, machine, sshUser, owne
 
 // MachineAccountOwner reports the owner holding the claim for (machine,
 // sshUser), if any, without creating or modifying a claim.
+// GetLedger implements Store.
+func (s *SQLite) GetLedger(ctx context.Context, owner string) (string, int64, error) {
+	var body string
+	var at int64
+	err := s.reader.QueryRowContext(ctx, `SELECT body, updated_at FROM conductor_ledger WHERE owner = ?`, owner).Scan(&body, &at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", 0, ErrNotFound
+	}
+	return body, at, err
+}
+
+// PutLedger implements Store.
+func (s *SQLite) PutLedger(ctx context.Context, owner, body string, at int64) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err := s.writer.ExecContext(ctx, `
+		INSERT INTO conductor_ledger (owner, body, updated_at) VALUES (?, ?, ?)
+		ON CONFLICT(owner) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at`, owner, body, at)
+	return err
+}
+
 func (s *SQLite) MachineAccountOwner(ctx context.Context, machine, sshUser string) (string, bool, error) {
 	if machine == "" || sshUser == "" {
 		return "", false, nil

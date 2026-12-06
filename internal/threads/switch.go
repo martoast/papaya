@@ -108,11 +108,15 @@ func (a *actor) canSwitch() bool {
 // syncSwitch makes a pending switch once a run waits for it and the old
 // process is gone. It runs after everything the actor does.
 func (a *actor) syncSwitch() {
-	if !switchPending(a.thread) || a.thread.QueuedCount == 0 || !a.canSwitch() {
+	if !(switchPending(a.thread) || a.rotateDue(a.thread)) || a.thread.QueuedCount == 0 || !a.canSwitch() {
 		return
 	}
 	b := a.newBatch()
 	if len(b.queued()) == 0 {
+		return
+	}
+	if !switchPending(b.t) {
+		a.rotate(b)
 		return
 	}
 	old := agent.NativeSession{
@@ -274,6 +278,11 @@ func (b *batch) addHandoff(run *agent.Run, um agent.UserMessage) error {
 		From: from, To: agent.HandoffEnd{Agent: b.t.Agent, Account: b.t.Account, Model: b.t.Model},
 		Strategy: strategy, FromRun: res.FromRun, ToRun: res.ToRun, Included: res.Included,
 		Omitted: res.Omitted, OmittedMore: res.OmittedMore, Bytes: res.Bytes, Text: res.Text,
+	}
+	if b.rotation {
+		h.Rotation = true
+		h.Text = rotationText(b.seed, res.Text)
+		h.Bytes = len(h.Text)
 	}
 	payload, err := marshal(h)
 	if err != nil {

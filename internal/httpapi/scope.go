@@ -28,6 +28,9 @@ type scope struct {
 	member bool
 	// machines is a member's allowed machines; meaningless for an admin.
 	machines []string
+	// ownOnly keeps the scope to user's own chats and tabs, an admin's
+	// included: the Conductor's (chat_conductor.go).
+	ownOnly bool
 }
 
 // scopeOf resolves the caller's scope, writing a 403 if there is none.

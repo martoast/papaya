@@ -13,6 +13,7 @@ import (
 
 	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/attach"
+	"github.com/martoast/papaya/internal/conductor"
 	"github.com/martoast/papaya/internal/providers"
 	"github.com/martoast/papaya/internal/setup"
 	"github.com/martoast/papaya/internal/store"
@@ -29,6 +30,12 @@ import (
 // its own Server); everything it keeps is shared between them.
 type Chat struct {
 	opts ChatOptions
+
+	// The Conductor's overview board (chat_conductor.go), made on first use.
+	boardOnce sync.Once
+	boardV    *conductor.Board
+	// watch are the Conductors' live watch_agent watches.
+	watch watches
 
 	// signIns are the provider sign-ins started and not finished
 	// (chat_accounts.go).

@@ -151,6 +151,10 @@ type Thread struct {
 	SwitchAccount string `json:"switchAccount,omitempty"`
 	SwitchModel   string `json:"switchModel,omitempty"`
 	SwitchEffort  string `json:"switchEffort,omitempty"`
+	// Conductor marks the person's Conductor (internal/conductor): the one
+	// chat per person that runs the others. Set when it is created, never
+	// changed.
+	Conductor bool `json:"conductor,omitempty"`
 
 	Status           ThreadStatus `json:"status"`
 	Phase            string       `json:"phase,omitempty"`
@@ -424,6 +428,10 @@ type Item struct {
 }
 
 // Sender says who wrote a user message.
+// SenderSystem is the Sender kind of a message Papaya itself wrote (a
+// watch_agent notice to a Conductor).
+const SenderSystem = "system"
+
 type Sender struct {
 	Kind     string `json:"kind"` // human | agent | system
 	Name     string `json:"name,omitempty"`
@@ -653,6 +661,10 @@ type Handoff struct {
 	Bytes       int          `json:"bytes"`
 	Text        string       `json:"text,omitempty"`
 	Error       string       `json:"error,omitempty"`
+	// Rotation marks the Conductor's move to a fresh session of the same
+	// agent (its context was filling up): the text begins with its ledger
+	// and the overview, then the recent conversation.
+	Rotation bool `json:"rotation,omitempty"`
 }
 
 // NativeSession is a native session a thread had with one agent account.

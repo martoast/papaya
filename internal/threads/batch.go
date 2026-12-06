@@ -81,6 +81,10 @@ type batch struct {
 	// A switch of agent made in this batch (switch.go): the session left,
 	// and for a resumed session the last run it had seen.
 	switchFrom  *agent.NativeSession
+	// rotation: the switch is the Conductor's rotation to a fresh session
+	// of the same agent (rotate.go); its handoff begins with the seed.
+	rotation    bool
+	seed        string
 	resumeAfter int
 
 	t      agent.Thread
@@ -753,8 +757,11 @@ func (b *batch) addRun(status agent.RunStatus, queuePos int, text string, sender
 
 // originOf is the run origin of a message from sender.
 func originOf(sender agent.Sender) string {
-	if sender.Kind == agent.OriginAgent {
+	switch sender.Kind {
+	case agent.OriginAgent:
 		return agent.OriginAgent
+	case agent.SenderSystem:
+		return agent.OriginWake
 	}
 	if sender.Via == agent.OriginVoice {
 		return agent.OriginVoice
@@ -803,8 +810,9 @@ func (b *batch) startNextQueued() error {
 // startRun makes run the active run and writes its user message for the
 // agent. A message the adapter cannot send at all fails the run at once.
 func (b *batch) startRun(run agent.Run) error {
-	if switchPending(b.t) {
-		// Its turn is written by the next agent's session (switch.go).
+	if switchPending(b.t) || b.a.rotateDue(b.t) {
+		// Its turn is written by the next agent's session (switch.go), or
+		// by the Conductor's fresh one (rotate.go).
 		return errSwitchHeld
 	}
 	it, err := b.getItem(run.UserItemID)
@@ -825,10 +833,15 @@ func (b *batch) startRun(run agent.Run) error {
 		}
 	}
 	text := um.Text
-	if um.Sender.Kind == agent.OriginAgent {
+	switch um.Sender.Kind {
+	case agent.OriginAgent:
 		text = agentSenderNote(um.Sender) + "\n\n" + text
-	} else if um.Sender.Via == agent.OriginVoice {
-		text = voiceNote + "\n\n" + text
+	case agent.SenderSystem:
+		text = "[Papaya: a notice from Papaya itself (watch_agent), not a message from the person.]\n\n" + text
+	default:
+		if um.Sender.Via == agent.OriginVoice {
+			text = voiceNote + "\n\n" + text
+		}
 	}
 	if run.HandoffItemID != "" {
 		h, err := b.getItem(run.HandoffItemID)

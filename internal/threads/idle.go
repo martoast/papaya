@@ -93,7 +93,7 @@ func (a *actor) noteActivity(at int64) {
 func (a *actor) idleReady() bool {
 	// A switch of agent waits for the process to close (switch.go): the
 	// runs queued for the next agent do not keep it open.
-	switching := switchPending(a.thread)
+	switching := switchPending(a.thread) || a.rotateDue(a.thread)
 	return (a.m.cfg.IdleCloseAfter > 0 || a.thread.SettledAt != 0 || switching) && a.link != nil && a.linkSynced && a.warm &&
 		a.proc != "" && !a.retiredRunning() && a.forced == nil &&
 		a.thread.ActiveRunID == "" && (a.thread.QueuedCount == 0 || switching) && a.thread.PendingRequestID == "" &&
@@ -119,7 +119,7 @@ func (a *actor) syncIdle() {
 	}
 	a.stopIdleTimer()
 	wait := a.m.cfg.IdleCloseAfter - time.Duration(a.m.now()-a.idleAt)*time.Millisecond
-	if wait <= 0 || a.thread.SettledAt != 0 || switchPending(a.thread) {
+	if wait <= 0 || a.thread.SettledAt != 0 || switchPending(a.thread) || a.rotateDue(a.thread) {
 		// A settled thread's agent is closed at once (thread.settle).
 		a.idleDue()
 		return

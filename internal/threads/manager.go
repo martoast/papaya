@@ -53,6 +53,13 @@ type Config struct {
 	// (agent.LaunchOptions.PapayaTools). Set it only when the hub answers
 	// the runner's mcp_call frames with the tools.
 	PapayaTools bool
+	// RotationSeed, when set, is what a Conductor (agent.Thread.Conductor)
+	// starting a fresh session is given before the recent conversation: its
+	// ledger and the overview (rotate.go). Nil: Conductors never rotate.
+	RotationSeed func(ctx context.Context, t agent.Thread) string
+	// RotateAt is the share of the context window at which a Conductor
+	// rotates to a fresh session; 0 means DefaultRotateAt.
+	RotateAt float64
 	// SwitchCheck, when set, judges a switch of a thread to another agent
 	// and account (switch.go) the way a new thread's agent and account are
 	// judged: it returns the words of a refusal, or "" to allow it.
@@ -260,6 +267,9 @@ type ThreadSpec struct {
 	Model    string // optional: the agent's default when empty
 	Effort   string // optional: model reasoning effort
 	PermMode string // empty means agent.ModeAuto
+	// Conductor makes the thread its owner's Conductor (internal/conductor);
+	// the store refuses a second live one per owner.
+	Conductor bool
 }
 
 // Manager owns the live threads. All methods are safe for concurrent use.
@@ -480,6 +490,7 @@ func (m *Manager) CreateThread(ctx context.Context, caller agent.Caller, spec Th
 		Machine: spec.Machine, SSHUser: spec.SSHUser, Cwd: spec.Cwd, Agent: spec.Agent,
 		Account: spec.Account, Model: spec.Model, Effort: eff, PermMode: mode,
 		NativeSessionID: ad.NewSessionID(), Status: agent.ThreadIdle, CreatedAt: now, UpdatedAt: now,
+		Conductor: spec.Conductor,
 	}
 	if m.cfg.Machine != nil {
 		// A quarantined machine never gets a thread (the hub refuses it

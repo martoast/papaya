@@ -259,6 +259,9 @@ type createThreadRequest struct {
 	// agent.HubAccountPrefix) granted to the machine; empty is the
 	// machine's own sign-in.
 	Account string `json:"account"`
+	// Conductor makes the chat the caller's Conductor (chat_conductor.go):
+	// at most one per person; a second answers 409 with the first's id.
+	Conductor bool `json:"conductor"`
 }
 
 func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
@@ -310,6 +313,18 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, http.StatusForbidden, "forbidden")
 		return
+	}
+	if req.Conductor {
+		if id, err := s.conductorOf(ctx, caller.Login); err != nil {
+			writeError(w, http.StatusInternalServerError, "could not read the threads")
+			return
+		} else if id != "" {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": "you already have a Conductor", "code": "conductor_exists", "threadId": id})
+			return
+		}
+		if req.Name == "" {
+			req.Name = "Conductor"
+		}
 	}
 	host, acct, code, msg := s.threadTarget(sc, req)
 	if code != 0 {
@@ -480,7 +495,7 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 	cwd := cmp.Or(req.Cwd, home)
 	t, err := c.opts.Threads.CreateThread(withReadSideHeld(ctx), caller, threads.ThreadSpec{
 		Name: req.Name, Machine: target, SSHUser: acct, Cwd: cwd, Agent: req.Agent, Model: req.Model, Effort: req.Effort, PermMode: req.PermMode,
-		Account: req.Account,
+		Account: req.Account, Conductor: req.Conductor,
 	})
 	if err != nil {
 		c.claimFailed(ctx, p)
