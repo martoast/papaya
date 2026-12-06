@@ -1042,21 +1042,37 @@ func (s *Server) operatorVoiceDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	want := normHost(req.Machine)
-	nodeID := ""
+	c := s.chat
+	c.writeGate()
+	defer c.gate.Unlock()
+	// Under the gate: exactly one current, verified node answers to the name
+	// (any alias), never a quarantined or unconfirmed record, never a guess
+	// between two (Sol's review of 7d36421).
+	nodes := map[string]bool{}
 	for _, m := range st.MachineIDs() {
 		if m.NotTailnet || !setup.ValidNodeID(m.NodeID) {
 			continue
 		}
-		if want == normHost(m.Host) || want == normHost(s.canonMachine(m.Host)) || want == m.NodeID {
-			nodeID = m.NodeID
+		if want != normHost(m.Host) && want != normHost(s.canonMachine(m.Host)) && want != m.NodeID {
+			continue
 		}
+		if m.Changed || c.isLatched(m.Host) || !c.verifiedRun(m.Host) {
+			writeError(w, http.StatusConflict, "that machine is not verified right now (offline or quarantined); try again when it is online")
+			return
+		}
+		nodes[m.NodeID] = true
 	}
-	if nodeID == "" {
-		writeError(w, http.StatusNotFound, "no Papaya machine by that name")
+	if len(nodes) != 1 {
+		if len(nodes) == 0 {
+			writeError(w, http.StatusNotFound, "no Papaya machine by that name")
+		} else {
+			writeError(w, http.StatusConflict, "that name matches more than one machine; use its full name")
+		}
 		return
 	}
-	c := s.chat
-	c.writeGate()
-	defer c.gate.Unlock()
+	nodeID := ""
+	for n := range nodes {
+		nodeID = n
+	}
 	s.saveVoiceDeviceLocked(w, r, connFacts{login: "operator", node: "operator", operator: true}, req.Login, nodeID, req.On)
 }
