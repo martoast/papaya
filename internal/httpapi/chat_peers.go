@@ -120,9 +120,9 @@ func (b peerBackend) tabs(sc scope) []*hub.Session {
 	return out
 }
 
-// resolve finds one agent by name: a chat's name (or title) or a tab's label
-// or tmux workspace, without case; a unique prefix is accepted; "chat:" or
-// "tab:" forces the kind; anything ambiguous is refused, never guessed.
+// resolve finds one agent by its exact name: a chat's name (or title, or id)
+// or a tab's label or tmux workspace, without case; "chat:" or "tab:" forces
+// the kind; anything ambiguous or partial is refused, never guessed.
 func (b peerBackend) resolve(ctx context.Context, sc scope, name string) (target, error) {
 	want := strings.ToLower(strings.TrimSpace(name))
 	kind := ""
@@ -187,8 +187,19 @@ func (b peerBackend) resolve(ctx context.Context, sc scope, name string) (target
 	if len(exact) > 0 {
 		return pick(exact)
 	}
+	// No prefix guessing: an agent's message delivered to the wrong agent
+	// is worse than one not delivered (a reply to "Henry" once reached
+	// "henry2-switch-probe"). Close names are offered instead.
 	if len(prefix) > 0 {
-		return pick(prefix)
+		names := make([]string, 0, len(prefix))
+		for _, c := range prefix {
+			names = append(names, c.label)
+		}
+		sort.Strings(names)
+		if len(names) > 5 {
+			names = names[:5]
+		}
+		return target{}, fmt.Errorf("no chat or tab is called exactly %q; did you mean %s? Use the full name", name, strings.Join(names, ", "))
 	}
 	return target{}, fmt.Errorf("no chat or tab is called %q (list_agents shows them)", name)
 }

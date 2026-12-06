@@ -121,7 +121,14 @@ func (a *actor) effectiveAccount(t agent.Thread) string {
 	if t.Account != "" {
 		return t.Account
 	}
-	// Every provider (one hub auth store), not only Claude.
+	// Every provider (one hub auth store), not only Claude. But a Codex or
+	// Gemini thread whose native session was already opened on the
+	// machine's own sign-in keeps it: those agents keep their sessions under
+	// the home they ran in, and a hub account runs them in another, where
+	// the session cannot be resumed. (Claude keeps its config dir either way.)
+	if t.Agent != agent.KindClaude && t.NativeOpened {
+		return ""
+	}
 	if r, ok := a.m.cfg.Credentials.(DefaultAccountResolver); ok {
 		return r.DefaultAccount(t.Agent, t.Machine)
 	}
