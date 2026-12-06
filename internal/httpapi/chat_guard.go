@@ -116,9 +116,6 @@ func (k *chatSocket) releaseHandoff() {
 // reauthoriseLocked is the writer's check of a frame authorised under gen.
 // The caller holds the gate's read side.
 func (k *chatSocket) reauthoriseLocked(threadID string, gen int64) bool {
-	if k.s.chatOff() != "" {
-		return false
-	}
 	cur := k.c.gen.Load()
 	if cur == gen {
 		return true

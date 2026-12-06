@@ -485,9 +485,7 @@ running:
 // chat routes and socket; then the threads that were working are resumed,
 // after start-up verification has begun. When cfg does not ask for chat it
 // does nothing at all: no route, no store, no file, no runner client (the
-// returned *chatwire.Chat is nil). Chat runs only as the single-person pilot
-// (config.ChatPilotSinglePerson, required by config validation); it records
-// owner, the login Papaya was signed in with, as the login enrolment codes
+// returned *chatwire.Chat is nil). It records owner, the login Papaya was signed in with, as the login enrolment codes
 // are bound to. The returned function closes what was opened.
 func enableChat(ctx context.Context, cfg *config.Config, api *httpapi.Server, settings *setup.Store, owner string, pool chatwire.Dialer) (*chatwire.Chat, func(), error) {
 	if !cfg.Chat {
@@ -499,7 +497,6 @@ func enableChat(ctx context.Context, cfg *config.Config, api *httpapi.Server, se
 	}
 	chat, err := chatwire.Open(chatwire.Options{
 		StateDir:       cfg.StateDir,
-		Pilot:          cfg.ChatPilot,
 		RunnerBinDir:   cfg.RunnerBinDir,
 		Targets:        pool,
 		ChatMachines:   cfg.ChatMachines,
@@ -526,7 +523,7 @@ func enableChat(ctx context.Context, cfg *config.Config, api *httpapi.Server, se
 		chat.Close()
 		return nil, nil, err
 	}
-	log.Printf("chat enabled as the %s pilot: store in %s, runner binaries from %s", cfg.ChatPilot, filepath.Dir(cfg.ChatDBPath()), cfg.RunnerBinDir)
+	log.Printf("chat enabled: store in %s, runner binaries from %s", filepath.Dir(cfg.ChatDBPath()), cfg.RunnerBinDir)
 	if settings != nil {
 		if owner != "" {
 			if err := settings.SetBootstrapOwner(owner); err != nil {

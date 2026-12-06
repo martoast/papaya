@@ -748,8 +748,8 @@ func (c *Chat) auditOutcome(ctx context.Context, f connFacts, action, target, ou
 func (s *Server) OperatorHandler() http.Handler {
 	opFacts := connFacts{login: "operator", node: "operator", operator: true}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /operator/accounts", s.chatOn(s.listAccounts))
-	mux.HandleFunc("POST /operator/accounts/signin", s.chatOn(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /operator/accounts", s.listAccounts)
+	mux.HandleFunc("POST /operator/accounts/signin", func(w http.ResponseWriter, r *http.Request) {
 		o, ok := s.accountsOn(w)
 		if !ok {
 			return
@@ -782,20 +782,20 @@ func (s *Server) OperatorHandler() http.Handler {
 			return
 		}
 		s.startMachineSignIn(w, r, o, prov, opFacts, req.Driver, label, machineName, req.NoOpen)
-	}))
-	mux.HandleFunc("GET /operator/accounts/signin/{attempt}", s.chatOn(func(w http.ResponseWriter, r *http.Request) {
+	})
+	mux.HandleFunc("GET /operator/accounts/signin/{attempt}", func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := s.accountsOn(w); !ok {
 			return
 		}
 		s.pollSignInFor(w, r, opFacts)
-	}))
-	mux.HandleFunc("DELETE /operator/accounts/signin/{attempt}", s.chatOn(func(w http.ResponseWriter, r *http.Request) {
+	})
+	mux.HandleFunc("DELETE /operator/accounts/signin/{attempt}", func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := s.accountsOn(w); !ok {
 			return
 		}
 		s.cancelSignInFor(w, r, opFacts)
-	}))
-	mux.HandleFunc("DELETE /operator/accounts/{id}", s.chatOn(func(w http.ResponseWriter, r *http.Request) {
+	})
+	mux.HandleFunc("DELETE /operator/accounts/{id}", func(w http.ResponseWriter, r *http.Request) {
 		o, ok := s.accountsOn(w)
 		if !ok {
 			return
@@ -803,11 +803,11 @@ func (s *Server) OperatorHandler() http.Handler {
 		id := r.PathValue("id")
 		held, err := o.Vault.Remove(opFacts.login, id)
 		s.accountChanged(w, r, opFacts, o, "account.remove", id, held, err)
-	}))
-	mux.HandleFunc("PATCH /operator/accounts/{id}", s.chatOn(func(w http.ResponseWriter, r *http.Request) {
+	})
+	mux.HandleFunc("PATCH /operator/accounts/{id}", func(w http.ResponseWriter, r *http.Request) {
 		s.renameAccountFor(w, r, opFacts)
-	}))
-	mux.HandleFunc("POST /operator/accounts/import", s.chatOn(func(w http.ResponseWriter, r *http.Request) {
+	})
+	mux.HandleFunc("POST /operator/accounts/import", func(w http.ResponseWriter, r *http.Request) {
 		o, ok := s.accountsOn(w)
 		if !ok {
 			return
@@ -889,10 +889,10 @@ func (s *Server) OperatorHandler() http.Handler {
 		}
 		s.chat.audit(r.Context(), opFacts, "account.enroll", in.ID, 0)
 		writeJSON(w, http.StatusOK, in)
-	}))
-	mux.HandleFunc("POST /operator/accounts/token", s.chatOn(func(w http.ResponseWriter, r *http.Request) {
+	})
+	mux.HandleFunc("POST /operator/accounts/token", func(w http.ResponseWriter, r *http.Request) {
 		s.enrollAccountTokenFor(w, r, opFacts, false)
-	}))
+	})
 	return mux
 }
 

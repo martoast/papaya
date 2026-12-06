@@ -265,9 +265,8 @@ func capsChat(t *testing.T, srvURL string, client *http.Client) bool {
 	return c.Chat
 }
 
-// On when chat is enabled and serving; off on a server without chat; off
-// while the single-person pilot has switched it off for a second person,
-// and on again when the second person is gone.
+// On when chat is enabled and serving, with a team too (team mode); off on
+// a server without chat.
 func TestCapabilitiesSayWhetherChatIsServing(t *testing.T) {
 	f := newChatFix(t, fixOpts{onePerson: true})
 	on := f.server(rootPhone)
@@ -279,7 +278,5 @@ func TestCapabilitiesSayWhetherChatIsServing(t *testing.T) {
 	require.False(t, capsChat(t, plain.URL, plain.Client()), "a server without chat")
 
 	require.NoError(t, f.settings.SetTeam([]setup.Member{{Login: alice, Machines: []string{"box"}}}, func(l string) bool { return l == root }))
-	require.False(t, capsChat(t, on.URL, on.Client()), "switched off by a second person")
-	require.NoError(t, f.settings.SetTeam(nil, func(l string) bool { return l == root }))
-	require.True(t, capsChat(t, on.URL, on.Client()), "one person again")
+	require.True(t, capsChat(t, on.URL, on.Client()), "a second person changes nothing")
 }

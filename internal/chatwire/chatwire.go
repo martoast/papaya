@@ -34,7 +34,6 @@ import (
 	"github.com/martoast/papaya/internal/agent/codex"
 	"github.com/martoast/papaya/internal/agent/gemini"
 	"github.com/martoast/papaya/internal/attach"
-	"github.com/martoast/papaya/internal/config"
 	"github.com/martoast/papaya/internal/httpapi"
 	"github.com/martoast/papaya/internal/providers"
 	"github.com/martoast/papaya/internal/runner"
@@ -57,7 +56,7 @@ type Dialer interface {
 	AddOnDeath(fn sshx.DeathFunc) func()
 }
 
-// Options build the chat of one hub. StateDir, Pilot, RunnerBinDir and
+// Options build the chat of one hub. StateDir, RunnerBinDir and
 // Targets are the production inputs; every other field is a test seam whose
 // zero value is the production behaviour.
 type Options struct {
@@ -70,10 +69,6 @@ type Options struct {
 	// StateDir is the hub's state directory: the store is
 	// <StateDir>/chat/papaya.db, with StateDir as its trusted root.
 	StateDir string
-	// Pilot is the deployment's chat mode (config.Config.ChatPilot). Only
-	// config.ChatPilotSinglePerson gets the real account resolver; any other
-	// value keeps the hub's built-in resolver, which refuses every creation.
-	Pilot string
 	// RunnerBinDir holds the pre-built papaya-runner binaries uploaded to
 	// machines (config.Config.RunnerBinDir; "" is runnerbin.DefaultDir).
 	RunnerBinDir string
@@ -335,7 +330,7 @@ func Open(o Options) (*Chat, error) {
 	// chat directory is what gets copied and exported.
 	var vlt *vault.Vault
 	var acct *httpapi.AccountOptions
-	if o.Accounts && o.Pilot == config.ChatPilotSinglePerson {
+	if o.Accounts {
 		vdir := filepath.Join(root, "vault")
 		vlt, err = vault.Open(vdir, vault.Options{Now: func() int64 { return o.Now().UnixMilli() }})
 		if err == nil {
@@ -509,8 +504,8 @@ func Open(o Options) (*Chat, error) {
 	return &Chat{Chat: c, Store: st, Manager: m, Runner: rc, Vault: vlt, Providers: disc}, nil
 }
 
-// chatOptions are the hub's chat options: the real account resolver and the
-// runner-binary check only in the single-person pilot.
+// chatOptions are the hub's chat options, with the real account resolver
+// and the runner-binary check.
 func chatOptions(o Options, chatDir string, st store.Store, m *threads.Manager, rc *runner.SSHClient) httpapi.ChatOptions {
 	co := httpapi.ChatOptions{
 		Store: st, Manager: m, Now: o.Now, Identify: o.Identify,
@@ -523,10 +518,8 @@ func chatOptions(o Options, chatDir string, st store.Store, m *threads.Manager, 
 	if o.Targets != nil {
 		co.Targets = o.Targets
 	}
-	if o.Pilot == config.ChatPilotSinglePerson {
-		co.Accounts = accounts{rc}
-		co.Prepare = preparer{rc: rc, agentExe: cmp.Or(o.AgentExecutable, "claude")}
-	}
+	co.Accounts = accounts{rc}
+	co.Prepare = preparer{rc: rc, agentExe: cmp.Or(o.AgentExecutable, "claude")}
 	return co
 }
 

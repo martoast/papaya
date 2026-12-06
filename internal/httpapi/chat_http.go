@@ -331,17 +331,6 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 		writeError(w, code, msg)
 		return
 	}
-	// The single-person pilot's account rule: only the account configured
-	// for the machine. A configured machine named as such is decided here,
-	// before anything is identified, dialled, written or claimed; any other
-	// spelling is decided on the machine it resolves to, below, before any
-	// connection to it is made.
-	if name, configured, _ := s.chatAllowedName(host); configured {
-		if msg := s.pilotAccount(name, acct); msg != "" {
-			writeRefusal(w, http.StatusForbidden, refusalAccountNotAllowed, msg)
-			return
-		}
-	}
 	// Above auto is authority-bearing (12 T1). The manager checks this as
 	// well; it is refused here before anything is resolved or claimed.
 	full := agent.ModeRank(req.PermMode) > agent.ModeRank(agent.ModeAuto)
@@ -396,10 +385,6 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 	}
 	if msg := s.hubAccountUsable(req.Account, req.Agent, canon); msg != "" {
 		writeError(w, http.StatusBadRequest, msg)
-		return
-	}
-	if msg := s.pilotAccount(canon, acct); msg != "" {
-		writeRefusal(w, http.StatusForbidden, refusalAccountNotAllowed, msg)
 		return
 	}
 	// The thread's execution target is the verified identity itself, never a
@@ -513,29 +498,6 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 	}
 	c.claims.end(p)
 	writeJSON(w, http.StatusCreated, t)
-}
-
-// pilotAccount applies the single-person pilot's account rule to a thread
-// on machine (a configured machine's name) as acct: chat runs there only as
-// the account configured for that machine in the hub's settings (the one the
-// operator set up; Server.sshUserFor, the account its terminals use), never
-// as another login the caller names, root included. Selecting a machine for
-// chat selects that one account: whatever else that account can reach is
-// the operator's to keep private to them (docs/chat/pilot-try-out.md). It
-// returns the refusal's words, naming the machine, or "" when acct is the
-// configured account (or the pilot is not in force).
-func (s *Server) pilotAccount(machine, acct string) string {
-	if s.chat == nil || !s.chat.onePerson {
-		return ""
-	}
-	want := s.sshUserFor(machine)
-	if want == "" {
-		return "chat on " + machine + " needs the account it is set up with, and none is configured; set one in Papaya's machine settings"
-	}
-	if acct != want {
-		return "chat on " + machine + " runs only as the account it is set up with in Papaya, not as " + strconv.Quote(acct)
-	}
-	return ""
 }
 
 // Refusals of a thread creation.

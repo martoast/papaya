@@ -8,7 +8,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log"
 	"net/http"
 	"strings"
@@ -57,19 +56,12 @@ func factsOf(r *http.Request) (connFacts, bool) {
 }
 
 // errNoLongerMember: the caller may no longer use chat at all (a teammate
-// removed from the team while connected, or chat switched off by the
-// single-person pilot); a socket that meets it ends.
+// removed from the team while connected); a socket that meets it ends.
 var errNoLongerMember = errors.New("no longer on the team")
-
-// errChatOff: the single-person pilot finds more than one person.
-var errChatOff = fmt.Errorf("%w: chat is off", errNoLongerMember)
 
 // scopeFor is the terminal scope of a connection, read fresh from the
 // settings: a member removed from the team since has none.
 func (s *Server) scopeFor(f connFacts) (scope, error) {
-	if s.chatOff() != "" {
-		return scope{}, errChatOff
-	}
 	sc := scope{user: f.login, member: f.member}
 	if !f.member {
 		return sc, nil
@@ -247,8 +239,9 @@ func (s *Server) buildAuthority(ctx context.Context, f connFacts, token []byte) 
 		// Nobody may approve until an admin resolves a machine (or the
 		// fail-closed latch is lifted): confirming would not help.
 		a.approval = agent.ApprovalPaused
-	case !enrolled && !worker && !f.member:
-		// An admin on a device that runs no work may enrol it (with a code).
+	case !enrolled && !worker:
+		// A person (admin or member) on a device that runs no work may
+		// enrol it with a code issued for their login.
 		a.approval = agent.ApprovalEnrol
 	case !enrolled || worker:
 		a.approval = agent.ApprovalOtherDevice
@@ -550,6 +543,13 @@ type DeviceSelf struct {
 	Worker   bool   `json:"worker"`
 }
 
+// memberDevice reports whether a team member may see and manage d: the
+// device they are using, or one they enrolled themselves. An admin manages
+// every device; a member never another person's (docs/chat/09-teams.md).
+func memberDevice(f connFacts, d setup.Device) bool {
+	return (f.node != "" && d.NodeID == f.node) || d.EnrolledBy == f.login
+}
+
 func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 	st := s.store()
 	f, ok := factsOf(r)
@@ -558,7 +558,17 @@ func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, enrolled := st.Device(f.node)
-	v := DevicesView{Devices: st.Devices(), Self: DeviceSelf{NodeID: f.node, Enrolled: enrolled, Worker: s.workerNode(r.Context(), f)}}
+	devices := st.Devices()
+	if f.member {
+		own := []setup.Device{}
+		for _, d := range devices {
+			if memberDevice(f, d) {
+				own = append(own, d)
+			}
+		}
+		devices = own
+	}
+	v := DevicesView{Devices: devices, Self: DeviceSelf{NodeID: f.node, Enrolled: enrolled, Worker: s.workerNode(r.Context(), f)}}
 	if v.Devices == nil {
 		v.Devices = []setup.Device{}
 	}
@@ -618,6 +628,12 @@ func (s *Server) enrolDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	caller := a.caller
 	now := c.now()
+	if f.member && (f.node == "" || nodeID != f.node) {
+		// A member enrols only the device they are using, never one for
+		// someone else, with a session or a code alike.
+		writeRefusal(w, http.StatusForbidden, refusalNotSelf, errEnrolNotSelf)
+		return
+	}
 	d := setup.Device{NodeID: nodeID, Label: req.Label, EnrolledBy: f.login, EnrolledAt: now.UnixMilli()}
 	_, already := st.Device(nodeID)
 	withProof := false
@@ -761,7 +777,8 @@ func (s *Server) removeDevice(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, http.StatusForbidden, refusalNeedsSession, "removing a device needs an enrolled device with an active session")
 		return
 	}
-	if _, ok := st.Device(nodeID); !ok {
+	if d, ok := st.Device(nodeID); !ok || (f.member && !memberDevice(f, d)) {
+		// Another person's device is "no such device" to a member.
 		writeRefusal(w, http.StatusNotFound, refusalForbidden, "no such device")
 		return
 	}

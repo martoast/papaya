@@ -98,18 +98,11 @@ func TestEnrolmentRefusalsCarryACode(t *testing.T) {
 	require.NoError(t, f.settings.Update(func(s *setup.Settings) {
 		s.Machines = append(s.Machines, setup.Machine{Name: "offline", FQDN: "offline.tail0000.ts.net", User: "dev"})
 	}))
+	require.NoError(t, f.settings.SetChatMachines([]string{"box", "bobbox", "spare", "offline"}))
 	code, body = f.putDevice(laptop, laptop.node, map[string]string{"label": "l", "proof": other}, "")
 	require.Equal(t, http.StatusConflict, code)
 	c, _ = refusalOf(t, body)
 	require.Equal(t, "paused", c)
-
-	// A member: forbidden, on every enrolment route.
-	for _, r := range []struct{ method, path string }{{"GET", "/api/chat/devices"}, {"PUT", "/api/chat/devices/" + alicePhone.node}, {"DELETE", "/api/chat/devices/" + rootPhone.node}} {
-		code, body, _ := f.call(alicePhone, r.method, r.path, map[string]string{"label": "a"}, "")
-		require.Equalf(t, http.StatusForbidden, code, "%s %s", r.method, r.path)
-		c, _ := refusalOf(t, body)
-		require.Equal(t, "forbidden", c)
-	}
 }
 
 // hello says enrol on an admin's device that could be enrolled; enrolment
@@ -121,7 +114,7 @@ func TestEnrolmentAndRemovalReachTheDevicesSocketsAtOnce(t *testing.T) {
 	f.identifiedFirst()
 	w := f.dial(laptop, dialOpts{})
 	require.Equal(t, agent.ApprovalEnrol, w.hello.Capabilities.Approval)
-	require.Equal(t, agent.ApprovalOtherDevice, f.approval(alicePhone, ""), "a member cannot enrol")
+	require.Equal(t, agent.ApprovalEnrol, f.approval(alicePhone, ""), "a member may enrol their own device (team mode)")
 	require.Equal(t, agent.ApprovalOtherDevice, f.approval(rootBox, ""), "a worker can never be enrolled")
 
 	phone := f.bootstrap()

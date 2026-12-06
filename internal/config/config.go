@@ -112,10 +112,11 @@ type Config struct {
 	// its store under the state directory, its routes and its socket. Off,
 	// nothing of it exists: no route, no store, no file.
 	Chat bool
-	// ChatPilot is the deployment's explicit choice of how chat may run
-	// (PAPAYA_CHAT_PILOT). This version knows one mode, ChatPilotSinglePerson:
-	// exactly one authorised person, enforced while chat runs. PAPAYA_CHAT=1
-	// without it is a configuration error.
+	// ChatPilot is PAPAYA_CHAT_PILOT. Chat used to run only as the
+	// single-person pilot and needed PAPAYA_CHAT_PILOT=single-person; team
+	// mode lifted that rule, so the variable is optional and its one known
+	// value, ChatPilotSinglePerson, is accepted and changes nothing (existing
+	// deployments keep their .env). Any other value is a mistake.
 	ChatPilot string
 	// ChatMachines is PAPAYA_CHAT_MACHINES: the machines (names as
 	// configured, comma-separated) chat may ever run on, a ceiling the
@@ -258,11 +259,8 @@ func loadFrom(get func(string) string) (*Config, error) {
 		bind(err)
 	}
 	c.ChatPilot = strings.TrimSpace(get("PAPAYA_CHAT_PILOT"))
-	switch {
-	case c.ChatPilot != "" && c.ChatPilot != ChatPilotSinglePerson:
-		bind(fmt.Errorf("PAPAYA_CHAT_PILOT=%q: the only mode is %q", c.ChatPilot, ChatPilotSinglePerson))
-	case c.Chat && c.ChatPilot == "":
-		bind(fmt.Errorf("PAPAYA_CHAT=1 needs PAPAYA_CHAT_PILOT=%s: chat runs only as the single-person pilot in this version", ChatPilotSinglePerson))
+	if c.ChatPilot != "" && c.ChatPilot != ChatPilotSinglePerson {
+		bind(fmt.Errorf("PAPAYA_CHAT_PILOT=%q: leave it unset (the only accepted value, %q, is kept for old .env files and changes nothing)", c.ChatPilot, ChatPilotSinglePerson))
 	}
 
 	c.ChatMachines = csvList(get("PAPAYA_CHAT_MACHINES"))

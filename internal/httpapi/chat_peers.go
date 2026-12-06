@@ -63,24 +63,32 @@ type peerBackend struct{ s *Server }
 // ownerScope is the terminal and chat scope of the calling thread's owner.
 func (b peerBackend) ownerScope(me agent.Thread) (scope, error) {
 	sc, err := b.scopeOfOwner(me.Owner)
-	// The Conductor runs its owner's own chats and tabs, never a
-	// teammate's, whatever the owner may see.
-	sc.ownOnly = me.Conductor
+	// Agent messaging stays inside one owner (docs/chat/12 T5): an agent,
+	// the Conductor included, lists, reads, messages and watches only its
+	// owner's own chats and tabs, never a teammate's, even an admin's agent.
+	sc.ownOnly = true
 	return sc, err
 }
 
-// scopeOfOwner is the terminal and chat scope of owner.
+// errOwnerGone: the chat's owner is neither an admin nor on the team now.
+var errOwnerGone = errors.New("this chat's owner is no longer on the team")
+
+// scopeOfOwner is the terminal and chat scope of owner, read fresh.
 func (b peerBackend) scopeOfOwner(owner string) (scope, error) {
 	if owner == "" {
 		return scope{}, errors.New("this chat has no owner")
 	}
-	if off := b.s.chatOff(); off != "" {
-		return scope{}, errors.New(off)
-	}
 	sc := scope{user: owner}
-	if st := b.s.store(); st != nil && st.IsMember(owner) {
+	st := b.s.store()
+	switch {
+	case st != nil && st.IsMember(owner):
 		sc.member = true
 		sc.machines = st.MemberMachines(owner)
+	case b.s.auth != nil && !b.s.auth.IsAdmin(owner):
+		// Removed from the team since the chat started: its agents lose
+		// every tool at once (docs/chat/09-teams.md 9.2), and are never
+		// taken for an admin's.
+		return scope{}, errOwnerGone
 	}
 	return sc, nil
 }

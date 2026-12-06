@@ -1,11 +1,9 @@
 package httpapi
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"log"
 	"net/http"
 	"strings"
@@ -115,10 +113,6 @@ func (s *Server) chatPolicyBarrier(next http.Handler) http.Handler {
 			return
 		}
 		c := s.chat
-		if key == "PUT /api/team" && c.onePerson && s.addsAPerson(w, r) {
-			writeError(w, http.StatusConflict, errPilotSecondPerson)
-			return
-		}
 		// Identified now, outside the gate: nothing dials under it.
 		s.identifyFirst(r.Context())
 		c.writeGate()
@@ -137,6 +131,12 @@ func (s *Server) chatPolicyBarrier(next http.Handler) http.Handler {
 			writeError(w, http.StatusServiceUnavailable, errPolicyNotRaisedMsg)
 			return
 		}
+		if sw.status >= 200 && sw.status < 300 {
+			// Every open socket checks its person again now, not at its next
+			// frame: a member removed from the team is cut off at once
+			// (docs/chat/09-teams.md 9.2). The sockets wait for the gate.
+			c.nudgeAll()
+		}
 		if key == "PUT /api/setup/machines" && sw.status >= 200 && sw.status < 300 {
 			// A machine taken out of use takes its unrecorded quarantine
 			// (latch, marker) and its start-up check with it.
@@ -144,25 +144,6 @@ func (s *Server) chatPolicyBarrier(next http.Handler) http.Handler {
 			c.kickVerifier()
 		}
 	})
-}
-
-// addsAPerson reports whether a team save r would leave the install with any
-// team member, which in the single-person pilot is a second person (the one
-// person is the admin). The body is read and put back for the handler; one
-// that cannot be read is left for the handler to refuse.
-func (s *Server) addsAPerson(w http.ResponseWriter, r *http.Request) bool {
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
-	r.Body = io.NopCloser(bytes.NewReader(raw))
-	if err != nil {
-		return false
-	}
-	var req struct {
-		Members []json.RawMessage `json:"members"`
-	}
-	if json.Unmarshal(raw, &req) != nil {
-		return false
-	}
-	return len(req.Members) > 0
 }
 
 // acceptRefusal is why a caller may not accept new identities fresh of

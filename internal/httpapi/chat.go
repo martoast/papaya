@@ -56,9 +56,6 @@ type Chat struct {
 	// store for every frame.
 	gen atomic.Int64
 
-	// onePerson is the pilot switch pilotOnePerson (chat_caps.go), copied so
-	// a test can lift it for one Chat without touching another.
-	onePerson bool
 	// linkedTerminal: a terminal may be opened for a chat
 	// (pilotLinkedTerminal, or ChatOptions.LinkedTerminal for testing).
 	linkedTerminal bool
@@ -265,7 +262,7 @@ type ChatOptions struct {
 	// machine, the key of its owner claim (12 T3), over a connection
 	// DialTarget checked. Nil refuses every thread creation: the real one
 	// (internal/chatwire) runs id -u through the runner client on that
-	// connection and is given only in the single-person pilot.
+	// connection.
 	Accounts AccountResolver
 	// Prepare, when set, checks over the same checked connection that chat
 	// work can run on the machine (for the pilot wiring: that papaya-runner
@@ -451,7 +448,7 @@ func NewChat(o ChatOptions) *Chat {
 		o.Threads = NewThreadService(o.Manager)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	c := &Chat{opts: o, ctx: ctx, cancel: cancel, onePerson: pilotOnePerson, linkedTerminal: pilotLinkedTerminal || o.LinkedTerminal,
+	c := &Chat{opts: o, ctx: ctx, cancel: cancel, linkedTerminal: pilotLinkedTerminal || o.LinkedTerminal,
 		deleteThread: pilotDeleteThread, kick: make(chan struct{}, 1),
 		sessionCap: maxSessionsPerLogin, latch: map[string]bool{}, startPending: map[string]bool{},
 		recGen: map[string]uint64{}, runVerified: map[string]bool{}, open: map[*chatSocket]struct{}{},
@@ -891,37 +888,40 @@ func (c *Chat) kickVerifier() {
 // chatRoutes registers the chat API. Every route sits behind the tailnet
 // identity middleware and the cross-origin guard like the others.
 func (s *Server) chatRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/chat/devices", s.chatOn(s.chatAdminOnly(s.listDevices)))
-	mux.HandleFunc("PUT /api/chat/devices/{nodeId}", s.chatOn(s.chatAdminOnly(s.chatBrowserOnly(s.enrolDevice))))
-	mux.HandleFunc("DELETE /api/chat/devices/{nodeId}", s.chatOn(s.chatAdminOnly(s.chatBrowserOnly(s.removeDevice))))
-	mux.HandleFunc("POST /api/chat/session", s.chatOn(s.chatBrowserOnly(s.mintSession)))
-	mux.HandleFunc("DELETE /api/chat/session", s.chatOn(s.chatBrowserOnly(s.endSession)))
-	mux.HandleFunc("GET /api/chat/machines", s.chatOn(s.chatAdminOnly(s.getChatMachines)))
-	mux.HandleFunc("PUT /api/chat/machines", s.chatOn(s.chatAdminOnly(s.chatBrowserOnly(s.putChatMachines))))
-	mux.HandleFunc("POST /api/chat/machines/verify", s.chatOn(s.adminOnly(s.browserOnly(s.verifyMachinesRoute))))
-	mux.HandleFunc("GET /api/chat/accounts", s.chatOn(s.chatAdminOnly(s.listAccounts)))
-	mux.HandleFunc("POST /api/chat/providers/refresh", s.chatOn(s.chatBrowserOnly(s.refreshProviders)))
-	mux.HandleFunc("POST /api/chat/accounts/signin", s.chatOn(s.chatAdminOnly(s.chatBrowserOnly(s.startSignIn))))
-	mux.HandleFunc("POST /api/chat/accounts/token", s.chatOn(s.chatAdminOnly(s.chatBrowserOnly(s.addAccountToken))))
-	mux.HandleFunc("POST /api/chat/voice/session", s.chatOn(s.chatAdminOnly(s.chatBrowserOnly(s.startVoice))))
-	mux.HandleFunc("DELETE /api/chat/voice/{callId}", s.chatOn(s.chatAdminOnly(s.chatBrowserOnly(s.endVoice))))
-	mux.HandleFunc("GET /api/chat/accounts/signin/{attempt}", s.chatOn(s.chatAdminOnly(s.pollSignIn)))
-	mux.HandleFunc("DELETE /api/chat/accounts/signin/{attempt}", s.chatOn(s.chatAdminOnly(s.chatBrowserOnly(s.cancelSignIn))))
-	mux.HandleFunc("POST /api/chat/accounts/signin/{attempt}", s.chatOn(s.chatAdminOnly(s.chatBrowserOnly(s.finishSignIn))))
-	mux.HandleFunc("PUT /api/chat/accounts/{id}/machines/{machine}", s.chatOn(s.chatAdminOnly(s.chatBrowserOnly(s.setAccountGrant(true)))))
-	mux.HandleFunc("DELETE /api/chat/accounts/{id}/machines/{machine}", s.chatOn(s.chatAdminOnly(s.chatBrowserOnly(s.setAccountGrant(false)))))
-	mux.HandleFunc("PATCH /api/chat/accounts/{id}", s.chatOn(s.chatAdminOnly(s.chatBrowserOnly(s.renameAccount))))
-	mux.HandleFunc("DELETE /api/chat/accounts/{id}", s.chatOn(s.chatAdminOnly(s.chatBrowserOnly(s.removeAccount))))
-	mux.HandleFunc("POST /api/threads", s.chatOn(s.browserOnly(s.createThread)))
-	mux.HandleFunc("GET /api/threads", s.chatOn(s.listThreads))
-	mux.HandleFunc("GET /api/chat/sessions/scan", s.chatOn(s.browserOnly(s.scanNativeSessions)))
-	mux.HandleFunc("POST /api/chat/sessions/import", s.chatOn(s.browserOnly(s.importNativeSession)))
-	mux.HandleFunc("DELETE /api/threads/{id}", s.chatOn(s.browserOnly(s.deleteThread)))
-	mux.HandleFunc("GET /api/threads/{id}/history", s.chatOn(s.threadHistory))
-	mux.HandleFunc("GET /api/items/{id}", s.chatOn(s.getItem))
-	mux.HandleFunc("POST /api/threads/{id}/attachments", s.chatOn(s.chatBrowserOnly(s.uploadAttachment)))
-	mux.HandleFunc("GET /api/attachments/{id}", s.chatOn(s.getAttachment))
-	mux.HandleFunc("GET /ws/chat", s.chatOn(s.serveChatWS))
+	// Members too: their own devices only (memberDevice).
+	mux.HandleFunc("GET /api/chat/devices", s.listDevices)
+	mux.HandleFunc("PUT /api/chat/devices/{nodeId}", s.chatBrowserOnly(s.enrolDevice))
+	mux.HandleFunc("DELETE /api/chat/devices/{nodeId}", s.chatBrowserOnly(s.removeDevice))
+	mux.HandleFunc("POST /api/chat/session", s.chatBrowserOnly(s.mintSession))
+	mux.HandleFunc("DELETE /api/chat/session", s.chatBrowserOnly(s.endSession))
+	mux.HandleFunc("GET /api/chat/machines", s.chatAdminOnly(s.getChatMachines))
+	mux.HandleFunc("PUT /api/chat/machines", s.chatAdminOnly(s.chatBrowserOnly(s.putChatMachines)))
+	mux.HandleFunc("POST /api/chat/machines/verify", s.adminOnly(s.browserOnly(s.verifyMachinesRoute)))
+	mux.HandleFunc("GET /api/chat/accounts", s.chatAdminOnly(s.listAccounts))
+	mux.HandleFunc("POST /api/chat/providers/refresh", s.chatBrowserOnly(s.refreshProviders))
+	mux.HandleFunc("POST /api/chat/accounts/signin", s.chatAdminOnly(s.chatBrowserOnly(s.startSignIn)))
+	mux.HandleFunc("POST /api/chat/accounts/token", s.chatAdminOnly(s.chatBrowserOnly(s.addAccountToken)))
+	// Members too: a call is to the caller's own Conductor only (startVoice).
+	mux.HandleFunc("POST /api/chat/voice/session", s.chatBrowserOnly(s.startVoice))
+	mux.HandleFunc("DELETE /api/chat/voice/{callId}", s.chatBrowserOnly(s.endVoice))
+	mux.HandleFunc("GET /api/chat/accounts/signin/{attempt}", s.chatAdminOnly(s.pollSignIn))
+	mux.HandleFunc("DELETE /api/chat/accounts/signin/{attempt}", s.chatAdminOnly(s.chatBrowserOnly(s.cancelSignIn)))
+	mux.HandleFunc("POST /api/chat/accounts/signin/{attempt}", s.chatAdminOnly(s.chatBrowserOnly(s.finishSignIn)))
+	mux.HandleFunc("PUT /api/chat/accounts/{id}/machines/{machine}", s.chatAdminOnly(s.chatBrowserOnly(s.setAccountGrant(true))))
+	mux.HandleFunc("DELETE /api/chat/accounts/{id}/machines/{machine}", s.chatAdminOnly(s.chatBrowserOnly(s.setAccountGrant(false))))
+	mux.HandleFunc("PATCH /api/chat/accounts/{id}", s.chatAdminOnly(s.chatBrowserOnly(s.renameAccount)))
+	mux.HandleFunc("DELETE /api/chat/accounts/{id}", s.chatAdminOnly(s.chatBrowserOnly(s.removeAccount)))
+	mux.HandleFunc("POST /api/threads", s.browserOnly(s.createThread))
+	mux.HandleFunc("GET /api/threads", s.listThreads)
+	// Admin only until import runs the same machine-account checks as createThread (12 T3).
+	mux.HandleFunc("GET /api/chat/sessions/scan", s.chatAdminOnly(s.browserOnly(s.scanNativeSessions)))
+	mux.HandleFunc("POST /api/chat/sessions/import", s.chatAdminOnly(s.browserOnly(s.importNativeSession)))
+	mux.HandleFunc("DELETE /api/threads/{id}", s.browserOnly(s.deleteThread))
+	mux.HandleFunc("GET /api/threads/{id}/history", s.threadHistory)
+	mux.HandleFunc("GET /api/items/{id}", s.getItem)
+	mux.HandleFunc("POST /api/threads/{id}/attachments", s.chatBrowserOnly(s.uploadAttachment))
+	mux.HandleFunc("GET /api/attachments/{id}", s.getAttachment)
+	mux.HandleFunc("GET /ws/chat", s.serveChatWS)
 }
 
 // agentKinds are the agent kinds a thread may be created with.

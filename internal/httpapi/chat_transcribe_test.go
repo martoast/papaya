@@ -112,8 +112,8 @@ func TestTranscribeForAThreadReturnsTheText(t *testing.T) {
 	require.Equal(t, writes, f.db.writes.Load())
 }
 
-// Chat off: the thread mode answers 404, on a hub whose single-person pilot
-// switched chat off (a second person) and on a hub without chat at all.
+// The thread mode works with a team too (team mode), and answers 404 on a
+// hub without chat at all.
 func TestTranscribeForAThreadNeedsChat(t *testing.T) {
 	fake, tr := fakeTranscriber(t)
 	f := newChatFix(t, fixOpts{onePerson: true, transcriber: tr})
@@ -124,7 +124,7 @@ func TestTranscribeForAThreadNeedsChat(t *testing.T) {
 
 	require.NoError(t, f.settings.SetTeam([]setup.Member{{Login: alice, Machines: []string{"box"}}}, func(l string) bool { return l == root }))
 	code, body = postAudio(t, f.server(rootPhone).URL, "?thread="+th.ID, false)
-	require.Equalf(t, http.StatusNotFound, code, "chat off: %s", body)
+	require.Equalf(t, http.StatusOK, code, "with a team: %s", body)
 
 	calls := fake.Calls()
 	api := httpapi.NewWithTranscriber(nil, tsnode.NewAuth(rootPhone, map[string]bool{root: true}, nil), nil, nil, tr,

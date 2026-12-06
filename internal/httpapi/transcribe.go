@@ -25,10 +25,9 @@ type Capabilities struct {
 	// Role is "admin" (full access) or "member" (a teammate limited to their
 	// own machines), so the app can leave out what a member cannot use.
 	Role string `json:"role"`
-	// Chat is true exactly when chat is enabled on this server and serving
-	// now (switched on, and not switched off by the single-person pilot's
-	// rule, chatOff), so the page offers chat (its Devices menu) only then
-	// and never probes chat routes on a hub without it.
+	// Chat is true exactly when chat is enabled on this server, so the page
+	// offers chat (its Devices menu) only then and never probes chat routes
+	// on a hub without it.
 	Chat bool `json:"chat"`
 }
 
@@ -49,7 +48,7 @@ func (s *Server) capabilities(w http.ResponseWriter, r *http.Request) {
 		DefaultUser:   s.opts.DefaultSSHUser,
 		VoiceSettable: !sc.member && s.transcriber != nil && s.opts.VoiceKeyPath != "" && !s.opts.VoiceKeyFromEnv,
 		Role:          role,
-		Chat:          s.chat != nil && s.chatOff() == "",
+		Chat:          s.chat != nil,
 	})
 }
 
@@ -185,7 +184,7 @@ func (s *Server) transcribeAudio(w http.ResponseWriter, r *http.Request) {
 // the chat visibility rule, a thread they may not see answering exactly as a
 // missing one (404), before anything is sent upstream.
 func (s *Server) transcribeForThread(w http.ResponseWriter, r *http.Request, threadID string) {
-	if s.chat == nil || s.chatOff() != "" {
+	if s.chat == nil {
 		writeError(w, http.StatusNotFound, notFoundBody)
 		return
 	}
