@@ -246,6 +246,8 @@ export function buildRows(all, runs, open = new Set()) {
   const children = new Map()
   const entries = []
   for (const e of all) {
+    // An outage notice whose outage ended is history, not news (retry.go).
+    if (e.type === 'notice' && e.payload?.level === 'cleared') continue
     if (e.parentId && ids.has(e.parentId)) {
       if (!children.has(e.parentId)) children.set(e.parentId, [])
       children.get(e.parentId).push(e)

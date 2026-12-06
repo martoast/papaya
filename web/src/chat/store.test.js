@@ -404,3 +404,16 @@ test('a thinking stream that is never committed goes when its message is committ
   event('run', { id: 'r_2', threadId: T, status: 'interrupted' })
   assert.deepEqual(store.selectTimeline(T).map((e) => e.id), ['msg:1'])
 })
+
+test('dropThread removes a deleted chat at once and keeps the shell seq', () => {
+  const store = createStore()
+  store.apply({ type: 'shell.snapshot', seq: 5, threads: [{ id: 'a' }, { id: 'b' }] })
+  assert.equal(store.dropThread('a'), true)
+  assert.deepEqual(store.selectShell().threads.map((t) => t.id), ['b'])
+  assert.equal(store.selectShell().seq, 5)
+  // The hub's own removal and later updates still apply in order.
+  assert.equal(store.apply({ type: 'shell.removed', seq: 6, threadId: 'a' }), true)
+  assert.equal(store.apply({ type: 'shell.thread', seq: 7, thread: { id: 'c' } }), true)
+  assert.deepEqual(store.selectShell().threads.map((t) => t.id).sort(), ['b', 'c'])
+  assert.equal(store.dropThread('zzz'), false)
+})

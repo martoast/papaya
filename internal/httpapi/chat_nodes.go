@@ -55,8 +55,14 @@ const (
 	// again: a machine re-registered under the same name shows up as a new
 	// node id.
 	defaultVerifyEvery = 10 * time.Minute
-	// verifyTimeout bounds one identification (a dial and a WhoIs).
-	verifyTimeout = 5 * time.Second
+	// verifyTimeout bounds one identification (a dial and a WhoIs). 5 s was
+	// too short: over HP's Wi-Fi or a relayed (DERP) path, machines that were
+	// online failed it every few passes (2026-12-06 logs: the mini, omarchy).
+	verifyTimeout = 15 * time.Second
+	// verifyRetryCap is the longest wait before a machine that is not
+	// trusted yet is identified again. Until then no chat on it can reach
+	// its agent, so it is not left for the full verification interval.
+	verifyRetryCap = time.Minute
 	// verifyRetryFirst is how long a machine that could not be identified
 	// waits before it is tried again; each further failure doubles the wait,
 	// up to the verification interval (ChatOptions.VerifyEvery), so an
@@ -205,10 +211,10 @@ func (c *Chat) identifyFailed(h string, err error) {
 		c.ids.fails[h] = f
 	}
 	wait := verifyRetryFirst
-	for i := 0; i < f.n && wait < c.opts.VerifyEvery; i++ {
+	for i := 0; i < f.n && wait < min(c.opts.VerifyEvery, verifyRetryCap); i++ {
 		wait *= 2
 	}
-	wait = min(wait, max(c.opts.VerifyEvery, verifyRetryFirst))
+	wait = min(wait, max(min(c.opts.VerifyEvery, verifyRetryCap), verifyRetryFirst))
 	f.n++
 	f.next = now.Add(wait)
 	logIt := first || now.Sub(f.loggedAt) >= verifyLogEvery

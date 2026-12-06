@@ -83,6 +83,11 @@ type Config struct {
 	// Rand returns a number in [0, 1) that draws the jitter of the default
 	// backoff. Nil uses math/rand/v2.
 	Rand func() float64
+	// OutageNoticeAfter is how long the runner must stay unreachable before
+	// the thread says so (retry.go): a machine that answers again within it,
+	// as after a hub restart while identities are verified, shows nothing.
+	// Zero shows the notice at the first failure.
+	OutageNoticeAfter time.Duration
 	// StopConfirmTimeout is how long a forced stop waits for the runner log
 	// to show its process ended before the thread says it could not confirm
 	// the stop (forcestop.go). Zero means 15 s.

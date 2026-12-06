@@ -345,6 +345,8 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
         throw { words: `Could not delete it: ${body?.error || `refused (${res.status})`}` }
       }
       leave(id)
+      page.store.dropThread(id) // gone now: the row does not wait for the shell
+      renderSide()
     },
     isDeleting: (id) => deleting(threadById(id)),
     // Loading on intent: a press or a hover on a row starts the thread's load.

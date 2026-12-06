@@ -229,3 +229,14 @@ test('one agent all along: no marks on answers', () => {
   const rows = buildRows([item('u1', 'user_message'), item('a1', 'assistant_message')], [r1])
   assert.deepEqual(kinds(rows), ['item:u1', 'item:a1'])
 })
+
+test('a cleared outage notice is not drawn', () => {
+  const rows = buildRows([
+    { id: 'u1', type: 'user_message', runId: 'r1', pos: 1, status: 'completed', payload: { text: 'hi' } },
+    { id: 'n1', type: 'notice', runId: 'r1', pos: 2, status: 'completed', payload: { level: 'cleared', text: 'reached again' } },
+    { id: 'n2', type: 'notice', runId: 'r1', pos: 3, status: 'completed', payload: { level: 'warn', text: 'still down' } },
+  ], [{ id: 'r1', status: 'running' }])
+  const text = JSON.stringify(rows)
+  assert.ok(!text.includes('n1'), text)
+  assert.ok(text.includes('n2'), text)
+})

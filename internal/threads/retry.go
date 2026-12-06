@@ -14,10 +14,13 @@ package threads
 // it says no runner exists for the thread, and the answer is to provision one
 // and attach again (dial). Only a provisioning that then fails waits.
 //
-// A broken connection shows the thread offline (detach). From the first failed
-// attempt to reach the runner again, or to reach it at all, the thread also
-// says why: one notice per outage, rewritten only when the reason's text
-// changes, so a machine that stays unreachable adds no event per attempt.
+// A broken connection shows the thread offline (detach). Once an outage has
+// lasted Config.OutageNoticeAfter, the thread also says why: one notice per
+// thread, whatever the number of outages or hub restarts (its id is fixed,
+// so a new outage moves and rewrites it rather than adding one), rewritten
+// only when the reason's text changes, and hidden again (level "cleared")
+// as soon as the agent is reached. Alex, 2026-12-06: dozens of these piled
+// up in one chat while main restarted, each outage adding its own.
 //
 // A person's command that needs the runner (one that leaves a line for the
 // agent, a forced stop, or one that waits for the session to catch up) does
@@ -72,7 +75,8 @@ const (
 
 // outage is the notice of the current run of failures to reach the runner.
 type outage struct {
-	id   string // the notice item; "" before the first failure
+	since int64  // unix ms of the outage's first failure; 0: no outage
+	id    string // the notice item; "" until it is shown
 	pos  int64  // where it was placed, kept when its text is rewritten
 	text string // what it says now
 	key  string // reasonKey of text
@@ -167,9 +171,26 @@ func (a *actor) kick() {
 // starts a new outage.
 func (a *actor) reachedRunner() {
 	a.attempt, a.kicked = 0, false
+	shown := a.outage.id
+	pos := a.outage.pos
 	a.outage = outage{}
 	a.provFail = provFailure{}
+	if shown != "" && a.broken == nil {
+		// The agent is reachable again: the notice is history, not news.
+		b := a.newBatch()
+		b.putItem(b.notice(shown, pos, noticeCleared, "Papaya reached the agent on its machine again."))
+		if err := a.commit(b); err != nil {
+			a.fail(err)
+		}
+	}
 }
+
+// noticeCleared is the level of an outage notice whose outage ended; the
+// page does not draw it.
+const noticeCleared = "cleared"
+
+// outageNoticeID is the one outage notice of a thread.
+func outageNoticeID(threadID string) string { return noticeID(threadID, "offline", "current") }
 
 // caughtUp handles a connection that has read the log to its end (synced).
 // It resets the backoff only when no provisioning is failing: a stopped
@@ -214,14 +235,19 @@ func (a *actor) connFailed(cause error, offline bool) {
 			return
 		}
 	}
-	if a.broken == nil && ((offline && !a.thread.Offline) || key != a.outage.key) {
+	now := a.m.now()
+	if a.outage.since == 0 {
+		a.outage.since = now
+	}
+	show := now-a.outage.since >= a.m.cfg.OutageNoticeAfter.Milliseconds()
+	if a.broken == nil && ((offline && !a.thread.Offline) || (show && key != a.outage.key)) {
 		b := a.newBatch()
 		if offline {
 			b.t.Offline = true
 		}
-		if key != a.outage.key {
+		if show && key != a.outage.key {
 			if a.outage.id == "" {
-				a.outage.id, a.outage.pos = noticeID(a.id, "offline", a.m.cfg.NewID("n")), b.managerPos()
+				a.outage.id, a.outage.pos = outageNoticeID(a.id), b.managerPos()
 			}
 			b.putItem(b.notice(a.outage.id, a.outage.pos, "warn", text))
 		}
@@ -229,7 +255,9 @@ func (a *actor) connFailed(cause error, offline bool) {
 			a.fail(err)
 			return
 		}
-		a.outage.text, a.outage.key = text, key
+		if show {
+			a.outage.text, a.outage.key = text, key
+		}
 	}
 	a.scheduleRetry()
 }
@@ -258,7 +286,7 @@ func (a *actor) giveUpStart(cause error) {
 		return
 	}
 	if a.outage.id == "" {
-		a.outage.id, a.outage.pos = noticeID(a.id, "offline", a.m.cfg.NewID("n")), b.managerPos()
+		a.outage.id, a.outage.pos = outageNoticeID(a.id), b.managerPos()
 	}
 	b.putItem(b.notice(a.outage.id, a.outage.pos, "warn",
 		"Papaya stopped trying to start the agent on its machine ("+clip(cause.Error())+"). Fix this on the machine, then send your message again."))

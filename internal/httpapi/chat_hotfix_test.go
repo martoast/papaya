@@ -427,8 +427,13 @@ func TestAnUnreachableMachineIsRetriedWithBackoffAndLoggedRarely(t *testing.T) {
 	f.restart()
 	f.server(rootPhone) // the start-up pass fails spare
 
-	want := []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 40 * time.Second, 80 * time.Second,
-		160 * time.Second, 320 * time.Second, 10 * time.Minute, 10 * time.Minute, 10 * time.Minute}
+	// Doubling from 5 s, capped at a minute (verifyRetryCap): a machine that
+	// is not trusted yet blocks every chat on it, so it is never left for the
+	// full 10-minute interval (2026-12-06).
+	want := []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 40 * time.Second}
+	for range 16 {
+		want = append(want, time.Minute)
+	}
 	var got []time.Duration
 	var elapsed time.Duration
 	for range want {
@@ -450,7 +455,7 @@ func TestAnUnreachableMachineIsRetriedWithBackoffAndLoggedRarely(t *testing.T) {
 	lines := logs.count("machine "+spareHost, "not verified")
 	require.Equal(t, 1, logs.count("machine "+spareHost+" is not verified"), "one line when it starts failing")
 	require.LessOrEqual(t, lines, 1+int(elapsed/(10*time.Minute)), "then at most one line per 10 minutes over %v", elapsed)
-	require.Equal(t, 5, lines, "11 attempts over %v: logged at the start, then at 10:35, 20:35, 30:35 and 40:35", elapsed)
+	require.Equal(t, 2, lines, "21 attempts over %v: logged at the start, then once after 10 minutes", elapsed)
 
 	// It answers: logged once, verified, and no further retry is asked.
 	f.ident.setFail(spareHost, false)

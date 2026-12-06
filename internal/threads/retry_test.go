@@ -261,12 +261,14 @@ func TestReconnectBacksOffAndResets(t *testing.T) {
 	if n := attachCount(h) - before; n != 10 {
 		t.Fatalf("%d attaches, want 10", n)
 	}
+	// One notice for the outage, shown once, then cleared when the
+	// connection caught up (2 events: never one per attempt).
 	notes := noticesOf(h, th.ID, "offline")
-	if len(notes) != 1 || !strings.Contains(string(notes[0].Payload), "machine unreachable") {
+	if len(notes) != 1 || !strings.Contains(string(notes[0].Payload), `"level":"cleared"`) {
 		t.Fatalf("offline notices: %+v", notes)
 	}
-	if n := itemEvents(h, th.ID, notes[0].ID); n != 1 {
-		t.Fatalf("the notice was announced %d times for one unchanged reason", n)
+	if n := itemEvents(h, th.ID, notes[0].ID); n != 2 {
+		t.Fatalf("the notice was announced %d times, want shown once and cleared once", n)
 	}
 
 	// Caught up: the next failure waits the first wait again.
@@ -383,8 +385,38 @@ func TestProvisioningFailureBacksOff(t *testing.T) {
 	if specs != 1 || ensured != 1 {
 		t.Fatalf("%d starts, %d binaries ensured", specs, ensured)
 	}
-	if n := itemEvents(h, th.ID, notes[0].ID); n != 1 {
-		t.Fatalf("the notice was announced %d times for one unchanged reason", n)
+	if n := itemEvents(h, th.ID, notes[0].ID); n != 2 {
+		t.Fatalf("the notice was announced %d times, want shown once and cleared once", n)
+	}
+	if got := noticesOf(h, th.ID, "offline"); len(got) != 1 || !strings.Contains(string(got[0].Payload), `"level":"cleared"`) {
+		t.Fatalf("after the start succeeded: %+v", got)
+	}
+}
+
+// An outage shorter than OutageNoticeAfter (a hub restart while machines are
+// verified again) shows no notice at all; one that lasts longer shows one,
+// and a later outage reuses that one notice instead of adding another.
+func TestShortOutageShowsNoNotice(t *testing.T) {
+	h := newHarness(t)
+	tr := newTapRunner(h.r)
+	h.rebuild(func(c *Config) {
+		c.Runners, c.Backoff, c.Rand = tr, nil, func() float64 { return 0.5 }
+		c.OutageNoticeAfter = time.Hour // the test clock stands still: never reached
+	})
+	th := h.create(echoAgent())
+	h.send(th.ID, "one")
+	h.waitIdle(th.ID, 1)
+	h.r.mu.Lock()
+	h.r.failAtt = 3
+	h.r.mu.Unlock()
+	h.r.breakConns(th.ID)
+	for _, d := range []time.Duration{225 * ms, 450 * ms, 900 * ms, 1800 * ms} { // 3 failures, then the 4th attach works
+		waitFor(t, "wait "+d.String(), func() bool { return h.timers.armed(d) == 1 })
+		h.timers.fire(d)
+	}
+	waitFor(t, "online again", func() bool { return !h.thread(th.ID).Offline })
+	if notes := noticesOf(h, th.ID, "offline"); len(notes) != 0 {
+		t.Fatalf("a short outage left notices: %+v", notes)
 	}
 }
 

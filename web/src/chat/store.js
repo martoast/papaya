@@ -307,6 +307,19 @@ export function createStore() {
   }
 
   return {
+    /**
+     * Drops a chat this page just deleted (the hub answered 204) from the
+     * list at once, without waiting for the shell's shell.removed frame,
+     * which can lag behind a busy hub (2026-12-06: Alex pressed Delete again,
+     * thinking it had not worked). The seq is left as it is, so the hub's
+     * own frames still apply in order.
+     */
+    dropThread(id) {
+      if (!shell || !shell.threads.some((t) => t.id === id)) return false
+      shell = { ...shell, threads: shell.threads.filter((t) => t.id !== id) }
+      notify(SHELL)
+      return true
+    },
     /** Applies one frame from the socket. Returns whether anything changed. */
     apply(frame) {
       if (!frame || typeof frame.type !== 'string') return false

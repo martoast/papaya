@@ -382,6 +382,8 @@ func Open(o Options) (*Chat, error) {
 		Store:    st,
 		Adapters: adapters,
 		Runners:  rc,
+		// One restart or a slow identity check must not post a notice.
+		OutageNoticeAfter: 20 * time.Second,
 		Now:      func() int64 { return o.Now().UnixMilli() },
 		NewID:    o.NewID,
 		Backoff:  o.Backoff,
