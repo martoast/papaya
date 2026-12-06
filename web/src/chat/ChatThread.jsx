@@ -72,6 +72,7 @@ export function ChatThread({
   terminal = null,
   menu = [],
   onVoice = null,
+  conductorCall = null,
 }) {
   const phase = useConnectionPhase(connection)
   const caps = useCapabilities(socket)
@@ -139,6 +140,7 @@ export function ChatThread({
         socket={socket}
         terminal={terminal}
         menu={menu}
+        conductorCall={conductorCall}
       />
       <Timeline key={threadId} store={store} threadId={threadId} loadItem={loadItem} loadHistory={loadHistory} outbox={outbox} requestsUi={requestsUi} drafts={drafts} phase={phase} caps={caps} session={session} />
       {socket ? <Composer key={`c:${threadId}`} store={store} threadId={threadId} socket={socket} outbox={outbox} drafts={drafts} requestsUi={requestsUi} announce={announce} caps={caps} session={session} onVoice={onVoice} /> : null}

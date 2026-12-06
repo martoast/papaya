@@ -45,7 +45,7 @@ export class ChatTab {
    *   terminals?: Terminals|null, storage?: Storage}} options
    *   loaders default to the hub's API; openThread opens another thread in its own tab
    */
-  constructor(session, { socket, onStateChange, onRename, onNotice, loadItem, loadHistory, openThread = null, navOutside = false, onHome = null, menu = null, terminals = null, onFront = null, storage = globalThis.localStorage }) {
+  constructor(session, { socket, onStateChange, onRename, onNotice, loadItem, loadHistory, openThread = null, navOutside = false, onHome = null, menu = null, terminals = null, onFront = null, storage = globalThis.localStorage, conductorCall = null }) {
     // Who is in front (foreground.js): the page's own rule when given (a phone's home), else this tab's state.
     this.onFront = onFront ?? (() => (this.active ? setForeground(session.threadId) : isForeground(session.threadId) && setForeground(null)))
     this.session = session
@@ -124,6 +124,7 @@ export class ChatTab {
       navOutside,
       onHome,
       menu,
+      conductorCall,
       // For the chat header's Terminal button: open, focus or close it here.
       terminal: terminals
         ? {

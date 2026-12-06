@@ -148,16 +148,28 @@ function Attachments({ list }) {
 // composer on request, so it can be sent again.
 const NOT_SENT = new Set(['cancelled'])
 
-function useRunStatus(runId) {
+function useRun(runId) {
   const ctx = useContext(TimelineCtx)
-  const select = useCallback((s, t) => (runId ? (s.selectThreadState(t)?.runs ?? []).find((r) => r.id === runId)?.status ?? null : null), [runId])
+  const select = useCallback((s, t) => (runId ? (s.selectThreadState(t)?.runs ?? []).find((r) => r.id === runId) ?? null : null), [runId])
   return useThreadValue(ctx?.store, ctx?.threadId, select)
+}
+
+function VoiceMicIcon() {
+  return (
+    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <rect x="9" y="2" width="6" height="11" rx="3" />
+      <path d="M5 10v2a7 7 0 0 0 14 0v-2" />
+      <line x1="12" y1="19" x2="12" y2="22" />
+    </svg>
+  )
 }
 
 function UserBubble({ entry }) {
   const p = entry.payload ?? {}
   const ctx = useContext(TimelineCtx)
-  const notSent = NOT_SENT.has(useRunStatus(entry.runId))
+  const run = useRun(entry.runId)
+  const notSent = NOT_SENT.has(run?.status ?? null)
+  const isVoice = p.sender?.via === 'voice' || run?.origin === 'voice'
   const body = useRef(null)
   const [long, setLong] = useState(false)
   const [open, setOpen] = useState(false)
@@ -189,8 +201,17 @@ function UserBubble({ entry }) {
             </button>
           ) : null}
         </p>
-      ) : p.intent === 'steer' || p.intent === 'queued' ? (
-        <span class="chat-meta">{p.intent === 'steer' ? 'Steer' : 'Queued'}</span>
+      ) : isVoice || p.intent === 'steer' || p.intent === 'queued' ? (
+        <span class="chat-meta">
+          {isVoice ? (
+            <span class="chat-voice-pill" data-origin="voice">
+              <VoiceMicIcon />
+              Voice
+            </span>
+          ) : null}
+          {isVoice && (p.intent === 'steer' || p.intent === 'queued') ? ' · ' : null}
+          {p.intent === 'steer' ? 'Steer' : p.intent === 'queued' ? 'Queued' : null}
+        </span>
       ) : null}
     </div>
   )
@@ -441,6 +462,13 @@ function Subagent({ entry, row }) {
 
 function Notice({ entry }) {
   const p = entry.payload ?? {}
+  if (p.cause === 'voice_call') {
+    return (
+      <div class="chat-divider chat-voice-call" data-cause="voice_call" role="separator">
+        <span>{str(p.text) || 'Voice call'}</span>
+      </div>
+    )
+  }
   return <p class={`chat-notice chat-notice-${p.level === 'warn' ? 'warn' : 'info'}`}>{str(p.text)}</p>
 }
 

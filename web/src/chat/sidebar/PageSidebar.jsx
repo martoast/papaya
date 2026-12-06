@@ -13,6 +13,8 @@
 import { useEffect, useReducer, useRef, useState } from 'preact/hooks'
 import { buildNav, elapsed } from './navModel.js'
 import { RowActions } from './RowActions.jsx'
+import { findConductor } from '../conductor/conductor.js'
+import { PhoneIcon } from '../conductor/CallBar.jsx'
 
 export function useShell(store) {
   const [, bump] = useReducer((n) => n + 1, 0)
@@ -320,7 +322,7 @@ function Shelf({ id, label, count, open, onToggle, children }) {
  *   onToggle?: () => void, actions?: object}} props  actions: rename, settle, unsettle, markUnread, del,
  *   terminal (open a chat's terminal), renameTerminal, newTerminal; each async, rejecting with words
  */
-export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, terminals, onOpenTerminal, onCloseTerminal, machineName, menu, onToggle, connection = null, approval = () => 'here', actions = {} }) {
+export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, terminals, onOpenTerminal, onCloseTerminal, machineName, menu, onToggle, connection = null, approval = () => 'here', actions = {}, conductor = null }) {
   const shell = useShell(store)
   useUnread(unread)
   const phase = useConnectionPhase(connection)
@@ -376,9 +378,12 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
     document.title = nav.needsYou ? `(${nav.needsYou}) ${BASE_TITLE}` : BASE_TITLE
   }, [nav.needsYou])
   const shown = query ? buildNav(shell, { deleting, isUnread: (t) => unread?.isUnread(t) ?? false, hasNew: (t) => unread?.hasNew(t) ?? false, attentionSeen: (t) => unread?.attentionSeen(t) ?? false, machineName, query, selected, connection: phase, approval: approval() || 'here', now }) : nav
+  const conductorThread = findConductor(shell.threads)
+  const regularRows = conductorThread ? shown.rows.filter((r) => r.id !== conductorThread.id) : shown.rows
+  const showConductor = Boolean(conductor) && (!query || (conductorThread?.name || 'Conductor').toLowerCase().includes(query.trim().toLowerCase()))
   const terms = terminals().filter((t) => !query || `${t.name} ${t.host}`.toLowerCase().includes(query.trim().toLowerCase()))
   const items = menu().filter((m) => !m.hidden)
-  const empty = shell.seq !== null && !shown.rows.length && !shown.working.length && !shown.settled.length && !terms.length
+  const empty = shell.seq !== null && !regularRows.length && !shown.working.length && !shown.settled.length && !terms.length
   return (
     <nav class="nav" aria-label="Chats">
       <div class="nav-head">
@@ -399,10 +404,34 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
         </button>
       </div>
       <div class="nav-scroll">
-        {shell.seq === null && !shown.rows.length ? <p class="nav-empty">Loading…</p> : null}
+        {showConductor ? (
+          <div class="cond-pin" data-conductor="true" data-selected={conductorThread && conductorThread.id === selected ? 'true' : undefined}>
+            <button
+              type="button"
+              class="cond-pin-open"
+              onClick={() => (conductorThread ? onOpen(conductorThread.id) : conductor.onOpen?.())}
+            >
+              <span class="cond-pin-title">{conductorThread?.name || 'Conductor'}</span>
+              <span class="cond-pin-sub">
+                {conductor.active ? 'On voice call' : conductorThread ? machineName(conductorThread) || 'All sessions' : 'Runs all sessions'}
+              </span>
+            </button>
+            <button
+              type="button"
+              class="cond-call-pill"
+              data-active={conductor.active ? 'true' : undefined}
+              aria-label={conductor.active ? 'Hang up Conductor call' : 'Call Conductor'}
+              onClick={() => (conductor.active ? conductor.onHangUp?.() : conductor.onCall?.())}
+            >
+              <PhoneIcon size={13} />
+              <span>{conductor.active ? 'End' : 'Call'}</span>
+            </button>
+          </div>
+        ) : null}
+        {shell.seq === null && !regularRows.length ? <p class="nav-empty">Loading…</p> : null}
         {empty ? <p class="nav-empty">{query ? 'Nothing matches.' : 'No chats yet. Start one with the pen above.'}</p> : null}
         <ul class="nav-list">
-          {shown.rows.map((r) => (
+          {regularRows.map((r) => (
             <ChatRow key={r.id} row={r} selected={r.id === selected} onOpen={onOpen} now={now} act={act} />
           ))}
         </ul>

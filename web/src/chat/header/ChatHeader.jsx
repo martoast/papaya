@@ -14,6 +14,8 @@ import { displayMachine, machineMonogram, phoneSubtitle } from './header.js'
 import { threadMachineName } from '../machineName.js'
 import { connectionState } from './connectionState.js'
 import { useDelayed } from '../timeline/bits.jsx'
+import { PhoneIcon } from '../conductor/CallBar.jsx'
+import { isConductor } from '../conductor/conductor.js'
 
 const selectThread = (store, threadId) => store.selectThread(threadId)
 const selectLoaded = (store, id) => store.selectThreadState(id) !== null
@@ -203,10 +205,17 @@ export function ChatHeader({
   socket = null,
   terminal = null,
   menu = [],
+  conductorCall = null,
 }) {
   const thread = useThreadValue(store, threadId, selectThread)
   const loaded = useThreadValue(store, threadId, selectLoaded)
   const synced = useThreadValue(store, threadId, selectSynced)
+  const [callActive, setCallActive] = useState(() => conductorCall?.isActive?.() === true)
+  useEffect(() => {
+    if (!conductorCall?.subscribe) return
+    setCallActive(conductorCall.isActive?.() === true)
+    return conductorCall.subscribe((st) => setCallActive(st?.active === true))
+  }, [conductorCall])
   // The connection in one place: the subtitle on a phone, beside the status on desktop.
   const state = useDelayed(connectionState(phase, loaded, synced))
   const dot = useRef(null)
@@ -218,7 +227,8 @@ export function ChatHeader({
   const folder = thread?.cwd || ''
   const subtitle = phoneSubtitle(machine, thread?.cwd)
   const visibleMenu = Array.isArray(menu) ? menu.filter((item) => item && !item.hidden) : []
-  const hasActions = Boolean(terminal) || visibleMenu.length > 0
+  const showCall = isConductor(thread) && Boolean(conductorCall)
+  const hasActions = showCall || Boolean(terminal) || visibleMenu.length > 0
 
   return (
     <header class="chat-header" data-phone={onBack ? 'true' : undefined}>
@@ -268,6 +278,18 @@ export function ChatHeader({
 
       {hasActions ? (
         <div class="chat-head-actions">
+          {showCall ? (
+            <button
+              type="button"
+              class="chat-head-call-btn"
+              data-active={callActive ? 'true' : undefined}
+              aria-label={callActive ? 'Hang up Conductor call' : 'Call Conductor'}
+              onClick={() => (callActive ? conductorCall.onHangUp?.() : conductorCall.onCall?.())}
+            >
+              <PhoneIcon size={14} />
+              <span>{callActive ? 'End' : 'Call'}</span>
+            </button>
+          ) : null}
           {terminal ? (
             <button
               type="button"

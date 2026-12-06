@@ -140,6 +140,7 @@ export function ChatShell(props) {
               onBack={narrow && props.onHome ? props.onHome : null}
               terminal={props.terminal ?? null}
               menu={props.menu ?? null}
+              conductorCall={props.conductorCall ?? null}
             />
           </div>
         ) : null}
@@ -190,6 +191,7 @@ export function ChatShell(props) {
             connection={props.connection}
             session={props.session}
             terminal={props.terminal}
+            conductorCall={props.conductorCall ?? null}
             onBack={narrow ? () => setView('home') : null}
           />
         </div>

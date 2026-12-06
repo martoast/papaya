@@ -53,6 +53,7 @@ export function neverFolds(entry, isAnswer, runFailed = false) {
     case 'checkpoint': // the end of the turn: "4 files changed" (4.9)
     case 'compaction': // a divider in the conversation, not work
     case 'handoff': // where the conversation went to another agent
+    case 'voice_call': // end-of-call divider ("Voice call · 3m 12s")
       return true
     case 'approval':
     case 'question':
