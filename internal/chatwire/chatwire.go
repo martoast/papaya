@@ -148,6 +148,10 @@ type Chat struct {
 	Vault     *vault.Vault
 	Providers *providers.Discoverer
 
+	// creds is the credential service as wired into the manager, kept for
+	// the wiring tests (TestTheWiredCredentialsAnswerWithoutAPanic).
+	creds threads.Credentials
+
 	closeOnce sync.Once
 	closeErr  error
 }
@@ -504,7 +508,7 @@ func Open(o Options) (*Chat, error) {
 	})
 	co.Providers = disc
 	c = httpapi.NewChat(co)
-	return &Chat{Chat: c, Store: st, Manager: m, Runner: rc, Vault: vlt, Providers: disc}, nil
+	return &Chat{Chat: c, Store: st, Manager: m, Runner: rc, Vault: vlt, Providers: disc, creds: creds}, nil
 }
 
 // chatOptions are the hub's chat options, with the real account resolver
