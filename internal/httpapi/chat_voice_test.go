@@ -66,11 +66,21 @@ func (c *fakeCall) spoken() []string {
 	return append([]string(nil), c.said...)
 }
 
+func createConductor(t *testing.T, f *chatFix, cookie string) agent.Thread {
+	t.Helper()
+	code, body, _ := f.call(rootPhone, "POST", "/api/threads", map[string]any{"machine": "box", "agent": agent.KindClaude, "cwd": "/work/project", "conductor": true}, cookie)
+	require.Equalf(t, http.StatusCreated, code, "create conductor: %s", body)
+	var th agent.Thread
+	require.NoError(t, json.Unmarshal(body, &th))
+	require.True(t, th.Conductor)
+	return th
+}
+
 func TestVoiceCallToTheConductor(t *testing.T) {
 	fv := &fakeVoice{}
 	f := newChatFix(t, fixOpts{script: echoAgent(), voice: fv})
 	phone := f.bootstrap()
-	cond := f.createThread(rootPhone, phone, map[string]string{"machine": "box", "name": "Conductor"})
+	cond := createConductor(t, f, phone)
 	other := f.createThread(rootPhone, phone, map[string]string{"machine": "box", "name": "builder"})
 	body := map[string]string{"threadId": cond.ID, "sdp": "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\n"}
 
@@ -151,7 +161,7 @@ func TestVoiceCallToTheConductor(t *testing.T) {
 func TestVoiceOffWithoutADriver(t *testing.T) {
 	f := newChatFix(t, fixOpts{script: echoAgent()})
 	phone := f.bootstrap()
-	cond := f.createThread(rootPhone, phone, map[string]string{"machine": "box", "name": "Conductor"})
+	cond := createConductor(t, f, phone)
 	code, _, _ := f.call(rootPhone, "POST", "/api/chat/voice/session", map[string]string{"threadId": cond.ID, "sdp": "v=0\r\n"}, phone)
 	require.Equal(t, http.StatusServiceUnavailable, code)
 }
