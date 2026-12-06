@@ -14,10 +14,12 @@
  * @param {string} machine
  * @param {{kind?: string, account?: string}} [agent]
  */
-export function requestBody(machine, agent = null) {
-  const kind = agent?.kind || 'claude'
-  const body = { machine, sshUser: '', cwd: '', agent: kind, name: '', model: 'default', permMode: 'auto' }
-  if (agent?.account) body.account = agent.account
+export function requestBody(machine, choice = null) {
+  const kind = choice?.agent || choice?.kind || 'claude'
+  const model = choice?.model || 'default'
+  const body = { machine, sshUser: '', cwd: '', agent: kind, name: '', model, permMode: 'auto' }
+  if (choice?.account) body.account = choice.account
+  if (choice?.effort) body.effort = choice.effort
   return body
 }
 
@@ -54,6 +56,80 @@ export function lastAgent(choices, storage = globalThis.localStorage) {
 export function rememberAgent(key, storage = globalThis.localStorage) {
   try {
     storage?.setItem(AGENT_KEY, key)
+  } catch {}
+}
+
+const MODEL_KEY = 'papaya.chat.lastModel.v1'
+
+/**
+ * Sticky last model selection ({agent, account, model, effort}) per browser.
+ * Falls back to the first ready provider instance's default model when the
+ * remembered selection is missing or no longer offered.
+ */
+export function lastModelSelection(instances = [], storage = globalThis.localStorage) {
+  let saved = null
+  try {
+    const raw = storage?.getItem(MODEL_KEY)
+    if (raw) saved = JSON.parse(raw)
+  } catch {}
+  const list = Array.isArray(instances) ? instances : []
+  if (saved && typeof saved === 'object' && typeof saved.agent === 'string' && saved.agent) {
+    if (!list.length) {
+      return {
+        agent: saved.agent,
+        account: typeof saved.account === 'string' ? saved.account : '',
+        model: typeof saved.model === 'string' && saved.model ? saved.model : 'default',
+        effort: typeof saved.effort === 'string' ? saved.effort : '',
+      }
+    }
+    const inst =
+      list.find((i) => i.ready !== false && i.driver === saved.agent && (i.account || '') === (saved.account || '')) ||
+      list.find((i) => i.ready !== false && i.driver === saved.agent)
+    if (inst) {
+      const m =
+        (saved.model && saved.model !== 'default' && inst.models?.find((x) => x.id === saved.model)) ||
+        inst.models?.find((x) => x.isDefault) ||
+        inst.models?.[0] ||
+        null
+      const effs = Array.isArray(m?.efforts) ? m.efforts : []
+      const eff = effs.length
+        ? saved.effort && effs.includes(saved.effort)
+          ? saved.effort
+          : m.defaultEffort || effs[0] || ''
+        : ''
+      return {
+        agent: inst.driver,
+        account: inst.account || '',
+        model: m?.id || 'default',
+        effort: eff,
+      }
+    }
+  }
+  const first = list.find((i) => i.ready !== false && i.models?.length) || list.find((i) => i.ready !== false) || list[0]
+  if (first) {
+    const m = first.models?.find((x) => x.isDefault) || first.models?.[0] || null
+    return {
+      agent: first.driver || 'claude',
+      account: first.account || '',
+      model: m?.id || 'default',
+      effort: m?.defaultEffort || (Array.isArray(m?.efforts) && m.efforts[0]) || '',
+    }
+  }
+  return { agent: 'claude', account: '', model: 'default', effort: '' }
+}
+
+export function rememberModelSelection(sel, storage = globalThis.localStorage) {
+  if (!sel || typeof sel !== 'object') return
+  try {
+    storage?.setItem(
+      MODEL_KEY,
+      JSON.stringify({
+        agent: sel.agent || 'claude',
+        account: sel.account || '',
+        model: sel.model || 'default',
+        effort: sel.effort || '',
+      }),
+    )
   } catch {}
 }
 

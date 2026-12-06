@@ -14,7 +14,20 @@ export const PROVIDERS = {
 const ORDER = ['claude', 'openai', 'gemini']
 
 const AGENT_PROVIDER = { claude: 'claude', codex: 'openai', gemini: 'gemini', antigravity: 'gemini' }
+const PROVIDER_AGENT = { claude: 'claude', openai: 'codex', gemini: 'gemini' }
 export const agentProvider = (agent) => AGENT_PROVIDER[agent] || 'claude'
+export const providerAgent = (provider) => PROVIDER_AGENT[provider] || 'claude'
+
+const EFFORT_LABELS = {
+  none: 'None',
+  minimal: 'Minimal',
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'Extra high',
+  max: 'Max',
+}
+export const effortLabel = (ef) => (ef ? EFFORT_LABELS[ef] || cap(ef) : '')
 
 const STATE_REASONS = {
   sign_in: 'Sign in',
@@ -173,4 +186,82 @@ export function modelEfforts(groups = [], currentModel = '', currentEffort = '')
   if (!efforts.length) return { efforts: [], value: currentEffort || '', defaultEffort: '' }
   const value = currentEffort && efforts.includes(currentEffort) ? currentEffort : defaultEffort
   return { efforts, value, defaultEffort }
+}
+
+/** Whether a hub vault account is usable on a given machine. */
+export function accountAllowedOnMachine(acct, machine = '') {
+  if (!acct || acct.state === 'needs_sign_in' || !acct.id) return false
+  if (!machine) return true
+  if (acct.allMachines) return true
+  return Array.isArray(acct.machines) && acct.machines.includes(machine)
+}
+
+/**
+ * Builds the full list of provider instances for one machine across ALL
+ * providers (Claude, Codex/GPT, Gemini), expanding signed-in hub accounts
+ * into distinct instances so picking any model carries {agent, account, model, effort}.
+ */
+export function providerInstances({
+  providers = null,
+  accounts = [],
+  machine = '',
+  fallbackModels = [],
+  currentModel = '',
+  currentAgent = '',
+  currentAccount = '',
+} = {}) {
+  const allGroups = modelGroups(fallbackModels, '', providers, '', machine)
+  const accts = Array.isArray(accounts) ? accounts : []
+  const instances = []
+
+  for (const g of allGroups) {
+    const driver = providerAgent(g.provider)
+    const shortLabel = PROVIDERS[g.provider] || g.label || cap(g.provider)
+    const matching = driver === 'claude' ? [] : accts.filter((a) => a.driver === driver && accountAllowedOnMachine(a, machine))
+
+    if (matching.length > 0) {
+      for (const a of matching) {
+        const acctRef = `hub:${a.id}`
+        const lbl = matching.length > 1 || a.label ? `${shortLabel} · ${a.label || shortLabel}` : shortLabel
+        instances.push({
+          key: `${driver}:${acctRef}`,
+          driver,
+          provider: g.provider,
+          account: acctRef,
+          label: lbl,
+          shortLabel,
+          ready: g.ready !== false,
+          state: g.state || (g.ready === false ? 'unknown' : 'ready'),
+          reason: g.reason || '',
+          models: g.models.map((m) => ({ ...m })),
+        })
+      }
+    } else {
+      instances.push({
+        key: driver,
+        driver,
+        provider: g.provider,
+        account: '',
+        label: g.label || shortLabel,
+        shortLabel,
+        ready: g.ready !== false,
+        state: g.state || (g.ready === false ? 'unknown' : 'ready'),
+        reason: g.reason || '',
+        models: g.models.map((m) => ({ ...m })),
+      })
+    }
+  }
+
+  // Keep the thread's current model marked Unavailable if it disappeared from its instance's catalog.
+  if (currentModel && currentModel !== 'default') {
+    const curDriver = currentAgent || providerAgent(providerOf(currentModel))
+    let target = instances.find((inst) => inst.driver === curDriver && inst.account === (currentAccount || ''))
+    if (!target) target = instances.find((inst) => inst.driver === curDriver)
+    if (target && !target.models.some((m) => m.id === currentModel)) {
+      const cur = entry(currentModel, target.provider)
+      target.models.push({ id: cur.id, label: `${cur.label} (Unavailable)`, unavailable: true })
+    }
+  }
+
+  return instances
 }

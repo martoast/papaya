@@ -19,23 +19,29 @@ func TestParseGeminiProbeModels(t *testing.T) {
 		"models": {
 			"currentModelId": "gemini-4-neon-medium",
 			"availableModels": [
+				{"modelId": "gemini-4-neon-high", "name": "Gemini 4 Neon (High)"},
+				{"modelId": "gemini-4-neon-low", "name": "Gemini 4 Neon (Low)"},
 				{"modelId": "gemini-4-neon-medium", "name": "Gemini 4 Neon (Medium)"},
-				{"modelId": "gemini-4-carbon-high", "name": "Gemini 4 Carbon (High)"}
+				{"modelId": "gemini-4-carbon-high", "name": "Gemini 4 Carbon (High)"},
+				{"modelId": "gemini-2.5-pro", "name": "Gemini 2.5 Pro"}
 			]
-		},
-		"configOptions": [
-			{"id": "thought_level", "category": "reasoning", "currentValue": "medium", "options": [{"value": "low", "name": "Low"}, {"value": "medium", "name": "Medium"}, {"value": "high", "name": "High"}]}
-		]
+		}
 	}`)
 	got := parseGeminiProbeModels(raw)
-	if len(got) != 2 {
-		t.Fatalf("got %d models, want 2", len(got))
+	if len(got) != 3 {
+		t.Fatalf("got %d models, want 3: %+v", len(got), got)
 	}
-	if got[0].ID != "gemini-4-neon-medium" || !got[0].IsDefault || got[0].DefaultEffort != "medium" || len(got[0].Efforts) != 3 {
-		t.Fatalf("unexpected model[0]: %+v", got[0])
+	if got[0].ID != "gemini-4-neon" || got[0].Label != "Gemini 4 Neon" || !got[0].IsDefault || got[0].DefaultEffort != "medium" {
+		t.Fatalf("unexpected folded model[0]: %+v", got[0])
 	}
-	if got[1].ID != "gemini-4-carbon-high" || got[1].IsDefault {
-		t.Fatalf("unexpected model[1]: %+v", got[1])
+	if len(got[0].Efforts) != 3 || got[0].Efforts[0] != "low" || got[0].Efforts[1] != "medium" || got[0].Efforts[2] != "high" {
+		t.Fatalf("expected canonical effort order [low medium high], got %v", got[0].Efforts)
+	}
+	if got[1].ID != "gemini-4-carbon" || got[1].Label != "Gemini 4 Carbon" || got[1].IsDefault || len(got[1].Efforts) != 1 || got[1].Efforts[0] != "high" {
+		t.Fatalf("unexpected folded model[1]: %+v", got[1])
+	}
+	if got[2].ID != "gemini-2.5-pro" || got[2].Label != "Gemini 2.5 Pro" || len(got[2].Efforts) != 0 {
+		t.Fatalf("unexpected non-suffixed model[2]: %+v", got[2])
 	}
 }
 
@@ -53,7 +59,7 @@ while IFS= read -r line; do
       echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentInfo":{"version":"1.5.25"}}}'
       ;;
     *'"session/new"'*)
-      echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1","models":{"currentModelId":"gemini-4-neon-medium","availableModels":[{"modelId":"gemini-4-neon-medium","name":"Gemini 4 Neon"}]}}}'
+      echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1","models":{"currentModelId":"gemini-4-neon-medium","availableModels":[{"modelId":"gemini-4-neon-low","name":"Gemini 4 Neon (Low)"},{"modelId":"gemini-4-neon-medium","name":"Gemini 4 Neon (Medium)"},{"modelId":"gemini-4-neon-high","name":"Gemini 4 Neon (High)"}]}}}'
       exit 0
       ;;
   esac
@@ -63,7 +69,7 @@ done
 		t.Fatal(err)
 	}
 	res := probeGemini(fake, 5*time.Second)
-	if res.State != runner.ProbeReady || res.Version != "1.5.25" || len(res.Models) != 1 || res.Models[0].ID != "gemini-4-neon-medium" {
+	if res.State != runner.ProbeReady || res.Version != "1.5.25" || len(res.Models) != 1 || res.Models[0].ID != "gemini-4-neon" || len(res.Models[0].Efforts) != 3 {
 		t.Fatalf("unexpected probeGemini result: %+v", res)
 	}
 }
@@ -96,7 +102,7 @@ while IFS= read -r line; do
       echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"agentInfo":{"version":"1.5.25"}}}'
       ;;
     *'"session/new"'*)
-      echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1","models":{"currentModelId":"gemini-4-neon-medium","availableModels":[{"modelId":"gemini-4-neon-medium","name":"Gemini 4 Neon"}]}}}'
+      echo '{"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1","models":{"currentModelId":"gemini-4-neon-medium","availableModels":[{"modelId":"gemini-4-neon-low","name":"Gemini 4 Neon (Low)"},{"modelId":"gemini-4-neon-medium","name":"Gemini 4 Neon (Medium)"},{"modelId":"gemini-4-neon-high","name":"Gemini 4 Neon (High)"}]}}}'
       exit 0
       ;;
   esac
@@ -115,7 +121,7 @@ done
 	if err != nil {
 		t.Fatalf("ParseProbeOutput: %v (raw=%s)", err, out.String())
 	}
-	if res.State != runner.ProbeReady || len(res.Models) != 1 || res.Models[0].ID != "gemini-4-neon-medium" {
+	if res.State != runner.ProbeReady || len(res.Models) != 1 || res.Models[0].ID != "gemini-4-neon" {
 		t.Fatalf("unexpected result: %+v", res)
 	}
 	// Verify temporary token file was removed after probe completed.

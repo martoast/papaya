@@ -247,3 +247,48 @@ func TestInitializeAndOpenSessionVerifiedFromRealLog(t *testing.T) {
 		t.Fatalf("unexpected open_session ThreadDelta: %+v", openTD)
 	}
 }
+
+func TestSessionFoldsEffortModelsAndResolvesOnTurn(t *testing.T) {
+	w := &fakeWriter{}
+	s := (Adapter{}).NewSession(agent.Thread{ID: "t2", Cwd: "/tmp", PermMode: agent.ModeAuto}, w)
+	_, _ = s.Apply(runner.Line{Seq: 1, Src: runner.SrcRunner, Proc: "p1", Line: json.RawMessage(`{"event":"start","proc":"p1"}`)})
+	_ = s.Initialize("init1", agent.LaunchOptions{})
+	_, _ = s.Apply(runner.Line{Seq: 2, Src: runner.SrcHub, Proc: "p1", ID: "init1", Line: w.lines[0].line})
+	_, _ = s.Apply(runner.Line{Seq: 3, Src: runner.SrcRunner, Proc: "p1", Line: json.RawMessage(`{"event":"written","id":"init1"}`)})
+	_, _ = s.Apply(runner.Line{Seq: 4, Src: runner.SrcAgent, Proc: "p1", Line: json.RawMessage(`{"jsonrpc":"2.0","id":"init1","result":{"protocolVersion":1}}`)})
+
+	_ = s.(agent.SessionStager).OpenSession("open1", agent.LaunchOptions{})
+	_, _ = s.Apply(runner.Line{Seq: 5, Src: runner.SrcHub, Proc: "p1", ID: "open1", Line: w.lines[1].line})
+	_, _ = s.Apply(runner.Line{Seq: 6, Src: runner.SrcRunner, Proc: "p1", Line: json.RawMessage(`{"event":"written","id":"open1"}`)})
+	ups, err := s.Apply(runner.Line{
+		Seq: 7, Src: runner.SrcAgent, Proc: "p1",
+		Line: json.RawMessage(`{"jsonrpc":"2.0","id":"open1","result":{"sessionId":"s_abc","models":{"currentModelId":"gemini-4-neon-medium","availableModels":[{"modelId":"gemini-4-neon-low","name":"Gemini 4 Neon (Low)"},{"modelId":"gemini-4-neon-medium","name":"Gemini 4 Neon (Medium)"},{"modelId":"gemini-4-neon-high","name":"Gemini 4 Neon (High)"}]}}}`),
+	})
+	if err != nil {
+		t.Fatalf("Apply open_session: %v", err)
+	}
+	var td *agent.ThreadDelta
+	for _, u := range ups {
+		if u.Thread != nil {
+			td = u.Thread
+		}
+	}
+	if td == nil || td.Model == nil || *td.Model != "gemini-4-neon" || len(td.Models) != 1 || td.Models[0].ID != "gemini-4-neon" {
+		t.Fatalf("expected folded gemini-4-neon, got %+v", td)
+	}
+
+	before := len(w.lines)
+	if err := s.StartTurn(agent.TurnInput{MessageID: "m1", Text: "hi", Model: "gemini-4-neon", Effort: "high"}); err != nil {
+		t.Fatalf("StartTurn: %v", err)
+	}
+	if len(w.lines) != before+2 {
+		t.Fatalf("expected session/set_model + session/prompt, got %d writes", len(w.lines)-before)
+	}
+	if !strings.Contains(string(w.lines[before].line), `"method":"session/set_model"`) ||
+		!strings.Contains(string(w.lines[before].line), `"modelId":"gemini-4-neon-high"`) {
+		t.Fatalf("unexpected set_model write: %s", string(w.lines[before].line))
+	}
+	if !strings.Contains(string(w.lines[before+1].line), `"method":"session/prompt"`) {
+		t.Fatalf("unexpected prompt write: %s", string(w.lines[before+1].line))
+	}
+}

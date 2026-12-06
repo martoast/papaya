@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { requestBody, refusalWords, createThread, lastMachine, rememberMachine, machineChoices, agentChoices, lastAgent, rememberAgent } from './newThread.js'
+import { requestBody, refusalWords, createThread, lastMachine, rememberMachine, machineChoices, agentChoices, lastAgent, rememberAgent, lastModelSelection, rememberModelSelection } from './newThread.js'
 
 test('a chat starts at the home folder, the default model, Auto, no name: all of it changed in the chat', () => {
   assert.deepEqual(requestBody('hub'), { machine: 'hub', sshUser: '', cwd: '', agent: 'claude', name: '', model: 'default', permMode: 'auto' })
@@ -122,4 +122,20 @@ test('the agents offered: Claude first, then Codex and Gemini on each signed-in 
   assert.equal(lastAgent(choices, storage).key, 'hub:acct_1')
   rememberAgent('hub:gone', storage)
   assert.equal(lastAgent(choices, storage).key, 'claude', 'an account no longer offered falls back to Claude')
+})
+
+test('new chat picks a model: sticky selection sets agent, account, model, and effort', () => {
+  const instances = [
+    { key: 'claude', driver: 'claude', account: '', ready: true, models: [{ id: 'opus', isDefault: true, efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' }] },
+    { key: 'codex:hub:acct_1', driver: 'codex', account: 'hub:acct_1', ready: true, models: [{ id: 'gpt-5.4', isDefault: true, efforts: ['minimal', 'low', 'medium', 'high'], defaultEffort: 'medium' }] },
+  ]
+  const mem = new Map()
+  const storage = { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, v) }
+  assert.deepEqual(lastModelSelection(instances, storage), { agent: 'claude', account: '', model: 'opus', effort: 'medium' })
+  rememberModelSelection({ agent: 'codex', account: 'hub:acct_1', model: 'gpt-5.4', effort: 'minimal' }, storage)
+  const picked = lastModelSelection(instances, storage)
+  assert.deepEqual(picked, { agent: 'codex', account: 'hub:acct_1', model: 'gpt-5.4', effort: 'minimal' })
+  assert.deepEqual(requestBody('hp', picked), {
+    machine: 'hp', sshUser: '', cwd: '', agent: 'codex', name: '', model: 'gpt-5.4', permMode: 'auto', account: 'hub:acct_1', effort: 'minimal',
+  })
 })

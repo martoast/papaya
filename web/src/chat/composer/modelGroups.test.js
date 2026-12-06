@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import * as mod from './modelGroups.js'
-import { modelGroups, providerOf, currentProvider, modelEfforts } from './modelGroups.js'
+import { modelGroups, providerOf, currentProvider, modelEfforts, providerInstances, effortLabel } from './modelGroups.js'
 
 test('KNOWN_MODELS static list is deleted', () => {
   assert.equal(mod.KNOWN_MODELS, undefined)
@@ -68,4 +68,26 @@ test('the provider of a model, and the mark the pill shows', () => {
   assert.equal(providerOf({ id: 'x', provider: 'gemini' }), 'gemini')
   assert.equal(currentProvider(['opus'], ''), 'claude')
   assert.equal(currentProvider([{ id: 'gpt-5', provider: 'openai' }], 'gpt-5'), 'openai')
+})
+
+test('providerInstances lists all machine providers with team accounts and unavailable current model', () => {
+  const providers = [
+    { machine: 'hp', driver: 'claude', state: 'ready', models: [{ id: 'opus', label: 'Opus 4.6', isDefault: true, efforts: ['low', 'medium', 'high', 'max'], defaultEffort: 'medium' }] },
+    { machine: 'hp', driver: 'codex', state: 'ready', models: [{ id: 'gpt-5.4', label: 'GPT-5.4', isDefault: true, efforts: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'], defaultEffort: 'medium' }] },
+    { machine: 'hp', driver: 'gemini', state: 'sign_in', message: 'Sign in on hp', models: [] },
+  ]
+  const accounts = [
+    { id: 'acct_cgpt', driver: 'codex', label: 'ChatGPT (team)', state: 'ok', allMachines: true },
+    { id: 'acct_gem', driver: 'gemini', label: 'Gemini (team)', state: 'ok', machines: ['mini'] },
+  ]
+  const list = providerInstances({ providers, accounts, machine: 'hp', currentModel: 'old-opus', currentAgent: 'claude', currentAccount: '' })
+  assert.deepEqual(list.map((i) => [i.key, i.driver, i.account, i.ready]), [
+    ['claude', 'claude', '', true],
+    ['codex:hub:acct_cgpt', 'codex', 'hub:acct_cgpt', true],
+    ['gemini', 'gemini', '', false],
+  ])
+  assert.equal(list[0].models.some((m) => m.id === 'old-opus' && m.unavailable), true)
+  assert.equal(effortLabel('xhigh'), 'Extra high')
+  assert.equal(effortLabel('minimal'), 'Minimal')
+  assert.equal(effortLabel('none'), 'None')
 })

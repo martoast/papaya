@@ -16,10 +16,12 @@ type session struct {
 	mode   string
 	known  string // last confirmed ACP sessionId (survives restarts for session/resume)
 
-	proc    string
-	retired string
-	initOK  bool
-	native  string // sessionId confirmed open on the current process
+	proc            string
+	retired         string
+	initOK          bool
+	native          string              // sessionId confirmed open on the current process
+	availModels     map[string]struct{} // raw ACP modelIds reported by open_session
+	currentACPModel string              // raw ACP modelId currently active on the session
 
 	intents map[string]intent
 	pending map[string]*pendingReq
@@ -42,10 +44,11 @@ type intent struct {
 }
 
 type pendingReq struct {
-	kind    string // initialize | open_session | turn | set_model
-	writeID string
-	msg     string
-	model   string
+	kind        string // initialize | open_session | turn | set_model | turn_set_model
+	writeID     string
+	msg         string
+	model       string
+	foldedModel string
 }
 
 type ask struct {
@@ -82,6 +85,8 @@ func newSession(t agent.Thread, w agent.Writer) *session {
 
 func (s *session) resetProcess() {
 	s.proc, s.retired, s.initOK, s.native = "", "", false, ""
+	s.availModels = nil
+	s.currentACPModel = ""
 	s.intents = map[string]intent{}
 	s.pending = map[string]*pendingReq{}
 	s.requests = map[string]*agent.Request{}
@@ -156,11 +161,80 @@ func (s *session) OpenSession(id string, _ agent.LaunchOptions) error {
 	})
 }
 
+// resolveACPModel maps a folded base model ID + effort (e.g. "gemini-4-neon", "high")
+// back to the raw ACP modelId ("gemini-4-neon-high") reported by open_session.
+func (s *session) resolveACPModel(model, effort string) string {
+	if model == "" || model == "default" {
+		return ""
+	}
+	if len(s.availModels) == 0 {
+		if effort != "" && !hasEffortSuffix(model) {
+			return model + "-" + effort
+		}
+		return model
+	}
+	if effort != "" {
+		cand := model + "-" + effort
+		if _, ok := s.availModels[cand]; ok {
+			return cand
+		}
+	}
+	if _, ok := s.availModels[model]; ok {
+		return model
+	}
+	for _, ef := range []string{"medium", "high", "low", "minimal", "xhigh", "max"} {
+		cand := model + "-" + ef
+		if _, ok := s.availModels[cand]; ok {
+			return cand
+		}
+	}
+	return model
+}
+
+func hasEffortSuffix(id string) bool {
+	low := strings.ToLower(id)
+	for _, ef := range []string{"minimal", "low", "medium", "high", "xhigh", "max"} {
+		if strings.HasSuffix(low, "-"+ef) {
+			return true
+		}
+	}
+	return false
+}
+
+func foldACPModelID(id string, avail map[string]struct{}) string {
+	low := strings.ToLower(id)
+	for _, ef := range []string{"minimal", "low", "medium", "high", "xhigh", "max"} {
+		suf := "-" + ef
+		if strings.HasSuffix(low, suf) && len(id) > len(suf) {
+			base := id[:len(id)-len(suf)]
+			// Fold if another effort variant exists in avail.
+			count := 0
+			for _, other := range []string{"minimal", "low", "medium", "high", "xhigh", "max"} {
+				if _, ok := avail[base+"-"+other]; ok {
+					count++
+				}
+			}
+			if count >= 2 {
+				return base
+			}
+		}
+	}
+	return id
+}
+
 // StartTurn implements agent.Session.
 func (s *session) StartTurn(in agent.TurnInput) error {
 	sid := s.native
 	if sid == "" {
 		sid = agent.SessionPlaceholder(s.thread.ID)
+	}
+	if target := s.resolveACPModel(in.Model, in.Effort); target != "" && target != s.currentACPModel {
+		_ = s.writeRPC("turn-model:"+in.MessageID, map[string]any{
+			"jsonrpc": "2.0",
+			"id":      "turn-model:" + in.MessageID,
+			"method":  "session/set_model",
+			"params":  map[string]any{"sessionId": sid, "modelId": target},
+		})
 	}
 	return s.writeRPC(in.MessageID, map[string]any{
 		"jsonrpc": "2.0",
@@ -198,11 +272,12 @@ func (s *session) SetModel(id, model string) error {
 	if model == "" || model == "default" {
 		return fmt.Errorf("gemini: model name is required")
 	}
+	acpModel := s.resolveACPModel(model, s.thread.Effort)
 	return s.writeRPC(id, map[string]any{
 		"jsonrpc": "2.0",
 		"id":      id,
 		"method":  "session/set_model",
-		"params":  map[string]any{"sessionId": sid, "modelId": model},
+		"params":  map[string]any{"sessionId": sid, "modelId": acpModel},
 	})
 }
 
@@ -354,7 +429,11 @@ func (s *session) commitIntent(writeID string, m rpc, seq, nowMS int64) []agent.
 				ModelID string `json:"modelId"`
 			}
 			_ = json.Unmarshal(m.Params, &p)
-			s.pending[id] = &pendingReq{kind: "set_model", writeID: writeID, model: p.ModelID}
+			kind := "set_model"
+			if strings.HasPrefix(id, "turn-model:") {
+				kind = "turn_set_model"
+			}
+			s.pending[id] = &pendingReq{kind: kind, writeID: writeID, model: p.ModelID, foldedModel: foldACPModelID(p.ModelID, s.availModels)}
 		}
 	case "session/prompt":
 		if id, ok := ourID(m.ID); ok {
@@ -476,21 +555,43 @@ func (s *session) handleResponse(req *pendingReq, m rpc, nowMS int64) []agent.Up
 		}
 		s.native = res.SessionID
 		s.known = res.SessionID
+		s.availModels = make(map[string]struct{}, len(res.Models.AvailableModels))
+		for _, am := range res.Models.AvailableModels {
+			if am.ModelID != "" {
+				s.availModels[am.ModelID] = struct{}{}
+			}
+		}
+		s.currentACPModel = res.Models.CurrentModelID
 		sid := res.SessionID
 		var models []agent.ModelOption
+		seenFolded := map[string]bool{}
 		for _, am := range res.Models.AvailableModels {
 			if am.ModelID == "" {
 				continue
 			}
-			lbl := am.Name
-			if lbl == "" {
-				lbl = am.ModelID
+			fid := foldACPModelID(am.ModelID, s.availModels)
+			if seenFolded[fid] {
+				continue
 			}
-			models = append(models, agent.ModelOption{ID: am.ModelID, Label: lbl, Provider: "gemini"})
+			seenFolded[fid] = true
+			lbl := am.Name
+			if fid != am.ModelID {
+				for _, ef := range []string{"minimal", "low", "medium", "high", "xhigh", "max"} {
+					paren := " (" + ef + ")"
+					if strings.HasSuffix(strings.ToLower(strings.TrimSpace(lbl)), paren) {
+						lbl = strings.TrimSpace(lbl[:len(strings.TrimSpace(lbl))-len(paren)])
+						break
+					}
+				}
+			}
+			if lbl == "" {
+				lbl = fid
+			}
+			models = append(models, agent.ModelOption{ID: fid, Label: lbl, Provider: "gemini"})
 		}
 		td := &agent.ThreadDelta{NativeSessionID: &sid, Models: models}
 		if res.Models.CurrentModelID != "" {
-			cm := res.Models.CurrentModelID
+			cm := foldACPModelID(res.Models.CurrentModelID, s.availModels)
 			td.Model = &cm
 		}
 		if res.Modes.CurrentModeID != "" {
@@ -502,13 +603,25 @@ func (s *session) handleResponse(req *pendingReq, m rpc, nowMS int64) []agent.Up
 			{Control: &agent.ControlOutcome{ID: req.writeID, Subtype: "open_session", OK: true, Verified: true}},
 		}
 
+	case "turn_set_model":
+		if m.Error == nil && req.model != "" {
+			s.currentACPModel = req.model
+		}
+		return nil
+
 	case "set_model":
 		if m.Error != nil {
 			return []agent.Update{{Control: &agent.ControlOutcome{
 				ID: req.writeID, Subtype: "set_model", OK: false, Error: m.Error.Message,
 			}}}
 		}
-		mdl := req.model
+		if req.model != "" {
+			s.currentACPModel = req.model
+		}
+		mdl := req.foldedModel
+		if mdl == "" {
+			mdl = req.model
+		}
 		out := []agent.Update{}
 		if mdl != "" {
 			out = append(out, agent.Update{Thread: &agent.ThreadDelta{Model: &mdl}})

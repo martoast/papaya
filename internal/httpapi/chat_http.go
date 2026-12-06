@@ -252,6 +252,7 @@ type createThreadRequest struct {
 	Agent    string `json:"agent"`
 	Name     string `json:"name"`
 	Model    string `json:"model"`
+	Effort   string `json:"effort"`
 	PermMode string `json:"permMode"`
 	// Account, when set, is a sign-in the hub holds ("hub:<id>",
 	// agent.HubAccountPrefix) granted to the machine; empty is the
@@ -298,7 +299,7 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 		// chat_caps.go): refused before anything is resolved or written.
 		writeError(w, http.StatusUnprocessableEntity, errPlanModeUnavailable)
 		return
-	case len(req.Name) > 64 || len(req.Model) > 128 || len(req.Cwd) > 4096 || strings.ContainsAny(req.Cwd+req.Name+req.Model, "\x00\r\n"):
+	case len(req.Name) > 64 || len(req.Model) > 128 || len(req.Effort) > 32 || len(req.Cwd) > 4096 || strings.ContainsAny(req.Cwd+req.Name+req.Model+req.Effort, "\x00\r\n"):
 		writeError(w, http.StatusBadRequest, "a field is too long or holds a control character")
 		return
 	}
@@ -467,7 +468,7 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 	// again (Chat.CommitGate).
 	cwd := cmp.Or(req.Cwd, home)
 	t, err := c.opts.Threads.CreateThread(withReadSideHeld(ctx), caller, threads.ThreadSpec{
-		Name: req.Name, Machine: target, SSHUser: acct, Cwd: cwd, Agent: req.Agent, Model: req.Model, PermMode: req.PermMode,
+		Name: req.Name, Machine: target, SSHUser: acct, Cwd: cwd, Agent: req.Agent, Model: req.Model, Effort: req.Effort, PermMode: req.PermMode,
 		Account: req.Account,
 	})
 	if err != nil {

@@ -27,7 +27,9 @@ import { RequestBanner } from '../requests/RequestCard.jsx'
 import { ApprovalGate } from '../requests/ApprovalGate.jsx'
 import { VoiceButton } from './VoiceButton.jsx'
 import { modelName } from './modelName.js'
-import { modelGroups, currentProvider, modelEfforts } from './modelGroups.js'
+import { modelGroups, currentProvider, modelEfforts, providerInstances, effortLabel } from './modelGroups.js'
+import { ModelPicker } from './ModelPicker.jsx'
+import { fetchAccounts } from '../sidebar/NewThread.jsx'
 import { Sheet } from '../sheet/Sheet.jsx'
 import { openThemeSheet } from '../sheet/ThemeSheet.jsx'
 import { createPortal } from 'preact/compat'
@@ -688,6 +690,33 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
     )
   }
 
+  const selectModel = ({ agent: nextAgent, account: nextAccount, model: nextModel, effort: nextEffort }) => {
+    if (closedRef.current) return
+    const curAgent = thread?.agent || 'claude'
+    const curAccount = thread?.account || ''
+    const isCross = nextAgent !== curAgent || (nextAccount || '') !== curAccount
+    const clearingSwitch = !isCross && !!thread?.switchAgent
+    const cmd = { type: 'thread.set', threadId, model: nextModel }
+    if (nextEffort !== undefined) cmd.effort = nextEffort
+    if (isCross || clearingSwitch) {
+      cmd.agent = nextAgent
+      cmd.account = nextAccount || ''
+    }
+    setPicking((p) => ({ ...p, model: nextModel, effort: nextEffort }))
+    setError('')
+    socket.send(cmd).then(
+      () => setPicking((p) => ({ ...p, model: undefined, effort: undefined })),
+      (err) => {
+        setPicking((p) => ({ ...p, model: undefined, effort: undefined }))
+        setError(
+          err?.code === 'unknown'
+            ? 'The change may not have arrived. Check the picker once it is connected.'
+            : `Could not change it: ${err?.ack?.error || err?.message || err?.code}`,
+        )
+      },
+    )
+  }
+
   // Full access needs an approving session (12 T1). Why this device cannot, in the list:
   const FULL_NEEDS = { confirm: 'needs Confirm it is you', enrol: 'needs this device enrolled', paused: 'approvals paused', other_device: 'from an enrolled device' }
   // Full access needs an approving session (12 T1). Chosen without one, it
@@ -779,6 +808,18 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
     return () => document.removeEventListener('keydown', onKey, true)
   }, [requestsUi])
 
+  const toggleModelPicker = useRef(null)
+  const [accounts, setAccounts] = useState([])
+  useEffect(() => {
+    let live = true
+    fetchAccounts().then((list) => {
+      if (live) setAccounts(list)
+    })
+    return () => {
+      live = false
+    }
+  }, [threadId])
+
   // Shortcuts that work anywhere in this chat.
   useEffect(() => {
     const onKey = (e) => {
@@ -791,7 +832,8 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
         requestStopRef.current(stopRef.current?.force === true)
       } else if (matches(e, 'model')) {
         e.preventDefault()
-        root.current?.querySelector('.chat-pick-model')?.focus()
+        if (toggleModelPicker.current) toggleModelPicker.current()
+        else root.current?.querySelector('.chat-pick-model')?.focus()
       }
     }
     document.addEventListener('keydown', onKey)
@@ -805,7 +847,11 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
   const unknownCount = closed ? 0 : pending.filter((p) => p.status === 'unknown' || p.status === 'checking' || p.status === 'uncertain').length
   const can = (name) => socket.can?.(name) === true
   const live = online && !closed // controls that send commands
-  const model = picking.model ?? thread?.model ?? ''
+  const switchPending = !!thread?.switchAgent
+  const activeAgent = thread?.switchAgent || thread?.agent || 'claude'
+  const activeAccount = thread?.switchAgent ? (thread?.switchAccount || '') : (thread?.account || '')
+  const model = picking.model ?? (thread?.switchAgent ? (thread?.switchModel || '') : (thread?.model || ''))
+  const effort = picking.effort ?? (thread?.switchAgent ? (thread?.switchEffort || '') : (thread?.effort || ''))
   const permMode = picking.permMode ?? thread?.permMode ?? 'supervised'
   // A chat that has just closed has no thread record any more: what it showed stays, disabled.
   const modePickerWas = useRef(false)
@@ -813,13 +859,27 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
   const modePicker = modePickerWas.current
   const availModels = thread?.models?.length ? thread.models : (caps?.models ?? [])
   const machineName = thread?.machineName || ''
-  const groups = modelGroups(availModels, thread?.model ?? '', caps?.providers ?? null, thread?.agent ?? '', machineName)
-  const provider = currentProvider(availModels, model, caps?.providers ?? null, thread?.agent ?? '', machineName)
-  const effortState = modelEfforts(groups, model, picking.effort ?? thread?.effort ?? '')
+  const instances = providerInstances({
+    providers: caps?.providers ?? null,
+    accounts,
+    machine: machineName,
+    fallbackModels: availModels,
+    currentModel: model,
+    currentAgent: activeAgent,
+    currentAccount: activeAccount,
+  })
+  const groups = modelGroups(availModels, model, caps?.providers ?? null, activeAgent, machineName)
+  const provider = currentProvider(availModels, model, caps?.providers ?? null, activeAgent, machineName)
+  const activeInst = instances.find((i) => i.driver === activeAgent && i.account === activeAccount) || instances.find((i) => i.driver === activeAgent) || instances[0]
+  const effortState = modelEfforts(activeInst ? [activeInst] : groups, model, effort)
   const refreshProviders = () => {
     fetch('/api/chat/providers/refresh', { method: 'POST', credentials: 'same-origin' }).catch(() => {})
+    fetchAccounts().then((list) => setAccounts(list))
   }
-  const modelLabel = model && model !== 'default' ? groups.flatMap((g) => g.models).find((m) => m.id === model)?.label || modelName(model) : 'Default'
+  const modelLabel =
+    model && model !== 'default'
+      ? (activeInst?.models ?? groups.flatMap((g) => g.models)).find((m) => m.id === model)?.label || modelName(model)
+      : activeInst?.models?.find((m) => m.isDefault)?.label || 'Default'
   const stopping = stop !== null || status === 'stopping'
   const name = thread ? chatTitle(thread) : 'New chat'
 
@@ -968,53 +1028,22 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
               <span class="chat-model-name">{modelLabel}</span>
               <ChevronDown />
             </button>
-            <label class="chat-pick chat-pick-model-wrap">
-              <span class="chat-sr">Model</span>
-              <ProviderMark provider={provider} size={14} />
-              <select
-                class="chat-pick-model"
-                value={model}
-                disabled={!live || picking.model !== undefined}
-                data-tip="Model"
-                data-tip-key="model"
-                onFocus={refreshProviders}
-                onChange={(e) => change('model', e.currentTarget.value)}
-              >
-                <option value="">Default</option>
-                {groups.length > 1
-                  ? groups.map((g) => (
-                      <optgroup key={g.provider} label={g.ready === false && g.reason ? `${g.label} — ${g.reason}` : g.label}>
-                        {g.models.map((m) => (
-                          <option key={m.id} value={m.id}>
-                            {m.label}
-                          </option>
-                        ))}
-                      </optgroup>
-                    ))
-                  : (groups[0]?.models ?? []).map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.label}
-                      </option>
-                    ))}
-              </select>
-              {effortState.efforts.length > 0 ? (
-                <select
-                  class="chat-pick-effort"
-                  aria-label="Effort"
-                  value={effortState.value}
-                  disabled={!live || picking.effort !== undefined}
-                  onChange={(e) => change('effort', e.currentTarget.value)}
-                >
-                  {effortState.efforts.map((ef) => (
-                    <option key={ef} value={ef}>
-                      {label(ef)}
-                    </option>
-                  ))}
-                </select>
-              ) : thread?.effort ? (
-                <span class="chat-meta">· {label(thread.effort)}</span>
-              ) : null}
-            </label>
+            <span class="chat-pick chat-pick-model-wrap">
+              <ModelPicker
+                instances={instances}
+                agent={activeAgent}
+                account={activeAccount}
+                model={model}
+                effort={effort}
+                switchPending={switchPending}
+                disabled={!live || picking.model !== undefined || picking.effort !== undefined}
+                placement="top"
+                onOpen={refreshProviders}
+                onSelect={selectModel}
+                keepFocus={keepFocus}
+                toggleRef={toggleModelPicker}
+              />
+            </span>
             {modePicker ? (
               <label class="chat-pick chat-pick-mode-wrap">
                 <span class="chat-sr">Permission mode</span>
@@ -1119,31 +1148,72 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
               action={{ label: 'Done', onSelect: () => setSettingsOpen(false) }}
             >
               <div class="chat-settings">
-                <h3 class="chat-settings-label">Model</h3>
-                <ul class="chat-settings-list" role="radiogroup" aria-label="Model">
-                  <li>
-                    <button type="button" role="radio" aria-checked={!model ? 'true' : 'false'} class="chat-settings-row" disabled={picking.model !== undefined} onClick={() => change('model', '')}>
-                      <span>Default</span>
-                      {!model ? <span class="chat-settings-check" aria-hidden="true">✓</span> : null}
-                    </button>
-                  </li>
-                </ul>
-                {groups.map((g) => (
-                  <section key={g.provider} class="chat-settings-group" data-provider={g.provider}>
-                    <h4 class="chat-settings-provider">
-                      <ProviderMark provider={g.provider} size={15} />
-                      {g.label}
-                    </h4>
-                    <ul class="chat-settings-list" role="radiogroup" aria-label={`${g.label} models`}>
-                      {g.models.map((m) => (
-                        <li key={m.id}>
-                          <button type="button" role="radio" aria-checked={model === m.id ? 'true' : 'false'} class="chat-settings-row" disabled={picking.model !== undefined} onClick={() => change('model', m.id)}>
-                            <span>{m.label}</span>
-                            {model === m.id ? <span class="chat-settings-check" aria-hidden="true">✓</span> : null}
-                          </button>
-                        </li>
+                {effortState.efforts.length > 0 ? (
+                  <>
+                    <h3 class="chat-settings-label">Effort</h3>
+                    <div class="chat-settings-efforts" role="radiogroup" aria-label="Effort">
+                      {effortState.efforts.map((ef) => (
+                        <button
+                          key={ef}
+                          type="button"
+                          role="radio"
+                          aria-checked={effortState.value === ef ? 'true' : 'false'}
+                          class={`chat-btn chat-settings-effort-btn${effortState.value === ef ? ' is-on' : ''}`}
+                          disabled={picking.effort !== undefined}
+                          onClick={() =>
+                            selectModel({
+                              agent: activeAgent,
+                              account: activeAccount,
+                              model: model || activeInst?.models?.find((m) => m.isDefault)?.id || '',
+                              effort: ef,
+                            })
+                          }
+                        >
+                          {effortLabel(ef)}
+                        </button>
                       ))}
-                    </ul>
+                    </div>
+                  </>
+                ) : null}
+                <h3 class="chat-settings-label">Model</h3>
+                {instances.map((inst) => (
+                  <section key={inst.key} class="chat-settings-group" data-provider={inst.provider}>
+                    <h4 class="chat-settings-provider">
+                      <ProviderMark provider={inst.provider} size={15} />
+                      <span>{inst.label}</span>
+                      {inst.ready === false && inst.reason ? <span class="chat-meta"> · {inst.reason}</span> : null}
+                    </h4>
+                    {inst.models.length > 0 ? (
+                      <ul class="chat-settings-list" role="radiogroup" aria-label={`${inst.label} models`}>
+                        {inst.models.map((m) => {
+                          const isCur = activeInst?.key === inst.key && (model === m.id || ((!model || model === 'default') && m.isDefault))
+                          return (
+                            <li key={m.id}>
+                              <button
+                                type="button"
+                                role="radio"
+                                aria-checked={isCur ? 'true' : 'false'}
+                                class="chat-settings-row"
+                                disabled={inst.ready === false || picking.model !== undefined}
+                                onClick={() => {
+                                  const nextEff = m.efforts?.length
+                                    ? effort && m.efforts.includes(effort)
+                                      ? effort
+                                      : m.defaultEffort || m.efforts[0]
+                                    : ''
+                                  selectModel({ agent: inst.driver, account: inst.account, model: m.id, effort: nextEff })
+                                }}
+                              >
+                                <span>{m.label}</span>
+                                {isCur ? <span class="chat-settings-check" aria-hidden="true">✓</span> : null}
+                              </button>
+                            </li>
+                          )
+                        })}
+                      </ul>
+                    ) : (
+                      <p class="chat-meta">{inst.ready === false && inst.reason ? inst.reason : 'No models reported yet.'}</p>
+                    )}
                   </section>
                 ))}
                 {modePicker ? (

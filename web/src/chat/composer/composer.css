@@ -711,3 +711,292 @@
 .chat .chat-attach-thumb[hidden] {
   display: none;
 }
+
+/* Unified ModelPicker popover (T3 item 5) */
+.chat-mp-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.chat-mp-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  max-width: 17rem;
+  padding: 0.25rem 0.5rem;
+  border: 1px solid transparent;
+  border-radius: 0.5rem;
+  background: transparent;
+  color: var(--chat-text, #f2f2f7);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 160ms, border-color 160ms;
+}
+
+.chat-mp-pill:hover:not(:disabled),
+.chat-mp-pill[aria-expanded='true'] {
+  background-color: color-mix(in srgb, var(--color-text-hi, #f2f2f7) 8%, transparent);
+  border-color: var(--chat-hairline, rgb(255 255 255 / 0.12));
+}
+
+.chat-mp-pill:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.chat-mp-pill-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-mp-pill-effort {
+  color: var(--chat-text-muted, #9a9aa6);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.chat-mp-switch-badge {
+  color: var(--color-accent, #ff9447);
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.chat-mp-popover {
+  position: absolute;
+  left: 0;
+  z-index: 60;
+  display: flex;
+  width: min(28rem, calc(100vw - 2rem));
+  max-height: 22rem;
+  border: 1px solid color-mix(in srgb, var(--color-text-hi, #f2f2f7) 14%, transparent);
+  border-radius: 14px;
+  background: var(--color-surface-pop, #1c1c21);
+  color: var(--chat-text, #f2f2f7);
+  box-shadow: 0 14px 40px rgb(0 0 0 / 0.55);
+  overflow: hidden;
+}
+
+.chat-mp-popover-top {
+  bottom: calc(100% + 0.5rem);
+}
+
+.chat-mp-popover-bottom {
+  top: calc(100% + 0.4rem);
+}
+
+.chat-mp-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  padding: 0.45rem 0.35rem;
+  border-right: 1px solid color-mix(in srgb, var(--color-text-hi, #f2f2f7) 10%, transparent);
+  background: color-mix(in srgb, var(--color-text-hi, #f2f2f7) 3%, transparent);
+  flex-shrink: 0;
+  overflow-y: auto;
+}
+
+.chat-mp-rail-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.15rem;
+  min-width: 3.5rem;
+  padding: 0.4rem 0.3rem;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--chat-text-muted, #9a9aa6);
+  font: inherit;
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.chat-mp-rail-btn:hover {
+  background: color-mix(in srgb, var(--color-text-hi, #f2f2f7) 7%, transparent);
+  color: var(--chat-text, #f2f2f7);
+}
+
+.chat-mp-rail-btn.is-selected {
+  background: color-mix(in srgb, var(--color-text-hi, #f2f2f7) 12%, transparent);
+  border-color: color-mix(in srgb, var(--color-text-hi, #f2f2f7) 16%, transparent);
+  color: var(--chat-text, #f2f2f7);
+}
+
+.chat-mp-rail-btn.is-unready {
+  opacity: 0.5;
+}
+
+.chat-mp-rail-name {
+  max-width: 3.5rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-mp-main {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+
+.chat-mp-search-wrap {
+  padding: 0.45rem 0.55rem;
+  border-bottom: 1px solid color-mix(in srgb, var(--color-text-hi, #f2f2f7) 10%, transparent);
+}
+
+.chat-mp-search {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0.32rem 0.55rem;
+  border: 1px solid color-mix(in srgb, var(--color-text-hi, #f2f2f7) 12%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--color-text-hi, #f2f2f7) 5%, transparent);
+  color: inherit;
+  font: inherit;
+  font-size: 12.5px;
+}
+
+.chat-mp-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.chat-mp-list {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 0.35rem;
+}
+
+.chat-mp-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.35rem;
+  padding: 0.25rem 0.45rem;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--chat-text-muted, #9a9aa6);
+}
+
+.chat-mp-status {
+  font-weight: 400;
+  opacity: 0.85;
+}
+
+.chat-mp-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  width: 100%;
+  padding: 0.4rem 0.5rem;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.chat-mp-row:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-text-hi, #f2f2f7) 8%, transparent);
+}
+
+.chat-mp-row.is-active {
+  background: color-mix(in srgb, var(--color-accent, #ff9447) 16%, transparent);
+  color: var(--chat-text, #f2f2f7);
+  font-weight: 500;
+}
+
+.chat-mp-row:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.chat-mp-row-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-mp-efforts {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  width: 6.75rem;
+  flex-shrink: 0;
+  padding: 0.35rem;
+  border-left: 1px solid color-mix(in srgb, var(--color-text-hi, #f2f2f7) 10%, transparent);
+  overflow-y: auto;
+}
+
+.chat-mp-efforts-head {
+  padding: 0.2rem 0.4rem;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--chat-text-muted, #9a9aa6);
+}
+
+.chat-mp-effort-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.35rem 0.45rem;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.chat-mp-effort-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-text-hi, #f2f2f7) 8%, transparent);
+}
+
+.chat-mp-effort-btn.is-active {
+  background: color-mix(in srgb, var(--color-accent, #ff9447) 16%, transparent);
+  font-weight: 500;
+}
+
+.chat-mp-check {
+  color: var(--color-accent, #ff9447);
+  flex-shrink: 0;
+}
+
+.chat-mp-empty {
+  margin: 0.5rem 0.45rem;
+  font-size: 12px;
+  color: var(--chat-text-muted, #9a9aa6);
+}
+
+.chat-settings-efforts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-bottom: 0.75rem;
+}
+
+.chat-settings-effort-btn.is-on {
+  border-color: var(--color-accent, #ff9447);
+  background: color-mix(in srgb, var(--color-accent, #ff9447) 18%, transparent);
+}
+
+.chat-new-model {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0.75rem 0 0;
+}

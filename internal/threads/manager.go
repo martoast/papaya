@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"math/rand/v2"
+	"strings"
 	"sync"
 	"time"
 
@@ -250,6 +251,7 @@ type ThreadSpec struct {
 	Agent    string // agent kind; an adapter must exist for it
 	Account  string // optional: the agent's own account (config directory)
 	Model    string // optional: the agent's default when empty
+	Effort   string // optional: model reasoning effort
 	PermMode string // empty means agent.ModeAuto
 }
 
@@ -462,10 +464,14 @@ func (m *Manager) CreateThread(ctx context.Context, caller agent.Caller, spec Th
 	if mode == agent.ModeFull && !caller.MayApprove(now) {
 		return agent.Thread{}, fmt.Errorf("%w: full access needs an approving device", ErrForbidden)
 	}
+	eff := strings.TrimSpace(spec.Effort)
+	if !validEffortToken(eff) {
+		return agent.Thread{}, fmt.Errorf("%w: unknown effort %q", ErrInvalid, eff)
+	}
 	t := agent.Thread{
 		ID: m.cfg.NewID("t"), Owner: caller.Login, Name: spec.Name, Title: spec.Title,
 		Machine: spec.Machine, SSHUser: spec.SSHUser, Cwd: spec.Cwd, Agent: spec.Agent,
-		Account: spec.Account, Model: spec.Model, PermMode: mode,
+		Account: spec.Account, Model: spec.Model, Effort: eff, PermMode: mode,
 		NativeSessionID: ad.NewSessionID(), Status: agent.ThreadIdle, CreatedAt: now, UpdatedAt: now,
 	}
 	if m.cfg.Machine != nil {

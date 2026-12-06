@@ -8,8 +8,10 @@
 // it (14.6). Used in a chat window (the sidebar's New) and on its own from
 // the + menu (live.js, a sheet with a grabber on small screens).
 
-import { useEffect, useReducer, useRef, useState } from 'preact/hooks'
-import { agentChoices, createThread, lastAgent, lastMachine, machineChoices, rememberAgent, rememberMachine, requestBody } from './newThread.js'
+import { useEffect, useMemo, useReducer, useRef, useState } from 'preact/hooks'
+import { createThread, lastMachine, lastModelSelection, machineChoices, rememberMachine, rememberModelSelection, requestBody } from './newThread.js'
+import { providerInstances } from '../composer/modelGroups.js'
+import { ModelPicker } from '../composer/ModelPicker.jsx'
 
 export const fetchHosts = async () => {
   const res = await fetch('/api/hosts', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
@@ -49,11 +51,12 @@ function useHosts(loadHosts) {
  * Starts a chat on machine. Resolves with {thread, body} or rejects with
  * {status, message, words} (newThread.js createThread).
  */
-export async function startOn(machine, { create = createThread, storage = globalThis.localStorage, agent = null } = {}) {
-  const body = requestBody(machine, agent)
+export async function startOn(machine, { create = createThread, storage = globalThis.localStorage, agent = null, selection = null } = {}) {
+  const chosen = selection || agent
+  const body = requestBody(machine, chosen)
   const thread = await create(body)
   rememberMachine(machine, storage)
-  if (agent?.key) rememberAgent(agent.key, storage)
+  if (selection) rememberModelSelection(selection, storage)
   return { thread, body }
 }
 
@@ -69,22 +72,35 @@ export async function fetchAccounts() {
   }
 }
 
-function useAgents(loadAccounts, storage) {
-  const [agents, setAgents] = useState(() => agentChoices([]))
-  const [agent, setAgent] = useState(() => agentChoices([])[0])
+function useAccounts(loadAccounts) {
+  const [accounts, setAccounts] = useState([])
   useEffect(() => {
     let live = true
-    loadAccounts().then((accounts) => {
-      if (!live) return
-      const choices = agentChoices(accounts)
-      setAgents(choices)
-      setAgent(lastAgent(choices, storage))
+    loadAccounts().then((list) => {
+      if (live) setAccounts(Array.isArray(list) ? list : [])
     })
     return () => {
       live = false
     }
   }, [])
-  return { agents, agent, setAgent }
+  return accounts
+}
+
+function useSocketCaps(socket) {
+  const read = () => {
+    const raw = socket?.capabilities?.() ?? {}
+    return {
+      models: socket?.models?.() ?? [],
+      providers: Array.isArray(raw.providers) ? raw.providers : null,
+    }
+  }
+  const [caps, setCaps] = useState(read)
+  useEffect(() => {
+    if (!socket?.watchCapabilities) return
+    setCaps(read())
+    return socket.watchCapabilities(() => setCaps(read()))
+  }, [socket])
+  return caps
 }
 
 /**
@@ -99,7 +115,26 @@ export function NewThread({ store, socket = null, onClose, onCreated = () => {},
   const { hosts, done } = useHosts(loadHosts)
   const connected = useSocketOpen(socket)
   const choices = done ? machineChoices(shell, hosts, lastMachine(storage)) : []
-  const { agents, agent, setAgent } = useAgents(loadAccounts, storage)
+  const accounts = useAccounts(loadAccounts)
+  const caps = useSocketCaps(socket)
+  const previewMachine = choices.find((m) => !m.reason)?.name || lastMachine(storage) || ''
+  const instances = useMemo(
+    () =>
+      providerInstances({
+        providers: caps.providers,
+        accounts,
+        machine: previewMachine,
+        fallbackModels: caps.models,
+      }),
+    [caps.providers, caps.models, accounts, previewMachine],
+  )
+  const manualPick = useRef(false)
+  const [selection, setSelection] = useState(() => lastModelSelection(instances, storage))
+  useEffect(() => {
+    if (!manualPick.current) {
+      setSelection(lastModelSelection(instances, storage))
+    }
+  }, [instances])
   const [busy, setBusy] = useState('')
   const [refusal, setRefusal] = useState(initialRefusal) // {words, machine, notReady} or null
 
@@ -128,7 +163,7 @@ export function NewThread({ store, socket = null, onClose, onCreated = () => {},
     setBusy(machine)
     setRefusal(null)
     try {
-      const { thread, body } = await startOn(machine, { create, storage, agent })
+      const { thread, body } = await startOn(machine, { create, storage, selection })
       onCreated(thread, body)
     } catch (err) {
       setRefusal({ words: err?.words || 'The chat could not be started.', machine, notReady: err?.code === 'machine_not_ready' })
@@ -146,16 +181,26 @@ export function NewThread({ store, socket = null, onClose, onCreated = () => {},
           Close
         </button>
       </div>
-      {agents.length > 1 ? (
-        <div class="chat-new-agents" role="radiogroup" aria-label="Agent">
-          {agents.map((a) => (
-            <button key={a.key} type="button" role="radio" aria-checked={a.key === agent.key ? 'true' : 'false'}
-              class={`chat-btn chat-new-agent${a.key === agent.key ? ' is-on' : ''}`} disabled={!!busy} onClick={() => setAgent(a)}>
-              {a.label}
-            </button>
-          ))}
-        </div>
-      ) : null}
+      <div class="chat-new-model">
+        <span class="chat-meta">Model</span>
+        <ModelPicker
+          instances={instances}
+          agent={selection.agent}
+          account={selection.account}
+          model={selection.model}
+          effort={selection.effort}
+          disabled={!!busy}
+          placement="bottom"
+          onOpen={() => {
+            fetch('/api/chat/providers/refresh', { method: 'POST', credentials: 'same-origin' }).catch(() => {})
+          }}
+          onSelect={(sel) => {
+            manualPick.current = true
+            setSelection(sel)
+            rememberModelSelection(sel, storage)
+          }}
+        />
+      </div>
       {!choices.length ? (
         <p class="chat-muted" role="status">
           {!connected && !shell.length ? 'Not connected to Papaya yet. The machines appear when it connects.' : 'Loading machines…'}

@@ -242,49 +242,182 @@ func parseGeminiProbeModels(raw json.RawMessage) []runner.ProbeModel {
 		}
 	}
 
-	var out []runner.ProbeModel
+	var rawModels []geminiRawModel
+	currentID := sess.Models.CurrentModelID
 	for _, m := range sess.Models.AvailableModels {
 		id := runner.ProbeWord(m.ModelID, runner.ProbeMaxIDLen)
-		if id == "" || len(out) >= runner.ProbeMaxModels {
+		if id == "" {
 			continue
 		}
-		lbl := runner.ProbeText(m.Name, runner.ProbeMaxIDLen)
-		if lbl == "" {
-			lbl = id
-		}
-		out = append(out, runner.ProbeModel{
-			ID:            id,
-			Label:         lbl,
-			IsDefault:     sess.Models.CurrentModelID != "" && m.ModelID == sess.Models.CurrentModelID,
-			Efforts:       append([]string(nil), efforts...),
-			DefaultEffort: defaultEffort,
+		rawModels = append(rawModels, geminiRawModel{
+			id:   id,
+			name: runner.ProbeText(m.Name, runner.ProbeMaxIDLen),
 		})
 	}
 
 	// Fallback to configOptions[model] if availableModels was empty.
-	if len(out) == 0 {
+	if len(rawModels) == 0 {
 		for _, co := range sess.ConfigOptions {
 			if co.ID == "model" || co.Category == "model" {
+				if currentID == "" {
+					currentID = co.CurrentValue
+				}
 				for _, o := range co.Options {
 					id := runner.ProbeWord(o.Value, runner.ProbeMaxIDLen)
-					if id == "" || len(out) >= runner.ProbeMaxModels {
+					if id == "" {
 						continue
 					}
-					lbl := runner.ProbeText(o.Name, runner.ProbeMaxIDLen)
-					if lbl == "" {
-						lbl = id
-					}
-					out = append(out, runner.ProbeModel{
-						ID:            id,
-						Label:         lbl,
-						IsDefault:     co.CurrentValue != "" && o.Value == co.CurrentValue,
-						Efforts:       append([]string(nil), efforts...),
-						DefaultEffort: defaultEffort,
+					rawModels = append(rawModels, geminiRawModel{
+						id:   id,
+						name: runner.ProbeText(o.Name, runner.ProbeMaxIDLen),
 					})
 				}
 				break
 			}
 		}
+	}
+
+	return foldGeminiModels(rawModels, currentID, efforts, defaultEffort)
+}
+
+type geminiRawModel struct {
+	id   string
+	name string
+}
+
+var geminiEffortOrder = []string{"minimal", "low", "medium", "high", "xhigh", "max"}
+
+func splitGeminiEffortSuffix(id, name string) (base, effort, baseLabel string, hasLabelSuffix bool, ok bool) {
+	lowID := strings.ToLower(id)
+	for _, ef := range geminiEffortOrder {
+		suf := "-" + ef
+		if strings.HasSuffix(lowID, suf) && len(id) > len(suf) {
+			b := id[:len(id)-len(suf)]
+			lbl := strings.TrimSpace(name)
+			lowLbl := strings.ToLower(lbl)
+			paren := " (" + ef + ")"
+			if strings.HasSuffix(lowLbl, paren) {
+				lbl = strings.TrimSpace(lbl[:len(lbl)-len(paren)])
+				hasLabelSuffix = true
+			}
+			return b, ef, lbl, hasLabelSuffix, true
+		}
+	}
+	return id, "", name, false, false
+}
+
+func foldGeminiModels(raw []geminiRawModel, currentID string, fallbackEfforts []string, fallbackDefaultEffort string) []runner.ProbeModel {
+	type variant struct {
+		id             string
+		name           string
+		effort         string
+		baseLabel      string
+		hasLabelSuffix bool
+	}
+	type group struct {
+		base     string
+		variants []variant
+	}
+	groups := map[string]*group{}
+	type item struct {
+		folded bool
+		base   string
+		raw    geminiRawModel
+	}
+	var order []item
+	for _, m := range raw {
+		base, ef, baseLbl, hasLblSuf, ok := splitGeminiEffortSuffix(m.id, m.name)
+		if ok {
+			g, exists := groups[base]
+			if !exists {
+				g = &group{base: base}
+				groups[base] = g
+				order = append(order, item{folded: true, base: base})
+			}
+			g.variants = append(g.variants, variant{
+				id:             m.id,
+				name:           m.name,
+				effort:         ef,
+				baseLabel:      baseLbl,
+				hasLabelSuffix: hasLblSuf,
+			})
+		} else {
+			order = append(order, item{folded: false, raw: m})
+		}
+	}
+
+	var out []runner.ProbeModel
+	for _, it := range order {
+		if len(out) >= runner.ProbeMaxModels {
+			break
+		}
+		if !it.folded {
+			lbl := it.raw.name
+			if lbl == "" {
+				lbl = it.raw.id
+			}
+			out = append(out, runner.ProbeModel{
+				ID:            it.raw.id,
+				Label:         lbl,
+				IsDefault:     currentID != "" && it.raw.id == currentID,
+				Efforts:       append([]string(nil), fallbackEfforts...),
+				DefaultEffort: fallbackDefaultEffort,
+			})
+			continue
+		}
+		g := groups[it.base]
+		if len(g.variants) == 1 && !g.variants[0].hasLabelSuffix {
+			v := g.variants[0]
+			lbl := v.name
+			if lbl == "" {
+				lbl = v.id
+			}
+			out = append(out, runner.ProbeModel{
+				ID:            v.id,
+				Label:         lbl,
+				IsDefault:     currentID != "" && v.id == currentID,
+				Efforts:       append([]string(nil), fallbackEfforts...),
+				DefaultEffort: fallbackDefaultEffort,
+			})
+			continue
+		}
+		present := map[string]bool{}
+		var lbl string
+		var isDef bool
+		var defEff string
+		for _, v := range g.variants {
+			present[v.effort] = true
+			if lbl == "" && v.baseLabel != "" {
+				lbl = v.baseLabel
+			}
+			if currentID != "" && v.id == currentID {
+				isDef = true
+				defEff = v.effort
+			}
+		}
+		if lbl == "" {
+			lbl = g.base
+		}
+		var effs []string
+		for _, ef := range geminiEffortOrder {
+			if present[ef] && len(effs) < runner.ProbeMaxEfforts {
+				effs = append(effs, ef)
+			}
+		}
+		if defEff == "" {
+			if present["medium"] {
+				defEff = "medium"
+			} else if len(effs) > 0 {
+				defEff = effs[0]
+			}
+		}
+		out = append(out, runner.ProbeModel{
+			ID:            g.base,
+			Label:         lbl,
+			IsDefault:     isDef,
+			Efforts:       effs,
+			DefaultEffort: defEff,
+		})
 	}
 	return out
 }
