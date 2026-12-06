@@ -143,7 +143,7 @@ function SwitchPending({ thread }) {
   const to = { agent: thread.switchAgent, model: thread.switchModel }
   return (
     <li class="chat-row chat-switch-pending" data-provider={providerOf(to.agent)} role="status">
-      <div class="chat-divider" role="separator">
+      <div class="chat-divider">
         <span>
           <ProviderMark provider={providerOf(to.agent)} size={12} /> Continues with {agentName(to)} on your next message
         </span>

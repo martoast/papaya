@@ -509,7 +509,8 @@ function Handoff({ entry }) {
   const runs = p.fromRun && p.toRun ? (p.fromRun === p.toRun ? `turn ${p.fromRun}` : `turns ${p.fromRun}–${p.toRun}`) : ''
   return (
     <div class="chat-handoff" data-status={entry.status}>
-      <div class="chat-divider" role="separator">
+      {/* Not role=separator: a separator's content is presentational, so the toggle would be lost to assistive tech. */}
+      <div class="chat-divider">
         <Toggle open={open} onToggle={() => setOpen(!open)} class="chat-handoff-line">
           <span>
             {failed ? 'Handoff failed' : pending ? 'Handing over' : 'Context handoff'} · {fromWords} → {to}
