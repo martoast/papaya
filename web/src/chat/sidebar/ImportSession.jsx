@@ -79,6 +79,7 @@ export function ImportSession({
         agent: sess.agent,
         sessionId: sess.id,
         cwd: sess.cwd || '',
+        configDir: sess.configDir || '',
         name: chatName.trim() || tab?.name || '',
         account, // '' keeps the machine's own sign-in
         stopTab,
@@ -240,11 +241,14 @@ export function ImportSession({
                     <span class="chat-meta">{relativeAge(s.updatedAt)}</span>
                   </span>
                   <span class="imp-row-sub">
-                    <span class="chat-meta imp-cwd">{s.cwd || ''}</span>
+                    <span class="chat-meta imp-cwd">
+                      {s.cwd || ''}
+                      {s.configDir ? ` · ${s.configDir.split('/').pop()}` : ''}
+                    </span>
                     {s.alreadyImported ? (
                       <span class="imp-tag imp-tag-done">Imported · Open</span>
                     ) : s.live ? (
-                      <span class="imp-tag imp-tag-live">Live{s.tmuxSession ? ` · ${s.tmuxSession}` : ''}</span>
+                      <span class="imp-tag imp-tag-live">Live{s.tabName || s.tmuxSession ? ` · ${s.tabName || s.tmuxSession}` : ''}</span>
                     ) : null}
                   </span>
                 </button>

@@ -155,6 +155,10 @@ type Thread struct {
 	// chat per person that runs the others. Set when it is created, never
 	// changed.
 	Conductor bool `json:"conductor,omitempty"`
+	// ConfigDir is an optional non-default CLI config dir (e.g. a Claude
+	// profile dir like /home/hp/.claude-profiles/account2) preserved on
+	// imported sessions so --resume finds the transcript even with a hub account.
+	ConfigDir string `json:"configDir,omitempty"`
 
 	Status           ThreadStatus `json:"status"`
 	Phase            string       `json:"phase,omitempty"`

@@ -110,14 +110,17 @@ func (s *Server) scanNativeSessions(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Index open Papaya terminal tabs on this machine by tmux session name.
+	// Index open Papaya terminal tabs on this machine by tmux session name
+	// (Papaya names tmux sessions "papaya-<name>", and also match plain "<name>").
 	type tabRef struct{ id, name string }
 	tabsByTmux := make(map[string]tabRef)
 	if s.hub != nil {
 		for _, ts := range s.hub.List(sc.user) {
 			if strings.EqualFold(ts.Host, canon) || strings.EqualFold(ts.Host, machine) {
 				if name := ts.Name(); name != "" {
-					tabsByTmux[name] = tabRef{id: ts.ID, name: name}
+					ref := tabRef{id: ts.ID, name: name}
+					tabsByTmux[strings.ToLower(name)] = ref
+					tabsByTmux[strings.ToLower("papaya-"+name)] = ref
 				}
 			}
 		}
@@ -131,7 +134,11 @@ func (s *Server) scanNativeSessions(w http.ResponseWriter, r *http.Request) {
 			v.ThreadID = tid
 		}
 		if ns.TmuxSession != "" {
-			if tr, found := tabsByTmux[ns.TmuxSession]; found {
+			low := strings.ToLower(ns.TmuxSession)
+			if tr, found := tabsByTmux[low]; found {
+				v.TabID = tr.id
+				v.TabName = tr.name
+			} else if tr, found := tabsByTmux[strings.TrimPrefix(low, "papaya-")]; found {
 				v.TabID = tr.id
 				v.TabName = tr.name
 			}
@@ -149,6 +156,7 @@ type importSessionRequest struct {
 	Agent     string `json:"agent"`
 	SessionID string `json:"sessionId"`
 	Cwd       string `json:"cwd"`
+	ConfigDir string `json:"configDir"`
 	Name      string `json:"name"`
 	Account   string `json:"account"` // "" => machine's own sign-in (agent.AccountMachine); or "hub:<id>"
 	StopTab   bool   `json:"stopTab"` // cleanly stop live terminal agent before importing
@@ -181,6 +189,7 @@ func (s *Server) importNativeSession(w http.ResponseWriter, r *http.Request) {
 	req.Agent = strings.TrimSpace(req.Agent)
 	req.SessionID = strings.TrimSpace(req.SessionID)
 	req.Cwd = strings.TrimSpace(req.Cwd)
+	req.ConfigDir = strings.TrimSpace(req.ConfigDir)
 	req.Name = strings.TrimSpace(req.Name)
 	req.Account = strings.TrimSpace(req.Account)
 
@@ -194,6 +203,10 @@ func (s *Server) importNativeSession(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Cwd != "" && !path.IsAbs(req.Cwd) {
 		writeError(w, http.StatusBadRequest, "cwd must be an absolute path")
+		return
+	}
+	if req.ConfigDir != "" && (!path.IsAbs(req.ConfigDir) || strings.ContainsAny(req.ConfigDir, "\x00\r\n")) {
+		writeError(w, http.StatusBadRequest, "configDir must be an absolute path")
 		return
 	}
 	if len(req.Name) > 64 || strings.ContainsAny(req.Name, "\x00\r\n") {
@@ -274,6 +287,7 @@ func (s *Server) importNativeSession(w http.ResponseWriter, r *http.Request) {
 		Cwd:             cwd,
 		Agent:           req.Agent,
 		Account:         account,
+		ConfigDir:       cmp.Or(req.ConfigDir, tr.Session.ConfigDir),
 		PermMode:        agent.ModeAuto,
 		NativeSessionID: req.SessionID,
 		NativeOpened:    true,

@@ -684,6 +684,7 @@ var handoffColumns = []struct{ table, column, ddl string }{
 	{"runs", "effort", "TEXT NOT NULL DEFAULT ''"},
 	{"runs", "handoff_item_id", "TEXT NOT NULL DEFAULT ''"},
 	{"threads", "conductor", "INTEGER NOT NULL DEFAULT 0"},
+	{"threads", "config_dir", "TEXT NOT NULL DEFAULT ''"},
 }
 
 // conductorSchema: at most one live Conductor per person, and the
@@ -866,7 +867,7 @@ func (s *SQLite) CreateThread(ctx context.Context, t agent.Thread) error {
 			pinned_at, settled_at, archived_at, created_at, updated_at,
 			machine_name, runner_proc, active_run_started_at, last_run_status, last_run_ended_at,
 			attention_kind, attention_text, deleting_at,
-			natives, switch_agent, switch_account, switch_model, switch_effort, conductor
+			natives, switch_agent, switch_account, switch_model, switch_effort, conductor, config_dir
 		) VALUES (
 			?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?, ?, ?, ?, ?,
@@ -877,7 +878,7 @@ func (s *SQLite) CreateThread(ctx context.Context, t agent.Thread) error {
 			?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?,
-			?, ?, ?, ?
+			?, ?, ?, ?, ?
 		)`,
 		t.ID, t.Owner, t.Name, t.Title, t.Machine, t.SSHUser, t.Cwd, t.WorktreePath, t.Branch,
 		t.Agent, t.Account, t.Model, t.Effort, t.PermMode, t.Access,
@@ -888,7 +889,7 @@ func (s *SQLite) CreateThread(ctx context.Context, t agent.Thread) error {
 		t.PinnedAt, t.SettledAt, t.ArchivedAt, t.CreatedAt, t.UpdatedAt,
 		t.MachineName, t.RunnerProc, t.ActiveRunStartedAt, string(t.LastRunStatus), t.LastRunEndedAt,
 		t.Attention.Kind, t.Attention.Text, t.DeletingAt,
-		string(t.Natives), t.SwitchAgent, t.SwitchAccount, t.SwitchModel, t.SwitchEffort, boolToInt(t.Conductor),
+		string(t.Natives), t.SwitchAgent, t.SwitchAccount, t.SwitchModel, t.SwitchEffort, boolToInt(t.Conductor), t.ConfigDir,
 	)
 	if isConstraintErr(err) {
 		return ErrConflict
@@ -906,7 +907,7 @@ const threadCols = `
 	pinned_at, settled_at, archived_at, created_at, updated_at,
 	machine_name, runner_proc, active_run_started_at, last_run_status, last_run_ended_at,
 	attention_kind, attention_text, deleting_at,
-	natives, switch_agent, switch_account, switch_model, switch_effort, conductor`
+	natives, switch_agent, switch_account, switch_model, switch_effort, conductor, config_dir`
 
 type rowScanner interface {
 	Scan(dest ...any) error
@@ -926,7 +927,7 @@ func scanThread(r rowScanner) (agent.Thread, error) {
 		&t.PinnedAt, &t.SettledAt, &t.ArchivedAt, &t.CreatedAt, &t.UpdatedAt,
 		&t.MachineName, &t.RunnerProc, &t.ActiveRunStartedAt, &lastRunStatus, &t.LastRunEndedAt,
 		&t.Attention.Kind, &t.Attention.Text, &t.DeletingAt,
-		&natives, &t.SwitchAgent, &t.SwitchAccount, &t.SwitchModel, &t.SwitchEffort, &conductor,
+		&natives, &t.SwitchAgent, &t.SwitchAccount, &t.SwitchModel, &t.SwitchEffort, &conductor, &t.ConfigDir,
 	)
 	if err != nil {
 		return agent.Thread{}, err

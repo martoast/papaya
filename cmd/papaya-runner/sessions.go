@@ -54,17 +54,18 @@ func cmdScanSessions(args []string, stdout io.Writer) error {
 	})
 }
 
-// cmdReadSession implements `papaya-runner read-session [--max-items N] <claude|codex|gemini> <sessionId>`.
+// cmdReadSession implements `papaya-runner read-session [--max-items N] [--config-dir DIR] <claude|codex|gemini> <sessionId>`.
 func cmdReadSession(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("read-session", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	maxItems := fs.Int("max-items", defaultMaxItems, "max history items to return")
+	configDir := fs.String("config-dir", "", "optional CLAUDE_CONFIG_DIR profile path")
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("read-session: %w", err)
 	}
 	rest := fs.Args()
 	if len(rest) != 2 {
-		return errors.New("read-session: usage: papaya-runner read-session [--max-items N] <claude|codex|gemini> <sessionId>")
+		return errors.New("read-session: usage: papaya-runner read-session [--max-items N] [--config-dir DIR] <claude|codex|gemini> <sessionId>")
 	}
 	agentKind := strings.TrimSpace(rest[0])
 	sessionID := strings.TrimSpace(rest[1])
@@ -78,7 +79,7 @@ func cmdReadSession(args []string, stdout io.Writer) error {
 	if err != nil || home == "" {
 		return errors.New("read-session: cannot determine home directory")
 	}
-	tr, err := readNativeTranscript(home, agentKind, sessionID, *maxItems, detectLiveProcs())
+	tr, err := readNativeTranscript(home, agentKind, sessionID, strings.TrimSpace(*configDir), *maxItems, detectLiveProcs())
 	if err != nil {
 		return fmt.Errorf("read-session: %w", err)
 	}
@@ -123,6 +124,7 @@ type liveProc struct {
 	Agent       string
 	Cmdline     string
 	Cwd         string
+	ConfigDir   string
 	OpenFiles   []string
 	TmuxSession string
 	TmuxPane    string
@@ -136,8 +138,20 @@ type tmuxPaneInfo struct {
 	Command string
 }
 
+func tmuxBin() string {
+	if p, err := exec.LookPath("tmux"); err == nil {
+		return p
+	}
+	for _, cand := range []string{"/usr/bin/tmux", "/usr/local/bin/tmux", "/opt/homebrew/bin/tmux"} {
+		if _, err := os.Stat(cand); err == nil {
+			return cand
+		}
+	}
+	return "tmux"
+}
+
 func listTmuxPanes() []tmuxPaneInfo {
-	out, err := exec.Command("tmux", "list-panes", "-a", "-F", "#{session_name}\t#{pane_id}\t#{pane_pid}\t#{pane_current_path}\t#{pane_current_command}").Output()
+	out, err := exec.Command(tmuxBin(), "list-panes", "-a", "-F", "#{session_name}\t#{pane_id}\t#{pane_pid}\t#{pane_current_path}\t#{pane_current_command}").Output()
 	if err != nil {
 		return nil
 	}
@@ -157,6 +171,21 @@ func listTmuxPanes() []tmuxPaneInfo {
 		})
 	}
 	return panes
+}
+
+func readLinuxProcEnv(pid int) (configDir, tmuxPane string) {
+	b, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid))
+	if err != nil || len(b) == 0 {
+		return "", ""
+	}
+	for _, entry := range strings.Split(string(b), "\x00") {
+		if v, ok := strings.CutPrefix(entry, "CLAUDE_CONFIG_DIR="); ok {
+			configDir = filepath.Clean(strings.TrimSpace(v))
+		} else if v, ok := strings.CutPrefix(entry, "TMUX_PANE="); ok {
+			tmuxPane = strings.TrimSpace(v)
+		}
+	}
+	return configDir, tmuxPane
 }
 
 func classifyAgentCmd(cmdline string) string {
@@ -185,9 +214,13 @@ func classifyAgentCmd(cmdline string) string {
 func detectLiveProcs() []liveProc {
 	panes := listTmuxPanes()
 	paneByPID := make(map[int]tmuxPaneInfo, len(panes))
+	paneByID := make(map[string]tmuxPaneInfo, len(panes))
 	for _, p := range panes {
 		if p.PID > 0 {
 			paneByPID[p.PID] = p
+		}
+		if p.PaneID != "" {
+			paneByID[p.PaneID] = p
 		}
 	}
 	var out []liveProc
@@ -222,6 +255,7 @@ func detectLiveProcs() []liveProc {
 				continue
 			}
 			cwd, _ := os.Readlink(filepath.Join("/proc", e.Name(), "cwd"))
+			cfgDir, envPane := readLinuxProcEnv(pid)
 			var fds []string
 			if fdEntries, err := os.ReadDir(filepath.Join("/proc", e.Name(), "fd")); err == nil {
 				for _, fde := range fdEntries {
@@ -232,16 +266,27 @@ func detectLiveProcs() []liveProc {
 					}
 				}
 			}
-			lp := liveProc{PID: pid, Agent: agentKind, Cmdline: cmdline, Cwd: cwd, OpenFiles: fds}
-			// Walk PPID chain up to 4 levels to find owning tmux pane.
-			cur := pid
-			for depth := 0; depth < 5 && cur > 1; depth++ {
-				if p, ok := paneByPID[cur]; ok {
+			lp := liveProc{PID: pid, Agent: agentKind, Cmdline: cmdline, Cwd: cwd, ConfigDir: cfgDir, OpenFiles: fds}
+			// 1. Direct TMUX_PANE match from process environment (exact, regardless of tree depth).
+			if envPane != "" {
+				if p, ok := paneByID[envPane]; ok {
 					lp.TmuxSession = p.Session
 					lp.TmuxPane = p.PaneID
-					break
 				}
-				cur = linuxPPID(cur)
+			}
+			// 2. Fallback: walk PPID chain up to 16 levels to find owning tmux pane.
+			if lp.TmuxSession == "" {
+				cur := pid
+				seen := make(map[int]bool, 16)
+				for depth := 0; depth < 16 && cur > 1 && !seen[cur]; depth++ {
+					seen[cur] = true
+					if p, ok := paneByPID[cur]; ok {
+						lp.TmuxSession = p.Session
+						lp.TmuxPane = p.PaneID
+						break
+					}
+					cur = linuxPPID(cur)
+				}
 			}
 			out = append(out, lp)
 		}
@@ -315,7 +360,13 @@ func linuxPPID(pid int) int {
 	return ppid
 }
 
-func matchLiveSession(sess runner.NativeSession, filePath string, procs []liveProc, newestInCwd bool) (bool, int, string, string) {
+func matchLiveSession(sess runner.NativeSession, filePath string, procs []liveProc, newestInGroup bool) (bool, int, string, string) {
+	sameConfig := func(lp liveProc) bool {
+		if sess.Agent != "claude" {
+			return true
+		}
+		return filepath.Clean(lp.ConfigDir) == filepath.Clean(sess.ConfigDir) || (lp.ConfigDir == "" && sess.ConfigDir == "")
+	}
 	for _, lp := range procs {
 		if lp.Agent != sess.Agent {
 			continue
@@ -329,17 +380,31 @@ func matchLiveSession(sess runner.NativeSession, filePath string, procs []livePr
 			}
 		}
 	}
-	// Fallback: if a live process of the same agent is running in the same cwd
-	// and this is the most recently modified session for that agent+cwd.
-	if newestInCwd && sess.Cwd != "" {
+	// Fallback: if a live process of the same agent (+ configDir for Claude) is
+	// running in the same cwd and this is the most recently modified session for
+	// that (agent, configDir, cwd). Prefer a process inside a tmux tab!
+	if newestInGroup && sess.Cwd != "" {
 		cleanCwd := filepath.Clean(sess.Cwd)
-		for _, lp := range procs {
-			if lp.Agent != sess.Agent || lp.Cwd == "" {
+		var fallback *liveProc
+		for i := range procs {
+			lp := &procs[i]
+			if lp.Agent != sess.Agent || !sameConfig(*lp) {
 				continue
 			}
-			if filepath.Clean(lp.Cwd) == cleanCwd {
+			cwdMatch := lp.Cwd != "" && filepath.Clean(lp.Cwd) == cleanCwd
+			// For Gemini/Antigravity, agy logs don't record per-turn cwd, so match any live agy proc on newest session.
+			if !cwdMatch && sess.Agent != "gemini" {
+				continue
+			}
+			if lp.TmuxSession != "" {
 				return true, lp.PID, lp.TmuxSession, lp.TmuxPane
 			}
+			if fallback == nil {
+				fallback = lp
+			}
+		}
+		if fallback != nil {
+			return true, fallback.PID, fallback.TmuxSession, fallback.TmuxPane
 		}
 	}
 	return false, 0, "", ""
@@ -353,7 +418,7 @@ type scannedFile struct {
 func scanNativeSessions(home, agentFilter string, limit int, procs []liveProc) []runner.NativeSession {
 	var found []scannedFile
 	if agentFilter == "" || agentFilter == "claude" {
-		found = append(found, scanClaudeSessions(home)...)
+		found = append(found, scanClaudeSessions(home, procs)...)
 	}
 	if agentFilter == "" || agentFilter == "codex" {
 		found = append(found, scanCodexSessions(home)...)
@@ -364,15 +429,17 @@ func scanNativeSessions(home, agentFilter string, limit int, procs []liveProc) [
 	sort.Slice(found, func(i, j int) bool {
 		return found[i].session.UpdatedAt > found[j].session.UpdatedAt
 	})
-	// Mark newest session per (agent, cwd) for fallback live-process matching.
-	seenCwd := make(map[string]bool)
+	// Mark newest session per (agent, configDir, cwd) for fallback live-process matching.
+	seenGroup := make(map[string]bool)
 	out := make([]runner.NativeSession, 0, min(len(found), limit))
 	for _, f := range found {
-		key := f.session.Agent + "\x00" + filepath.Clean(f.session.Cwd)
-		newest := f.session.Cwd != "" && !seenCwd[key]
-		if f.session.Cwd != "" {
-			seenCwd[key] = true
+		cwdKey := filepath.Clean(f.session.Cwd)
+		if f.session.Agent == "gemini" {
+			cwdKey = "gemini"
 		}
+		key := f.session.Agent + "\x00" + f.session.ConfigDir + "\x00" + cwdKey
+		newest := (f.session.Cwd != "" || f.session.Agent == "gemini") && !seenGroup[key]
+		seenGroup[key] = true
 		live, pid, tmuxSess, tmuxPane := matchLiveSession(f.session, f.path, procs, newest)
 		f.session.Live = live
 		f.session.LivePID = pid
@@ -386,31 +453,71 @@ func scanNativeSessions(home, agentFilter string, limit int, procs []liveProc) [
 	return out
 }
 
-func scanClaudeSessions(home string) []scannedFile {
-	pattern := filepath.Join(home, ".claude", "projects", "*", "*.jsonl")
-	matches, _ := filepath.Glob(pattern)
+func claudeConfigDirs(home string, procs []liveProc) []string {
+	defaultDir := filepath.Clean(filepath.Join(home, ".claude"))
+	seen := map[string]bool{defaultDir: true}
+	// "" represents the default ~/.claude directory (so ConfigDir stays empty on default sessions).
+	dirs := []string{""}
+	// Add ~/.claude-profiles/* directories.
+	if profileMatches, err := filepath.Glob(filepath.Join(home, ".claude-profiles", "*")); err == nil {
+		for _, p := range profileMatches {
+			info, err := os.Stat(p)
+			if err != nil || !info.IsDir() {
+				continue
+			}
+			clean := filepath.Clean(p)
+			if !seen[clean] {
+				seen[clean] = true
+				dirs = append(dirs, clean)
+			}
+		}
+	}
+	// Add any live Claude process's CLAUDE_CONFIG_DIR.
+	for _, lp := range procs {
+		if lp.Agent != "claude" || lp.ConfigDir == "" {
+			continue
+		}
+		clean := filepath.Clean(lp.ConfigDir)
+		if !seen[clean] {
+			seen[clean] = true
+			dirs = append(dirs, clean)
+		}
+	}
+	return dirs
+}
+
+func scanClaudeSessions(home string, procs []liveProc) []scannedFile {
 	var out []scannedFile
-	for _, p := range matches {
-		base := filepath.Base(p)
-		if strings.HasPrefix(base, "agent-") {
-			continue
+	for _, cfgDir := range claudeConfigDirs(home, procs) {
+		root := filepath.Join(home, ".claude")
+		if cfgDir != "" {
+			root = cfgDir
 		}
-		info, err := os.Stat(p)
-		if err != nil || info.IsDir() || info.Size() == 0 {
-			continue
+		pattern := filepath.Join(root, "projects", "*", "*.jsonl")
+		matches, _ := filepath.Glob(pattern)
+		for _, p := range matches {
+			base := filepath.Base(p)
+			if strings.HasPrefix(base, "agent-") {
+				continue
+			}
+			info, err := os.Stat(p)
+			if err != nil || info.IsDir() || info.Size() == 0 {
+				continue
+			}
+			id := strings.TrimSuffix(base, ".jsonl")
+			if !validNativeSessionIDRe.MatchString(id) {
+				continue
+			}
+			s := runner.NativeSession{
+				ID:        id,
+				Agent:     "claude",
+				ConfigDir: cfgDir,
+				UpdatedAt: info.ModTime().UnixMilli(),
+				SizeBytes: info.Size(),
+			}
+			peekClaudeMeta(p, &s)
+			out = append(out, scannedFile{session: s, path: p})
 		}
-		id := strings.TrimSuffix(base, ".jsonl")
-		if !validNativeSessionIDRe.MatchString(id) {
-			continue
-		}
-		s := runner.NativeSession{
-			ID:        id,
-			Agent:     "claude",
-			UpdatedAt: info.ModTime().UnixMilli(),
-			SizeBytes: info.Size(),
-		}
-		peekClaudeMeta(p, &s)
-		out = append(out, scannedFile{session: s, path: p})
 	}
 	return out
 }
@@ -626,12 +733,23 @@ func peekGeminiMeta(path string, s *runner.NativeSession) {
 	}
 }
 
-func findNativeSessionFile(home, agentKind, sessionID string) (string, error) {
+func findNativeSessionFile(home, agentKind, sessionID, configDir string, procs []liveProc) (string, string, error) {
 	switch agentKind {
 	case "claude":
-		matches, _ := filepath.Glob(filepath.Join(home, ".claude", "projects", "*", sessionID+".jsonl"))
-		if len(matches) > 0 {
-			return matches[0], nil
+		var dirs []string
+		if configDir != "" {
+			dirs = append(dirs, filepath.Clean(configDir))
+		}
+		dirs = append(dirs, claudeConfigDirs(home, procs)...)
+		for _, cfg := range dirs {
+			root := filepath.Join(home, ".claude")
+			if cfg != "" {
+				root = cfg
+			}
+			matches, _ := filepath.Glob(filepath.Join(root, "projects", "*", sessionID+".jsonl"))
+			if len(matches) > 0 {
+				return matches[0], cfg, nil
+			}
 		}
 	case "codex":
 		var found string
@@ -653,21 +771,21 @@ func findNativeSessionFile(home, agentKind, sessionID string) (string, error) {
 			return nil
 		})
 		if found != "" {
-			return found, nil
+			return found, "", nil
 		}
 	case "gemini":
 		p := filepath.Join(home, ".gemini", "antigravity-cli", "brain", sessionID, ".system_generated", "logs", "transcript.jsonl")
 		if _, err := os.Stat(p); err == nil {
-			return p, nil
+			return p, "", nil
 		}
 	default:
-		return "", fmt.Errorf("unsupported agent %q", agentKind)
+		return "", "", fmt.Errorf("unsupported agent %q", agentKind)
 	}
-	return "", os.ErrNotExist
+	return "", "", os.ErrNotExist
 }
 
-func readNativeTranscript(home, agentKind, sessionID string, maxItems int, procs []liveProc) (*runner.NativeTranscript, error) {
-	filePath, err := findNativeSessionFile(home, agentKind, sessionID)
+func readNativeTranscript(home, agentKind, sessionID, configDir string, maxItems int, procs []liveProc) (*runner.NativeTranscript, error) {
+	filePath, resolvedCfgDir, err := findNativeSessionFile(home, agentKind, sessionID, configDir, procs)
 	if err != nil {
 		return nil, err
 	}
@@ -682,6 +800,7 @@ func readNativeTranscript(home, agentKind, sessionID string, maxItems int, procs
 	sess := runner.NativeSession{
 		ID:        sessionID,
 		Agent:     agentKind,
+		ConfigDir: resolvedCfgDir,
 		UpdatedAt: info.ModTime().UnixMilli(),
 		SizeBytes: info.Size(),
 	}

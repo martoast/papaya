@@ -22,6 +22,7 @@ type NativeSession struct {
 	ID          string `json:"id"`
 	Agent       string `json:"agent"` // "claude" | "codex" | "gemini"
 	Cwd         string `json:"cwd"`
+	ConfigDir   string `json:"configDir,omitempty"`
 	Title       string `json:"title,omitempty"`
 	FirstUser   string `json:"firstUser,omitempty"`
 	LastUser    string `json:"lastUser,omitempty"`
@@ -105,6 +106,11 @@ func (c *SSHClient) ScanSessions(ctx context.Context, target Target, agentFilter
 
 // ReadSession runs `papaya-runner read-session <agent> <sessionID>` on target.
 func (c *SSHClient) ReadSession(ctx context.Context, target Target, agentKind, sessionID string, maxItems int) (*NativeTranscript, error) {
+	return c.ReadSessionWithConfig(ctx, target, agentKind, sessionID, "", maxItems)
+}
+
+// ReadSessionWithConfig runs `papaya-runner read-session [--config-dir DIR] <agent> <sessionID>` on target.
+func (c *SSHClient) ReadSessionWithConfig(ctx context.Context, target Target, agentKind, sessionID, configDir string, maxItems int) (*NativeTranscript, error) {
 	if _, err := c.EnsureBinary(ctx, target); err != nil {
 		return nil, err
 	}
@@ -117,6 +123,9 @@ func (c *SSHClient) ReadSession(ctx context.Context, target Target, agentKind, s
 	cmd := c.runnerCmdPrefix() + " read-session"
 	if maxItems > 0 {
 		cmd += " --max-items " + strconv.Itoa(maxItems)
+	}
+	if configDir != "" {
+		cmd += " --config-dir " + shellQuote(configDir)
 	}
 	cmd += " " + shellQuote(agentKind) + " " + shellQuote(sessionID)
 

@@ -79,7 +79,7 @@ func TestScanAndReadAllThreeProviders(t *testing.T) {
 	}
 
 	// Read Claude transcript: 1 user + 1 tool + 1 assistant (sidechain skipped).
-	trClaude, err := readNativeTranscript(home, "claude", "11111111-2222-3333-4444-555555555555", 50, procs)
+	trClaude, err := readNativeTranscript(home, "claude", "11111111-2222-3333-4444-555555555555", "", 50, procs)
 	if err != nil {
 		t.Fatalf("read claude: %v", err)
 	}
@@ -91,7 +91,7 @@ func TestScanAndReadAllThreeProviders(t *testing.T) {
 	}
 
 	// Read Codex transcript: 1 user + 1 tool + 1 assistant.
-	trCodex, err := readNativeTranscript(home, "codex", "codex-sess-aaaa", 50, nil)
+	trCodex, err := readNativeTranscript(home, "codex", "codex-sess-aaaa", "", 50, nil)
 	if err != nil {
 		t.Fatalf("read codex: %v", err)
 	}
@@ -100,7 +100,7 @@ func TestScanAndReadAllThreeProviders(t *testing.T) {
 	}
 
 	// Read Gemini transcript: 1 user + 1 tool + 1 assistant.
-	trGem, err := readNativeTranscript(home, "gemini", "gem-uuid-9999", 50, nil)
+	trGem, err := readNativeTranscript(home, "gemini", "gem-uuid-9999", "", 50, nil)
 	if err != nil {
 		t.Fatalf("read gemini: %v", err)
 	}
@@ -109,8 +109,44 @@ func TestScanAndReadAllThreeProviders(t *testing.T) {
 	}
 
 	// Truncation works when maxItems < total.
-	trShort, err := readNativeTranscript(home, "claude", "11111111-2222-3333-4444-555555555555", 2, nil)
+	trShort, err := readNativeTranscript(home, "claude", "11111111-2222-3333-4444-555555555555", "", 2, nil)
 	if err != nil || !trShort.Truncated || len(trShort.Items) != 2 || trShort.TotalItems != 3 {
 		t.Fatalf("expected truncated 2/3, got %+v err=%v", trShort, err)
+	}
+}
+
+func TestClaudeProfileConfigDirAndTmuxPreference(t *testing.T) {
+	home := t.TempDir()
+	profileDir := filepath.Join(home, ".claude-profiles", "account2")
+	profProj := filepath.Join(profileDir, "projects", "-home-hp")
+	if err := os.MkdirAll(profProj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	profFile := filepath.Join(profProj, "22222222-3333-4444-5555-666666666666.jsonl")
+	content := `{"type":"user","sessionId":"22222222-3333-4444-5555-666666666666","cwd":"/home/hp","message":{"role":"user","content":"Henry2 task"}}` + "\n"
+	if err := os.WriteFile(profFile, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// One non-tmux claude in /home/hp (default profile) and one tmux claude in /home/hp (account2 profile).
+	procs := []liveProc{
+		{PID: 1000, Agent: "claude", Cmdline: "claude", Cwd: "/home/hp", ConfigDir: ""},
+		{PID: 28432, Agent: "claude", Cmdline: "claude", Cwd: "/home/hp", ConfigDir: profileDir, TmuxSession: "papaya-Henry2", TmuxPane: "%0"},
+	}
+
+	scanned := scanNativeSessions(home, "claude", 20, procs)
+	if len(scanned) != 1 {
+		t.Fatalf("expected 1 profile session, got %d: %+v", len(scanned), scanned)
+	}
+	s := scanned[0]
+	if s.ConfigDir != profileDir || !s.Live || s.TmuxSession != "papaya-Henry2" || s.TmuxPane != "%0" {
+		t.Fatalf("unexpected profile session: %+v", s)
+	}
+	tr, err := readNativeTranscript(home, "claude", s.ID, "", 50, procs)
+	if err != nil {
+		t.Fatalf("read profile transcript: %v", err)
+	}
+	if tr.Session.ConfigDir != profileDir || len(tr.Items) != 1 || tr.Items[0].Text != "Henry2 task" {
+		t.Fatalf("unexpected profile transcript: %+v", tr)
 	}
 }

@@ -28,6 +28,24 @@ func TestLaunchSpecHubAccountUsesPipeFD(t *testing.T) {
 	if _, hasDir := spec.Env["CLAUDE_CONFIG_DIR"]; hasDir {
 		t.Fatalf("CLAUDE_CONFIG_DIR must not be set for hub Claude accounts (got %q)", spec.Env["CLAUDE_CONFIG_DIR"])
 	}
+
+	// Imported profile session with a hub Claude account preserves ConfigDir so --resume finds the jsonl.
+	specProf, err := (Adapter{}).LaunchSpec(agent.Thread{
+		ID:              "t1",
+		Agent:           agent.KindClaude,
+		Account:         "hub:acct_c2",
+		ConfigDir:       "/home/hp/.claude-profiles/account2",
+		Cwd:             "/tmp/work",
+		NativeSessionID: "11111111-1111-4111-8111-111111111111",
+		NativeOpened:    true,
+		PermMode:        agent.ModeAuto,
+	}, agent.LaunchOptions{})
+	if err != nil {
+		t.Fatalf("LaunchSpec profile: %v", err)
+	}
+	if specProf.Env["CLAUDE_CONFIG_DIR"] != "/home/hp/.claude-profiles/account2" || !specProf.CredSocket {
+		t.Fatalf("expected CLAUDE_CONFIG_DIR + CredSocket for imported profile on hub account, got %+v", specProf)
+	}
 	if spec.Env["CLAUDE_CODE_ENTRYPOINT"] != "local-agent" || spec.Env["CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH"] != "1" {
 		t.Fatalf("expected no-fallback env flags, got %+v", spec.Env)
 	}

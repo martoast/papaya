@@ -145,15 +145,20 @@ func (Adapter) LaunchSpec(t agent.Thread, opt agent.LaunchOptions) (runner.Spec,
 	if _, hub := agent.HubAccountID(t.Account); hub {
 		// Hub-vault Claude account: deliver the setup-token via an inherited
 		// pipe fd (never env value, argv, or disk), keep the machine's own
-		// ~/.claude config dir so settings/MCP/skills/sessions stay intact,
-		// and set entrypoint=local-agent + SDK OAuth refresh flag so Claude
-		// refuses to fall back to the machine's saved login on 401.
+		// ~/.claude config dir (or imported profile dir) so settings/MCP/skills/sessions
+		// stay intact, and set entrypoint=local-agent + SDK OAuth refresh flag so
+		// Claude refuses to fall back to the machine's saved login on 401.
 		env["CLAUDE_CODE_ENTRYPOINT"] = "local-agent"
 		env["CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH"] = "1"
 		spec.UnsetEnv = append(spec.UnsetEnv, "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
 		spec.CredSocket = true
 		spec.CredPipeEnv = "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"
-	} else if t.Account != "" {
+		if t.ConfigDir != "" {
+			env["CLAUDE_CONFIG_DIR"] = t.ConfigDir
+		}
+	} else if t.ConfigDir != "" {
+		env["CLAUDE_CONFIG_DIR"] = t.ConfigDir
+	} else if t.Account != "" && t.Account != agent.AccountMachine {
 		env["CLAUDE_CONFIG_DIR"] = t.Account
 	}
 	return spec, nil
