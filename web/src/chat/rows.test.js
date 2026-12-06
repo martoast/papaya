@@ -204,3 +204,28 @@ test('in a failed run, a failed tool or command stays in view, its own row: neve
   // A completed run folds them as usual (a command exiting 1 is often not news).
   assert.deepEqual(kinds(buildRows(entries, [run('completed')])), ['item:u', 'fold:Worked for 3 m 12 s', 'item:a'])
 })
+
+test('a handoff stands before its run and each answer says who gave it once the thread has two agents', () => {
+  const r1 = { id: 'r_1', status: 'completed', agent: 'claude', model: 'claude-opus-5-5', startedAt: 1000, completedAt: 5000 }
+  const r2 = { id: 'r_2', status: 'running', agent: 'codex', model: 'gpt-6-astra', startedAt: 6000 }
+  const entries = [
+    item('u1', 'user_message'),
+    item('c1', 'command'),
+    item('a1', 'assistant_message', { payload: { text: 'Noted.' } }),
+    item('h2', 'handoff', { runId: 'r_2' }),
+    item('u2', 'user_message', { runId: 'r_2' }),
+    item('a2', 'assistant_message', { runId: 'r_2', status: 'running', streaming: true }),
+  ]
+  const rows = buildRows(entries, [r1, r2])
+  assert.deepEqual(kinds(rows), ['item:u1', 'by:Claude · Opus 5.5', 'fold:Worked for 4 s', 'item:a1', 'item:h2', 'item:u2', 'by:GPT-6 Astra', 'item:a2'])
+  assert.equal(rows.find((r) => r.key === 'b:r_2').provider, 'openai')
+  // Finished, the handoff still never folds away.
+  const done = buildRows(entries.map((e) => ({ ...e, status: 'completed', streaming: false })), [r1, { ...r2, status: 'completed', completedAt: 9000 }])
+  assert.deepEqual(kinds(done).slice(4), ['item:h2', 'item:u2', 'by:GPT-6 Astra', 'item:a2'])
+})
+
+test('one agent all along: no marks on answers', () => {
+  const r1 = { id: 'r_1', status: 'completed', agent: 'claude', model: 'claude-opus-5-5', startedAt: 1000, completedAt: 5000 }
+  const rows = buildRows([item('u1', 'user_message'), item('a1', 'assistant_message')], [r1])
+  assert.deepEqual(kinds(rows), ['item:u1', 'item:a1'])
+})

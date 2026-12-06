@@ -2553,3 +2553,45 @@ body[data-nav='side'][data-main='chat'] #dock:has(#keypad[data-chat='true']) {
 .chat .chat-pre.chat-code {
   color: var(--color-term-fg, var(--chat-text));
 }
+
+/* Mid-chat provider switching (docs/chat/19-providers.md 19.8). */
+.chat-handoff,
+.chat-handoff .chat-divider {
+  width: 100%;
+}
+.chat-handoff .chat-divider .chat-toggle {
+  flex: 0 0 auto;
+  width: auto;
+  margin: 0;
+  font-size: 11px;
+  color: var(--chat-text-muted);
+}
+.chat-handoff[data-status='failed'] .chat-divider .chat-toggle {
+  color: var(--chat-status-failed);
+}
+.chat-handoff-body {
+  margin: 0.25rem auto 0;
+  max-width: 34rem;
+  font-size: 12px;
+  color: var(--chat-text-muted);
+  text-align: center;
+}
+.chat-handoff-body p {
+  margin: 0.15rem 0;
+}
+.chat-by {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  font-size: 11px;
+  color: var(--chat-text-muted);
+}
+.chat-by .chat-provider-mark[data-provider='claude'],
+.chat-switch-pending .chat-provider-mark[data-provider='claude'] {
+  color: var(--color-accent, #ff9447);
+}
+.chat-switch-pending .chat-divider span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+}

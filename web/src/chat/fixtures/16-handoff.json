@@ -1,0 +1,430 @@
+{
+ "about": "Mid-chat switching (19.8): Claude answered, the thread was handed to GPT, which answered from the handoff; the person has picked Claude again (switchAgent pending). Their next message hands GPT's turn back to Claude's own session (delta): the handoff is pending, then delivered with the run.",
+ "note": "Before the message: a 'Continues with Claude' line at the end, one handoff divider, and each answer marked Claude or GPT. After: the pending line is gone, a second handoff divider sits above the new message, and the new answer is marked Claude.",
+ "frames": [
+  {
+   "at": 0,
+   "frame": {
+    "type": "thread.snapshot",
+    "threadId": "t_ho",
+    "seq": 0,
+    "thread": {
+     "id": "t_ho",
+     "owner": "owner@example.com",
+     "name": "",
+     "title": "Code word",
+     "machine": "hub",
+     "machineName": "hub",
+     "sshUser": "dev",
+     "cwd": "/home/dev",
+     "branch": "",
+     "agent": "codex",
+     "model": "gpt-6-astra",
+     "permMode": "auto",
+     "nativeOpened": true,
+     "status": "idle",
+     "lastSeq": 0,
+     "contextTokens": 0,
+     "contextWindow": 200000,
+     "createdAt": 1764655200000,
+     "updatedAt": 1764655200000,
+     "switchAgent": "claude",
+     "switchAccount": "",
+     "switchModel": "claude-opus-5-5"
+    },
+    "runs": [
+     {
+      "id": "r_1",
+      "threadId": "t_ho",
+      "ordinal": 1,
+      "userItemId": "u1",
+      "status": "completed",
+      "origin": "human",
+      "hop": 0,
+      "requestedAt": 1764655210000,
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "startedAt": 1764655211000,
+      "completedAt": 1764655214000
+     },
+     {
+      "id": "r_2",
+      "threadId": "t_ho",
+      "ordinal": 2,
+      "userItemId": "u2",
+      "status": "completed",
+      "origin": "human",
+      "hop": 0,
+      "requestedAt": 1764655220000,
+      "agent": "codex",
+      "model": "gpt-6-astra",
+      "startedAt": 1764655221000,
+      "completedAt": 1764655224000,
+      "handoffItemId": "h2"
+     }
+    ],
+    "items": [
+     {
+      "id": "u1",
+      "threadId": "t_ho",
+      "runId": "r_1",
+      "pos": 1000,
+      "type": "user_message",
+      "status": "completed",
+      "payload": {
+       "text": "the code word is papaya-17",
+       "intent": "turn",
+       "sender": {
+        "kind": "human",
+        "login": "owner@example.com"
+       }
+      },
+      "updatedAt": 1764655200000
+     },
+     {
+      "id": "a1",
+      "threadId": "t_ho",
+      "runId": "r_1",
+      "pos": 1100,
+      "type": "assistant_message",
+      "status": "completed",
+      "payload": {
+       "text": "Noted: papaya-17."
+      },
+      "updatedAt": 1764655200000
+     },
+     {
+      "id": "h2",
+      "threadId": "t_ho",
+      "runId": "r_2",
+      "pos": 1900,
+      "type": "handoff",
+      "status": "completed",
+      "payload": {
+       "from": [
+        {
+         "agent": "claude",
+         "model": "claude-opus-5-5"
+        }
+       ],
+       "to": {
+        "agent": "codex",
+        "model": "gpt-6-astra"
+       },
+       "strategy": "full",
+       "fromRun": 1,
+       "toRun": 1,
+       "included": 2,
+       "bytes": 412,
+       "text": "The conversation so far (2 items included, 0 left out)."
+      },
+      "updatedAt": 1764655200000
+     },
+     {
+      "id": "u2",
+      "threadId": "t_ho",
+      "runId": "r_2",
+      "pos": 2000,
+      "type": "user_message",
+      "status": "completed",
+      "payload": {
+       "text": "what is the code word?",
+       "intent": "turn",
+       "sender": {
+        "kind": "human",
+        "login": "owner@example.com"
+       }
+      },
+      "updatedAt": 1764655200000
+     },
+     {
+      "id": "a2",
+      "threadId": "t_ho",
+      "runId": "r_2",
+      "pos": 2100,
+      "type": "assistant_message",
+      "status": "completed",
+      "payload": {
+       "text": "The code word is papaya-17."
+      },
+      "updatedAt": 1764655200000
+     }
+    ],
+    "requests": []
+   }
+  },
+  {
+   "at": 0,
+   "frame": {
+    "type": "thread.synced",
+    "threadId": "t_ho",
+    "seq": 0
+   }
+  },
+  {
+   "at": 200,
+   "frame": {
+    "type": "_expect",
+    "command": {
+     "type": "message.send",
+     "clientId": "c1",
+     "threadId": "t_ho",
+     "text": "what did GPT say?",
+     "mode": "auto"
+    }
+   }
+  },
+  {
+   "at": 250,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_ho",
+    "seq": 1,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "u3",
+      "threadId": "t_ho",
+      "runId": "r_3",
+      "pos": 3000,
+      "type": "user_message",
+      "status": "completed",
+      "payload": {
+       "text": "what did GPT say?",
+       "intent": "turn",
+       "sender": {
+        "kind": "human",
+        "login": "owner@example.com"
+       }
+      },
+      "updatedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 300,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_ho",
+    "seq": 2,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_ho",
+      "owner": "owner@example.com",
+      "name": "",
+      "title": "Code word",
+      "machine": "hub",
+      "machineName": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev",
+      "branch": "",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "auto",
+      "nativeOpened": true,
+      "status": "running",
+      "lastSeq": 0,
+      "contextTokens": 0,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 350,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_ho",
+    "seq": 3,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "h3",
+      "threadId": "t_ho",
+      "runId": "r_3",
+      "pos": 2900,
+      "type": "handoff",
+      "status": "pending",
+      "payload": {
+       "from": [
+        {
+         "agent": "codex",
+         "model": "gpt-6-astra"
+        }
+       ],
+       "to": {
+        "agent": "claude",
+        "model": "claude-opus-5-5"
+       },
+       "strategy": "delta",
+       "fromRun": 2,
+       "toRun": 2,
+       "included": 3,
+       "omitted": [
+        "x1"
+       ],
+       "omittedMore": 1,
+       "bytes": 2048,
+       "text": "What GPT said while you were away."
+      },
+      "updatedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 2000,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_ho",
+    "seq": 4,
+    "event": {
+     "kind": "run",
+     "payload": {
+      "id": "r_3",
+      "threadId": "t_ho",
+      "ordinal": 3,
+      "userItemId": "u3",
+      "status": "running",
+      "origin": "human",
+      "hop": 0,
+      "requestedAt": 1764655230000,
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "startedAt": 1764655231000,
+      "handoffItemId": "h3"
+     }
+    }
+   }
+  },
+  {
+   "at": 2050,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_ho",
+    "seq": 5,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "h3",
+      "threadId": "t_ho",
+      "runId": "r_3",
+      "pos": 2900,
+      "type": "handoff",
+      "status": "completed",
+      "payload": {
+       "from": [
+        {
+         "agent": "codex",
+         "model": "gpt-6-astra"
+        }
+       ],
+       "to": {
+        "agent": "claude",
+        "model": "claude-opus-5-5"
+       },
+       "strategy": "delta",
+       "fromRun": 2,
+       "toRun": 2,
+       "included": 3,
+       "omitted": [
+        "x1"
+       ],
+       "omittedMore": 1,
+       "bytes": 2048,
+       "text": "What GPT said while you were away."
+      },
+      "updatedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 2500,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_ho",
+    "seq": 6,
+    "event": {
+     "kind": "item",
+     "payload": {
+      "id": "a3",
+      "threadId": "t_ho",
+      "runId": "r_3",
+      "pos": 3100,
+      "type": "assistant_message",
+      "status": "completed",
+      "payload": {
+       "text": "GPT said the code word is papaya-17."
+      },
+      "updatedAt": 1764655200000
+     }
+    }
+   }
+  },
+  {
+   "at": 2600,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_ho",
+    "seq": 7,
+    "event": {
+     "kind": "run",
+     "payload": {
+      "id": "r_3",
+      "threadId": "t_ho",
+      "ordinal": 3,
+      "userItemId": "u3",
+      "status": "completed",
+      "origin": "human",
+      "hop": 0,
+      "requestedAt": 1764655230000,
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "startedAt": 1764655231000,
+      "completedAt": 1764655234000,
+      "handoffItemId": "h3"
+     }
+    }
+   }
+  },
+  {
+   "at": 2650,
+   "frame": {
+    "type": "thread.event",
+    "threadId": "t_ho",
+    "seq": 8,
+    "event": {
+     "kind": "thread",
+     "payload": {
+      "id": "t_ho",
+      "owner": "owner@example.com",
+      "name": "",
+      "title": "Code word",
+      "machine": "hub",
+      "machineName": "hub",
+      "sshUser": "dev",
+      "cwd": "/home/dev",
+      "branch": "",
+      "agent": "claude",
+      "model": "claude-opus-5-5",
+      "permMode": "auto",
+      "nativeOpened": true,
+      "status": "idle",
+      "lastSeq": 0,
+      "contextTokens": 0,
+      "contextWindow": 200000,
+      "createdAt": 1764655200000,
+      "updatedAt": 1764655200000,
+      "lastRunStatus": "completed",
+      "lastRunEndedAt": 1764655234000
+     }
+    }
+   }
+  }
+ ]
+}

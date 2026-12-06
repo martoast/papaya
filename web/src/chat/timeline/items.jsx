@@ -13,6 +13,7 @@ import { errorWords } from './errorWords.js'
 import { RequestCard } from '../requests/RequestCard.jsx'
 import { interruptText } from '../rowText.js'
 import { useThreadValue } from './Timeline.jsx'
+import { agentName, agentWord } from './agentWords.js'
 
 const str = (v) => (typeof v === 'string' ? v : '')
 const num = (v) => (Number.isFinite(v) ? v : 0)
@@ -492,6 +493,46 @@ function Compaction({ entry }) {
   )
 }
 
+// Where the conversation went from one agent to another (19.8): a divider
+// that opens on what was handed over. Pending until the new agent's run
+// starts with it; failed when it never reached the agent.
+function Handoff({ entry }) {
+  const [open, setOpen] = useState(false)
+  const p = entry.payload ?? {}
+  const from = Array.isArray(p.from) ? p.from : []
+  const fromWords = [...new Set(from.map((f) => agentWord(f?.agent)))].join(', ') || 'the conversation'
+  const to = agentWord(p.to?.agent)
+  const failed = entry.status === 'failed'
+  const pending = entry.status === 'pending' || entry.status === 'running'
+  const omitted = (Array.isArray(p.omitted) ? p.omitted.length : 0) + num(p.omittedMore)
+  const included = num(p.included)
+  const runs = p.fromRun && p.toRun ? (p.fromRun === p.toRun ? `turn ${p.fromRun}` : `turns ${p.fromRun}–${p.toRun}`) : ''
+  return (
+    <div class="chat-handoff" data-status={entry.status}>
+      <div class="chat-divider" role="separator">
+        <Toggle open={open} onToggle={() => setOpen(!open)} class="chat-handoff-line">
+          <span>
+            {failed ? 'Handoff failed' : pending ? 'Handing over' : 'Context handoff'} · {fromWords} → {to}
+          </span>
+        </Toggle>
+      </div>
+      {open ? (
+        <div class="chat-handoff-body">
+          <p>
+            {p.strategy === 'delta' ? `Only what ${to} missed` : 'The conversation so far'}
+            {runs ? ` (${runs})` : ''}: {included} item{included === 1 ? '' : 's'} handed over
+            {omitted ? `, ${omitted} left out to fit` : ''}
+            {p.bytes ? `, ${size(p.bytes)}` : ''}.
+          </p>
+          {p.to?.model ? <p class="chat-meta">Now answering: {agentName(p.to)}</p> : null}
+          {failed && p.error ? <p class="chat-meta chat-handoff-error">{str(p.error)}</p> : null}
+          {pending ? <p class="chat-meta">Goes to {to} with your message.</p> : null}
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
 function Checkpoint({ entry }) {
   const [open, setOpen] = useState(false)
   const files = Array.isArray(entry.payload?.files) ? entry.payload.files : []
@@ -559,6 +600,7 @@ export const VIEWS = {
   notice: Notice,
   error: ErrorRow,
   compaction: Compaction,
+  handoff: Handoff,
   checkpoint: Checkpoint,
   interrupt: Interrupt,
   agent_message: AgentMessageItem,

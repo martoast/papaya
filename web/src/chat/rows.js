@@ -21,6 +21,7 @@
 //   running item, a pending request), a "Working for" row follows it.
 
 import { formatElapsed } from './helpers/tick.js'
+import { agentName, providerOf } from './timeline/agentWords.js'
 
 const WORK = new Set(['command', 'file_change', 'file_read', 'search', 'web', 'tool'])
 const FINISHED_RUN = new Set(['completed', 'interrupted', 'failed'])
@@ -51,6 +52,7 @@ export function neverFolds(entry, isAnswer, runFailed = false) {
     case 'notice':
     case 'checkpoint': // the end of the turn: "4 files changed" (4.9)
     case 'compaction': // a divider in the conversation, not work
+    case 'handoff': // where the conversation went to another agent
       return true
     case 'approval':
     case 'question':
@@ -166,15 +168,23 @@ function withGroups(entries, ctx, depth, out) {
   }
 }
 
-function runRows(run, entries, ctx, out) {
+function runRows(run, all, ctx, out) {
   const { open } = ctx
   const finished = run && FINISHED_RUN.has(run.status)
+  // The handoff that opened the run stands before it, a divider of its own.
+  for (const e of all) if (e.type === 'handoff') out.push({ kind: 'item', key: e.id, id: e.id, depth: 0 })
+  const entries = all.filter((e) => e.type !== 'handoff')
+  const by = run ? ctx.byRun.get(run.id) : null
   const list = parts(entries)
   list.forEach((part, index) => {
     const last = index === list.length - 1
     // A part folds once its run finished, or once a later steer started.
     if (!finished && last) {
-      withGroups(part, ctx, 0, out)
+      if (by && index === 0 && isUser(part[0])) {
+        withGroups(part.slice(0, 1), ctx, 0, out)
+        out.push(by)
+        withGroups(part.slice(1), ctx, 0, out)
+      } else withGroups(part, ctx, 0, out)
       return
     }
     const user = isUser(part[0]) ? part[0] : null
@@ -196,6 +206,7 @@ function runRows(run, entries, ctx, out) {
       ;(neverFolds(e, k === answer, run?.status === 'failed') ? kept : hidden).push(e)
     })
     if (user) out.push({ kind: 'item', key: user.id, id: user.id, depth: 0 })
+    if (by && index === 0) out.push(by)
     // A stopped or failed turn says so even when it was only text (nothing to
     // fold): its line then has no steps to open.
     const ended = last && finished && run.status !== 'completed'
@@ -239,7 +250,7 @@ export function buildRows(all, runs, open = new Set()) {
       children.get(e.parentId).push(e)
     } else entries.push(e)
   }
-  const ctx = { open, children }
+  const ctx = { open, children, byRun: answeredBy(runs, all) }
   const out = []
   let i = 0
   while (i < entries.length) {
@@ -268,6 +279,23 @@ export function buildRows(all, runs, open = new Set()) {
     }
   }
   return out
+}
+
+/**
+ * Which agent answered each run, once a thread has had more than one (a run
+ * that names its agent, or a handoff in the timeline). Before that every
+ * answer is the thread's own agent's, and nothing is marked.
+ * @returns {Map<string, object>} run id -> its "by" row
+ */
+export function answeredBy(runs, entries) {
+  const rows = new Map()
+  const agents = new Set(runs.map((r) => r.agent).filter(Boolean))
+  if (agents.size < 2 && !entries.some((e) => e.type === 'handoff')) return rows
+  for (const r of runs) {
+    if (!r.agent) continue
+    rows.set(r.id, { kind: 'by', key: `b:${r.id}`, depth: 0, runId: r.id, label: agentName(r), provider: providerOf(r.agent) })
+  }
+  return rows
 }
 
 function sameRow(a, b) {
