@@ -39,7 +39,10 @@ import (
 )
 
 const (
-	probeUsage = "usage: papaya-runner probe [--timeout D] <claude|codex|gemini|antigravity>"
+	probeUsage = "usage: papaya-runner probe [--timeout D] [--token-stdin] <claude|codex|gemini|antigravity>"
+
+	// probeMaxCredLineBytes bounds the optional JSON credential line on stdin.
+	probeMaxCredLineBytes = 16 << 10
 
 	// probeDefaultTimeout bounds everything asked of the driver. The hub
 	// waits 30 s for the whole command (runner.ProbeOn).
@@ -67,13 +70,21 @@ const (
 // still given. A variable so that a test need not wait for it.
 var codexLimitsTimeout = 6 * time.Second
 
-// cmdProbe is `papaya-runner probe [--timeout D] DRIVER`. It fails only for
-// a usage error or when the answer cannot be written: "not installed" and
-// "could not tell" are answers.
-func cmdProbe(args []string, stdout io.Writer) error {
+// probeCred is an optional short-lived hub credential delivered over stdin
+// (--token-stdin). Never written to logs, argv, or error messages.
+type probeCred struct {
+	token     []byte
+	expiresAt int64
+}
+
+// cmdProbe is `papaya-runner probe [--timeout D] [--token-stdin] DRIVER`. It
+// fails only for a usage error, an invalid stdin credential, or when the
+// answer cannot be written: "not installed" and "could not tell" are answers.
+func cmdProbe(args []string, stdin io.Reader, stdout io.Writer) error {
 	fs := flag.NewFlagSet("probe", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	timeout := fs.Duration("timeout", probeDefaultTimeout, "deadline for what is asked of the driver")
+	tokenStdin := fs.Bool("token-stdin", false, "read one JSON credential line from stdin")
 	if err := fs.Parse(args); err != nil {
 		return errors.New(probeUsage)
 	}
@@ -83,13 +94,48 @@ func cmdProbe(args []string, stdout io.Writer) error {
 	if *timeout <= 0 {
 		*timeout = probeDefaultTimeout
 	}
+	var cred probeCred
+	if *tokenStdin {
+		c, err := readProbeCred(stdin)
+		if err != nil {
+			return err
+		}
+		cred = c
+		defer wipe(cred.token)
+	}
 	home, _ := os.UserHomeDir()
-	return writeFrame(stdout, probeDriver(fs.Arg(0), os.Getenv("PATH"), home, *timeout))
+	return writeFrame(stdout, probeDriverWithCred(fs.Arg(0), os.Getenv("PATH"), home, *timeout, cred))
+}
+
+func readProbeCred(r io.Reader) (probeCred, error) {
+	if r == nil {
+		return probeCred{}, errors.New("probe: invalid credential on stdin")
+	}
+	raw, oversize, err := readLineLimited(bufio.NewReaderSize(r, 4096), probeMaxCredLineBytes)
+	defer wipe(raw)
+	if (err != nil && !errors.Is(err, io.EOF)) || oversize || len(raw) == 0 {
+		return probeCred{}, errors.New("probe: invalid credential on stdin")
+	}
+	var p credWire
+	if err := json.Unmarshal(raw, &p); err != nil {
+		wipe(p.Token)
+		return probeCred{}, errors.New("probe: invalid credential on stdin")
+	}
+	tok := []byte(p.Token)
+	if p.ExpiresAt < 0 || len(tok) == 0 || !runner.CredTokenValid(tok) {
+		wipe(tok)
+		return probeCred{}, errors.New("probe: invalid credential on stdin")
+	}
+	return probeCred{token: tok, expiresAt: p.ExpiresAt}, nil
 }
 
 // probeDriver answers for one driver (a name runner.DriverExecutable knows).
 // The answer always passes runner's own check of it, so the hub accepts it.
 func probeDriver(driver, pathEnv, home string, timeout time.Duration) runner.ProbeResult {
+	return probeDriverWithCred(driver, pathEnv, home, timeout, probeCred{})
+}
+
+func probeDriverWithCred(driver, pathEnv, home string, timeout time.Duration, cred probeCred) runner.ProbeResult {
 	res := runner.ProbeResult{Driver: driver}
 	exe, err := resolveAgent(runner.DriverExecutable(driver), pathEnv, home)
 	if err != nil {
@@ -99,12 +145,12 @@ func probeDriver(driver, pathEnv, home string, timeout time.Duration) runner.Pro
 	}
 	switch driver {
 	case runner.DriverCodex:
-		res = probeCodex(exe, timeout)
+		res = probeCodexWithCred(exe, timeout, cred)
 	case runner.DriverClaude:
 		res.State = runner.ProbeReady
 		res.Version = versionOf(exe, probeVersionTimeout)
 	case runner.DriverGemini:
-		res = probeGemini(exe, timeout)
+		res = probeGeminiWithCred(exe, timeout, cred)
 	case runner.DriverAntigravity:
 		res.State = runner.ProbeUnknown
 		res.Message = antigravityNoSignIn
@@ -182,11 +228,52 @@ func versionOf(exe string, timeout time.Duration) string {
 // stdin closed, a moment to leave, then its whole process group killed and
 // the child reaped. Exe is filled in by the caller.
 func probeCodex(exe string, timeout time.Duration) runner.ProbeResult {
+	return probeCodexWithCred(exe, timeout, probeCred{})
+}
+
+func probeCodexWithCred(exe string, timeout time.Duration, cred probeCred) runner.ProbeResult {
 	unknown := func(format string, a ...any) runner.ProbeResult {
 		return runner.ProbeResult{Driver: runner.DriverCodex, State: runner.ProbeUnknown, Message: fmt.Sprintf(format, a...)}
 	}
-	cmd := exec.Command(exe, "app-server")
-	cmd.Env = append(os.Environ(), "CODEX_INTERNAL_ORIGINATOR_OVERRIDE=Papaya")
+	args := []string{"app-server"}
+	env := filteredEnv(os.Environ(), "OPENAI_API_KEY", "OPENAI_BASE_URL")
+	env = append(env, "CODEX_INTERNAL_ORIGINATOR_OVERRIDE=Papaya")
+	withHubToken := len(cred.token) > 0
+	if withHubToken {
+		tmpHome, err := os.MkdirTemp("", "papaya-probe-codex-*")
+		if err != nil {
+			return unknown("Codex probe directory could not be created: %v", err)
+		}
+		_ = os.Chmod(tmpHome, 0o700)
+		defer os.RemoveAll(tmpHome)
+
+		credSrv, err := startCredServer(tmpHome, realClock{}, 0)
+		if err != nil {
+			return unknown("Codex credential socket could not be started: %v", err)
+		}
+		defer credSrv.close()
+		tokCopy := append([]byte(nil), cred.token...)
+		if !credSrv.store.set(tokCopy, cred.expiresAt) {
+			return unknown("Codex credential could not be loaded")
+		}
+		runnerExe, err := runnerExecutable()
+		if err != nil {
+			return unknown("Codex runner executable could not be resolved: %v", err)
+		}
+		cmdJSON, _ := json.Marshal(runnerExe)
+		argJSON, _ := json.Marshal([]string{"token", credSrv.path})
+		args = append(args,
+			"-c", `model_provider="openai_token_sharing"`,
+			"-c", `model_providers.openai_token_sharing={name="OpenAI Token Sharing",base_url="https://api.openai.com/v1",`+
+				`model_catalog_url="https://api.openai.com/v1/models",wire_api="responses",requires_openai_auth=false,`+
+				`supports_websockets=false,auth={command=`+string(cmdJSON)+`,args=`+string(argJSON)+`,timeout_ms=80000,refresh_interval_ms=30000}}`,
+			"-c", "features.api_key_model_discovery=true",
+		)
+		env = filteredEnv(env, "CODEX_HOME")
+		env = append(env, "CODEX_HOME="+tmpHome)
+	}
+	cmd := exec.Command(exe, args...)
+	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	// Stderr stays nil: the child gets /dev/null.
 	stdin, err := cmd.StdinPipe()
@@ -205,7 +292,7 @@ func probeCodex(exe string, timeout time.Duration) runner.ProbeResult {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	src := readLines(stdout)
-	res := codexExchange(ctx, stdin, src, clientVersion())
+	res := codexExchangeWithHub(ctx, stdin, src, clientVersion(), withHubToken)
 	cancel()
 
 	_ = stdin.Close()
@@ -227,6 +314,24 @@ wait:
 	_ = cmd.Wait() // also closes stdout, which ends the line reader
 	src.stop()
 	return res
+}
+
+func filteredEnv(env []string, drop ...string) []string {
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		k, _, _ := strings.Cut(kv, "=")
+		skip := false
+		for _, d := range drop {
+			if k == d {
+				skip = true
+				break
+			}
+		}
+		if !skip {
+			out = append(out, kv)
+		}
+	}
+	return out
 }
 
 func clientVersion() string {
@@ -365,6 +470,10 @@ func (c *codexRPC) call(ctx context.Context, method string, params any) (json.Ra
 // offer until someone is). The limits are optional: an error, a late or a
 // missing answer to that last question leaves the rest standing.
 func codexExchange(ctx context.Context, w io.Writer, src *lineSource, version string) runner.ProbeResult {
+	return codexExchangeWithHub(ctx, w, src, version, false)
+}
+
+func codexExchangeWithHub(ctx context.Context, w io.Writer, src *lineSource, version string, withHubToken bool) runner.ProbeResult {
 	res := runner.ProbeResult{Driver: runner.DriverCodex}
 	rpc := &codexRPC{w: w, src: src}
 	unknown := func(what string, err error) runner.ProbeResult {
@@ -396,37 +505,47 @@ func codexExchange(ctx context.Context, w io.Writer, src *lineSource, version st
 
 	raw, err = rpc.call(ctx, "account/read", map[string]any{"refreshToken": false})
 	if err != nil {
-		return unknown("who is signed in", err)
-	}
-	var acct struct {
-		Account *struct {
-			Type     string `json:"type"`
-			Email    string `json:"email"`
-			PlanType string `json:"planType"`
-		} `json:"account"`
-		RequiresOpenaiAuth bool `json:"requiresOpenaiAuth"`
-	}
-	if err := json.Unmarshal(raw, &acct); err != nil {
-		return unknown("who is signed in", errors.New("its answer was not understood"))
-	}
-	switch {
-	case acct.Account != nil:
-		kind := runner.ProbeWord(acct.Account.Type, runner.ProbeMaxWordLen)
-		if kind == "" {
-			kind = "unknown"
+		if !withHubToken {
+			return unknown("who is signed in", err)
 		}
-		res.Who = &runner.ProbeWho{
-			Kind:  kind,
-			Email: runner.ProbeWord(acct.Account.Email, runner.ProbeMaxEmailLen),
-			Plan:  runner.ProbeWord(acct.Account.PlanType, runner.ProbeMaxWordLen),
+		res.Who = &runner.ProbeWho{Kind: "hub"}
+	} else {
+		var acct struct {
+			Account *struct {
+				Type     string `json:"type"`
+				Email    string `json:"email"`
+				PlanType string `json:"planType"`
+			} `json:"account"`
+			RequiresOpenaiAuth bool `json:"requiresOpenaiAuth"`
 		}
-	case acct.RequiresOpenaiAuth:
-		res.State = runner.ProbeSignIn
-		res.Message = codexSignInMessage
-		return res
-	default:
-		// No OpenAI account and none needed: a provider of the person's own.
-		res.Who = &runner.ProbeWho{Kind: "custom"}
+		if err := json.Unmarshal(raw, &acct); err != nil {
+			if !withHubToken {
+				return unknown("who is signed in", errors.New("its answer was not understood"))
+			}
+			res.Who = &runner.ProbeWho{Kind: "hub"}
+		} else {
+			switch {
+			case acct.Account != nil:
+				kind := runner.ProbeWord(acct.Account.Type, runner.ProbeMaxWordLen)
+				if kind == "" {
+					kind = "unknown"
+				}
+				res.Who = &runner.ProbeWho{
+					Kind:  kind,
+					Email: runner.ProbeWord(acct.Account.Email, runner.ProbeMaxEmailLen),
+					Plan:  runner.ProbeWord(acct.Account.PlanType, runner.ProbeMaxWordLen),
+				}
+			case acct.RequiresOpenaiAuth && !withHubToken:
+				res.State = runner.ProbeSignIn
+				res.Message = codexSignInMessage
+				return res
+			case withHubToken:
+				res.Who = &runner.ProbeWho{Kind: "hub"}
+			default:
+				// No OpenAI account and none needed: a provider of the person's own.
+				res.Who = &runner.ProbeWho{Kind: "custom"}
+			}
+		}
 	}
 
 	var cursor any

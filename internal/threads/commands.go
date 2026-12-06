@@ -600,6 +600,30 @@ func raisesMode(cur, next string) bool {
 	return agent.ModeRank(next) > agent.ModeRank(cur)
 }
 
+// validEffortToken reports whether eff is empty (default) or a short lowercase
+// effort identifier such as "none", "minimal", "low", "medium", "high", "xhigh", "max".
+func validEffortToken(eff string) bool {
+	if eff == "" {
+		return true
+	}
+	if len(eff) > 32 {
+		return false
+	}
+	for i := 0; i < len(eff); i++ {
+		c := eff[i]
+		isLower := c >= 'a' && c <= 'z'
+		isDigit := c >= '0' && c <= '9'
+		if i == 0 {
+			if !isLower {
+				return false
+			}
+		} else if !isLower && !isDigit && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
 // decideSet changes thread settings. A model or mode change for a running
 // agent is sent to it, and the stored value follows only what the agent
 // confirms; with no agent running, the next launch uses the stored value.
@@ -607,12 +631,10 @@ func (a *actor) decideSet(c cmdMsg, b *batch) agent.Ack {
 	cmd := c.cmd
 	if cmd.Effort != nil {
 		eff := strings.TrimSpace(*cmd.Effort)
-		switch eff {
-		case "", "low", "medium", "high", "xhigh", "max":
-			b.t.Effort = eff
-		default:
+		if !validEffortToken(eff) {
 			return nack(cmd, CodeInvalid, fmt.Sprintf("unknown effort %q", eff))
 		}
+		b.t.Effort = eff
 	}
 	// A retired process is being stopped: the next one is launched with the
 	// stored value.

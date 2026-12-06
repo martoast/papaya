@@ -97,7 +97,7 @@ func runCLI(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	case "resolve":
 		return cmdResolve(rest, stdout)
 	case "probe":
-		return cmdProbe(rest, stdout)
+		return cmdProbe(rest, stdin, stdout)
 	case "signin":
 		return cmdSignIn(rest, stdin, stdout)
 	case "read-token":

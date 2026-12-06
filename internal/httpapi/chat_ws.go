@@ -555,8 +555,16 @@ func (k *chatSocket) resolve(sc scope, cmd agent.ClientCommand) (string, *agent.
 // do resolves the command's ids again with the caller's current scope, then
 // hands it to the manager.
 func (k *chatSocket) do(caller agent.Caller, sc scope, cmd agent.ClientCommand) agent.Ack {
-	if _, nack := k.resolve(sc, cmd); nack != nil {
+	threadID, nack := k.resolve(sc, cmd)
+	if nack != nil {
 		return *nack
+	}
+	if cmd.Type == agent.CmdThreadSet && cmd.Effort != nil && k.c.opts.Providers != nil {
+		if t, err := k.c.opts.Store.GetThread(k.ctx, threadID); err == nil {
+			if msg := k.c.validateEffort(t, cmd); msg != "" {
+				return agent.Ack{Type: agent.FrameAck, ClientID: cmd.ClientID, Code: threads.CodeInvalid, Error: msg}
+			}
+		}
 	}
 	ctx, cancel := context.WithTimeout(k.ctx, commandTimeout)
 	defer cancel()

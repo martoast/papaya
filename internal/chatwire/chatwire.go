@@ -401,6 +401,9 @@ func Open(o Options) (*Chat, error) {
 		// the vault refuses them a new token already.
 		acct.Revoked = func(ctx context.Context, held []vault.Holder) {
 			for _, h := range held {
+				if h.Thread == "probe" {
+					continue
+				}
 				if err := m.CredentialRevoked(ctx, h.Thread, h.Proc); err != nil {
 					log.Printf("chat: stopping %s after its account was taken away: %v", h.Thread, err)
 				}
@@ -438,6 +441,32 @@ func Open(o Options) (*Chat, error) {
 				return runner.ProbeResult{}, err
 			}
 			defer conn.Close()
+			_, _ = rc.EnsureBinaryOn(ctx, conn.Client)
+			if vlt != nil && (driver == agent.KindCodex || driver == agent.KindGemini) {
+				for _, in := range vlt.For(driver, machine) {
+					if in.State == vault.StateNeedsSignIn {
+						continue
+					}
+					hd := vault.Holder{Account: in.ID, Machine: machine, Thread: "probe", Proc: "probe"}
+					var ref vault.Refresher
+					if hc, ok := creds.(hubCreds); ok {
+						ref = hc.refresherFor(driver)
+					}
+					cred, cerr := vlt.Issue(ctx, hd, credMarginFor(driver).Milliseconds(), ref)
+					if cerr != nil {
+						continue
+					}
+					defer vlt.Release(hd)
+					tok := cred.AccessToken
+					if tok == "" {
+						tok = cred.APIKey
+					}
+					if tok != "" {
+						return rc.ProbeOnWithToken(ctx, conn.Client, driver, tok, cred.ExpiresAt)
+					}
+					break
+				}
+			}
 			return rc.ProbeOn(ctx, conn.Client, driver)
 		},
 		Now:      o.Now,

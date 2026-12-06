@@ -160,6 +160,7 @@ func TestProbeTextAndWord(t *testing.T) {
 type probeMachine struct {
 	mu     sync.Mutex
 	execs  []string
+	stdins []string
 	stdout string
 	stderr string
 	exit   uint32
@@ -175,6 +176,10 @@ func (m *probeMachine) handle(_ string, cmd string, ch ssh.Channel, req *ssh.Req
 	if hang {
 		return
 	}
+	inBytes, _ := io.ReadAll(ch)
+	m.mu.Lock()
+	m.stdins = append(m.stdins, string(inBytes))
+	m.mu.Unlock()
 	_, _ = io.WriteString(ch, stdout)
 	_, _ = io.WriteString(ch.Stderr(), stderr)
 	sendExitStatus(ch, exit)
@@ -184,6 +189,12 @@ func (m *probeMachine) commands() []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return append([]string(nil), m.execs...)
+}
+
+func (m *probeMachine) stdinLines() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]string(nil), m.stdins...)
 }
 
 func probeConn(t *testing.T, m *probeMachine) (*runner.SSHClient, *ssh.Client) {
@@ -292,5 +303,28 @@ func TestProbeOn(t *testing.T) {
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 		require.ErrorContains(t, err, "did not answer")
 		require.Less(t, time.Since(start), 10*time.Second)
+	})
+	t.Run("gemini driver", func(t *testing.T) {
+		m := &probeMachine{stdout: `{"driver":"gemini","state":"ready","version":"1.5.25","models":[{"id":"gemini-4-neon-medium","label":"Gemini 4 Neon","isDefault":true}]}` + "\n"}
+		client, conn := probeConn(t, m)
+		r, err := client.ProbeOn(ctx, conn, "gemini")
+		require.NoError(t, err)
+		require.Equal(t, runner.ProbeReady, r.State)
+		require.Equal(t, "gemini", r.Driver)
+		require.Equal(t, []string{`"$HOME/"'.local/share/papaya/bin/papaya-runner' --state-dir "$HOME/"'st ate' probe 'gemini'`}, m.commands())
+	})
+	t.Run("with hub token on stdin", func(t *testing.T) {
+		m := &probeMachine{stdout: goodProbe + "\n"}
+		client, conn := probeConn(t, m)
+		r, err := client.ProbeOnWithToken(ctx, conn, "codex", "secret-probe-tok", 1900000000000)
+		require.NoError(t, err)
+		require.Equal(t, runner.ProbeReady, r.State)
+		cmds := m.commands()
+		require.Equal(t, []string{`"$HOME/"'.local/share/papaya/bin/papaya-runner' --state-dir "$HOME/"'st ate' probe --token-stdin 'codex'`}, cmds)
+		require.NotContains(t, cmds[0], "secret-probe-tok")
+		ins := m.stdinLines()
+		require.Len(t, ins, 1)
+		require.Contains(t, ins[0], `"token":"secret-probe-tok"`)
+		require.Contains(t, ins[0], `"expiresAt":1900000000000`)
 	})
 }

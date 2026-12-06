@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
+	"strings"
 
 	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/providers"
@@ -89,6 +91,51 @@ func (s *Server) refreshProviders(w http.ResponseWriter, r *http.Request) {
 		s.chat.opts.Providers.RequestRefresh()
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// validateEffort checks cmd.Effort against the target model's reported efforts
+// in the provider discovery cache. Returns an error message when the model is
+// known with a non-empty effort list that does not include the requested value.
+func (c *Chat) validateEffort(t agent.Thread, cmd agent.ClientCommand) string {
+	if c == nil || c.opts.Providers == nil || cmd.Type != agent.CmdThreadSet || cmd.Effort == nil {
+		return ""
+	}
+	eff := strings.TrimSpace(*cmd.Effort)
+	if eff == "" {
+		return ""
+	}
+	machine := c.MachineState(t.Machine).Name
+	if machine == "" {
+		machine = t.Machine
+	}
+	p, ok := c.opts.Providers.Cache().Get(machine, t.Agent)
+	if !ok || len(p.Models) == 0 {
+		return ""
+	}
+	targetModel := t.Model
+	if cmd.Model != nil {
+		targetModel = *cmd.Model
+	}
+	var matched *providers.Model
+	for i := range p.Models {
+		m := &p.Models[i]
+		if targetModel != "" && targetModel != "default" {
+			if m.ID == targetModel {
+				matched = m
+				break
+			}
+		} else if m.IsDefault {
+			matched = m
+			break
+		}
+	}
+	if matched == nil || len(matched.Efforts) == 0 {
+		return ""
+	}
+	if !slices.Contains(matched.Efforts, eff) {
+		return fmt.Sprintf("effort %q is not supported by %s", eff, matched.ID)
+	}
+	return ""
 }
 
 // ChatAllowedMachines returns the configured machine names where chat is allowed.

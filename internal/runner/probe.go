@@ -137,6 +137,12 @@ const probeTimeout = 30 * time.Second
 // It installs nothing: when papaya-runner is not on the machine the error is
 // ErrRunnerMissing, and when it is too old to know probe, ErrProbeUnsupported.
 func (c *SSHClient) ProbeOn(ctx context.Context, sshClient *ssh.Client, driver string) (ProbeResult, error) {
+	return c.ProbeOnWithToken(ctx, sshClient, driver, "", 0)
+}
+
+// ProbeOnWithToken is ProbeOn with an optional short-lived access token
+// delivered over stdin (`--token-stdin`), never in argv, env, or logs.
+func (c *SSHClient) ProbeOnWithToken(ctx context.Context, sshClient *ssh.Client, driver, token string, expiresAt int64) (ProbeResult, error) {
 	if sshClient == nil {
 		return ProbeResult{}, errors.New("runner: no connection to check the machine on")
 	}
@@ -145,7 +151,22 @@ func (c *SSHClient) ProbeOn(ctx context.Context, sshClient *ssh.Client, driver s
 	}
 	pctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
-	out, stderr, err := c.execCaptureOnClient(pctx, sshClient, c.runnerCmdPrefix()+" probe "+shellQuote(driver), nil)
+	cmd := c.runnerCmdPrefix() + " probe " + shellQuote(driver)
+	var stdin []byte
+	if token != "" {
+		cmd = c.runnerCmdPrefix() + " probe --token-stdin " + shellQuote(driver)
+		var err error
+		stdin, err = json.Marshal(struct {
+			Token     string `json:"token"`
+			ExpiresAt int64  `json:"expiresAt"`
+		}{Token: token, ExpiresAt: expiresAt})
+		if err != nil {
+			return ProbeResult{}, errors.New("runner: could not encode probe credential")
+		}
+		stdin = append(stdin, '\n')
+		defer clear(stdin)
+	}
+	out, stderr, err := c.execCaptureOnClient(pctx, sshClient, cmd, stdin)
 	if err != nil {
 		if pctx.Err() != nil {
 			return ProbeResult{}, fmt.Errorf("runner: the probe of %s did not answer: %w", driver, pctx.Err())

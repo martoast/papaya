@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -21,6 +22,10 @@ const geminiSignInMessage = "Gemini is not signed in on this machine"
 // session/new in a throwaway directory, extracts models + thought_level
 // efforts, and kills the process group before returning.
 func probeGemini(exe string, timeout time.Duration) runner.ProbeResult {
+	return probeGeminiWithCred(exe, timeout, probeCred{})
+}
+
+func probeGeminiWithCred(exe string, timeout time.Duration, cred probeCred) runner.ProbeResult {
 	res := runner.ProbeResult{
 		Driver:  runner.DriverGemini,
 		Version: versionOf(exe, probeVersionTimeout),
@@ -32,14 +37,33 @@ func probeGemini(exe string, timeout time.Duration) runner.ProbeResult {
 		res.Message = "could not create temporary probe directory"
 		return res
 	}
+	_ = os.Chmod(tmpDir, 0o700)
 	defer os.RemoveAll(tmpDir)
+
+	workDir := filepath.Join(tmpDir, "work")
+	if err := os.Mkdir(workDir, 0o700); err != nil {
+		res.State = runner.ProbeUnknown
+		res.Message = "could not create temporary probe work directory"
+		return res
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, exe, "acp", "--disable-telemetry")
-	cmd.Dir = tmpDir
+	cmd.Dir = workDir
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if len(cred.token) > 0 {
+		agentHome := filepath.Join(tmpDir, "home")
+		tokPath := filepath.Join(agentHome, ".gemini", "antigravity-cli", "antigravity-oauth-token")
+		if err := writeGeminiTokenFile(tokPath, cred.token, cred.expiresAt); err != nil {
+			res.State = runner.ProbeUnknown
+			res.Message = "could not write temporary gemini probe credential"
+			return res
+		}
+		env := filteredEnv(os.Environ(), "HOME")
+		cmd.Env = append(env, "HOME="+agentHome)
+	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		res.State = runner.ProbeUnknown
@@ -151,7 +175,7 @@ func probeGemini(exe string, timeout time.Duration) runner.ProbeResult {
 
 	if err := send(map[string]any{
 		"jsonrpc": "2.0", "id": 2, "method": "session/new",
-		"params": map[string]any{"cwd": tmpDir, "mcpServers": []any{}},
+		"params": map[string]any{"cwd": workDir, "mcpServers": []any{}},
 	}); err != nil {
 		res.State = runner.ProbeUnknown
 		res.Message = "could not send ACP session/new"

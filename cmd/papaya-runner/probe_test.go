@@ -902,3 +902,53 @@ func TestProbeSubcommandUsage(t *testing.T) {
 		}
 	}
 }
+
+func TestProbeCodexWithHubToken(t *testing.T) {
+	dir := filepath.Join(trustedTemp(t), "bin")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fake := filepath.Join(dir, "codex")
+	script := `#!/bin/sh
+case "$*" in
+  *openai_token_sharing*) ;;
+  *) echo "missing token provider args: $*" >&2; exit 2 ;;
+esac
+if [ -z "$CODEX_HOME" ]; then
+  echo "missing CODEX_HOME" >&2
+  exit 3
+fi
+while IFS= read -r line; do
+  case "$line" in
+    *'"initialize"'*)
+      echo '{"id":1,"result":{"userAgent":"papaya/0.170.0 (Linux)"}}'
+      ;;
+    *'"account/read"'*)
+      echo '{"id":2,"result":{"account":null,"requiresOpenaiAuth":true}}'
+      ;;
+    *'"model/list"'*)
+      echo '{"id":3,"result":{"data":[{"id":"gpt-5.4","displayName":"GPT-5.4","isDefault":true,"defaultReasoningEffort":"medium","supportedReasoningEfforts":["none","minimal","low","medium","high","xhigh"]}]}}'
+      ;;
+    *'"account/rateLimits/read"'*)
+      echo '{"id":4,"result":{}}'
+      exit 0
+      ;;
+  esac
+done
+`
+	writeScript(t, fake, script)
+	res := probeCodexWithCred(fake, 5*time.Second, probeCred{token: []byte("hub-codex-tok"), expiresAt: time.Now().Add(time.Hour).UnixMilli()})
+	if res.State != runner.ProbeReady {
+		t.Fatalf("expected ready, got %+v", res)
+	}
+	if res.Who == nil || res.Who.Kind != "hub" {
+		t.Fatalf("expected who.kind=hub, got %+v", res.Who)
+	}
+	if len(res.Models) != 1 || res.Models[0].ID != "gpt-5.4" {
+		t.Fatalf("unexpected models: %+v", res.Models)
+	}
+	wantEfforts := []string{"none", "minimal", "low", "medium", "high", "xhigh"}
+	if !reflect.DeepEqual(res.Models[0].Efforts, wantEfforts) {
+		t.Fatalf("got efforts %v, want %v", res.Models[0].Efforts, wantEfforts)
+	}
+}

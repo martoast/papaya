@@ -517,6 +517,12 @@ func (c *SSHClient) EnsureBinary(ctx context.Context, t Target) (string, error) 
 	return c.ensureBinaryOn(ctx, sshClient)
 }
 
+// EnsureBinaryOn verifies that papaya-runner is installed on an already-dialed
+// sshClient at ExpectedVersion, uploading it if missing or outdated.
+func (c *SSHClient) EnsureBinaryOn(ctx context.Context, sshClient *ssh.Client) (string, error) {
+	return c.ensureBinaryOn(ctx, sshClient)
+}
+
 // ensureBinaryOn is EnsureBinary on a transport the caller holds; it acquires
 // nothing (Lease).
 func (c *SSHClient) ensureBinaryOn(ctx context.Context, sshClient *ssh.Client) (string, error) {
