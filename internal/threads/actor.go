@@ -567,7 +567,9 @@ func (a *actor) run() {
 			a.idleDue()
 		}
 		// Whatever just happened may have made the thread idle or busy,
-		// or ended the process a credential was handed to.
+		// let a switch of agent go ahead (switch.go), or ended the process
+		// a credential was handed to.
+		a.syncSwitch()
 		a.syncIdle()
 		a.syncCred()
 	}

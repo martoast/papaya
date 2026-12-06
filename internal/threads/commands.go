@@ -499,7 +499,12 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 		if refused := a.withAttachments(c, b, itemID); refused != nil {
 			return *refused
 		}
-		if err := b.startRun(b.runs[runID]); err != nil {
+		if err := b.startRun(b.runs[runID]); errors.Is(err, errSwitchHeld) {
+			// It waits for the switch of agent to the next agent (switch.go).
+			if err := b.startNextQueued(); err != nil {
+				return nack(cmd, CodeBusy, err.Error())
+			}
+		} else if err != nil {
 			return nack(cmd, CodeBusy, err.Error())
 		}
 		if r := b.runs[runID]; r.Status == agent.RunFailed {
@@ -629,6 +634,16 @@ func validEffortToken(eff string) bool {
 // confirms; with no agent running, the next launch uses the stored value.
 func (a *actor) decideSet(c cmdMsg, b *batch) agent.Ack {
 	cmd := c.cmd
+	if cmd.Agent != nil || cmd.Account != nil {
+		ack, answered, chosen := a.decideSwitch(c, b)
+		if answered {
+			return ack
+		}
+		if chosen {
+			// The model and effort were the next agent's (switch.go).
+			cmd.Model, cmd.Effort = nil, nil
+		}
+	}
 	if cmd.Effort != nil {
 		eff := strings.TrimSpace(*cmd.Effort)
 		if !validEffortToken(eff) {

@@ -69,7 +69,11 @@ type ClientCommand struct {
 	Feedback  string            `json:"feedback,omitempty"`
 	Answers   map[string]string `json:"answers,omitempty"`
 
-	// thread.set (nil = unchanged)
+	// thread.set (nil = unchanged). Agent and Account choose another agent
+	// for the thread: it takes over on the next message, with the
+	// conversation handed over (Model and Effort are then the new agent's).
+	Agent    *string `json:"agent,omitempty"`
+	Account  *string `json:"account,omitempty"`
 	Model    *string `json:"model,omitempty"`
 	Effort   *string `json:"effort,omitempty"`
 	PermMode *string `json:"permMode,omitempty"`
@@ -227,7 +231,8 @@ func (c ClientCommand) Validate() error {
 		if err := needThread(); err != nil {
 			return err
 		}
-		if c.Model == nil && c.Effort == nil && c.PermMode == nil && c.Title == nil && c.Name == nil && c.Pinned == nil {
+		if c.Model == nil && c.Effort == nil && c.PermMode == nil && c.Title == nil && c.Name == nil && c.Pinned == nil &&
+			c.Agent == nil && c.Account == nil {
 			return invalid("thread.set changes nothing")
 		}
 		if c.PermMode != nil {

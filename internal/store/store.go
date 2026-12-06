@@ -57,13 +57,22 @@ type ThreadFilter struct {
 
 // ThreadPatch updates mutable fields on a thread. Nil fields are left unchanged.
 type ThreadPatch struct {
-	Name             *string
-	Title            *string
-	Model            *string
-	Effort           *string
-	PermMode         *string
-	NativeSessionID  *string
-	NativeOpened     *bool
+	Name            *string
+	Title           *string
+	Model           *string
+	Effort          *string
+	PermMode        *string
+	NativeSessionID *string
+	NativeOpened    *bool
+	// Agent, Account and Natives change only when the thread switches agent
+	// (internal/threads handoff); Switch* is a switch chosen but not made yet.
+	Agent            *string
+	Account          *string
+	Natives          *string
+	SwitchAgent      *string
+	SwitchAccount    *string
+	SwitchModel      *string
+	SwitchEffort     *string
 	Status           *string
 	ActiveRunID      *string // pointer to "" clears the column
 	PendingRequestID *string

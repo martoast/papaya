@@ -892,6 +892,19 @@ func (s *Server) OperatorHandler() http.Handler {
 // machine's own sign-in), or a hub account of the thread's agent granted to
 // the machine (its configured name). It returns the refusal, or "".
 func (s *Server) hubAccountUsable(account, agentKind, machine string) string {
+	return hubAccountUsable(s.chat.opts.ProviderAccounts, account, agentKind, machine)
+}
+
+// SwitchCheck judges a thread's switch to another agent and account
+// (threads.Config.SwitchCheck) as a new thread's are judged: a hub account
+// must be one of this Papaya's for that agent, allowed on the thread's
+// machine, and signed in. The machine's own sign-in is checked when the
+// agent starts there.
+func (c *Chat) SwitchCheck(_ context.Context, _ agent.Caller, t agent.Thread, kind, account string) string {
+	return hubAccountUsable(c.opts.ProviderAccounts, account, kind, c.MachineState(t.Machine).Name)
+}
+
+func hubAccountUsable(o *AccountOptions, account, agentKind, machine string) string {
 	if account == "" {
 		return ""
 	}
@@ -899,7 +912,6 @@ func (s *Server) hubAccountUsable(account, agentKind, machine string) string {
 	if !ok {
 		return "account must name a hub account (hub:<id>), or be empty for the machine's own sign-in"
 	}
-	o := s.chat.opts.ProviderAccounts
 	if o == nil || o.Vault == nil {
 		return "this Papaya does not hold accounts"
 	}

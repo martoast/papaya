@@ -395,6 +395,10 @@ func Open(o Options) (*Chat, error) {
 		Attachments: managerAttach,
 		// Sign-ins the hub holds, handed to the processes that run on them.
 		Credentials: creds,
+		// A switch to another agent's account is judged as a new thread's.
+		SwitchCheck: func(ctx context.Context, caller agent.Caller, t agent.Thread, kind, account string) string {
+			return c.SwitchCheck(ctx, caller, t, kind, account)
+		},
 	})
 	if acct != nil {
 		// The owner taking an account away stops the processes holding it;

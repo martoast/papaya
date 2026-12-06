@@ -666,6 +666,58 @@ CREATE INDEX IF NOT EXISTS idx_attachments_thread ON attachments(thread_id, crea
 CREATE INDEX IF NOT EXISTS idx_attachments_unclaimed ON attachments(message_id, created_at, id);
 `
 
+// handoffColumns are the columns of a thread's change of agent and of a
+// run's agent (docs/chat/19-providers.md 19.8). They are added whenever
+// missing, outside the numbered schema: every one has a default and no older
+// hub reads or writes it, so an older image still opens the database (a
+// numbered step would lock it out) and a database kept at the
+// pre-attachments schema gets them too.
+var handoffColumns = []struct{ table, column, ddl string }{
+	{"threads", "natives", "TEXT NOT NULL DEFAULT ''"},
+	{"threads", "switch_agent", "TEXT NOT NULL DEFAULT ''"},
+	{"threads", "switch_account", "TEXT NOT NULL DEFAULT ''"},
+	{"threads", "switch_model", "TEXT NOT NULL DEFAULT ''"},
+	{"threads", "switch_effort", "TEXT NOT NULL DEFAULT ''"},
+	{"runs", "agent", "TEXT NOT NULL DEFAULT ''"},
+	{"runs", "account", "TEXT NOT NULL DEFAULT ''"},
+	{"runs", "model", "TEXT NOT NULL DEFAULT ''"},
+	{"runs", "effort", "TEXT NOT NULL DEFAULT ''"},
+	{"runs", "handoff_item_id", "TEXT NOT NULL DEFAULT ''"},
+}
+
+// ensureHandoffColumns adds the handoff columns a database lacks.
+func ensureHandoffColumns(tx *sql.Tx) error {
+	have := map[string]map[string]bool{}
+	for _, c := range handoffColumns {
+		if have[c.table] == nil {
+			have[c.table] = map[string]bool{}
+			rows, err := tx.Query(`SELECT name FROM pragma_table_info(?)`, c.table)
+			if err != nil {
+				return err
+			}
+			for rows.Next() {
+				var name string
+				if err := rows.Scan(&name); err != nil {
+					rows.Close()
+					return err
+				}
+				have[c.table][name] = true
+			}
+			rows.Close()
+			if err := rows.Err(); err != nil {
+				return err
+			}
+		}
+		if have[c.table][c.column] {
+			continue
+		}
+		if _, err := tx.Exec(fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", c.table, c.column, c.ddl)); err != nil {
+			return fmt.Errorf("add %s.%s: %w", c.table, c.column, err)
+		}
+	}
+	return nil
+}
+
 // migrate brings the database to the newest schema it may have: with
 // attachments, currentSchemaVersion; without, preAttachmentsSchema, unless it
 // is past that already. It returns the schema the database is at.
@@ -688,6 +740,9 @@ func migrate(db *sql.DB, attachments bool) (int, error) {
 		target = max(preAttachmentsSchema, version)
 	}
 	if version == target {
+		if err := ensureHandoffColumns(tx); err != nil {
+			return 0, err
+		}
 		return version, tx.Commit()
 	}
 
@@ -730,6 +785,9 @@ func migrate(db *sql.DB, attachments bool) (int, error) {
 	}
 	if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", target)); err != nil {
 		return 0, fmt.Errorf("set user_version: %w", err)
+	}
+	if err := ensureHandoffColumns(tx); err != nil {
+		return 0, err
 	}
 	return target, tx.Commit()
 }
@@ -789,8 +847,10 @@ func (s *SQLite) CreateThread(ctx context.Context, t agent.Thread) error {
 			context_tokens, context_window, parent_thread_id, last_line, queued_count,
 			pinned_at, settled_at, archived_at, created_at, updated_at,
 			machine_name, runner_proc, active_run_started_at, last_run_status, last_run_ended_at,
-			attention_kind, attention_text, deleting_at
+			attention_kind, attention_text, deleting_at,
+			natives, switch_agent, switch_account, switch_model, switch_effort
 		) VALUES (
+			?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?,
@@ -810,6 +870,7 @@ func (s *SQLite) CreateThread(ctx context.Context, t agent.Thread) error {
 		t.PinnedAt, t.SettledAt, t.ArchivedAt, t.CreatedAt, t.UpdatedAt,
 		t.MachineName, t.RunnerProc, t.ActiveRunStartedAt, string(t.LastRunStatus), t.LastRunEndedAt,
 		t.Attention.Kind, t.Attention.Text, t.DeletingAt,
+		string(t.Natives), t.SwitchAgent, t.SwitchAccount, t.SwitchModel, t.SwitchEffort,
 	)
 	if isConstraintErr(err) {
 		return ErrConflict
@@ -826,7 +887,8 @@ const threadCols = `
 	context_tokens, context_window, parent_thread_id, last_line, queued_count,
 	pinned_at, settled_at, archived_at, created_at, updated_at,
 	machine_name, runner_proc, active_run_started_at, last_run_status, last_run_ended_at,
-	attention_kind, attention_text, deleting_at`
+	attention_kind, attention_text, deleting_at,
+	natives, switch_agent, switch_account, switch_model, switch_effort`
 
 type rowScanner interface {
 	Scan(dest ...any) error
@@ -835,7 +897,7 @@ type rowScanner interface {
 func scanThread(r rowScanner) (agent.Thread, error) {
 	var t agent.Thread
 	var nativeOpened, offline int
-	var status, lastRunStatus string
+	var status, lastRunStatus, natives string
 	err := r.Scan(
 		&t.ID, &t.Owner, &t.Name, &t.Title, &t.Machine, &t.SSHUser, &t.Cwd, &t.WorktreePath, &t.Branch,
 		&t.Agent, &t.Account, &t.Model, &t.Effort, &t.PermMode, &t.Access,
@@ -846,10 +908,12 @@ func scanThread(r rowScanner) (agent.Thread, error) {
 		&t.PinnedAt, &t.SettledAt, &t.ArchivedAt, &t.CreatedAt, &t.UpdatedAt,
 		&t.MachineName, &t.RunnerProc, &t.ActiveRunStartedAt, &lastRunStatus, &t.LastRunEndedAt,
 		&t.Attention.Kind, &t.Attention.Text, &t.DeletingAt,
+		&natives, &t.SwitchAgent, &t.SwitchAccount, &t.SwitchModel, &t.SwitchEffort,
 	)
 	if err != nil {
 		return agent.Thread{}, err
 	}
+	t.Natives = agent.NativeList(natives)
 	t.LastRunStatus = agent.RunStatus(lastRunStatus)
 	t.NativeOpened = nativeOpened != 0
 	t.Offline = offline != 0
@@ -1177,8 +1241,9 @@ func (s *SQLite) CommitBatch(ctx context.Context, threadID string, b Batch) ([]a
 				origin, sender_thread_id, sender_mode, hop, agent_message_id,
 				output_schema, output_json, requested_at, started_at, completed_at,
 				failure_json, usage_json, checkpoint_before, checkpoint_after,
-				decider_authority, decider_policy, decider_login, decider_node, decider_not_after
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				decider_authority, decider_policy, decider_login, decider_node, decider_not_after,
+				agent, account, model, effort, handoff_item_id
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			-- The decider is written with the run and never changed: an
 			-- update leaves its columns alone.
 			ON CONFLICT(id) DO UPDATE SET
@@ -1199,12 +1264,18 @@ func (s *SQLite) CommitBatch(ctx context.Context, threadID string, b Batch) ([]a
 				failure_json = excluded.failure_json,
 				usage_json = excluded.usage_json,
 				checkpoint_before = excluded.checkpoint_before,
-				checkpoint_after = excluded.checkpoint_after`,
+				checkpoint_after = excluded.checkpoint_after,
+				agent = excluded.agent,
+				account = excluded.account,
+				model = excluded.model,
+				effort = excluded.effort,
+				handoff_item_id = excluded.handoff_item_id`,
 			r.ID, r.ThreadID, r.Ordinal, r.UserItemID, string(r.Status), r.QueuePos,
 			r.Origin, r.SenderThreadID, r.SenderMode, r.Hop, r.AgentMessageID,
 			[]byte(r.OutputSchema), []byte(r.Output), r.RequestedAt, r.StartedAt, r.CompletedAt,
 			failJSON, []byte(r.Usage), r.CheckpointBefore, r.CheckpointAfter,
 			r.Decider.Authority, r.Decider.Policy, r.Decider.Login, r.Decider.Node, r.Decider.NotAfter,
+			r.Agent, r.Account, r.Model, r.Effort, r.HandoffItemID,
 		)
 		if isConstraintErr(err) {
 			return nil, ErrConflict
@@ -1456,7 +1527,9 @@ func (s *SQLite) CommitBatch(ctx context.Context, threadID string, b Batch) ([]a
 				archived_at = ?, updated_at = ?,
 				machine_name = ?, runner_proc = ?, active_run_started_at = ?,
 				last_run_status = ?, last_run_ended_at = ?,
-				attention_kind = ?, attention_text = ?, deleting_at = ?
+				attention_kind = ?, attention_text = ?, deleting_at = ?,
+				agent = ?, account = ?, natives = ?,
+				switch_agent = ?, switch_account = ?, switch_model = ?, switch_effort = ?
 			WHERE id = ?`,
 			th.Name, th.Title, th.Model, th.Effort, th.PermMode,
 			th.NativeSessionID, boolToInt(th.NativeOpened), string(th.Status), th.Phase,
@@ -1468,7 +1541,9 @@ func (s *SQLite) CommitBatch(ctx context.Context, threadID string, b Batch) ([]a
 			th.ArchivedAt, th.UpdatedAt,
 			th.MachineName, th.RunnerProc, th.ActiveRunStartedAt,
 			string(th.LastRunStatus), th.LastRunEndedAt,
-			th.Attention.Kind, th.Attention.Text, th.DeletingAt, th.ID,
+			th.Attention.Kind, th.Attention.Text, th.DeletingAt,
+			th.Agent, th.Account, string(th.Natives),
+			th.SwitchAgent, th.SwitchAccount, th.SwitchModel, th.SwitchEffort, th.ID,
 		)
 		if isConstraintErr(err) {
 			return nil, ErrConflict
@@ -1531,6 +1606,27 @@ func applyThreadPatch(t *agent.Thread, p ThreadPatch) {
 	}
 	if p.NativeSessionID != nil {
 		t.NativeSessionID = *p.NativeSessionID
+	}
+	if p.Agent != nil {
+		t.Agent = *p.Agent
+	}
+	if p.Account != nil {
+		t.Account = *p.Account
+	}
+	if p.Natives != nil {
+		t.Natives = agent.NativeList(*p.Natives)
+	}
+	if p.SwitchAgent != nil {
+		t.SwitchAgent = *p.SwitchAgent
+	}
+	if p.SwitchAccount != nil {
+		t.SwitchAccount = *p.SwitchAccount
+	}
+	if p.SwitchModel != nil {
+		t.SwitchModel = *p.SwitchModel
+	}
+	if p.SwitchEffort != nil {
+		t.SwitchEffort = *p.SwitchEffort
 	}
 	if p.NativeOpened != nil {
 		t.NativeOpened = *p.NativeOpened
@@ -1668,7 +1764,8 @@ const runCols = `
 	origin, sender_thread_id, sender_mode, hop, agent_message_id,
 	output_schema, output_json, requested_at, started_at, completed_at,
 	failure_json, usage_json, checkpoint_before, checkpoint_after,
-	decider_authority, decider_policy, decider_login, decider_node, decider_not_after`
+	decider_authority, decider_policy, decider_login, decider_node, decider_not_after,
+	agent, account, model, effort, handoff_item_id`
 
 func scanRun(r rowScanner) (agent.Run, error) {
 	var run agent.Run
@@ -1680,6 +1777,7 @@ func scanRun(r rowScanner) (agent.Run, error) {
 		&outSchema, &outJSON, &run.RequestedAt, &run.StartedAt, &run.CompletedAt,
 		&failJSON, &usageJSON, &run.CheckpointBefore, &run.CheckpointAfter,
 		&run.Decider.Authority, &run.Decider.Policy, &run.Decider.Login, &run.Decider.Node, &run.Decider.NotAfter,
+		&run.Agent, &run.Account, &run.Model, &run.Effort, &run.HandoffItemID,
 	)
 	if err != nil {
 		return agent.Run{}, err

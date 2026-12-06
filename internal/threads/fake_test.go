@@ -1020,6 +1020,10 @@ type harness struct {
 	machine func(string) MachineState
 	// creds is the manager's Config.Credentials (nil: none).
 	creds Credentials
+	// adapters, when set, are the manager's adapters (default: Claude's
+	// alone); switchCheck is its Config.SwitchCheck.
+	adapters    map[string]agent.Adapter
+	switchCheck func(context.Context, agent.Caller, agent.Thread, string, string) string
 }
 
 func newHarness(t *testing.T) *harness {
@@ -1037,8 +1041,12 @@ func (h *harness) newID(prefix string) string {
 // from one counter for the whole test, so a second manager (a hub restart)
 // never repeats an id.
 func (h *harness) newManager() *Manager {
+	adapters := h.adapters
+	if adapters == nil {
+		adapters = map[string]agent.Adapter{agent.KindClaude: h.adapter}
+	}
 	m := New(Config{
-		Store: h.st, Adapters: map[string]agent.Adapter{agent.KindClaude: h.adapter}, Runners: h.r,
+		Store: h.st, Adapters: adapters, Runners: h.r, SwitchCheck: h.switchCheck,
 		Now: func() int64 { return testNow + h.clock.Load() }, NewID: h.newID,
 		Backoff:        func(int) time.Duration { return h.backoff },
 		NewTimer:       h.timers.newTimer,

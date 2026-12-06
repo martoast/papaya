@@ -426,3 +426,87 @@ func TestAttachmentSchemaDormantUntilSwitchedOn(t *testing.T) {
 		require.Equal(t, "t1", a.ThreadID)
 	})
 }
+
+// The handoff columns (a thread's change of agent, a run's agent) are added
+// to any database that lacks them, attachments on or off, without moving its
+// schema version, so the release before them still opens it. A thread's
+// switch fields, earlier sessions and agent, and a run's agent and handoff,
+// are stored and read back.
+func TestHandoffColumnsWithoutASchemaStep(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	dir := filepath.Join(root, "db")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	require.NoError(t, os.Chmod(dir, 0o700))
+	path := filepath.Join(dir, "papaya.db")
+	raw, err := sql.Open("sqlite", "file:"+path)
+	require.NoError(t, err)
+	for _, q := range []string{schemaV1, schemaV2, schemaV3, schemaV4, "PRAGMA user_version = 4",
+		`INSERT INTO threads (id, owner, machine, status, agent) VALUES ('t1', 'alice', 'm1', 'idle', 'claude')`,
+		`INSERT INTO runs (id, thread_id, ordinal, status) VALUES ('r1', 't1', 1, 'completed')`} {
+		_, err = raw.Exec(q)
+		require.NoError(t, err, q)
+	}
+	require.NoError(t, raw.Close())
+	require.NoError(t, os.Chmod(path, 0o600))
+
+	for _, on := range []bool{false, false, true} {
+		s, err := OpenSQLiteWithOptions(path, SQLiteOptions{TrustedRoot: root, Attachments: on})
+		require.NoError(t, err, "opening again finds the columns there")
+		for _, c := range handoffColumns {
+			var n int
+			require.NoError(t, s.writer.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, c.table, c.column).Scan(&n))
+			require.Equal(t, 1, n, c.table+"."+c.column)
+		}
+		var v int
+		require.NoError(t, s.writer.QueryRow("PRAGMA user_version").Scan(&v))
+		if !on {
+			require.Equal(t, 4, v, "no schema step for the handoff columns")
+		}
+		require.NoError(t, s.Close())
+	}
+
+	s, err := OpenSQLiteWithOptions(path, SQLiteOptions{TrustedRoot: root, Attachments: true})
+	require.NoError(t, err)
+	defer s.Close()
+	th, err := s.GetThread(ctx, "t1")
+	require.NoError(t, err)
+	require.Equal(t, "claude", th.Agent)
+	require.Empty(t, th.SwitchAgent)
+	require.Empty(t, th.Natives)
+	r, err := s.GetRun(ctx, "r1")
+	require.NoError(t, err)
+	require.Empty(t, r.Agent, "a run from before reads with no agent")
+
+	natives := agent.NativeList("").With(agent.NativeSession{Agent: "claude", ID: "native-1", Opened: true, LastRun: 1})
+	codex, sw, model, eff := "codex", "gemini", "gemini-x", "high"
+	nat := string(natives)
+	_, err = s.CommitBatch(ctx, "t1", Batch{
+		ThreadPatch: &ThreadPatch{Agent: &codex, Natives: &nat, SwitchAgent: &sw, SwitchModel: &model, SwitchEffort: &eff, UpdatedAt: 5},
+		Runs: []agent.Run{{ID: "r2", ThreadID: "t1", Ordinal: 2, Status: agent.RunCompleted,
+			Agent: "codex", Account: "hub:a1", Model: "gpt-x", Effort: "low", HandoffItemID: "t1/handoff:r2"}},
+	})
+	require.NoError(t, err)
+	th, err = s.GetThread(ctx, "t1")
+	require.NoError(t, err)
+	require.Equal(t, "codex", th.Agent)
+	require.Equal(t, "gemini", th.SwitchAgent)
+	require.Equal(t, "gemini-x", th.SwitchModel)
+	require.Equal(t, "high", th.SwitchEffort)
+	got, ok := th.Natives.Find("claude", "")
+	require.True(t, ok)
+	require.Equal(t, "native-1", got.ID)
+	r, err = s.GetRun(ctx, "r2")
+	require.NoError(t, err)
+	require.Equal(t, "codex", r.Agent)
+	require.Equal(t, "hub:a1", r.Account)
+	require.Equal(t, "gpt-x", r.Model)
+	require.Equal(t, "low", r.Effort)
+	require.Equal(t, "t1/handoff:r2", r.HandoffItemID)
+	th2 := agent.Thread{ID: "t2", Owner: "alice", Machine: "m1", Status: agent.ThreadIdle, Agent: "claude", SwitchAgent: "codex", Natives: natives}
+	require.NoError(t, s.CreateThread(ctx, th2))
+	back, err := s.GetThread(ctx, "t2")
+	require.NoError(t, err)
+	require.Equal(t, "codex", back.SwitchAgent)
+	require.Equal(t, natives, back.Natives)
+}
