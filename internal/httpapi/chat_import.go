@@ -53,11 +53,21 @@ func (s *Server) resolveImportTarget(ctx context.Context, w http.ResponseWriter,
 	}
 	var targetHost string
 	canon, mid, err := s.canonicalTarget(ctx, machine)
-	if err == nil {
+	switch {
+	case err == nil:
+		// The same gates as a new chat (createThread): a verified
+		// identity, and a machine selected for chat.
+		if !s.chatAllowed()[canon] {
+			return "", "", "", runner.Target{}, http.StatusForbidden, errMachineNotAllowed(canon)
+		}
 		machineKey = claimKey(mid)
 		targetHost = machineKey
-	} else {
-		// In tests or when setup store is absent, fall back to the machine name.
+	case s.store() != nil:
+		// A machine whose identity is not verified is quarantined: never
+		// fall back to the name typed.
+		return "", "", "", runner.Target{}, http.StatusConflict, err.Error()
+	default:
+		// Tests with no setup store: the machine name is the target.
 		canon = machine
 		machineKey = machine
 		targetHost = machine
