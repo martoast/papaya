@@ -323,7 +323,10 @@ func (s *Server) importNativeSession(w http.ResponseWriter, r *http.Request) {
 	noticeItem := agent.Item{
 		ID:        threadID + ":import:notice",
 		ThreadID:  threadID,
-		Pos:       1,
+		// Imported history sits BEFORE anything the resumed session adds:
+		// the live run's items take positions from the runner's sequence
+		// (1, 2, ...), so imported ones are negative (-N-1 .. -1).
+		Pos:       int64(-(len(tr.Items) + 1)),
 		Type:      agent.ItemNotice,
 		Status:    agent.ItemCompleted,
 		Payload:   noticePayload,
@@ -333,7 +336,7 @@ func (s *Server) importNativeSession(w http.ResponseWriter, r *http.Request) {
 	events = append(events, agent.Event{ThreadID: threadID, Kind: agent.EventItem, Payload: mustJSON(noticeItem), At: nowMs})
 
 	for i, it := range tr.Items {
-		pos := int64(i + 2)
+		pos := int64(i - len(tr.Items))
 		ts := it.Timestamp
 		if ts == 0 {
 			ts = nowMs
