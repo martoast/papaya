@@ -530,28 +530,36 @@ function Handoff({ entry }) {
   const from = Array.isArray(p.from) ? p.from : []
   const fromWords = [...new Set(from.map((f) => agentWord(f?.agent)))].join(', ') || 'the conversation'
   const to = agentWord(p.to?.agent)
+  const rotation = p.rotation === true
   const failed = entry.status === 'failed'
   const pending = entry.status === 'pending' || entry.status === 'running'
   const omitted = (Array.isArray(p.omitted) ? p.omitted.length : 0) + num(p.omittedMore)
   const included = num(p.included)
   const runs = p.fromRun && p.toRun ? (p.fromRun === p.toRun ? `turn ${p.fromRun}` : `turns ${p.fromRun}–${p.toRun}`) : ''
+  const title = rotation
+    ? failed
+      ? 'Fresh context failed'
+      : pending
+        ? 'Starting fresh context'
+        : 'Fresh context'
+    : `${failed ? 'Handoff failed' : pending ? 'Handing over' : 'Context handoff'} · ${fromWords} → ${to}`
   return (
-    <div class="chat-handoff" data-status={entry.status}>
+    <div class="chat-handoff" data-status={entry.status} data-rotation={rotation ? 'true' : undefined}>
       {/* Not role=separator: a separator's content is presentational, so the toggle would be lost to assistive tech. */}
       <div class="chat-divider">
         <Toggle open={open} onToggle={() => setOpen(!open)} class="chat-handoff-line">
-          <span>
-            {failed ? 'Handoff failed' : pending ? 'Handing over' : 'Context handoff'} · {fromWords} → {to}
-          </span>
+          <span>{title}</span>
         </Toggle>
       </div>
       {open ? (
         <div class="chat-handoff-body">
           <p>
-            {p.strategy === 'delta' ? `Only what ${to} missed` : 'The conversation so far'}
-            {runs ? ` (${runs})` : ''}: {included} item{included === 1 ? '' : 's'} handed over
-            {omitted ? `, ${omitted} left out to fit` : ''}
-            {p.bytes ? `, ${size(p.bytes)}` : ''}.
+            {rotation ? 'Started a fresh context window with the ledger and overview' : p.strategy === 'delta' ? `Only what ${to} missed` : 'The conversation so far'}
+            {runs ? ` (${runs})` : ''}
+            {included || omitted || p.bytes
+              ? `: ${included} item${included === 1 ? '' : 's'} carried over${omitted ? `, ${omitted} left out to fit` : ''}${p.bytes ? `, ${size(p.bytes)}` : ''}`
+              : ''}
+            .
           </p>
           {p.to?.model ? <p class="chat-meta">Now answering: {agentName(p.to)}</p> : null}
           {failed && p.error ? <p class="chat-meta chat-handoff-error">{str(p.error)}</p> : null}

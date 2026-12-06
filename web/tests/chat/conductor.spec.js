@@ -175,12 +175,21 @@ test('timeline renders voice origin pill on user messages and voice_call divider
       status: 'completed',
       payload: { cause: 'voice_call', text: 'Voice call · 3m 12s' },
     },
+    {
+      id: 'i4',
+      pos: 4,
+      type: 'handoff',
+      status: 'completed',
+      payload: { rotation: true, to: { agent: 'claude' } },
+    },
   ])
 
   await page.goto('/')
   await page.locator('.cond-pin .cond-pin-open').click()
   await expect(page.locator('.chat-voice-pill')).toContainText('Voice')
   await expect(page.locator('.chat-voice-call')).toContainText('Voice call · 3m 12s')
+  await expect(page.locator('.chat-handoff[data-rotation="true"]')).toContainText('Fresh context')
+  await expect(page.locator('.chat-handoff[data-rotation="true"]')).not.toContainText('→')
   // Header also shows Call button for Conductor thread.
   await expect(page.locator('.chat-head-call-btn')).toBeVisible()
 })
