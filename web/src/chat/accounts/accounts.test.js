@@ -4,17 +4,22 @@ import { readFileSync } from 'node:fs'
 import { createAccountsApi, accountsHidden } from './api.js'
 import { DeviceError } from '../devices/api.js'
 import {
+  CLAUDE_TOKEN_PREFIX,
   accountMeta,
+  accountRowMeta,
   addressProblem,
   afterFinishFailure,
   ago,
   changeNotice,
   chatMachines,
+  claudeTokenProblem,
   countdown,
   defaultSignInMachine,
   expired,
+  groupAccounts,
   labelProblem,
   machineToggles,
+  nextAccountLabel,
   providerName,
   remaining,
   signInMachines,
@@ -43,7 +48,7 @@ function fakeFetch(answers) {
 }
 
 test('every route, with its method, path and body; ids and machine names are escaped', async () => {
-  const f = fakeFetch(Array.from({ length: 10 }, () => ({ status: 200, body: {} })))
+  const f = fakeFetch(Array.from({ length: 12 }, () => ({ status: 200, body: {} })))
   const api = createAccountsApi(f.fetch)
   await api.list()
   await api.machines()
@@ -52,6 +57,8 @@ test('every route, with its method, path and body; ids and machine names are esc
   await api.pollSignIn('a/1')
   await api.cancelSignIn('a/1')
   await api.finishSignIn('a/1', 'http://127.0.0.1:1455/auth/callback?code=c')
+  await api.addToken('claude', 'Claude 1', 'sk-ant-oat01-example123456')
+  await api.rename('acc 1', 'Claude Work')
   await api.grant('acc 1', 'mac mini')
   await api.revoke('acc1', 'omarchy2')
   await api.remove('acc1')
@@ -63,6 +70,8 @@ test('every route, with its method, path and body; ids and machine names are esc
     ['GET', '/api/chat/accounts/signin/a%2F1', undefined],
     ['DELETE', '/api/chat/accounts/signin/a%2F1', undefined],
     ['POST', '/api/chat/accounts/signin/a%2F1', { address: 'http://127.0.0.1:1455/auth/callback?code=c' }],
+    ['POST', '/api/chat/accounts/token', { driver: 'claude', label: 'Claude 1', token: 'sk-ant-oat01-example123456' }],
+    ['PATCH', '/api/chat/accounts/acc%201', { label: 'Claude Work' }],
     ['PUT', '/api/chat/accounts/acc%201/machines/mac%20mini', undefined],
     ['DELETE', '/api/chat/accounts/acc1/machines/omarchy2', undefined],
     ['DELETE', '/api/chat/accounts/acc1', undefined],
@@ -212,6 +221,33 @@ test('a name and a pasted address are checked before anything is sent', () => {
   assert.match(addressProblem('https://auth.openai.com/authorize?x=1'), /starts with http:\/\/127\.0\.0\.1/)
   // The words never repeat what was pasted.
   assert.ok(!addressProblem('https://example.com/?code=SECRET').includes('SECRET'))
+  assert.equal(claudeTokenProblem(`${CLAUDE_TOKEN_PREFIX}abcdefgh12345678`), '')
+  assert.match(claudeTokenProblem(''), /Paste the token/)
+  assert.match(claudeTokenProblem('not-a-token-SECRET'), /sk-ant-oat01-/)
+  assert.ok(!claudeTokenProblem('not-a-token-SECRET').includes('SECRET'))
+})
+
+test('accounts are grouped by provider (Claude, ChatGPT, Gemini) with default labels and clean row details', () => {
+  const now = 10 * 86_400_000
+  const list = [
+    { id: 'c1', driver: 'claude', label: 'Claude 1', usedAt: now - 60_000 },
+    { id: 'g1', driver: 'codex', label: 'ChatGPT', identity: 'a…@example.com', plan: 'Plus', usedAt: now - 5 * 60_000 },
+  ]
+  const groups = groupAccounts(list)
+  assert.deepEqual(
+    groups.map((g) => [g.driver, g.name, g.accounts.map((a) => a.id)]),
+    [
+      ['claude', 'Claude', ['c1']],
+      ['codex', 'ChatGPT', ['g1']],
+      ['gemini', 'Gemini', []],
+    ],
+  )
+  assert.equal(nextAccountLabel('claude', []), 'Claude 1')
+  assert.equal(nextAccountLabel('claude', list), 'Claude 2')
+  assert.equal(nextAccountLabel('codex', []), 'ChatGPT')
+  assert.equal(nextAccountLabel('codex', list), 'ChatGPT 2')
+  assert.equal(accountRowMeta(list[1], now), 'a…@example.com · Plus · last used 5 min ago')
+  assert.equal(accountRowMeta({ driver: 'claude', label: 'Claude 1' }, now), '')
 })
 
 test('nothing in the accounts sources writes to storage, the page address or a log', () => {

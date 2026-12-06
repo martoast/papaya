@@ -1071,12 +1071,6 @@ async function initRole() {
     // Only a hub with chat on has devices; asking one without it would only
     // log a 404. The capabilities say which.
     if (caps.chat === true) {
-      try {
-        const res = await fetch('/api/chat/devices', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
-        if (res.ok) el('devices-item').classList.remove('hidden')
-      } catch {
-        // The hub is unreachable: the item stays hidden until the next load.
-      }
       // Provider accounts: only a hub that holds them answers the list (404
       // accounts_off otherwise), and only to its owner (403 otherwise).
       try {
@@ -1089,40 +1083,40 @@ async function initRole() {
   }
 }
 
-// Devices (chat): loaded only when opened. Shown to the admin when the hub
-// answers its device list, which it does only with chat on.
-const openDevicesPanel = () =>
-  import('./chat/devices/index.js')
-    .then((m) => m.openDevices(el('overlays')))
-    .catch((err) => notice(`could not open devices: ${err.message}`, 'error'))
-el('devices-item').addEventListener('click', openDevicesPanel)
+// Unified Machines page (tailnet machines + approving devices + This device).
+const openMachinesPanel = ({ focusThisDevice = false } = {}) =>
+  Promise.all([import('./chat/devices/index.js'), chatReady.catch(() => null)])
+    .then(([m, chat]) =>
+      m.openMachines(el('overlays'), {
+        setupApi: api,
+        focusThisDevice,
+        onClearCache: chat?.live?.clearCache ? () => chat.live.clearCache() : null,
+        onConnectSetup: async (st) => {
+          const first = await runSetup(el('overlays'), st, { reopen: true, startAt: 'access' })
+          if (first && tabs.size === 0) openOn(first)
+        },
+      }),
+    )
+    .then(() => {
+      api.seenMachines().catch(() => {})
+      el('settings-dot').classList.add('hidden')
+    })
+    .catch((err) => notice(`could not open machines: ${err.message}`, 'error'))
 // Accounts (chat): the hub's provider sign-ins. Loaded only when opened.
 el('accounts-item').addEventListener('click', () =>
   import('./chat/accounts/index.js')
     .then((m) => m.openAccounts(el('overlays')))
     .catch((err) => notice(`could not open accounts: ${err.message}`, 'error')),
 )
-// An approval card on a device that could be enrolled links here.
-document.addEventListener('papaya:open-devices', openDevicesPanel)
+// An approval card on a device that could be enrolled opens Machines scrolled to This device.
+document.addEventListener('papaya:open-devices', () => openMachinesPanel({ focusThisDevice: true }))
 
 el('team-item').addEventListener('click', async () => {
   const res = await openTeam(el('overlays'))
   if (res?.error) notice(`could not open the team: ${res.error}`, 'error')
 })
 
-el('settings').addEventListener('click', async () => {
-  let st
-  try {
-    st = await api.setup()
-  } catch (err) {
-    notice(`could not open setup: ${err.message}`, 'error')
-    return
-  }
-  const first = await runSetup(el('overlays'), st, { reopen: true })
-  api.seenMachines().catch(() => {})
-  el('settings-dot').classList.add('hidden')
-  if (first && tabs.size === 0) openOn(first)
-})
+el('settings').addEventListener('click', () => openMachinesPanel())
 
 // Chat (production): only when the hub says chat is on is the chat module
 // loaded at all. Then the page opens one chat socket (chat/live.js), chat tabs
@@ -1216,7 +1210,6 @@ const shown = (id) => {
 function sideMenu() {
   return [
     { id: 'settings', label: 'Machines', onSelect: () => el('settings').click(), dot: shown('settings-dot') },
-    { id: 'devices', label: 'Devices', onSelect: () => el('devices-item').click(), hidden: !shown('devices-item') },
     { id: 'accounts', label: 'Accounts', onSelect: () => el('accounts-item').click(), hidden: !shown('accounts-item') },
     { id: 'team', label: 'Team', onSelect: () => el('team-item').click(), hidden: !shown('team-item') },
     { id: 'themes', label: 'Themes', onSelect: () => el('themes-item').click(), hidden: !el('themes-item') },

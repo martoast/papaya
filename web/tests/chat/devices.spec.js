@@ -11,11 +11,11 @@ test('enrol this device from Settings: the code is checked first, then enrolled,
   const hub = await fakeHub(page)
   await page.goto('/')
   await openFromMenu(page)
-  const panel = page.locator('[data-modal="devices"]')
-  await expect(panel.locator('#dev-title')).toBeFocused()
+  const panel = page.locator('[data-modal="machines"]')
+  await expect(panel.locator('#mach-title')).toBeFocused()
   // 127.0.0.1 is a secure context: no HTTPS warning, nothing blocked.
   await expect(panel.locator('.dev-warn')).toHaveCount(0)
-  await expect(panel).toContainText('No device is enrolled yet.')
+  await expect(panel).toContainText("Not enrolled — can't approve agent requests yet.")
   // A wrong shape never leaves the page.
   await panel.locator('#dev-code-input').fill(CODE.slice(0, 40))
   await panel.locator('#dev-code-input').blur()
@@ -40,14 +40,14 @@ test('enrol this device from Settings: the code is checked first, then enrolled,
   await expect(panel).not.toContainText('approving from this device is on')
   // Esc closes.
   await page.keyboard.press('Escape')
-  await expect(page.locator('[data-modal="devices"]')).toHaveCount(0)
+  await expect(page.locator('[data-modal="machines"]')).toHaveCount(0)
 })
 
 test('refusals in words, from their codes; a device that runs agents gets no form', async ({ page }) => {
   await fakeHub(page, { enrolAnswer: { status: 403, body: { error: 'x', code: 'not_self' } } })
   await page.goto('/')
   await openFromMenu(page)
-  const panel = page.locator('[data-modal="devices"]')
+  const panel = page.locator('[data-modal="machines"]')
   await panel.locator('#dev-code-input').fill(CODE)
   await panel.getByRole('button', { name: 'Enrol this device' }).click()
   await expect(panel.locator('.dev-error')).toHaveText('A code enrols only the device you are using now.')
@@ -57,7 +57,7 @@ test('refusals in words, from their codes; a device that runs agents gets no for
   await fakeHub(page, { worker: true })
   await page.goto('/')
   await openFromMenu(page)
-  await expect(page.locator('[data-modal="devices"]')).toContainText('This device runs agents (it is a machine in Papaya), so it can never approve.')
+  await expect(page.locator('[data-modal="machines"]')).toContainText("Runs agents · can't approve (by design).")
   await expect(page.locator('#dev-code-input')).toHaveCount(0)
 })
 
@@ -66,7 +66,7 @@ test('a wrong code says so; rename needs a session; remove asks first', async ({
   const hub = await fakeHub(page, { devices: [other], relabelAnswer: { status: 403, body: { error: 'x', code: 'needs_session' } } })
   await page.goto('/')
   await openFromMenu(page)
-  const panel = page.locator('[data-modal="devices"]')
+  const panel = page.locator('[data-modal="machines"]')
   await panel.locator('#dev-code-input').fill(CODE.replace('a', 'b'))
   await panel.getByRole('button', { name: 'Enrol this device' }).click()
   await expect(panel.locator('form.dev-form .dev-error')).toContainText('That code is not valid: wrong, already used, or expired.')
@@ -79,7 +79,7 @@ test('a wrong code says so; rename needs a session; remove asks first', async ({
   await row.getByRole('button', { name: 'Remove' }).click()
   await expect(row).toContainText('Remove Phone? It can no longer approve.')
   await row.getByRole('button', { name: 'Remove' }).click()
-  await expect(panel).toContainText('No device is enrolled yet.')
+  await expect(panel.locator('.dev-row[data-node="nPHONE2"]')).toHaveCount(0)
   expect(hub.calls.filter((c) => c[0] === 'DELETE')).toEqual([['DELETE', '/api/chat/devices/nPHONE2', null]])
 })
 
@@ -91,13 +91,13 @@ test('from the approval card: Enrol this device → enrolled → Confirm it is y
     },
   })
   await page.goto('/?chat-fixture=10-requests&chat-realtime=0&chat-caps=commandStatus,approval=enrol')
-  await expect.poll(() => page.evaluate(() => window.papayaChatMock.waitingFor?.requestId ?? null)).toBe('a_1')
+  await expect.poll(() => page.evaluate(() => window.papayaChatMock?.waitingFor?.requestId ?? null)).toBe('a_1')
   const card = page.locator('.chat-row[data-item-id="claude:approval:a1"] .chat-card')
   await expect(card.getByRole('button', { name: 'Enrol this device' })).toBeVisible()
   await expect(page.locator('.chat-row[data-item-id="claude:approval:a1"] .chat-enrol')).toBeVisible()
   await expect(page.locator('.chat-banner-request').getByRole('button', { name: 'Deny' })).toBeDisabled()
   await card.getByRole('button', { name: 'Enrol this device' }).click()
-  const panel = page.locator('[data-modal="devices"]')
+  const panel = page.locator('[data-modal="machines"]')
   await panel.locator('#dev-code-input').fill(CODE)
   await panel.getByRole('button', { name: 'Enrol this device' }).click()
   await expect(panel).toContainText('Next: Confirm it is you.')
@@ -122,11 +122,11 @@ test('from the approval card: Enrol this device → enrolled → Confirm it is y
 test('a session POST that succeeds, then a hello that does not authorise: Settings says what the hello says', async ({ page }) => {
   await fakeHub(page, { devices: [{ nodeId: SELF, label: 'Work laptop', role: 'person', enrolledBy: 'owner@example.com', enrolledAt: 1 }] })
   await page.goto('/?chat-fixture=10-requests&chat-realtime=0&chat-caps=commandStatus,approval=confirm')
-  await expect.poll(() => page.evaluate(() => window.papayaChatMock.waitingFor?.requestId ?? null)).toBe('a_1')
+  await expect.poll(() => page.evaluate(() => window.papayaChatMock?.waitingFor?.requestId ?? null)).toBe('a_1')
   // The new connection will say approvals are paused.
   await page.evaluate((caps) => window.papayaChatMock.setHello(caps, { now: false }), { ...CONFIRM, approval: 'paused' })
   await openFromMenu(page)
-  const panel = page.locator('[data-modal="devices"]')
+  const panel = page.locator('[data-modal="machines"]')
   await panel.getByRole('button', { name: 'Confirm it is you' }).click()
   await expect(panel).toContainText('Approvals are paused until an admin verifies a machine.')
   await expect(panel).not.toContainText('approving from this device is on')
@@ -138,15 +138,15 @@ test('a session POST that succeeds, then a hello that does not authorise: Settin
 test('the panel is a modal boundary: Tab and Shift+Tab stay inside, the chat underneath is inert, zero chat commands, focus restored', async ({ page }) => {
   await fakeHub(page)
   await page.goto('/?chat-fixture=10-requests&chat-realtime=0&chat-caps=commandStatus,approval=enrol')
-  await expect.poll(() => page.evaluate(() => window.papayaChatMock.waitingFor?.requestId ?? null)).toBe('a_1')
+  await expect.poll(() => page.evaluate(() => window.papayaChatMock?.waitingFor?.requestId ?? null)).toBe('a_1')
   const opener = page.locator('.chat-row[data-item-id="claude:approval:a1"] .chat-card').getByRole('button', { name: 'Enrol this device' })
   await opener.focus()
   const before = await page.evaluate(() => window.papayaChatMock.received.filter((c) => c.type !== 'ping').length)
   await page.keyboard.press('Enter')
-  const panel = page.locator('[data-modal="devices"]')
+  const panel = page.locator('[data-modal="machines"]')
   await expect(panel.locator('#dev-code-input')).toBeVisible()
   expect(await page.evaluate(() => Boolean(document.querySelector('.chat')?.closest('[inert]')))).toBe(true)
-  const inside = () => page.evaluate(() => Boolean(document.activeElement?.closest('[data-modal="devices"]')))
+  const inside = () => page.evaluate(() => Boolean(document.activeElement?.closest('[data-modal="machines"]')))
   for (let i = 0; i < 12; i++) {
     await page.keyboard.press('Tab')
     expect(await inside()).toBe(true)
@@ -156,7 +156,7 @@ test('the panel is a modal boundary: Tab and Shift+Tab stay inside, the chat und
     expect(await inside()).toBe(true)
   }
   // Keys the chat would act on, while the panel is up.
-  await panel.locator('#dev-title').focus()
+  await panel.locator('#mach-title').focus()
   for (const key of ['Enter', '1', 'Control+.']) await page.keyboard.press(key)
   expect(await page.evaluate(() => window.papayaChatMock.received.filter((c) => c.type !== 'ping').length)).toBe(before)
   await page.keyboard.press('Escape')
@@ -172,7 +172,7 @@ test('at the session cap, Confirm it is you says what to do and offers no Try ag
   })
   await page.goto('/')
   await openFromMenu(page)
-  const panel = page.locator('[data-modal="devices"]')
+  const panel = page.locator('[data-modal="machines"]')
   await panel.getByRole('button', { name: 'Confirm it is you' }).click()
   await expect(panel.locator('.dev-confirm .dev-error')).toContainText('End a session on another device first')
   await expect(panel.getByRole('button', { name: 'Try again' })).toHaveCount(0)
@@ -188,7 +188,7 @@ test.describe('touch', () => {
     // Measured at rest: the sheet opens with a short scale animation (glass.css lg-pop).
     await page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== 'running' || a.effect?.getTiming?.().iterations === Infinity))
     const small = await page.evaluate(() =>
-      [...document.querySelectorAll('[data-modal="devices"] button, [data-modal="devices"] input')]
+      [...document.querySelectorAll('[data-modal="machines"] button, [data-modal="machines"] input:not([type="checkbox"])')]
         .map((el) => [el.className + ' ' + el.textContent.trim().slice(0, 20), el.getBoundingClientRect()])
         .filter(([, r]) => r.width && (r.width < 43.5 || r.height < 43.5))
         .map(([w, r]) => `${w} ${Math.round(r.width)}x${Math.round(r.height)}`),

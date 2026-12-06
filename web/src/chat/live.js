@@ -374,7 +374,7 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
         // Settings: the page's, then clearing this device's saved chats.
         // On a phone, Appearance is the owner's theme, the same sheet as in a chat
         // or a terminal (the owner: Settings only changed the chat in front).
-        menu: () => [...sideMenu().map((m) => (m.id === 'themes' ? { ...m, onSelect: () => (phoneQuery?.matches ? openThemeSheet() : m.onSelect()) } : m)), { id: 'clear-cache', label: 'Clear saved chats on this device', onSelect: () => threadCache.clearAll() }],
+        menu: () => sideMenu().map((m) => (m.id === 'themes' ? { ...m, onSelect: () => (phoneQuery?.matches ? openThemeSheet() : m.onSelect()) } : m)),
         onToggle: frame ? () => frame.toggle() : null,
         connection: page.connection,
         actions,
@@ -518,5 +518,5 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
   /** The threads to offer under + now. */
   const threads = () => recentThreads(page.store.selectShell().threads)
 
-  return { socket, store: page.store, connection: page.connection, openThread, newThread, threads, adoptTerminal }
+  return { socket, store: page.store, connection: page.connection, openThread, newThread, threads, adoptTerminal, clearCache: () => threadCache.clearAll() }
 }

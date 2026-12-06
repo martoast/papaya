@@ -48,14 +48,13 @@ export function phoneSubtitle(machine, cwd) {
   return m || f || ''
 }
 
-/** Default overflow menu items (Voice, Full screen, Settings, Devices). */
-export const DEFAULT_OVERFLOW_IDS = Object.freeze(['voice', 'fullscreen', 'settings', 'devices'])
+/** Default overflow menu items (Voice, Full screen, Machines). */
+export const DEFAULT_OVERFLOW_IDS = Object.freeze(['voice', 'fullscreen', 'settings'])
 
 export function defaultOverflowItems(handlers = {}) {
   return [
     { id: 'voice', label: 'Voice', onSelect: handlers.onVoice ?? null },
     { id: 'fullscreen', label: 'Full screen', onSelect: handlers.onFullscreen ?? null },
-    { id: 'settings', label: 'Settings', onSelect: handlers.onSettings ?? null },
-    { id: 'devices', label: 'Devices', onSelect: handlers.onDevices ?? null },
+    { id: 'settings', label: 'Machines', onSelect: handlers.onSettings ?? null },
   ]
 }

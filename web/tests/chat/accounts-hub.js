@@ -91,10 +91,25 @@ export async function accountsHub(page, { accounts = [], signIn = true, listAnsw
       hub.accounts.push(a)
       return json(route, 200, a)
     }
+    if (method === 'POST' && parts[0] === 'token' && parts.length === 1) {
+      if (hub.changeAnswer) return json(route, hub.changeAnswer.status, hub.changeAnswer.body)
+      if (body?.driver !== 'claude' || !body?.label) return json(route, 400, { error: 'expected {"driver":"claude","label":"Claude 1","token":"<token>"}', code: 'forbidden' })
+      if (!String(body?.token || '').startsWith('sk-ant-oat01-')) {
+        return json(route, 400, { error: 'that does not look like a Claude setup token (expected sk-ant-oat01-…)', code: 'sign_in_failed' })
+      }
+      const a = account({ id: `acc${hub.accounts.length + 1}-claude`, driver: 'claude', kind: 'api_key', label: body.label, identity: '', plan: '' })
+      hub.accounts.push(a)
+      return json(route, 200, a)
+    }
     const a = hub.accounts.find((x) => x.id === parts[0])
     if (hub.changeAnswer) return json(route, hub.changeAnswer.status, hub.changeAnswer.body)
     if (!a) return json(route, 404, { error: 'no such account', code: 'no_such_account' })
     const done = (n) => json(route, 200, { accounts: hub.accounts, stopping: n, note: NOTE })
+    if (method === 'PATCH' && parts.length === 1) {
+      if (!body?.label?.trim()) return json(route, 400, { error: 'the account needs a name of at most 60 characters', code: 'forbidden' })
+      a.label = body.label.trim()
+      return json(route, 200, { account: a, accounts: hub.accounts })
+    }
     if (parts[1] === 'machines' && parts.length === 3) {
       if (method === 'PUT') {
         if (!a.machines.includes(parts[2])) a.machines.push(parts[2])

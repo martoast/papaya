@@ -3,6 +3,7 @@
 
 import { h, render } from 'preact'
 import { DevicesPanel } from './DevicesPanel.jsx'
+import { MachinesPanel } from './MachinesPanel.jsx'
 import { createDevicesApi } from './api.js'
 import './devices.css'
 
@@ -10,14 +11,33 @@ import './devices.css'
 export const SESSION_EVENT = 'papaya:chat-session'
 
 /**
- * Opens the panel over the page. Resolves when it closes; focus returns to
- * what had it before (14.6).
- * @param {HTMLElement} overlaysEl
- * @param {{api?: ReturnType<typeof createDevicesApi>}} [o]
+ * Opens the unified Machines page (tailnet machines + approving devices + This device).
  */
-export function openDevices(overlaysEl, { api = createDevicesApi() } = {}) {
-  return openModal(overlaysEl, 'devices', (close) => h(DevicesPanel, { api, onClose: close }))
+export function openMachines(
+  overlaysEl,
+  { api = createDevicesApi(), setupApi = null, onClearCache = null, onConnectSetup = null, focusThisDevice = false } = {},
+) {
+  return openModal(overlaysEl, 'machines', (close) =>
+    h(MachinesPanel, {
+      devicesApi: api,
+      setupApi,
+      onClose: close,
+      onClearCache,
+      onConnectSetup,
+      focusThisDevice,
+    }),
+  )
 }
+
+/**
+ * Opens the unified Machines page scrolled to "This device" (called from
+ * papaya:open-devices on approval cards).
+ */
+export function openDevices(overlaysEl, opts = {}) {
+  return openMachines(overlaysEl, { ...opts, focusThisDevice: true })
+}
+
+export { DevicesPanel, MachinesPanel }
 
 /**
  * A settings panel over the page, as a modal boundary: `view(close)` is what

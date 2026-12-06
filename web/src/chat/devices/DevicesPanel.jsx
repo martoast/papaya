@@ -30,7 +30,7 @@ const AFTER_CONFIRM = {
 
 const when = (ms) => (ms ? new Date(ms).toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' }) : '')
 
-function EnrolForm({ api, self, onEnrolled, secure }) {
+export function EnrolForm({ api, self, onEnrolled, secure }) {
   const [label, setLabel] = useState(defaultLabel())
   const [code, setCode] = useState('')
   const [touched, setTouched] = useState(false)
@@ -181,7 +181,7 @@ export function ConfirmStep({ api, secure }) {
   )
 }
 
-function DeviceRow({ api, device, self, onChanged }) {
+export function DeviceRow({ api, device, self, onChanged }) {
   const [mode, setMode] = useState('view') // view | rename | remove
   const [label, setLabel] = useState(device.label)
   const [busy, setBusy] = useState(false)

@@ -92,7 +92,9 @@
 }
 @media (pointer: coarse) {
   .acct-machine,
-  .acct-open {
+  .acct-open,
+  .acct-name-btn,
+  .acct-provider-btn {
     min-height: 44px;
     min-width: 44px;
   }
@@ -100,4 +102,83 @@
     padding: 0.25rem 0.875rem;
     font-size: 15px;
   }
+}
+.acct-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+.acct-group {
+  padding: 0.65rem 0.85rem;
+  border: 1px solid color-mix(in srgb, var(--color-text-hi, #f2f2f7) 10%, transparent);
+  border-radius: 0.75rem;
+  background: color-mix(in srgb, var(--color-text-hi, #f2f2f7) 3%, transparent);
+}
+.acct-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.35rem;
+}
+.acct-group-title {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text-hi, #f2f2f7);
+}
+.acct-empty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.25rem 0;
+  color: var(--color-text-lo, #9a9aa6);
+  font-size: 13px;
+}
+.acct-name-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.125rem 0.25rem;
+  margin: -0.125rem -0.25rem;
+  border: 0;
+  border-radius: 0.375rem;
+  background: none;
+  color: var(--color-text-hi, #f2f2f7);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+.acct-name-btn:hover {
+  background: color-mix(in srgb, var(--color-text-hi, #f2f2f7) 8%, transparent);
+}
+.acct-name-btn:focus-visible,
+.acct-provider-btn:focus-visible {
+  outline: 2px solid var(--color-ansi-blue, #58a6ff);
+  outline-offset: 1px;
+}
+.acct-status-ok {
+  border-color: color-mix(in srgb, var(--color-state-ok, #3fb950) 45%, transparent);
+  color: var(--color-state-ok, #3fb950);
+}
+.acct-provider-pick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.35rem;
+}
+.acct-provider-btn {
+  min-width: 5.5rem;
+}
+.acct-cmd {
+  display: block;
+  margin: 0.35rem 0;
+  padding: 0.5rem 0.65rem;
+  border-radius: 0.5rem;
+  background: color-mix(in srgb, var(--color-text-hi, #f2f2f7) 7%, transparent);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px;
+  word-break: break-all;
 }

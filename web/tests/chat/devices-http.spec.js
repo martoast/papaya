@@ -16,7 +16,7 @@ test('neither the one-time code nor the confirmation request is sent; the HTTPS 
   await expect(page.locator('.chat-row[data-item-id="claude:approval:a1"] .chat-gate')).toContainText('Approvals need Papaya over HTTPS')
   // Settings: the warning with the next step; the code cannot be submitted.
   await openFromMenu(page)
-  const panel = page.locator('[data-modal="devices"]')
+  const panel = page.locator('[data-modal="machines"]')
   await expect(panel.locator('.dev-warn')).toContainText('Open Papaya at its https:// address')
   await panel.locator('#dev-code-input').fill(CODE)
   await expect(panel.getByRole('button', { name: 'Enrol this device' })).toBeDisabled()

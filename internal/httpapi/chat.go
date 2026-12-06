@@ -886,6 +886,7 @@ func (s *Server) chatRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/chat/accounts", s.chatOn(s.chatAdminOnly(s.listAccounts)))
 	mux.HandleFunc("POST /api/chat/providers/refresh", s.chatOn(s.chatBrowserOnly(s.refreshProviders)))
 	mux.HandleFunc("POST /api/chat/accounts/signin", s.chatOn(s.chatAdminOnly(s.chatBrowserOnly(s.startSignIn))))
+	mux.HandleFunc("POST /api/chat/accounts/token", s.chatOn(s.chatAdminOnly(s.chatBrowserOnly(s.addAccountToken))))
 	mux.HandleFunc("GET /api/chat/accounts/signin/{attempt}", s.chatOn(s.chatAdminOnly(s.pollSignIn)))
 	mux.HandleFunc("DELETE /api/chat/accounts/signin/{attempt}", s.chatOn(s.chatAdminOnly(s.chatBrowserOnly(s.cancelSignIn))))
 	mux.HandleFunc("POST /api/chat/accounts/signin/{attempt}", s.chatOn(s.chatAdminOnly(s.chatBrowserOnly(s.finishSignIn))))

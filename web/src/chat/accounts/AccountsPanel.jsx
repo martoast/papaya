@@ -1,37 +1,31 @@
 // Settings > Accounts: the provider sign-ins the hub holds, once, for every
-// machine (docs/chat/19-providers.md, 19.13).
+// machine on your Papaya network.
 //
-// - The list: each account's name, provider, masked identity and plan, a
-//   badge only when it is not ok, when it was last used.
-// - Per account, one switch per machine chat is allowed on. A new account is
-//   on for none (empty means none, never all). Taking a grant away or
-//   removing the account says what is being stopped and the hub's note: a
-//   token already handed out works until it expires.
-// - Add account: a name, then the provider's sign-in in another tab; the
-//   person pastes the address their browser was sent back to. The sign-in
-//   address, the attempt and the pasted address stay in this component's
-//   memory: never in storage, the page address, a log or an error report.
-// - Every change needs an enrolled device with an active session; a refusal
-//   is shown in the hub's words where it happened, with Confirm it is you
-//   when a session is what is missing.
+// - Grouped by provider: Claude, ChatGPT, Gemini.
+// - Each row: label (tap to rename via PATCH), identity/plan/last-used,
+//   status (OK / Needs sign-in / Refreshing), and Remove. No per-machine chips.
+// - One "Add account" button -> pick Claude (paste `claude setup-token`),
+//   ChatGPT (existing browser sign-in flow), or Gemini (existing CLI import).
+// - Tokens, sign-in addresses, and attempts live only in component memory:
+//   never in storage, the page address, a log, or an error report.
 
 import { useEffect, useRef, useState } from 'preact/hooks'
 import { needsHttps, HTTPS_WORDS } from '../devices/api.js'
 import { ConfirmStep } from '../devices/DevicesPanel.jsx'
 import { accountsHidden } from './api.js'
 import {
-  DEFAULT_LABEL,
   LABEL_MAX,
-  accountMeta,
+  accountRowMeta,
   addressProblem,
   afterFinishFailure,
   changeNotice,
-  chatMachines,
+  claudeTokenProblem,
   countdown,
   defaultSignInMachine,
   expired,
+  groupAccounts,
   labelProblem,
-  machineToggles,
+  nextAccountLabel,
   signInMachines,
   stateBadge,
 } from './model.js'
@@ -74,9 +68,93 @@ function Countdown({ expiresAt, onExpired, now, machine = '' }) {
   )
 }
 
-function AddAccount({ api, session, machines = [], initialMachine = '', onAdded, onCancel, now }) {
+function AddClaudeToken({ api, session, defaultLabel, onAdded, onCancel }) {
+  const [label, setLabel] = useState(defaultLabel)
+  const [token, setToken] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(null)
+  const first = useRef(null)
+
+  useEffect(() => {
+    first.current?.focus({ preventScroll: true })
+  }, [])
+
+  const save = async (e) => {
+    e.preventDefault()
+    if (busy) return
+    const lErr = labelProblem(label)
+    if (lErr) {
+      setError({ message: lErr })
+      return
+    }
+    const pasted = token.trim()
+    const tErr = claudeTokenProblem(pasted)
+    if (tErr) {
+      setError({ message: tErr })
+      return
+    }
+    // Clear the token field immediately as it is sent; never keep it anywhere else.
+    setToken('')
+    setBusy(true)
+    setError(null)
+    try {
+      const account = await api.addToken('claude', label.trim(), pasted)
+      onAdded(account)
+    } catch (err) {
+      setError(err)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <form class="dev-form acct-add" data-provider="claude" onSubmit={save}>
+      <p class="dev-note">
+        On any computer signed in to that Claude account, run <code>claude setup-token</code>, then paste the token here.
+      </p>
+      <label class="dev-label" for="acct-claude-label">
+        Name of the account
+      </label>
+      <input
+        id="acct-claude-label"
+        class="lg-field dev-input"
+        value={label}
+        ref={first}
+        maxlength={LABEL_MAX}
+        autocomplete="off"
+        onInput={(e) => setLabel(e.currentTarget.value)}
+      />
+      <label class="dev-label" for="acct-claude-token">
+        Claude setup token
+      </label>
+      <input
+        id="acct-claude-token"
+        class="lg-field dev-input dev-code"
+        type="password"
+        value={token}
+        placeholder="sk-ant-oat01-…"
+        autocomplete="off"
+        autocapitalize="off"
+        autocorrect="off"
+        spellcheck={false}
+        onInput={(e) => setToken(e.currentTarget.value)}
+      />
+      <Refusal error={error} session={session} />
+      <div class="acct-actions">
+        <button type="submit" class="lg-pill-btn lg-pill-primary dev-btn" disabled={busy}>
+          {busy ? 'Saving…' : 'Save'}
+        </button>
+        <button type="button" class="lg-pill-btn dev-btn" disabled={busy} onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </form>
+  )
+}
+
+function AddChatGPTAccount({ api, session, defaultLabel, machines = [], initialMachine = '', onAdded, onCancel, now }) {
   const [step, setStep] = useState('name') // name | waiting | paste | expired | failed
-  const [label, setLabel] = useState(DEFAULT_LABEL)
+  const [label, setLabel] = useState(defaultLabel)
   const [machine, setMachine] = useState(() => initialMachine || machines[0] || '')
   const [address, setAddress] = useState('')
   const [busy, setBusy] = useState(false)
@@ -227,7 +305,7 @@ function AddAccount({ api, session, machines = [], initialMachine = '', onAdded,
 
   if (step === 'expired' || step === 'failed') {
     return (
-      <div class="dev-form acct-add" data-step={step}>
+      <div class="dev-form acct-add" data-provider="codex" data-step={step}>
         <p class="dev-error" role="alert">
           {step === 'expired' ? 'That sign-in expired before it was finished. Nothing was added.' : words}
         </p>
@@ -249,7 +327,7 @@ function AddAccount({ api, session, machines = [], initialMachine = '', onAdded,
   }
   if (step === 'waiting' && signIn) {
     return (
-      <div class="dev-form acct-add" data-step="waiting">
+      <div class="dev-form acct-add" data-provider="codex" data-step="waiting">
         <p class="dev-note" role="status">
           Opened on <strong>{signIn.machine}</strong> — click Continue there.
         </p>
@@ -277,7 +355,7 @@ function AddAccount({ api, session, machines = [], initialMachine = '', onAdded,
   }
   if (step === 'paste' && signIn) {
     return (
-      <form class="dev-form acct-add" data-step="paste" onSubmit={finish}>
+      <form class="dev-form acct-add" data-provider="codex" data-step="paste" onSubmit={finish}>
         <a class="lg-pill-btn lg-pill-primary dev-btn acct-open" href={signIn.url} target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">
           Open ChatGPT sign-in
         </a>
@@ -315,7 +393,6 @@ function AddAccount({ api, session, machines = [], initialMachine = '', onAdded,
         />
         <Refusal error={error} session={session} />
         <div class="acct-actions">
-          {/* Never disabled for an empty field: the field says what is missing. */}
           <button type="submit" class="lg-pill-btn lg-pill-primary dev-btn" disabled={busy}>
             {busy ? 'Finishing…' : 'Finish'}
           </button>
@@ -327,7 +404,7 @@ function AddAccount({ api, session, machines = [], initialMachine = '', onAdded,
     )
   }
   return (
-    <form class="dev-form acct-add" data-step="name" onSubmit={start}>
+    <form class="dev-form acct-add" data-provider="codex" data-step="name" onSubmit={start}>
       <label class="dev-label" for="acct-label-input">
         Name of the account
       </label>
@@ -345,12 +422,7 @@ function AddAccount({ api, session, machines = [], initialMachine = '', onAdded,
           <label class="dev-label" for="acct-machine-select">
             Where is ChatGPT signed in?
           </label>
-          <select
-            id="acct-machine-select"
-            class="lg-field dev-input"
-            value={machine}
-            onChange={(e) => setMachine(e.currentTarget.value)}
-          >
+          <select id="acct-machine-select" class="lg-field dev-input" value={machine} onChange={(e) => setMachine(e.currentTarget.value)}>
             {machines.map((m) => (
               <option key={m} value={m}>
                 {m}
@@ -377,13 +449,41 @@ function AddAccount({ api, session, machines = [], initialMachine = '', onAdded,
   )
 }
 
-function AccountRow({ api, account, machines, session, onChanged, now }) {
-  const [mode, setMode] = useState('view') // view | remove
-  const [busy, setBusy] = useState('') // a machine's name, or 'remove'
+function AddGeminiAccount({ defaultMachine, onRefresh, onCancel }) {
+  const host = defaultMachine || '<machine>'
+  return (
+    <div class="dev-form acct-add" data-provider="gemini">
+      <p class="dev-note">
+        Sign in to Antigravity / Gemini on a machine running Papaya, then import it from the Papaya host:
+      </p>
+      <code class="acct-cmd">{`papaya accounts add gemini --on ${host} --label "Gemini"`}</code>
+      <div class="acct-actions">
+        <button type="button" class="lg-pill-btn lg-pill-primary dev-btn" onClick={onRefresh}>
+          Refresh accounts
+        </button>
+        <button type="button" class="lg-pill-btn dev-btn" onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function AccountRow({ api, account, session, onChanged, now }) {
+  const [mode, setMode] = useState('view') // view | rename | remove
+  const [draft, setDraft] = useState(account.label || '')
+  const [busy, setBusy] = useState('') // 'rename' | 'remove' | ''
   const [error, setError] = useState(null)
+  const inputRef = useRef(null)
+
   const name = account.label || 'This account'
   const badge = stateBadge(account.state)
-  const toggles = machineToggles(account, machines)
+  const meta = accountRowMeta(account, now())
+
+  useEffect(() => {
+    if (mode === 'rename') inputRef.current?.focus({ preventScroll: true })
+  }, [mode])
+
   const run = async (what, fn) => {
     if (busy) return
     setBusy(what)
@@ -396,69 +496,106 @@ function AccountRow({ api, account, machines, session, onChanged, now }) {
       setBusy('')
     }
   }
-  const toggle = (t) =>
-    run(t.name, async () => {
-      const res = t.on ? await api.revoke(account.id, t.name) : await api.grant(account.id, t.name)
-      onChanged(res, t.on ? changeNotice(res, t.name) : '')
+
+  const startRename = () => {
+    setDraft(account.label || '')
+    setError(null)
+    setMode('rename')
+  }
+
+  const saveRename = (e) => {
+    e.preventDefault()
+    const problem = labelProblem(draft)
+    if (problem) {
+      setError({ message: problem })
+      return
+    }
+    const next = draft.trim()
+    if (next === (account.label || '')) {
+      setMode('view')
+      return
+    }
+    run('rename', async () => {
+      const res = await api.rename(account.id, next)
+      setMode('view')
+      onChanged(res, '', false)
     })
+  }
+
   const remove = () =>
     run('remove', async () => {
       const res = await api.remove(account.id)
       onChanged(res, changeNotice(res), true)
     })
+
   return (
     <li class="dev-row acct-row" data-account={account.id}>
-      <div class="dev-row-main">
-        <span class="dev-row-name">
-          {name}
+      {mode === 'rename' ? (
+        <form class="dev-row-edit" onSubmit={saveRename}>
+          <input
+            ref={inputRef}
+            class="lg-field dev-input"
+            aria-label="Account name"
+            value={draft}
+            maxlength={LABEL_MAX}
+            autocomplete="off"
+            onInput={(e) => setDraft(e.currentTarget.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.stopPropagation()
+                setMode('view')
+                setError(null)
+              }
+            }}
+          />
+          <button type="submit" class="lg-pill-btn lg-pill-primary dev-btn" disabled={busy === 'rename'}>
+            {busy === 'rename' ? 'Saving…' : 'Save'}
+          </button>
+          <button
+            type="button"
+            class="lg-pill-btn dev-btn"
+            disabled={busy === 'rename'}
+            onClick={() => {
+              setMode('view')
+              setError(null)
+            }}
+          >
+            Cancel
+          </button>
+        </form>
+      ) : (
+        <div class="dev-row-main">
+          <button type="button" class="acct-name-btn" title="Rename account" onClick={startRename}>
+            <span>{name}</span>
+          </button>
           {badge ? (
             <span class="dev-tag acct-badge" data-state={account.state}>
               {badge}
             </span>
-          ) : null}
-        </span>
-        <span class="dev-row-meta">{accountMeta(account, now())}</span>
-        {mode === 'remove' ? (
-          <span class="dev-row-actions">
-            <span class="dev-hint">Remove {name}? Chats using it are stopped on every machine.</span>
-            <button type="button" class="lg-pill-btn dev-btn dev-danger" disabled={busy === 'remove'} onClick={remove}>
-              Remove
-            </button>
-            <button type="button" class="lg-pill-btn dev-btn" onClick={() => setMode('view')}>
-              Keep
-            </button>
-          </span>
-        ) : (
-          <span class="dev-row-actions">
-            <button type="button" class="lg-pill-btn dev-btn" aria-label={`Remove ${name}`} onClick={() => setMode('remove')}>
-              Remove
-            </button>
-          </span>
-        )}
-      </div>
-      <div class="acct-machines" role="group" aria-label={`Machines ${name} is allowed on`}>
-        {toggles.map((t) => (
-          <button
-            key={t.name}
-            type="button"
-            role="switch"
-            class="acct-machine"
-            aria-checked={t.on ? 'true' : 'false'}
-            aria-busy={busy === t.name ? 'true' : undefined}
-            aria-disabled={busy ? 'true' : undefined}
-            data-machine={t.name}
-            title={t.stale ? `Chat is no longer allowed on ${t.name}; this can only be turned off` : undefined}
-            onClick={() => toggle(t)}
-          >
-            <span class="acct-dot" aria-hidden="true" />
-            {t.name}
-          </button>
-        ))}
-      </div>
-      {toggles.length === 0 ? (
-        <p class="dev-hint">Chat is not allowed on any machine yet, so there is none to allow this account on.</p>
-      ) : toggles.some((t) => t.on) ? null : (
-        <p class="dev-hint acct-none">Not allowed on any machine yet.</p>
+          ) : (
+            <span class="dev-tag acct-status-ok" data-state="ok">
+              OK
+            </span>
+          )}
+          {meta ? <span class="dev-row-meta">{meta}</span> : null}
+          {mode === 'remove' ? (
+            <span class="dev-row-actions">
+              <span class="dev-hint">Remove {name}? Chats using it are stopped on every machine.</span>
+              <button type="button" class="lg-pill-btn dev-btn dev-danger" disabled={busy === 'remove'} onClick={remove}>
+                Remove
+              </button>
+              <button type="button" class="lg-pill-btn dev-btn" onClick={() => setMode('view')}>
+                Keep
+              </button>
+            </span>
+          ) : (
+            <span class="dev-row-actions">
+              <button type="button" class="lg-pill-btn dev-btn" aria-label={`Remove ${name}`} onClick={() => setMode('remove')}>
+                Remove
+              </button>
+            </span>
+          )}
+        </div>
       )}
       <Refusal error={error} session={session} />
     </li>
@@ -473,19 +610,17 @@ export function AccountsPanel({ api, devicesApi, onClose, win = globalThis, now 
   const session = { api: devicesApi, secure }
   const [view, setView] = useState({ phase: 'loading' })
   const [accounts, setAccounts] = useState([])
-  const [machines, setMachines] = useState([])
   const [allMachines, setAllMachines] = useState([])
   const [notice, setNotice] = useState('')
-  const [adding, setAdding] = useState(false)
+  // '' (closed) | 'pick' (choose provider) | 'claude' | 'codex' | 'gemini'
+  const [addMode, setAddMode] = useState('')
   const heading = useRef(null)
+
   const load = async () => {
     setView({ phase: 'loading' })
     try {
-      // The machines are a courtesy to the list: without them the switches of
-      // existing grants are still shown.
       const [list, chat] = await Promise.all([api.list(), api.machines().catch(() => null)])
       setAccounts(Array.isArray(list?.accounts) ? list.accounts : [])
-      setMachines(chatMachines(chat))
       const available = signInMachines(chat)
       setAllMachines(available)
       setView({
@@ -502,18 +637,27 @@ export function AccountsPanel({ api, devicesApi, onClose, win = globalThis, now 
     load()
     heading.current?.focus({ preventScroll: true })
   }, [])
+
   const changed = (res, words, removed) => {
     if (Array.isArray(res?.accounts)) setAccounts(res.accounts)
-    setNotice(words)
-    // The row that had focus is gone.
+    if (words) setNotice(words)
     if (removed) heading.current?.focus({ preventScroll: true })
   }
+
   const added = (account) => {
     setAccounts((list) => [...list.filter((a) => a.id !== account.id), account])
-    setNotice('Added. Every machine can use it now.')
-    setAdding(false)
+    setNotice('Added. Every machine on your Papaya network can use it now.')
+    setAddMode('')
     heading.current?.focus({ preventScroll: true })
   }
+
+  const closeAdd = () => {
+    setAddMode('')
+    heading.current?.focus({ preventScroll: true })
+  }
+
+  const groups = groupAccounts(accounts)
+
   return (
     <div class="lg-sheet dev-sheet acct-sheet" role="dialog" aria-modal="true" aria-labelledby="acct-title">
       <div class="dev-head">
@@ -524,7 +668,7 @@ export function AccountsPanel({ api, devicesApi, onClose, win = globalThis, now 
           Close
         </button>
       </div>
-      <p class="dev-note">Sign in once here; every machine on your Papaya network uses it. Switch a machine off to keep it out.</p>
+      <p class="dev-note">Sign in once here. Every machine on your Papaya network uses these accounts.</p>
       {secure ? null : (
         <p class="dev-warn" role="alert">
           {HTTPS_WORDS}
@@ -544,43 +688,109 @@ export function AccountsPanel({ api, devicesApi, onClose, win = globalThis, now 
       ) : null}
       {view.phase === 'ready' ? (
         <section class="dev-section" aria-labelledby="acct-list">
-          <h3 id="acct-list" class="dev-section-title">
-            Provider accounts
-          </h3>
+          <div class="mach-list-head">
+            <h3 id="acct-list" class="dev-section-title">
+              Provider accounts
+            </h3>
+            {!addMode ? (
+              <button type="button" class="lg-pill-btn lg-pill-primary dev-btn" onClick={() => setAddMode('pick')}>
+                Add account
+              </button>
+            ) : null}
+          </div>
+
           {notice ? (
             <p class="dev-note acct-notice" role="status">
               {notice}
             </p>
           ) : null}
-          {accounts.length ? (
-            <ul class="dev-list">
-              {accounts.map((a) => (
-                <AccountRow key={a.id} api={api} account={a} machines={machines} session={session} onChanged={changed} now={now} />
-              ))}
-            </ul>
-          ) : (
-            <p class="dev-hint">No account yet.</p>
-          )}
-          {view.signIn ? (
-            adding ? (
-              <AddAccount
-                api={api}
-                session={session}
-                machines={view.machineSignIn ? allMachines : []}
-                initialMachine={view.defaultMachine || ''}
-                now={now}
-                onAdded={added}
-                onCancel={() => {
-                  setAdding(false)
-                  heading.current?.focus({ preventScroll: true })
-                }}
-              />
-            ) : (
-              <button type="button" class="lg-pill-btn dev-btn acct-add-btn" onClick={() => setAdding(true)}>
-                Add ChatGPT account
-              </button>
-            )
+
+          {addMode === 'pick' ? (
+            <div class="dev-form acct-add" data-step="pick">
+              <p class="dev-note">Choose a provider to add:</p>
+              <div class="acct-provider-pick">
+                <button type="button" class="lg-pill-btn dev-btn acct-provider-btn" onClick={() => setAddMode('claude')}>
+                  Claude
+                </button>
+                {view.signIn ? (
+                  <button type="button" class="lg-pill-btn dev-btn acct-provider-btn" onClick={() => setAddMode('codex')}>
+                    ChatGPT
+                  </button>
+                ) : null}
+                <button type="button" class="lg-pill-btn dev-btn acct-provider-btn" onClick={() => setAddMode('gemini')}>
+                  Gemini
+                </button>
+                <button type="button" class="lg-pill-btn dev-btn" onClick={closeAdd}>
+                  Cancel
+                </button>
+              </div>
+            </div>
           ) : null}
+
+          {addMode === 'claude' ? (
+            <AddClaudeToken
+              api={api}
+              session={session}
+              defaultLabel={nextAccountLabel('claude', accounts)}
+              onAdded={added}
+              onCancel={closeAdd}
+            />
+          ) : null}
+
+          {addMode === 'codex' ? (
+            <AddChatGPTAccount
+              api={api}
+              session={session}
+              defaultLabel={nextAccountLabel('codex', accounts)}
+              machines={view.machineSignIn ? allMachines : []}
+              initialMachine={view.machineSignIn ? view.defaultMachine || '' : ''}
+              now={now}
+              onAdded={added}
+              onCancel={closeAdd}
+            />
+          ) : null}
+
+          {addMode === 'gemini' ? (
+            <AddGeminiAccount
+              defaultMachine={view.defaultMachine || ''}
+              onRefresh={async () => {
+                setAddMode('')
+                await load()
+              }}
+              onCancel={closeAdd}
+            />
+          ) : null}
+
+          <div class="acct-groups">
+            {groups.map((g) => (
+              <div key={g.driver} class="acct-group" data-provider-group={g.driver}>
+                <div class="acct-group-head">
+                  <h4 class="acct-group-title">{g.name}</h4>
+                </div>
+                {g.accounts.length ? (
+                  <ul class="dev-list">
+                    {g.accounts.map((a) => (
+                      <AccountRow key={a.id} api={api} account={a} session={session} onChanged={changed} now={now} />
+                    ))}
+                  </ul>
+                ) : (
+                  <div class="acct-empty">
+                    <span>No {g.emptyLabel} account yet</span>
+                    {g.driver !== 'codex' || view.signIn ? (
+                      <button
+                        type="button"
+                        class="lg-pill-btn dev-btn"
+                        aria-label={`Add ${g.name} account`}
+                        onClick={() => setAddMode(g.driver)}
+                      >
+                        Add
+                      </button>
+                    ) : null}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
         </section>
       ) : null}
     </div>

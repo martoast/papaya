@@ -27,11 +27,13 @@ import (
 //
 //	GET    /api/chat/accounts                         the accounts, no secret
 //	POST   /api/chat/accounts/signin                  start a ChatGPT sign-in (machine-assisted or paste-back link)
+//	POST   /api/chat/accounts/token                   enroll a Claude setup token (admin, browser-only, approver-checked)
 //	GET    /api/chat/accounts/signin/{attempt}        poll a machine-assisted sign-in
 //	DELETE /api/chat/accounts/signin/{attempt}        cancel a waiting sign-in and close any remote listener
 //	POST   /api/chat/accounts/signin/{attempt}        finish a paste-back sign-in with the callback address
 //	PUT    /api/chat/accounts/{id}/machines/{machine} grant the account to a machine
 //	DELETE /api/chat/accounts/{id}/machines/{machine} take the grant away
+//	PATCH  /api/chat/accounts/{id}                    rename the account
 //	DELETE /api/chat/accounts/{id}                    remove the account
 //
 // Every route is the owner's only. Every change needs the Papaya page and a
@@ -889,56 +891,74 @@ func (s *Server) OperatorHandler() http.Handler {
 		writeJSON(w, http.StatusOK, in)
 	}))
 	mux.HandleFunc("POST /operator/accounts/token", s.chatOn(func(w http.ResponseWriter, r *http.Request) {
-		o, ok := s.accountsOn(w)
-		if !ok {
-			return
-		}
-		var req struct {
-			Driver   string `json:"driver"`
-			Label    string `json:"label"`
-			Token    string `json:"token"`
-			Identity string `json:"identity"`
-		}
-		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&req); err != nil {
-			writeRefusal(w, http.StatusBadRequest, refusalForbidden, `expected {"driver":"claude","label":"Claude 1","token":"<token>"}`)
-			return
-		}
-		drv := strings.TrimSpace(req.Driver)
-		if drv != agent.KindClaude {
-			writeRefusal(w, http.StatusBadRequest, refusalForbidden, fmt.Sprintf("static token enrollment is not supported for driver %q", clipText(drv, 40)))
-			return
-		}
-		label := strings.TrimSpace(req.Label)
-		if label == "" || len(label) > 60 || strings.ContainsAny(label, "\r\n\t") {
-			writeRefusal(w, http.StatusBadRequest, refusalForbidden, "the account needs a name of at most 60 characters")
-			return
-		}
-		tok := strings.TrimSpace(req.Token)
-		if tok == "" || !runner.CredTokenValid([]byte(tok)) {
-			writeRefusal(w, http.StatusBadRequest, refusalSignInFailed, "token is empty or contains invalid characters")
-			return
-		}
-		in, err := o.Vault.Enroll(opFacts.login, vault.NewAccount{
-			Driver:   drv,
-			Kind:     vault.KindAPIKey,
-			Label:    label,
-			Identity: strings.TrimSpace(req.Identity),
-			APIKey:   tok,
-		})
-		if err != nil {
-			s.chat.auditOutcome(r.Context(), opFacts, "account.enroll", drv, "denied")
-			writeError(w, http.StatusInternalServerError, "the token could not be stored; nothing was kept")
-			return
-		}
-		s.chat.audit(r.Context(), opFacts, "account.enroll", in.ID, 0)
-		if s.chat.opts.Providers != nil {
-			s.chat.BroadcastProviders(s.chat.opts.Providers.Snapshot())
-		}
-		writeJSON(w, http.StatusOK, in)
+		s.enrollAccountTokenFor(w, r, opFacts, false)
 	}))
 	return mux
+}
+
+const claudeSetupTokenPrefix = "sk-ant-oat01-"
+
+func (s *Server) addAccountToken(w http.ResponseWriter, r *http.Request) {
+	f, ok := s.approver(w, r)
+	if !ok {
+		return
+	}
+	s.enrollAccountTokenFor(w, r, f, true)
+}
+
+func (s *Server) enrollAccountTokenFor(w http.ResponseWriter, r *http.Request, f connFacts, requireClaudePrefix bool) {
+	o, ok := s.accountsOn(w)
+	if !ok {
+		return
+	}
+	var req struct {
+		Driver   string `json:"driver"`
+		Label    string `json:"label"`
+		Token    string `json:"token"`
+		Identity string `json:"identity"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeRefusal(w, http.StatusBadRequest, refusalForbidden, `expected {"driver":"claude","label":"Claude 1","token":"<token>"}`)
+		return
+	}
+	drv := strings.TrimSpace(req.Driver)
+	if drv != agent.KindClaude {
+		writeRefusal(w, http.StatusBadRequest, refusalForbidden, fmt.Sprintf("static token enrollment is not supported for driver %q", clipText(drv, 40)))
+		return
+	}
+	label := strings.TrimSpace(req.Label)
+	if label == "" || len(label) > 60 || strings.ContainsAny(label, "\r\n\t") {
+		writeRefusal(w, http.StatusBadRequest, refusalForbidden, "the account needs a name of at most 60 characters")
+		return
+	}
+	tok := strings.TrimSpace(req.Token)
+	if tok == "" || !runner.CredTokenValid([]byte(tok)) {
+		writeRefusal(w, http.StatusBadRequest, refusalSignInFailed, "token is empty or contains invalid characters")
+		return
+	}
+	if requireClaudePrefix && (!strings.HasPrefix(tok, claudeSetupTokenPrefix) || len(tok) < len(claudeSetupTokenPrefix)+8) {
+		writeRefusal(w, http.StatusBadRequest, refusalSignInFailed, "that does not look like a Claude setup token (expected sk-ant-oat01-…)")
+		return
+	}
+	in, err := o.Vault.Enroll(f.login, vault.NewAccount{
+		Driver:   drv,
+		Kind:     vault.KindAPIKey,
+		Label:    label,
+		Identity: strings.TrimSpace(req.Identity),
+		APIKey:   tok,
+	})
+	if err != nil {
+		s.chat.auditOutcome(r.Context(), f, "account.enroll", drv, "denied")
+		writeError(w, http.StatusInternalServerError, "the token could not be stored; nothing was kept")
+		return
+	}
+	s.chat.audit(r.Context(), f, "account.enroll", in.ID, 0)
+	if s.chat.opts.Providers != nil {
+		s.chat.BroadcastProviders(s.chat.opts.Providers.Snapshot())
+	}
+	writeJSON(w, http.StatusOK, in)
 }
 
 func (s *Server) renameAccount(w http.ResponseWriter, r *http.Request) {

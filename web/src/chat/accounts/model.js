@@ -7,8 +7,18 @@ export const DEFAULT_LABEL = 'ChatGPT'
 /** The hub's limit on an account's name. */
 export const LABEL_MAX = 60
 
-const PROVIDERS = { codex: 'Codex · ChatGPT', gemini: 'Gemini · Antigravity' }
+const PROVIDERS = { claude: 'Claude', codex: 'Codex · ChatGPT', gemini: 'Gemini · Antigravity' }
 const KINDS = { api_key: 'API key' }
+
+/** Provider sections in Settings > Accounts, in display order. */
+export const PROVIDER_GROUPS = [
+  { driver: 'claude', name: 'Claude', emptyLabel: 'Claude' },
+  { driver: 'codex', name: 'ChatGPT', emptyLabel: 'ChatGPT' },
+  { driver: 'gemini', name: 'Gemini', emptyLabel: 'Gemini' },
+]
+
+/** Prefix required for a `claude setup-token` value. */
+export const CLAUDE_TOKEN_PREFIX = 'sk-ant-oat01-'
 
 /** "Codex · ChatGPT"; a driver this page does not know keeps its own name. */
 export const providerName = (driver) => PROVIDERS[driver] ?? String(driver || 'Account')
@@ -141,4 +151,55 @@ export function addressProblem(address) {
   if (!a) return 'Paste the address from the address bar.'
   if (!a.startsWith(RETURN_PREFIX)) return `That is not it: the address starts with ${RETURN_PREFIX}. Copy the whole address bar of the error page.`
   return ''
+}
+
+/** What is wrong with a pasted Claude setup token before it is sent, or ''. */
+export function claudeTokenProblem(token) {
+  const t = String(token ?? '').trim()
+  if (!t) return 'Paste the token from claude setup-token.'
+  if (/\s/.test(t) || !t.startsWith(CLAUDE_TOKEN_PREFIX) || t.length < CLAUDE_TOKEN_PREFIX.length + 8) {
+    return `That does not look like a Claude setup token (starts with ${CLAUDE_TOKEN_PREFIX}).`
+  }
+  return ''
+}
+
+/** Group accounts under Claude, ChatGPT, and Gemini (plus any unknown drivers at the end). */
+export function groupAccounts(accounts = []) {
+  const list = Array.isArray(accounts) ? accounts : []
+  const byDriver = new Map()
+  for (const a of list) {
+    const d = a?.driver || 'other'
+    if (!byDriver.has(d)) byDriver.set(d, [])
+    byDriver.get(d).push(a)
+  }
+  const groups = PROVIDER_GROUPS.map((g) => ({
+    ...g,
+    accounts: byDriver.get(g.driver) || [],
+  }))
+  const known = new Set(PROVIDER_GROUPS.map((g) => g.driver))
+  for (const [driver, items] of byDriver.entries()) {
+    if (!known.has(driver)) groups.push({ driver, name: providerName(driver), emptyLabel: providerName(driver), accounts: items })
+  }
+  return groups
+}
+
+/** Suggest a default label like "Claude 1", "Claude 2", "ChatGPT", "ChatGPT 2". */
+export function nextAccountLabel(driver, accounts = []) {
+  const list = Array.isArray(accounts) ? accounts : []
+  const taken = new Set(list.map((a) => String(a?.label || '').trim().toLowerCase()))
+  const base = driver === 'claude' ? 'Claude' : driver === 'gemini' ? 'Gemini' : 'ChatGPT'
+  if (driver !== 'claude' && !taken.has(base.toLowerCase())) return base
+  let n = list.filter((a) => a?.driver === driver).length + 1
+  while (taken.has(`${base} ${n}`.toLowerCase())) n++
+  return `${base} ${n}`
+}
+
+/** Secondary details for an account row inside its provider group (no redundant provider name). */
+export function accountRowMeta(a, now = Date.now()) {
+  const parts = []
+  if (a?.identity) parts.push(a.identity)
+  if (a?.plan) parts.push(a.plan)
+  const used = ago(a?.usedAt, now)
+  if (used) parts.push(`last used ${used}`)
+  return parts.join(' · ')
 }

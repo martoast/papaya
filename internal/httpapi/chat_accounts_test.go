@@ -465,3 +465,80 @@ func TestMachineSignIn(t *testing.T) {
 	require.True(t, sawOpEnroll, "operator enroll must be audited")
 	require.True(t, sawOpRemove, "operator remove must be audited")
 }
+
+func TestAccountsTokenRoute(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "vault")
+	v, err := vault.Open(dir, vault.Options{Now: func() int64 { return time.Now().UnixMilli() }})
+	require.NoError(t, err)
+	t.Cleanup(func() { v.Close() })
+	f := newChatFix(t, fixOpts{providerAccounts: &httpapi.AccountOptions{Vault: v}})
+	phone := f.bootstrap()
+
+	do := func(id ident, method, path string, body any, cookie string) (int, string) {
+		code, out, _ := f.call(id, method, path, body, cookie)
+		return code, string(out)
+	}
+
+	const secret = "sk-ant-oat01-SECRET-TOKEN-VALUE-1234567890"
+	good := map[string]string{"driver": "claude", "label": "Claude 1", "token": secret}
+
+	// Only admin + enrolled approver with active session.
+	for name, c := range map[string]struct {
+		id     ident
+		cookie string
+	}{
+		"a member":                       {alicePhone, ""},
+		"a worker":                       {rootBox, ""},
+		"a worker with the phone cookie": {rootBox, phone},
+		"the phone without a session":    {rootPhone, ""},
+	} {
+		code, out := do(c.id, "POST", "/api/chat/accounts/token", good, c.cookie)
+		require.Equalf(t, http.StatusForbidden, code, "%s: %s", name, out)
+		require.NotContains(t, out, secret)
+	}
+
+	// Bad driver refused.
+	code, out := do(rootPhone, "POST", "/api/chat/accounts/token", map[string]string{"driver": "codex", "label": "X", "token": secret}, phone)
+	require.Equal(t, http.StatusBadRequest, code, out)
+	require.NotContains(t, out, secret)
+
+	// Bad token shape refused and never echoed.
+	const badTok = "not-a-claude-setup-token-SECRET99"
+	code, out = do(rootPhone, "POST", "/api/chat/accounts/token", map[string]string{"driver": "claude", "label": "Claude 1", "token": badTok}, phone)
+	require.Equal(t, http.StatusBadRequest, code, out)
+	require.NotContains(t, out, badTok)
+	require.Contains(t, out, "sk-ant-oat01-")
+
+	// Valid Claude setup token enrolled, never echoed or returned in list.
+	code, out = do(rootPhone, "POST", "/api/chat/accounts/token", good, phone)
+	require.Equal(t, http.StatusOK, code, out)
+	require.NotContains(t, out, secret)
+	var in vault.Info
+	require.NoError(t, json.Unmarshal([]byte(out), &in))
+	require.Equal(t, "claude", in.Driver)
+	require.Equal(t, "Claude 1", in.Label)
+	require.True(t, in.AllMachines)
+
+	code, out = do(rootPhone, "GET", "/api/chat/accounts", nil, phone)
+	require.Equal(t, http.StatusOK, code, out)
+	require.Contains(t, out, in.ID)
+	require.NotContains(t, out, secret)
+
+	// Inline rename via PATCH works on the newly added Claude account.
+	code, out = do(rootPhone, "PATCH", "/api/chat/accounts/"+in.ID, map[string]string{"label": "Claude Work"}, phone)
+	require.Equal(t, http.StatusOK, code, out)
+	require.Contains(t, out, "Claude Work")
+	require.NotContains(t, out, secret)
+
+	// Audited without leaking the token.
+	entries, err := f.mem.ListAudit(t.Context(), store.AuditFilter{})
+	require.NoError(t, err)
+	sawEnroll := false
+	for _, e := range entries {
+		require.NotContains(t, e.Target, secret)
+		if e.Action == "account.enroll" && e.Target == in.ID {
+			sawEnroll = true
+		}
+	}
+	require.True(t, sawEnroll)
+}

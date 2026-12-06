@@ -85,7 +85,7 @@ const keyCommand = (pub) => `mkdir -p ~/.ssh && echo '${pub}' >> ~/.ssh/authoriz
 //
 // reopen: true opens it from the settings button, over a running app, with a
 // close button; a first run has none, since there is nothing behind it yet.
-export function runSetup(overlaysEl, initial, { reopen = false } = {}) {
+export function runSetup(overlaysEl, initial, { reopen = false, startAt = '' } = {}) {
   return new Promise((resolve) => {
     const root = document.createElement('div')
     root.dataset.modal = 'setup'
@@ -95,8 +95,8 @@ export function runSetup(overlaysEl, initial, { reopen = false } = {}) {
     let state = initial
     // First run opens on a short welcome: what Papaya is, why it is private,
     // and how devices reach it. Reopened from the menu, it goes straight to
-    // the machines.
-    let step = reopen ? 'machines' : 'welcome' // welcome → machines → access → done
+    // the machines (or access when jumping straight to connect them).
+    let step = startAt || (reopen ? 'machines' : 'welcome') // welcome → machines → access → done
     let page = 0 // the welcome's three pages
     // What the person has chosen, by machine name. Kept across refreshes.
     const picks = new Map()

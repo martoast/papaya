@@ -60,6 +60,10 @@ export function createAccountsApi(fetchImpl = (...a) => globalThis.fetch(...a)) 
     cancelSignIn: (attempt) => call(fetchImpl, 'DELETE', `/api/chat/accounts/signin/${encodeURIComponent(attempt)}`),
     /** The new Account. An attempt is spent by one try, whatever comes of it. */
     finishSignIn: (attempt, address) => call(fetchImpl, 'POST', `/api/chat/accounts/signin/${encodeURIComponent(attempt)}`, { address }),
+    /** Enroll a Claude setup token. Never logged or echoed. */
+    addToken: (driver, label, token) => call(fetchImpl, 'POST', '/api/chat/accounts/token', { driver, label, token }),
+    /** Rename an account. Returns {account, accounts}. */
+    rename: (id, label) => call(fetchImpl, 'PATCH', account(id), { label }),
     /** {accounts, stopping, note} */
     grant: (id, machine) => call(fetchImpl, 'PUT', grant(id, machine)),
     revoke: (id, machine) => call(fetchImpl, 'DELETE', grant(id, machine)),

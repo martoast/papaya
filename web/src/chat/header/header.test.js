@@ -35,10 +35,14 @@ test('phoneSubtitle is T3\'s "project · machine": the folder\'s last part, then
   assert.equal(phoneSubtitle('', ''), '')
 })
 
-test('defaultOverflowItems lists Voice, Full screen, Settings, Devices in order', () => {
+test('defaultOverflowItems lists Voice, Full screen, Machines in order (no separate Devices)', () => {
   const items = defaultOverflowItems({})
   assert.deepEqual(
-    items.map((i) => i.id),
-    ['voice', 'fullscreen', 'settings', 'devices'],
+    items.map((i) => [i.id, i.label]),
+    [
+      ['voice', 'Voice'],
+      ['fullscreen', 'Full screen'],
+      ['settings', 'Machines'],
+    ],
   )
 })
