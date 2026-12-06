@@ -14,27 +14,34 @@ import (
 // session) and records what the call sends.
 type fakeConn struct {
 	in   chan string
+	out  chan []byte
+	once sync.Once
 	mu   sync.Mutex
 	sent []map[string]any
 }
 
-func (f *fakeConn) ReadMessage() (int, []byte, error) {
-	m, ok := <-f.in
-	if !ok {
-		return 0, nil, errors.New("closed")
-	}
-	return 1, []byte(m), nil
+func (f *fakeConn) Incoming() <-chan []byte {
+	f.once.Do(func() {
+		f.out = make(chan []byte)
+		go func() {
+			for m := range f.in {
+				f.out <- []byte(m)
+			}
+			close(f.out)
+		}()
+	})
+	return f.out
 }
-func (f *fakeConn) WriteJSON(v any) error {
+func (f *fakeConn) Send(v any) bool {
 	b, _ := json.Marshal(v)
 	var m map[string]any
 	json.Unmarshal(b, &m)
 	f.mu.Lock()
 	f.sent = append(f.sent, m)
 	f.mu.Unlock()
-	return nil
+	return true
 }
-func (f *fakeConn) Close() error { return nil }
+func (f *fakeConn) Close() {}
 
 func collect(t *testing.T, c *liveCall) []Event {
 	t.Helper()
