@@ -48,8 +48,13 @@ func (Adapter) LaunchSpec(t agent.Thread, opt agent.LaunchOptions) (runner.Spec,
 	}
 
 	argv := []string{"agy", "acp", "--disable-telemetry"}
-	if t.PermMode == agent.ModeFull {
+	switch t.PermMode {
+	case agent.ModeFull:
 		argv = append(argv, "--dangerously-skip-permissions")
+	case agent.ModeAuto:
+		// agy acp's auto mode requires OS terminal sandbox; pairing --sandbox
+		// with --dangerously-skip-permissions auto-approves within the sandbox.
+		argv = append(argv, "--sandbox", "--dangerously-skip-permissions")
 	}
 	for _, dir := range opt.AddDirs {
 		if dir != "" {
