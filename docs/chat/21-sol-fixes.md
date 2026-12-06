@@ -83,7 +83,7 @@ if read through a group) or voice fails closed.
   Receipts and idempotency (5) are not built.
 - **claude-accounts 1–4:** CLI identity self-check, bounded pipe delivery,
   same-session account switch (built on purpose, the opposite of Sol's
-  ruling), and per-launch default lookup for legacy threads with no account.
+  ruling; integ3 @23c1342 extends it to imported chats), and per-launch default lookup for legacy threads with no account.
 - **proof-media:** not on integ3.
 
 ## Team-mode checklist (reviews/team-mode-requirements.md) on integ3 + this branch
