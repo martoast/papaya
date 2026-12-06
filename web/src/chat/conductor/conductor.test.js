@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   applyVoiceEvent,
+  draftRemaining,
   ensureConductor,
   findConductor,
   formatCallDuration,
@@ -72,7 +73,10 @@ test('formatting and voice_call neverFolds', () => {
   assert.equal(voiceStateLabel('paused', false), 'Paused')
   assert.equal(voiceCallEndedWords('idle'), 'ended (idle)')
   assert.equal(voiceCallEndedWords('replaced'), 'moved to another device')
+  assert.equal(voiceCallEndedWords('revoked'), 'access revoked')
   assert.equal(voiceCallEndedWords('you'), '')
+  assert.equal(draftRemaining(120_000, 5_000), '1:55')
+  assert.equal(draftRemaining(5_000, 6_000), '0:00')
   assert.equal(neverFolds({ type: 'voice_call' }, false, false), true)
 })
 
@@ -231,4 +235,71 @@ test('createVoiceClient: synchronous iOS getUserMedia + oai-events offer + mute 
   await client403.startCall('t_cond')
   assert.equal(client403.getState().active, false)
   assert.equal(client403.getState().error?.code, 'needs_session')
+})
+
+test('voice drafts: voice.draft, voice.draft.closed (sent/discarded/expired/failed), confirmDraft, discardDraft, and revoked', async () => {
+  let s = initialVoiceState()
+  s = applyVoiceEvent(s, { type: 'voice.state', threadId: 't_c', callId: 'call_9', state: 'listening' }, 1000)
+  s = applyVoiceEvent(
+    s,
+    { type: 'voice.draft', threadId: 't_c', callId: 'call_9', draftId: 'vd_1', to: 'Conductor', text: 'Ask Henry2 to run tests.', expiresAt: 121_000 },
+    1000,
+  )
+  assert.equal(s.drafts.length, 1)
+  assert.equal(s.drafts[0].draftId, 'vd_1')
+  assert.equal(s.drafts[0].to, 'Conductor')
+  assert.equal(s.drafts[0].text, 'Ask Henry2 to run tests.')
+
+  // Failed draft close removes card and surfaces error.
+  s = applyVoiceEvent(s, { type: 'voice.draft.closed', threadId: 't_c', callId: 'call_9', draftId: 'vd_1', state: 'failed', error: 'conductor offline' }, 2000)
+  assert.equal(s.drafts.length, 0)
+  assert.equal(s.draftAlert?.kind, 'error')
+  assert.equal(s.draftAlert?.message, 'conductor offline')
+
+  // Expired draft close removes card and sets info notice.
+  s = applyVoiceEvent(s, { type: 'voice.draft', threadId: 't_c', callId: 'call_9', draftId: 'vd_2', to: 'Conductor', text: 'Check status', expiresAt: 2000 }, 2000)
+  s = applyVoiceEvent(s, { type: 'voice.draft.closed', threadId: 't_c', callId: 'call_9', draftId: 'vd_2', state: 'expired' }, 3000)
+  assert.equal(s.drafts.length, 0)
+  assert.equal(s.draftAlert?.kind, 'info')
+
+  // Revoked voice.state ends call, clears drafts, and explains plainly.
+  s = applyVoiceEvent(s, { type: 'voice.draft', threadId: 't_c', callId: 'call_9', draftId: 'vd_3', to: 'Conductor', text: 'Still pending', expiresAt: 99_000 }, 3000)
+  s = applyVoiceEvent(s, { type: 'voice.state', threadId: 't_c', callId: 'call_9', state: 'ended', reason: 'revoked' }, 4000)
+  assert.equal(s.active, false)
+  assert.equal(s.drafts.length, 0)
+  assert.match(s.error?.message || '', /revoked|session expired/i)
+
+  // Client confirmDraft & discardDraft HTTP paths (200, 409 draft_changed, 403 needs_session, DELETE 204).
+  let sockHandler = null
+  const fakeSocket = { listen: (fn) => ((sockHandler = fn), () => {}) }
+  const calls = []
+  const answers = [
+    { ok: false, status: 409, json: async () => ({ code: 'draft_changed', error: 'draft text changed' }) },
+    { ok: false, status: 403, json: async () => ({ code: 'needs_session', error: 'confirm it is you first' }) },
+    { ok: true, status: 200, json: async () => ({ state: 'sent', runId: 'r_9' }) },
+    { ok: true, status: 204, json: async () => null },
+  ]
+  const client = createVoiceClient({
+    socket: fakeSocket,
+    fetchImpl: async (url, init) => {
+      calls.push([init.method, url, init.body ? JSON.parse(init.body) : null])
+      return answers.shift()
+    },
+    idleMs: 0,
+  })
+  sockHandler({ type: 'voice.state', threadId: 't_c', callId: 'call_9', state: 'listening' })
+  sockHandler({ type: 'voice.draft', threadId: 't_c', callId: 'call_9', draftId: 'vd_a', to: 'Conductor', text: 'Ship it', expiresAt: Date.now() + 60_000 })
+
+  await client.confirmDraft('vd_a')
+  assert.equal(client.getState().drafts[0].error?.code, 'draft_changed')
+  await client.confirmDraft('vd_a')
+  assert.equal(client.getState().drafts[0].error?.code, 'needs_session')
+  await client.confirmDraft('vd_a')
+  assert.equal(client.getState().drafts.length, 0)
+  assert.deepEqual(calls[2], ['POST', '/api/chat/voice/call_9/drafts/vd_a', { text: 'Ship it' }])
+
+  sockHandler({ type: 'voice.draft', threadId: 't_c', callId: 'call_9', draftId: 'vd_b', to: 'Conductor', text: 'Never mind', expiresAt: Date.now() + 60_000 })
+  await client.discardDraft('vd_b')
+  assert.equal(client.getState().drafts.length, 0)
+  assert.deepEqual(calls[3], ['DELETE', '/api/chat/voice/call_9/drafts/vd_b', null])
 })

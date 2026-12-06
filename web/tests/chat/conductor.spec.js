@@ -219,3 +219,138 @@ test.describe('phone', () => {
     expect(await page.evaluate(() => document.scrollingElement.scrollWidth <= document.scrollingElement.clientWidth)).toBe(true)
   })
 })
+
+test('voice drafts: confirm, discard, expired, failed, and revoked call end', async ({ page }) => {
+  await installFakeWebRTC(page)
+  const hub = await liveHub(page, { threads: [CONDUCTOR_THREAD] })
+  const draftCalls = []
+  await page.route('**/api/chat/voice/session', async (route) => {
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ callId: 'call_d1', sdp: 'v=0\r\no=ans\r\n' }) })
+  })
+  await page.route('**/api/chat/voice/call_d1/drafts/*', async (route) => {
+    const req = route.request()
+    const draftId = req.url().split('/').pop()
+    const body = req.method() === 'POST' ? req.postDataJSON() : null
+    draftCalls.push([req.method(), draftId, body])
+    if (req.method() === 'POST') {
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ state: 'sent', runId: 'r_sent_1' }) })
+    }
+    return route.fulfill({ status: 204 })
+  })
+  await page.route('**/api/chat/voice/call_d1', async (route) => route.fulfill({ status: 204 }))
+
+  const emit = (frame) => {
+    for (const ws of hub.sockets) ws.send(JSON.stringify(frame))
+  }
+
+  await page.goto('/')
+  await page.locator('.cond-pin .cond-call-pill').click()
+  await expect(page.locator('.cond-bar')).toBeVisible()
+
+  // 1. Confirm: voice.draft -> read-only card -> Send posts exact text -> removed.
+  emit({
+    type: 'voice.draft',
+    threadId: 't_cond',
+    callId: 'call_d1',
+    draftId: 'vd_confirm',
+    to: 'Conductor',
+    text: 'Tell Henry2 to run the tests.',
+    expiresAt: Date.now() + 120_000,
+  })
+  const confirmCard = page.locator('.cond-draft[data-draft-id="vd_confirm"]')
+  await expect(confirmCard).toBeVisible()
+  await expect(confirmCard).toContainText('Send to Conductor:')
+  await expect(confirmCard.locator('.cond-draft-text')).toHaveText('Tell Henry2 to run the tests.')
+  await expect(confirmCard.locator('input, textarea')).toHaveCount(0)
+  await confirmCard.getByRole('button', { name: 'Send' }).click()
+  await expect(confirmCard).toHaveCount(0)
+  expect(draftCalls[0]).toEqual(['POST', 'vd_confirm', { text: 'Tell Henry2 to run the tests.' }])
+
+  // 2. Discard: voice.draft -> Discard sends DELETE -> removed.
+  emit({
+    type: 'voice.draft',
+    threadId: 't_cond',
+    callId: 'call_d1',
+    draftId: 'vd_discard',
+    to: 'Conductor',
+    text: 'Wrong instruction.',
+    expiresAt: Date.now() + 120_000,
+  })
+  const discardCard = page.locator('.cond-draft[data-draft-id="vd_discard"]')
+  await expect(discardCard).toBeVisible()
+  await discardCard.getByRole('button', { name: 'Discard' }).click()
+  await expect(discardCard).toHaveCount(0)
+  expect(draftCalls[1]).toEqual(['DELETE', 'vd_discard', null])
+
+  // 3. Expired: voice.draft.closed {state:'expired'} removes card and shows notice.
+  emit({
+    type: 'voice.draft',
+    threadId: 't_cond',
+    callId: 'call_d1',
+    draftId: 'vd_exp',
+    to: 'Conductor',
+    text: 'Old spoken draft',
+    expiresAt: Date.now() + 120_000,
+  })
+  await expect(page.locator('.cond-draft[data-draft-id="vd_exp"]')).toBeVisible()
+  emit({ type: 'voice.draft.closed', threadId: 't_cond', callId: 'call_d1', draftId: 'vd_exp', state: 'expired' })
+  await expect(page.locator('.cond-draft[data-draft-id="vd_exp"]')).toHaveCount(0)
+  await expect(page.locator('.cond-draft-alert')).toContainText('expired')
+
+  // 4. Failed: voice.draft.closed {state:'failed', error} removes card and shows hub error.
+  emit({
+    type: 'voice.draft',
+    threadId: 't_cond',
+    callId: 'call_d1',
+    draftId: 'vd_fail',
+    to: 'Conductor',
+    text: 'Retry deploy',
+    expiresAt: Date.now() + 120_000,
+  })
+  await expect(page.locator('.cond-draft[data-draft-id="vd_fail"]')).toBeVisible()
+  emit({ type: 'voice.draft.closed', threadId: 't_cond', callId: 'call_d1', draftId: 'vd_fail', state: 'failed', error: 'Conductor is offline' })
+  await expect(page.locator('.cond-draft[data-draft-id="vd_fail"]')).toHaveCount(0)
+  await expect(page.locator('.cond-draft-alert')).toContainText('Conductor is offline')
+
+  // 5. Revoked: voice.state {state:'ended', reason:'revoked'} ends call and says so plainly.
+  emit({ type: 'voice.state', threadId: 't_cond', callId: 'call_d1', state: 'ended', reason: 'revoked' })
+  await expect(page.locator('.cond-bar')).toHaveCount(0)
+  await expect(page.locator('.cond-err-bar')).toContainText(/revoked|session expired/i)
+})
+
+test.describe('phone voice drafts', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+
+  test('at 390 px: draft Send and Discard buttons are >= 44 px and fit without overflow', async ({ page }) => {
+    await installFakeWebRTC(page)
+    const hub = await liveHub(page, { threads: [CONDUCTOR_THREAD] })
+    await page.route('**/api/chat/voice/session', async (route) => {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ callId: 'call_p2', sdp: 'v=0\r\no=ans\r\n' }) })
+    })
+    await page.route('**/api/chat/voice/call_p2', async (route) => route.fulfill({ status: 204 }))
+
+    await page.goto('/')
+    await page.locator('.cond-pin .cond-call-pill').tap()
+    await expect(page.locator('.cond-bar')).toBeVisible()
+    for (const ws of hub.sockets) {
+      ws.send(
+        JSON.stringify({
+          type: 'voice.draft',
+          threadId: 't_cond',
+          callId: 'call_p2',
+          draftId: 'vd_phone',
+          to: 'Conductor',
+          text: 'Ask Sol to check the PR.',
+          expiresAt: Date.now() + 120_000,
+        }),
+      )
+    }
+    const card = page.locator('.cond-draft[data-draft-id="vd_phone"]')
+    await expect(card).toBeVisible()
+    for (const sel of ['.cond-draft-send', '.cond-draft-discard']) {
+      const box = await card.locator(sel).boundingBox()
+      expect(box.height).toBeGreaterThanOrEqual(43.5)
+    }
+    expect(await page.evaluate(() => document.scrollingElement.scrollWidth <= document.scrollingElement.clientWidth)).toBe(true)
+  })
+})

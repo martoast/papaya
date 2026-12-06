@@ -7,7 +7,7 @@ import { useEffect, useState } from 'preact/hooks'
 import { createDevicesApi, needsHttps } from '../devices/api.js'
 import { ConfirmStep } from '../devices/DevicesPanel.jsx'
 import { threadMachineName } from '../machineName.js'
-import { formatCallTimer, pendingApprovals, voiceStateLabel } from './conductor.js'
+import { draftRemaining, formatCallTimer, pendingApprovals, voiceStateLabel } from './conductor.js'
 
 function PhoneIcon({ size = 16 }) {
   return (
@@ -79,19 +79,21 @@ export function CallBar({
     return store.subscribeShell(() => setThreads(store.selectShell().threads ?? []))
   }, [store])
 
+  const drafts = vs.drafts ?? []
   useEffect(() => {
-    if (!vs.active) return
+    if (!vs.active && drafts.length === 0) return
     setNow(Date.now())
     const id = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(id)
-  }, [vs.active, vs.startedAt])
+  }, [vs.active, vs.startedAt, drafts.length])
 
   const approvals = vs.active ? pendingApprovals(threads, machineName) : []
   const notices = vs.notices ?? []
   const showBar = vs.active || Boolean(vs.error)
+  const showDrafts = drafts.length > 0 || Boolean(vs.draftAlert)
   const showBanners = approvals.length > 0 || notices.length > 0
 
-  if (!showBar && !showBanners) return null
+  if (!showBar && !showDrafts && !showBanners) return null
 
   const secure = !needsHttps(win)
   const statusWord = voiceStateLabel(vs.state, vs.muted)
@@ -147,6 +149,64 @@ export function CallBar({
               <span class="cond-caption-text">{vs.caption.text}</span>
             </p>
           ) : null}
+        </div>
+      ) : null}
+
+      {drafts.map((d) => {
+        const isExpired = Boolean(d.expiresAt) && now >= d.expiresAt
+        const rem = draftRemaining(d.expiresAt, now)
+        return (
+          <div key={d.draftId} class="cond-draft" data-draft-id={d.draftId} role="region" aria-label={`Voice draft to ${d.to}`}>
+            <div class="cond-draft-head">
+              <span class="cond-draft-to">Send to {d.to}:</span>
+              {rem ? (
+                <span class="cond-draft-timer" data-expired={isExpired ? 'true' : undefined}>
+                  {isExpired ? 'Expired' : `${rem} left`}
+                </span>
+              ) : null}
+            </div>
+            <p class="cond-draft-text">{d.text}</p>
+            <p class="cond-draft-hint">To change this message, discard and type in the chat.</p>
+            {d.error ? (
+              <div class="cond-draft-err" role="alert">
+                <span>{d.error.message}</span>
+                {d.error.code === 'needs_session' ? <ConfirmStep api={devApi} secure={secure} /> : null}
+              </div>
+            ) : null}
+            <div class="cond-draft-actions">
+              <button
+                type="button"
+                class="cond-btn cond-draft-send"
+                disabled={Boolean(d.busy) || isExpired}
+                onClick={() => voice.confirmDraft(d.draftId)}
+              >
+                {d.busy === 'send' ? 'Sending…' : 'Send'}
+              </button>
+              <button
+                type="button"
+                class="cond-btn cond-draft-discard"
+                disabled={Boolean(d.busy)}
+                onClick={() => voice.discardDraft(d.draftId)}
+              >
+                {d.busy === 'discard' ? 'Discarding…' : 'Discard'}
+              </button>
+            </div>
+          </div>
+        )
+      })}
+
+      {vs.draftAlert ? (
+        <div
+          class={vs.draftAlert.kind === 'error' ? 'cond-err-bar cond-draft-alert' : 'cond-banner cond-draft-alert'}
+          data-kind={vs.draftAlert.kind}
+          role={vs.draftAlert.kind === 'error' ? 'alert' : 'status'}
+        >
+          <div class="cond-err-main">
+            <span class="cond-banner-text">{vs.draftAlert.message}</span>
+            <button type="button" class="cond-btn" onClick={() => voice.dismissDraftAlert()}>
+              Dismiss
+            </button>
+          </div>
         </div>
       ) : null}
 

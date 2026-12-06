@@ -310,6 +310,86 @@
   gap: 0.4rem;
 }
 
+/* Spoken voice draft confirmation card (phone-first >=44px controls) */
+.cond-draft {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  padding: 0.65rem 0.8rem;
+  border-radius: 0.75rem;
+  border: 1px solid color-mix(in srgb, var(--color-ansi-blue, #58a6ff) 45%, transparent);
+  background: color-mix(in srgb, var(--color-ansi-blue, #58a6ff) 12%, var(--color-bg, #111216));
+}
+.cond-draft-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+.cond-draft-to {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text-hi, #f2f2f7);
+}
+.cond-draft-timer {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-lo, #9a9aa6);
+}
+.cond-draft-timer[data-expired='true'] {
+  color: var(--color-state-warn, #d29922);
+  font-weight: 600;
+}
+.cond-draft-text {
+  margin: 0;
+  padding: 0.5rem 0.65rem;
+  border-radius: 0.5rem;
+  background: color-mix(in srgb, var(--color-text-hi, #f2f2f7) 7%, transparent);
+  color: var(--color-text-hi, #f2f2f7);
+  font-size: 14px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+}
+.cond-draft-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--color-text-lo, #9a9aa6);
+}
+.cond-draft-err {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  font-size: 13px;
+  color: var(--color-state-err, #f85149);
+}
+.cond-draft-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.cond-draft-send,
+.cond-draft-discard {
+  min-height: 44px;
+  min-width: 96px;
+  flex: 1 1 auto;
+}
+.cond-draft-send {
+  border-color: color-mix(in srgb, var(--color-state-ok, #3fb950) 55%, transparent);
+  background: color-mix(in srgb, var(--color-state-ok, #3fb950) 24%, transparent);
+  color: var(--color-text-hi, #f2f2f7);
+  font-weight: 600;
+}
+.cond-draft-send:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-state-ok, #3fb950) 34%, transparent);
+}
+.cond-draft-send:disabled,
+.cond-draft-discard:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
 @media (pointer: coarse) {
   .cond-btn,
   .cond-call-pill,
