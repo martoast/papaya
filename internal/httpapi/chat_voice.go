@@ -49,6 +49,7 @@ import (
 	"time"
 
 	"github.com/martoast/papaya/internal/agent"
+	"github.com/martoast/papaya/internal/setup"
 	"github.com/martoast/papaya/internal/voice"
 )
 
@@ -277,7 +278,8 @@ func (s *Server) voiceAllowedLocked(vc *voiceCall, final bool) bool {
 		// A call opened with a person session needs it to stay valid; one
 		// opened without (a device that runs agents) needs only its owner
 		// to still be allowed in.
-		if err == nil && a.caller.AgentOf == "" && a.caller.Login == vc.owner && (len(vc.token) == 0 || a.caller.MayApprove(now)) {
+		if err == nil && a.caller.AgentOf == "" && a.caller.Login == vc.owner &&
+			((len(vc.token) == 0 && s.voiceOnDevice(vc.owner, vc.facts.node)) || (len(vc.token) > 0 && a.caller.MayApprove(now))) {
 			t, err := c.opts.Store.GetThread(ctx, vc.threadID)
 			if err == nil && t.Owner == vc.owner && isConductor(t) && t.DeletingAt == 0 {
 				vc.authOK, vc.expires = true, a.caller.SessionExpiresAt
@@ -375,6 +377,16 @@ func (s *Server) startVoice(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, http.StatusForbidden, "forbidden")
 		return
+	}
+	if !caller.MayApprove(c.now().UnixMilli()) {
+		// No person session here (a device that runs agents, or a stale
+		// cookie): a call bound to the device, allowed only where the person
+		// turned calls on from an enrolled device.
+		token = nil
+		if !s.voiceOnDevice(f.login, f.node) {
+			writeRefusal(w, http.StatusForbidden, refusalVoiceOff, errVoiceOff)
+			return
+		}
 	}
 	var req struct {
 		ThreadID string `json:"threadId"`
@@ -862,4 +874,112 @@ func (s *Server) voiceDevice(w http.ResponseWriter, r *http.Request) (connFacts,
 		return f, false
 	}
 	return f, true
+}
+
+const (
+	refusalVoiceOff = "voice_off"
+	errVoiceOff     = "Conductor calls are off on this computer, because it runs agents. Turn them on from your phone: Devices, Conductor calls."
+)
+
+// voiceOnDevice reports whether login turned Conductor calls on for node.
+func (s *Server) voiceOnDevice(login, node string) bool {
+	st := s.store()
+	return st != nil && st.VoiceAllowed(login, node)
+}
+
+// voiceDeviceView is one computer the Devices panel offers calls for.
+type voiceDeviceView struct {
+	NodeID string `json:"nodeId"`
+	Name   string `json:"name"`
+	On     bool   `json:"on"`
+	Here   bool   `json:"here,omitempty"` // the device asking
+}
+
+// listVoiceDevices is GET /api/chat/voice/devices: the configured machines
+// (devices that run agents), each with whether the caller turned Conductor
+// calls on there.
+func (s *Server) listVoiceDevices(w http.ResponseWriter, r *http.Request) {
+	st := s.store()
+	f, ok := factsOf(r)
+	if st == nil || !ok {
+		writeRefusal(w, http.StatusNotFound, refusalForbidden, "setup is not available")
+		return
+	}
+	seen := map[string]bool{}
+	out := []voiceDeviceView{}
+	for _, m := range st.MachineIDs() {
+		if m.NotTailnet || !setup.ValidNodeID(m.NodeID) || seen[m.NodeID] {
+			continue
+		}
+		seen[m.NodeID] = true
+		out = append(out, voiceDeviceView{NodeID: m.NodeID, Name: s.canonMachine(m.Host),
+			On: st.VoiceAllowed(f.login, m.NodeID), Here: m.NodeID == f.node})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"devices": out})
+}
+
+// setVoiceDevice is PUT /api/chat/voice/devices/{nodeId} {"on": bool}. Only
+// from an enrolled device with an active session, as a policy change: a
+// call running on a device turned off ends (voiceAllowedLocked).
+func (s *Server) setVoiceDevice(w http.ResponseWriter, r *http.Request) {
+	st := s.store()
+	f, ok := factsOf(r)
+	if st == nil || !ok {
+		writeRefusal(w, http.StatusNotFound, refusalForbidden, "setup is not available")
+		return
+	}
+	var req struct {
+		On bool `json:"on"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, `expected {"on":true|false}`)
+		return
+	}
+	nodeID := r.PathValue("nodeId")
+	known := false
+	for _, m := range st.MachineIDs() {
+		if m.NodeID == nodeID && !m.NotTailnet {
+			known = true
+		}
+	}
+	if !known {
+		writeRefusal(w, http.StatusNotFound, refusalForbidden, "no such computer")
+		return
+	}
+	c := s.chat
+	s.identifyFirst(r.Context())
+	c.writeGate()
+	defer c.gate.Unlock()
+	a, err := s.authoriseLocked(r.Context(), f, sessionToken(r))
+	switch {
+	case err != nil:
+		writeRefusal(w, http.StatusForbidden, refusalForbidden, "forbidden")
+		return
+	case !a.caller.MayApprove(c.now().UnixMilli()):
+		writeRefusal(w, http.StatusForbidden, refusalNeedsSession, "turning Conductor calls on or off needs an enrolled device with an active session, such as your phone")
+		return
+	}
+	err = c.policyChangeLocked(r.Context(), func(version int64) error {
+		if err := st.SetVoiceDevice(f.login, nodeID, req.On, c.now().UnixMilli()); err != nil {
+			return err
+		}
+		what := "voice.device.off"
+		if req.On {
+			what = "voice.device.on"
+		}
+		c.audit(r.Context(), f, what, nodeID, version)
+		return nil
+	})
+	switch {
+	case errors.Is(err, errPolicyNotRaised):
+		writeError(w, http.StatusServiceUnavailable, errPolicyNotRaisedMsg)
+		return
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, "could not save")
+		return
+	}
+	log.Printf("chat: %s turned Conductor calls %s on a computer", f.login, map[bool]string{true: "on", false: "off"}[req.On])
+	w.WriteHeader(http.StatusNoContent)
 }

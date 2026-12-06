@@ -105,5 +105,9 @@ export function createDevicesApi(fetchImpl = (...a) => globalThis.fetch(...a)) {
     remove: (nodeId) => call(fetchImpl, 'DELETE', path(nodeId)),
     /** Confirm it is you: a person session for this device. */
     mintSession: () => call(fetchImpl, 'POST', '/api/chat/session'),
+    /** {devices: [{nodeId, name, on, here}]}: computers that run agents, with Conductor calls on or off. */
+    voiceDevices: () => call(fetchImpl, 'GET', '/api/chat/voice/devices'),
+    /** Turns Conductor calls on or off on one such computer (needs an approving session). */
+    setVoiceDevice: (nodeId, on) => call(fetchImpl, 'PUT', `/api/chat/voice/devices/${encodeURIComponent(nodeId)}`, { on }),
   }
 }

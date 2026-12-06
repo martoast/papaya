@@ -74,3 +74,16 @@ test('the session cap is not temporary and says what to do; any other 429 may be
   await assert.rejects(api.mintSession(), (e) => e.code === 'too_many_sessions' && !e.temporary && /^End a session on another device first/.test(e.message))
   await assert.rejects(api.mintSession(), (e) => e.status === 429 && e.temporary)
 })
+
+test('Conductor calls: list and switch use their routes', async () => {
+  const f = fakeFetch([{ status: 200, body: { devices: [{ nodeId: 'nMac', name: 'macbook', on: false }] } }, { status: 204 }, { status: 403, body: { code: 'needs_session', error: 'needs a session' } }])
+  const api = createDevicesApi(f.fetch)
+  assert.deepEqual(await api.voiceDevices(), { devices: [{ nodeId: 'nMac', name: 'macbook', on: false }] })
+  await api.setVoiceDevice('nMac', true)
+  await assert.rejects(api.setVoiceDevice('nMac', false), (e) => e.code === 'needs_session')
+  assert.deepEqual(f.calls.map((c) => [c.method, c.url, c.body]), [
+    ['GET', '/api/chat/voice/devices', undefined],
+    ['PUT', '/api/chat/voice/devices/nMac', { on: true }],
+    ['PUT', '/api/chat/voice/devices/nMac', { on: false }],
+  ])
+})

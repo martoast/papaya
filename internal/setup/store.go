@@ -69,6 +69,18 @@ type Settings struct {
 	// is set is the hub's (internal/httpapi chat_machines.go).
 	ChatMachines       []string `json:"chatMachines,omitempty"`
 	ChatMachinesChosen bool     `json:"chatMachinesChosen,omitempty"`
+	// VoiceDevices are the devices that run agents (no person session) on
+	// which a person turned Conductor calls on, from an enrolled device. A
+	// call without a person session is allowed only on one of these, and
+	// turning it off ends a live call there (Sol's review, 2026-12-06).
+	VoiceDevices []VoiceDevice `json:"voiceDevices,omitempty"`
+}
+
+// VoiceDevice is one device on which Login allowed Conductor calls.
+type VoiceDevice struct {
+	Login  string `json:"login"`
+	NodeID string `json:"nodeId"`
+	At     int64  `json:"at"` // unix ms
 }
 
 // settingsVersion is written with every save. 2 added Devices; 3 added
@@ -551,4 +563,54 @@ func (st *Store) RemoveDevice(nodeID string) (bool, error) {
 		return nil
 	})
 	return removed && err == nil, err
+}
+
+// VoiceAllowed reports whether login turned Conductor calls on for nodeID.
+func (st *Store) VoiceAllowed(login, nodeID string) bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if login == "" || nodeID == "" {
+		return false
+	}
+	for _, v := range st.s.VoiceDevices {
+		if v.Login == login && v.NodeID == nodeID {
+			return true
+		}
+	}
+	return false
+}
+
+// VoiceDevicesOf lists the devices on which login allowed Conductor calls.
+func (st *Store) VoiceDevicesOf(login string) []VoiceDevice {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	var out []VoiceDevice
+	for _, v := range st.s.VoiceDevices {
+		if v.Login == login {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// SetVoiceDevice turns Conductor calls on (on) or off for login on nodeID.
+// Who may is the caller's to check.
+func (st *Store) SetVoiceDevice(login, nodeID string, on bool, at int64) error {
+	if login == "" || !ValidNodeID(nodeID) {
+		return fmt.Errorf("not a device")
+	}
+	return st.update(func(s *Settings) error {
+		keep := s.VoiceDevices[:0]
+		for _, v := range s.VoiceDevices {
+			if v.Login == login && v.NodeID == nodeID {
+				continue
+			}
+			keep = append(keep, v)
+		}
+		if on {
+			keep = append(keep, VoiceDevice{Login: login, NodeID: nodeID, At: at})
+		}
+		s.VoiceDevices = keep
+		return nil
+	})
 }

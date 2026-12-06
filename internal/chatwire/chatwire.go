@@ -384,9 +384,9 @@ func Open(o Options) (*Chat, error) {
 		Runners:  rc,
 		// One restart or a slow identity check must not post a notice.
 		OutageNoticeAfter: 20 * time.Second,
-		Now:      func() int64 { return o.Now().UnixMilli() },
-		NewID:    o.NewID,
-		Backoff:  o.Backoff,
+		Now:               func() int64 { return o.Now().UnixMilli() },
+		NewID:             o.NewID,
+		Backoff:           o.Backoff,
 		// The hub's machines: their names and quarantines, for the sidebar.
 		Machine:        func(key string) threads.MachineState { return c.MachineState(key) },
 		IdleCloseAfter: o.IdleCloseAfter,

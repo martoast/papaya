@@ -905,6 +905,8 @@ func (s *Server) chatRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/chat/accounts/signin", s.chatAdminOnly(s.chatBrowserOnly(s.startSignIn)))
 	mux.HandleFunc("POST /api/chat/accounts/token", s.chatAdminOnly(s.chatBrowserOnly(s.addAccountToken)))
 	// Members too: a call is to the caller's own Conductor only (startVoice).
+	mux.HandleFunc("GET /api/chat/voice/devices", s.chatAdminOnly(s.listVoiceDevices))
+	mux.HandleFunc("PUT /api/chat/voice/devices/{nodeId}", s.chatAdminOnly(s.chatBrowserOnly(s.setVoiceDevice)))
 	mux.HandleFunc("POST /api/chat/voice/session", s.chatBrowserOnly(s.startVoice))
 	mux.HandleFunc("DELETE /api/chat/voice/{callId}", s.chatBrowserOnly(s.endVoice))
 	mux.HandleFunc("POST /api/chat/voice/{callId}/drafts/{draftId}", s.chatBrowserOnly(s.confirmDraft))

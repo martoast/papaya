@@ -242,3 +242,6 @@
     min-height: 44px;
   }
 }
+.dev-btn.dev-on {
+  color: var(--color-state-ok, #3fb950);
+}

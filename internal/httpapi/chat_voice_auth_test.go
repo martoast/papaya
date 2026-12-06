@@ -48,6 +48,13 @@ func frameMap(t *testing.T, fr frame) map[string]any {
 }
 
 // nextDraft reads w until a voice.draft frame and returns its id and text.
+// allowVoice turns Conductor calls on or off for node, from the phone.
+func (f *chatFix) allowVoice(cookie, node string, on bool) int {
+	f.t.Helper()
+	code, _, _ := f.call(rootPhone, "PUT", "/api/chat/voice/devices/"+node, map[string]bool{"on": on}, cookie)
+	return code
+}
+
 func nextDraft(t *testing.T, w *wsc) (string, string) {
 	t.Helper()
 	m := frameMap(t, w.until(func(fr frame) bool { return fr.Type == "voice.draft" }))
@@ -317,6 +324,15 @@ func TestVoiceCallFromADeviceThatRunsAgents(t *testing.T) {
 	cond := createConductor(t, f, phone)
 	wBox := f.dial(rootBox, dialOpts{})
 
+	// Off until the person turns calls on for that computer, from an
+	// enrolled device; the computer itself cannot.
+	code, body, _ := f.call(rootBox, "POST", "/api/chat/voice/session", map[string]string{"threadId": cond.ID, "sdp": testSDP}, "")
+	require.Equalf(t, http.StatusForbidden, code, "%s", body)
+	require.Contains(t, string(body), "voice_off")
+	code, _, _ = f.call(rootBox, "PUT", "/api/chat/voice/devices/"+rootBox.node, map[string]bool{"on": true}, "")
+	require.Equal(t, http.StatusForbidden, code, "a computer that runs agents turned its own calls on")
+	require.Equal(t, http.StatusNoContent, f.allowVoice(phone, rootBox.node, true))
+
 	code, callID := f.startCall(rootBox, "", cond.ID)
 	require.Equal(t, http.StatusOK, code)
 	call := fv.last()
@@ -328,7 +344,7 @@ func TestVoiceCallFromADeviceThatRunsAgents(t *testing.T) {
 	code, _ = f.confirmDraft(rootPhone, phone, callID, draftID, text)
 	require.Equal(t, http.StatusNotFound, code)
 
-	code, body := f.confirmDraft(rootBox, "", callID, draftID, text)
+	code, body = f.confirmDraft(rootBox, "", callID, draftID, text)
 	require.Equalf(t, http.StatusOK, code, "%s", body)
 	runs := f.runsOf(cond.ID)
 	require.Len(t, runs, 1)
@@ -338,6 +354,12 @@ func TestVoiceCallFromADeviceThatRunsAgents(t *testing.T) {
 	// A device of another person cannot start a call on this Conductor.
 	code, _ = f.startCall(alicePhone, "", cond.ID)
 	require.NotEqual(t, http.StatusOK, code)
+
+	// Turning calls off from the phone ends the live call on that computer.
+	require.Equal(t, http.StatusNoContent, f.allowVoice(phone, rootBox.node, false))
+	require.Eventually(t, call.hasEnded, 5*time.Second, 10*time.Millisecond, "the call outlived its device's permission")
+	code, _ = f.startCall(rootBox, "", cond.ID)
+	require.Equal(t, http.StatusForbidden, code)
 }
 
 // Sol's review of 271f8e9: a call from a device with no person session never
@@ -348,6 +370,7 @@ func TestWorkerCallsCannotEvictAndAreRateLimited(t *testing.T) {
 	f := newChatFix(t, fixOpts{script: echoAgent(), voice: fv})
 	phone := f.bootstrap()
 	cond := createConductor(t, f, phone)
+	require.Equal(t, http.StatusNoContent, f.allowVoice(phone, rootBox.node, true))
 
 	code, phoneCall := f.startCall(rootPhone, phone, cond.ID)
 	require.Equal(t, http.StatusOK, code)

@@ -11,6 +11,9 @@
 // - The list: rename (needs an approving session) and remove, with the
 //   hub's refusal in words where it happened.
 // - Approvals need HTTPS (the session cookie is Secure): said at the top.
+// - Conductor calls: computers that run agents can take a Conductor call
+//   only where the person turned calls on here, from an enrolled device
+//   with an active session; turning it off ends a call running there.
 
 import { useEffect, useRef, useState } from 'preact/hooks'
 import { codeProblem, defaultLabel, needsHttps, HTTPS_WORDS } from './api.js'
@@ -262,6 +265,82 @@ export function DeviceRow({ api, device, self, onChanged }) {
 /**
  * @param {{api: ReturnType<import('./api.js').createDevicesApi>, onClose: () => void, win?: object}} props
  */
+/**
+ * The computers that run agents, each with Conductor calls on or off. Hidden
+ * when the hub does not offer it (a member, or an older hub).
+ */
+export function VoiceCallsSection({ api }) {
+  const [view, setView] = useState({ phase: 'loading', devices: [] })
+  const [busy, setBusy] = useState('')
+  const [error, setError] = useState('')
+  const load = async () => {
+    try {
+      const out = await api.voiceDevices()
+      setView({ phase: 'ready', devices: Array.isArray(out?.devices) ? out.devices : [] })
+    } catch {
+      setView({ phase: 'off', devices: [] })
+    }
+  }
+  useEffect(() => {
+    if (api.voiceDevices) load()
+  }, [])
+  if (!api.voiceDevices || view.phase === 'off' || (view.phase === 'ready' && !view.devices.length)) return null
+  const flip = async (d) => {
+    setBusy(d.nodeId)
+    setError('')
+    try {
+      await api.setVoiceDevice(d.nodeId, !d.on)
+      await load()
+    } catch (err) {
+      setError(err.code === 'needs_session' ? 'Turning calls on or off needs Confirm it is you on this device first.' : err.message)
+    } finally {
+      setBusy('')
+    }
+  }
+  return (
+    <section class="dev-section" aria-labelledby="dev-voice">
+      <h3 id="dev-voice" class="dev-section-title">
+        Conductor calls
+      </h3>
+      <p class="dev-note">
+        Computers that run agents can take a Conductor call only where you turn it on here. What a call there sends to an agent has
+        that computer's rights, like typing there; it never types into a terminal. Turning it off ends a call running there.
+      </p>
+      {view.phase === 'loading' ? <p class="dev-hint">Loading…</p> : null}
+      <ul class="dev-list">
+        {view.devices.map((d) => (
+          <li class="dev-row" key={d.nodeId} data-node={d.nodeId}>
+            <div class="dev-row-main">
+              <span class="dev-row-name">
+                {d.name}
+                {d.here ? <span class="dev-tag">this device</span> : null}
+              </span>
+              <span class="dev-row-actions">
+                <button
+                  type="button"
+                  class={`lg-pill-btn dev-btn${d.on ? ' dev-on' : ''}`}
+                  role="switch"
+                  aria-checked={d.on ? 'true' : 'false'}
+                  aria-label={`Conductor calls on ${d.name}`}
+                  disabled={busy === d.nodeId}
+                  onClick={() => flip(d)}
+                >
+                  {d.on ? 'Calls on' : 'Calls off'}
+                </button>
+              </span>
+            </div>
+          </li>
+        ))}
+      </ul>
+      {error ? (
+        <p class="dev-error" role="alert">
+          {error}
+        </p>
+      ) : null}
+    </section>
+  )
+}
+
 export function DevicesPanel({ api, onClose, win = globalThis }) {
   const secure = !needsHttps(win)
   const [view, setView] = useState({ phase: 'loading' })
@@ -354,6 +433,7 @@ export function DevicesPanel({ api, onClose, win = globalThis }) {
               <p class="dev-hint">No device is enrolled yet.</p>
             )}
           </section>
+          <VoiceCallsSection api={api} />
         </>
       ) : null}
     </div>

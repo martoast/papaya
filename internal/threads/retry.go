@@ -77,9 +77,9 @@ const (
 type outage struct {
 	since int64  // unix ms of the outage's first failure; 0: no outage
 	id    string // the notice item; "" until it is shown
-	pos  int64  // where it was placed, kept when its text is rewritten
-	text string // what it says now
-	key  string // reasonKey of text
+	pos   int64  // where it was placed, kept when its text is rewritten
+	text  string // what it says now
+	key   string // reasonKey of text
 }
 
 // provFailure counts the provisionings in a row that failed for one reason.
