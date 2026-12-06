@@ -790,6 +790,41 @@ func findNativeSessionFile(home, agentKind, sessionID, configDir string, procs [
 	return "", "", os.ErrNotExist
 }
 
+// tailCopy writes the last n bytes of path, from the first whole line on,
+// to a private temporary file and returns its name.
+func tailCopy(path string, n int64) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	if _, err := f.Seek(info.Size()-n, io.SeekStart); err != nil {
+		return "", err
+	}
+	r := bufio.NewReaderSize(f, 64<<10)
+	if _, err := r.ReadString('\n'); err != nil { // skip the partial first line
+		return "", err
+	}
+	out, err := os.CreateTemp("", "papaya-transcript-*.jsonl")
+	if err != nil {
+		return "", err
+	}
+	if _, err := io.Copy(out, r); err != nil {
+		out.Close()
+		os.Remove(out.Name())
+		return "", err
+	}
+	if err := out.Close(); err != nil {
+		os.Remove(out.Name())
+		return "", err
+	}
+	return out.Name(), nil
+}
+
 func readNativeTranscript(home, agentKind, sessionID, configDir string, maxItems int, procs []liveProc) (*runner.NativeTranscript, error) {
 	filePath, resolvedCfgDir, err := findNativeSessionFile(home, agentKind, sessionID, configDir, procs)
 	if err != nil {
@@ -799,8 +834,17 @@ func readNativeTranscript(home, agentKind, sessionID, configDir string, maxItems
 	if err != nil {
 		return nil, err
 	}
+	// A transcript larger than the limit is read from its end: the history
+	// shown is the most recent turns anyway (maxItems), and the resumed
+	// session itself reads the whole file on the machine.
+	parsePath, tailed := filePath, false
 	if info.Size() > maxTranscriptBytes {
-		return nil, errors.New("transcript file exceeds size limit")
+		tmp, err := tailCopy(filePath, maxTranscriptBytes)
+		if err != nil {
+			return nil, err
+		}
+		defer os.Remove(tmp)
+		parsePath, tailed = tmp, true
 	}
 
 	sess := runner.NativeSession{
@@ -814,14 +858,14 @@ func readNativeTranscript(home, agentKind, sessionID, configDir string, maxItems
 	switch agentKind {
 	case "claude":
 		peekClaudeMeta(filePath, &sess)
-		items, err = parseClaudeTranscript(filePath)
+		items, err = parseClaudeTranscript(parsePath)
 	case "codex":
 		peekCodexMeta(filePath, &sess)
-		items, err = parseCodexTranscript(filePath)
+		items, err = parseCodexTranscript(parsePath)
 	case "gemini":
 		sess.Cwd = home
 		peekGeminiMeta(filePath, &sess)
-		items, err = parseGeminiTranscript(filePath)
+		items, err = parseGeminiTranscript(parsePath)
 	default:
 		return nil, fmt.Errorf("unsupported agent %q", agentKind)
 	}
@@ -848,7 +892,7 @@ func readNativeTranscript(home, agentKind, sessionID, configDir string, maxItems
 	}
 
 	total := len(items)
-	truncated := false
+	truncated := tailed
 	if total > maxItems {
 		items = items[total-maxItems:]
 		truncated = true
@@ -869,7 +913,7 @@ func parseClaudeTranscript(path string) ([]runner.ImportedItem, error) {
 	defer f.Close()
 	var out []runner.ImportedItem
 	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64<<10), 4<<20)
+	sc.Buffer(make([]byte, 0, 64<<10), maxTranscriptBytes) // a long line (an image) must not end the parse early
 	for sc.Scan() {
 		var row struct {
 			Type        string `json:"type"`
@@ -961,7 +1005,7 @@ func parseCodexTranscript(path string) ([]runner.ImportedItem, error) {
 	defer f.Close()
 	var out []runner.ImportedItem
 	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64<<10), 4<<20)
+	sc.Buffer(make([]byte, 0, 64<<10), maxTranscriptBytes) // a long line (an image) must not end the parse early
 	for sc.Scan() {
 		var row struct {
 			Type      string          `json:"type"`
@@ -1035,7 +1079,7 @@ func parseGeminiTranscript(path string) ([]runner.ImportedItem, error) {
 	defer f.Close()
 	var out []runner.ImportedItem
 	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 0, 64<<10), 4<<20)
+	sc.Buffer(make([]byte, 0, 64<<10), maxTranscriptBytes) // a long line (an image) must not end the parse early
 	for sc.Scan() {
 		var row struct {
 			Type      string          `json:"type"`

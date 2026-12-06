@@ -252,9 +252,16 @@ func (s *Server) importNativeSession(w http.ResponseWriter, r *http.Request) {
 	if tr.Session.Live {
 		if req.StopTab && c.opts.StopSessionProcess != nil && (tr.Session.LivePID > 1 || tr.Session.TmuxPane != "") {
 			_ = c.opts.StopSessionProcess(r.Context(), target, tr.Session.LivePID, tr.Session.TmuxPane)
-			time.Sleep(400 * time.Millisecond)
-			if refreshed, rerr := c.opts.ReadSession(r.Context(), target, req.Agent, req.SessionID, 200); rerr == nil {
-				tr = refreshed
+			// An agent takes a few seconds to exit: look again a few times.
+			for try := 0; try < 4 && tr.Session.Live; try++ {
+				select {
+				case <-r.Context().Done():
+					return
+				case <-time.After(time.Duration(try+1) * time.Second):
+				}
+				if refreshed, rerr := c.opts.ReadSession(r.Context(), target, req.Agent, req.SessionID, 200); rerr == nil {
+					tr = refreshed
+				}
 			}
 		}
 		if tr.Session.Live {
