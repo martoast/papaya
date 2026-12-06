@@ -150,14 +150,20 @@ func tmuxBin() string {
 	return "tmux"
 }
 
+// tmuxSep separates the fields of list-panes. It is printable on purpose:
+// a tmux client started outside tmux with no UTF-8 locale (the runner, over
+// SSH) prints control characters such as a tab as "_".
+const tmuxSep = "|papaya|"
+
 func listTmuxPanes() []tmuxPaneInfo {
-	out, err := exec.Command(tmuxBin(), "list-panes", "-a", "-F", "#{session_name}\t#{pane_id}\t#{pane_pid}\t#{pane_current_path}\t#{pane_current_command}").Output()
+	f := strings.Join([]string{"#{session_name}", "#{pane_id}", "#{pane_pid}", "#{pane_current_path}", "#{pane_current_command}"}, tmuxSep)
+	out, err := exec.Command(tmuxBin(), "list-panes", "-a", "-F", f).Output()
 	if err != nil {
 		return nil
 	}
 	var panes []tmuxPaneInfo
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		parts := strings.Split(line, "\t")
+		parts := strings.Split(line, tmuxSep)
 		if len(parts) < 5 {
 			continue
 		}
