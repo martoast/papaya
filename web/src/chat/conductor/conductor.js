@@ -126,6 +126,8 @@ export function voiceCallEndedWords(endedBy) {
       return 'time limit'
     case 'replaced':
       return 'moved to another device'
+    case 'revoked':
+      return 'access revoked'
     case 'error':
       return 'disconnected'
     default:
@@ -137,6 +139,8 @@ function voiceEndMessage(reason) {
   switch (reason) {
     case 'replaced':
       return 'Call moved to another device.'
+    case 'revoked':
+      return 'Call ended because this device can no longer approve (session expired or access revoked).'
     case 'idle':
       return 'Call ended after silence.'
     case 'cap':
@@ -148,18 +152,28 @@ function voiceEndMessage(reason) {
   }
 }
 
+/** Countdown string ("1:45" or "0:00") for a voice draft's expiry, or '' if unset. */
+export function draftRemaining(expiresAt, now = Date.now()) {
+  if (!expiresAt) return ''
+  const remMs = Math.max(0, Number(expiresAt) - now)
+  const s = Math.ceil(remMs / 1000)
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
+}
+
 /** Initial ephemeral voice UI state (never persisted to storage). */
 export function initialVoiceState() {
   return {
     active: false,
     callId: '',
     threadId: '',
-    state: 'idle', // idle | connecting | listening | thinking | speaking | ended
+    state: 'idle', // idle | connecting | listening | thinking | speaking | paused | ended
     muted: false,
     startedAt: 0,
     reason: '',
     error: null, // { message, code }
     caption: null, // { who: 'you'|'agent', text: string, final: boolean }
+    drafts: [], // [{ draftId, callId, threadId, to, text, expiresAt, busy, error }]
+    draftAlert: null, // { kind: 'error'|'info', message, draftId }
     notices: [], // [{ id, threadId, about, kind, text, at }]
   }
 }
@@ -188,6 +202,8 @@ export function applyVoiceEvent(prev, frame, now = Date.now()) {
       state: nextState,
       reason,
       caption: ended ? null : prev.caption,
+      drafts: ended ? [] : prev.drafts,
+      draftAlert: ended ? null : prev.draftAlert,
       error: endMsg ? { message: endMsg, code: '' } : prev.error,
     }
   }
@@ -202,6 +218,48 @@ export function applyVoiceEvent(prev, frame, now = Date.now()) {
         text,
         final: frame.final === true,
       },
+    }
+  }
+  if (frame.type === 'voice.draft') {
+    if (prev.callId && frame.callId && frame.callId !== prev.callId) return prev
+    const draftId = typeof frame.draftId === 'string' ? frame.draftId : ''
+    const text = typeof frame.text === 'string' ? frame.text : ''
+    if (!draftId || !text) return prev
+    const draft = {
+      draftId,
+      callId: frame.callId || prev.callId,
+      threadId: frame.threadId || prev.threadId,
+      to: typeof frame.to === 'string' && frame.to.trim() ? frame.to.trim() : 'Conductor',
+      text,
+      expiresAt: Number(frame.expiresAt) || 0,
+      busy: '',
+      error: null,
+    }
+    const rest = (prev.drafts ?? []).filter((d) => d.draftId !== draftId)
+    return {
+      ...prev,
+      drafts: [...rest, draft],
+      draftAlert: prev.draftAlert?.draftId === draftId ? null : prev.draftAlert,
+    }
+  }
+  if (frame.type === 'voice.draft.closed') {
+    if (prev.callId && frame.callId && frame.callId !== prev.callId) return prev
+    const draftId = typeof frame.draftId === 'string' ? frame.draftId : ''
+    if (!draftId) return prev
+    const nextDrafts = (prev.drafts ?? []).filter((d) => d.draftId !== draftId)
+    let draftAlert = prev.draftAlert
+    if (frame.state === 'failed') {
+      const msg = typeof frame.error === 'string' && frame.error.trim() ? frame.error.trim() : 'Could not send voice draft.'
+      draftAlert = { kind: 'error', message: msg, draftId }
+    } else if (frame.state === 'expired') {
+      draftAlert = { kind: 'info', message: 'Voice draft expired before it was sent.', draftId }
+    } else if (draftAlert?.draftId === draftId) {
+      draftAlert = null
+    }
+    return {
+      ...prev,
+      drafts: nextDrafts,
+      draftAlert,
     }
   }
   if (frame.type === 'conductor.notice') {
