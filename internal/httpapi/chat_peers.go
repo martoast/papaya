@@ -79,6 +79,15 @@ func (b peerBackend) scopeOfOwner(owner string) (scope, error) {
 		return scope{}, errors.New("this chat has no owner")
 	}
 	sc := scope{user: owner}
+	// Read first: a policy change after it fences everything done in this
+	// scope (the manager's commit compares it, 12 T7).
+	if c := b.s.chat; c != nil {
+		v, err := c.opts.Store.PolicyVersion(context.Background())
+		if err != nil {
+			return scope{}, errors.New("could not check this chat's access; retry")
+		}
+		sc.policy = v
+	}
 	st := b.s.store()
 	switch {
 	case st != nil && st.IsMember(owner):
@@ -96,7 +105,7 @@ func (b peerBackend) scopeOfOwner(owner string) (scope, error) {
 // agentCaller is the calling thread as a caller of the thread manager.
 func agentCaller(me agent.Thread, sc scope) agent.Caller {
 	return agent.Caller{
-		Login: me.Owner, Admin: !sc.member, AgentOf: me.ID,
+		Login: me.Owner, Admin: !sc.member, AgentOf: me.ID, Policy: sc.policy,
 		AgentName: peers.ThreadName(me), AgentMachine: me.MachineName, AgentMode: me.PermMode,
 	}
 }
