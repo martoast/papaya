@@ -135,8 +135,9 @@ func TestParseProbeOutputRefuses(t *testing.T) {
 func TestDriverExecutable(t *testing.T) {
 	require.Equal(t, "claude", runner.DriverExecutable("claude"))
 	require.Equal(t, "codex", runner.DriverExecutable("codex"))
+	require.Equal(t, "agy", runner.DriverExecutable("gemini"))
 	require.Equal(t, "agy", runner.DriverExecutable("antigravity"))
-	for _, d := range []string{"", "gemini", "agy", "Codex", "codex ", "/bin/sh"} {
+	for _, d := range []string{"", "other", "agy", "Codex", "codex ", "/bin/sh"} {
 		require.Equal(t, "", runner.DriverExecutable(d), d)
 	}
 }

@@ -27,7 +27,7 @@ import { RequestBanner } from '../requests/RequestCard.jsx'
 import { ApprovalGate } from '../requests/ApprovalGate.jsx'
 import { VoiceButton } from './VoiceButton.jsx'
 import { modelName } from './modelName.js'
-import { modelGroups, currentProvider } from './modelGroups.js'
+import { modelGroups, currentProvider, modelEfforts } from './modelGroups.js'
 import { Sheet } from '../sheet/Sheet.jsx'
 import { openThemeSheet } from '../sheet/ThemeSheet.jsx'
 import { createPortal } from 'preact/compat'
@@ -812,8 +812,13 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
   if (thread) modePickerWas.current = showsPermPicker(thread.permMode)
   const modePicker = modePickerWas.current
   const availModels = thread?.models?.length ? thread.models : (caps?.models ?? [])
-  const groups = modelGroups(availModels, thread?.model ?? '', caps?.providers ?? null, thread?.agent ?? '')
-  const provider = currentProvider(availModels, model, caps?.providers ?? null, thread?.agent ?? '')
+  const machineName = thread?.machineName || ''
+  const groups = modelGroups(availModels, thread?.model ?? '', caps?.providers ?? null, thread?.agent ?? '', machineName)
+  const provider = currentProvider(availModels, model, caps?.providers ?? null, thread?.agent ?? '', machineName)
+  const effortState = modelEfforts(groups, model, picking.effort ?? thread?.effort ?? '')
+  const refreshProviders = () => {
+    fetch('/api/chat/providers/refresh', { method: 'POST', credentials: 'same-origin' }).catch(() => {})
+  }
   const modelLabel = model && model !== 'default' ? groups.flatMap((g) => g.models).find((m) => m.id === model)?.label || modelName(model) : 'Default'
   const stopping = stop !== null || status === 'stopping'
   const name = thread ? chatTitle(thread) : 'New chat'
@@ -972,12 +977,13 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
                 disabled={!live || picking.model !== undefined}
                 data-tip="Model"
                 data-tip-key="model"
+                onFocus={refreshProviders}
                 onChange={(e) => change('model', e.currentTarget.value)}
               >
                 <option value="">Default</option>
                 {groups.length > 1
                   ? groups.map((g) => (
-                      <optgroup key={g.provider} label={g.label}>
+                      <optgroup key={g.provider} label={g.ready === false && g.reason ? `${g.label} — ${g.reason}` : g.label}>
                         {g.models.map((m) => (
                           <option key={m.id} value={m.id}>
                             {m.label}
@@ -991,7 +997,23 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
                       </option>
                     ))}
               </select>
-              {thread?.effort ? <span class="chat-meta">· {label(thread.effort)}</span> : null}
+              {effortState.efforts.length > 0 ? (
+                <select
+                  class="chat-pick-effort"
+                  aria-label="Effort"
+                  value={effortState.value}
+                  disabled={!live || picking.effort !== undefined}
+                  onChange={(e) => change('effort', e.currentTarget.value)}
+                >
+                  {effortState.efforts.map((ef) => (
+                    <option key={ef} value={ef}>
+                      {label(ef)}
+                    </option>
+                  ))}
+                </select>
+              ) : thread?.effort ? (
+                <span class="chat-meta">· {label(thread.effort)}</span>
+              ) : null}
             </label>
             {modePicker ? (
               <label class="chat-pick chat-pick-mode-wrap">

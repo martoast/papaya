@@ -117,6 +117,9 @@ func (Adapter) LaunchSpec(t agent.Thread, opt agent.LaunchOptions) (runner.Spec,
 	if t.Model != "" {
 		argv = append(argv, "--model", t.Model)
 	}
+	if t.Effort != "" {
+		argv = append(argv, "--effort", t.Effort)
+	}
 	if opt.AllowFullAccess {
 		argv = append(argv, "--allow-dangerously-skip-permissions")
 	}

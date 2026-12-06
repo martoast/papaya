@@ -35,6 +35,7 @@ import (
 	"github.com/martoast/papaya/internal/attach"
 	"github.com/martoast/papaya/internal/config"
 	"github.com/martoast/papaya/internal/httpapi"
+	"github.com/martoast/papaya/internal/providers"
 	"github.com/martoast/papaya/internal/runner"
 	"github.com/martoast/papaya/internal/runnerbin"
 	"github.com/martoast/papaya/internal/sshx"
@@ -141,7 +142,8 @@ type Chat struct {
 	Manager *threads.Manager
 	Runner  *runner.SSHClient
 	// Vault holds the provider sign-ins, when they are on (Options.Accounts).
-	Vault *vault.Vault
+	Vault     *vault.Vault
+	Providers *providers.Discoverer
 
 	closeOnce sync.Once
 	closeErr  error
@@ -425,8 +427,25 @@ func Open(o Options) (*Chat, error) {
 		co.Agents = agents
 	}
 	co.Attachments = dir
+	probeDrivers := append([]string(nil), agents...)
+	disc := providers.NewDiscoverer(providers.DiscovererConfig{
+		CachePath: filepath.Join(root, "chat", "providers.json"),
+		Machines:  func() []string { return c.ChatAllowedMachines() },
+		Drivers:   func() []string { return probeDrivers },
+		Probe: func(ctx context.Context, machine, driver string) (runner.ProbeResult, error) {
+			conn, err := c.DialConfiguredMachine(ctx, machine)
+			if err != nil {
+				return runner.ProbeResult{}, err
+			}
+			defer conn.Close()
+			return rc.ProbeOn(ctx, conn.Client, driver)
+		},
+		Now:      o.Now,
+		OnChange: func(all []providers.Provider) { c.BroadcastProviders(all) },
+	})
+	co.Providers = disc
 	c = httpapi.NewChat(co)
-	return &Chat{Chat: c, Store: st, Manager: m, Runner: rc, Vault: vlt}, nil
+	return &Chat{Chat: c, Store: st, Manager: m, Runner: rc, Vault: vlt, Providers: disc}, nil
 }
 
 // chatOptions are the hub's chat options: the real account resolver and the
@@ -473,6 +492,9 @@ func (w *Chat) Start(ctx context.Context, api *httpapi.Server) error {
 	if err := w.Manager.Resume(rctx); err != nil {
 		return fmt.Errorf("chat: resume threads: %w", err)
 	}
+	if w.Providers != nil {
+		w.Providers.Start(ctx)
+	}
 	return nil
 }
 
@@ -483,6 +505,9 @@ func (w *Chat) Start(ctx context.Context, api *httpapi.Server) error {
 // once.
 func (w *Chat) Close() error {
 	w.closeOnce.Do(func() {
+		if w.Providers != nil {
+			w.Providers.Stop()
+		}
 		err := w.Chat.Close()
 		w.Manager.Close()
 		w.closeErr = errors.Join(err, w.Store.Close())

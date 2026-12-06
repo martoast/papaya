@@ -74,6 +74,8 @@ func Label(driver string) string {
 		return "Claude"
 	case runner.DriverCodex:
 		return "Codex"
+	case runner.DriverGemini:
+		return "Gemini"
 	case runner.DriverAntigravity:
 		return "Antigravity"
 	}
@@ -131,6 +133,9 @@ func FromProbe(machine string, r runner.ProbeResult, now int64) Provider {
 			Efforts:       append([]string(nil), m.Efforts...),
 			DefaultEffort: m.DefaultEffort,
 		})
+	}
+	if r.Driver == runner.DriverClaude && r.State == runner.ProbeReady && len(p.Models) == 0 {
+		p.Models = ClaudeModels(r.Version)
 	}
 	if r.Limits != nil {
 		conv := func(w *runner.ProbeWindow) *Window {

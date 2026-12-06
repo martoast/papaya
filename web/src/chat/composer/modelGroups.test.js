@@ -1,6 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { modelGroups, providerOf, currentProvider } from './modelGroups.js'
+import * as mod from './modelGroups.js'
+import { modelGroups, providerOf, currentProvider, modelEfforts } from './modelGroups.js'
+
+test('KNOWN_MODELS static list is deleted', () => {
+  assert.equal(mod.KNOWN_MODELS, undefined)
+})
 
 test('today: the hello\'s names are one Claude group, with the thread\'s own model in it', () => {
   assert.deepEqual(modelGroups(['default', 'opus', 'sonnet', 'haiku'], 'claude-opus-5-5'), [
@@ -9,12 +14,51 @@ test('today: the hello\'s names are one Claude group, with the thread\'s own mod
   assert.deepEqual(modelGroups([], ''), [{ provider: 'claude', label: 'Claude', models: [] }])
 })
 
-test('with providers on the wire: grouped in T3\'s order, only the ready ones, labels from the hub', () => {
+test('with simple providers filter: grouped in T3\'s order, only ready ones, labels from the hub', () => {
   const models = [{ id: 'sonnet', provider: 'claude' }, { id: 'gpt-5-codex', provider: 'openai' }, { id: 'gemini-2.5-pro', provider: 'gemini', label: 'Gemini 2.5 Pro' }]
   const groups = modelGroups(models, '', [{ id: 'gemini', ready: true }, { id: 'claude', ready: true }, { id: 'openai', ready: false }])
   assert.deepEqual(groups.map((g) => g.provider), ['claude', 'gemini'])
   assert.equal(groups[1].models[0].label, 'Gemini 2.5 Pro')
   assert.deepEqual(modelGroups(models, '', [{ id: 'openai', label: 'OpenAI', ready: true }]).map((g) => g.label), ['OpenAI'])
+})
+
+test('per-machine caps.providers: shows discovered models, not-ready reasons, and Unavailable current model', () => {
+  const providers = [
+    {
+      machine: 'hp', driver: 'codex', label: 'Codex', state: 'ready',
+      models: [{ id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol', isDefault: true, efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' }],
+    },
+    {
+      machine: 'hp', driver: 'gemini', label: 'Gemini', state: 'sign_in', message: 'Sign in on hp',
+      models: [],
+    },
+    {
+      machine: 'mini', driver: 'codex', label: 'Codex', state: 'ready',
+      models: [{ id: 'gpt-mini-only', label: 'Mini Model' }],
+    },
+  ]
+  const codexGroups = modelGroups([], 'gpt-old-gone', providers, 'codex', 'hp')
+  assert.equal(codexGroups.length, 1)
+  assert.equal(codexGroups[0].ready, true)
+  assert.deepEqual(codexGroups[0].models.map((m) => m.id), ['gpt-6.2-sol', 'gpt-old-gone'])
+  assert.equal(codexGroups[0].models[1].unavailable, true)
+  assert.match(codexGroups[0].models[1].label, /Unavailable/)
+
+  const gemGroups = modelGroups([], '', providers, 'gemini', 'hp')
+  assert.equal(gemGroups.length, 1)
+  assert.equal(gemGroups[0].ready, false)
+  assert.equal(gemGroups[0].reason, 'Sign in on hp')
+})
+
+test('modelEfforts returns model efforts and falls back to defaultEffort when stored effort is unsupported', () => {
+  const groups = [{
+    provider: 'openai', label: 'Codex', ready: true,
+    models: [
+      { id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol', isDefault: true, efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+    ],
+  }]
+  assert.deepEqual(modelEfforts(groups, 'gpt-6.2-sol', 'high'), { efforts: ['low', 'medium', 'high'], value: 'high', defaultEffort: 'medium' })
+  assert.deepEqual(modelEfforts(groups, 'gpt-6.2-sol', 'max'), { efforts: ['low', 'medium', 'high'], value: 'medium', defaultEffort: 'medium' })
 })
 
 test('the provider of a model, and the mark the pill shows', () => {
@@ -24,23 +68,4 @@ test('the provider of a model, and the mark the pill shows', () => {
   assert.equal(providerOf({ id: 'x', provider: 'gemini' }), 'gemini')
   assert.equal(currentProvider(['opus'], ''), 'claude')
   assert.equal(currentProvider([{ id: 'gpt-5', provider: 'openai' }], 'gpt-5'), 'openai')
-})
-
-test('a Codex chat offers GPT models under its mark; a Gemini chat Gemini models; never Claude in either', async () => {
-  const { modelGroups, currentProvider, KNOWN_MODELS } = await import('./modelGroups.js')
-  const claudeNames = ['claude-opus-5-5', 'claude-sonnet-5-5']
-  const codex = modelGroups(claudeNames, '', null, 'codex')
-  assert.equal(codex.length, 1)
-  assert.equal(codex[0].provider, 'openai')
-  assert.equal(codex[0].label, 'GPT')
-  assert.deepEqual(codex[0].models.map((m) => m.id), KNOWN_MODELS.openai.map((m) => m.id))
-  assert.equal(currentProvider(claudeNames, 'default', null, 'codex'), 'openai')
-  const gem = modelGroups(claudeNames, 'gemini-4-neon-high', null, 'gemini')
-  assert.equal(gem[0].provider, 'gemini')
-  assert.ok(gem[0].models.some((m) => m.id === 'gemini-4-neon-high'))
-  assert.equal(currentProvider(claudeNames, '', null, 'gemini'), 'gemini')
-  // A model the machine reports for the chat's provider wins over the built-in list.
-  assert.deepEqual(modelGroups(['gpt-7-new', ...claudeNames], '', null, 'codex')[0].models.map((m) => m.id), ['gpt-7-new'])
-  // A Claude chat is unchanged.
-  assert.equal(currentProvider(claudeNames, '', null, 'claude'), 'claude')
 })

@@ -13,6 +13,7 @@ import (
 
 	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/attach"
+	"github.com/martoast/papaya/internal/providers"
 	"github.com/martoast/papaya/internal/setup"
 	"github.com/martoast/papaya/internal/store"
 	"github.com/martoast/papaya/internal/threads"
@@ -259,6 +260,8 @@ type ChatOptions struct {
 	// ProviderAccounts, when set, turns on the provider accounts the hub
 	// holds (chat_accounts.go). Nil: every such route answers 404.
 	ProviderAccounts *AccountOptions
+	// Providers, when set, supplies discovered per-machine providers and models.
+	Providers *providers.Discoverer
 	// Agents are the agent kinds a thread may be created with, each of which
 	// the Manager has an adapter for. Empty: claude only.
 	Agents []string
@@ -881,6 +884,7 @@ func (s *Server) chatRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/chat/machines", s.chatOn(s.chatAdminOnly(s.chatBrowserOnly(s.putChatMachines))))
 	mux.HandleFunc("POST /api/chat/machines/verify", s.chatOn(s.adminOnly(s.browserOnly(s.verifyMachinesRoute))))
 	mux.HandleFunc("GET /api/chat/accounts", s.chatOn(s.chatAdminOnly(s.listAccounts)))
+	mux.HandleFunc("POST /api/chat/providers/refresh", s.chatOn(s.chatBrowserOnly(s.refreshProviders)))
 	mux.HandleFunc("POST /api/chat/accounts/signin", s.chatOn(s.chatAdminOnly(s.chatBrowserOnly(s.startSignIn))))
 	mux.HandleFunc("GET /api/chat/accounts/signin/{attempt}", s.chatOn(s.chatAdminOnly(s.pollSignIn)))
 	mux.HandleFunc("DELETE /api/chat/accounts/signin/{attempt}", s.chatOn(s.chatAdminOnly(s.chatBrowserOnly(s.cancelSignIn))))

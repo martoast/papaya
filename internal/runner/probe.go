@@ -41,7 +41,7 @@ func DriverExecutable(driver string) string {
 		return "claude"
 	case DriverCodex:
 		return "codex"
-	case DriverAntigravity:
+	case DriverGemini, DriverAntigravity:
 		return "agy"
 	}
 	return ""

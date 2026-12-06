@@ -298,6 +298,7 @@ const (
 	FrameAck            = "ack"
 	FramePong           = "pong"
 	FrameHello          = "hello"          // first frame on a connection; sent again when it changes
+	FrameProviders      = "providers"      // updated per-machine provider and model snapshots
 	FrameCommandStatus  = "command.status" // the answer to a command.status request
 )
 
@@ -488,6 +489,12 @@ type HelloFrame struct {
 	Capabilities Capabilities `json:"capabilities"`
 }
 
+// ProvidersFrame pushes updated per-machine provider/model snapshots to clients.
+type ProvidersFrame struct {
+	Type      string          `json:"type"` // FrameProviders
+	Providers json.RawMessage `json:"providers"`
+}
+
 // Capabilities says what the hub supports for this caller on this connection.
 // Every field reflects the hub's real state: a command the hub would refuse
 // is false here, so the interface and the hub cannot disagree silently.
@@ -522,6 +529,9 @@ type Capabilities struct {
 	Approval string `json:"approval"`
 	// Models are the model aliases the picker may offer.
 	Models []string `json:"models"`
+	// Providers holds per-machine discovered providers and models (from
+	// internal/providers). Omitted when discovery is not configured.
+	Providers json.RawMessage `json:"providers,omitempty"`
 	// Login is the signed-in person's tailnet login for this socket, and
 	// NodeRole the role of the device it comes from (NodePerson: an enrolled
 	// device; NodeWorker: a machine that runs agents, or any device not

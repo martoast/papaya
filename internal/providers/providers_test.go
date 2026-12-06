@@ -129,7 +129,7 @@ func TestFromProbeOtherStates(t *testing.T) {
 	if p.Limits != nil {
 		t.Fatalf("limits = %+v", p.Limits)
 	}
-	if Label("gemini") != "gemini" {
+	if Label("other") != "other" {
 		t.Fatal("an unknown driver is shown by its own name")
 	}
 }

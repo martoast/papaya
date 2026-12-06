@@ -606,7 +606,13 @@ func raisesMode(cur, next string) bool {
 func (a *actor) decideSet(c cmdMsg, b *batch) agent.Ack {
 	cmd := c.cmd
 	if cmd.Effort != nil {
-		return nack(cmd, CodeInvalid, "the effort cannot be changed yet")
+		eff := strings.TrimSpace(*cmd.Effort)
+		switch eff {
+		case "", "low", "medium", "high", "xhigh", "max":
+			b.t.Effort = eff
+		default:
+			return nack(cmd, CodeInvalid, fmt.Sprintf("unknown effort %q", eff))
+		}
 	}
 	// A retired process is being stopped: the next one is launched with the
 	// stored value.

@@ -164,7 +164,16 @@ export function createSocket({
     if (!frame || typeof frame.type !== 'string') return
     if (frame.type === 'hello') {
       const c = frame.capabilities && typeof frame.capabilities === 'object' ? frame.capabilities : {}
-      setCaps(Object.freeze({ ...c, models: Object.freeze(Array.isArray(c.models) ? c.models.filter((m) => typeof m === 'string') : []) }))
+      setCaps(
+        Object.freeze({
+          ...c,
+          models: Object.freeze(Array.isArray(c.models) ? c.models.filter((m) => typeof m === 'string') : []),
+          providers: Array.isArray(c.providers) ? c.providers : null,
+        }),
+      )
+    }
+    if (frame.type === 'providers' && Array.isArray(frame.providers)) {
+      setCaps(Object.freeze({ ...(caps || {}), providers: frame.providers }))
     }
     // An ack with a client id is always the outcome of that command itself.
     if (frame.type === 'ack') settle(frame)

@@ -1,0 +1,136 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+
+	"github.com/martoast/papaya/internal/agent"
+	"github.com/martoast/papaya/internal/providers"
+	"github.com/martoast/papaya/internal/runner"
+	"github.com/martoast/papaya/internal/vault"
+)
+
+// enrichProviders upgrades a probed provider's state from sign_in to ready
+// when the hub's vault holds a signed-in account for (driver, machine).
+func (c *Chat) enrichProviders(list []providers.Provider) []providers.Provider {
+	if len(list) == 0 {
+		return list
+	}
+	var vlt *vault.Vault
+	if o := c.opts.ProviderAccounts; o != nil {
+		vlt = o.Vault
+	}
+	if vlt == nil {
+		return list
+	}
+	out := make([]providers.Provider, len(list))
+	copy(out, list)
+	for i := range out {
+		p := &out[i]
+		if p.State != runner.ProbeSignIn {
+			continue
+		}
+		for _, acct := range vlt.For(p.Driver, p.Machine) {
+			if acct.State != vault.StateNeedsSignIn {
+				p.State = runner.ProbeReady
+				p.Message = ""
+				break
+			}
+		}
+	}
+	return out
+}
+
+// providersJSON returns the current discovered providers as JSON for HelloFrame,
+// or nil when discovery is not configured.
+func (c *Chat) providersJSON() json.RawMessage {
+	if c == nil || c.opts.Providers == nil {
+		return nil
+	}
+	snap := c.enrichProviders(c.opts.Providers.Snapshot())
+	if len(snap) == 0 {
+		return nil
+	}
+	b, err := json.Marshal(snap)
+	if err != nil {
+		return nil
+	}
+	return b
+}
+
+// BroadcastProviders pushes a "providers" frame to all open /ws/chat sockets.
+func (c *Chat) BroadcastProviders(list []providers.Provider) {
+	if c == nil {
+		return
+	}
+	snap := c.enrichProviders(list)
+	b, err := json.Marshal(snap)
+	if err != nil {
+		return
+	}
+	frame := agent.ProvidersFrame{Type: agent.FrameProviders, Providers: b}
+	c.sockMu.Lock()
+	socks := make([]*chatSocket, 0, len(c.open))
+	for k := range c.open {
+		socks = append(socks, k)
+	}
+	c.sockMu.Unlock()
+	for _, k := range socks {
+		k.send(frame)
+	}
+}
+
+// refreshProviders is POST /api/chat/providers/refresh, called when the user
+// opens the model picker to request a debounced background probe.
+func (s *Server) refreshProviders(w http.ResponseWriter, r *http.Request) {
+	if s.chat != nil && s.chat.opts.Providers != nil {
+		s.chat.opts.Providers.RequestRefresh()
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// ChatAllowedMachines returns the configured machine names where chat is allowed.
+func (c *Chat) ChatAllowedMachines() []string {
+	s := c.srv.Load()
+	if s == nil {
+		return nil
+	}
+	allowed := s.chatAllowed()
+	out := make([]string, 0, len(allowed))
+	for name := range allowed {
+		out = append(out, name)
+	}
+	return out
+}
+
+// DialConfiguredMachine dials a configured machine whose identity has already
+// been verified, returning a checked TargetConn for probing without triggering
+// quarantine on machines that have not finished initial verification yet.
+func (c *Chat) DialConfiguredMachine(ctx context.Context, machine string) (*TargetConn, error) {
+	s := c.srv.Load()
+	if s == nil {
+		return nil, errNoTargetDialer
+	}
+	st := s.store()
+	if st == nil {
+		return nil, fmt.Errorf("setup is not available")
+	}
+	m, found := configuredMachine(st.Get().Machines, machine)
+	if !found {
+		return nil, fmt.Errorf("%s is not a configured machine", machine)
+	}
+	rec, ok := s.recordedID(m.Name)
+	if !ok && m.FQDN != "" {
+		rec, ok = s.recordedID(m.FQDN)
+	}
+	if !ok || rec.Changed {
+		return nil, fmt.Errorf("%s is not verified yet", m.Name)
+	}
+	user := s.sshUserFor(m.Name)
+	if user == "" {
+		return nil, fmt.Errorf("%s has no SSH account configured", m.Name)
+	}
+	return s.dialTarget(ctx, claimKey(rec), user)
+}

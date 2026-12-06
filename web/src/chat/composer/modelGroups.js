@@ -1,8 +1,8 @@
-// The model picker's groups, as T3's (18-mobile 18.8): models grouped by
-// provider under the provider's logo, only the providers the machine reports
-// ready. Today the hello sends model names (all Claude); it will send
-// {id, provider} per model and a per-machine provider list
-// ({id, label?, ready}). Pure, tested in Node.
+// The model picker's groups (items 3-4 of briefs/t3-model-selector-report.md):
+// reads discovered providers per machine from caps.providers (pushed in hello
+// and the `providers` frame). No static KNOWN_MODELS fallback: not-ready
+// providers are shown with their reason, and a thread's own model that
+// disappears from the catalog is kept marked Unavailable. Pure, tested in Node.
 
 import { modelName } from './modelName.js'
 
@@ -13,35 +13,18 @@ export const PROVIDERS = {
 }
 const ORDER = ['claude', 'openai', 'gemini']
 
-// The provider a chat's agent speaks for: a chat's agent is fixed when it is
-// created, so its picker offers that provider's models only.
-const AGENT_PROVIDER = { claude: 'claude', codex: 'openai', gemini: 'gemini' }
+const AGENT_PROVIDER = { claude: 'claude', codex: 'openai', gemini: 'gemini', antigravity: 'gemini' }
 export const agentProvider = (agent) => AGENT_PROVIDER[agent] || 'claude'
 
-// Models offered when the machine does not report a provider's own list (it
-// reports Claude's today). The ones each CLI lists as visible (Codex's
-// models_cache, `agy models`), 2026-12-05. Until the drivers report theirs.
-export const KNOWN_MODELS = {
-  openai: [
-    { id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol' },
-    { id: 'gpt-6.2-astra', label: 'GPT-6.2 Astra' },
-    { id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra' },
-    { id: 'gpt-6.1-sol', label: 'GPT-6.1 Sol' },
-    { id: 'gpt-6-astra', label: 'GPT-6 Astra' },
-    { id: 'gpt-6-sol', label: 'GPT-6 Sol' },
-    { id: 'gpt-6-luna', label: 'GPT-6 Luna' },
-    { id: 'gpt-5.6-luna', label: 'GPT-5.6 Luna' },
-  ],
-  gemini: [
-    { id: 'gemini-4-neon-medium', label: 'Gemini 4 Neon' },
-    { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
-    { id: 'gemini-4-carbon-medium', label: 'Gemini 4 Carbon' },
-    { id: 'gemini-4-carbon-high', label: 'Gemini 4 Carbon (High)' },
-    { id: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen' },
-    { id: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)' },
-  ],
+const STATE_REASONS = {
+  sign_in: 'Sign in',
+  not_installed: 'Not installed',
+  update_needed: 'Update needed',
+  unreachable: 'Unreachable',
+  unknown: 'Unavailable',
 }
-const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1)
+
+const cap = (s) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : '')
 
 /** The provider a model belongs to, from its own field or its name. */
 export function providerOf(m) {
@@ -52,30 +35,91 @@ export function providerOf(m) {
   return 'claude'
 }
 
-/** A model's id and its label in the picker. */
-function entry(m) {
-  const id = String(m && typeof m === 'object' ? m.id : m)
-  const given = m && typeof m === 'object' && typeof m.label === 'string' ? m.label : ''
+/** A model's id, label, provider, and optional effort metadata. */
+function entry(m, forcedProvider = '') {
+  const obj = m && typeof m === 'object'
+  const id = String(obj ? m.id : m)
+  const given = obj && typeof m.label === 'string' ? m.label : ''
   const label = given || (/^claude-|^gpt-|^gemini-/.test(id) ? modelName(id) : cap(id))
-  return { id, label, provider: providerOf(m) }
+  const out = { id, label, provider: forcedProvider || providerOf(m) }
+  if (obj && Array.isArray(m.efforts) && m.efforts.length) out.efforts = [...m.efforts]
+  if (obj && typeof m.defaultEffort === 'string' && m.defaultEffort) out.defaultEffort = m.defaultEffort
+  if (obj && m.isDefault) out.isDefault = true
+  return out
+}
+
+function normalizeProvider(p) {
+  const provider = p.driver ? agentProvider(p.driver) : (p.id || 'claude')
+  const state = typeof p.state === 'string' ? p.state : (p.ready === false ? 'unknown' : 'ready')
+  const ready = p.ready !== undefined ? p.ready !== false : state === 'ready'
+  const reason = ready ? '' : (p.message || STATE_REASONS[state] || 'Unavailable')
+  const label = p.label || PROVIDERS[provider] || cap(provider)
+  const models = Array.isArray(p.models)
+    ? p.models.map((m) => entry(m, provider)).filter((e) => e.id && e.id !== 'default')
+    : []
+  return { provider, label, ready, state, reason, models, machine: p.machine || '' }
 }
 
 /**
- * @param {Array<string|{id: string, provider?: string, label?: string}>} models  the hello's models
+ * @param {Array<string|{id: string, provider?: string, label?: string}>} models  fallback models (thread.models or hello.models)
  * @param {string} current  the thread's model ('' = default)
- * @param {Array<{id: string, label?: string, ready?: boolean}>|null} providers  the machine's providers, when the hub sends them
- * @param {string} [agent]  the chat's agent (claude | codex | gemini): only its provider's group, its known models
- *   when the machine reports none of them
- * @returns {Array<{provider: string, label: string, models: Array<{id: string, label: string}>}>}
+ * @param {Array<object>|null} providers  caps.providers (per-machine discovered providers)
+ * @param {string} [agent]  the chat's agent (claude | codex | gemini)
+ * @param {string} [machine]  the chat's machine name, to filter per-machine caps.providers
+ * @returns {Array<{provider: string, label: string, ready?: boolean, state?: string, reason?: string, models: Array<{id: string, label: string, efforts?: string[], defaultEffort?: string, unavailable?: boolean}>}>}
  */
-export function modelGroups(models = [], current = '', providers = null, agent = '') {
-  if (agent && agentProvider(agent) !== 'claude') {
-    const p = agentProvider(agent)
-    const reported = (Array.isArray(models) ? models : []).map(entry).filter((e) => e.provider === p && e.id !== 'default')
-    const list = (reported.length ? reported : KNOWN_MODELS[p] || []).map((m) => ({ id: m.id, label: m.label }))
-    if (current && current !== 'default' && !list.some((m) => m.id === current)) list.push({ id: current, label: entry(current).label })
-    return [{ provider: p, label: PROVIDERS[p], models: list }]
+export function modelGroups(models = [], current = '', providers = null, agent = '', machine = '') {
+  const wantProvider = agent ? agentProvider(agent) : ''
+
+  // Hub-discovered per-machine providers (objects with `driver` and/or `models`).
+  if (Array.isArray(providers) && providers.length && providers.some((p) => p && (p.driver || Array.isArray(p.models)))) {
+    const filtered = providers
+      .filter((p) => p && (!machine || !p.machine || p.machine === machine))
+      .map(normalizeProvider)
+      .filter((p) => !wantProvider || p.provider === wantProvider)
+
+    if (filtered.length) {
+      // Deduplicate by provider (preferring ready / with models).
+      const byProv = new Map()
+      for (const p of filtered) {
+        const prev = byProv.get(p.provider)
+        if (!prev || (!prev.ready && p.ready) || (!prev.models.length && p.models.length)) {
+          byProv.set(p.provider, { ...p, models: p.models.map(({ provider: _, ...m }) => m) })
+        }
+      }
+      // Merge any thread-reported models for that provider if discovery had none yet.
+      for (const m of Array.isArray(models) ? models : []) {
+        const e = entry(m)
+        if (!e.id || e.id === 'default') continue
+        const g = byProv.get(e.provider)
+        if (g && !g.models.some((x) => x.id === e.id)) {
+          const { provider: _, ...rest } = e
+          g.models.push(rest)
+        }
+      }
+      // Keep the thread's own model, marked Unavailable if it disappeared from the catalog.
+      if (current && current !== 'default') {
+        const cur = entry(current, wantProvider || providerOf(current))
+        const g = byProv.get(cur.provider)
+        if (g && !g.models.some((x) => x.id === cur.id)) {
+          g.models.push({ id: cur.id, label: `${cur.label} (Unavailable)`, unavailable: true })
+        }
+      }
+      const keys = [...byProv.keys()].sort((a, b) => (ORDER.indexOf(a) + 1 || 99) - (ORDER.indexOf(b) + 1 || 99) || a.localeCompare(b))
+      return keys.map((k) => byProv.get(k))
+    }
   }
+
+  // Fallback when caps.providers is not yet present (or simple {id, label, ready} form).
+  if (wantProvider && wantProvider !== 'claude') {
+    const reported = (Array.isArray(models) ? models : []).map(entry).filter((e) => e.provider === wantProvider && e.id !== 'default')
+    const list = reported.map(({ provider: _, ...m }) => m)
+    if (current && current !== 'default' && !list.some((m) => m.id === current)) {
+      list.push({ id: current, label: `${entry(current, wantProvider).label} (Unavailable)`, unavailable: true })
+    }
+    return [{ provider: wantProvider, label: PROVIDERS[wantProvider], ready: true, models: list }]
+  }
+
   const ready = Array.isArray(providers) ? new Set(providers.filter((p) => p && p.ready !== false).map((p) => p.id)) : null
   const names = Object.fromEntries((Array.isArray(providers) ? providers : []).filter((p) => p?.label).map((p) => [p.id, p.label]))
   const byProvider = new Map()
@@ -83,13 +127,15 @@ export function modelGroups(models = [], current = '', providers = null, agent =
     if (ready && !ready.has(e.provider)) return
     if (!byProvider.has(e.provider)) byProvider.set(e.provider, [])
     const list = byProvider.get(e.provider)
-    if (!list.some((x) => x.id === e.id)) list.push({ id: e.id, label: e.label })
+    if (!list.some((x) => x.id === e.id)) {
+      const { provider: _, ...rest } = e
+      list.push(rest)
+    }
   }
   for (const m of Array.isArray(models) ? models : []) {
     const e = entry(m)
     if (e.id && e.id !== 'default') add(e)
   }
-  // The thread's own model is always offered, in its provider's group.
   if (current && current !== 'default') {
     const e = entry(current)
     if (!ready || ready.has(e.provider)) add(e)
@@ -100,8 +146,31 @@ export function modelGroups(models = [], current = '', providers = null, agent =
 }
 
 /** The provider the composer's pill shows the mark of: the current model's, else the first group's. */
-export function currentProvider(models, current, providers = null, agent = '') {
+export function currentProvider(models, current, providers = null, agent = '', machine = '') {
   if (agent && agentProvider(agent) !== 'claude') return agentProvider(agent)
   if (current && current !== 'default') return providerOf(current)
-  return modelGroups(models, current, providers)[0]?.provider ?? 'claude'
+  return modelGroups(models, current, providers, agent, machine)[0]?.provider ?? 'claude'
+}
+
+/**
+ * Returns the effort options and effective value for the selected model.
+ * A stored effort the new model lacks falls back to the model's defaultEffort.
+ */
+export function modelEfforts(groups = [], currentModel = '', currentEffort = '') {
+  let chosen = null
+  for (const g of Array.isArray(groups) ? groups : []) {
+    for (const m of g?.models ?? []) {
+      if (currentModel && currentModel !== 'default' && m.id === currentModel) {
+        chosen = m
+        break
+      }
+      if (!chosen && m.isDefault) chosen = m
+    }
+  }
+  if (!chosen) chosen = groups?.[0]?.models?.[0] || null
+  const efforts = Array.isArray(chosen?.efforts) ? chosen.efforts : []
+  const defaultEffort = chosen?.defaultEffort || ''
+  if (!efforts.length) return { efforts: [], value: currentEffort || '', defaultEffort: '' }
+  const value = currentEffort && efforts.includes(currentEffort) ? currentEffort : defaultEffort
+  return { efforts, value, defaultEffort }
 }

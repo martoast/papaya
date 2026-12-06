@@ -885,7 +885,7 @@ func TestVersionOf(t *testing.T) {
 func TestProbeSubcommandUsage(t *testing.T) {
 	for _, args := range [][]string{
 		{"probe"},
-		{"probe", "gemini"},
+		{"probe", "unknown_driver"},
 		{"probe", ""},
 		{"probe", "codex", "claude"},
 		{"probe", "--timeout", "soon", "codex"},

@@ -39,7 +39,7 @@ import (
 )
 
 const (
-	probeUsage = "usage: papaya-runner probe [--timeout D] <claude|codex|antigravity>"
+	probeUsage = "usage: papaya-runner probe [--timeout D] <claude|codex|gemini|antigravity>"
 
 	// probeDefaultTimeout bounds everything asked of the driver. The hub
 	// waits 30 s for the whole command (runner.ProbeOn).
@@ -103,6 +103,8 @@ func probeDriver(driver, pathEnv, home string, timeout time.Duration) runner.Pro
 	case runner.DriverClaude:
 		res.State = runner.ProbeReady
 		res.Version = versionOf(exe, probeVersionTimeout)
+	case runner.DriverGemini:
+		res = probeGemini(exe, timeout)
 	case runner.DriverAntigravity:
 		res.State = runner.ProbeUnknown
 		res.Message = antigravityNoSignIn
