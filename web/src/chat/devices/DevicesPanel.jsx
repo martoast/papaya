@@ -303,8 +303,9 @@ export function VoiceCallsSection({ api }) {
         Conductor calls
       </h3>
       <p class="dev-note">
-        Computers that run agents can take a Conductor call only where you turn it on here. What a call there sends to an agent has
-        that computer's rights, like typing there; it never types into a terminal. Turning it off ends a call running there.
+        Computers that run agents can take a Conductor call only where you turn it on here. The call's audio, and what the Conductor
+        says back, go through the voice provider. What a call there sends to an agent has that computer's rights, like typing there;
+        it never types into a terminal. Turning it off ends a call running there.
       </p>
       {view.phase === 'loading' ? <p class="dev-hint">Loading…</p> : null}
       <ul class="dev-list">
