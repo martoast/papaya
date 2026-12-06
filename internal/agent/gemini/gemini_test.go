@@ -45,6 +45,19 @@ func TestLaunchSpecHubAccount(t *testing.T) {
 	if len(spec.Argv) < 2 || spec.Argv[0] != "agy" || spec.Argv[1] != "acp" {
 		t.Fatalf("unexpected argv: %v", spec.Argv)
 	}
+	// Auto mode runs sandboxed with auto-approve so benign commands like ls don't prompt.
+	hasSandbox, hasSkip := false, false
+	for _, a := range spec.Argv {
+		if a == "--sandbox" {
+			hasSandbox = true
+		}
+		if a == "--dangerously-skip-permissions" {
+			hasSkip = true
+		}
+	}
+	if !hasSandbox || !hasSkip {
+		t.Fatalf("expected --sandbox and --dangerously-skip-permissions in auto mode, got %v", spec.Argv)
+	}
 
 	// Full access without AllowFullAccess must fail.
 	if _, err := ad.LaunchSpec(agent.Thread{ID: "t2", Cwd: "/tmp", PermMode: agent.ModeFull}, agent.LaunchOptions{}); err == nil {
