@@ -287,7 +287,7 @@ func (s *Server) importNativeSession(w http.ResponseWriter, r *http.Request) {
 		Cwd:             cwd,
 		Agent:           req.Agent,
 		Account:         account,
-		ConfigDir:       cmp.Or(req.ConfigDir, tr.Session.ConfigDir),
+		ConfigDir:       tr.Session.ConfigDir, // where the runner found the session, never a typed path
 		PermMode:        agent.ModeAuto,
 		NativeSessionID: req.SessionID,
 		NativeOpened:    true,
