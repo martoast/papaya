@@ -69,6 +69,11 @@ type Poller struct {
 	streamOnly map[string]time.Time
 	// logged: what was written to the hub log once per account.
 	logged map[string]string
+	// skipUntil: accounts restored from the file, read too recently to be
+	// read again at start-up (Persist).
+	skipUntil map[string]time.Time
+	// Changed, when set, is called after a poll (its state changed).
+	Changed func()
 	// backoff: accounts not to ask before until, and the last wait.
 	backoff map[string]backoffState
 }
@@ -96,11 +101,15 @@ func (p *Poller) now() time.Time {
 }
 
 // Run reads every account now and then every Every until ctx ends.
-func (p *Poller) Run(ctx context.Context) {
-	every := p.Every
-	if every <= 0 {
-		every = DefaultEvery
+func (p *Poller) every() time.Duration {
+	if p.Every > 0 {
+		return p.Every
 	}
+	return DefaultEvery
+}
+
+func (p *Poller) Run(ctx context.Context) {
+	every := p.every()
 	p.Poll(ctx, false)
 	t := time.NewTicker(every)
 	defer t.Stop()
@@ -138,6 +147,9 @@ func (p *Poller) Poll(ctx context.Context, forced bool) {
 			p.Store.Delete(key)
 		}
 	}
+	if p.Changed != nil {
+		p.Changed()
+	}
 }
 
 func (p *Poller) start(key string, forced bool) bool {
@@ -146,9 +158,11 @@ func (p *Poller) start(key string, forced bool) bool {
 	if p.last == nil {
 		p.last, p.busy = map[string]time.Time{}, map[string]bool{}
 	}
-	if p.busy[key] || (forced && p.now().Sub(p.last[key]) < minForced) || p.now().Before(p.backoff[key].until) {
+	if p.busy[key] || (forced && p.now().Sub(p.last[key]) < minForced) || p.now().Before(p.backoff[key].until) ||
+		(!forced && p.now().Before(p.skipUntil[key])) {
 		return false
 	}
+	delete(p.skipUntil, key)
 	p.busy[key], p.last[key] = true, p.now()
 	return true
 }
