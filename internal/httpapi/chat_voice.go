@@ -396,6 +396,14 @@ func (s *Server) voicePush(vc *voiceCall, frame map[string]any, final bool) {
 	}
 }
 
+// voiceActivity tells the call's page what the Conductor is doing for it
+// (Neon's presence view: "Sent to the Conductor…", "Done"): kind is
+// working | done | failed | info.
+func (s *Server) voiceActivity(vc *voiceCall, kind, text string, final bool) {
+	s.voicePush(vc, map[string]any{"type": "voice.activity", "threadId": vc.threadID, "callId": vc.id,
+		"kind": kind, "text": clipRunes(text, 160)}, final)
+}
+
 func (s *Server) voiceState(vc *voiceCall, state, reason string, final bool) {
 	f := map[string]any{"type": "voice.state", "threadId": vc.threadID, "callId": vc.id, "state": state}
 	if reason != "" {
@@ -776,6 +784,7 @@ func (s *Server) voiceSend(vc *voiceCall, delegation, text, said string) {
 	defer cancel()
 	caller, _, err := s.callerOf(ctx, vc.facts, vc.token)
 	if err != nil || caller.AgentOf != "" || (len(vc.token) > 0 && !caller.MayApprove(s.chat.now().UnixMilli())) || !s.voiceAllowed(vc) {
+		s.voiceActivity(vc, "failed", "Not sent: this call may no longer send", true)
 		s.voiceSay(vc, delegation, "I couldn't send that: this call is no longer allowed to. Nothing was sent.")
 		return
 	}
@@ -786,10 +795,12 @@ func (s *Server) voiceSend(vc *voiceCall, delegation, text, said string) {
 		Type: agent.CmdMessageSend, ClientID: "voice-" + id, ThreadID: vc.threadID, Text: voiceMessage(text, said),
 	})
 	if !ack.OK {
+		s.voiceActivity(vc, "failed", "The Conductor did not take it", true)
 		s.voiceSay(vc, delegation, "The Conductor did not take that: "+clipRunes(ack.Error, 200))
 		return
 	}
 	vc.confirmed.Store(time.Now().UnixMilli())
+	s.voiceActivity(vc, "working", "Sent to the Conductor: "+clipRunes(text, 80), false)
 	s.voiceSay(vc, delegation, "Sent to the Conductor. It is working on it.")
 	vc.mu.Lock()
 	speak := !vc.ending
@@ -819,6 +830,11 @@ func (s *Server) speakAnswer(vc *voiceCall, delegation, runID string) {
 				answer = "The Conductor finished without saying anything."
 			}
 			vc.confirmed.Store(time.Now().UnixMilli())
+			if r.Status == agent.RunCompleted {
+				s.voiceActivity(vc, "done", "Done", false)
+			} else {
+				s.voiceActivity(vc, "failed", fmt.Sprintf("The Conductor stopped (%s)", r.Status), false)
+			}
 			s.voiceSay(vc, delegation, "The Conductor answered: "+answer)
 			s.voiceState(vc, "listening", "", false)
 			return
@@ -833,6 +849,7 @@ func (s *Server) speakAnswer(vc *voiceCall, delegation, runID string) {
 		case <-t.C:
 		}
 	}
+	s.voiceActivity(vc, "info", "Still working: the answer will be in the Conductor chat", false)
 	s.voiceSay(vc, delegation, "It's taking a while; the answer will be in the Conductor chat.")
 }
 

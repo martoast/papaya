@@ -23,6 +23,7 @@ func TestVoiceCallFollowsTheGPTLiveTraining(t *testing.T) {
 	f := newChatFix(t, fixOpts{script: echoAgent(), voice: fv})
 	phone := f.bootstrap()
 	cond := createConductor(t, f, phone)
+	w := f.dial(rootPhone, dialOpts{cookie: phone})
 	code, _ := f.startCall(rootPhone, phone, cond.ID)
 	require.Equal(t, http.StatusOK, code)
 	call := fv.last()
@@ -77,6 +78,13 @@ func TestVoiceCallFollowsTheGPTLiveTraining(t *testing.T) {
 		}
 	}
 	require.Equal(t, "Stop it and run the tests instead.", text, "only the person's words; the voice's own lines are not part of the command")
+
+	// The page is told what the Conductor is doing for the call.
+	act := frameMap(t, w.until(func(fr frame) bool { return fr.Type == "voice.activity" }))
+	require.Equal(t, "working", act["kind"])
+	require.Contains(t, act["text"], "Sent to the Conductor")
+	act = frameMap(t, w.until(func(fr frame) bool { return fr.Type == "voice.activity" }))
+	require.Equal(t, "done", act["kind"])
 
 	// Once the backend confirmed (sent, answered), a claim stands.
 	require.Eventually(t, func() bool { return spokenWith(call, "d1|Sent to the Conductor") }, 5*time.Second, 10*time.Millisecond)
