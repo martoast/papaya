@@ -130,6 +130,9 @@ func (Adapter) LaunchSpec(t agent.Thread, opt agent.LaunchOptions) (runner.Spec,
 	if opt.PapayaTools {
 		argv = append(argv, papayaToolsArgs(t.ID)...)
 	}
+	if t.Conductor {
+		argv = append(argv, conductorArgs...)
+	}
 	env := map[string]string{"CLAUDE_CODE_ENTRYPOINT": "papaya"}
 	agent.PapayaEnv(t, env)
 	unset := append([]string(nil), unsetEnv...)
@@ -163,6 +166,12 @@ func (Adapter) LaunchSpec(t agent.Thread, opt agent.LaunchOptions) (runner.Spec,
 	}
 	return spec, nil
 }
+
+// conductorArgs leave a Conductor (agent.Thread.Conductor) no tools of its
+// own: no built-in tools (Bash, files, web), no MCP server but Papaya's, no
+// skills or slash commands. It gets work done only through the person's
+// agents (Papaya's tools), never by doing it itself (Alex, 2026-12-07).
+var conductorArgs = []string{"--tools", "", "--strict-mcp-config", "--disable-slash-commands"}
 
 // papayaToolsArgs add the Papaya MCP server (stdio, `papaya-runner mcp`) to
 // the agent's own servers (not --strict-mcp-config: the person's servers

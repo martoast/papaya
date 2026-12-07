@@ -3,6 +3,7 @@ package threads
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -475,5 +476,22 @@ func TestSwitchClaudeAccountResumesSameSessionNoHandoff(t *testing.T) {
 	r2 := h.runs(th.ID)[1]
 	if r2.Agent != agent.KindClaude || r2.Account != "hub:acct_c2" || r2.HandoffItemID != "" {
 		t.Fatalf("expected run 2 on hub:acct_c2 with no handoff, got %+v", r2)
+	}
+}
+
+// The Conductor runs on Claude only: only Claude can be started with no tools
+// of its own. Creating one on another agent, or switching it, is refused.
+func TestConductorIsClaudeOnly(t *testing.T) {
+	h := switchHarness(t)
+	_, err := h.m.CreateThread(context.Background(), alice, ThreadSpec{Machine: "m1", SSHUser: "dev", Cwd: "/home/dev/p", Agent: kindOther, Name: "Conductor", Conductor: true})
+	if !errors.Is(err, ErrInvalid) {
+		t.Fatalf("a Conductor on another agent was created: %v", err)
+	}
+	th, err := h.m.CreateThread(context.Background(), alice, ThreadSpec{Machine: "m1", SSHUser: "dev", Cwd: "/home/dev/p", Agent: agent.KindClaude, Name: "Conductor", Conductor: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ack := chooseAgent(h, th.ID, kindOther, ""); ack.OK || ack.Code != CodeInvalid || !strings.Contains(ack.Error, "Claude only") {
+		t.Fatalf("a Conductor was switched off Claude: %+v", ack)
 	}
 }

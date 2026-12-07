@@ -395,10 +395,10 @@ func toolList() []any {
 		map[string]any{"name": "start_chat", "_meta": always,
 			"description": "Start a new Papaya chat with a task on a machine (delegate work). Its permission mode is never above yours. Returns its name and runId; then use wait_for_agent.",
 			"inputSchema": obj(map[string]any{"machine": str("Machine name as list_agents shows machines."), "task": str("The first message: the whole task."), "agent": str("claude, codex or gemini; default claude."), "model": str("Optional model id."), "effort": str("Optional effort."), "account": str("Optional hub account id (hub:acct_...)."), "folder": str("Optional working folder on that machine."), "name": str("Optional chat name.")}, "machine", "task")},
-		map[string]any{"name": "interrupt_agent",
+		map[string]any{"name": "interrupt_agent", "_meta": always,
 			"description": "Stop the running turn of another chat.",
 			"inputSchema": obj(map[string]any{"name": str("The chat's name.")}, "name")},
-		map[string]any{"name": "whoami", "annotations": ro,
+		map[string]any{"name": "whoami", "_meta": always, "annotations": ro,
 			"description": "Your own name in Papaya (what others use to reach you), machine, provider and permission mode.",
 			"inputSchema": obj(map[string]any{})},
 	}
