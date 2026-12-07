@@ -7,21 +7,22 @@ set -eu
 R=$(cd "$(dirname "$0")/../.." && pwd)
 W=$(mktemp -d)
 C=papaya-it-$$ V=papaya-it-data-$$
-export PAPAYA_CONTAINER=$C PAPAYA_VOLUME=$V PAPAYA_BACKUP_DIR="$W/backups" PAPAYA_READY_SECONDS=15
+export PAPAYA_CONTAINER=$C PAPAYA_VOLUME=$V PAPAYA_BACKUP_DIR="$W/backups" PAPAYA_READY_SECONDS=15 PAPAYA_SETTLE_SECONDS=3
 cleanup() { docker ps -aq --filter "name=^$C" | xargs -r docker rm -f >/dev/null 2>&1 || true; docker volume rm "$V" >/dev/null 2>&1 || true
 	docker rmi papaya-it:v1 papaya-it:v2 papaya-it:bad >/dev/null 2>&1 || true; rm -rf "$W"; }
 trap cleanup EXIT
 fail() { echo "FAIL: $*"; [ -f "$W/out" ] && sed 's/^/  | /' "$W/out"; docker ps -a --filter "name=^$C" --format '  {{.Names}} {{.Status}} {{.Image}}'; exit 1; }
 pass() { echo "ok - $*"; }
 
-# Images: the same entrypoint path as the release. v1 and v2 serve the same address; "bad" rewrites the state
-# (a one-way migration) and never becomes ready.
+# Images: the release's shape (entrypoint path, non-root USER papaya 10001 owning the state). v1 and v2 serve the
+# same address; on a first start (no marker yet) they first wait for a Tailscale sign-in, as a fresh install does.
+# "bad" rewrites the state (a one-way migration) and never becomes ready.
 for v in v1 v2 bad; do
 	d="$W/img-$v"; mkdir -p "$d"
 	if [ $v = bad ]; then body='echo migrated-by-bad >/var/lib/papaya/marker; sleep 3600'
-	else body="grep -q . /var/lib/papaya/marker 2>/dev/null || echo $v >/var/lib/papaya/marker; echo seen-by-$v >>/var/lib/papaya/log; printf 'Papaya is running\\n\\n    http://papaya-it.test.ts.net\\n'; sleep 3600"; fi
+	else body="grep -q . /var/lib/papaya/marker 2>/dev/null || { printf 'To authenticate, visit:\\n\\n\\thttps://login.tailscale.com/a/it$v\\n'; sleep 3; echo $v >/var/lib/papaya/marker; }; echo seen-by-$v >>/var/lib/papaya/log; printf 'Papaya is running\\n\\n    http://papaya-it.test.ts.net\\n'; sleep 3600"; fi
 	printf '#!/bin/sh\n%s\n' "$body" >"$d/papaya"; chmod 755 "$d/papaya"
-	printf 'FROM alpine:3.20\nCOPY papaya /usr/local/bin/papaya\nENTRYPOINT ["/usr/local/bin/papaya"]\n' >"$d/Dockerfile"
+	printf 'FROM alpine:3.20\nRUN adduser -D -u 10001 papaya && mkdir -p /var/lib/papaya && chown papaya /var/lib/papaya\nCOPY papaya /usr/local/bin/papaya\nUSER papaya\nENTRYPOINT ["/usr/local/bin/papaya"]\n' >"$d/Dockerfile"
 	docker build -q -t papaya-it:$v "$d" >/dev/null
 done
 # The installer downloads a release first: a fake one, served by a stub curl; uname says linux/amd64.
@@ -45,7 +46,8 @@ mkdir -p "$W/home"
 inst v1 || fail "first install"
 [ "$(docker inspect -f '{{.Config.Image}} {{.State.Running}}' $C)" = "papaya-it:v1 true" ] || fail "first install is not running v1"
 [ "$(marker)" = v1 ] || fail "state marker after first install"
-pass "real Docker: first install runs, state on its own volume"
+grep -q 'https://login.tailscale.com/a/itv1' "$W/out" || fail "the first install did not show the sign-in link"
+pass "real Docker: first install shows the sign-in link without waiting, runs, state on its own volume"
 
 if inst bad; then fail "an upgrade to a never-ready version succeeded"; fi
 grep -q "previous Papaya and its state are back" "$W/out" || fail "unexpected message for a never-ready upgrade"
@@ -53,6 +55,8 @@ grep -q "previous Papaya and its state are back" "$W/out" || fail "unexpected me
 [ "$(marker)" = v1 ] || fail "the never-ready version's one-way change was not undone (marker: $(marker))"
 ls "$W/backups"/papaya-state-*.tgz >/dev/null || fail "no state backup"
 [ "$(docker ps -aq --filter "name=^$C" | wc -l)" = 1 ] || fail "leftover containers after the rollback"
+[ "$(docker run --rm -v "$V:/s:ro" alpine:3.20 stat -c %u /s/marker)" = 10001 ] || fail "the restored state is not owned by papaya (10001)"
+for f in "$W/backups"/papaya-state-*.tgz; do [ "$(stat -c %u "$f")" = "$(id -u)" ] || fail "the backup is not owned by the person running the installer"; done
 pass "real Docker: a never-ready upgrade that rewrote the state is rolled back, state restored, v1 serving"
 
 inst v2 || fail "upgrade to v2"

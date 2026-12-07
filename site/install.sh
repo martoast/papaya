@@ -76,7 +76,13 @@ TMP=$(mktemp -d)
 # aside or remove the other's container.
 LOCK="${TMPDIR:-/tmp}/papaya-install-$(id -u).lock"
 mkdir "$LOCK" 2>/dev/null || { rm -rf "$TMP"; die "another Papaya install is running here (or one was interrupted: remove $LOCK)"; }
-trap 'rm -rf "$TMP"; rmdir "$LOCK" 2>/dev/null' EXIT INT TERM
+# An interruption during a Docker upgrade puts the previous version back first
+# (interrupted, below); otherwise it only cleans up. Either way it ends here.
+REPLACING=0
+cleanup() { rm -rf "$TMP"; rmdir "$LOCK" 2>/dev/null; }
+interrupted() { trap '' INT TERM; if [ "$REPLACING" = 1 ]; then rollback "the upgrade was interrupted"; fi; exit 130; }
+trap cleanup EXIT
+trap interrupted INT TERM
 
 step "Downloading Papaya $VER for $OS/$ARCH"
 curl -fsSL -o "$TMP/$ASSET" "https://github.com/$REPO/releases/download/$TAG/$ASSET" || die "download failed: $ASSET"
@@ -149,14 +155,16 @@ if [ "$NATIVE" = 0 ] && command -v docker >/dev/null 2>&1 && docker info >/dev/n
 		# limits or user/command changes. Anything else would silently change on
 		# recreation, so it is refused before the old container is touched.
 		# (json + index, not len: Docker leaves unset lists null or out entirely)
-		shape=$(ins '{{.HostConfig.NetworkMode}}|{{json (index .HostConfig "PortBindings")}}|{{.HostConfig.Privileged}}|{{json (index .HostConfig "CapAdd")}}|{{json (index .HostConfig "CapDrop")}}|{{json (index .HostConfig "Devices")}}|{{json (index .HostConfig "DeviceRequests")}}|{{json (index .HostConfig "SecurityOpt")}}|{{.HostConfig.ReadonlyRootfs}}|{{.Config.User}}|{{json (index .HostConfig "Tmpfs")}}|{{index .HostConfig "PidMode"}}|{{index .HostConfig "UsernsMode"}}|{{.HostConfig.Memory}}|{{.HostConfig.NanoCpus}}') || exit 1
+		shape=$(ins '{{.HostConfig.NetworkMode}}|{{json (index .HostConfig "PortBindings")}}|{{.HostConfig.Privileged}}|{{json (index .HostConfig "CapAdd")}}|{{json (index .HostConfig "CapDrop")}}|{{json (index .HostConfig "Devices")}}|{{json (index .HostConfig "DeviceRequests")}}|{{json (index .HostConfig "SecurityOpt")}}|{{.HostConfig.ReadonlyRootfs}}|{{json (index .HostConfig "Tmpfs")}}|{{index .HostConfig "PidMode"}}|{{index .HostConfig "UsernsMode"}}|{{.HostConfig.Memory}}|{{.HostConfig.NanoCpus}}') || exit 1
 		shape=$(printf '%s' "$shape" | sed -e 's/null/0/g' -e 's/\[\]/0/g' -e 's/{}/0/g')
-		case $shape in "default|0|false|0|0|0|0|0|false||0|||0|0" | "bridge|0|false|0|0|0|0|0|false||0|||0|0") ;;
-			*) die "the current papaya container was set up differently from what this installer makes (network, ports, security options, capabilities, devices, read-only root, user or limits: $shape); upgrade it the way it was set up" ;; esac
-		cmd=$(ins '{{json .Config.Entrypoint}}|{{json .Config.Cmd}}') || exit 1
+		case $shape in "default|0|false|0|0|0|0|0|false|0|||0|0" | "bridge|0|false|0|0|0|0|0|false|0|||0|0") ;;
+			*) die "the current papaya container was set up differently from what this installer makes (network, ports, security options, capabilities, devices, read-only root or limits: $shape); upgrade it the way it was set up" ;; esac
+		# User and command: whatever the container's own image says (the release
+		# runs as its non-root user papaya); an override would be lost.
+		cmd=$(ins '{{json .Config.Entrypoint}}|{{json .Config.Cmd}}|{{.Config.User}}') || exit 1
 		img=$(ins '{{.Image}}') || exit 1
-		icmd=$(docker image inspect -f '{{json .Config.Entrypoint}}|{{json .Config.Cmd}}' "$img") || die "could not read the current container's image"
-		[ "$cmd" = "$icmd" ] || die "the current papaya container runs its own command ($cmd); upgrade it the way it was set up"
+		icmd=$(docker image inspect -f '{{json .Config.Entrypoint}}|{{json .Config.Cmd}}|{{.Config.User}}' "$img") || die "could not read the current container's image"
+		[ "$cmd" = "$icmd" ] || die "the current papaya container runs its own command or user ($cmd, its image: $icmd); upgrade it the way it was set up"
 		# Settings: one line per entry (newline BETWEEN entries; docker inspect adds
 		# the last), so a value with a line break shows up as an extra line: stop.
 		# shellcheck disable=SC2016 # a Go template, not shell
@@ -199,48 +207,101 @@ if [ "$NATIVE" = 0 ] && command -v docker >/dev/null 2>&1 && docker info >/dev/n
 	else
 		set -- --mount "type=volume,src=${PAPAYA_VOLUME:-papaya-data},dst=/var/lib/papaya"
 	fi
-	# ready ID: the container prints its address within PAPAYA_READY_SECONDS
-	# (an upgrade: the same address as before) and has not restarted.
+	# The listener lives on the tailnet, never on a container port, so the only
+	# application probe is /healthz at the tailnet address, from this machine.
+	# If this machine reaches the current version that way, the new one must
+	# answer there too; if it cannot (not on the tailnet), the new one must stay
+	# up, unrestarted, for PAPAYA_SETTLE_SECONDS after it announced itself.
+	probe() { curl -fsS -o /dev/null --max-time 5 "$1/healthz" 2>/dev/null; }
+	STRICT=0
+	if [ "$HAD" = 1 ] && [ -n "$OLDADDR" ] && probe "$OLDADDR"; then STRICT=1; fi
+	up() { [ "$(docker inspect -f '{{.State.Running}} {{.RestartCount}}' "$1" 2>/dev/null)" = "true 0" ]; }
+	# ready ID ADDR: within PAPAYA_READY_SECONDS the container announces ADDR
+	# (ADDR empty: the previous one never joined the tailnet, so a sign-in link
+	# counts too), never restarts, and then passes the probe or settles.
 	ready() {
-		n=0
+		n=0 seen=""
 		while [ "$n" -lt "${PAPAYA_READY_SECONDS:-120}" ]; do
-			[ "$(docker inspect -f '{{.State.Running}} {{.RestartCount}}' "$1" 2>/dev/null)" = "true 0" ] || return 1
-			addr=$(docker logs "$1" 2>&1 | grep -A3 'Papaya is running' | grep -o 'https\{0,1\}://[^ │]*' | tail -1)
-			if [ -n "$addr" ]; then [ -z "$2" ] || [ "$addr" = "$2" ]; return; fi
+			up "$1" || return 1
+			lg=$(docker logs "$1" 2>&1)
+			addr=$(printf '%s\n' "$lg" | grep -A3 'Papaya is running' | grep -o 'https\{0,1\}://[^ │]*' | tail -1)
+			if [ -n "$addr" ]; then
+				[ -z "$2" ] || [ "$addr" = "$2" ] || return 1
+				seen=$addr; break
+			fi
+			if [ -z "$2" ] && printf '%s\n' "$lg" | grep -q 'https://login.tailscale.com/a/'; then seen=signin; break; fi
 			sleep 1; n=$((n + 1))
 		done
-		return 1
+		[ -n "$seen" ] || return 1
+		if [ "$STRICT" = 1 ] && [ "$seen" != signin ]; then
+			while [ "$n" -lt "${PAPAYA_READY_SECONDS:-120}" ]; do
+				up "$1" || return 1
+				probe "$seen" && return 0
+				sleep 1; n=$((n + 1))
+			done
+			return 1
+		fi
+		s=0
+		while [ "$s" -lt "${PAPAYA_SETTLE_SECONDS:-15}" ]; do sleep 1; up "$1" || return 1; s=$((s + 1)); done
+	}
+	# rollback WHY: put the previous version back. The replacement is removed and
+	# confirmed gone BEFORE its state is touched; the state comes back from the
+	# backup only if the replacement may have opened it. Runs to the end even if
+	# interrupted again.
+	rollback() {
+		trap '' INT TERM
+		REPLACING=0
+		if [ -n "$NEWID" ]; then docker rm -f "$NEWID" >/dev/null 2>&1 || true; fi
+		if cur=$(docker inspect -f '{{.Id}}' "$C" 2>/dev/null) && [ "$cur" != "$OLDID" ]; then docker rm -f "$cur" >/dev/null 2>&1 || true; fi
+		if { [ -n "$NEWID" ] && docker inspect "$NEWID" >/dev/null 2>&1; } ||
+			{ cur=$(docker inspect -f '{{.Id}}' "$C" 2>/dev/null) && [ "$cur" != "$OLDID" ]; }; then
+			die "$1, and the new container could not be removed, so Papaya's state was left alone. Remove it (docker rm -f $C), then: docker rename $OLD $C && docker start $C (state backup: $BK/$BKF)"
+		fi
+		if [ "$STARTED" = 1 ]; then
+			docker run --rm --user 0:0 --entrypoint sh -v "$STATESRC:/s" -v "$BK:/b:ro" "$IMG" -c "find /s -mindepth 1 -delete && tar xzf /b/$BKF -C /s" >/dev/null ||
+				die "$1, and the state backup could not be put back; the backup is $BK/$BKF and the old container is $OLD"
+		elif [ "$BACKED" = 0 ]; then
+			rm -f "$BK/$BKF"
+		fi
+		[ "$RENAMED" = 0 ] || docker rename "$OLDID" "$C" || die "$1, and the previous container ($OLD) could not get its name back: docker rename $OLD $C && docker start $C"
+		docker start "$OLDID" >/dev/null && ready "$OLDID" "${OLDADDR:-}" && die "$1; your previous Papaya and its state are back and running"
+		die "$1, and the previous container did not come back by itself: docker start $C (state backup: $BK/$BKF)"
 	}
 	# Replace. The old container is stopped and set aside (by its ID), and its
 	# state is backed up, before the new version opens that state: if the new
-	# one does not become ready, the backup is put back and the old container
-	# runs again. It is removed only once the new one is ready.
+	# one does not become ready, or the install is interrupted, the backup is put
+	# back and the old container runs again. It is removed only once the new one
+	# is ready. The helpers run as root inside the image (the release runs as
+	# papaya, who can neither write the backup folder nor restore owners).
+	NEWID="" STARTED=0 BACKED=0 RENAMED=0
 	if [ "$HAD" = 1 ]; then
 		BK="${PAPAYA_BACKUP_DIR:-$HOME/.papaya-backups}"
 		mkdir -p "$BK" || die "could not create $BK for the state backup"
 		BKF="papaya-state-$(date +%Y%m%d-%H%M%S)-$$.tgz"
 		OLD="$C-before-upgrade-$$"
-		docker stop "$OLDID" >/dev/null || die "could not stop the current papaya container"
-		if ! docker run --rm --entrypoint tar -v "$STATESRC:/s:ro" -v "$BK:/b" "$IMG" czf "/b/$BKF" -C /s . >/dev/null; then
-			docker start "$OLDID" >/dev/null
-			die "could not back up Papaya's state before the upgrade; nothing was changed and Papaya is running again"
-		fi
+		REPLACING=1
+		docker stop "$OLDID" >/dev/null || { REPLACING=0; die "could not stop the current papaya container"; }
+		docker run --rm --user 0:0 --entrypoint sh -v "$STATESRC:/s:ro" -v "$BK:/b" "$IMG" \
+			-c 'tar czf "$1" -C /s . && chown "$2" "$1"' sh "/b/$BKF" "$(id -u):$(id -g)" >/dev/null ||
+			rollback "could not back up Papaya's state before the upgrade; nothing was changed"
+		BACKED=1
 		ok "State backed up to $BK/$BKF"
-		docker rename "$OLDID" "$OLD" || { docker start "$OLDID" >/dev/null; die "could not set the current container aside; it is running again"; }
+		docker rename "$OLDID" "$OLD" || rollback "could not set the current container aside; nothing was changed"
+		RENAMED=1
 	fi
+	STARTED=1
 	NEWID=$(docker run -d --name "$C" --restart unless-stopped -e PAPAYA_TMUX=true --env-file "$KEEP" "$@" "$IMG" 2>/dev/null) || NEWID=""
-	if [ -n "$NEWID" ] && ready "$NEWID" "${OLDADDR:-}"; then
-		if [ "$HAD" = 1 ]; then docker rm "$OLDID" >/dev/null || note "The old container is still there as $OLD; remove it with: docker rm $OLD"; fi
+	if [ "$HAD" = 1 ]; then
+		[ -n "$NEWID" ] && ready "$NEWID" "${OLDADDR:-}" || rollback "the new version did not become ready"
+		REPLACING=0
+		docker rm "$OLDID" >/dev/null || note "The old container is still there as $OLD; remove it with: docker rm $OLD"
 	else
-		[ -n "$NEWID" ] && docker rm -f "$NEWID" >/dev/null 2>&1
-		if [ "$HAD" = 1 ]; then
-			docker run --rm --entrypoint sh -v "$STATESRC:/s" -v "$BK:/b:ro" "$IMG" -c "find /s -mindepth 1 -delete && tar xzf /b/$BKF -C /s" >/dev/null ||
-				die "the new version did not become ready and the state backup could not be put back; the backup is $BK/$BKF and the old container is $OLD"
-			docker rename "$OLDID" "$C" && docker start "$OLDID" >/dev/null && ready "$OLDID" "${OLDADDR:-}" &&
-				die "the new version did not become ready; your previous Papaya and its state are back and running"
-			die "the new version did not become ready, and the previous container ($OLD) did not come back by itself: docker rename $OLD $C && docker start $C (state backup: $BK/$BKF)"
-		fi
-		die "Papaya did not start in Docker: docker logs $C"
+		# A first install signs in to Tailscale next, which waits for the person:
+		# the sign-in link is shown below, as soon as it is printed. The container
+		# is only checked to be up; it stays, whatever happens, for its log.
+		[ -n "$NEWID" ] || die "Papaya did not start in Docker: docker logs $C"
+		sleep 2
+		up "$NEWID" || die "Papaya stopped right after starting in Docker: docker logs $C"
 	fi
 	logs="docker logs $C"
 	ok "Running in Docker (container $C)"

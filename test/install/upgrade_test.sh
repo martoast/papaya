@@ -22,6 +22,11 @@ cat >"$W/bin/curl" <<EOF
 #!/bin/sh
 out=""; url=""
 while [ \$# -gt 0 ]; do case \$1 in -o) out=\$2; shift ;; -*) ;; *) url=\$1 ;; esac; shift; done
+case \$url in */healthz)
+	id=\$(cat "\$HOME/docker/papaya/id" 2>/dev/null) || exit 7
+	[ "\$(cat "\$HOME/docker/papaya/running")" = true ] || exit 7
+	while read -r p; do case \$id in \$p) exit 0 ;; esac; done <"\$HOME/healthz" 2>/dev/null; exit 7 ;;
+esac
 f="$W/rel/\$(basename "\$url")"
 [ -f "\$f" ] || exit 22
 if [ -n "\$out" ]; then cp "\$f" "\$out"; else cat "\$f"; fi
@@ -72,14 +77,15 @@ dir() { for c in "$D"/*; do [ -d "$c" ] || continue; if [ "$(basename "$c")" = "
 case $1 in
 	info | pull) exit 0 ;;
 	ps) [ -f "$HOME/fail-ps" ] && exit 1; ls "$D" ;;
-	image) case "$*" in *Entrypoint*) cat "$HOME/image-cmd" 2>/dev/null || echo '["/usr/local/bin/papaya"]|null' ;; esac ;;
+	image) case "$*" in *Entrypoint*) cat "$HOME/image-cmd" 2>/dev/null || echo '["/usr/local/bin/papaya"]|null|papaya' ;; esac ;;
 	inspect)
 		[ -f "$HOME/fail-inspect" ] && { echo "inspect broke" >&2; exit 1; }
+		[ $# = 2 ] && { dir "$2" >/dev/null; exit; }
 		t=$3; c=$(dir "$4") || exit 1
 		case $t in
 			*compose.project*) cat "$c/labels" 2>/dev/null || echo "<no value>" ;;
-			*SecurityOpt*) cat "$c/shape" 2>/dev/null || echo "bridge|{}|false|null|null|[]|null|null|false||null|||0|0" ;;
-			*"json .Config.Entrypoint"*) cat "$c/cmd" 2>/dev/null || echo '["/usr/local/bin/papaya"]|null' ;;
+			*SecurityOpt*) cat "$c/shape" 2>/dev/null || echo "bridge|{}|false|null|null|[]|null|null|false|null|||0|0" ;;
+			*"json .Config.Entrypoint"*) cat "$c/cmd" 2>/dev/null || echo '["/usr/local/bin/papaya"]|null|papaya' ;;
 			"{{.Image}}") echo sha256:oldimage ;;
 			"{{.Id}}") cat "$c/id" ;;
 			*"$e := .Config.Env"*) cat "$c/env" ;;
@@ -91,7 +97,7 @@ case $1 in
 	stop) c=$(dir "$2") && echo false >"$c/running" ;;
 	start) c=$(dir "$2") && echo true >"$c/running" ;;
 	rename) c=$(dir "$2") && mv "$c" "$D/$3" ;;
-	rm) shift; [ "$1" = -f ] && shift; c=$(dir "$1") && rm -rf "$c"; exit 0 ;;
+	rm) shift; [ "$1" = -f ] && shift; [ -f "$HOME/fail-rm" ] && exit 1; c=$(dir "$1") && rm -rf "$c"; exit 0 ;;
 	logs) c=$(dir "$2") || exit 1; [ "$(cat "$c/running")" = true ] && cat "$c/logs" 2>/dev/null; exit 0 ;;
 	run)
 		case "$*" in
@@ -105,7 +111,17 @@ case $1 in
 		done
 		if [ -f "$HOME/fail-run" ]; then rm -rf "$c"; exit 125; fi
 		echo true >"$c/running"
-		if [ -f "$HOME/never-ready" ]; then : >"$c/logs"
+		# an interrupt (Ctrl-C) while the new version starts: signal the installer itself, the nearest
+		# ancestor running install.sh (a $(...) subshell may sit in between)
+		if [ -f "$HOME/interrupt-on-run" ]; then
+			p=$PPID
+			while [ "$p" -gt 1 ] && ! tr '\0' ' ' </proc/$p/cmdline | grep -q 'install\.sh'; do p=$(awk '{print $4}' /proc/$p/stat); done
+			q=$(awk '{print $4}' /proc/$p/stat)
+			while [ "$q" -gt 1 ] && tr '\0' ' ' </proc/$q/cmdline | grep -q 'install\.sh'; do p=$q; q=$(awk '{print $4}' /proc/$q/stat); done
+			kill -TERM "$p"
+		fi
+		if [ -f "$HOME/signin-only" ]; then printf 'To authenticate, visit:\n\n\thttps://login.tailscale.com/a/abc123\n' >"$c/logs"
+		elif [ -f "$HOME/never-ready" ]; then : >"$c/logs"
 		elif [ -f "$HOME/new-address" ]; then printf 'Papaya is running\n\n    %s\n' "$(cat "$HOME/new-address")" >"$c/logs"
 		else printf 'Papaya is running\n\n    http://papaya.test.ts.net\n' >"$c/logs"; fi
 		echo "$id" ;;
@@ -230,7 +246,7 @@ newhome docker-compose; old_container; echo myproj >"$HOME/docker/papaya/labels"
 install_refuses; grep -q "Docker Compose" "$HOME/out" || fail "wrong refusal for compose"; untouched compose
 pass "Docker refuses a Compose-managed container"
 
-newhome docker-ports; old_container; echo 'default|{"8080/tcp":[{"HostIp":"","HostPort":"8080"}]}|false|null|null|[]|null|null|false||null|||0|0' >"$HOME/docker/papaya/shape"
+newhome docker-ports; old_container; echo 'default|{"8080/tcp":[{"HostIp":"","HostPort":"8080"}]}|false|null|null|[]|null|null|false|null|||0|0' >"$HOME/docker/papaya/shape"
 install_refuses; untouched ports
 pass "Docker refuses a container with published ports"
 
@@ -245,11 +261,11 @@ grep -q PAPAYA_CHAT_MACHINES "$HOME/docker/papaya/env" || fail "restored contain
 [ "$(ls "$HOME/docker")" = papaya ] || fail "leftover containers after rollback"
 pass "Docker brings the old container back when the new one fails"
 
-newhome docker-hardened; old_container; echo 'bridge|{}|false|null|["ALL"]|[]|null|["no-new-privileges"]|true||null|||0|0' >"$HOME/docker/papaya/shape"
+newhome docker-hardened; old_container; echo 'bridge|{}|false|null|["ALL"]|[]|null|["no-new-privileges"]|true|null|||0|0' >"$HOME/docker/papaya/shape"
 install_refuses; grep -q "set up differently" "$HOME/out" || fail "wrong refusal for a hardened container"; untouched hardened
 pass "Docker refuses a hardened container (security options, dropped capabilities, read-only root) before stopping it"
 
-newhome docker-own-command; old_container; echo '["/usr/local/bin/papaya"]|["--debug"]' >"$HOME/docker/papaya/cmd"
+newhome docker-own-command; old_container; echo '["/usr/local/bin/papaya"]|["--debug"]|papaya' >"$HOME/docker/papaya/cmd"
 install_refuses; grep -q "own command" "$HOME/out" || fail "wrong refusal for a custom command"; untouched command
 pass "Docker refuses a container with its own command"
 
@@ -288,4 +304,34 @@ newhome docker-fresh; install_ok
 [ -s "$HOME/docker/papaya/envfile" ] && fail "first install passed settings it did not have"
 grep -qx 'type=volume,src=papaya-data,dst=/var/lib/papaya' "$HOME/docker/papaya/mountargs" || fail "first install has no state volume"
 pass "Docker first install starts clean with the state volume"
+newhome docker-user-override; old_container; echo '["/usr/local/bin/papaya"]|null|0:0' >"$HOME/docker/papaya/cmd"
+install_refuses; grep -q "own command or user" "$HOME/out" || fail "wrong refusal for a user override"; untouched user-override
+pass "Docker refuses a container run as another user than its image's, and accepts the release's own USER papaya"
+
+newhome docker-probe-ok; old_container; printf 'oldid\nnew*\n' >"$HOME/healthz"; install_ok
+[ "$(ls "$HOME/docker")" = papaya ] && grep -q '^new' "$HOME/docker/papaya/id" || fail "an upgrade that answers /healthz was not kept"
+pass "Docker: reachable from here, the new version must answer /healthz, and does"
+
+newhome docker-probe-fails; old_container; echo oldid >"$HOME/healthz"
+PAPAYA_READY_SECONDS=5 install_refuses; grep -q "did not become ready" "$HOME/out" || fail "wrong message when /healthz never answers"
+[ "$(cat "$HOME/docker/papaya/id")" = oldid ] && [ "$(cat "$HOME/docker/papaya/running")" = true ] || fail "old container not back after a failed probe"
+grep -q restore "$HOME/state-ops" || fail "state not restored after a failed probe"
+pass "Docker: a banner without an answering /healthz is not ready; rolled back"
+
+newhome docker-rm-fails; old_container; touch "$HOME/never-ready" "$HOME/fail-rm"
+PAPAYA_READY_SECONDS=3 install_refuses; grep -q "could not be removed" "$HOME/out" || fail "wrong message when the new container cannot be removed"
+grep -q restore "$HOME/state-ops" && fail "the state was restored while the new container may still run"
+pass "Docker: the state is never put back while the replacement is still there"
+
+newhome docker-interrupted; old_container; touch "$HOME/interrupt-on-run"
+install_refuses; grep -q "interrupted" "$HOME/out" || fail "no word about the interruption"
+[ "$(cat "$HOME/docker/papaya/id")" = oldid ] && [ "$(cat "$HOME/docker/papaya/running")" = true ] || fail "old container not back after an interrupt"
+grep -q restore "$HOME/state-ops" || fail "state not restored after an interrupt"
+[ "$(ls "$HOME/docker")" = papaya ] || fail "leftover containers after an interrupt"
+pass "Docker: an interrupted upgrade puts the previous version and its state back"
+
+newhome docker-fresh-signin; touch "$HOME/signin-only"; install_ok
+grep -q 'https://login.tailscale.com/a/abc123' "$HOME/out" || fail "the sign-in link was not shown"
+[ "$(cat "$HOME/docker/papaya/running" 2>/dev/null)" = true ] || fail "the first install's container was removed while it waited for sign-in"
+pass "Docker first install shows the Tailscale sign-in link at once and keeps the container"
 echo "all installer upgrade tests passed"
