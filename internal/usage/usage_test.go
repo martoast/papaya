@@ -173,7 +173,7 @@ func TestPollerReadsEachAccountWithItsToken(t *testing.T) {
 				{Key: "hub:c3", Driver: DriverClaude, Token: func() (string, string, error) { return "", "", ErrNoToken }},
 				{Key: "hub:x1", Driver: DriverCodex, Token: func() (string, string, error) { t.Error("codex asked for a token"); return "", "", nil }},
 				{Key: "hub:x2", Driver: DriverCodex, Token: func() (string, string, error) { t.Error("codex asked for a token"); return "", "", nil }},
-				{Key: "hub:g1", Driver: "gemini", Token: func() (string, string, error) { t.Error("gemini asked for a token"); return "", "", nil }},
+				{Key: "hub:g1", Driver: "antigravity", Token: func() (string, string, error) { t.Error("an unsupported driver asked for a token"); return "", "", nil }},
 			}
 		}}
 	p.Poll(context.Background(), false)

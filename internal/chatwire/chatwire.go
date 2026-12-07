@@ -533,7 +533,11 @@ func Open(o Options) (*Chat, error) {
 	co.Usage = ustore
 	var poller *usage.Poller
 	if vlt != nil {
-		poller = &usage.Poller{Store: ustore, Accounts: func() []usage.Account { return usageAccounts(vlt) }}
+		var geminiRefresh vault.Refresher
+		if hc, ok := creds.(hubCreds); ok {
+			geminiRefresh = hc.refresherFor(agent.KindGemini)
+		}
+		poller = &usage.Poller{Store: ustore, Accounts: func() []usage.Account { return usageAccounts(vlt, geminiRefresh) }}
 		co.UsagePoll = poller.Poll
 	}
 	c = httpapi.NewChat(co)
@@ -542,12 +546,23 @@ func Open(o Options) (*Chat, error) {
 
 // usageAccounts are the hub's accounts the usage poller reads, each with a
 // way to its current token that never rotates a sign-in.
-func usageAccounts(v *vault.Vault) []usage.Account {
+func usageAccounts(v *vault.Vault, geminiRefresh vault.Refresher) []usage.Account {
 	var out []usage.Account
 	for _, in := range v.List() {
-		id := in.ID
-		out = append(out, usage.Account{Key: usage.HubKey(id), Driver: in.Driver, Token: func() (string, string, error) {
-			cred, err := v.UsageCredential(id)
+		id, driver := in.ID, in.Driver
+		out = append(out, usage.Account{Key: usage.HubKey(id), Driver: driver, Token: func() (string, string, error) {
+			var cred vault.Credential
+			var err error
+			if driver == agent.KindGemini && geminiRefresh != nil {
+				// Google's access tokens last an hour and its refresh tokens
+				// are not rotated: the hub may refresh one to read the quota
+				// between agent runs (vault.UsageCredentialRefreshed).
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				cred, err = v.UsageCredentialRefreshed(ctx, id, credMarginFor(driver).Milliseconds(), geminiRefresh)
+				cancel()
+			} else {
+				cred, err = v.UsageCredential(id)
+			}
 			switch {
 			case errors.Is(err, vault.ErrStale):
 				return "", "", usage.ErrNoToken
