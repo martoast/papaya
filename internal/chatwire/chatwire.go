@@ -150,8 +150,9 @@ type Chat struct {
 	Providers *providers.Discoverer
 	// Usage polls the hub accounts' usage limits (nil without accounts).
 	Usage *usage.Poller
-	// stopUsage ends the poller.
+	// stopUsage ends the poller; usageKeep keeps its state across restarts.
 	stopUsage context.CancelFunc
+	usageKeep *usage.Persist
 
 	// creds is the credential service as wired into the manager, kept for
 	// the wiring tests (TestTheWiredCredentialsAnswerWithoutAPanic).
@@ -385,7 +386,17 @@ func Open(o Options) (*Chat, error) {
 	}
 	// The accounts' usage limits (internal/usage), told to the admins'
 	// pages on every change.
-	ustore := usage.NewStore(func() { c.UsageChanged() })
+	// Kept across restarts (internal/usage Persist), beside the providers'
+	// cache: a restart neither blanks the bars nor asks the providers again
+	// at once.
+	var keep *usage.Persist
+	ustore := usage.NewStore(func() {
+		c.UsageChanged()
+		if keep != nil {
+			keep.Changed()
+		}
+	})
+	keep = &usage.Persist{Path: filepath.Join(root, "chat", "usage.json"), Store: ustore}
 	m := threads.New(threads.Config{
 		OnUsage:  func(t agent.Thread, ws []usage.Window) { c.OnUsage(t, ws) },
 		Store:    st,
@@ -538,6 +549,7 @@ func Open(o Options) (*Chat, error) {
 			geminiRefresh = hc.refresherFor(agent.KindGemini)
 		}
 		poller = &usage.Poller{Store: ustore, Accounts: func() []usage.Account { return usageAccounts(vlt, geminiRefresh) },
+			Changed: func() { keep.Changed() },
 			GeminiVersion: func() string {
 				for _, p := range disc.Snapshot() {
 					if p.Driver == agent.KindGemini && p.Version != "" {
@@ -548,8 +560,12 @@ func Open(o Options) (*Chat, error) {
 			}}
 		co.UsagePoll = poller.Poll
 	}
+	keep.Poller = poller
+	if err := keep.Load(); err != nil {
+		log.Printf("chat: usage limits kept from before could not be read: %v", err)
+	}
 	c = httpapi.NewChat(co)
-	return &Chat{Chat: c, Store: st, Manager: m, Runner: rc, Vault: vlt, Providers: disc, Usage: poller, creds: creds}, nil
+	return &Chat{Chat: c, Store: st, Manager: m, Runner: rc, Vault: vlt, Providers: disc, Usage: poller, usageKeep: keep, creds: creds}, nil
 }
 
 // usageAccounts are the hub's accounts the usage poller reads, each with a
@@ -723,6 +739,11 @@ func (w *Chat) Close() error {
 		}
 		if w.stopUsage != nil {
 			w.stopUsage()
+		}
+		if w.usageKeep != nil {
+			if err := w.usageKeep.Save(); err != nil {
+				log.Printf("chat: usage limits not kept: %v", err)
+			}
 		}
 		err := w.Chat.Close()
 		w.Manager.Close()
