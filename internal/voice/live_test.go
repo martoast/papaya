@@ -124,3 +124,98 @@ func TestLiveOffWithoutKey(t *testing.T) {
 		t.Fatalf("err %v", err)
 	}
 }
+
+// A delegation carries the call so far, both sides (the provider gives it
+// no transcript of its own).
+func TestDelegationCarriesTheCallSoFar(t *testing.T) {
+	f := &fakeConn{in: make(chan string, 32)}
+	for _, m := range []string{
+		`{"type":"session.output_transcript.delta","delta":" Hi Alex, the builder is still working."}`,
+		`{"type":"session.input_transcript.delta","delta":" Stop it and run the tests instead."}`,
+		`{"type":"session.delegation.created","delegation":{"id":"d1"}}`,
+		`{"type":"session.output_transcript.delta","delta":" On it."}`,
+		`{"type":"session.input_transcript.delta","delta":" Same for Neon."}`,
+		`{"type":"session.delegation.created","delegation":{"id":"d2"}}`,
+		`{"type":"session.closed","reason":"close_requested"}`,
+	} {
+		f.in <- m
+	}
+	var dels []Event
+	for _, e := range collect(t, newLiveCall("live_x", f)) {
+		if e.Kind == EventDelegate {
+			dels = append(dels, e)
+		}
+	}
+	if len(dels) != 2 || dels[1].Text != "Same for Neon." {
+		t.Fatalf("%+v", dels)
+	}
+	want := "Voice: Hi Alex, the builder is still working.\nPerson: Stop it and run the tests instead.\nVoice: On it.\nPerson: Same for Neon."
+	if dels[1].Context != want {
+		t.Fatalf("context %q", dels[1].Context)
+	}
+}
+
+// The overview and the greeting are the session's initial input; the
+// checks are a Decisions trigger on the model's own transcript.
+func TestSessionConfigStartsWithContextAndChecks(t *testing.T) {
+	cfg := (&Live{}).sessionConfig(Options{Instructions: "be brief", Context: "Status: builder working", Opening: "Greet now",
+		Checks: []Check{{Name: "claims_done", Instructions: "Does it claim done?"}}})
+	b, _ := json.Marshal(cfg)
+	var got struct {
+		Input []struct {
+			Type, Role string
+			Content    []struct{ Type, Text string }
+		}
+		Triggers []struct {
+			Type      string `json:"type"`
+			EventType string `json:"event_type"`
+			Decisions struct {
+				Questions []struct{ Type, Name, Instructions string }
+			}
+		}
+		Delegation struct{ Type string }
+	}
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Input) != 2 || got.Input[0].Role != "developer" || got.Input[0].Content[0].Type != "input_text" ||
+		got.Input[0].Content[0].Text != "Status: builder working" || got.Input[1].Content[0].Text != "Greet now" {
+		t.Fatalf("input %s", b)
+	}
+	if len(got.Triggers) != 1 || got.Triggers[0].Type != "decisions" || got.Triggers[0].EventType != "session.output_transcript.delta" ||
+		got.Triggers[0].Decisions.Questions[0].Type != "predicate" || got.Triggers[0].Decisions.Questions[0].Name != "claims_done" {
+		t.Fatalf("triggers %s", b)
+	}
+	if got.Delegation.Type != "client" {
+		t.Fatalf("delegation %s", b)
+	}
+	// Nothing to give: no input, no triggers.
+	b, _ = json.Marshal((&Live{}).sessionConfig(Options{Instructions: "x"}))
+	if strings.Contains(string(b), `"input"`) || strings.Contains(string(b), `"triggers"`) {
+		t.Fatalf("empty %s", b)
+	}
+}
+
+// A check's answer is an event; a directive is session.instructions.append.
+func TestChecksAndInstructions(t *testing.T) {
+	f := &fakeConn{in: make(chan string, 8)}
+	f.in <- `{"type":"decision.event","delegation_id":null,"trigger_id":"trg_1","source_event_type":"session.output_transcript.delta","source_event_id":"evt_9","event":{"type":"decision.completed","decision":{"answers":[{"type":"predicate","name":"claims_done","probability":0.91}]}}}`
+	f.in <- `{"type":"session.closed","reason":"close_requested"}`
+	c := newLiveCall("live_x", f)
+	var checks []Event
+	for _, e := range collect(t, c) {
+		if e.Kind == EventCheck {
+			checks = append(checks, e)
+		}
+	}
+	if len(checks) != 1 || checks[0].Check != "claims_done" || checks[0].Probability != 0.91 {
+		t.Fatalf("%+v", checks)
+	}
+	_ = c.Instruct(context.Background(), "Correct yourself.")
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	last := f.sent[len(f.sent)-1]
+	if last["type"] != "session.instructions.append" || last["content"] != "Correct yourself." || last["delegation_id"] != nil {
+		t.Fatalf("%v", last)
+	}
+}

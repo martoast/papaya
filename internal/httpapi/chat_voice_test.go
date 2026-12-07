@@ -49,7 +49,9 @@ type fakeCall struct {
 	said   []string
 	known  []string
 	ended  bool
-	once   sync.Once
+	// instructed: what Instruct was given.
+	instructed []string
+	once       sync.Once
 }
 
 func (c *fakeCall) ID() string                 { return c.id }
@@ -65,6 +67,17 @@ func (c *fakeCall) Know(_ context.Context, d, text string) error {
 	c.known = append(c.known, d+"|"+text)
 	c.mu.Unlock()
 	return nil
+}
+func (c *fakeCall) Instruct(_ context.Context, text string) error {
+	c.mu.Lock()
+	c.instructed = append(c.instructed, text)
+	c.mu.Unlock()
+	return nil
+}
+func (c *fakeCall) instructions() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]string(nil), c.instructed...)
 }
 func (c *fakeCall) hasEnded() bool {
 	c.mu.Lock()

@@ -19,6 +19,9 @@ const (
 	EventState    = "state"    // State: listening | speaking | paused
 	EventEnded    = "ended"    // Reason: close_requested | expired | idle | error | ...
 	EventError    = "error"    // Text: the provider's error, in words (no secret)
+	// EventCheck: a check on what the voice model said (Options.Checks)
+	// answered: Check names it, Probability is how likely it holds.
+	EventCheck = "check"
 )
 
 // Who spoke a caption.
@@ -38,12 +41,32 @@ type Event struct {
 	Reason     string
 	// Seconds is the provider's billed time so far, when it says.
 	Seconds float64
+	// Context (EventDelegate) is the call so far, both sides, most recent
+	// last: the provider gives a delegation no transcript, so the app sends
+	// it on (GPT-Live training, lesson 7).
+	Context string
+	// Check and Probability (EventCheck).
+	Check       string
+	Probability float64
+}
+
+// Check is a yes/no question asked about what the voice model says, as it
+// says it (a GPT-Live Decisions trigger on the output transcript).
+type Check struct {
+	Name         string
+	Instructions string
 }
 
 // Options start a call.
 type Options struct {
 	Instructions string // the voice model's standing instructions
 	Context      string // what it should know from the start (the overview)
+	// Opening, when set, is what the voice model is asked to do first
+	// (greet the caller); it is given with Context in the session's
+	// initial input, so both are there before the first word.
+	Opening string
+	// Checks are asked about the voice model's own speech.
+	Checks []Check
 }
 
 // Call is one live call.
@@ -56,6 +79,9 @@ type Call interface {
 	Say(ctx context.Context, delegation, text string) error
 	// Know gives the voice model context it should not say aloud.
 	Know(ctx context.Context, delegation, text string) error
+	// Instruct gives the voice model a directive for what it says next
+	// (a correction, exact words).
+	Instruct(ctx context.Context, text string) error
 	// End closes the call.
 	End(ctx context.Context) error
 }

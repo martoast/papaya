@@ -87,14 +87,37 @@ func or(s, d string) string {
 	return s
 }
 
-// sessionConfig is the GPT-Live session the hub opens.
+// sessionConfig is the GPT-Live session the hub opens. What the model must
+// know from the start (the overview) and what it does first (the greeting)
+// are the session's initial input, so they are there before the first word
+// (GPT-Live training, lessons 3-4); the checks are Decisions triggers on
+// the model's own transcript (lesson 6).
 func (l *Live) sessionConfig(o Options) map[string]any {
-	return map[string]any{
+	cfg := map[string]any{
 		"model":        or(l.Model, "gpt-live-1.1"),
 		"instructions": o.Instructions,
 		"audio":        map[string]any{"output": map[string]any{"voice": or(l.Voice, "marin")}},
 		"delegation":   map[string]any{"type": "client"},
 	}
+	var input []any
+	for _, text := range []string{o.Context, o.Opening} {
+		if strings.TrimSpace(text) != "" {
+			input = append(input, map[string]any{"type": "message", "role": "developer",
+				"content": []any{map[string]any{"type": "input_text", "text": text}}})
+		}
+	}
+	if len(input) > 0 {
+		cfg["input"] = input
+	}
+	if len(o.Checks) > 0 {
+		qs := make([]any, 0, len(o.Checks))
+		for _, c := range o.Checks {
+			qs = append(qs, map[string]any{"type": "predicate", "name": c.Name, "instructions": c.Instructions})
+		}
+		cfg["triggers"] = []any{map[string]any{"type": "decisions", "event_type": "session.output_transcript.delta",
+			"decisions": map[string]any{"questions": qs}}}
+	}
+	return cfg
 }
 
 // Start implements Driver.
@@ -141,9 +164,6 @@ func (l *Live) Start(ctx context.Context, sdpOffer string, o Options) (Call, str
 	if err != nil {
 		l.hangup(key, out.Session.ID)
 		return nil, "", err
-	}
-	if o.Context != "" {
-		_ = c.Know(ctx, "", o.Context)
 	}
 	return c, out.Transport.SDP, nil
 }
@@ -228,6 +248,7 @@ type liveCall struct {
 	who      string          // who spoke last
 	utter    strings.Builder // the current utterance
 	asked    strings.Builder // the caller's words since the last delegation
+	turns    []string        // the call's last turns, for delegations
 	ended    bool
 	closeOne sync.Once
 }
@@ -285,6 +306,10 @@ func (c *liveCall) Know(_ context.Context, delegation, text string) error {
 	return c.appendEvent("session.thinking.append", delegation, text)
 }
 
+func (c *liveCall) Instruct(_ context.Context, text string) error {
+	return c.appendEvent("session.instructions.append", "", text)
+}
+
 func (c *liveCall) End(context.Context) error {
 	err := c.send(map[string]any{"type": "session.close"})
 	// The reader ends on session.closed; close the socket if it never comes.
@@ -305,10 +330,39 @@ func (c *liveCall) emit(e Event) {
 // finish ends the current utterance.
 func (c *liveCall) finish() {
 	if c.who != "" && c.utter.Len() > 0 {
-		c.emit(Event{Kind: EventCaption, Who: c.who, Text: strings.TrimSpace(c.utter.String()), Final: true})
+		text := strings.TrimSpace(c.utter.String())
+		c.emit(Event{Kind: EventCaption, Who: c.who, Text: text, Final: true})
+		c.remember(c.who, text)
 	}
 	c.utter.Reset()
 	c.who = ""
+}
+
+// Transcript kept for delegations: the last turns, both sides.
+const (
+	keepTurns = 16
+	keepRunes = 4000
+)
+
+func (c *liveCall) remember(who, text string) {
+	name := "Person"
+	if who == WhoAgent {
+		name = "Voice"
+	}
+	c.turns = append(c.turns, name+": "+text)
+	if len(c.turns) > keepTurns {
+		c.turns = c.turns[len(c.turns)-keepTurns:]
+	}
+}
+
+// transcript is the call so far (the kept turns), at most keepRunes, the
+// most recent kept whole.
+func (c *liveCall) transcript() string {
+	out := strings.Join(c.turns, "\n")
+	if r := []rune(out); len(r) > keepRunes {
+		out = "…" + string(r[len(r)-keepRunes:])
+	}
+	return out
 }
 
 func (c *liveCall) caption(who, delta string) {
@@ -352,6 +406,16 @@ func (c *liveCall) read() {
 			Usage struct {
 				Seconds float64 `json:"seconds"`
 			} `json:"usage"`
+			Event struct {
+				Type     string `json:"type"`
+				Decision struct {
+					Answers []struct {
+						Type        string  `json:"type"`
+						Name        string  `json:"name"`
+						Probability float64 `json:"probability"`
+					} `json:"answers"`
+				} `json:"decision"`
+			} `json:"event"`
 			Error struct {
 				Message string `json:"message"`
 				Code    string `json:"code"`
@@ -369,7 +433,15 @@ func (c *liveCall) read() {
 			c.finish()
 			asked := strings.TrimSpace(c.asked.String())
 			c.asked.Reset()
-			c.emit(Event{Kind: EventDelegate, Delegation: m.Delegation.ID, Text: asked})
+			c.emit(Event{Kind: EventDelegate, Delegation: m.Delegation.ID, Text: asked, Context: c.transcript()})
+		case "decision.event":
+			// A check's answer (a Decisions trigger): one event per answer
+			// of type predicate.
+			for _, a := range m.Event.Decision.Answers {
+				if m.Event.Type == "decision.completed" && a.Type == "predicate" && a.Name != "" {
+					c.emit(Event{Kind: EventCheck, Check: a.Name, Probability: a.Probability})
+				}
+			}
 		case "session.paused":
 			c.finish()
 			c.emit(Event{Kind: EventState, State: "paused"})
