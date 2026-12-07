@@ -81,3 +81,33 @@ func TestPollerReadsGemini(t *testing.T) {
 		t.Fatalf("%+v", l)
 	}
 }
+
+// No project named: the read says why (not a failure) and never onboards
+// the account (no call but loadCodeAssist).
+func TestGeminiWithoutAProject(t *testing.T) {
+	for _, tc := range []struct {
+		load, want string
+	}{
+		{`{"allowedTiers":[{"id":"free-tier","isDefault":true}]}`, "once Gemini has run"},
+		{`{"currentTier":{"id":"standard-tier","name":"Standard"}}`, "Google Cloud project"},
+	} {
+		var calls []string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls = append(calls, r.URL.Path)
+			_, _ = w.Write([]byte(tc.load))
+		}))
+		s := NewStore(nil)
+		p := &Poller{Store: s, GeminiURL: srv.URL + "/v1internal", Accounts: func() []Account {
+			return []Account{{Key: "hub:g", Driver: DriverGemini, Token: func() (string, string, error) { return "tok", "", nil }}}
+		}}
+		p.Poll(context.Background(), false)
+		srv.Close()
+		l, _ := s.Get("hub:g")
+		if l.Unavailable == nil || l.Unavailable.Reason != ReasonUnsupported || !strings.Contains(l.Unavailable.Message, tc.want) {
+			t.Fatalf("%s: %+v", tc.load, l)
+		}
+		if len(calls) != 1 || !strings.HasSuffix(calls[0], ":loadCodeAssist") {
+			t.Fatalf("calls %v (never onboardUser)", calls)
+		}
+	}
+}
