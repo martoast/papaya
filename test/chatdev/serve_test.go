@@ -48,7 +48,6 @@ import (
 	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/agent/claude"
 	"github.com/martoast/papaya/internal/chatwire"
-	"github.com/martoast/papaya/internal/config"
 	"github.com/martoast/papaya/internal/httpapi"
 	"github.com/martoast/papaya/internal/hub"
 	"github.com/martoast/papaya/internal/runner"
@@ -178,7 +177,6 @@ func TestServe(t *testing.T) {
 	defer cancel()
 	chat, err := chatwire.Open(chatwire.Options{
 		StateDir:        state,
-		Pilot:           config.ChatPilotSinglePerson,
 		RunnerBinDir:    binDir,
 		Targets:         pool,
 		Identify:        tn,
