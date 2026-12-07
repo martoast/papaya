@@ -27,9 +27,13 @@ func TestVoiceCallFollowsTheGPTLiveTraining(t *testing.T) {
 	require.Equal(t, http.StatusOK, code)
 	call := fv.last()
 
-	// Opening: the status, a greeting, the claim check; four-part prompt.
-	require.NotEmpty(t, call.opts.Context)
-	require.Contains(t, call.opts.Opening, "Greet the person now")
+	// Opening: the status and a greeting, handed over after the call's
+	// authority was confirmed (not in the session request); the checks and
+	// the four-part prompt.
+	require.Empty(t, call.opts.Context)
+	require.Empty(t, call.opts.Opening)
+	require.Eventually(t, func() bool { return knownWith(call, "Status of the person's sessions") }, 5*time.Second, 10*time.Millisecond)
+	require.Eventually(t, func() bool { return instructedWith(call, "Greet the person now") }, 5*time.Second, 10*time.Millisecond)
 	require.Len(t, call.opts.Checks, 2)
 	require.Equal(t, "ends_call", call.opts.Checks[0].Name)
 	require.True(t, call.opts.Checks[0].OnPerson)
@@ -44,10 +48,18 @@ func TestVoiceCallFollowsTheGPTLiveTraining(t *testing.T) {
 	// One claim arrives as several checked deltas: corrected once.
 	call.events <- voice.Event{Kind: voice.EventCheck, Check: "claims_done", Probability: 0.95}
 	call.events <- voice.Event{Kind: voice.EventCheck, Check: "claims_done", Probability: 0.96}
-	require.Eventually(t, func() bool { return len(call.instructions()) == 1 }, 5*time.Second, 10*time.Millisecond)
+	corrections := func() int {
+		n := 0
+		for _, i := range call.instructions() {
+			if strings.Contains(i, "has not confirmed it") {
+				n++
+			}
+		}
+		return n
+	}
+	require.Eventually(t, func() bool { return corrections() == 1 }, 5*time.Second, 10*time.Millisecond)
 	time.Sleep(100 * time.Millisecond)
-	require.Len(t, call.instructions(), 1, "corrected more than once for one claim")
-	require.Contains(t, call.instructions()[0], "has not confirmed it")
+	require.Equal(t, 1, corrections(), "corrected more than once for one claim")
 
 	// A request with the call so far.
 	said := "Voice: Hi Alex, the builder is still working.\nPerson: Stop it and run the tests instead."
@@ -64,13 +76,12 @@ func TestVoiceCallFollowsTheGPTLiveTraining(t *testing.T) {
 			text = um.Text
 		}
 	}
-	require.True(t, strings.HasPrefix(text, "Stop it and run the tests instead.\n\n[The voice call so far"), "%q", text)
-	require.Contains(t, text, "Voice: Hi Alex, the builder is still working.")
+	require.Equal(t, "Stop it and run the tests instead.", text, "only the person's words; the voice's own lines are not part of the command")
 
 	// Once the backend confirmed (sent, answered), a claim stands.
 	require.Eventually(t, func() bool { return spokenWith(call, "d1|Sent to the Conductor") }, 5*time.Second, 10*time.Millisecond)
 	call.events <- voice.Event{Kind: voice.EventCheck, Check: "claims_done", Probability: 0.95}
 	call.events <- voice.Event{Kind: voice.EventCaption, Who: voice.WhoYou, Text: "ok", Final: true} // a later event: the check was handled
 	time.Sleep(200 * time.Millisecond)
-	require.Len(t, call.instructions(), 1, "a confirmed claim was corrected")
+	require.Equal(t, 1, corrections(), "a confirmed claim was corrected")
 }

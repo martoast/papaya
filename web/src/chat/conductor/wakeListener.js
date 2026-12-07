@@ -86,9 +86,13 @@ export function createWakeListener({
   async function start() {
     if (state === 'listening' || state === 'loading' || state === 'paused') return
     const my = ++gen
+    // Turned off while starting: every resource made so far is released and
+    // the start goes no further (the mic is never left open).
+    const cancelled = () => my !== gen
     set('loading')
     try {
       const ort = await loadOrt()
+      if (cancelled()) return
       ort.env.wasm.wasmPaths = `${base}ort/`
       ort.env.wasm.numThreads = 1
       const d = await makeDetector({
@@ -97,26 +101,29 @@ export function createWakeListener({
         embedding: `${base}embedding_model.onnx`,
         wakeword: `${base}hey_jarvis_v0.1.onnx`,
       })
+      if (cancelled()) return
       const st = await mediaDevices.getUserMedia({
         audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
       })
-      if (my !== gen) {
+      if (cancelled()) {
         for (const t of st.getTracks()) t.stop()
         return
       }
+      stream = st // from here on, stop() releases the mic
       let c
       try {
         c = new AudioContextCtor({ sampleRate: 16000 })
       } catch {
         c = new AudioContextCtor()
       }
+      ctx = c
       await c.audioWorklet.addModule(`${base}frames-worklet.js`)
+      if (cancelled()) return
       const node = new AudioWorkletNodeCtor(c, 'papaya-frames')
       node.port.onmessage = (e) => onFrame(e.data)
       c.createMediaStreamSource(st).connect(node)
       det = d
-      stream = st
-      ctx = c
+      warmup = WARMUP_FRAMES
       if (c.state === 'suspended') {
         // Without a tap on this page yet, the browser holds audio back.
         const resume = () => c.resume().catch(() => {})
@@ -125,6 +132,7 @@ export function createWakeListener({
       }
       set(paused ? 'paused' : 'listening')
     } catch (err) {
+      if (cancelled()) return
       stop()
       set('error')
       throw err

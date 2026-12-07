@@ -91,3 +91,60 @@ test('after a call, the old phrase does not start another', async () => {
   await frames(1)
   assert.equal(wakes.length, 2)
 })
+
+// Sol (voice-live-41cc8bb): a worklet that fails to load must not leave the
+// microphone open, and turning wake mode off while it starts must stop it.
+function startRig({ addModule }) {
+  const tracks = [{ stopped: false, stop() { this.stopped = true } }]
+  class Ctx {
+    constructor() {
+      this.state = 'running'
+      this.closed = false
+      this.audioWorklet = { addModule }
+    }
+    createMediaStreamSource() {
+      return { connect() {} }
+    }
+    close() {
+      this.closed = true
+      return Promise.resolve()
+    }
+  }
+  class Node {
+    constructor() {
+      this.port = {}
+    }
+  }
+  const states = []
+  const l = createWakeListener({
+    onWake: () => {},
+    onState: (s) => states.push(s),
+    mediaDevices: { getUserMedia: () => Promise.resolve({ getTracks: () => tracks }) },
+    AudioContextCtor: Ctx,
+    AudioWorkletNodeCtor: Node,
+    loadOrt: () => Promise.resolve({ env: { wasm: {} } }),
+    makeDetector: () => Promise.resolve({ push: () => Promise.resolve(0), reset() {} }),
+  })
+  return { l, tracks, states }
+}
+
+test('a worklet that fails to load leaves the microphone closed', async () => {
+  const { l, tracks, states } = startRig({ addModule: () => Promise.reject(new Error('worklet failed')) })
+  await assert.rejects(l.start())
+  assert.equal(tracks[0].stopped, true, 'the microphone was left open')
+  assert.equal(l.state(), 'error')
+  assert.ok(!states.includes('listening'))
+})
+
+test('turned off while the worklet loads: the mic closes and it never listens', async () => {
+  let release
+  const { l, tracks, states } = startRig({ addModule: () => new Promise((r) => (release = r)) })
+  const started = l.start()
+  while (!release) await new Promise((r) => setImmediate(r))
+  l.stop()
+  release()
+  await started
+  assert.equal(tracks[0].stopped, true, 'the microphone was left open')
+  assert.equal(l.state(), 'off')
+  assert.ok(!states.includes('listening'), 'it started listening after being turned off')
+})

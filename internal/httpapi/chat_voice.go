@@ -472,7 +472,10 @@ func (s *Server) startVoice(w http.ResponseWriter, r *http.Request) {
 	sctx, scancel := context.WithTimeout(r.Context(), 40*time.Second)
 	defer scancel()
 	call, answer, err := c.opts.Voice.Start(sctx, req.SDP, voice.Options{
-		Instructions: voiceInstructions + voicePersona, Context: overview, Opening: voiceOpening, Checks: voiceChecks,
+		// The status and the greeting are not part of the session request:
+		// they go out below, through the fenced hand-off, once the call's
+		// authority is confirmed (Sol, voice-live-41cc8bb).
+		Instructions: voiceInstructions + voicePersona, Checks: voiceChecks,
 	})
 	if err != nil {
 		log.Printf("voice: call to %s not started: %s", t.ID, redactVoice(err.Error()))
@@ -495,6 +498,11 @@ func (s *Server) startVoice(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, http.StatusForbidden, refusalNeedsSession, errNeedsPersonDevice)
 		return
 	}
+	// What the voice model knows from the start, and its first words: handed
+	// over under the gate after a fresh check, like everything the call
+	// sends out.
+	s.voiceKnow(vc, "", overview)
+	s.voiceHandoff(vc, func(ctx context.Context) error { return vc.call.Instruct(ctx, voiceOpening) })
 	if prev := calls.add(vc); prev != nil {
 		// A call from another device takes over: the old one ends first.
 		s.endVoiceCall(prev, "replaced")
@@ -822,11 +830,22 @@ func (s *Server) speakAnswer(vc *voiceCall, delegation, runID string) {
 // transcript of its own (GPT-Live training, lesson 7) and "do the same for
 // the builder" means nothing without it.
 func voiceMessage(text, said string) string {
-	said = strings.TrimSpace(said)
-	if said == "" || said == "Person: "+text {
+	// The person's own words only: what the voice model said is not the
+	// person's, and must not reach the Conductor as part of their command
+	// (Sol, voice-live-41cc8bb).
+	var mine []string
+	for _, line := range strings.Split(said, "\n") {
+		if strings.HasPrefix(line, "Person: ") {
+			mine = append(mine, strings.TrimPrefix(line, "Person: "))
+		}
+	}
+	if len(mine) > 0 && mine[len(mine)-1] == text {
+		mine = mine[:len(mine)-1]
+	}
+	if len(mine) == 0 {
 		return text
 	}
-	return text + "\n\n[The voice call so far, for context (Person is who you work for; Voice is your voice on the call):]\n" + said
+	return text + "\n\n[What the person said earlier on this voice call, for context:]\n" + strings.Join(mine, "\n")
 }
 
 func randHex(n int) string {

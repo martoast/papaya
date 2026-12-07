@@ -54,7 +54,8 @@ func TestVoiceSpeaksUpKnowsTheScreenAndBriefs(t *testing.T) {
 	require.Equal(t, http.StatusOK, code)
 	call := fv.last()
 	require.Contains(t, call.opts.Instructions, "Personality:")
-	require.NotContains(t, call.opts.Context, "Since the person's last call", "no last call yet")
+	require.Eventually(t, func() bool { return knownWith(call, "Status of the person's sessions") }, 5*time.Second, 10*time.Millisecond)
+	require.False(t, knownWith(call, "Since the person's last call"), "no last call yet")
 
 	// The builder starts: not worth interrupting for.
 	ack := w.do(map[string]any{"type": agent.CmdMessageSend, "threadId": builder.ID, "text": "HOLD and build"})
@@ -85,8 +86,9 @@ func TestVoiceSpeaksUpKnowsTheScreenAndBriefs(t *testing.T) {
 	}, 5*time.Second, 10*time.Millisecond)
 	code, _ = f.startCall(rootPhone, phone, cond.ID)
 	require.Equal(t, http.StatusOK, code)
-	require.Contains(t, fv.last().opts.Context, "Since the person's last call")
-	require.Contains(t, fv.last().opts.Context, "builder started working")
+	next := fv.last()
+	require.Eventually(t, func() bool { return knownWith(next, "Since the person's last call") }, 5*time.Second, 10*time.Millisecond)
+	require.True(t, knownWith(next, "builder started working"))
 }
 
 // "That's all, thanks": a short goodbye, then the hub hangs up. A request
@@ -117,5 +119,6 @@ func TestVoiceEndsWhenThePersonIsDoneAndRemembers(t *testing.T) {
 
 	code, _ = f.startCall(rootPhone, phone, cond.ID)
 	require.Equal(t, http.StatusOK, code)
-	require.Contains(t, fv.last().opts.Context, `"tell the builder to run the tests"`)
+	next := fv.last()
+	require.Eventually(t, func() bool { return knownWith(next, `"tell the builder to run the tests"`) }, 5*time.Second, 10*time.Millisecond)
 }
