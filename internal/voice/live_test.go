@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -241,4 +242,34 @@ func TestProviderErrorNamesTheField(t *testing.T) {
 	if len(errs) != 1 || errs[0] != "invalid_value param=delegation_id on=session.commentary.append" {
 		t.Fatalf("%q", errs)
 	}
+}
+
+// Long context goes in pieces within the provider's bound, cut at line ends.
+func TestKnowSplitsLongContext(t *testing.T) {
+	f := &fakeConn{in: make(chan string)}
+	c := newLiveCall("live_x", f)
+	var lines []string
+	for i := 0; i < 40; i++ {
+		lines = append(lines, fmt.Sprintf("chat %q (on hp, claude opus): idle; last said: line %d of the board.", fmt.Sprint("agent", i), i))
+	}
+	lines = append(lines, strings.Repeat("x", 1500))
+	_ = c.Know(context.Background(), "", strings.Join(lines, "\n"))
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.sent) < 5 {
+		t.Fatalf("not split: %d", len(f.sent))
+	}
+	var all []string
+	for _, s := range f.sent {
+		content := s["content"].(string)
+		if s["type"] != "session.thinking.append" || len([]rune(content)) > maxAppend {
+			t.Fatalf("%v (%d runes)", s["type"], len([]rune(content)))
+		}
+		all = append(all, content)
+	}
+	joined := strings.Join(all, "\n")
+	if !strings.Contains(joined, "line 0 of the board.") || !strings.Contains(joined, "line 39 of the board.") {
+		t.Fatal("a line was lost")
+	}
+	close(f.in)
 }

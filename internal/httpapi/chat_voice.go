@@ -37,6 +37,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"os"
 	"regexp"
 	"strings"
 	"sync"
@@ -63,7 +64,7 @@ const (
 	// voiceWrite bounds one handoff to the voice provider.
 	voiceWrite = 5 * time.Second
 	// voiceAnswerRunes caps the answer the voice model is given.
-	voiceAnswerRunes = 1500
+	voiceAnswerRunes = 560 // within the provider's bound on one append (voice.maxAppend)
 )
 
 // voiceTick is how often a call checks its own authority and idleness (a
@@ -477,6 +478,12 @@ func (s *Server) startVoice(w http.ResponseWriter, r *http.Request) {
 	if n := voiceName(); n != "" {
 		overview += "\nCall the person " + n + "."
 	}
+	// PAPAYA_VOICE_HUB_NOTE: what this hub is, when it is not the person's
+	// usual one (the try-out: "This is the try-out copy of Papaya; it only
+	// knows the machines enrolled here.").
+	if n := strings.TrimSpace(os.Getenv("PAPAYA_VOICE_HUB_NOTE")); n != "" {
+		overview += "\n" + n
+	}
 	sctx, scancel := context.WithTimeout(r.Context(), 40*time.Second)
 	defer scancel()
 	call, answer, err := c.opts.Voice.Start(sctx, req.SDP, voice.Options{
@@ -587,6 +594,19 @@ func (s *Server) voiceStatus(ctx context.Context, me agent.Thread) string {
 	return b.String()
 }
 
+// voiceSansClock is a status text without the board's version-and-time
+// header line.
+func voiceSansClock(s string) string {
+	var keep []string
+	for _, l := range strings.Split(s, "\n") {
+		if strings.HasPrefix(l, "Papaya overview, version ") {
+			continue
+		}
+		keep = append(keep, l)
+	}
+	return strings.Join(keep, "\n")
+}
+
 func or(s, d string) string {
 	if s == "" {
 		return d
@@ -677,7 +697,9 @@ loop:
 			}
 			if time.Since(lastRefresh) >= voiceRefresh {
 				lastRefresh = time.Now()
-				if o := s.voiceStatus(vc.ctx, agent.Thread{ID: vc.threadID, Owner: vc.owner, Conductor: true}); o != vc.overview {
+				// Compared without the board's clock line: a minute passing is
+				// no update worth sending.
+				if o := s.voiceStatus(vc.ctx, agent.Thread{ID: vc.threadID, Owner: vc.owner, Conductor: true}); voiceSansClock(o) != voiceSansClock(vc.overview) {
 					vc.overview = o
 					s.voiceKnow(vc, "", "Update. "+o)
 				}

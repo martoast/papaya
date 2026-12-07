@@ -288,8 +288,10 @@ func eventID() string {
 	return "pp_" + hex.EncodeToString(b[:])
 }
 
-// maxAppend keeps one append under the provider's 500-token limit.
-const maxAppend = 1800
+// maxAppend bounds one append's content. GPT-Live answered invalid_value
+// (param content) to a 1,800-character status board on the try-out; a few
+// short sentences pass. Longer context is split (Know) or clipped.
+const maxAppend = 600
 
 func clip(s string, n int) string {
 	s = strings.TrimSpace(s)
@@ -347,7 +349,44 @@ func (c *liveCall) Say(_ context.Context, delegation, text string) error {
 }
 
 func (c *liveCall) Know(_ context.Context, delegation, text string) error {
-	return c.appendEvent("session.thinking.append", delegation, text)
+	// Context may be long (the status board): it goes in pieces, each
+	// within maxAppend, split at line ends.
+	for _, part := range splitAppend(text, maxAppend) {
+		if err := c.appendEvent("session.thinking.append", delegation, part); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// splitAppend cuts text into pieces of at most n runes, at line ends where
+// it can (a line longer than n is cut where it must be).
+func splitAppend(text string, n int) []string {
+	var out []string
+	var cur []rune
+	flush := func() {
+		if s := strings.TrimSpace(string(cur)); s != "" {
+			out = append(out, s)
+		}
+		cur = cur[:0]
+	}
+	for _, line := range strings.Split(text, "\n") {
+		r := []rune(line)
+		for len(r) > n {
+			flush()
+			out = append(out, string(r[:n]))
+			r = r[n:]
+		}
+		if len(cur)+len(r)+1 > n {
+			flush()
+		}
+		if len(cur) > 0 {
+			cur = append(cur, '\n')
+		}
+		cur = append(cur, r...)
+	}
+	flush()
+	return out
 }
 
 func (c *liveCall) Instruct(_ context.Context, text string) error {
