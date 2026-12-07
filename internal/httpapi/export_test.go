@@ -130,3 +130,7 @@ func SetWatchTick(d time.Duration) { watchTick = d }
 // request was read and checked, before its caller is checked again and the
 // vault written.
 func SetBeforeAccountWrite(c *Chat, f func()) { c.beforeAccountWrite = f }
+
+// SetVoiceTiming sets how often a voice call checks itself and looks at the
+// agents and the screen; set it before any call.
+func SetVoiceTiming(tick, watch time.Duration) { voiceTick, voiceWatchEvery = tick, watch }

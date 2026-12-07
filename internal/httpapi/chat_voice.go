@@ -101,6 +101,10 @@ type voiceCall struct {
 	// confirmed is when the backend last told the voice model something was
 	// done (sent to the Conductor, its answer), unix ms.
 	confirmed atomic.Int64
+	// states are the agents' states at the call's last look; focus is the
+	// chat the device had open (chat_voice_jarvis.go).
+	states map[string]string
+	focus  string
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -232,7 +236,7 @@ func (v *voiceCalls) nudgeAll() {
 // voiceOpening is what the voice model does first: greet the person with
 // what matters now (GPT-Live training, lesson 3: an opening developer
 // message; the overview is given just before it).
-const voiceOpening = "Greet the person now, in one short sentence, as their Conductor. If the status shows an agent waiting on them, say which first; otherwise mention what is still working, if anything. Then pause and listen."
+const voiceOpening = "Greet the person now, in one or two short sentences, as their Conductor. If anything changed since their last call, start with that; otherwise, if an agent is waiting on them, say which; otherwise mention what is still working, if anything. Then pause and listen."
 
 // voiceChecks are asked about what the voice model says as it says it (a
 // Decisions trigger; lesson 6): a claim that something was done, which only
@@ -438,10 +442,17 @@ func (s *Server) startVoice(w http.ResponseWriter, r *http.Request) {
 	}
 	defer calls.release(slot)
 	overview := s.voiceStatus(r.Context(), t)
+	states := s.voiceAgentStates(r.Context(), t.Owner, t.ID)
+	if b := voiceBriefing(t.Owner, states); b != "" {
+		overview += "\n" + b
+	}
+	if n := voiceName(); n != "" {
+		overview += "\nCall the person " + n + "."
+	}
 	sctx, scancel := context.WithTimeout(r.Context(), 40*time.Second)
 	defer scancel()
 	call, answer, err := c.opts.Voice.Start(sctx, req.SDP, voice.Options{
-		Instructions: voiceInstructions, Context: overview, Opening: voiceOpening, Checks: voiceChecks,
+		Instructions: voiceInstructions + voicePersona, Context: overview, Opening: voiceOpening, Checks: voiceChecks,
 	})
 	if err != nil {
 		log.Printf("voice: call to %s not started: %s", t.ID, redactVoice(err.Error()))
@@ -452,7 +463,7 @@ func (s *Server) startVoice(w http.ResponseWriter, r *http.Request) {
 	vc := &voiceCall{id: call.ID(), owner: f.login, threadID: t.ID, to: or(t.Name, "Conductor"), facts: f,
 		token: append([]byte(nil), token...), call: call, note: caller, started: time.Now(),
 		ctx: ctx, cancel: cancel, nudge: make(chan struct{}, 1), done: make(chan struct{}),
-		seen: map[string]bool{}, overview: overview}
+		seen: map[string]bool{}, overview: overview, states: states}
 	vc.heard.Store(time.Now().UnixMilli())
 	// The provider may have taken a while: the session that asked must
 	// still be valid now, or the call never starts.
@@ -540,7 +551,7 @@ func (s *Server) runVoice(vc *voiceCall) {
 	s.voiceState(vc, "listening", "", false)
 	tick := time.NewTicker(voiceTick)
 	defer tick.Stop()
-	lastRefresh := time.Now()
+	lastRefresh, lastWatch := time.Now(), time.Time{}
 	reason := ""
 loop:
 	for {
@@ -595,6 +606,10 @@ loop:
 				s.markEnded(vc, "cap")
 				break loop
 			}
+			if time.Since(lastWatch) >= voiceWatchEvery {
+				lastWatch = time.Now()
+				s.voiceWatch(vc)
+			}
 			if time.Since(lastRefresh) >= voiceRefresh {
 				lastRefresh = time.Now()
 				if o := s.voiceStatus(vc.ctx, agent.Thread{ID: vc.threadID, Owner: vc.owner, Conductor: true}); o != vc.overview {
@@ -646,6 +661,9 @@ func (s *Server) finishVoice(vc *voiceCall, reason string) {
 			}
 		}
 		s.voiceState(vc, "ended", endedBy, true)
+		vc.mu.Lock()
+		voiceRememberCall(vc.owner, vc.states)
+		vc.mu.Unlock()
 		d := time.Since(vc.started).Round(time.Second)
 		text := fmt.Sprintf("Voice call · %dm %02ds", int(d.Minutes()), int(d.Seconds())%60)
 		nctx, ncancel := context.WithTimeout(context.Background(), 20*time.Second)

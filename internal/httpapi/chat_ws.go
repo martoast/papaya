@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/hub"
@@ -70,8 +71,11 @@ type chatSocket struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup // forwarders and the sidebar poller
 
-	mu    sync.Mutex
-	subs  map[string]*chatSub
+	mu   sync.Mutex
+	subs map[string]*chatSub
+	// focus is the chat this socket last opened (a focusMark): what the
+	// person has on screen, for a voice call (chat_voice_jarvis.go).
+	focus atomic.Value
 	shell *shellWatch
 
 	// What the subscriptions were last checked under (read loop only).
@@ -584,6 +588,7 @@ func (k *chatSocket) subscribe(caller agent.Caller, sc scope, cmd agent.ClientCo
 	if _, found, err := k.s.visibleThread(k.ctx, sc, cmd.ThreadID); err != nil || !found {
 		return k.closed(cmd.ThreadID, threads.CodeNotFound, "")
 	}
+	k.focus.Store(focusMark{threadID: cmd.ThreadID, at: time.Now().UnixNano()})
 	// A second subscribe to the same thread starts it over: the old one ends
 	// first, so its last frame comes before the new snapshot.
 	k.unsubscribe(cmd.ThreadID)
