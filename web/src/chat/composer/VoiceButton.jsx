@@ -248,6 +248,26 @@ export function VoiceButton({ threadId, disabled = false, keepFocus, onTranscrip
           </button>
         </>
       ) : null}
+      {state === 'transcribing' ? (
+        <>
+          {/* Alex, 2026-12-07: on a slow phone connection nothing showed that the
+              recording was being turned into text. */}
+          <span class="chat-voice-busy" role="status" aria-live="polite">
+            <span class="chat-voice-spinner" aria-hidden="true" />
+            Transcribing…
+          </span>
+          <button
+            type="button"
+            class="chat-comp-icon chat-voice-cancel"
+            aria-label="Cancel transcription"
+            data-tip="Cancel transcription (Esc)"
+            onPointerDown={keepFocus}
+            onClick={cancel}
+          >
+            ×
+          </button>
+        </>
+      ) : null}
       <button
         type="button"
         class="chat-comp-icon chat-comp-mic"
@@ -261,7 +281,7 @@ export function VoiceButton({ threadId, disabled = false, keepFocus, onTranscrip
         onPointerDown={keepFocus}
         onClick={onClick}
       >
-        {state === 'recording' ? <StopDotIcon /> : <MicIcon />}
+        {state === 'recording' ? <StopDotIcon /> : state === 'transcribing' ? <span class="chat-voice-spinner" aria-hidden="true" /> : <MicIcon />}
       </button>
     </span>
   )
