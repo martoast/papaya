@@ -56,7 +56,10 @@ type Poller struct {
 	// ClaudeURL, CodexURL and GeminiURL override the providers' endpoints
 	// (tests).
 	ClaudeURL, CodexURL, GeminiURL string
-	Now                            func() time.Time
+	// GeminiVersion, when set, is the Gemini CLI version the machines run
+	// (from the probe), for the User-Agent Code Assist expects.
+	GeminiVersion func() string
+	Now           func() time.Time
 
 	mu   sync.Mutex
 	last map[string]time.Time // key -> last reading started
@@ -194,7 +197,11 @@ func (p *Poller) read(ctx context.Context, a Account) {
 	defer cancel()
 	var l Limits
 	if a.Driver == DriverGemini {
-		l, err = FetchGemini(rctx, p.HTTP, p.GeminiURL, token, now)
+		v := ""
+		if p.GeminiVersion != nil {
+			v = p.GeminiVersion()
+		}
+		l, err = FetchGemini(rctx, p.HTTP, p.GeminiURL, token, GeminiUserAgent(v), now)
 	} else {
 		l, err = FetchClaude(rctx, p.HTTP, p.ClaudeURL, token, now)
 	}
@@ -202,6 +209,9 @@ func (p *Poller) read(ctx context.Context, a Account) {
 	var np *NoProjectError
 	if errors.As(err, &np) {
 		p.logOnce(a.Key, "usage: "+a.Key+": Code Assist named no project; its answer: "+np.Shape)
+		if np.UnsupportedClient {
+			p.refuse(a.Key) // not asked again for 6 hours
+		}
 		// Not a failure: nothing to read until the account has a project.
 		// Asked again at the next poll (one cheap call).
 		p.Store.Set(a.Key, Limits{CheckedAt: now, Unavailable: &Unavailable{Reason: ReasonUnsupported, Message: np.Error()}})
