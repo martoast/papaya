@@ -104,6 +104,7 @@ function AttachmentStrip({ items, onRemove, onRetry, onAgain }) {
 }
 import { threadMachineName } from '../machineName.js'
 import { insertTranscript } from './voiceInsert.js'
+import { conductorInstances } from '../conductor/conductor.js'
 
 export const FORCE_AFTER_MS = 10_000
 export const STOP_GUARD_MS = 500
@@ -861,7 +862,9 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
   const modePicker = modePickerWas.current
   const availModels = thread?.models?.length ? thread.models : (caps?.models ?? [])
   const machineName = thread?.machineName || ''
-  const instances = providerInstances({
+  // The Conductor runs on Claude only (the hub refuses another agent): only
+  // Claude accounts are offered for it.
+  const instances = conductorInstances(thread, providerInstances({
     providers: caps?.providers ?? null,
     accounts,
     machine: machineName,
@@ -869,7 +872,7 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
     currentModel: model,
     currentAgent: activeAgent,
     currentAccount: activeAccount,
-  })
+  }))
   const groups = modelGroups(availModels, model, caps?.providers ?? null, activeAgent, machineName)
   const provider = currentProvider(availModels, model, caps?.providers ?? null, activeAgent, machineName)
   const activeInst = instances.find((i) => i.driver === activeAgent && i.account === activeAccount) || instances.find((i) => i.driver === activeAgent) || instances[0]

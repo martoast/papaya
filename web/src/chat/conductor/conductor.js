@@ -16,6 +16,13 @@ export function isConductor(t) {
   return t.conductor === true || String(t.name || '').trim().toLowerCase() === 'conductor'
 }
 
+/** The model picker's providers for thread: Claude only for a Conductor
+ * (it must run with no tools of its own, which only Claude can). */
+export function conductorInstances(thread, instances = []) {
+  if (!isConductor(thread) || !Array.isArray(instances)) return instances
+  return instances.filter((i) => i?.driver === 'claude')
+}
+
 /** Find the caller's active Conductor thread in the shell thread list, or null. */
 export function findConductor(threads = []) {
   if (!Array.isArray(threads)) return null
