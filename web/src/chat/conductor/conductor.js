@@ -214,6 +214,9 @@ function noticeActivityText(item) {
   let body = item.text || (item.kind === 'waiting' ? 'Waiting on you' : item.kind === 'failed' ? 'Failed' : item.kind === 'info' ? 'Update' : item.kind === 'self' ? 'Turn of its own' : 'Turn ended')
   // A turn that ended with the agent still working is not "done".
   if (item.working) body += ' (still working)'
+  // A failure or a request in a turn the agent began by itself: which task
+  // it belongs to is not known.
+  if (item.runId && item.kind !== 'self') body += ' (in a turn of its own)'
   return item.about ? `${item.about}: ${body}` : body
 }
 
@@ -293,6 +296,7 @@ export function applyVoiceEvent(prev, frame, now = Date.now()) {
       kind: ['waiting', 'failed', 'info', 'self'].includes(frame.kind) ? frame.kind : 'done',
       text: typeof frame.text === 'string' ? frame.text : '',
       working: typeof frame.working === 'string' ? frame.working : '',
+      runId: typeof frame.runId === 'string' ? frame.runId : '',
       at: now,
     }
     const rest = prev.notices.filter((n) => n.about !== item.about || n.kind !== item.kind)

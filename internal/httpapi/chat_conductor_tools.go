@@ -248,6 +248,7 @@ func (b peerBackend) Watch(ctx context.Context, me agent.Thread, name, runID str
 		// longer reach the Conductor ends.
 		for i := 0; i < maxFollowTurns; i++ {
 			var kind, text string
+			prev := runID
 			if i == 0 {
 				kind, text = b.watchChat(wctx, tg.chat.ID, runID)
 			} else {
@@ -258,8 +259,15 @@ func (b peerBackend) Watch(ctx context.Context, me agent.Thread, name, runID str
 			}
 			n := target
 			n.kind, n.text = kind, clipRunes(text, watchAnswerRunes)
-			if i > 0 && kind == "done" {
-				n.kind, n.runID = "self", runID
+			// An outcome of a turn the agent began by itself (done, failed,
+			// interrupted, waiting) carries that turn's run id and neutral
+			// words, keeping its severity; the chat's deletion is the
+			// target's, not the turn's.
+			if i > 0 && runID != prev && text != chatDeleted {
+				n.runID = runID
+				if kind == "done" {
+					n.kind = "self"
+				}
 			}
 			if n.kind == "done" || n.kind == "self" {
 				n.working = b.stillWorking(wctx, tg.chat.ID, runID)
@@ -287,7 +295,7 @@ func (b peerBackend) watchChat(ctx context.Context, threadID, runID string) (kin
 		t, err := st.GetThread(ctx, threadID)
 		switch {
 		case errors.Is(err, store.ErrNotFound):
-			return "failed", "the chat was deleted"
+			return "failed", chatDeleted
 		case err != nil:
 		case t.PendingRequestID != "" && b.pendingOf(ctx, t, runID):
 			return "waiting", b.s.chat.pendingWords(ctx, t)
@@ -313,6 +321,10 @@ func (b peerBackend) watchChat(ctx context.Context, threadID, runID string) (kin
 		}
 	}
 }
+
+// chatDeleted is the words of a notice about a watched chat that was
+// deleted.
+const chatDeleted = "the chat was deleted"
 
 // maxFollowTurns bounds the notices one chat watch gives: the first ended
 // turn and the turns that follow while the agent is still working.
@@ -356,7 +368,7 @@ func (b peerBackend) followChat(ctx context.Context, condID, threadID, prev stri
 		t, err := st.GetThread(ctx, threadID)
 		switch {
 		case errors.Is(err, store.ErrNotFound):
-			return "failed", "the chat was deleted", prev
+			return "failed", chatDeleted, prev
 		case err != nil:
 		default:
 			if t.LastSeq != lastSeq {
@@ -494,8 +506,9 @@ func (b peerBackend) takeNotices(ctx context.Context, me agent.Thread) string {
 			fmt.Fprintf(&sb, "\n- %s: %s.", n.about, strings.TrimSpace(n.text))
 			continue
 		}
-		if n.kind == "self" {
-			fmt.Fprintf(&sb, "\n- %s began a turn of its own (run %s; nobody sent it a message) and ended it", n.about, n.runID)
+		if n.runID != "" {
+			end := map[string]string{"self": "and ended it", "failed": "and it stopped", "waiting": "and is waiting on the person in it"}[n.kind]
+			fmt.Fprintf(&sb, "\n- %s began a turn of its own (run %s; nobody sent it a message) %s", n.about, n.runID, end)
 			if n.working != "" {
 				fmt.Fprintf(&sb, "; %s (the watch goes on)", n.working)
 			}

@@ -180,7 +180,10 @@ func bgAgent() func(json.RawMessage) []json.RawMessage {
 
 // taskEnds is what Claude writes when background task bg1 finishes; with
 // a text, it then carries on by itself in a turn of its own.
-func taskEnds(text string) []json.RawMessage {
+func taskEnds(text string) []json.RawMessage { return taskEndsAs(text, false) }
+
+// taskEndsAs is taskEnds; with failed, the turn of its own ends in an error.
+func taskEndsAs(text string, failed bool) []json.RawMessage {
 	out := []json.RawMessage{jsonLine(map[string]any{"type": "system", "subtype": "task_notification", "task_id": "bg1", "status": "completed"})}
 	if text == "" {
 		return out
@@ -190,7 +193,12 @@ func taskEnds(text string) []json.RawMessage {
 		jsonLine(map[string]any{"type": "system", "subtype": "status", "status": "requesting"}),
 		jsonLine(map[string]any{"type": "assistant", "message": map[string]any{"id": "msg-self", "role": "assistant",
 			"content": []any{map[string]any{"type": "text", "text": text}}}}),
-		jsonLine(map[string]any{"type": "result", "subtype": "success", "result": text, "origin": map[string]any{"kind": "task-notification"}}))
+		func() json.RawMessage {
+			if failed {
+				return jsonLine(map[string]any{"type": "result", "subtype": "error_during_execution", "is_error": true, "result": text, "origin": map[string]any{"kind": "task-notification"}})
+			}
+			return jsonLine(map[string]any{"type": "result", "subtype": "success", "result": text, "origin": map[string]any{"kind": "task-notification"}})
+		}())
 }
 
 type noticeFrame struct{ About, Kind, Text, Working, RunID string }
@@ -444,4 +452,36 @@ func TestConductorOverlappingWatchesReportATurnOnce(t *testing.T) {
 	})
 	over, _ := f.mcp(cond, "overview", map[string]any{})
 	require.Equal(t, 1, strings.Count(over, "began a turn of its own"), over)
+}
+
+// A turn of its own that fails keeps its severity and carries its run id
+// and neutral words: an unrelated task's failure never reads as the watched
+// task's outcome (Sol on e11296d).
+func TestConductorSelfTurnFailureIsAttributed(t *testing.T) {
+	fastWatch(t)
+	f := newChatFix(t, fixOpts{script: bgAgent()})
+	phone := f.bootstrap()
+	code, m := f.createConductor(phone)
+	require.Equal(t, http.StatusCreated, code)
+	cond, err := f.mem.GetThread(context.Background(), m["id"].(string))
+	require.NoError(t, err)
+	builder := f.createThread(rootPhone, phone, map[string]string{"machine": "box", "name": "Builder"})
+	w := f.dial(rootPhone, dialOpts{cookie: phone})
+
+	txt, isErr := f.mcp(cond, "send_message", map[string]any{"to": "Builder", "text": "ONIT build it"})
+	require.False(t, isErr, txt)
+	var d struct{ RunID string }
+	require.NoError(t, json.Unmarshal([]byte(txt), &d))
+	txt, isErr = f.mcp(cond, "watch_agent", map[string]any{"name": "Builder", "runId": d.RunID})
+	require.False(t, isErr, txt)
+	w.notice(t, func(noticeFrame) bool { return true })
+	_, _ = f.mcp(cond, "overview", map[string]any{})
+
+	f.runners.emit(builder.ID, taskEndsAs("It broke.", true)...)
+	n := w.notice(t, func(n noticeFrame) bool { return n.Kind != "done" })
+	require.Equal(t, "failed", n.Kind)
+	require.NotEmpty(t, n.RunID)
+	over, _ := f.mcp(cond, "overview", map[string]any{})
+	require.Contains(t, over, "Builder began a turn of its own (run "+n.RunID+"; nobody sent it a message) and it stopped.")
+	require.Contains(t, over, "Which task that turn was about is not known")
 }

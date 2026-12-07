@@ -121,6 +121,9 @@ test('applyVoiceEvent reduces voice.state, voice.caption, voice.activity, and co
   s = applyVoiceEvent(s, { type: 'conductor.notice', threadId: 't_n', about: 'Neon', kind: 'done', text: 'On it', working: 'it still has background work running' }, 1003)
   assert.equal(s.activity?.kind, 'info')
   assert.equal(s.activity?.text, 'Neon: On it (still working)')
+  s = applyVoiceEvent(s, { type: 'conductor.notice', threadId: 't_n', about: 'Neon', kind: 'failed', runId: 'r-9', text: 'failed: boom' }, 1003)
+  assert.equal(s.activity?.kind, 'failed')
+  assert.equal(s.activity?.text, 'Neon: failed: boom (in a turn of its own)')
 
   s = applyVoiceEvent(s, { type: 'voice.state', threadId: 't_c', callId: 'call_1', state: 'ended', reason: 'replaced' }, 1004)
   assert.equal(s.active, false)
