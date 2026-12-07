@@ -157,8 +157,54 @@ func (n *Node) ListenTLS(network, addr string) (net.Listener, error) {
 
 // DialContext opens a connection to another tailnet host. The name matches
 // *net.Dialer so tests can substitute a plain dialer for the tailnet.
+//
+// A machine shared in from another tailnet has a short name ("ariosto") that
+// Tailscale's resolver does not answer here: only this tailnet's own machines
+// resolve by short name. So a short name that is not one of ours, and belongs to
+// exactly one shared-in machine, is dialled at that machine's address.
 func (n *Node) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	if host, port, err := net.SplitHostPort(addr); err == nil && !strings.Contains(host, ".") {
+		if st, err := n.lc.Status(ctx); err == nil {
+			if ip, ok := SharedPeerAddr(host, st); ok {
+				addr = net.JoinHostPort(ip.String(), port)
+			}
+		}
+	}
 	return n.srv.Dial(ctx, network, addr)
+}
+
+// SharedPeerAddr is the address of the shared-in machine whose short name is
+// host, when that name is not taken by one of this tailnet's own machines (they
+// always win) and exactly one shared-in machine carries it.
+func SharedPeerAddr(host string, st *ipnstate.Status) (netip.Addr, bool) {
+	if st == nil || host == "" || strings.Contains(host, ".") {
+		return netip.Addr{}, false
+	}
+	if _, err := netip.ParseAddr(host); err == nil {
+		return netip.Addr{}, false
+	}
+	suffix := strings.Trim(st.MagicDNSSuffix, ".")
+	var found []netip.Addr
+	for _, p := range st.Peer {
+		name := strings.TrimSuffix(p.DNSName, ".")
+		label, _, _ := strings.Cut(name, ".")
+		if !strings.EqualFold(label, host) {
+			continue
+		}
+		if suffix != "" && strings.HasSuffix(strings.ToLower(name), "."+strings.ToLower(suffix)) {
+			return netip.Addr{}, false // one of ours: Tailscale resolves it
+		}
+		for _, ip := range p.TailscaleIPs {
+			if ip.Is4() {
+				found = append(found, ip)
+				break
+			}
+		}
+	}
+	if len(found) != 1 {
+		return netip.Addr{}, false
+	}
+	return found[0], true
 }
 
 // LocalClient exposes the local API client for WhoIs and Status.
