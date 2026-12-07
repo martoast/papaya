@@ -1,0 +1,83 @@
+package usage
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+// Gemini's quota, read the way the Gemini CLI does: loadCodeAssist names
+// the project, retrieveUserQuota gives the buckets per model.
+func TestFetchGemini(t *testing.T) {
+	var calls []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls = append(calls, r.URL.Path)
+		if r.Header.Get("Authorization") != "Bearer ya29.synthetic" || r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		switch {
+		case strings.HasSuffix(r.URL.Path, ":loadCodeAssist"):
+			if md, _ := body["metadata"].(map[string]any); md["pluginType"] != "GEMINI" {
+				t.Errorf("metadata %v", body)
+			}
+			_, _ = w.Write([]byte(`{"currentTier":{"id":"standard-tier","name":"Gemini Code Assist"},"cloudaicompanionProject":"proj-123"}`))
+		case strings.HasSuffix(r.URL.Path, ":retrieveUserQuota"):
+			if body["project"] != "proj-123" {
+				t.Errorf("project %v", body)
+			}
+			_, _ = w.Write([]byte(`{"buckets":[
+			  {"remainingAmount":"80","remainingFraction":0.8,"resetTime":"2026-12-08T00:00:00Z","tokenType":"REQUESTS","modelId":"gemini-2.5-pro"},
+			  {"remainingFraction":0.05,"resetTime":"2026-12-08T00:00:00Z","tokenType":"REQUESTS","modelId":"gemini-2.5-flash"},
+			  {"remainingAmount":"5","tokenType":"REQUESTS","modelId":"no-fraction"}
+			]}`))
+		}
+	}))
+	defer srv.Close()
+	l, err := FetchGemini(context.Background(), nil, srv.URL+"/v1internal", "ya29.synthetic", 9)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) != 2 || !strings.HasSuffix(calls[0], "/v1internal:loadCodeAssist") || !strings.HasSuffix(calls[1], "/v1internal:retrieveUserQuota") {
+		t.Fatalf("calls %v", calls)
+	}
+	if l.Plan != "Gemini Code Assist" || len(l.Windows) != 2 {
+		t.Fatalf("%+v", l)
+	}
+	// The tightest first.
+	if w := l.Windows[0]; w.ID != "gemini_gemini_2_5_flash" || w.Label != "gemini-2.5-flash" || int(w.UsedPercent+0.5) != 95 || w.ResetsAt == 0 || w.Kind != KindOther {
+		t.Fatalf("flash %+v", w)
+	}
+	if w := l.Windows[1]; int(w.UsedPercent+0.5) != 20 {
+		t.Fatalf("pro %+v", w)
+	}
+	// A refused token says so by status, never by body.
+	_, err = FetchGemini(context.Background(), nil, srv.URL+"/v1internal", "wrong", 9)
+	if he, ok := err.(*HTTPError); !ok || he.Status != http.StatusUnauthorized {
+		t.Fatalf("err %v", err)
+	}
+}
+
+func TestPollerReadsGemini(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, ":loadCodeAssist") {
+			_, _ = w.Write([]byte(`{"cloudaicompanionProject":"p"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"buckets":[{"remainingFraction":0.5,"modelId":"gemini-2.5-pro"}]}`))
+	}))
+	defer srv.Close()
+	s := NewStore(nil)
+	p := &Poller{Store: s, GeminiURL: srv.URL + "/v1internal", Accounts: func() []Account {
+		return []Account{{Key: "hub:g", Driver: DriverGemini, Token: func() (string, string, error) { return "tok", "", nil }}}
+	}}
+	p.Poll(context.Background(), false)
+	if l, _ := s.Get("hub:g"); len(l.Windows) != 1 || l.Windows[0].UsedPercent != 50 || l.Unavailable != nil {
+		t.Fatalf("%+v", l)
+	}
+}

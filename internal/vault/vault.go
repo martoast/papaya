@@ -651,6 +651,34 @@ func (v *Vault) Release(h Holder) {
 }
 
 func (v *Vault) current(ctx context.Context, h Holder, marginMs int64, refresh Refresher, action string) (c Credential, err error) {
+	return v.currentFor(ctx, h, marginMs, refresh, action, false)
+}
+
+// UsageCredentialRefreshed is UsageCredential for a sign-in whose refresh
+// does not spend its refresh token (Google's: it is not rotated): a stale
+// access token is refreshed, through the same path and lock as a process's,
+// so the hub can read the account's usage between agent runs. Use it only
+// for such providers; a rotating one (ChatGPT) must use UsageCredential.
+func (v *Vault) UsageCredentialRefreshed(ctx context.Context, id string, marginMs int64, refresh Refresher) (Credential, error) {
+	return v.currentFor(ctx, Holder{Account: id}, marginMs, refresh, "usage", true)
+}
+
+func (v *Vault) currentFor(ctx context.Context, h Holder, marginMs int64, refresh Refresher, action string, usage bool) (c Credential, err error) {
+	// A usage read is the hub's own: the account must exist and be signed
+	// in; there is no machine, thread or process to check.
+	usable := func() (*record, error) {
+		if !usage {
+			return v.usableLocked(h)
+		}
+		r := v.recs[h.Account]
+		switch {
+		case r == nil:
+			return nil, ErrNotFound
+		case r.State != StateOK:
+			return nil, ErrNeedsSignIn
+		}
+		return r, nil
+	}
 	defer func() {
 		v.note(Event{Action: action, Account: h.Account, Machine: h.Machine, Thread: h.Thread, Proc: h.Proc, By: "hub", OK: err == nil, Why: errText(err)})
 	}()
@@ -667,14 +695,16 @@ func (v *Vault) current(ctx context.Context, h Holder, marginMs int64, refresh R
 	defer lock.Unlock()
 
 	v.mu.Lock()
-	r, err := v.usableLocked(h)
+	r, err := usable()
 	if err != nil {
 		v.mu.Unlock()
 		return Credential{}, err
 	}
 	fresh := r.Kind != KindSubscription || (r.AccessToken != "" && (r.ExpiresAt == 0 || r.ExpiresAt-v.now() > marginMs))
 	if fresh {
-		r.UsedAt = v.now()
+		if !usage {
+			r.UsedAt = v.now()
+		}
 		c = credential(r)
 		v.mu.Unlock()
 		return c, nil
@@ -732,13 +762,17 @@ func (v *Vault) current(ctx context.Context, h Holder, marginMs int64, refresh R
 		return Credential{}, fmt.Errorf("vault: the provider could not be asked for a new token: %w", cmpErr(rerr))
 	}
 	// The grant may have been taken away while the provider was asked.
-	if _, err := v.usableLocked(h); err != nil {
-		return Credential{}, err
+	if !usage {
+		if _, err := v.usableLocked(h); err != nil {
+			return Credential{}, err
+		}
+		if !v.issued[h] {
+			return Credential{}, ErrNotIssued
+		}
 	}
-	if !v.issued[h] {
-		return Credential{}, ErrNotIssued
+	if !usage {
+		r.UsedAt = v.now()
 	}
-	r.UsedAt = v.now()
 	return credential(r), nil
 }
 

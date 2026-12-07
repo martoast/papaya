@@ -13,6 +13,7 @@ import (
 const (
 	DriverClaude = "claude"
 	DriverCodex  = "codex"
+	DriverGemini = "gemini"
 )
 
 // DefaultEvery is how often accounts are read. T3 Code reads every 5
@@ -51,9 +52,10 @@ type Poller struct {
 	Accounts func() []Account
 	Every    time.Duration
 	HTTP     *http.Client
-	// ClaudeURL and CodexURL override the providers' endpoints (tests).
-	ClaudeURL, CodexURL string
-	Now                 func() time.Time
+	// ClaudeURL, CodexURL and GeminiURL override the providers' endpoints
+	// (tests).
+	ClaudeURL, CodexURL, GeminiURL string
+	Now                            func() time.Time
 
 	mu   sync.Mutex
 	last map[string]time.Time // key -> last reading started
@@ -77,6 +79,7 @@ const streamOnlyFor = 6 * time.Hour
 const (
 	claudeStreamOnly = "This sign-in can't report its usage; it fills in after each turn."
 	codexNoNumbers   = "ChatGPT does not tell Papaya this account's usage; see it on ChatGPT."
+	geminiNoQuota    = "Google does not report this sign-in's quota."
 )
 
 func (p *Poller) now() time.Time {
@@ -152,7 +155,7 @@ func (p *Poller) done(key string) {
 
 func (p *Poller) read(ctx context.Context, a Account) {
 	now := p.now().UnixMilli()
-	if a.Driver != DriverClaude && a.Driver != DriverCodex {
+	if a.Driver != DriverClaude && a.Driver != DriverCodex && a.Driver != DriverGemini {
 		p.Store.Set(a.Key, Limits{CheckedAt: now, Windows: []Window{}, Unavailable: &Unavailable{Reason: ReasonUnsupported}})
 		return
 	}
@@ -186,18 +189,24 @@ func (p *Poller) read(ctx context.Context, a Account) {
 	}
 	rctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	l, err := FetchClaude(rctx, p.HTTP, p.ClaudeURL, token, now)
+	var l Limits
+	if a.Driver == DriverGemini {
+		l, err = FetchGemini(rctx, p.HTTP, p.GeminiURL, token, now)
+	} else {
+		l, err = FetchClaude(rctx, p.HTTP, p.ClaudeURL, token, now)
+	}
 	var he *HTTPError
+	if a.Driver == DriverGemini && errors.As(err, &he) && (he.Status == http.StatusUnauthorized || he.Status == http.StatusForbidden) {
+		// Not a Code Assist sign-in Google reports quota for.
+		p.refuse(a.Key)
+		p.Store.Set(a.Key, Limits{CheckedAt: now, Unavailable: &Unavailable{Reason: ReasonUnsupported, Message: geminiNoQuota}})
+		return
+	}
 	if a.Driver == DriverClaude && errors.As(err, &he) && (he.Status == http.StatusUnauthorized || he.Status == http.StatusForbidden) {
 		// Anthropic refuses this account's usage reading (seen with one of
 		// two setup tokens made the same way, so not the token type); the
 		// agent's rate_limit_event fills it in after each turn.
-		p.mu.Lock()
-		if p.streamOnly == nil {
-			p.streamOnly = map[string]time.Time{}
-		}
-		p.streamOnly[a.Key] = p.now()
-		p.mu.Unlock()
+		p.refuse(a.Key)
 		p.Store.Set(a.Key, Limits{CheckedAt: now, Unavailable: &Unavailable{Reason: ReasonStreamOnly, Message: claudeStreamOnly}})
 		return
 	}
@@ -245,6 +254,16 @@ func (p *Poller) backOff(key string, err error) {
 	}
 	b.until = p.now().Add(wait)
 	p.backoff[key] = b
+}
+
+// refuse marks key as refused: not asked again for streamOnlyFor.
+func (p *Poller) refuse(key string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.streamOnly == nil {
+		p.streamOnly = map[string]time.Time{}
+	}
+	p.streamOnly[key] = p.now()
 }
 
 func (p *Poller) refusedRecently(key string) bool {
