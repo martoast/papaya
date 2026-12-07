@@ -101,6 +101,8 @@ type voiceCall struct {
 	// confirmed is when the backend last told the voice model something was
 	// done (sent to the Conductor, its answer), unix ms.
 	confirmed atomic.Int64
+	// corrected is when the voice model was last told to correct a claim.
+	corrected atomic.Int64
 	// states are the agents' states at the call's last look; focus is the
 	// chat the device had open (chat_voice_jarvis.go).
 	states map[string]string
@@ -243,7 +245,7 @@ const voiceOpening = "Greet the person now, in one or two short sentences, as th
 // the backend can confirm.
 var voiceChecks = []voice.Check{{
 	Name:         voiceClaimCheck,
-	Instructions: "Does the assistant's latest speech claim that a task was done: that something was sent, started, stopped, changed, fixed or finished?",
+	Instructions: "Does the assistant's latest speech claim that it, or the backend, has just carried out something the person asked for: sent a message, or started, stopped or changed work? Reporting what the person's agents are doing or have done (their status, such as 'the builder finished' or 'Neon is waiting on you') does not count.",
 }}
 
 const (
@@ -254,6 +256,9 @@ const (
 	// voiceConfirmFor is how long a backend confirmation covers what the
 	// voice model then says.
 	voiceConfirmFor = 2 * time.Minute
+	// voiceCorrectEvery: at most one correction in this long (one claim is
+	// several transcript deltas, each checked).
+	voiceCorrectEvery = 30 * time.Second
 )
 
 // voiceCorrection is the directive given when the voice model claims a done
@@ -583,7 +588,9 @@ loop:
 				// The voice model claimed something was done: only the
 				// backend can say so. Unconfirmed lately, it corrects itself.
 				if ev.Check == voiceClaimCheck && ev.Probability >= voiceClaimAt &&
-					time.Since(time.UnixMilli(vc.confirmed.Load())) > voiceConfirmFor {
+					time.Since(time.UnixMilli(vc.confirmed.Load())) > voiceConfirmFor &&
+					time.Since(time.UnixMilli(vc.corrected.Load())) > voiceCorrectEvery {
+					vc.corrected.Store(time.Now().UnixMilli())
 					log.Printf("voice: call %s: an unconfirmed claim was corrected", vc.id)
 					s.voiceHandoff(vc, func(ctx context.Context) error { return vc.call.Instruct(ctx, voiceCorrection) })
 				}

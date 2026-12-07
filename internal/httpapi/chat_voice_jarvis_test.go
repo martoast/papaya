@@ -17,6 +17,15 @@ func fastVoice(t *testing.T) {
 	t.Cleanup(func() { httpapi.SetVoiceTiming(time.Second, 5*time.Second) })
 }
 
+func instructedWith(c *fakeCall, part string) bool {
+	for _, k := range c.instructions() {
+		if strings.Contains(k, part) {
+			return true
+		}
+	}
+	return false
+}
+
 func knownWith(c *fakeCall, part string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -49,7 +58,7 @@ func TestVoiceSpeaksUpKnowsTheScreenAndBriefs(t *testing.T) {
 	// The builder starts: told.
 	ack := w.do(map[string]any{"type": agent.CmdMessageSend, "threadId": builder.ID, "text": "HOLD and build"})
 	require.True(t, ack.OK, "%s", ack.raw)
-	require.Eventually(t, func() bool { return spokenWith(call, "builder started working") }, 5*time.Second, 10*time.Millisecond, "%v", call.spoken())
+	require.Eventually(t, func() bool { return instructedWith(call, "builder started working") }, 5*time.Second, 10*time.Millisecond, "%v", call.instructions())
 
 	// The person opens the builder's chat: known.
 	w.send(map[string]any{"type": agent.CmdThreadSubscribe, "threadId": builder.ID})
@@ -58,7 +67,7 @@ func TestVoiceSpeaksUpKnowsTheScreenAndBriefs(t *testing.T) {
 	// The builder finishes (stopped): told.
 	ack = w.do(map[string]any{"type": agent.CmdRunInterrupt, "threadId": builder.ID})
 	require.True(t, ack.OK, "%s", ack.raw)
-	require.Eventually(t, func() bool { return spokenWith(call, "builder finished") }, 5*time.Second, 10*time.Millisecond, "%v", call.spoken())
+	require.Eventually(t, func() bool { return instructedWith(call, "builder finished") }, 5*time.Second, 10*time.Millisecond, "%v", call.instructions())
 
 	// Hang up; the builder works again; the next call opens with that.
 	code, _, _ = f.call(rootPhone, "DELETE", "/api/chat/voice/"+callID, nil, phone)

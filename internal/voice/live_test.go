@@ -219,3 +219,25 @@ func TestChecksAndInstructions(t *testing.T) {
 		t.Fatalf("%v", last)
 	}
 }
+
+// A provider error says its code, the field it names and which of our
+// events it was about; never its message.
+func TestProviderErrorNamesTheField(t *testing.T) {
+	f := &fakeConn{in: make(chan string, 8)}
+	c := newLiveCall("live_x", f)
+	_ = c.Say(context.Background(), "", "hello")
+	f.mu.Lock()
+	id := f.sent[0]["event_id"].(string)
+	f.mu.Unlock()
+	f.in <- `{"type":"error","error":{"type":"invalid_request_error","code":"invalid_value","param":"delegation_id","event_id":"` + id + `","message":"secret value sk-abc in here"}}`
+	f.in <- `{"type":"session.closed","reason":"close_requested"}`
+	var errs []string
+	for _, e := range collect(t, c) {
+		if e.Kind == EventError {
+			errs = append(errs, e.Text)
+		}
+	}
+	if len(errs) != 1 || errs[0] != "invalid_value param=delegation_id on=session.commentary.append" {
+		t.Fatalf("%q", errs)
+	}
+}

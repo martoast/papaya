@@ -188,7 +188,11 @@ func (s *Server) voiceWatch(vc *voiceCall) {
 		vc.mu.Unlock()
 		if old != nil {
 			if ch := voiceChanges(old, cur); len(ch) > 0 {
-				s.voiceSay(vc, "", "Tell the person now, briefly: "+strings.Join(ch, "; ")+".")
+				// A directive, not commentary: commentary answers a
+				// delegation, and none asked for this.
+				s.voiceHandoff(vc, func(ctx context.Context) error {
+					return vc.call.Instruct(ctx, "Tell the person now, briefly, at the next natural pause: "+strings.Join(ch, "; ")+".")
+				})
 			}
 		}
 	}

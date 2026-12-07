@@ -39,7 +39,12 @@ func TestVoiceCallFollowsTheGPTLiveTraining(t *testing.T) {
 	// An unconfirmed claim is corrected; an unlikely one is not.
 	call.events <- voice.Event{Kind: voice.EventCheck, Check: "claims_done", Probability: 0.4}
 	call.events <- voice.Event{Kind: voice.EventCheck, Check: "claims_done", Probability: 0.93}
+	// One claim arrives as several checked deltas: corrected once.
+	call.events <- voice.Event{Kind: voice.EventCheck, Check: "claims_done", Probability: 0.95}
+	call.events <- voice.Event{Kind: voice.EventCheck, Check: "claims_done", Probability: 0.96}
 	require.Eventually(t, func() bool { return len(call.instructions()) == 1 }, 5*time.Second, 10*time.Millisecond)
+	time.Sleep(100 * time.Millisecond)
+	require.Len(t, call.instructions(), 1, "corrected more than once for one claim")
 	require.Contains(t, call.instructions()[0], "has not confirmed it")
 
 	// A request with the call so far.

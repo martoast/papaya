@@ -245,12 +245,16 @@ type liveCall struct {
 	events chan Event
 
 	// The reader's state.
-	who      string          // who spoke last
-	utter    strings.Builder // the current utterance
-	asked    strings.Builder // the caller's words since the last delegation
-	turns    []string        // the call's last turns, for delegations
-	ended    bool
-	closeOne sync.Once
+	who   string          // who spoke last
+	utter strings.Builder // the current utterance
+	asked strings.Builder // the caller's words since the last delegation
+	turns []string        // the call's last turns, for delegations
+
+	sentMu    sync.Mutex
+	sent      map[string]string // event id -> its type (the last 64)
+	sentOrder []string
+	ended     bool
+	closeOne  sync.Once
 }
 
 func newLiveCall(id string, conn wsConn) *liveCall {
@@ -295,7 +299,31 @@ func (c *liveCall) appendEvent(kind, delegation, text string) error {
 	if delegation != "" {
 		d = delegation
 	}
-	return c.send(map[string]any{"type": kind, "event_id": eventID(), "delegation_id": d, "content": clip(text, maxAppend)})
+	id := eventID()
+	c.noteSent(id, kind)
+	return c.send(map[string]any{"type": kind, "event_id": id, "delegation_id": d, "content": clip(text, maxAppend)})
+}
+
+// noteSent remembers what kind of event an id was (the last 64), so a
+// provider error about one can say which.
+func (c *liveCall) noteSent(id, kind string) {
+	c.sentMu.Lock()
+	defer c.sentMu.Unlock()
+	if c.sent == nil {
+		c.sent = map[string]string{}
+	}
+	c.sent[id] = kind
+	c.sentOrder = append(c.sentOrder, id)
+	if len(c.sentOrder) > 64 {
+		delete(c.sent, c.sentOrder[0])
+		c.sentOrder = c.sentOrder[1:]
+	}
+}
+
+func (c *liveCall) sentKind(id string) string {
+	c.sentMu.Lock()
+	defer c.sentMu.Unlock()
+	return c.sent[id]
 }
 
 func (c *liveCall) Say(_ context.Context, delegation, text string) error {
@@ -419,6 +447,8 @@ func (c *liveCall) read() {
 			Error struct {
 				Message string `json:"message"`
 				Code    string `json:"code"`
+				Param   string `json:"param"`
+				EventID string `json:"event_id"`
 			} `json:"error"`
 		}
 		if json.Unmarshal(msg, &m) != nil {
@@ -450,7 +480,16 @@ func (c *liveCall) read() {
 		case "session.usage.updated":
 			c.emit(Event{Kind: EventState, Seconds: m.Usage.Seconds})
 		case "error":
-			c.emit(Event{Kind: EventError, Text: or(safeCode(m.Error.Code), "provider error")})
+			// The code, the field it names and which of our events it was
+			// about: names only, never the message (it can quote values).
+			text := or(safeCode(m.Error.Code), "provider error")
+			if p := safeCode(m.Error.Param); p != "" {
+				text += " param=" + p
+			}
+			if kind := c.sentKind(m.Error.EventID); kind != "" {
+				text += " on=" + kind
+			}
+			c.emit(Event{Kind: EventError, Text: text})
 		case "session.closed":
 			c.finish()
 			c.ended = true
