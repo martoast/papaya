@@ -16,6 +16,12 @@ const RESUME_AFTER_MS = 1500 // after a call, before listening again
 export function createWakeMode({ voice, call, listener, storage = globalThis.localStorage, onChange = () => {}, onError = () => {}, chime = () => {}, setTimeoutFn = setTimeout }) {
   let on = false
   let resumeTimer = null
+  const subs = new Set()
+  const notify = () => {
+    onChange()
+    for (const fn of subs) fn(snapshot())
+  }
+  const snapshot = () => ({ on, state: on ? listener.state() : 'off' })
   try {
     on = storage?.getItem(WAKE_KEY) === '1'
   } catch {
@@ -34,21 +40,29 @@ export function createWakeMode({ voice, call, listener, storage = globalThis.loc
     listener.start().catch((err) => {
       on = false
       save()
-      onChange()
+      notify()
       onError(err?.name === 'NotAllowedError' ? 'Wake word needs the microphone: allow it for Papaya and turn it on again.' : 'The wake word could not start on this device.')
     })
 
   listener.onWake = () => {
     if (!on || voice.getState().active) return
     chime()
-    call({ idleMs: WAKE_IDLE_MS })
+    call({ idleMs: WAKE_IDLE_MS, woken: true })
+    notify()
   }
 
   voice.subscribe((s) => {
     if (!on) return
     clearTimeout(resumeTimer)
-    if (s.active) listener.pause()
-    else resumeTimer = setTimeoutFn(() => listener.resume(), RESUME_AFTER_MS)
+    if (s.active) {
+      listener.pause()
+      notify()
+    } else {
+      resumeTimer = setTimeoutFn(() => {
+        listener.resume()
+        notify()
+      }, RESUME_AFTER_MS)
+    }
   })
 
   if (on) begin()
@@ -56,12 +70,18 @@ export function createWakeMode({ voice, call, listener, storage = globalThis.loc
   return {
     isOn: () => on,
     state: () => (on ? listener.state() : 'off'),
+    snapshot,
+    notify,
+    subscribe(fn) {
+      subs.add(fn)
+      return () => subs.delete(fn)
+    },
     toggle() {
       on = !on
       save()
       if (on) begin()
       else listener.stop()
-      onChange()
+      notify()
     },
   }
 }

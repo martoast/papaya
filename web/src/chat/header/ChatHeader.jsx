@@ -14,7 +14,7 @@ import { displayMachine, machineMonogram, phoneSubtitle } from './header.js'
 import { threadMachineName } from '../machineName.js'
 import { connectionState } from './connectionState.js'
 import { useDelayed } from '../timeline/bits.jsx'
-import { PhoneIcon } from '../conductor/CallBar.jsx'
+import { PresenceIcon } from '../conductor/CallBar.jsx'
 import { isConductor } from '../conductor/conductor.js'
 
 const selectThread = (store, threadId) => store.selectThread(threadId)
@@ -283,11 +283,11 @@ export function ChatHeader({
               type="button"
               class="chat-head-call-btn"
               data-active={callActive ? 'true' : undefined}
-              aria-label={callActive ? 'Hang up Conductor call' : 'Call Conductor'}
+              aria-label={callActive ? 'End voice session' : 'Talk to Conductor'}
               onClick={() => (callActive ? conductorCall.onHangUp?.() : conductorCall.onCall?.())}
             >
-              <PhoneIcon size={14} />
-              <span>{callActive ? 'End' : 'Call'}</span>
+              <PresenceIcon size={14} />
+              <span>{callActive ? 'Done' : 'Talk'}</span>
             </button>
           ) : null}
           {terminal ? (

@@ -1,5 +1,6 @@
-/* Conductor call screen (full-screen phone call), its minimised pill,
-   approval/notice banners, and pinned Conductor row styling. */
+/* Conductor ambient presence: full presence overlay (orb, waveform, captions,
+   activity line, quiet controls), minimised ambient strip, wake-mode standby
+   indicator, approval/notice banners, and pinned Conductor card. */
 
 .cond-dock {
   position: relative;
@@ -7,11 +8,11 @@
   display: flex;
   flex-direction: column;
   gap: 0.35rem;
-  padding: 0.5rem 0.75rem;
-  background: color-mix(in srgb, var(--color-bg, #111216) 92%, #1d2230);
-  border-bottom: 1px solid color-mix(in srgb, var(--color-text-hi, #f2f2f7) 12%, transparent);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  padding: 0.45rem 0.75rem;
+  background: color-mix(in srgb, var(--color-bg, #0d1017) 92%, #182032);
+  border-bottom: 1px solid color-mix(in srgb, var(--color-text-hi, #f2f2f7) 10%, transparent);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
 }
 
 .cond-btn {
@@ -43,7 +44,7 @@
   flex-direction: column;
   gap: 0.5rem;
   padding: 0.5rem 0.65rem;
-  border-radius: 0.5rem;
+  border-radius: 0.65rem;
   border: 1px solid color-mix(in srgb, var(--color-state-err, #f85149) 45%, transparent);
   background: color-mix(in srgb, var(--color-state-err, #f85149) 12%, transparent);
   font-size: 13px;
@@ -70,20 +71,20 @@
   justify-content: space-between;
   gap: 0.5rem;
   padding: 0.45rem 0.65rem;
-  border-radius: 0.5rem;
-  border: 1px solid color-mix(in srgb, var(--color-ansi-blue, #58a6ff) 35%, transparent);
-  background: color-mix(in srgb, var(--color-ansi-blue, #58a6ff) 12%, transparent);
+  border-radius: 0.65rem;
+  border: 1px solid color-mix(in srgb, var(--color-ansi-blue, #58a6ff) 32%, transparent);
+  background: color-mix(in srgb, var(--color-ansi-blue, #58a6ff) 11%, transparent);
   font-size: 13px;
   color: var(--color-text-hi, #f2f2f7);
 }
 .cond-banner-approval,
 .cond-banner[data-kind='waiting'] {
-  border-color: color-mix(in srgb, var(--color-state-warn, #d29922) 55%, transparent);
-  background: color-mix(in srgb, var(--color-state-warn, #d29922) 15%, transparent);
+  border-color: color-mix(in srgb, var(--color-state-warn, #d29922) 50%, transparent);
+  background: color-mix(in srgb, var(--color-state-warn, #d29922) 14%, transparent);
 }
 .cond-banner[data-kind='failed'] {
-  border-color: color-mix(in srgb, var(--color-state-err, #f85149) 55%, transparent);
-  background: color-mix(in srgb, var(--color-state-err, #f85149) 15%, transparent);
+  border-color: color-mix(in srgb, var(--color-state-err, #f85149) 50%, transparent);
+  background: color-mix(in srgb, var(--color-state-err, #f85149) 14%, transparent);
 }
 .cond-banner-actions {
   display: inline-flex;
@@ -91,33 +92,47 @@
   gap: 0.375rem;
 }
 .cond-banner-open {
-  border-color: color-mix(in srgb, var(--color-text-hi, #f2f2f7) 25%, transparent);
+  border-color: color-mix(in srgb, var(--color-text-hi, #f2f2f7) 24%, transparent);
   font-weight: 600;
 }
 
-/* Pinned Conductor row (sidebar + phone home) */
+/* ---- Pinned Conductor presence card (sidebar + phone home) ---- */
 .cond-pin {
   display: flex;
-  align-items: center;
-  gap: 0.375rem;
-  margin: 0.35rem 0.5rem 0.5rem;
-  padding: 0.3rem 0.45rem;
-  border-radius: 0.75rem;
-  border: 1px solid color-mix(in srgb, var(--color-ansi-blue, #58a6ff) 28%, transparent);
-  background: color-mix(in srgb, var(--color-ansi-blue, #58a6ff) 9%, transparent);
+  flex-direction: column;
+  gap: 0.4rem;
+  margin: 0.35rem 0.5rem 0.55rem;
+  padding: 0.5rem 0.55rem;
+  border-radius: 0.85rem;
+  border: 1px solid color-mix(in srgb, #38bdf8 22%, var(--color-text-hi, #f2f2f7) 8%);
+  background: linear-gradient(
+    145deg,
+    color-mix(in srgb, #38bdf8 10%, transparent) 0%,
+    color-mix(in srgb, #818cf8 6%, transparent) 100%
+  );
+  transition: border-color 0.2s ease, background 0.2s ease;
 }
 .cond-pin[data-selected='true'] {
-  border-color: color-mix(in srgb, var(--color-ansi-blue, #58a6ff) 55%, transparent);
-  background: color-mix(in srgb, var(--color-ansi-blue, #58a6ff) 16%, transparent);
+  border-color: color-mix(in srgb, #38bdf8 48%, transparent);
+  background: linear-gradient(
+    145deg,
+    color-mix(in srgb, #38bdf8 15%, transparent) 0%,
+    color-mix(in srgb, #818cf8 10%, transparent) 100%
+  );
+}
+.cond-pin[data-listening='true'] {
+  border-color: color-mix(in srgb, #2dd4bf 42%, transparent);
+}
+.cond-pin[data-active='true'] {
+  border-color: color-mix(in srgb, #38bdf8 58%, transparent);
 }
 .cond-pin-open {
-  flex: 1;
-  min-width: 0;
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 0.1rem;
-  padding: 0.25rem 0.35rem;
+  align-items: center;
+  gap: 0.55rem;
+  width: 100%;
+  min-width: 0;
+  padding: 0.15rem 0.2rem;
   border: 0;
   border-radius: 0.5rem;
   background: none;
@@ -126,64 +141,91 @@
   text-align: left;
   cursor: pointer;
 }
+.cond-pin-open:focus-visible {
+  outline: 2px solid var(--color-ansi-blue, #58a6ff);
+  outline-offset: 2px;
+}
+.cond-pin-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.08rem;
+}
 .cond-pin-title {
   font-weight: 600;
   font-size: 13.5px;
+  line-height: 1.25;
 }
 .cond-pin-sub {
   font-size: 12px;
+  line-height: 1.3;
   color: var(--color-text-lo, #9a9aa6);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   max-width: 100%;
 }
+.cond-pin-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
 .cond-call-pill {
   display: inline-flex;
   align-items: center;
-  gap: 0.3rem;
+  justify-content: center;
+  gap: 0.35rem;
   min-height: 32px;
-  padding: 0.25rem 0.65rem;
-  border: 1px solid color-mix(in srgb, var(--color-state-ok, #3fb950) 50%, transparent);
+  padding: 0.25rem 0.7rem;
+  border: 1px solid color-mix(in srgb, #38bdf8 44%, transparent);
   border-radius: 9999px;
-  background: color-mix(in srgb, var(--color-state-ok, #3fb950) 18%, transparent);
+  background: color-mix(in srgb, #38bdf8 16%, transparent);
   color: var(--color-text-hi, #f2f2f7);
   font: inherit;
   font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
   flex-shrink: 0;
+  transition: background 0.18s ease, border-color 0.18s ease;
 }
 .cond-call-pill:hover {
-  background: color-mix(in srgb, var(--color-state-ok, #3fb950) 28%, transparent);
+  background: color-mix(in srgb, #38bdf8 26%, transparent);
 }
 .cond-call-pill[data-active='true'] {
-  border-color: color-mix(in srgb, var(--color-state-err, #f85149) 55%, transparent);
-  background: color-mix(in srgb, var(--color-state-err, #f85149) 22%, transparent);
+  border-color: color-mix(in srgb, var(--color-text-hi, #f2f2f7) 26%, transparent);
+  background: color-mix(in srgb, var(--color-text-hi, #f2f2f7) 12%, transparent);
+}
+.cond-call-pill:focus-visible,
+.cond-wake-pill:focus-visible,
+.chat-head-call-btn:focus-visible {
+  outline: 2px solid var(--color-ansi-blue, #58a6ff);
+  outline-offset: 2px;
 }
 
-/* Header Call button for Conductor thread */
+/* Header Talk button for Conductor thread */
 .chat-head-call-btn {
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;
   min-height: 32px;
-  padding: 0.25rem 0.65rem;
-  border: 1px solid color-mix(in srgb, var(--color-state-ok, #3fb950) 50%, transparent);
+  padding: 0.25rem 0.7rem;
+  border: 1px solid color-mix(in srgb, #38bdf8 44%, transparent);
   border-radius: 9999px;
-  background: color-mix(in srgb, var(--color-state-ok, #3fb950) 18%, transparent);
+  background: color-mix(in srgb, #38bdf8 16%, transparent);
   color: var(--color-text-hi, #f2f2f7);
   font: inherit;
   font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
+  transition: background 0.18s ease, border-color 0.18s ease;
 }
 .chat-head-call-btn:hover {
-  background: color-mix(in srgb, var(--color-state-ok, #3fb950) 28%, transparent);
+  background: color-mix(in srgb, #38bdf8 26%, transparent);
 }
 .chat-head-call-btn[data-active='true'] {
-  border-color: color-mix(in srgb, var(--color-state-err, #f85149) 55%, transparent);
-  background: color-mix(in srgb, var(--color-state-err, #f85149) 22%, transparent);
+  border-color: color-mix(in srgb, var(--color-text-hi, #f2f2f7) 28%, transparent);
+  background: color-mix(in srgb, var(--color-text-hi, #f2f2f7) 12%, transparent);
 }
 
 /* Timeline voice origin pill + voice_call divider */
@@ -206,18 +248,175 @@
   gap: 0.4rem;
 }
 
-@media (pointer: coarse) {
-  .cond-btn,
-  .cond-call-pill,
-  .cond-pin-open,
-  .chat-head-call-btn {
-    min-height: 44px;
-    min-width: 44px;
-  }
+/* ---- Wake mode ("Hey Jarvis") pill & standby strip ---- */
+.cond-wake-pill {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.38rem;
+  min-height: 32px;
+  padding: 0.25rem 0.65rem;
+  border: 1px solid color-mix(in srgb, var(--color-text-hi, #f2f2f7) 14%, transparent);
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--color-text-hi, #f2f2f7) 4%, transparent);
+  color: var(--color-text-lo, #9a9aa6);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.18s ease, border-color 0.18s ease, background 0.18s ease;
+}
+.cond-wake-pill:hover {
+  color: var(--color-text-hi, #f2f2f7);
+  background: color-mix(in srgb, var(--color-text-hi, #f2f2f7) 9%, transparent);
+}
+.cond-wake-pill[aria-pressed='true'] {
+  color: var(--color-text-hi, #f2f2f7);
+  border-color: color-mix(in srgb, #2dd4bf 50%, transparent);
+  background: color-mix(in srgb, #2dd4bf 14%, transparent);
+}
+.cond-wake-pill[data-state='error'] {
+  border-color: color-mix(in srgb, var(--color-state-err, #f85149) 50%, transparent);
+}
+.cond-wake-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--color-text-lo, #9a9aa6);
+  box-shadow: 0 0 0 0 rgba(45, 212, 191, 0);
+}
+.cond-wake-pill[aria-pressed='true'][data-state='listening'] .cond-wake-dot,
+.wake-strip[data-state='listening'] .cond-wake-dot {
+  background: #2dd4bf;
+  box-shadow: 0 0 8px rgba(45, 212, 191, 0.55);
+  animation: cond-wake-pulse 2.2s ease-in-out infinite;
+}
+.cond-wake-pill[data-state='loading'] .cond-wake-dot,
+.cond-wake-pill[data-state='paused'] .cond-wake-dot,
+.wake-strip[data-state='loading'] .cond-wake-dot,
+.wake-strip[data-state='paused'] .cond-wake-dot {
+  background: var(--color-state-warn, #d29922);
+}
+.cond-wake-pill[data-state='error'] .cond-wake-dot,
+.wake-strip[data-state='error'] .cond-wake-dot {
+  background: var(--color-state-err, #f85149);
 }
 
-/* The call screen: a plain phone call (Alex, 2026-12-06). */
+/* Page-level ambient standby strip (visible when wake mode is ON, even if sidebar collapsed) */
+.wake-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  min-height: 34px;
+  padding: 0.25rem 0.45rem 0.25rem 0.7rem;
+  border-radius: 9999px;
+  border: 1px solid color-mix(in srgb, #2dd4bf 28%, transparent);
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, #2dd4bf 11%, #0d131d) 0%,
+    color-mix(in srgb, #38bdf8 7%, #0d131d) 100%
+  );
+  color: var(--color-text-hi, #f2f2f7);
+  font-size: 12.5px;
+}
+.wake-strip-ident {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+.wake-strip-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: color-mix(in srgb, var(--color-text-hi, #f2f2f7) 90%, transparent);
+}
+.wake-strip-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  flex-shrink: 0;
+}
+.wake-strip-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  min-height: 26px;
+  padding: 0.15rem 0.6rem;
+  border: 1px solid color-mix(in srgb, var(--color-text-hi, #f2f2f7) 18%, transparent);
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--color-text-hi, #f2f2f7) 8%, transparent);
+  color: var(--color-text-hi, #f2f2f7);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.wake-strip-btn:hover {
+  background: color-mix(in srgb, var(--color-text-hi, #f2f2f7) 15%, transparent);
+}
+.wake-strip-off {
+  color: var(--color-text-lo, #9a9aa6);
+  border-color: transparent;
+  background: transparent;
+}
+.wake-strip-off:hover {
+  color: var(--color-text-hi, #f2f2f7);
+}
+
+/* Miniature live presence dot (reused in sidebar, full header, minimised strip) */
+.presence-dot {
+  --dot-c: #38bdf8;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--dot-c);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--dot-c) 65%, transparent);
+  transition: background 0.3s ease, box-shadow 0.3s ease;
+}
+.presence-dot[data-state='idle'] {
+  --dot-c: #64748b;
+  box-shadow: none;
+  opacity: 0.55;
+}
+.presence-dot[data-state='standby'] {
+  --dot-c: #2dd4bf;
+  animation: cond-wake-pulse 2.2s ease-in-out infinite;
+}
+.presence-dot[data-state='waking'] {
+  --dot-c: #67e8f9;
+  animation: presence-dot-breathe 1.1s ease-in-out infinite;
+}
+.presence-dot[data-state='listening'] {
+  --dot-c: #38bdf8;
+  animation: presence-dot-breathe 2.6s ease-in-out infinite;
+}
+.presence-dot[data-state='thinking'] {
+  --dot-c: #818cf8;
+  animation: presence-dot-breathe 1.2s ease-in-out infinite;
+}
+.presence-dot[data-state='speaking'] {
+  --dot-c: #f59e0b;
+  animation: presence-dot-breathe 0.95s ease-in-out infinite;
+}
+.presence-dot[data-state='muted'],
+.presence-dot[data-state='paused'] {
+  --dot-c: #94a3b8;
+  box-shadow: none;
+}
+
+/* ---- Full Ambient Presence Overlay ---- */
 .call-screen {
+  --p-primary: #38bdf8;
+  --p-secondary: #2dd4bf;
+  --p-glow: rgba(56, 189, 248, 0.24);
+  --p-ring: rgba(125, 211, 252, 0.26);
   position: fixed;
   inset: 0;
   z-index: 1000;
@@ -225,125 +424,517 @@
   flex-direction: column;
   align-items: center;
   justify-content: space-between;
-  padding: max(3.5rem, env(safe-area-inset-top)) 1.5rem max(3rem, calc(env(safe-area-inset-bottom) + 2rem));
-  color: #fff;
-  background: linear-gradient(180deg, #4a5868 0%, #2f3a47 45%, #1b222b 100%);
-  animation: call-in 0.22s ease-out;
-}
-@keyframes call-in {
-  from { opacity: 0; transform: scale(1.02); }
-  to { opacity: 1; transform: none; }
-}
-.call-min {
-  position: absolute;
-  top: max(1rem, env(safe-area-inset-top));
-  right: 1rem;
-  width: 2.5rem;
-  height: 2.5rem;
-  display: grid;
-  place-items: center;
-  border: 0;
-  border-radius: 50%;
-  color: #fff;
-  background: rgba(255, 255, 255, 0.14);
-  cursor: pointer;
-}
-.call-min:hover { background: rgba(255, 255, 255, 0.22); }
-.call-who {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 0.6rem;
-  margin-top: 2vh;
-  text-align: center;
-}
-.call-avatar {
-  width: 6.5rem;
-  height: 6.5rem;
-  display: grid;
-  place-items: center;
-  border-radius: 50%;
-  font-size: 2.4rem;
-  font-weight: 500;
-  letter-spacing: 0.02em;
-  color: #fff;
-  background: linear-gradient(180deg, #a3acb9, #6c7685);
-  box-shadow: 0 0 0 0 rgba(255, 255, 255, 0.35);
-  transition: box-shadow 0.3s ease;
-}
-.call-avatar[data-speaking='true'] { animation: call-pulse 1.4s ease-out infinite; }
-@keyframes call-pulse {
-  0% { box-shadow: 0 0 0 0 rgba(255, 255, 255, 0.35); }
-  100% { box-shadow: 0 0 0 1.4rem rgba(255, 255, 255, 0); }
-}
-.call-name {
-  margin: 0.4rem 0 0;
-  font-size: 2rem;
-  font-weight: 400;
-  line-height: 1.15;
-  max-width: 80vw;
+  padding: max(1rem, env(safe-area-inset-top)) clamp(1rem, 4vw, 2rem) max(1.5rem, calc(env(safe-area-inset-bottom) + 1.25rem));
+  color: #f4f7fb;
+  background:
+    radial-gradient(circle at 50% 38%, var(--p-glow) 0%, rgba(10, 14, 24, 0.94) 56%, rgba(6, 9, 15, 0.98) 100%);
+  backdrop-filter: blur(28px) saturate(1.25);
+  -webkit-backdrop-filter: blur(28px) saturate(1.25);
+  animation: presence-enter 0.28s cubic-bezier(0.22, 1, 0.36, 1);
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
-.call-status {
-  margin: 0;
-  font-size: 1.15rem;
-  font-variant-numeric: tabular-nums;
-  color: rgba(255, 255, 255, 0.72);
+.call-screen[data-state='waking'],
+.call-screen[data-state='connecting'] {
+  --p-primary: #67e8f9;
+  --p-secondary: #fbbf24;
+  --p-glow: rgba(103, 232, 249, 0.26);
+  --p-ring: rgba(103, 232, 249, 0.34);
 }
-.call-controls {
-  display: flex;
-  justify-content: center;
-  gap: clamp(1.75rem, 9vw, 3.25rem);
-  width: 100%;
+.call-screen[data-state='listening'] {
+  --p-primary: #38bdf8;
+  --p-secondary: #2dd4bf;
+  --p-glow: rgba(56, 189, 248, 0.22);
+  --p-ring: rgba(56, 189, 248, 0.28);
 }
-.call-ctl {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 0.5rem;
-  width: 4.75rem;
+.call-screen[data-state='thinking'] {
+  --p-primary: #818cf8;
+  --p-secondary: #38bdf8;
+  --p-glow: rgba(129, 140, 248, 0.26);
+  --p-ring: rgba(165, 180, 252, 0.32);
 }
-.call-btn {
-  width: 4.5rem;
-  height: 4.5rem;
-  display: grid;
-  place-items: center;
-  border: 0;
-  border-radius: 50%;
-  color: #fff;
-  background: rgba(255, 255, 255, 0.18);
-  -webkit-backdrop-filter: blur(20px);
-  backdrop-filter: blur(20px);
-  cursor: pointer;
-  transition: background 0.15s ease, transform 0.1s ease;
+.call-screen[data-state='speaking'] {
+  --p-primary: #38bdf8;
+  --p-secondary: #f59e0b;
+  --p-glow: rgba(245, 158, 11, 0.22);
+  --p-ring: rgba(251, 191, 36, 0.32);
 }
-.call-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.26); }
-.call-btn:active:not(:disabled) { transform: scale(0.95); }
-.call-btn:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
-.call-btn:disabled { cursor: default; }
-.call-btn[data-on='true'] { color: #1b222b; background: #fff; }
-.call-end { background: #ff3b30; }
-.call-end:hover:not(:disabled) { background: #ff5147; }
-.call-ctl-label {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 0.8rem;
-  color: rgba(255, 255, 255, 0.85);
+.call-screen[data-state='muted'],
+.call-screen[data-state='paused'] {
+  --p-primary: #64748b;
+  --p-secondary: #475569;
+  --p-glow: rgba(100, 116, 139, 0.14);
+  --p-ring: rgba(148, 163, 184, 0.2);
 }
 
-/* Minimised: a green pill at the top of the page. */
+@keyframes presence-enter {
+  from {
+    opacity: 0;
+    transform: scale(1.015);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.presence-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  width: 100%;
+  max-width: 44rem;
+  min-height: 44px;
+  flex-shrink: 0;
+}
+.presence-ident {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  min-width: 0;
+}
+.call-name {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: rgba(244, 247, 251, 0.9);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.presence-badge {
+  padding: 0.14rem 0.5rem;
+  border-radius: 9999px;
+  border: 1px solid rgba(103, 232, 249, 0.32);
+  background: rgba(103, 232, 249, 0.12);
+  color: #a5f3fc;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  flex-shrink: 0;
+}
+.presence-top-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-shrink: 0;
+}
+.presence-ghost-btn,
+.call-min {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  min-height: 40px;
+  padding: 0.35rem 0.8rem;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.07);
+  color: rgba(244, 247, 251, 0.88);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.18s ease, border-color 0.18s ease;
+}
+.presence-ghost-btn:hover,
+.call-min:hover {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.22);
+}
+.presence-ghost-btn:focus-visible,
+.call-min:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+/* Center stage: orb, state label, activity pill, live captions */
+.presence-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  max-width: 38rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1rem;
+  padding: 0.75rem 0;
+}
+
+/* ---- The Luminous Presence Orb ---- */
+.presence-orb {
+  --voice-level: 0;
+  position: relative;
+  width: clamp(136px, 24vw, 176px);
+  height: clamp(136px, 24vw, 176px);
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+.presence-aura {
+  position: absolute;
+  inset: -26%;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle,
+    color-mix(in srgb, var(--p-primary) 42%, transparent) 0%,
+    color-mix(in srgb, var(--p-secondary) 18%, transparent) 44%,
+    transparent 72%
+  );
+  opacity: calc(0.65 + var(--voice-level) * 0.35);
+  transform: scale(calc(1 + var(--voice-level) * 0.18));
+  transition: transform 90ms linear, opacity 180ms ease;
+  animation: orb-breathe 3.6s ease-in-out infinite;
+}
+.presence-orb[data-state='speaking'] .presence-aura {
+  animation: orb-speak-aura 1.6s ease-in-out infinite;
+}
+.presence-orb[data-state='thinking'] .presence-aura {
+  animation: orb-breathe 2.1s ease-in-out infinite;
+}
+.presence-orb[data-state='muted'] .presence-aura,
+.presence-orb[data-state='paused'] .presence-aura {
+  animation: none;
+  opacity: 0.32;
+}
+
+.presence-ring {
+  position: absolute;
+  border-radius: 50%;
+  border: 1px solid var(--p-ring);
+  pointer-events: none;
+}
+.presence-ring-outer {
+  inset: -6%;
+  opacity: 0.55;
+  animation: ring-expand 3.6s ease-in-out infinite;
+}
+.presence-ring-inner {
+  inset: 5%;
+  opacity: 0.7;
+}
+.presence-orb[data-state='waking'] .presence-ring-outer,
+.presence-orb[data-state='connecting'] .presence-ring-outer {
+  animation: ring-wake 1.4s ease-out infinite;
+}
+.presence-orb[data-state='muted'] .presence-ring-outer,
+.presence-orb[data-state='paused'] .presence-ring-outer {
+  animation: none;
+  opacity: 0.25;
+}
+
+/* Orbital arc: focused intelligence cue during thinking / waking */
+.presence-orbit {
+  position: absolute;
+  inset: -2%;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  border-top-color: var(--p-primary);
+  border-right-color: color-mix(in srgb, var(--p-secondary) 55%, transparent);
+  opacity: 0;
+  transition: opacity 0.3s ease;
+}
+.presence-orb[data-state='thinking'] .presence-orbit,
+.presence-orb[data-state='waking'] .presence-orbit,
+.presence-orb[data-state='connecting'] .presence-orbit {
+  opacity: 0.92;
+  animation: orb-spin 1.8s linear infinite;
+}
+
+.presence-core {
+  position: relative;
+  width: 72%;
+  height: 72%;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background:
+    radial-gradient(circle at 32% 28%, rgba(255, 255, 255, 0.24) 0%, transparent 45%),
+    radial-gradient(
+      circle at 50% 60%,
+      color-mix(in srgb, var(--p-primary) 55%, #0c1424) 0%,
+      color-mix(in srgb, var(--p-secondary) 28%, #090e1a) 68%,
+      rgba(9, 13, 24, 0.95) 100%
+    );
+  border: 1px solid color-mix(in srgb, var(--p-primary) 42%, rgba(255, 255, 255, 0.2));
+  box-shadow:
+    inset 0 1px 16px rgba(255, 255, 255, 0.16),
+    0 12px 42px color-mix(in srgb, var(--p-primary) 26%, rgba(0, 0, 0, 0.55));
+  transform: scale(calc(1 + var(--voice-level) * 0.08));
+  transition: transform 90ms linear, border-color 0.3s ease, box-shadow 0.3s ease;
+}
+
+/* Harmonic 7-bar waveform inside the orb */
+.presence-wave {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 44%;
+}
+.presence-bar {
+  width: 3.5px;
+  height: 100%;
+  border-radius: 9999px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.96) 0%, color-mix(in srgb, var(--p-primary) 75%, #fff) 100%);
+  transform-origin: center;
+  transform: scaleY(0.24);
+  opacity: 0.78;
+  transition: opacity 0.25s ease;
+}
+.presence-orb[data-state='listening'] .presence-bar {
+  animation: wave-listen 2.4s ease-in-out infinite;
+  animation-delay: calc(var(--bar-i) * 120ms);
+}
+.presence-orb[data-state='thinking'] .presence-bar {
+  animation: wave-think 1.35s ease-in-out infinite;
+  animation-delay: calc(var(--bar-i) * 95ms);
+}
+.presence-orb[data-state='speaking'] .presence-bar {
+  opacity: 0.98;
+  animation: wave-speak 0.95s ease-in-out infinite;
+  animation-delay: calc(var(--bar-i) * 80ms);
+}
+.presence-orb[data-state='waking'] .presence-bar,
+.presence-orb[data-state='connecting'] .presence-bar {
+  animation: wave-think 1.2s ease-in-out infinite;
+  animation-delay: calc(var(--bar-i) * 70ms);
+}
+.presence-orb[data-state='muted'] .presence-bar,
+.presence-orb[data-state='paused'] .presence-bar {
+  animation: none;
+  transform: scaleY(0.16);
+  opacity: 0.35;
+}
+
+.call-status {
+  margin: 0;
+  font-size: 0.92rem;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: rgba(244, 247, 251, 0.68);
+}
+
+/* Single calm activity line ("Sent to the builder…", notice, approval) */
+.presence-activity {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  max-width: min(100%, 34rem);
+  padding: 0.4rem 0.85rem;
+  border-radius: 9999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.07);
+  color: rgba(244, 247, 251, 0.92);
+  font-size: 0.875rem;
+  line-height: 1.35;
+  animation: presence-fade 200ms ease-out;
+}
+.presence-activity[data-kind='working'] {
+  border-color: rgba(129, 140, 248, 0.38);
+  background: rgba(129, 140, 248, 0.14);
+}
+.presence-activity[data-kind='done'] {
+  border-color: rgba(52, 211, 153, 0.38);
+  background: rgba(52, 211, 153, 0.13);
+}
+.presence-activity[data-kind='waiting'] {
+  border-color: rgba(251, 191, 36, 0.44);
+  background: rgba(251, 191, 36, 0.14);
+}
+.presence-activity[data-kind='failed'] {
+  border-color: rgba(248, 113, 113, 0.44);
+  background: rgba(248, 113, 113, 0.14);
+}
+.presence-activity-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: #38bdf8;
+}
+.presence-activity[data-kind='working'] .presence-activity-dot {
+  background: #818cf8;
+  animation: cond-wake-pulse 1.2s ease-in-out infinite;
+}
+.presence-activity[data-kind='done'] .presence-activity-dot {
+  background: #34d399;
+}
+.presence-activity[data-kind='waiting'] .presence-activity-dot {
+  background: #fbbf24;
+}
+.presence-activity[data-kind='failed'] .presence-activity-dot {
+  background: #f87171;
+}
+.presence-activity-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.presence-activity-open {
+  margin-left: 0.25rem;
+  padding: 0.15rem 0.55rem;
+  min-height: 28px;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.presence-activity-open:hover {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+/* Live Captions Stage */
+.presence-captions {
+  width: 100%;
+  max-width: 34rem;
+  min-height: 4.5rem;
+  max-height: 30vh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.55rem;
+  padding: 0.25rem 0.5rem;
+  text-align: center;
+}
+.presence-caption {
+  margin: 0;
+  max-width: 100%;
+  font-size: 0.96rem;
+  line-height: 1.45;
+  color: rgba(244, 247, 251, 0.5);
+  overflow-wrap: anywhere;
+  animation: presence-fade 180ms ease-out;
+}
+.presence-caption[data-latest='true'] {
+  font-size: clamp(1.05rem, 2.6vw, 1.24rem);
+  line-height: 1.5;
+  color: rgba(244, 247, 251, 0.95);
+}
+.presence-caption[data-latest='true'][data-who='you'] {
+  font-size: clamp(0.98rem, 2.2vw, 1.1rem);
+  color: rgba(244, 247, 251, 0.76);
+}
+.presence-caption[data-final='false'] {
+  opacity: 0.82;
+}
+.presence-caption-who {
+  display: inline-block;
+  margin-right: 0.45rem;
+  font-size: 0.75em;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: rgba(148, 163, 184, 0.85);
+}
+.presence-hint {
+  margin: 0;
+  font-size: 0.9rem;
+  color: rgba(244, 247, 251, 0.42);
+}
+
+/* Quiet bottom controls (no loud red phone handset) */
+.call-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  width: 100%;
+  max-width: 34rem;
+  flex-shrink: 0;
+}
+.call-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-height: 46px;
+  min-width: 46px;
+  padding: 0.6rem 1.15rem;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 9999px;
+  color: rgba(244, 247, 251, 0.92);
+  background: rgba(255, 255, 255, 0.09);
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
+  font: inherit;
+  font-size: 0.9rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.16s ease, border-color 0.16s ease, transform 0.1s ease;
+}
+.call-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.24);
+}
+.call-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+.call-btn:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+.call-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.call-btn[data-on='true'] {
+  color: #0b111d;
+  background: #f4f7fb;
+  border-color: #f4f7fb;
+}
+.call-end {
+  background: rgba(255, 255, 255, 0.07);
+  border-color: rgba(255, 255, 255, 0.16);
+  color: rgba(244, 247, 251, 0.85);
+}
+.call-end:hover:not(:disabled) {
+  background: rgba(248, 113, 113, 0.18);
+  border-color: rgba(248, 113, 113, 0.42);
+  color: #fff;
+}
+.call-ctl-label {
+  max-width: 11rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---- Minimised Ambient Presence Strip (replaces green phone bar) ---- */
 .call-pill {
   display: flex;
   align-items: center;
-  gap: 0.4rem;
-  padding: 0.3rem 0.35rem 0.3rem 0.75rem;
-  border-radius: 999px;
-  color: #fff;
-  background: #30a14e;
+  gap: 0.45rem;
+  padding: 0.3rem 0.4rem 0.3rem 0.75rem;
+  border-radius: 9999px;
+  border: 1px solid color-mix(in srgb, #38bdf8 34%, transparent);
+  color: var(--color-text-hi, #f2f2f7);
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, #38bdf8 15%, #0e1422) 0%,
+    color-mix(in srgb, #818cf8 11%, #0e1422) 100%
+  );
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.28);
+}
+.call-pill[data-state='thinking'] {
+  border-color: color-mix(in srgb, #818cf8 45%, transparent);
+}
+.call-pill[data-state='speaking'] {
+  border-color: color-mix(in srgb, #f59e0b 45%, transparent);
+}
+.call-pill[data-state='muted'] {
+  border-color: color-mix(in srgb, #94a3b8 32%, transparent);
 }
 .call-pill-open {
   flex: 1;
@@ -352,89 +943,223 @@
   align-items: center;
   gap: 0.5rem;
   border: 0;
-  padding: 0.2rem 0;
+  padding: 0.25rem 0;
   color: inherit;
   background: none;
   font: inherit;
+  font-size: 13px;
   cursor: pointer;
   text-align: left;
 }
 .call-pill-name {
+  font-weight: 600;
+  flex-shrink: 0;
+}
+.call-pill-state {
+  font-size: 12px;
+  color: color-mix(in srgb, var(--color-text-hi, #f2f2f7) 68%, transparent);
+  flex-shrink: 0;
+}
+.call-pill-snippet {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-weight: 600;
+  font-size: 12.5px;
+  color: color-mix(in srgb, var(--color-text-hi, #f2f2f7) 84%, transparent);
+  border-left: 1px solid color-mix(in srgb, var(--color-text-hi, #f2f2f7) 16%, transparent);
+  padding-left: 0.5rem;
 }
-.call-pill-time { margin-left: auto; font-variant-numeric: tabular-nums; opacity: 0.9; }
 .call-pill-btn {
-  width: 2rem;
-  height: 2rem;
+  width: 32px;
+  height: 32px;
   display: grid;
   place-items: center;
-  border: 0;
+  border: 1px solid color-mix(in srgb, var(--color-text-hi, #f2f2f7) 16%, transparent);
   border-radius: 50%;
-  color: #fff;
-  background: rgba(255, 255, 255, 0.2);
-  cursor: pointer;
-}
-.call-pill-btn[aria-pressed='true'] { color: #30a14e; background: #fff; }
-.call-pill-end { background: #ff3b30; }
-
-@media (prefers-reduced-motion: reduce) {
-  .call-screen, .call-avatar[data-speaking='true'] { animation: none; }
-}
-
-/* Wake mode ("Hey Jarvis"): listening on this device for the phrase. */
-.cond-wake-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  min-height: 32px;
-  padding: 0.25rem 0.6rem;
-  border: 1px solid var(--chat-hairline, rgba(255, 255, 255, 0.14));
-  border-radius: 9999px;
-  background: transparent;
-  color: var(--chat-text-muted, #9a9aa6);
-  font: inherit;
-  font-size: 12px;
+  color: var(--color-text-hi, #f2f2f7);
+  background: color-mix(in srgb, var(--color-text-hi, #f2f2f7) 9%, transparent);
   cursor: pointer;
   flex-shrink: 0;
 }
-.cond-wake-pill:hover {
-  color: var(--chat-text, #f2f2f7);
+.call-pill-btn:hover {
+  background: color-mix(in srgb, var(--color-text-hi, #f2f2f7) 18%, transparent);
 }
-.cond-wake-pill[aria-pressed='true'] {
-  color: var(--chat-text, #f2f2f7);
-  border-color: color-mix(in srgb, var(--color-state-ok, #3fb950) 45%, transparent);
+.call-pill-btn[aria-pressed='true'] {
+  color: #0b111d;
+  background: #f4f7fb;
+  border-color: #f4f7fb;
 }
-.cond-wake-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--chat-status-muted, #9a9aa6);
+.call-pill-end:hover {
+  background: rgba(248, 113, 113, 0.22);
+  border-color: rgba(248, 113, 113, 0.45);
 }
-.cond-wake-pill[aria-pressed='true'][data-state='listening'] .cond-wake-dot {
-  background: var(--color-state-ok, #3fb950);
-  animation: cond-wake-pulse 2s ease-in-out infinite;
+
+/* ---- Touch / Mobile Ergonomics ---- */
+.ph .cond-pin {
+  margin: 0.35rem 0.85rem 0.65rem;
+  padding: 0.6rem 0.65rem;
 }
-.cond-wake-pill[data-state='loading'] .cond-wake-dot,
-.cond-wake-pill[data-state='paused'] .cond-wake-dot {
-  background: var(--color-state-warn, #d29922);
+.ph .cond-call-pill {
+  flex: 1;
 }
-.cond-wake-pill[data-state='error'] .cond-wake-dot {
-  background: var(--color-state-err, #f85149);
+
+@media (pointer: coarse) {
+  .cond-btn,
+  .cond-call-pill,
+  .cond-wake-pill,
+  .cond-pin-open,
+  .chat-head-call-btn,
+  .call-min,
+  .presence-ghost-btn,
+  .call-btn,
+  .call-pill-btn,
+  .wake-strip-btn {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .call-pill-btn {
+    width: 40px;
+    height: 40px;
+  }
 }
+
+@media (max-width: 480px) {
+  .presence-top {
+    gap: 0.4rem;
+  }
+  .presence-ghost-btn,
+  .call-min {
+    padding: 0.35rem 0.65rem;
+    font-size: 12.5px;
+  }
+  .call-controls {
+    gap: 0.6rem;
+  }
+  .call-btn {
+    padding: 0.6rem 1rem;
+  }
+  .call-pill-snippet {
+    display: none;
+  }
+}
+
+/* ---- Keyframes ---- */
 @keyframes cond-wake-pulse {
   0%,
   100% {
     opacity: 1;
   }
   50% {
-    opacity: 0.35;
+    opacity: 0.38;
   }
 }
+@keyframes presence-dot-breathe {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.22);
+    opacity: 0.72;
+  }
+}
+@keyframes orb-breathe {
+  0%,
+  100% {
+    transform: scale(calc(0.96 + var(--voice-level, 0) * 0.16));
+  }
+  50% {
+    transform: scale(calc(1.05 + var(--voice-level, 0) * 0.18));
+  }
+}
+@keyframes orb-speak-aura {
+  0%,
+  100% {
+    transform: scale(calc(1.02 + var(--voice-level, 0) * 0.2));
+  }
+  50% {
+    transform: scale(calc(1.12 + var(--voice-level, 0) * 0.24));
+  }
+}
+@keyframes ring-expand {
+  0%,
+  100% {
+    transform: scale(0.98);
+    opacity: 0.45;
+  }
+  50% {
+    transform: scale(1.04);
+    opacity: 0.75;
+  }
+}
+@keyframes ring-wake {
+  0% {
+    transform: scale(0.88);
+    opacity: 0.85;
+  }
+  100% {
+    transform: scale(1.18);
+    opacity: 0;
+  }
+}
+@keyframes orb-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes wave-listen {
+  0%,
+  100% {
+    transform: scaleY(calc(0.2 + var(--voice-level, 0) * 0.45));
+  }
+  50% {
+    transform: scaleY(calc(0.38 + var(--voice-level, 0) * 0.58));
+  }
+}
+@keyframes wave-think {
+  0%,
+  100% {
+    transform: scaleY(0.22);
+  }
+  50% {
+    transform: scaleY(0.68);
+  }
+}
+@keyframes wave-speak {
+  0%,
+  100% {
+    transform: scaleY(calc(0.28 + var(--voice-level, 0) * 0.35));
+  }
+  45% {
+    transform: scaleY(calc(0.84 + var(--voice-level, 0) * 0.2));
+  }
+}
+@keyframes presence-fade {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .cond-wake-pill[aria-pressed='true'][data-state='listening'] .cond-wake-dot {
+  .call-screen,
+  .presence-aura,
+  .presence-ring-outer,
+  .presence-orbit,
+  .presence-bar,
+  .presence-dot,
+  .presence-activity,
+  .presence-activity-dot,
+  .presence-caption,
+  .cond-wake-pill[aria-pressed='true'][data-state='listening'] .cond-wake-dot,
+  .wake-strip[data-state='listening'] .cond-wake-dot {
     animation: none;
   }
 }

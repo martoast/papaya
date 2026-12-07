@@ -7,14 +7,15 @@
 //   and create/unlock <audio playsinline> synchronously inside the tap handler,
 //   before any await.
 // - Hold a Screen Wake Lock during the call when supported.
-// - Spoken requests go to the Conductor at once (no confirm card, Alex
-//   2026-12-06); the screen is a plain phone-call screen.
+// - Spoken requests go to the Conductor at once; live captions, activity lines,
+//   and short earcons give ambient feedback without a phone-call ritual.
 // - The speaker button switches the audio output where the browser allows
 //   it (setSinkId); elsewhere the system picks.
-// - Hang up automatically after IDLE_HANGUP_MS of silence.
+// - Return to sleep automatically after IDLE_HANGUP_MS (or WAKE_IDLE_MS) of silence.
 
 import { DeviceError, refusalWords } from '../devices/api.js'
 import { IDLE_HANGUP_MS, applyVoiceEvent, initialVoiceState } from './conductor.js'
+import { createEarconPlayer } from './earcons.js'
 
 function waitForIceGathering(pc, timeoutMs = 1500) {
   if (!pc || pc.iceGatheringState === 'complete') return Promise.resolve()
@@ -55,9 +56,13 @@ export function createVoiceClient({
   },
   idleMs = IDLE_HANGUP_MS,
   now = () => Date.now(),
+  earcons = null,
+  AudioContextCtor = globalThis.AudioContext || globalThis.webkitAudioContext || null,
 } = {}) {
   let state = initialVoiceState()
   const listeners = new Set()
+  const levelListeners = new Set()
+  const earconPlayer = earcons === false ? null : (earcons ?? createEarconPlayer({ now }))
   let pc = null
   let localStream = null
   let audioEl = null
@@ -65,13 +70,93 @@ export function createVoiceClient({
   let idleTimer = null
   let activeIdleMs = idleMs
   let unlisten = null
+  let meterCtx = null
+  let localAnalyser = null
+  let remoteAnalyser = null
+  let meterTimer = null
 
   const emit = () => {
     for (const fn of listeners) fn(state)
   }
+  const emitLevel = (v) => {
+    for (const fn of levelListeners) fn(v)
+  }
   const setState = (next) => {
+    const prev = state
     state = typeof next === 'function' ? next(state) : next
+    if (state !== prev) {
+      earconPlayer?.onVoiceChange?.(prev, state)
+    }
     emit()
+  }
+
+  const stopMeter = () => {
+    clearInterval(meterTimer)
+    meterTimer = null
+    localAnalyser = null
+    remoteAnalyser = null
+    if (meterCtx) {
+      try {
+        meterCtx.close?.()?.catch?.(() => {})
+      } catch {
+        // ignore
+      }
+      meterCtx = null
+    }
+    emitLevel(0)
+  }
+
+  const ensureMeterCtx = () => {
+    if (meterCtx) return meterCtx
+    if (typeof AudioContextCtor !== 'function') return null
+    try {
+      meterCtx = new AudioContextCtor()
+      if (meterCtx.state === 'suspended') meterCtx.resume?.().catch?.(() => {})
+      return meterCtx
+    } catch {
+      meterCtx = null
+      return null
+    }
+  }
+
+  const attachMeterStream = (stream, which) => {
+    if (!stream || !state.active) return
+    const ctx = ensureMeterCtx()
+    if (!ctx || typeof ctx.createMediaStreamSource !== 'function' || typeof ctx.createAnalyser !== 'function') return
+    try {
+      const src = ctx.createMediaStreamSource(stream)
+      const analyser = ctx.createAnalyser()
+      analyser.fftSize = 256
+      analyser.smoothingTimeConstant = 0.72
+      src.connect(analyser)
+      if (which === 'remote') remoteAnalyser = analyser
+      else localAnalyser = analyser
+      if (!meterTimer) {
+        const buf = new Uint8Array(256)
+        meterTimer = setInterval(() => {
+          if (!state.active || levelListeners.size === 0) return
+          const activeAnalyser = state.state === 'speaking' && remoteAnalyser ? remoteAnalyser : !state.muted ? localAnalyser : null
+          if (!activeAnalyser) {
+            emitLevel(0)
+            return
+          }
+          try {
+            activeAnalyser.getByteTimeDomainData(buf)
+            let sum = 0
+            for (let i = 0; i < buf.length; i++) {
+              const v = (buf[i] - 128) / 128
+              sum += v * v
+            }
+            const rms = Math.sqrt(sum / buf.length)
+            emitLevel(Math.min(1, Math.sqrt(rms * 5)))
+          } catch {
+            emitLevel(0)
+          }
+        }, 55)
+      }
+    } catch {
+      // Fake or non-WebAudio stream (tests): quiet fallback to CSS animations.
+    }
   }
 
   const clearIdle = () => {
@@ -88,6 +173,7 @@ export function createVoiceClient({
 
   const releaseMedia = () => {
     clearIdle()
+    stopMeter()
     if (pc) {
       try {
         pc.close()
@@ -130,6 +216,7 @@ export function createVoiceClient({
         !frame ||
         (frame.type !== 'voice.state' &&
           frame.type !== 'voice.caption' &&
+          frame.type !== 'voice.activity' &&
           frame.type !== 'conductor.notice')
       ) {
         return
@@ -137,7 +224,11 @@ export function createVoiceClient({
       const next = applyVoiceEvent(state, frame, now())
       if (next === state) return
       setState(next)
-      if (frame.type === 'voice.caption' || (frame.type === 'voice.state' && frame.state !== 'ended')) {
+      if (
+        frame.type === 'voice.caption' ||
+        frame.type === 'voice.activity' ||
+        (frame.type === 'voice.state' && frame.state !== 'ended')
+      ) {
         bumpIdle()
       }
       if (frame.type === 'voice.state' && frame.state === 'ended') {
@@ -153,9 +244,9 @@ export function createVoiceClient({
    *
    * `resolveThread` may be a string threadId or an async function returning a threadId.
    */
-  function startCall(resolveThread, { idleMs: callIdle } = {}) {
+  function startCall(resolveThread, { idleMs: callIdle, woken = false } = {}) {
     if (state.active) return Promise.resolve()
-    // A woken call (wake mode) hangs up sooner when it falls quiet.
+    // A woken call (wake mode) returns to sleep sooner when it falls quiet.
     activeIdleMs = callIdle > 0 ? callIdle : idleMs
 
     // 1. Synchronously unlock <audio playsinline> & start getUserMedia BEFORE any await (iOS Safari).
@@ -189,10 +280,13 @@ export function createVoiceClient({
       threadId: typeof resolveThread === 'string' ? resolveThread : s.threadId,
       state: 'connecting',
       muted: false,
+      woken: Boolean(woken),
       startedAt: now(),
       reason: '',
       error: null,
       caption: null,
+      captions: [],
+      activity: null,
       outputs: [],
       outputId: '',
     }))
@@ -210,6 +304,7 @@ export function createVoiceClient({
         }
         if (!threadId) throw new Error('Could not find or create the Conductor chat.')
         localStream = stream
+        attachMeterStream(stream, 'local')
         setState((s) => ({ ...s, threadId }))
 
         const conn = new RTCPeerConnectionCtor()
@@ -220,6 +315,9 @@ export function createVoiceClient({
         // GPT-Live requires the oai-events data channel in the SDP offer.
         conn.createDataChannel?.('oai-events')
         conn.ontrack = (e) => {
+          if (e?.streams?.[0]) {
+            attachMeterStream(e.streams[0], 'remote')
+          }
           if (audioEl && e?.streams?.[0]) {
             audioEl.srcObject = e.streams[0]
             try {
@@ -331,9 +429,12 @@ export function createVoiceClient({
       callId: '',
       state: 'ended',
       muted: false,
+      woken: false,
       reason,
       caption: null,
-      error: reason === 'idle' ? { message: 'Call ended after 8 minutes of silence.', code: '' } : reason === 'error' ? { message: 'Call disconnected.', code: '' } : null,
+      captions: [],
+      activity: null,
+      error: reason === 'error' ? { message: 'Voice session disconnected.', code: '' } : null,
     }))
     if (callId) {
       try {
@@ -391,6 +492,10 @@ export function createVoiceClient({
       listeners.add(fn)
       return () => listeners.delete(fn)
     },
+    subscribeLevel: (fn) => {
+      levelListeners.add(fn)
+      return () => levelListeners.delete(fn)
+    },
     startCall,
     toggleMute,
     hangUp,
@@ -401,6 +506,7 @@ export function createVoiceClient({
       unlisten?.()
       releaseMedia()
       listeners.clear()
+      levelListeners.clear()
     },
   }
 }

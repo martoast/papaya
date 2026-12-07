@@ -55,11 +55,11 @@ test('off by default; toggling starts, remembers and stops', () => {
   assert.deepEqual(t.log, ['start', 'stop'])
 })
 
-test('remembered on: starts at once; the phrase chimes and calls with the short idle', () => {
+test('remembered on: starts at once; the phrase chimes and calls with woken + short idle', () => {
   const t = setup({ stored: '1' })
   assert.deepEqual(t.log, ['start'])
   t.listener.onWake(0.97)
-  assert.deepEqual(t.calls, [{ idleMs: WAKE_IDLE_MS }])
+  assert.deepEqual(t.calls, [{ idleMs: WAKE_IDLE_MS, woken: true }])
   assert.ok(t.log.includes('chime'))
   // Not while a call runs.
   t.voice.active = true
@@ -67,14 +67,18 @@ test('remembered on: starts at once; the phrase chimes and calls with the short 
   assert.equal(t.calls.length, 1)
 })
 
-test('paused during a call, listening again shortly after it', () => {
+test('paused during a call, listening again shortly after it, and notifies subscribers', () => {
   const t = setup({ stored: '1' })
+  const snaps = []
+  const off = t.w.subscribe((s) => snaps.push(s))
   t.emit({ active: true })
   assert.ok(t.log.includes('pause'))
   t.emit({ active: false })
   assert.equal(t.timers.length, 1)
   t.timers[0]()
   assert.ok(t.log.includes('resume'))
+  assert.ok(snaps.length >= 2)
+  off()
 })
 
 test('no microphone: turned off, with a reason', async () => {

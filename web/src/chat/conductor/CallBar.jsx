@@ -1,25 +1,39 @@
-// The Conductor call screen: a plain phone call (Alex, 2026-12-06: "it
-// should literally be a call interface like when you call someone on the
-// iPhone"). Full screen while the call lasts: who, the timer, and speaker,
-// end, mute. No captions, no transcript, no cards. Minimise shrinks it to a
-// pill at the top so the chats stay usable; tap the pill to come back.
+// The Conductor's ambient voice presence:
+// - Full presence overlay: luminous state-aware orb + waveform (waking,
+//   listening, thinking, speaking, muted), live captions, a single calm
+//   activity line ("Sent to the builder…", notices, pending approvals), and
+//   a quiet way out (Done / Escape to minimise).
+// - Minimised ambient strip: docked sleek bar with live orb dot, state/caption
+//   snippet, mute, and quiet dismiss.
+// - Wake standby strip: whisper-thin ambient indicator when "Hey Jarvis" is
+//   listening on this device, visible even with the sidebar collapsed or on a
+//   phone inside a chat.
 
 import './conductor.css'
-import { useEffect, useState } from 'preact/hooks'
+import { useEffect, useRef, useState } from 'preact/hooks'
 import { createDevicesApi, needsHttps } from '../devices/api.js'
 import { ConfirmStep } from '../devices/DevicesPanel.jsx'
 import { threadMachineName } from '../machineName.js'
-import { callInitials, formatCallTimer, pendingApprovals } from './conductor.js'
+import { pendingApprovals, voiceActivityLine, voicePresenceState, voiceStateLabel } from './conductor.js'
 
-function PhoneIcon({ size = 16 }) {
+function PresenceIcon({ size = 16 }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z" />
+      <line x1="4" y1="10" x2="4" y2="14" />
+      <line x1="8" y1="6" x2="8" y2="18" />
+      <line x1="12" y1="3" x2="12" y2="21" />
+      <line x1="16" y1="7" x2="16" y2="17" />
+      <line x1="20" y1="10" x2="20" y2="14" />
     </svg>
   )
 }
 
-function MicIcon({ muted = false, size = 16 }) {
+// Backwards-compatible alias for any callers importing PhoneIcon.
+function PhoneIcon({ size = 16 }) {
+  return <PresenceIcon size={size} />
+}
+
+function MicIcon({ muted = false, size = 18 }) {
   return muted ? (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
       <line x1="2" y1="2" x2="22" y2="22" />
@@ -38,16 +52,16 @@ function MicIcon({ muted = false, size = 16 }) {
   )
 }
 
-function HangUpIcon({ size = 16 }) {
+function CloseIcon({ size = 18 }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d="M10.68 13.31a16 16 0 0 0 3.41 2.6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.42 19.42 0 0 1-3.33-2.67m-2.67-3.34a19.79 19.79 0 0 1-3.07-8.63A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91" />
-      <line x1="22" y1="2" x2="2" y2="22" />
+      <line x1="18" y1="6" x2="6" y2="18" />
+      <line x1="6" y1="6" x2="18" y2="18" />
     </svg>
   )
 }
 
-function SpeakerIcon({ size = 26 }) {
+function SpeakerIcon({ size = 18 }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
       <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
@@ -57,23 +71,65 @@ function SpeakerIcon({ size = 26 }) {
   )
 }
 
-function MinimiseIcon() {
+function MinimiseIcon({ size = 16 }) {
   return (
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <polyline points="4 14 10 14 10 20" />
-      <polyline points="20 10 14 10 14 4" />
-      <line x1="14" y1="10" x2="21" y2="3" />
-      <line x1="3" y1="21" x2="10" y2="14" />
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <polyline points="6 9 12 15 18 9" />
     </svg>
   )
 }
 
-export { PhoneIcon }
+const WAVE_BARS = [0, 1, 2, 3, 4, 5, 6]
+
+function PresenceOrb({ presenceState, voice }) {
+  const orbRef = useRef(null)
+
+  useEffect(() => {
+    if (!voice?.subscribeLevel) return
+    return voice.subscribeLevel((level) => {
+      if (orbRef.current) {
+        orbRef.current.style.setProperty('--voice-level', String(Math.max(0, Math.min(1, Number(level) || 0)).toFixed(3)))
+      }
+    })
+  }, [voice])
+
+  return (
+    <div class="presence-orb" ref={orbRef} data-state={presenceState} aria-hidden="true">
+      <div class="presence-aura" />
+      <div class="presence-ring presence-ring-outer" />
+      <div class="presence-ring presence-ring-inner" />
+      <div class="presence-orbit" />
+      <div class="presence-core">
+        <div class="presence-wave">
+          {WAVE_BARS.map((i) => (
+            <span key={i} class="presence-bar" style={{ '--bar-i': i }} />
+          ))}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function wakeStripLabel(state) {
+  switch (state) {
+    case 'loading':
+      return 'Starting “Hey Jarvis”…'
+    case 'paused':
+      return '“Hey Jarvis” paused'
+    case 'error':
+      return 'Wake listener needs microphone'
+    default:
+      return 'Listening for “Hey Jarvis”'
+  }
+}
+
+export { PhoneIcon, PresenceIcon }
 
 /**
  * @param {{
  *   voice: ReturnType<import('./voiceClient.js').createVoiceClient>,
  *   store: ReturnType<import('../store.js').createStore>,
+ *   wake?: { isOn: () => boolean, state: () => string, subscribe?: (fn: Function) => Function, toggle: () => void } | null,
  *   machineName?: (t: object) => string,
  *   onOpenThread: (threadId: string) => void,
  *   onRetryCall?: () => void,
@@ -84,6 +140,7 @@ export { PhoneIcon }
 export function CallBar({
   voice,
   store,
+  wake = null,
   machineName = (t) => threadMachineName(t),
   onOpenThread,
   onRetryCall = null,
@@ -92,7 +149,7 @@ export function CallBar({
 }) {
   const [vs, setVs] = useState(() => voice.getState())
   const [threads, setThreads] = useState(() => store?.selectShell?.()?.threads ?? [])
-  const [now, setNow] = useState(() => Date.now())
+  const [wakeSnap, setWakeSnap] = useState(() => (wake ? { on: wake.isOn(), state: wake.state() } : { on: false, state: 'off' }))
   const [small, setSmall] = useState(false)
   const [devApi] = useState(() => devicesApi ?? createDevicesApi())
 
@@ -103,91 +160,193 @@ export function CallBar({
     return store.subscribeShell(() => setThreads(store.selectShell().threads ?? []))
   }, [store])
   useEffect(() => {
-    if (!vs.active) {
-      setSmall(false)
-      return
+    if (!wake) return
+    setWakeSnap({ on: wake.isOn(), state: wake.state() })
+    if (!wake.subscribe) return
+    return wake.subscribe((snap) => setWakeSnap(snap ?? { on: wake.isOn(), state: wake.state() }))
+  }, [wake])
+  useEffect(() => {
+    if (!vs.active) setSmall(false)
+  }, [vs.active])
+
+  // Escape quietly minimises the full ambient presence so the person can check chats.
+  useEffect(() => {
+    if (!vs.active || small) return
+    const onKey = (e) => {
+      if (e.key === 'Escape' && !e.repeat && !e.defaultPrevented) {
+        e.preventDefault()
+        setSmall(true)
+      }
     }
-    setNow(Date.now())
-    const id = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(id)
-  }, [vs.active, vs.startedAt])
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [vs.active, small])
 
   const approvals = vs.active ? pendingApprovals(threads, machineName) : []
   const notices = vs.notices ?? []
+  const showWakeStrip = Boolean(wake && wakeSnap.on && !vs.active)
   const full = vs.active && !small
-  const showDock = (vs.active && small) || Boolean(vs.error) || approvals.length > 0 || notices.length > 0
+  const showDock = (vs.active && small) || showWakeStrip || Boolean(vs.error) || approvals.length > 0 || notices.length > 0
   if (!full && !showDock) return null
 
   const secure = !needsHttps(win)
   const conductor = threads.find((t) => t.id === vs.threadId)
   const name = (conductor?.name || conductor?.title || '').trim() || 'Conductor'
-  const connecting = vs.state === 'connecting' || !vs.callId
-  const elapsed = vs.startedAt ? formatCallTimer(now - vs.startedAt) : '00:00'
-  const status = connecting ? 'Calling…' : elapsed
+  const presenceState = voicePresenceState(vs)
+  const stateWords = voiceStateLabel(vs.state, vs.muted, vs.woken)
+  const activity = voiceActivityLine(vs, threads, machineName)
+  const captions = vs.captions?.length ? vs.captions : vs.caption ? [{ id: 'cur', ...vs.caption }] : []
   const outputs = vs.outputs ?? []
-  const output = outputs.find((o) => o.id === vs.outputId)?.label || 'Speaker'
+  const output = outputs.find((o) => o.id === vs.outputId)?.label || 'Audio'
+
+  const openAndMinimise = (threadId) => {
+    if (!threadId) return
+    setSmall(true)
+    onOpenThread(threadId)
+  }
 
   if (full) {
     return (
-      <div class="call-screen" role="dialog" aria-modal="true" aria-label={`Call with ${name}`} data-state={vs.muted ? 'muted' : vs.state}>
-        <button type="button" class="call-min" aria-label="Minimise call" title="Minimise" onClick={() => setSmall(true)}>
-          <MinimiseIcon />
-        </button>
-        <div class="call-who">
-          <div class="call-avatar" data-speaking={vs.state === 'speaking' ? 'true' : undefined} aria-hidden="true">
-            {callInitials(name)}
+      <div
+        class="call-screen"
+        role="dialog"
+        aria-modal="true"
+        aria-label={`${name} voice presence`}
+        data-state={presenceState}
+        data-woken={vs.woken ? 'true' : undefined}
+      >
+        <div class="presence-top">
+          <div class="presence-ident">
+            <span class="presence-dot" data-state={presenceState} aria-hidden="true" />
+            <span class="call-name">{name}</span>
+            {vs.woken ? <span class="presence-badge">Hey Jarvis</span> : null}
           </div>
-          <h2 class="call-name">{name}</h2>
-          <p class="call-status" role="timer" aria-live="off">
-            {status}
-          </p>
+          <div class="presence-top-actions">
+            {vs.threadId ? (
+              <button
+                type="button"
+                class="presence-ghost-btn"
+                onClick={() => openAndMinimise(vs.threadId)}
+                title="View Conductor transcript"
+              >
+                Transcript
+              </button>
+            ) : null}
+            <button
+              type="button"
+              class="call-min"
+              aria-label="Minimise call"
+              title="Show chats (Esc)"
+              onClick={() => setSmall(true)}
+            >
+              <MinimiseIcon />
+              <span>Chats</span>
+            </button>
+          </div>
         </div>
+
+        <div class="presence-stage">
+          <PresenceOrb presenceState={presenceState} voice={voice} />
+          <p class="call-status" role="status" aria-live="polite">
+            {stateWords}
+          </p>
+
+          {activity ? (
+            <div class="presence-activity" data-kind={activity.kind} role="status">
+              <span class="presence-activity-dot" aria-hidden="true" />
+              <span class="presence-activity-text">{activity.text}</span>
+              {activity.threadId && activity.threadId !== vs.threadId ? (
+                <button type="button" class="presence-activity-open" onClick={() => openAndMinimise(activity.threadId)}>
+                  Open
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+
+          <div class="presence-captions" role="log" aria-live="polite" aria-label="Live captions">
+            {captions.length > 0 ? (
+              captions.map((c, idx) => {
+                const isLatest = idx === captions.length - 1
+                return (
+                  <p
+                    key={c.id}
+                    class="presence-caption"
+                    data-who={c.who}
+                    data-final={c.final ? 'true' : 'false'}
+                    data-latest={isLatest ? 'true' : undefined}
+                  >
+                    {c.who === 'you' ? <span class="presence-caption-who">You</span> : null}
+                    <span class="presence-caption-text">{c.text}</span>
+                  </p>
+                )
+              })
+            ) : (
+              <p class="presence-hint">
+                {vs.muted
+                  ? 'Microphone muted'
+                  : vs.state === 'connecting'
+                    ? vs.woken
+                      ? 'Waking Conductor…'
+                      : 'Opening voice presence…'
+                    : 'Speak naturally — say “that’s all” when done'}
+              </p>
+            )}
+          </div>
+        </div>
+
         <div class="call-controls">
-          <div class="call-ctl">
+          <button
+            type="button"
+            class="call-btn"
+            aria-pressed={vs.muted ? 'true' : 'false'}
+            aria-label={vs.muted ? 'Unmute' : 'Mute'}
+            data-on={vs.muted ? 'true' : undefined}
+            onClick={() => voice.toggleMute()}
+          >
+            <MicIcon muted={vs.muted} size={20} />
+            <span class="call-ctl-label">{vs.muted ? 'Unmute' : 'Mute'}</span>
+          </button>
+
+          {outputs.length > 0 ? (
             <button
               type="button"
               class="call-btn"
               aria-label={`Audio output: ${output}`}
               data-on={vs.outputId ? 'true' : undefined}
-              disabled={outputs.length === 0}
               onClick={() => voice.nextOutput()}
             >
-              <SpeakerIcon />
+              <SpeakerIcon size={20} />
+              <span class="call-ctl-label">{output}</span>
             </button>
-            <span class="call-ctl-label">{output}</span>
-          </div>
-          <div class="call-ctl">
-            <button type="button" class="call-btn call-end" aria-label="End call" onClick={() => voice.hangUp('you')}>
-              <HangUpIcon size={30} />
-            </button>
-            <span class="call-ctl-label">End</span>
-          </div>
-          <div class="call-ctl">
-            <button
-              type="button"
-              class="call-btn"
-              aria-pressed={vs.muted ? 'true' : 'false'}
-              aria-label={vs.muted ? 'Unmute' : 'Mute'}
-              data-on={vs.muted ? 'true' : undefined}
-              onClick={() => voice.toggleMute()}
-            >
-              <MicIcon muted={vs.muted} size={26} />
-            </button>
-            <span class="call-ctl-label">{vs.muted ? 'Unmute' : 'Mute'}</span>
-          </div>
+          ) : null}
+
+          <button
+            type="button"
+            class="call-btn call-end"
+            aria-label="End call"
+            title="Go back to sleep"
+            onClick={() => voice.hangUp('you')}
+          >
+            <CloseIcon size={18} />
+            <span class="call-ctl-label">Done</span>
+          </button>
         </div>
       </div>
     )
   }
 
+  const activityShownAsBanner = Boolean(activity?.text && notices.some((n) => activity.text.includes(n.text || n.about || '')))
+  const pillSnippet = (activityShownAsBanner ? vs.caption?.text : activity?.text) || vs.caption?.text || activity?.text || ''
+
   return (
-    <div class="cond-dock" data-active={vs.active ? 'true' : undefined}>
+    <div class="cond-dock" data-active={vs.active ? 'true' : undefined} data-wake={showWakeStrip ? wakeSnap.state : undefined}>
       {vs.active ? (
-        <div class="call-pill" role="region" aria-label="Call in progress">
-          <button type="button" class="call-pill-open" onClick={() => setSmall(false)} title="Back to the call">
-            <PhoneIcon size={14} />
+        <div class="call-pill" role="region" aria-label="Voice presence active" data-state={presenceState}>
+          <button type="button" class="call-pill-open" onClick={() => setSmall(false)} title="Return to voice presence">
+            <span class="presence-dot" data-state={presenceState} aria-hidden="true" />
             <span class="call-pill-name">{name}</span>
-            <span class="call-pill-time">{status}</span>
+            <span class="call-pill-state">{stateWords}</span>
+            {pillSnippet ? <span class="call-pill-snippet">{pillSnippet}</span> : null}
           </button>
           <button
             type="button"
@@ -196,11 +355,36 @@ export function CallBar({
             aria-label={vs.muted ? 'Unmute' : 'Mute'}
             onClick={() => voice.toggleMute()}
           >
-            <MicIcon muted={vs.muted} />
+            <MicIcon muted={vs.muted} size={15} />
           </button>
-          <button type="button" class="call-pill-btn call-pill-end" aria-label="End call" onClick={() => voice.hangUp('you')}>
-            <HangUpIcon />
+          <button type="button" class="call-pill-btn call-pill-end" aria-label="End call" title="Done" onClick={() => voice.hangUp('you')}>
+            <CloseIcon size={15} />
           </button>
+        </div>
+      ) : null}
+
+      {showWakeStrip ? (
+        <div class="wake-strip" role="status" data-state={wakeSnap.state}>
+          <span class="wake-strip-ident">
+            <span class="cond-wake-dot" aria-hidden="true" />
+            <span class="wake-strip-text">{wakeStripLabel(wakeSnap.state)}</span>
+          </span>
+          <div class="wake-strip-actions">
+            {onRetryCall ? (
+              <button type="button" class="wake-strip-btn" onClick={() => onRetryCall()}>
+                <PresenceIcon size={13} />
+                <span>Talk</span>
+              </button>
+            ) : null}
+            <button
+              type="button"
+              class="wake-strip-btn wake-strip-off"
+              aria-label="Stop listening for Hey Jarvis"
+              onClick={() => wake.toggle()}
+            >
+              Off
+            </button>
+          </div>
         </div>
       ) : null}
 
@@ -210,7 +394,7 @@ export function CallBar({
             <span class="cond-err-text">{vs.error.message}</span>
             <div class="cond-err-actions">
               {onRetryCall ? (
-                <button type="button" class="cond-btn" onClick={onRetryCall}>
+                <button type="button" class="cond-btn" onClick={() => onRetryCall()}>
                   Try again
                 </button>
               ) : null}

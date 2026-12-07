@@ -5,6 +5,7 @@
 // only when wake mode is turned on.
 
 import { createDetector, toInt16Scale } from './wakeword.js'
+import { playEarcon } from './earcons.js'
 
 export const WAKE_THRESHOLD = 0.85 // "Hey Travis" scored 0.66 in tests; "Hey Jarvis" 0.94-0.999
 const COOLDOWN_MS = 3000
@@ -172,21 +173,5 @@ export function createWakeListener({
 
 /** A short rising chime: the wake word was heard. */
 export function chime(AudioContextCtor = globalThis.AudioContext) {
-  try {
-    const c = new AudioContextCtor()
-    const o = c.createOscillator()
-    const g = c.createGain()
-    o.type = 'sine'
-    o.frequency.setValueAtTime(660, c.currentTime)
-    o.frequency.linearRampToValueAtTime(990, c.currentTime + 0.12)
-    g.gain.setValueAtTime(0.0001, c.currentTime)
-    g.gain.exponentialRampToValueAtTime(0.2, c.currentTime + 0.02)
-    g.gain.exponentialRampToValueAtTime(0.0001, c.currentTime + 0.25)
-    o.connect(g).connect(c.destination)
-    o.start()
-    o.stop(c.currentTime + 0.26)
-    setTimeout(() => c.close().catch(() => {}), 600)
-  } catch {
-    // no sound is fine
-  }
+  playEarcon('woken', { AudioContextCtor })
 }

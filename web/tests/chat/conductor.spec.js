@@ -1,10 +1,13 @@
 import { test, expect } from '@playwright/test'
 import { liveHub } from './live-hub.js'
 
-// Conductor page: pinned Conductor row + Call pill, docked CallBar,
-// WebRTC SDP offer with oai-events data channel -> POST /api/chat/voice/session,
-// the full-screen call (no captions), approval/notice banners, 403 needs_session
-// ConfirmStep, voice origin pill, and voice_call divider.
+// Conductor ambient voice presence:
+// - pinned Conductor presence card (Talk + Hey Jarvis toggle)
+// - WebRTC SDP offer with oai-events data channel -> POST /api/chat/voice/session
+// - ambient presence overlay (orb/waveform states, live captions, activity line, quiet Done exit)
+// - minimised ambient strip with live snippet + approval/notice banners
+// - clean sleep ending (no red alert on idle/done), 403 needs_session ConfirmStep, revoked ending
+// - voice origin pill & voice_call divider in the timeline, and phone 390px ergonomics
 
 function installFakeWebRTC(page) {
   return page.addInitScript(() => {
@@ -65,7 +68,7 @@ const WORKER_THREAD = {
   updatedAt: Date.now() - 5_000,
 }
 
-test('pinned Conductor row, Call pill -> WebRTC offer (oai-events) -> full-screen call, no captions, mute, minimise, end', async ({ page }) => {
+test('ambient presence: orb states, live captions, activity line, mute, minimise strip, quiet Done', async ({ page }) => {
   await installFakeWebRTC(page)
   const hub = await liveHub(page, {
     threads: [CONDUCTOR_THREAD, WORKER_THREAD],
@@ -89,13 +92,15 @@ test('pinned Conductor row, Call pill -> WebRTC offer (oai-events) -> full-scree
   const pin = page.locator('.cond-pin[data-conductor="true"]')
   await expect(pin).toBeVisible()
   await expect(pin).toContainText('Conductor')
+  await expect(pin.locator('.cond-wake-pill')).toBeVisible()
 
-  // Start call from the pinned Call pill: a full-screen phone call.
-  await pin.getByRole('button', { name: 'Call Conductor' }).click()
+  // Start ambient voice presence from the pinned Talk pill.
+  await pin.getByRole('button', { name: 'Talk to Conductor' }).click()
   const screen = page.locator('.call-screen')
   await expect(screen).toBeVisible()
   await expect(screen.locator('.call-name')).toHaveText('Conductor')
-  await expect(screen.locator('.call-status')).toHaveText(/^\d\d:\d\d$/)
+  await expect(screen.locator('.presence-orb')).toHaveAttribute('data-state', 'listening')
+  await expect(screen.locator('.call-status')).toHaveText('Listening')
 
   // Verify oai-events data channel and SDP POST.
   const fv = await page.evaluate(() => window.__fakeVoice)
@@ -104,32 +109,51 @@ test('pinned Conductor row, Call pill -> WebRTC offer (oai-events) -> full-scree
   expect(fv.remoteAnswer?.sdp).toBe('v=0\r\no=gpt-live-answer\r\n')
   expect(voiceCalls[0]).toEqual(['POST', { threadId: 't_cond', sdp: 'v=0\r\no=papaya-offer\r\n' }])
 
-  // No transcript: captions from /ws/chat are not shown anywhere.
-  for (const ws of hub.sockets) {
-    ws.send(JSON.stringify({ type: 'voice.caption', threadId: 't_cond', callId: 'call_1', who: 'agent', text: 'Neon is waiting for your approval on hp.', final: true }))
-  }
-  await page.waitForTimeout(200)
-  await expect(page.getByText('Neon is waiting for your approval on hp.')).toHaveCount(0)
+  // Pending approval surfaces right in the activity line.
+  await expect(screen.locator('.presence-activity')).toContainText('Approval waiting on hp')
 
-  // Mute toggles.
+  // Thinking state + explicit activity line ("Sent to the builder…") + live captions.
+  for (const ws of hub.sockets) {
+    ws.send(JSON.stringify({ type: 'voice.caption', threadId: 't_cond', callId: 'call_1', who: 'you', text: 'Tell the builder to run the tests.', final: true }))
+    ws.send(JSON.stringify({ type: 'voice.state', threadId: 't_cond', callId: 'call_1', state: 'thinking' }))
+    ws.send(JSON.stringify({ type: 'voice.activity', threadId: 't_cond', callId: 'call_1', kind: 'working', text: 'Sent to the builder…' }))
+  }
+  await expect(screen.locator('.presence-orb')).toHaveAttribute('data-state', 'thinking')
+  await expect(screen.locator('.call-status')).toHaveText('Thinking…')
+  await expect(screen.locator('.presence-activity')).toContainText('Sent to the builder…')
+  await expect(screen.locator('.presence-captions')).toContainText('Tell the builder to run the tests.')
+
+  // Speaking state + agent caption + conductor.notice.
+  for (const ws of hub.sockets) {
+    ws.send(JSON.stringify({ type: 'voice.state', threadId: 't_cond', callId: 'call_1', state: 'speaking' }))
+    ws.send(JSON.stringify({ type: 'voice.caption', threadId: 't_cond', callId: 'call_1', who: 'agent', text: 'Sent to the builder. Neon is also waiting for your approval on hp.', final: true }))
+  }
+  await expect(screen.locator('.presence-orb')).toHaveAttribute('data-state', 'speaking')
+  await expect(screen.locator('.call-status')).toHaveText('Speaking')
+  await expect(screen.locator('.presence-captions')).toContainText('Neon is also waiting for your approval on hp.')
+
+  // Mute toggles orb to muted.
   await screen.getByRole('button', { name: 'Mute' }).click()
   await expect(screen.getByRole('button', { name: 'Unmute' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(screen.locator('.presence-orb')).toHaveAttribute('data-state', 'muted')
 
-  // Minimise: a pill at the top, the approval banner with 1-tap Open, and back.
+  // Minimise: sleek ambient strip at top with live snippet, approval banner with 1-tap Open, and back.
   await screen.getByRole('button', { name: 'Minimise call' }).click()
   await expect(screen).toHaveCount(0)
   const pill = page.locator('.call-pill')
   await expect(pill).toBeVisible()
+  await expect(pill).toContainText('Sent to the builder…')
   const approvalBanner = page.locator('.cond-banner-approval')
   await expect(approvalBanner).toContainText('Approval waiting on hp')
   await expect(approvalBanner).toContainText('Neon')
   await pill.getByRole('button', { name: /Conductor/ }).click()
   await expect(page.locator('.call-screen')).toBeVisible()
 
-  // End sends DELETE and closes the call screen.
+  // Quiet Done closes the presence and sends DELETE.
   await page.locator('.call-screen').getByRole('button', { name: 'End call' }).click()
   await expect(page.locator('.call-screen')).toHaveCount(0)
   await expect(page.locator('.call-pill')).toHaveCount(0)
+  await expect(page.locator('.cond-err-bar')).toHaveCount(0)
   expect(voiceCalls.some((c) => c[0] === 'DELETE' && c[1] === 'call_1')).toBe(true)
 })
 
@@ -145,7 +169,7 @@ test('403 needs_session on voice/session shows ConfirmStep inline in the error b
   })
 
   await page.goto('/')
-  await page.locator('.cond-pin').getByRole('button', { name: 'Call Conductor' }).click()
+  await page.locator('.cond-pin').getByRole('button', { name: 'Talk to Conductor' }).click()
   const errBar = page.locator('.cond-err-bar')
   await expect(errBar).toBeVisible()
   await expect(errBar).toContainText('enrolled device with an active session')
@@ -198,14 +222,14 @@ test('timeline renders voice origin pill on user messages and voice_call divider
   await expect(page.locator('.chat-voice-call')).toContainText('Voice call · 3m 12s')
   await expect(page.locator('.chat-handoff[data-rotation="true"]')).toContainText('Fresh context')
   await expect(page.locator('.chat-handoff[data-rotation="true"]')).not.toContainText('→')
-  // Header also shows Call button for Conductor thread.
+  // Header also shows Talk button for Conductor thread.
   await expect(page.locator('.chat-head-call-btn')).toBeVisible()
 })
 
 test.describe('phone', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
 
-  test('at 390 px: pinned Conductor Call pill and the call screen controls are >= 44 px and fit without overflow', async ({ page }) => {
+  test('at 390 px: Conductor Talk + Hey Jarvis pills and ambient controls are >= 44 px and fit without overflow', async ({ page }) => {
     await installFakeWebRTC(page)
     await liveHub(page, { threads: [CONDUCTOR_THREAD, WORKER_THREAD] })
     await page.route('**/api/chat/voice/session', async (route) => {
@@ -215,32 +239,71 @@ test.describe('phone', () => {
 
     await page.goto('/')
     const callPill = page.locator('.cond-pin .cond-call-pill')
+    const wakePill = page.locator('.cond-pin .cond-wake-pill')
     await expect(callPill).toBeVisible()
+    await expect(wakePill).toBeVisible()
     expect((await callPill.boundingBox()).height).toBeGreaterThanOrEqual(43.5)
+    expect((await wakePill.boundingBox()).height).toBeGreaterThanOrEqual(43.5)
 
     await callPill.tap()
     const screen = page.locator('.call-screen')
     await expect(screen).toBeVisible()
     for (const name of ['End call', 'Mute', 'Minimise call']) {
       const box = await screen.getByRole('button', { name }).boundingBox()
-      expect(box.height).toBeGreaterThanOrEqual(39.5)
+      expect(box.height).toBeGreaterThanOrEqual(43.5)
       expect(box.y + box.height).toBeLessThanOrEqual(844)
     }
     expect(await page.evaluate(() => document.scrollingElement.scrollWidth <= document.scrollingElement.clientWidth)).toBe(true)
   })
 })
 
-test('a call that is revoked ends and says so plainly', async ({ page }) => {
+test('a revoked session ends with plain explanation; a clean idle end returns quietly to sleep', async ({ page }) => {
   await installFakeWebRTC(page)
   const hub = await liveHub(page, { threads: [CONDUCTOR_THREAD] })
+  let n = 0
   await page.route('**/api/chat/voice/session', async (route) => {
-    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ callId: 'call_d1', sdp: 'v=0\r\no=ans\r\n' }) })
+    n++
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ callId: `call_d${n}`, sdp: 'v=0\r\no=ans\r\n' }) })
   })
-  await page.route('**/api/chat/voice/call_d1', async (route) => route.fulfill({ status: 204 }))
+  await page.route('**/api/chat/voice/call_d*', async (route) => route.fulfill({ status: 204 }))
   await page.goto('/')
+
+  // Clean idle end: returns to sleep quietly with no error alert.
   await page.locator('.cond-pin .cond-call-pill').click()
   await expect(page.locator('.call-screen')).toBeVisible()
-  for (const ws of hub.sockets) ws.send(JSON.stringify({ type: 'voice.state', threadId: 't_cond', callId: 'call_d1', state: 'ended', reason: 'revoked' }))
+  for (const ws of hub.sockets) ws.send(JSON.stringify({ type: 'voice.state', threadId: 't_cond', callId: 'call_d1', state: 'ended', reason: 'idle' }))
+  await expect(page.locator('.call-screen')).toHaveCount(0)
+  await expect(page.locator('.cond-err-bar')).toHaveCount(0)
+
+  // Revoked end: ends and explains plainly.
+  await page.locator('.cond-pin .cond-call-pill').click()
+  await expect(page.locator('.call-screen')).toBeVisible()
+  for (const ws of hub.sockets) ws.send(JSON.stringify({ type: 'voice.state', threadId: 't_cond', callId: 'call_d2', state: 'ended', reason: 'revoked' }))
   await expect(page.locator('.call-screen')).toHaveCount(0)
   await expect(page.locator('.cond-err-bar')).toContainText(/revoked|session expired/i)
+})
+
+test('wake-mode toggle shows visible listening feedback in sidebar and page standby strip, and turns off cleanly', async ({ page }) => {
+  await liveHub(page, { threads: [CONDUCTOR_THREAD, WORKER_THREAD] })
+  await page.goto('/')
+  const pin = page.locator('.cond-pin[data-conductor="true"]')
+  const wakeBtn = pin.locator('.cond-wake-pill')
+  await expect(wakeBtn).toBeVisible()
+  await expect(wakeBtn).toHaveAttribute('aria-pressed', 'false')
+  await expect(page.locator('.wake-strip')).toHaveCount(0)
+
+  // Turn on "Hey Jarvis": loads local wakeword models and enters listening state.
+  await wakeBtn.click()
+  await expect(wakeBtn).toHaveAttribute('aria-pressed', 'true')
+  const strip = page.locator('.wake-strip')
+  await expect(strip).toBeVisible()
+  await expect(strip).toHaveAttribute('data-state', 'listening', { timeout: 30_000 })
+  await expect(strip).toContainText('Listening for “Hey Jarvis”')
+  await expect(pin).toHaveAttribute('data-listening', 'true')
+  await expect(pin.locator('.cond-pin-sub')).toContainText('Listening for “Hey Jarvis”')
+
+  // Turning off via the standby strip clears both the strip and sidebar state.
+  await strip.getByRole('button', { name: 'Stop listening for Hey Jarvis' }).click()
+  await expect(page.locator('.wake-strip')).toHaveCount(0)
+  await expect(wakeBtn).toHaveAttribute('aria-pressed', 'false')
 })

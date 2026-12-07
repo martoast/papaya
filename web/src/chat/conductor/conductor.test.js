@@ -9,10 +9,13 @@ import {
   formatCallTimer,
   initialVoiceState,
   pendingApprovals,
+  voiceActivityLine,
   voiceCallEndedWords,
+  voicePresenceState,
   voiceStateLabel,
 } from './conductor.js'
 import { createVoiceClient } from './voiceClient.js'
+import { createEarconPlayer } from './earcons.js'
 import { neverFolds } from '../rows.js'
 
 test('findConductor and ensureConductor: matches flag or name "Conductor", creates with conductor:true, handles 409', async () => {
@@ -81,28 +84,67 @@ test('formatting and voice_call neverFolds', () => {
   assert.equal(neverFolds({ type: 'voice_call' }, false, false), true)
 })
 
-test('applyVoiceEvent reduces voice.state, voice.caption, and conductor.notice', () => {
+test('applyVoiceEvent reduces voice.state, voice.caption, voice.activity, and conductor.notice', () => {
   let s = initialVoiceState()
   s = applyVoiceEvent(s, { type: 'voice.state', threadId: 't_c', callId: 'call_1', state: 'listening' }, 1000)
   assert.equal(s.active, true)
   assert.equal(s.callId, 'call_1')
   assert.equal(s.state, 'listening')
 
-  s = applyVoiceEvent(s, { type: 'voice.caption', threadId: 't_c', callId: 'call_1', who: 'you', text: 'Is Neon done?', final: true }, 1001)
+  // Interim caption replaced in-place by final caption; prior turns retained up to 3.
+  s = applyVoiceEvent(s, { type: 'voice.caption', threadId: 't_c', callId: 'call_1', who: 'you', text: 'Is Neon', final: false }, 1001)
+  assert.equal(s.captions.length, 1)
+  s = applyVoiceEvent(s, { type: 'voice.caption', threadId: 't_c', callId: 'call_1', who: 'you', text: 'Is Neon done?', final: true }, 1002)
   assert.deepEqual(s.caption, { who: 'you', text: 'Is Neon done?', final: true })
+  assert.equal(s.captions.length, 1)
 
   // Ignores events for a different callId.
   const ignored = applyVoiceEvent(s, { type: 'voice.caption', threadId: 't_c', callId: 'call_other', who: 'agent', text: 'Wrong call', final: true }, 1002)
   assert.equal(ignored, s)
 
+  // Explicit voice.activity sets the live activity line.
+  s = applyVoiceEvent(s, { type: 'voice.activity', threadId: 't_c', callId: 'call_1', kind: 'working', text: 'Sent to the builder…' }, 1002)
+  assert.equal(s.activity?.text, 'Sent to the builder…')
+  assert.equal(s.activity?.kind, 'working')
+
   s = applyVoiceEvent(s, { type: 'conductor.notice', threadId: 't_n', about: 'Neon', kind: 'waiting', text: 'Approval needed' }, 1003)
   assert.equal(s.notices.length, 1)
   assert.equal(s.notices[0].about, 'Neon')
+  assert.equal(s.activity?.text, 'Neon: Approval needed')
 
   s = applyVoiceEvent(s, { type: 'voice.state', threadId: 't_c', callId: 'call_1', state: 'ended', reason: 'replaced' }, 1004)
   assert.equal(s.active, false)
   assert.equal(s.caption, null)
+  assert.deepEqual(s.captions, [])
+  assert.equal(s.activity, null)
   assert.equal(s.error?.message, 'Call moved to another device.')
+
+  // Clean sleep ending (idle / done) produces no error banner.
+  let clean = applyVoiceEvent(initialVoiceState(), { type: 'voice.state', threadId: 't_c', callId: 'call_2', state: 'listening' }, 2000)
+  clean = applyVoiceEvent(clean, { type: 'voice.state', threadId: 't_c', callId: 'call_2', state: 'ended', reason: 'idle' }, 3000)
+  assert.equal(clean.active, false)
+  assert.equal(clean.error, null)
+})
+
+test('voicePresenceState and voiceActivityLine derive ambient state and activity cleanly', () => {
+  const waking = { ...initialVoiceState(), active: true, state: 'connecting', woken: true, threadId: 't_c' }
+  assert.equal(voicePresenceState(waking), 'waking')
+  assert.equal(voiceStateLabel('connecting', false, true), 'Waking…')
+  assert.equal(voiceActivityLine(waking, [])?.text, 'Heard “Hey Jarvis”')
+
+  const thinking = { ...initialVoiceState(), active: true, state: 'thinking', threadId: 't_c' }
+  assert.equal(voiceActivityLine(thinking, [])?.text, 'Working on it…')
+
+  const condWorking = { ...initialVoiceState(), active: true, state: 'listening', threadId: 't_c' }
+  assert.equal(voiceActivityLine(condWorking, [{ id: 't_c', name: 'Conductor', conductor: true, status: 'working' }])?.text, 'Working in Conductor…')
+
+  const withApproval = voiceActivityLine(
+    condWorking,
+    [{ id: 't_b', name: 'Builder', machine: 'hp', attention: { kind: 'approval' } }],
+    (t) => t.machine,
+  )
+  assert.equal(withApproval?.kind, 'waiting')
+  assert.match(withApproval?.text || '', /Approval waiting on hp.*Builder/)
 })
 
 test('pendingApprovals finds threads needing approval', () => {
@@ -162,8 +204,18 @@ test('createVoiceClient: synchronous iOS getUserMedia + oai-events offer + mute 
   }
 
   const fetchCalls = []
+  const playedEarcons = []
+  let tNow = 1000
   const client = createVoiceClient({
     socket: fakeSocket,
+    now: () => (tNow += 5000),
+    earcons: createEarconPlayer({
+      play: (k) => {
+        playedEarcons.push(k)
+        return true
+      },
+      now: () => tNow,
+    }),
     mediaDevices: {
       getUserMedia: (opts) => {
         events.push(['getUserMedia', opts])
@@ -207,23 +259,27 @@ test('createVoiceClient: synchronous iOS getUserMedia + oai-events offer + mute 
   assert.equal(fetchCalls[0][1], '/api/chat/voice/session')
   assert.equal(fetchCalls[0][2].threadId, 't_cond')
 
-  // Live captions from /ws/chat update ephemeral state.
+  // Live captions, thinking -> working earcon, and done notice -> done earcon.
+  sockHandler({ type: 'voice.state', threadId: 't_cond', callId: 'call_42', state: 'thinking' })
   sockHandler({ type: 'voice.caption', threadId: 't_cond', callId: 'call_42', who: 'agent', text: 'Checking Neon now.', final: false })
   assert.equal(client.getState().caption?.text, 'Checking Neon now.')
+  sockHandler({ type: 'conductor.notice', threadId: 't_neon', about: 'Neon', kind: 'done', text: 'Tests passed' })
 
   // Mute toggles track.enabled.
   client.toggleMute()
   assert.equal(client.getState().muted, true)
   assert.equal(track.enabled, false)
 
-  // Hang up sends DELETE and cleans up media + wake lock.
-  await client.hangUp('you')
+  // Hang up sends DELETE, plays sleep earcon, and cleans up media + wake lock without showing an error.
+  await client.hangUp('idle')
   assert.equal(client.getState().active, false)
+  assert.equal(client.getState().error, null)
   assert.equal(track.stopped, true)
   assert.equal(pcClosed, true)
   assert.equal(wakeReleased, true)
   assert.equal(fetchCalls[1][0], 'DELETE')
   assert.equal(fetchCalls[1][1], '/api/chat/voice/call_42')
+  assert.deepEqual(playedEarcons, ['working', 'done', 'sleep'])
 
   // 403 needs_session surfaces code cleanly.
   const client403 = createVoiceClient({

@@ -87,19 +87,29 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
   }
 
   // Must invoke voice.startCall synchronously inside the tap handler for iOS Safari.
+  // Keep the person's current chat in front when they already have one open, so
+  // waking Jarvis never yanks them away from what they are reading.
   const callConductor = (opts) => {
     voice.startCall(async () => {
       const t = await resolveConductorThread()
-      if (t) openThread(t, { focus: false })
+      if (t) openThread(t, { focus: false, activate: !tabs.active })
       return t?.id || ''
     }, opts)
   }
 
-  // Wake mode: "Hey Jarvis" calls the Conductor (on-device; see wakeMode.js).
-  const wake = createWakeMode({
+  // Wake mode: "Hey Jarvis" wakes the Conductor (on-device; see wakeMode.js).
+  let wake = null
+  const wakeListener = createWakeListener({
+    onWake: () => {},
+    onState: () => {
+      wake?.notify?.()
+      renderSide()
+    },
+  })
+  wake = createWakeMode({
     voice,
     call: (o) => callConductor(o),
-    listener: createWakeListener({ onWake: () => {}, onState: () => renderSide() }),
+    listener: wakeListener,
     storage,
     onChange: () => renderSide(),
     onError: (msg) => notice(msg, 'error'),
@@ -122,6 +132,7 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
     h(CallBar, {
       voice,
       store: page.store,
+      wake,
       machineName: (t) => machineNameOf(t, storage),
       onOpenThread: openById,
       onRetryCall: callConductor,
@@ -457,6 +468,9 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
         approval: () => socket.capabilities?.()?.approval ?? 'here',
         conductor: {
           active: voice.getState().active,
+          voiceState: voice.getState().state,
+          muted: voice.getState().muted,
+          woken: voice.getState().woken,
           onOpen: openConductor,
           onCall: () => callConductor(),
           wake: { on: wake.isOn(), state: wake.state(), toggle: () => wake.toggle() },

@@ -108,10 +108,10 @@ export function callInitials(name) {
     .join('')
 }
 
-/** Plain-word status under the name on the call screen. */
-export function voiceStateLabel(state, muted = false) {
-  if (state === 'connecting') return 'Connecting…'
-  if (state === 'ended') return 'Call ended'
+/** Plain-word status under the orb on the ambient presence view. */
+export function voiceStateLabel(state, muted = false, woken = false) {
+  if (state === 'connecting') return woken ? 'Waking…' : 'Connecting…'
+  if (state === 'ended') return 'Asleep'
   if (muted) return 'Muted'
   switch (state) {
     case 'listening':
@@ -123,8 +123,16 @@ export function voiceStateLabel(state, muted = false) {
     case 'paused':
       return 'Paused'
     default:
-      return 'On call'
+      return 'Present'
   }
+}
+
+/** Normalized visual state for the ambient orb and wake indicators. */
+export function voicePresenceState(vs) {
+  if (!vs?.active) return 'idle'
+  if (vs.muted) return 'muted'
+  if (vs.state === 'connecting' && vs.woken) return 'waking'
+  return vs.state || 'listening'
 }
 
 /** Plain-word suffix for voice_call divider's endedBy field. */
@@ -151,13 +159,12 @@ function voiceEndMessage(reason) {
       return 'Call moved to another device.'
     case 'revoked':
       return 'Call ended because this device can no longer approve (session expired or access revoked).'
-    case 'idle':
-      return 'Call ended after silence.'
     case 'cap':
-      return 'Call reached the 30-minute limit.'
+      return 'Session reached the 30-minute limit.'
     case 'error':
-      return 'Call disconnected.'
+      return 'Voice session disconnected.'
     default:
+      // Clean endings (you, done, idle, voice, sleep) quietly return to sleep.
       return ''
   }
 }
@@ -170,10 +177,13 @@ export function initialVoiceState() {
     threadId: '',
     state: 'idle', // idle | connecting | listening | thinking | speaking | paused | ended
     muted: false,
+    woken: false,
     startedAt: 0,
     reason: '',
     error: null, // { message, code }
     caption: null, // { who: 'you'|'agent', text: string, final: boolean }
+    captions: [], // recent ephemeral turns: [{ id, who, text, final, at }]
+    activity: null, // { kind: 'working'|'done'|'failed'|'info', text, threadId?, about?, at }
     outputs: [], // [{ id, label }] audio outputs the browser lets us pick
     outputId: '', // '' = the system default
     notices: [], // [{ id, threadId, about, kind, text, at }]
@@ -181,11 +191,28 @@ export function initialVoiceState() {
 }
 
 const MAX_NOTICES = 3
+const MAX_CAPTIONS = 3
+
+function pushCaption(prevList, entry, now) {
+  const list = Array.isArray(prevList) ? prevList : []
+  const last = list[list.length - 1]
+  if (last && last.who === entry.who && !last.final) {
+    return [...list.slice(0, -1), { ...last, text: entry.text, final: entry.final, at: now }]
+  }
+  const id = `${entry.who}:${now}:${list.length}`
+  return [...list, { id, ...entry, at: now }].slice(-MAX_CAPTIONS)
+}
+
+function noticeActivityText(item) {
+  const body = item.text || (item.kind === 'waiting' ? 'Waiting on you' : item.kind === 'failed' ? 'Failed' : 'Done')
+  return item.about ? `${item.about}: ${body}` : body
+}
 
 /**
  * Pure reducer for /ws/chat Conductor & Voice events:
  * - voice.state
  * - voice.caption (ephemeral, never stored)
+ * - voice.activity (optional hub activity update, e.g. "Sent to the builder…")
  * - conductor.notice
  */
 export function applyVoiceEvent(prev, frame, now = Date.now()) {
@@ -196,14 +223,23 @@ export function applyVoiceEvent(prev, frame, now = Date.now()) {
     const ended = nextState === 'ended'
     const reason = typeof frame.reason === 'string' ? frame.reason : ''
     const endMsg = ended ? voiceEndMessage(reason) : ''
+    const inlineAct = typeof frame.activity === 'string' && frame.activity.trim() ? frame.activity.trim() : ''
+    const nextActivity = ended
+      ? null
+      : inlineAct
+        ? { kind: nextState === 'thinking' ? 'working' : 'info', text: inlineAct, threadId: frame.threadId || prev.threadId, about: '', at: now }
+        : prev.activity
     return {
       ...prev,
       active: !ended,
       callId: frame.callId || prev.callId,
       threadId: frame.threadId || prev.threadId,
       state: nextState,
+      woken: ended ? false : prev.woken,
       reason,
       caption: ended ? null : prev.caption,
+      captions: ended ? [] : prev.captions,
+      activity: nextActivity,
       error: endMsg ? { message: endMsg, code: '' } : prev.error,
     }
   }
@@ -211,12 +247,32 @@ export function applyVoiceEvent(prev, frame, now = Date.now()) {
     if (prev.callId && frame.callId && frame.callId !== prev.callId) return prev
     const text = typeof frame.text === 'string' ? frame.text.trim() : ''
     if (!text) return prev
+    const entry = {
+      who: frame.who === 'agent' ? 'agent' : 'you',
+      text,
+      final: frame.final === true,
+    }
+    const nextActivity = entry.who === 'you' && prev.activity?.kind === 'done' ? null : prev.activity
     return {
       ...prev,
-      caption: {
-        who: frame.who === 'agent' ? 'agent' : 'you',
+      caption: entry,
+      captions: pushCaption(prev.captions, entry, now),
+      activity: nextActivity,
+    }
+  }
+  if (frame.type === 'voice.activity') {
+    if (prev.callId && frame.callId && frame.callId !== prev.callId) return prev
+    const text = typeof frame.text === 'string' ? frame.text.trim() : ''
+    if (!text) return { ...prev, activity: null }
+    const kind = frame.kind === 'done' || frame.kind === 'failed' || frame.kind === 'info' ? frame.kind : 'working'
+    return {
+      ...prev,
+      activity: {
+        kind,
         text,
-        final: frame.final === true,
+        threadId: typeof frame.threadId === 'string' ? frame.threadId : prev.threadId,
+        about: typeof frame.about === 'string' ? frame.about : '',
+        at: now,
       },
     }
   }
@@ -233,9 +289,51 @@ export function applyVoiceEvent(prev, frame, now = Date.now()) {
     return {
       ...prev,
       notices: [item, ...rest].slice(0, MAX_NOTICES),
+      activity: prev.active
+        ? {
+            kind: item.kind === 'waiting' ? 'info' : item.kind,
+            text: noticeActivityText(item),
+            threadId: item.threadId,
+            about: item.about,
+            at: now,
+          }
+        : prev.activity,
     }
   }
   return prev
+}
+
+/**
+ * Single calm "what it's doing" line for the ambient presence view,
+ * derived from explicit activity/notices, pending approvals, or live state.
+ */
+export function voiceActivityLine(vs, threads = [], machineName = (t) => threadMachineName(t)) {
+  if (!vs?.active) return null
+  if (vs.activity?.text) return vs.activity
+  const approvals = pendingApprovals(threads, machineName)
+  if (approvals.length > 0) {
+    const first = approvals[0]
+    return {
+      kind: 'waiting',
+      text: `Approval waiting${first.machine ? ` on ${first.machine}` : ''} · ${first.title}`,
+      threadId: first.threadId,
+    }
+  }
+  const conductor = threads.find((t) => t.id === vs.threadId) || findConductor(threads)
+  if (conductor?.status === 'working') {
+    return {
+      kind: 'working',
+      text: 'Working in Conductor…',
+      threadId: conductor.id,
+    }
+  }
+  if (vs.state === 'thinking') {
+    return { kind: 'working', text: 'Working on it…', threadId: vs.threadId || '' }
+  }
+  if (vs.state === 'connecting' && vs.woken) {
+    return { kind: 'waking', text: 'Heard “Hey Jarvis”', threadId: vs.threadId || '' }
+  }
+  return null
 }
 
 /**
