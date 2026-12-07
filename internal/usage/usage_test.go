@@ -149,31 +149,30 @@ func TestPollerReadsEachAccountWithItsToken(t *testing.T) {
 		case "/claude":
 			claudeHits.Add(1)
 			if r.Header.Get("Authorization") != "Bearer "+secret || r.Header.Get("anthropic-beta") != "oauth-2025-04-20" || !strings.HasPrefix(r.Header.Get("User-Agent"), "claude-code/") {
-				w.WriteHeader(http.StatusUnauthorized)
+				// What a setup token (scope user:inference) gets.
+				w.WriteHeader(http.StatusForbidden)
 				_, _ = w.Write([]byte(`{"error":"bad token ` + secret + `"}`))
 				return
 			}
 			_, _ = w.Write([]byte(`{"five_hour":{"utilization":10,"resets_at":null},"seven_day":{"utilization":20,"resets_at":null}}`))
-		case "/codex":
+		default:
 			codexHits.Add(1)
-			if r.Header.Get("Authorization") != "Bearer at-1" || r.Header.Get("Chatgpt-Account-Id") != "acct-1" {
-				w.WriteHeader(http.StatusForbidden)
-				return
-			}
-			_, _ = w.Write([]byte(`{"plan_type":"pro","rate_limit":{"primary_window":{"used_percent":5},"secondary_window":{"used_percent":6}}}`))
 		}
 	}))
 	defer srv.Close()
+	now := time.Unix(1_800_000_000, 0)
 	s := NewStore(nil)
 	s.Update("hub:gone", []Window{{ID: "x"}}, 1)
 	s.Update("hub:c2", []Window{{ID: "seven_day", Kind: KindWeekly, UsedPercent: 44}}, 1)
-	p := &Poller{Store: s, ClaudeURL: srv.URL + "/claude", CodexURL: srv.URL + "/codex",
+	s.Set("hub:x1", Limits{CheckedAt: 1, Windows: []Window{{ID: "primary", Kind: KindSession, UsedPercent: 5}}}) // from the probe
+	p := &Poller{Store: s, ClaudeURL: srv.URL + "/claude", CodexURL: srv.URL + "/codex", Now: func() time.Time { return now },
 		Accounts: func() []Account {
 			return []Account{
 				{Key: "hub:c1", Driver: DriverClaude, Token: func() (string, string, error) { return secret, "", nil }},
-				{Key: "hub:c2", Driver: DriverClaude, Token: func() (string, string, error) { return "wrong", "", nil }},
-				{Key: "hub:x1", Driver: DriverCodex, Token: func() (string, string, error) { return "at-1", "acct-1", nil }},
-				{Key: "hub:x2", Driver: DriverCodex, Token: func() (string, string, error) { return "", "", ErrNoToken }},
+				{Key: "hub:c2", Driver: DriverClaude, Token: func() (string, string, error) { return "setup-token", "", nil }},
+				{Key: "hub:c3", Driver: DriverClaude, Token: func() (string, string, error) { return "", "", ErrNoToken }},
+				{Key: "hub:x1", Driver: DriverCodex, Token: func() (string, string, error) { t.Error("codex asked for a token"); return "", "", nil }},
+				{Key: "hub:x2", Driver: DriverCodex, Token: func() (string, string, error) { t.Error("codex asked for a token"); return "", "", nil }},
 				{Key: "hub:g1", Driver: "gemini", Token: func() (string, string, error) { t.Error("gemini asked for a token"); return "", "", nil }},
 			}
 		}}
@@ -186,24 +185,44 @@ func TestPollerReadsEachAccountWithItsToken(t *testing.T) {
 		t.Fatalf("c1 %+v", l)
 	}
 	l := all["hub:c2"]
-	if l.Unavailable == nil || l.Unavailable.Reason != ReasonFailed || len(l.Windows) != 1 || l.Windows[0].UsedPercent != 44 {
-		t.Fatalf("a refused reading must keep the stream's windows: %+v", l)
+	if l.Unavailable == nil || l.Unavailable.Reason != ReasonStreamOnly || len(l.Windows) != 1 || l.Windows[0].UsedPercent != 44 {
+		t.Fatalf("a sign-in that may not read its usage keeps the stream's windows, marked stream-only: %+v", l)
 	}
-	if strings.Contains(l.Unavailable.Message, secret) {
-		t.Fatal("the error quotes the token")
+	if strings.Contains(l.Unavailable.Message, secret) || !strings.Contains(l.Unavailable.Message, "after each turn") {
+		t.Fatalf("message %q", l.Unavailable.Message)
 	}
-	if l := all["hub:x1"]; l.Plan != "ChatGPT Pro" || len(l.Windows) != 2 {
-		t.Fatalf("x1 %+v", l)
+	if l := all["hub:c3"]; l.Unavailable == nil || l.Unavailable.Reason != ReasonFailed {
+		t.Fatalf("c3 %+v", l)
 	}
-	if l := all["hub:x2"]; l.Unavailable == nil || l.Unavailable.Reason != ReasonFailed || codexHits.Load() != 1 {
-		t.Fatalf("x2 %+v (%d codex reads)", l, codexHits.Load())
+	if l := all["hub:x1"]; len(l.Windows) != 1 || l.Unavailable != nil {
+		t.Fatalf("the probe's codex reading must stay as it is: %+v", l)
+	}
+	if l := all["hub:x2"]; l.Unavailable == nil || l.Unavailable.Reason != ReasonStreamOnly {
+		t.Fatalf("x2 %+v", l)
+	}
+	if codexHits.Load() != 0 {
+		t.Fatal("ChatGPT's usage page was asked with an API sign-in")
 	}
 	if l := all["hub:g1"]; l.Unavailable == nil || l.Unavailable.Reason != ReasonUnsupported {
 		t.Fatalf("g1 %+v", l)
 	}
-	// An on-demand refresh right after is throttled per account.
-	p.Poll(context.Background(), true)
 	if claudeHits.Load() != 2 {
+		t.Fatalf("claude reads %d", claudeHits.Load())
+	}
+	// The next poll does not ask the refusing sign-in again for 6 hours; an
+	// on-demand refresh right after is throttled per account.
+	now = now.Add(DefaultEvery)
+	p.Poll(context.Background(), false)
+	if claudeHits.Load() != 3 {
+		t.Fatalf("after 5 min: %d reads (c1 only)", claudeHits.Load())
+	}
+	p.Poll(context.Background(), true)
+	if claudeHits.Load() != 3 {
 		t.Fatalf("forced refresh was not throttled: %d", claudeHits.Load())
+	}
+	now = now.Add(streamOnlyFor)
+	p.Poll(context.Background(), false)
+	if claudeHits.Load() != 5 {
+		t.Fatalf("after 6 h the refusing sign-in is asked again: %d", claudeHits.Load())
 	}
 }

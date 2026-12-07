@@ -37,6 +37,11 @@ const (
 	ReasonUnsupported = "unsupported" // the provider has no reading Papaya can make
 	ReasonFailed      = "failed"      // the last reading failed (Message says why)
 	ReasonSignIn      = "sign_in"     // the account needs a new sign-in
+	// ReasonStreamOnly: this sign-in cannot be asked for its usage (a Claude
+	// setup token's scope is inference only; Papaya's ChatGPT sign-in is
+	// for the API, not ChatGPT's own site). Its windows come from what the
+	// agent reports while it works, and for Codex from the machine probe.
+	ReasonStreamOnly = "stream_only"
 )
 
 // Window is one usage window.
@@ -146,9 +151,10 @@ func (s *Store) changed() {
 	}
 }
 
-// Set records a full reading. A failed reading (Unavailable set, no
-// windows) keeps the last good windows, as T3 does
-// (resolveUsageLimitsAfterProbe): a passing failure does not blank the view.
+// Set records a full reading. A reading without windows that says why
+// (Unavailable set) keeps the last good windows, as T3 does
+// (resolveUsageLimitsAfterProbe): a failure, or a sign-in that only the
+// agent's own reports fill in, does not blank the view.
 func (s *Store) Set(key string, l Limits) {
 	l = l.clone()
 	for i := range l.Windows {
@@ -156,7 +162,7 @@ func (s *Store) Set(key string, l Limits) {
 	}
 	sortWindows(l.Windows)
 	s.mu.Lock()
-	if old, ok := s.m[key]; ok && len(l.Windows) == 0 && l.Unavailable != nil && l.Unavailable.Reason == ReasonFailed {
+	if old, ok := s.m[key]; ok && len(l.Windows) == 0 && l.Unavailable != nil {
 		l.Windows, l.CheckedAt = old.Windows, old.CheckedAt
 		if l.Plan == "" {
 			l.Plan = old.Plan

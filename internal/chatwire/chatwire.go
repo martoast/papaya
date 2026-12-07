@@ -507,7 +507,16 @@ func Open(o Options) (*Chat, error) {
 						tok = cred.APIKey
 					}
 					if tok != "" {
-						return rc.ProbeOnWithToken(ctx, conn.Client, driver, tok, cred.ExpiresAt)
+						r, err := rc.ProbeOnWithToken(ctx, conn.Client, driver, tok, cred.ExpiresAt)
+						if err == nil && driver == agent.KindCodex {
+							// Codex read this hub account's limits with its own
+							// token (account/rateLimits/read): the reading is the
+							// account's (internal/usage).
+							if l, ok := probeLimits(r, o.Now().UnixMilli()); ok {
+								ustore.Set(usage.HubKey(in.ID), l)
+							}
+						}
+						return r, err
 					}
 					break
 				}
@@ -553,6 +562,37 @@ func usageAccounts(v *vault.Vault) []usage.Account {
 		}})
 	}
 	return out
+}
+
+// probeLimits are a Codex probe's limits as usage windows.
+func probeLimits(r runner.ProbeResult, now int64) (usage.Limits, bool) {
+	if r.Limits == nil {
+		return usage.Limits{}, false
+	}
+	conv := func(w *runner.ProbeWindow) *usage.CodexWindow {
+		if w == nil {
+			return nil
+		}
+		used, resets, mins := w.UsedPercent, w.ResetsAt, w.WindowMins
+		cw := &usage.CodexWindow{UsedPercent: &used}
+		if resets > 0 {
+			cw.ResetsAt = &resets
+		}
+		if mins > 0 {
+			cw.WindowDurationMins = &mins
+		}
+		return cw
+	}
+	snap := usage.CodexSnapshot{Primary: conv(r.Limits.Primary), Secondary: conv(r.Limits.Secondary)}
+	plan := ""
+	if r.Who != nil {
+		snap.PlanType, plan = r.Who.Plan, usage.CodexPlan(r.Who.Plan)
+	}
+	ws := usage.CodexWindows(snap)
+	if len(ws) == 0 {
+		return usage.Limits{}, false
+	}
+	return usage.Limits{CheckedAt: now, Windows: ws, Plan: plan}, true
 }
 
 // machineUsage takes the machine probes' Codex readings for a machine's own
