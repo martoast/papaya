@@ -70,6 +70,7 @@ export function createWakeMode({ voice, call, listener, storage = globalThis.loc
   return {
     isOn: () => on,
     state: () => (on ? listener.state() : 'off'),
+    level: () => listener.level?.() ?? null,
     snapshot,
     notify,
     subscribe(fn) {

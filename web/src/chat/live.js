@@ -48,6 +48,13 @@ function socketUrl(loc = location) {
  *   sidebar is the only navigation (one chat shown at a time, no tab strip). sideMenu: the
  *   page's controls for the sidebar's foot; headerMenu: those for the chat header's overflow.
  */
+// ?wake-threshold=0.6: try another wake-word sensitivity on this page
+// (0.3-0.99; the default is WAKE_THRESHOLD).
+function wakeThresholdParam() {
+  const v = Number(new URLSearchParams(globalThis.location?.search ?? '').get('wake-threshold'))
+  return v >= 0.3 && v <= 0.99 ? v : undefined
+}
+
 export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), notice = () => {}, storage = globalThis.localStorage, surface = null, sideMenu = () => [], headerMenu = () => [], closeTerminal = null, terminals = null, openSetupTerminal = null, renameTerminal = null, newTerminal = null, resumable = null }) {
   const socket = createSocket({ url: socketUrl() })
   const page = chatPage(socket)
@@ -100,6 +107,7 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
   // Wake mode: "Hey Jarvis" wakes the Conductor (on-device; see wakeMode.js).
   let wake = null
   const wakeListener = createWakeListener({
+    threshold: wakeThresholdParam(),
     onWake: () => {},
     onState: () => {
       wake?.notify?.()

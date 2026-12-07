@@ -185,6 +185,15 @@ export function CallBar({
   const approvals = vs.active ? pendingApprovals(threads, machineName) : []
   const notices = vs.notices ?? []
   const showWakeStrip = Boolean(wake && wakeSnap.on && !vs.active)
+  // ?wake-debug=1: the mic's level and the best wake score, live, to tune
+  // the wake word on a real device.
+  const wakeDebug = /[?&]wake-debug=1\b/.test(win?.location?.search ?? '')
+  const [wakeLevel, setWakeLevel] = useState(null)
+  useEffect(() => {
+    if (!wakeDebug || !showWakeStrip || !wake?.level) return
+    const id = setInterval(() => setWakeLevel(wake.level()), 250)
+    return () => clearInterval(id)
+  }, [wakeDebug, showWakeStrip, wake])
   const full = vs.active && !small
   const showDock = (vs.active && small) || showWakeStrip || Boolean(vs.error) || approvals.length > 0 || notices.length > 0
   if (!full && !showDock) return null
@@ -368,6 +377,11 @@ export function CallBar({
           <span class="wake-strip-ident">
             <span class="cond-wake-dot" aria-hidden="true" />
             <span class="wake-strip-text">{wakeStripLabel(wakeSnap.state)}</span>
+            {wakeDebug && wakeLevel ? (
+              <span class="wake-strip-debug">
+                mic {Math.round(wakeLevel.rms * 1000)} · best {wakeLevel.peak.toFixed(2)} / {wakeLevel.threshold}
+              </span>
+            ) : null}
           </span>
           <div class="wake-strip-actions">
             {onRetryCall ? (

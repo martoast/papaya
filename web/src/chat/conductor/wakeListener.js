@@ -40,6 +40,10 @@ export function createWakeListener({
   let last = 0
   let gen = 0
   let warmup = 0 // frames still to hear before scoring counts again
+  // For the ?wake-debug readout: the mic's level and the best score lately.
+  let rms = 0
+  let peak = 0
+  let peakAt = 0
 
   // Forget what was heard: the phrase that woke it is never scored twice.
   const fresh = () => {
@@ -56,7 +60,14 @@ export function createWakeListener({
   async function score(frame) {
     busy = true
     try {
+      let sum = 0
+      for (let i = 0; i < frame.length; i++) sum += frame[i] * frame[i]
+      rms = Math.sqrt(sum / frame.length)
       const s = await det.push(toInt16Scale(frame))
+      if (s > peak || now() - peakAt > 3000) {
+        peak = s
+        peakAt = now()
+      }
       if (warmup > 0) {
         warmup--
       } else if (!paused && s >= threshold && now() - last > COOLDOWN_MS) {
@@ -167,6 +178,9 @@ export function createWakeListener({
       if (state === 'paused') set('listening')
     },
     state: () => state,
+    // What the mic hears (RMS, 0..1) and the best wake score in the last
+    // few seconds: shown with ?wake-debug=1.
+    level: () => ({ rms, peak: now() - peakAt > 3000 ? 0 : peak, threshold }),
   }
   return api
 }
