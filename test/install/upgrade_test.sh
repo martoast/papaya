@@ -38,7 +38,13 @@ exit 0
 EOF
 cat >"$W/bin/systemctl" <<'EOF'
 #!/bin/sh
-echo "systemctl $*" >>"$HOME/calls"; exit 0
+echo "systemctl $*" >>"$HOME/calls"
+case "$*" in *"show -p ExecStart"*)
+	u="$HOME/.config/systemd/user/papaya.service"; o="$HOME/.config/systemd/user/papaya.service.d/override.conf"
+	f=$u; [ -f "$o" ] && f=$o
+	sed -n 's/^ExecStart=\(.*\)/{ path=\1 ; argv[]=\1 ; }/p' "$f" | tail -1 ;;
+esac
+exit 0
 EOF
 cat >"$W/bin/journalctl" <<'EOF'
 #!/bin/sh
@@ -48,42 +54,68 @@ cat >"$W/bin/loginctl" <<'EOF'
 #!/bin/sh
 echo Linger=yes
 EOF
+cat >"$W/bin/cp" <<'EOF'
+#!/bin/sh
+if [ -n "${FAIL_STAGE:-}" ]; then for a; do case $a in *.papaya.new.*) exit 1 ;; esac; done; fi
+exec /bin/cp "$@"
+EOF
 cat >"$W/bin/sleep" <<'EOF'
 #!/bin/sh
 exit 0
 EOF
-# docker: containers live in $HOME/docker/<name>/ (env, mounts, labels, host, running, args).
+# docker: containers live in $HOME/docker/<name>/ (id, env, mounts, labels, shape, cmd, running, logs...).
 cat >"$W/bin/docker" <<'EOF'
 #!/bin/sh
 D="$HOME/docker"; mkdir -p "$D"
 echo "docker $*" >>"$HOME/calls"
+dir() { for c in "$D"/*; do [ -d "$c" ] || continue; if [ "$(basename "$c")" = "$1" ] || [ "$(cat "$c/id" 2>/dev/null)" = "$1" ]; then echo "$c"; return; fi; done; return 1; }
 case $1 in
 	info | pull) exit 0 ;;
 	ps) [ -f "$HOME/fail-ps" ] && exit 1; ls "$D" ;;
+	image) case "$*" in *Entrypoint*) cat "$HOME/image-cmd" 2>/dev/null || echo '["/usr/local/bin/papaya"]|null' ;; esac ;;
 	inspect)
 		[ -f "$HOME/fail-inspect" ] && { echo "inspect broke" >&2; exit 1; }
-		t=$3; c="$D/$4"; [ -d "$c" ] || exit 1
+		t=$3; c=$(dir "$4") || exit 1
 		case $t in
 			*compose.project*) cat "$c/labels" 2>/dev/null || echo "<no value>" ;;
-			*NetworkMode*) cat "$c/host" 2>/dev/null || echo "default 0 false 0 0" ;;
-			*"range .Config.Env"*) cat "$c/env" ;;
+			*SecurityOpt*) cat "$c/shape" 2>/dev/null || echo "bridge|{}|false|null|null|[]|null|null|false||null|||0|0" ;;
+			*"json .Config.Entrypoint"*) cat "$c/cmd" 2>/dev/null || echo '["/usr/local/bin/papaya"]|null' ;;
+			"{{.Image}}") echo sha256:oldimage ;;
+			"{{.Id}}") cat "$c/id" ;;
+			*"$e := .Config.Env"*) cat "$c/env" ;;
 			*"len .Config.Env"*) cat "$c/envcount" 2>/dev/null || grep -c '' "$c/env" ;;
-			*"range .Mounts"*) cat "$c/mounts" ;;
+			*"$m := .Mounts"*) cat "$c/mounts" ;;
 			*"len .Mounts"*) grep -c '' "$c/mounts" || true ;;
-			*State.Running*) cat "$c/running" ;;
+			*RestartCount*) echo "$(cat "$c/running") $(cat "$c/restarts" 2>/dev/null || echo 0)" ;;
 		esac ;;
-	stop) echo false >"$D/$2/running" ;;
-	start) echo true >"$D/$2/running" ;;
-	rename) mv "$D/$2" "$D/$3" ;;
-	rm) for a; do [ -d "$D/$a" ] && rm -rf "${D:?}/$a"; done; exit 0 ;;
+	stop) c=$(dir "$2") && echo false >"$c/running" ;;
+	start) c=$(dir "$2") && echo true >"$c/running" ;;
+	rename) c=$(dir "$2") && mv "$c" "$D/$3" ;;
+	rm) shift; [ "$1" = -f ] && shift; c=$(dir "$1") && rm -rf "$c"; exit 0 ;;
+	logs) c=$(dir "$2") || exit 1; [ "$(cat "$c/running")" = true ] && cat "$c/logs" 2>/dev/null; exit 0 ;;
 	run)
-		c="$D/papaya"; mkdir -p "$c"; echo "$*" >"$c/args"; : >"$c/env" ; : >"$c/mounts"
+		case "$*" in
+			*" --rm "*czf*) [ -f "$HOME/fail-backup" ] && exit 1
+				for a; do case $a in *:/b) bk=${a%:/b} ;; /b/*) f=${a#/b/} ;; esac; done; echo backup >"$bk/$f"; echo "backup $f" >>"$HOME/state-ops"; exit 0 ;;
+			*" --rm "*"tar xzf"*) echo restore >>"$HOME/state-ops"; exit 0 ;;
+		esac
+		c="$D/papaya"; mkdir -p "$c"; id="new$$"; echo "$id" >"$c/id"; echo "$*" >"$c/args"; : >"$c/env"; : >"$c/mounts"
 		while [ $# -gt 0 ]; do
 			case $1 in --env-file) cp "$2" "$c/envfile" ;; --mount) echo "$2" >>"$c/mountargs" ;; esac; shift
 		done
-		if [ -f "$HOME/fail-run" ]; then echo false >"$c/running"; else echo true >"$c/running"; fi ;;
-	logs) printf 'Papaya is running\n\n    http://papaya.test.ts.net\n' ;;
+		if [ -f "$HOME/fail-run" ]; then rm -rf "$c"; exit 125; fi
+		echo true >"$c/running"
+		if [ -f "$HOME/never-ready" ]; then : >"$c/logs"
+		elif [ -f "$HOME/new-address" ]; then printf 'Papaya is running\n\n    %s\n' "$(cat "$HOME/new-address")" >"$c/logs"
+		else printf 'Papaya is running\n\n    http://papaya.test.ts.net\n' >"$c/logs"; fi
+		echo "$id" ;;
 esac
+EOF
+cat >"$W/bin/plutil" <<'EOF'
+#!/bin/sh
+# plutil -extract <key> raw -o - <file>: the test plists carry "key=value" lines
+key=$2; for f; do :; done
+v=$(sed -n "s/^$key=//p" "$f" | head -1); [ -n "$v" ] || exit 1; echo "$v"
 EOF
 chmod 755 "$W/bin/"*
 export PATH="$W/bin:$PATH"
@@ -93,12 +125,14 @@ install_ok() { sh "$SRC/site/install.sh" --version v9.9.9 "$@" >"$HOME/out" 2>&1
 install_refuses() { if sh "$SRC/site/install.sh" --version v9.9.9 "$@" >"$HOME/out" 2>&1; then fail "installer should have refused"; fi; }
 # An existing container named papaya, as the installer makes it.
 old_container() {
-	c="$HOME/docker/papaya"; mkdir -p "$c"; echo true >"$c/running"
+	c="$HOME/docker/papaya"; mkdir -p "$c"; echo true >"$c/running"; echo oldid >"$c/id"
+	printf 'Papaya is running\n\n    http://papaya.test.ts.net\n' >"$c/logs"
 	printf 'PATH=/usr/bin\nPAPAYA_TMUX=true\nPAPAYA_CHAT=1\nPAPAYA_CHAT_MACHINES=hp,mini\nTS_AUTHKEY=tskey-bootstrap\nHOME=/root\n' >"$c/env"
-	printf 'volume|papaya-data|/var/lib/docker/volumes/papaya-data/_data|/var/lib/papaya|true\n' >"$c/mounts"
+	printf 'volume|papaya-data|/var/lib/docker/volumes/papaya-data/_data|/var/lib/papaya|true||local\n' >"$c/mounts"
 }
 untouched() { # the old container is still papaya, running, with nothing new started
 	[ "$(cat "$HOME/docker/papaya/running")" = true ] || fail "$1: the old container is not running"
+	[ "$(cat "$HOME/docker/papaya/id")" = oldid ] || fail "$1: papaya is not the old container"
 	grep -q '^docker run' "$HOME/calls" 2>/dev/null && fail "$1: a new container was started"
 	grep -qE '^docker (stop|rm|rename)' "$HOME/calls" 2>/dev/null && fail "$1: the old container was touched"
 	return 0
@@ -108,34 +142,60 @@ export FAKE_OS=Darwin FAKE_ARCH=arm64
 # ---- macOS ----
 newhome mac-upgrade; mkdir -p "$HOME/Library/LaunchAgents" "$HOME/.local/bin"
 P="$HOME/Library/LaunchAgents/io.papaya.plist"
-printf '<plist><dict><key>ProgramArguments</key><array><string>%s/.local/bin/papaya</string></array>\n<key>PAPAYA_CHAT</key><string>1</string></dict></plist>\n' "$HOME" >"$P"
+printf 'ProgramArguments.0=%s/.local/bin/papaya\nPAPAYA_CHAT=1\n' "$HOME" >"$P"
 cp "$P" "$W/plist.before"; echo old >"$HOME/.local/bin/papaya"
 install_ok --native
 cmp -s "$P" "$W/plist.before" || fail "macOS upgrade rewrote the LaunchAgent"
 grep -q new-papaya "$HOME/.local/bin/papaya" || fail "macOS upgrade did not replace the binary"
+grep -q old "$HOME/.local/bin/papaya.previous" || fail "macOS upgrade kept no previous binary"
 grep -q "launchctl load" "$HOME/calls" || fail "macOS upgrade did not restart the service"
-pass "macOS upgrade keeps the LaunchAgent byte for byte, replaces the binary, restarts"
+ls -a "$HOME/.local/bin" | grep -q '^\.papaya\.new' && fail "staged binary left behind"
+pass "macOS upgrade keeps the LaunchAgent byte for byte, swaps the binary, keeps the previous one, restarts"
 
 newhome mac-fresh; install_ok --native
 grep -q PAPAYA_TMUX "$HOME/Library/LaunchAgents/io.papaya.plist" || fail "first install wrote no default LaunchAgent"
 grep -q "Keeping your settings" "$HOME/out" && fail "first install claimed to keep settings"
 pass "macOS first install writes the default LaunchAgent"
 
-newhome mac-elsewhere; mkdir -p "$HOME/Library/LaunchAgents"
-echo '<plist><string>/opt/papaya/papaya</string></plist>' >"$HOME/Library/LaunchAgents/io.papaya.plist"
+newhome mac-misleading; mkdir -p "$HOME/Library/LaunchAgents" "$HOME/.local/bin"; echo old >"$HOME/.local/bin/papaya"
+printf '# was %s/.local/bin/papaya\nProgramArguments.0=/opt/papaya/papaya\n' "$HOME" >"$HOME/Library/LaunchAgents/io.papaya.plist"
 install_refuses --native
-grep -q "runs a papaya other than" "$HOME/out" || fail "wrong refusal for a LaunchAgent pointing elsewhere"
-[ -e "$HOME/.local/bin/papaya" ] && fail "binary installed although the service runs another one"
-pass "macOS refuses when the kept LaunchAgent runs a different binary"
+grep -q "runs /opt/papaya/papaya" "$HOME/out" || fail "wrong refusal for a misleading LaunchAgent"
+grep -q old "$HOME/.local/bin/papaya" || fail "binary replaced although the service runs another one"
+pass "macOS refuses a LaunchAgent that only mentions the path but runs another binary"
+
+newhome mac-program-key; mkdir -p "$HOME/Library/LaunchAgents" "$HOME/.local/bin"; echo old >"$HOME/.local/bin/papaya"
+printf 'Program=/usr/local/bin/papaya-wrapper\nProgramArguments.0=%s/.local/bin/papaya\n' "$HOME" >"$HOME/Library/LaunchAgents/io.papaya.plist"
+install_refuses --native
+grep -q old "$HOME/.local/bin/papaya" || fail "binary replaced although Program points elsewhere"
+pass "macOS reads Program before ProgramArguments"
+
+newhome mac-copy-fails; mkdir -p "$HOME/Library/LaunchAgents" "$HOME/.local/bin"; echo old >"$HOME/.local/bin/papaya"
+printf 'ProgramArguments.0=%s/.local/bin/papaya\n' "$HOME" >"$HOME/Library/LaunchAgents/io.papaya.plist"
+FAIL_STAGE=1 install_refuses --native
+grep -q "nothing was changed" "$HOME/out" || fail "wrong message on a failed copy"
+grep -q old "$HOME/.local/bin/papaya" || fail "a failed copy damaged the old binary"
+grep -q "launchctl" "$HOME/calls" 2>/dev/null && fail "the service was reloaded after a failed copy"
+ls -a "$HOME/.local/bin" | grep -q '^\.papaya\.new' && fail "staged binary left behind after a failed copy"
+pass "macOS: a failed copy leaves the old binary and the running service alone"
 
 # ---- Linux systemd ----
 export FAKE_OS=Linux FAKE_ARCH=x86_64
-newhome linux-upgrade; U="$HOME/.config/systemd/user/papaya.service"; mkdir -p "$(dirname "$U")"
+newhome linux-upgrade; U="$HOME/.config/systemd/user/papaya.service"; mkdir -p "$(dirname "$U")" "$HOME/.local/bin"; echo old >"$HOME/.local/bin/papaya"
 printf '[Service]\nEnvironment=PAPAYA_CHAT=1\nExecStart=%s/.local/bin/papaya\n' "$HOME" >"$U"; cp "$U" "$W/unit.before"
 install_ok --native
 cmp -s "$U" "$W/unit.before" || fail "Linux upgrade rewrote the unit"
+grep -q new-papaya "$HOME/.local/bin/papaya" || fail "Linux upgrade did not replace the binary"
 grep -q "systemctl --user restart papaya" "$HOME/calls" || fail "Linux upgrade did not restart the service"
 pass "Linux upgrade keeps the systemd unit byte for byte and restarts"
+
+newhome linux-override; U="$HOME/.config/systemd/user/papaya.service"; mkdir -p "$U.d" "$HOME/.local/bin"; echo old >"$HOME/.local/bin/papaya"
+printf '[Service]\nExecStart=%s/.local/bin/papaya\n' "$HOME" >"$U"
+printf '[Service]\nExecStart=\nExecStart=/srv/papaya/bin/papaya\n' >"$U.d/override.conf"
+install_refuses --native
+grep -q "runs /srv/papaya/bin/papaya" "$HOME/out" || fail "wrong refusal for a systemd override"
+grep -q old "$HOME/.local/bin/papaya" || fail "binary replaced although an override runs another one"
+pass "Linux reads the effective ExecStart (an override wins) and refuses another binary"
 
 newhome linux-fresh; install_ok --native
 grep -q "ExecStart=$HOME/.local/bin/papaya" "$HOME/.config/systemd/user/papaya.service" || fail "Linux first install wrote no unit"
@@ -143,7 +203,7 @@ pass "Linux first install writes the default unit"
 
 # ---- Docker ----
 newhome docker-upgrade; old_container
-printf 'volume|papaya-data|/x|/var/lib/papaya|true\nbind||/srv/keys|/keys|false\n' >"$HOME/docker/papaya/mounts"
+printf 'volume|papaya-data|/x|/var/lib/papaya|true||local\nbind||/srv/keys|/keys|false|rprivate|\n' >"$HOME/docker/papaya/mounts"
 install_ok
 c="$HOME/docker/papaya"; E="$c/envfile"
 grep -qx 'PAPAYA_CHAT=1' "$E" && grep -qx 'PAPAYA_CHAT_MACHINES=hp,mini' "$E" || fail "Docker upgrade dropped settings"
@@ -170,20 +230,59 @@ newhome docker-compose; old_container; echo myproj >"$HOME/docker/papaya/labels"
 install_refuses; grep -q "Docker Compose" "$HOME/out" || fail "wrong refusal for compose"; untouched compose
 pass "Docker refuses a Compose-managed container"
 
-newhome docker-ports; old_container; echo "default 1 false 0 0" >"$HOME/docker/papaya/host"
+newhome docker-ports; old_container; echo 'default|{"8080/tcp":[{"HostIp":"","HostPort":"8080"}]}|false|null|null|[]|null|null|false||null|||0|0' >"$HOME/docker/papaya/shape"
 install_refuses; untouched ports
 pass "Docker refuses a container with published ports"
 
-newhome docker-no-state; old_container; printf 'bind||/srv/keys|/keys|true\n' >"$HOME/docker/papaya/mounts"
+newhome docker-no-state; old_container; printf 'bind||/srv/keys|/keys|true||\n' >"$HOME/docker/papaya/mounts"
 install_refuses; grep -q "lose its identity" "$HOME/out" || fail "wrong refusal for state not on a mount"; untouched nostate
 pass "Docker refuses when the state is not on a mount"
 
 newhome docker-run-fails; old_container; touch "$HOME/fail-run"
-install_refuses; grep -q "previous Papaya is back" "$HOME/out" || fail "wrong message on failed replacement"
+install_refuses; grep -q "previous Papaya and its state are back" "$HOME/out" || fail "wrong message on failed replacement"
 [ "$(cat "$HOME/docker/papaya/running")" = true ] || fail "old container not restored and running"
 grep -q PAPAYA_CHAT_MACHINES "$HOME/docker/papaya/env" || fail "restored container is not the old one"
 [ "$(ls "$HOME/docker")" = papaya ] || fail "leftover containers after rollback"
 pass "Docker brings the old container back when the new one fails"
+
+newhome docker-hardened; old_container; echo 'bridge|{}|false|null|["ALL"]|[]|null|["no-new-privileges"]|true||null|||0|0' >"$HOME/docker/papaya/shape"
+install_refuses; grep -q "set up differently" "$HOME/out" || fail "wrong refusal for a hardened container"; untouched hardened
+pass "Docker refuses a hardened container (security options, dropped capabilities, read-only root) before stopping it"
+
+newhome docker-own-command; old_container; echo '["/usr/local/bin/papaya"]|["--debug"]' >"$HOME/docker/papaya/cmd"
+install_refuses; grep -q "own command" "$HOME/out" || fail "wrong refusal for a custom command"; untouched command
+pass "Docker refuses a container with its own command"
+
+newhome docker-propagation; old_container; printf 'volume|papaya-data|/x|/var/lib/papaya|true||local\nbind||/srv/share|/share|true|rshared|\n' >"$HOME/docker/papaya/mounts"
+install_refuses; grep -q "rshared propagation" "$HOME/out" || fail "wrong refusal for mount propagation"; untouched propagation
+pass "Docker refuses a nondefault mount propagation"
+
+newhome docker-volume-driver; old_container; printf 'volume|papaya-data|/x|/var/lib/papaya|true||nfs\n' >"$HOME/docker/papaya/mounts"
+install_refuses; untouched driver
+pass "Docker refuses a non-local volume driver"
+
+newhome docker-never-ready; old_container; touch "$HOME/never-ready"
+PAPAYA_READY_SECONDS=3 install_refuses; grep -q "previous Papaya and its state are back" "$HOME/out" || fail "wrong message for an unready replacement"
+[ "$(cat "$HOME/docker/papaya/id")" = oldid ] && [ "$(cat "$HOME/docker/papaya/running")" = true ] || fail "old container not back after an unready replacement"
+grep -q '^backup ' "$HOME/state-ops" && grep -q '^restore' "$HOME/state-ops" || fail "state was not backed up before and restored after"
+ls "$HOME/.papaya-backups"/papaya-state-*.tgz >/dev/null 2>&1 || fail "no state backup file"
+[ "$(ls "$HOME/docker")" = papaya ] || fail "leftover containers after rollback"
+pass "Docker: a running but never-ready new version is rolled back, state restored from the backup"
+
+newhome docker-other-identity; old_container; echo "http://papaya-2.test.ts.net" >"$HOME/new-address"
+PAPAYA_READY_SECONDS=3 install_refuses; [ "$(cat "$HOME/docker/papaya/id")" = oldid ] || fail "a new version on another address was kept"
+pass "Docker: a new version that comes back on another address (identity lost) is rolled back"
+
+newhome docker-backup-fails; old_container; touch "$HOME/fail-backup"
+install_refuses; grep -q "could not back up" "$HOME/out" || fail "wrong message when the backup fails"
+[ "$(cat "$HOME/docker/papaya/running")" = true ] && [ "$(cat "$HOME/docker/papaya/id")" = oldid ] || fail "old container not running after a failed backup"
+grep -q '^docker run -d' "$HOME/calls" && fail "a new version started without a backup"
+pass "Docker: no backup, no upgrade; the old container runs again"
+
+newhome docker-locked; old_container; mkdir -p "${TMPDIR:-/tmp}/papaya-install-$(id -u).lock"
+install_refuses; grep -q "another Papaya install is running" "$HOME/out" || fail "wrong refusal while another install runs"; untouched locked
+rmdir "${TMPDIR:-/tmp}/papaya-install-$(id -u).lock"
+pass "a second installer waits its turn (lock) and touches nothing"
 
 newhome docker-fresh; install_ok
 [ -s "$HOME/docker/papaya/envfile" ] && fail "first install passed settings it did not have"
