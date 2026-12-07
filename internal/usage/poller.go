@@ -3,6 +3,7 @@ package usage
 import (
 	"context"
 	"errors"
+	"log"
 	"net/http"
 	"strings"
 	"sync"
@@ -63,6 +64,8 @@ type Poller struct {
 	// streamOnly: Claude sign-ins the provider refused to report on (401 or
 	// 403), and since when; they are asked again after streamOnlyFor.
 	streamOnly map[string]time.Time
+	// logged: what was written to the hub log once per account.
+	logged map[string]string
 	// backoff: accounts not to ask before until, and the last wait.
 	backoff map[string]backoffState
 }
@@ -198,6 +201,7 @@ func (p *Poller) read(ctx context.Context, a Account) {
 	var he *HTTPError
 	var np *NoProjectError
 	if errors.As(err, &np) {
+		p.logOnce(a.Key, "usage: "+a.Key+": Code Assist named no project; its answer: "+np.Shape)
 		// Not a failure: nothing to read until the account has a project.
 		// Asked again at the next poll (one cheap call).
 		p.Store.Set(a.Key, Limits{CheckedAt: now, Unavailable: &Unavailable{Reason: ReasonUnsupported, Message: np.Error()}})
@@ -261,6 +265,21 @@ func (p *Poller) backOff(key string, err error) {
 	}
 	b.until = p.now().Add(wait)
 	p.backoff[key] = b
+}
+
+// logOnce writes line to the hub log, once per account and line.
+func (p *Poller) logOnce(key, line string) {
+	p.mu.Lock()
+	if p.logged == nil {
+		p.logged = map[string]string{}
+	}
+	if p.logged[key] == line {
+		p.mu.Unlock()
+		return
+	}
+	p.logged[key] = line
+	p.mu.Unlock()
+	log.Print(line)
 }
 
 // refuse marks key as refused: not asked again for streamOnlyFor.
