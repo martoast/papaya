@@ -26,40 +26,6 @@ type MCPHandler interface {
 	HandleMCP(ctx context.Context, t agent.Thread, payload json.RawMessage) json.RawMessage
 }
 
-// MaxAgentChain is how many runs in a row other agents may start in one
-// thread before a person must step in: two agents answering each other stop
-// here instead of looping.
-const MaxAgentChain = 8
-
-// msgAgentChain refuses a message that would exceed MaxAgentChain.
-var msgAgentChain = fmt.Sprintf("this chat has had %d agent messages in a row with no message from a person; a person must write in it before another agent can", MaxAgentChain)
-
-// agentChain counts the runs at the end of the thread's history (queued ones
-// included) that other agents started, back to the last one a person did.
-func (b *batch) agentChain() int {
-	n, last := 0, 0
-	for _, r := range b.runs {
-		last = max(last, r.Ordinal)
-	}
-	byOrd := make(map[int]agent.Run, len(b.runs))
-	for _, r := range b.runs {
-		byOrd[r.Ordinal] = r
-	}
-	for o := last; o > 0; o-- {
-		r, ok := byOrd[o]
-		if !ok {
-			continue
-		}
-		if r.Origin == agent.OriginHuman || r.Origin == agent.OriginVoice { // a person wrote or spoke
-			break
-		}
-		if r.Origin == agent.OriginAgent {
-			n++
-		}
-	}
-	return n
-}
-
 // agentSenderNote is the line put before an agent's message in what the
 // receiving agent reads, so it never takes it for the person's.
 func agentSenderNote(s agent.Sender) string {

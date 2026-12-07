@@ -12,7 +12,6 @@ import (
 	"net/http/httptest"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/martoast/papaya/internal/agent"
@@ -27,7 +26,8 @@ import (
 // Every call acts for the calling thread's OWNER, under the same rules as the
 // owner's own chats and tabs (chatSees, sessionsFor), as an agent caller
 // (agent.Caller.AgentOf): it can never approve a request, never raise a
-// thread above the sender's mode, and is capped by threads.MaxAgentChain.
+// thread above the sender's mode. Papaya puts no count or rate limit on agents
+// messaging each other (Alex, 2026-12-07).
 
 // HandleMCP answers the Papaya MCP tools for the agent of thread t
 // (threads.MCPHandler).
@@ -359,34 +359,6 @@ func (b peerBackend) lastAnswer(ctx context.Context, threadID, runID string) str
 	return ans
 }
 
-// peerLimiter caps how often one thread may message others.
-var peerLimiter = &sendLimiter{per: time.Minute, max: 12, hits: map[string][]time.Time{}}
-
-type sendLimiter struct {
-	mu   sync.Mutex
-	per  time.Duration
-	max  int
-	hits map[string][]time.Time
-}
-
-func (l *sendLimiter) allow(key string, now time.Time) bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	h := l.hits[key]
-	kept := h[:0]
-	for _, t := range h {
-		if now.Sub(t) < l.per {
-			kept = append(kept, t)
-		}
-	}
-	if len(kept) >= l.max {
-		l.hits[key] = kept
-		return false
-	}
-	l.hits[key] = append(kept, now)
-	return true
-}
-
 func clientID() string {
 	var b [12]byte
 	_, _ = rand.Read(b[:])
@@ -397,9 +369,6 @@ func (b peerBackend) Send(ctx context.Context, me agent.Thread, to, text, mode s
 	sc, err := b.ownerScope(me)
 	if err != nil {
 		return peers.Delivery{}, err
-	}
-	if !peerLimiter.allow(me.ID, time.Now()) {
-		return peers.Delivery{}, errors.New("too many messages from this chat in the last minute; wait a little")
 	}
 	tg, err := b.resolve(ctx, sc, to)
 	if err != nil {
@@ -581,9 +550,6 @@ func (b peerBackend) Start(ctx context.Context, me agent.Thread, req peers.Start
 	if err != nil {
 		return peers.Delivery{}, err
 	}
-	if !peerLimiter.allow(me.ID, time.Now()) {
-		return peers.Delivery{}, errors.New("too many messages from this chat in the last minute; wait a little")
-	}
 	mode := me.PermMode
 	if agent.ModeRank(mode) <= 0 {
 		mode = agent.ModeSupervised
@@ -673,9 +639,6 @@ func (s *Server) sayToChat(ctx context.Context, sc scope, to, text string) (peer
 		body = strings.TrimSpace(rest)
 	} else {
 		from = "a terminal agent"
-	}
-	if !peerLimiter.allow("tab:"+sc.user+"/"+from, time.Now()) {
-		return peers.Delivery{}, errors.New("too many messages from " + from + " in the last minute; wait a little")
 	}
 	caller := agent.Caller{Login: sc.user, Admin: !sc.member, AgentOf: "tab:" + from, AgentName: from, AgentMode: agent.ModeAuto}
 	return b.deliver(ctx, caller, tg, body, agent.SendAuto)

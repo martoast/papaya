@@ -469,9 +469,6 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 		if c.caller.AgentOf == a.id {
 			return nack(cmd, CodeInvalid, "a chat cannot send a message to itself")
 		}
-		if b.agentChain() >= MaxAgentChain {
-			return nack(cmd, CodeConflict, msgAgentChain)
-		}
 		sender = agent.Sender{Kind: agent.OriginAgent, Name: c.caller.AgentName, Machine: c.caller.AgentMachine, Login: c.caller.Login}
 		if !strings.HasPrefix(c.caller.AgentOf, "tab:") {
 			sender.ThreadID = c.caller.AgentOf

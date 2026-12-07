@@ -80,24 +80,16 @@ func TestAgentCannotMessageItself(t *testing.T) {
 	}
 }
 
-// Two agents answering each other stop after MaxAgentChain runs in a row; a
-// person's message resets the count.
-func TestAgentChainStopsUntilAPersonWrites(t *testing.T) {
+// Agents may message a chat as often and as many times in a row as they like:
+// Papaya has no agent-to-agent cap (Alex, 2026-12-07).
+func TestAgentMessagesHaveNoChainLimit(t *testing.T) {
 	h := newHarness(t)
 	th := h.create(echoAgent())
 	c := peerCaller(agent.ModeAuto)
-	for i := 0; i < MaxAgentChain; i++ {
+	for i := 0; i < 20; i++ {
 		h.mustDo(c, agent.ClientCommand{Type: agent.CmdMessageSend, ThreadID: th.ID, Text: "ping"})
 		h.waitIdle(th.ID, i+1)
 	}
-	ack := h.do(c, agent.ClientCommand{Type: agent.CmdMessageSend, ThreadID: th.ID, Text: "ping again"})
-	if ack.OK || ack.Code != CodeConflict || !strings.Contains(ack.Error, "a person must write") {
-		t.Fatalf("over the chain: %+v", ack)
-	}
-	h.send(th.ID, "carry on")
-	h.waitIdle(th.ID, MaxAgentChain+1)
-	h.mustDo(c, agent.ClientCommand{Type: agent.CmdMessageSend, ThreadID: th.ID, Text: "ping after the person"})
-	h.waitIdle(th.ID, MaxAgentChain+2)
 }
 
 func TestTabSenderHasNoThread(t *testing.T) {
