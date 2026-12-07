@@ -1,0 +1,168 @@
+// Listens on this device for the wake word and calls onWake when it is
+// heard (wakeword.js). Everything runs in the page: the microphone's audio
+// never leaves the device, and no voice call (no cost) exists until the
+// phrase is heard. Loaded on demand: the runtime and the models are fetched
+// only when wake mode is turned on.
+
+import { createDetector, toInt16Scale } from './wakeword.js'
+
+export const WAKE_THRESHOLD = 0.85 // "Hey Travis" scored 0.66 in tests; "Hey Jarvis" 0.94-0.999
+const COOLDOWN_MS = 3000
+
+/**
+ * @param {{onWake: (score: number) => void, onState?: (s: string) => void, threshold?: number,
+ *   base?: string, mediaDevices?: any, AudioContextCtor?: any, AudioWorkletNodeCtor?: any,
+ *   loadOrt?: () => Promise<any>, now?: () => number}} o
+ */
+export function createWakeListener({
+  onWake,
+  onState = () => {},
+  threshold = WAKE_THRESHOLD,
+  base = '/wakeword/',
+  mediaDevices = globalThis.navigator?.mediaDevices,
+  AudioContextCtor = globalThis.AudioContext,
+  AudioWorkletNodeCtor = globalThis.AudioWorkletNode,
+  loadOrt = () => import(/* @vite-ignore */ `${base}ort/ort.wasm.min.mjs`),
+  now = () => Date.now(),
+}) {
+  let state = 'off' // off | loading | listening | paused | error
+  let stream = null
+  let ctx = null
+  let det = null
+  let paused = false
+  let busy = false
+  let pending = null // the newest frame waiting while one is scored
+  let last = 0
+  let gen = 0
+
+  const set = (s) => {
+    state = s
+    onState(s)
+  }
+
+  async function score(frame) {
+    busy = true
+    try {
+      const s = await det.push(toInt16Scale(frame))
+      if (!paused && s >= threshold && now() - last > COOLDOWN_MS) {
+        last = now()
+        api.onWake?.(s)
+      }
+    } catch {
+      // a bad frame is skipped
+    }
+    busy = false
+    if (pending) {
+      const f = pending
+      pending = null
+      score(f)
+    }
+  }
+
+  function onFrame(frame) {
+    if (paused || !det) return
+    if (busy) {
+      pending = frame
+      return
+    }
+    score(frame)
+  }
+
+  async function start() {
+    if (state === 'listening' || state === 'loading' || state === 'paused') return
+    const my = ++gen
+    set('loading')
+    try {
+      const ort = await loadOrt()
+      ort.env.wasm.wasmPaths = `${base}ort/`
+      ort.env.wasm.numThreads = 1
+      const d = await createDetector({
+        ort,
+        mel: `${base}melspectrogram.onnx`,
+        embedding: `${base}embedding_model.onnx`,
+        wakeword: `${base}hey_jarvis_v0.1.onnx`,
+      })
+      const st = await mediaDevices.getUserMedia({
+        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      })
+      if (my !== gen) {
+        for (const t of st.getTracks()) t.stop()
+        return
+      }
+      let c
+      try {
+        c = new AudioContextCtor({ sampleRate: 16000 })
+      } catch {
+        c = new AudioContextCtor()
+      }
+      await c.audioWorklet.addModule(`${base}frames-worklet.js`)
+      const node = new AudioWorkletNodeCtor(c, 'papaya-frames')
+      node.port.onmessage = (e) => onFrame(e.data)
+      c.createMediaStreamSource(st).connect(node)
+      det = d
+      stream = st
+      ctx = c
+      if (c.state === 'suspended') {
+        // Without a tap on this page yet, the browser holds audio back.
+        const resume = () => c.resume().catch(() => {})
+        globalThis.document?.addEventListener('pointerdown', resume, { once: true })
+        resume()
+      }
+      set(paused ? 'paused' : 'listening')
+    } catch (err) {
+      stop()
+      set('error')
+      throw err
+    }
+  }
+
+  function stop() {
+    gen++
+    det = null
+    pending = null
+    for (const t of stream?.getTracks?.() ?? []) t.stop()
+    stream = null
+    ctx?.close?.().catch?.(() => {})
+    ctx = null
+    if (state !== 'error') set('off')
+  }
+
+  const api = {
+    onWake,
+    start,
+    stop,
+    // While a call runs: not listening for the phrase (the mic stays open).
+    pause() {
+      paused = true
+      pending = null
+      if (state === 'listening') set('paused')
+    },
+    resume() {
+      paused = false
+      if (state === 'paused') set('listening')
+    },
+    state: () => state,
+  }
+  return api
+}
+
+/** A short rising chime: the wake word was heard. */
+export function chime(AudioContextCtor = globalThis.AudioContext) {
+  try {
+    const c = new AudioContextCtor()
+    const o = c.createOscillator()
+    const g = c.createGain()
+    o.type = 'sine'
+    o.frequency.setValueAtTime(660, c.currentTime)
+    o.frequency.linearRampToValueAtTime(990, c.currentTime + 0.12)
+    g.gain.setValueAtTime(0.0001, c.currentTime)
+    g.gain.exponentialRampToValueAtTime(0.2, c.currentTime + 0.02)
+    g.gain.exponentialRampToValueAtTime(0.0001, c.currentTime + 0.25)
+    o.connect(g).connect(c.destination)
+    o.start()
+    o.stop(c.currentTime + 0.26)
+    setTimeout(() => c.close().catch(() => {}), 600)
+  } catch {
+    // no sound is fine
+  }
+}

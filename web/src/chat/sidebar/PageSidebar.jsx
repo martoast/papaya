@@ -433,6 +433,24 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
               <PhoneIcon size={13} />
               <span>{conductor.active ? 'End' : 'Call'}</span>
             </button>
+            {conductor.wake ? (
+              <button
+                type="button"
+                class="cond-wake-pill"
+                aria-pressed={conductor.wake.on ? 'true' : 'false'}
+                data-state={conductor.wake.state}
+                title={
+                  conductor.wake.on
+                    ? 'Listening for "Hey Jarvis" on this device (nothing leaves it until you say it). Click to stop.'
+                    : 'Say "Hey Jarvis" to call the Conductor: this device listens for the phrase, on the device itself.'
+                }
+                aria-label={conductor.wake.on ? 'Stop listening for Hey Jarvis' : 'Listen for Hey Jarvis'}
+                onClick={() => conductor.wake.toggle()}
+              >
+                <span class="cond-wake-dot" aria-hidden="true" />
+                <span>{conductor.wake.state === 'loading' ? 'Starting…' : 'Hey Jarvis'}</span>
+              </button>
+            ) : null}
           </div>
         ) : null}
         {shell.seq === null && !regularRows.length ? <p class="nav-empty">Loading…</p> : null}

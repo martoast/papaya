@@ -22,6 +22,7 @@
     "@xterm/xterm": "^5.5.0",
     "highlight.js": "^11.11.1",
     "markdown-it": "^14.1.0",
+    "onnxruntime-web": "1.20.1",
     "preact": "^11.2.0"
   },
   "devDependencies": {

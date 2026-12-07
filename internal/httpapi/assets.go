@@ -44,6 +44,8 @@ func newAssetCache(fsys fs.FS) *assetCache {
 var compressible = map[string]bool{
 	".js": true, ".css": true, ".html": true, ".json": true,
 	".webmanifest": true, ".svg": true, ".txt": true, ".map": true,
+	// The wake word's runtime (onnxruntime-web): 11 MB of wasm, 3 MB gzipped.
+	".mjs": true, ".wasm": true,
 }
 
 // get returns the asset for a request path, or nil when the path is not a

@@ -63,6 +63,7 @@ export function createVoiceClient({
   let audioEl = null
   let wakeLock = null
   let idleTimer = null
+  let activeIdleMs = idleMs
   let unlisten = null
 
   const emit = () => {
@@ -79,10 +80,10 @@ export function createVoiceClient({
   }
   const bumpIdle = () => {
     clearIdle()
-    if (!state.active || !(idleMs > 0)) return
+    if (!state.active || !(activeIdleMs > 0)) return
     idleTimer = setTimeout(() => {
       hangUp('idle')
-    }, idleMs)
+    }, activeIdleMs)
   }
 
   const releaseMedia = () => {
@@ -152,8 +153,10 @@ export function createVoiceClient({
    *
    * `resolveThread` may be a string threadId or an async function returning a threadId.
    */
-  function startCall(resolveThread) {
+  function startCall(resolveThread, { idleMs: callIdle } = {}) {
     if (state.active) return Promise.resolve()
+    // A woken call (wake mode) hangs up sooner when it falls quiet.
+    activeIdleMs = callIdle > 0 ? callIdle : idleMs
 
     // 1. Synchronously unlock <audio playsinline> & start getUserMedia BEFORE any await (iOS Safari).
     const audio = createAudio()

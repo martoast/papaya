@@ -1,5 +1,21 @@
+import { readFileSync } from 'node:fs'
 import { defineConfig } from 'vite'
 import tailwindcss from '@tailwindcss/vite'
+
+// The wake word (src/chat/conductor/wakeword.js) runs openWakeWord's models
+// through onnxruntime-web, loaded on demand from /wakeword/ort/ when wake
+// mode is turned on (never part of the main bundle). Its package exposes no
+// path to these files, so the build copies them out of node_modules.
+const ORT_FILES = ['ort.wasm.min.mjs', 'ort-wasm-simd-threaded.mjs', 'ort-wasm-simd-threaded.wasm']
+const ortRuntime = () => ({
+  name: 'papaya-ort-runtime',
+  apply: 'build',
+  generateBundle() {
+    for (const f of ORT_FILES) {
+      this.emitFile({ type: 'asset', fileName: `wakeword/ort/${f}`, source: readFileSync(`node_modules/onnxruntime-web/dist/${f}`) })
+    }
+  },
+})
 
 // The chat's fixture mode (?chat-fixture=…, src/chat/devFixture.js) exists
 // only in a test build (`npm run build:test`, mode chat-test) and in the dev
@@ -9,7 +25,7 @@ export default defineConfig(({ mode }) => ({
   define: {
     __PAPAYA_CHAT_FIXTURES__: JSON.stringify(mode === 'chat-test' || mode === 'development'),
   },
-  plugins: [tailwindcss()],
+  plugins: [tailwindcss(), ortRuntime()],
   // The chat views (src/chat/**/*.jsx) are Preact components. esbuild compiles
   // their JSX to calls into preact/jsx-runtime; no plugin and no eval needed.
   esbuild: {

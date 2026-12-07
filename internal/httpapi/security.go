@@ -144,10 +144,12 @@ func csrfGuard(allowedHosts []string, next http.Handler) http.Handler {
 // do with this page.
 func securityHeaders(next http.Handler) http.Handler {
 	// Everything the app loads is bundled and served from this origin, so the
-	// policy can be strict. 'unsafe-inline' is needed for styles only: xterm
+	// policy can be strict. 'wasm-unsafe-eval' lets the page compile
+	// WebAssembly (the on-device wake word, onnxruntime-web); it allows no
+	// JavaScript eval. 'unsafe-inline' is needed for styles only: xterm
 	// positions its rows and cursor with inline style attributes.
 	const csp = "default-src 'self'; " +
-		"script-src 'self'; " +
+		"script-src 'self' 'wasm-unsafe-eval'; " +
 		"style-src 'self' 'unsafe-inline'; " +
 		"img-src 'self' data: blob:; " +
 		"font-src 'self'; " +

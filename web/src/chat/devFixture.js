@@ -15,6 +15,7 @@ import { createMockSocket } from './mockSocket.js'
 import { ChatTab } from './tab.js'
 import { markdownStats } from './markdown/Markdown.jsx'
 import { bigThread } from './devBigThread.js'
+import { createWakeListener } from './conductor/wakeListener.js'
 
 const MAX_BIG_ROWS = 5000
 
@@ -68,6 +69,14 @@ export async function openFixtureTab(tabs, params, { start } = {}) {
     refreshSession: () => tabs.get(`chat-fixture-${name}`)?.refreshSession(),
   }
   window.papayaChatDev = dev
+  // Test hook: the wake word's listener in this browser, as wake mode runs it
+  // (tests/chat/wake.spec.js). Resolves with the first score that woke it.
+  window.papayaWakeTest = () =>
+    new Promise((resolve, reject) => {
+      const l = createWakeListener({ onWake: (score) => { l.stop(); resolve(score) } })
+      l.start().catch(reject)
+      window.papayaWakeState = () => l.state()
+    })
   const delayed = (fn) => async (...args) => {
     if (dev.itemDelayMs) await new Promise((r) => setTimeout(r, dev.itemDelayMs))
     return fn(...args)

@@ -30,6 +30,8 @@ import { hasMachineKey } from './machineName.js'
 import { ensureConductor, findConductor } from './conductor/conductor.js'
 import { createVoiceClient } from './conductor/voiceClient.js'
 import { CallBar } from './conductor/CallBar.jsx'
+import { chime, createWakeListener } from './conductor/wakeListener.js'
+import { createWakeMode } from './conductor/wakeMode.js'
 
 export { tabIdFor, sessionFor, recallChatTabs, rememberChatTabs, recentThreads } from './liveState.js'
 
@@ -85,13 +87,24 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
   }
 
   // Must invoke voice.startCall synchronously inside the tap handler for iOS Safari.
-  const callConductor = () => {
+  const callConductor = (opts) => {
     voice.startCall(async () => {
       const t = await resolveConductorThread()
       if (t) openThread(t, { focus: false })
       return t?.id || ''
-    })
+    }, opts)
   }
+
+  // Wake mode: "Hey Jarvis" calls the Conductor (on-device; see wakeMode.js).
+  const wake = createWakeMode({
+    voice,
+    call: (o) => callConductor(o),
+    listener: createWakeListener({ onWake: () => {}, onState: () => renderSide() }),
+    storage,
+    onChange: () => renderSide(),
+    onError: (msg) => notice(msg, 'error'),
+    chime: () => chime(),
+  })
 
   const conductorCall = {
     isActive: () => voice.getState().active,
@@ -445,7 +458,8 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
         conductor: {
           active: voice.getState().active,
           onOpen: openConductor,
-          onCall: callConductor,
+          onCall: () => callConductor(),
+          wake: { on: wake.isOn(), state: wake.state(), toggle: () => wake.toggle() },
           onHangUp: () => voice.hangUp('you'),
         },
       }),

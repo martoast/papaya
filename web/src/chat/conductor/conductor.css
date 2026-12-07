@@ -383,3 +383,58 @@
 @media (prefers-reduced-motion: reduce) {
   .call-screen, .call-avatar[data-speaking='true'] { animation: none; }
 }
+
+/* Wake mode ("Hey Jarvis"): listening on this device for the phrase. */
+.cond-wake-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-height: 32px;
+  padding: 0.25rem 0.6rem;
+  border: 1px solid var(--chat-hairline, rgba(255, 255, 255, 0.14));
+  border-radius: 9999px;
+  background: transparent;
+  color: var(--chat-text-muted, #9a9aa6);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.cond-wake-pill:hover {
+  color: var(--chat-text, #f2f2f7);
+}
+.cond-wake-pill[aria-pressed='true'] {
+  color: var(--chat-text, #f2f2f7);
+  border-color: color-mix(in srgb, var(--color-state-ok, #3fb950) 45%, transparent);
+}
+.cond-wake-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--chat-status-muted, #9a9aa6);
+}
+.cond-wake-pill[aria-pressed='true'][data-state='listening'] .cond-wake-dot {
+  background: var(--color-state-ok, #3fb950);
+  animation: cond-wake-pulse 2s ease-in-out infinite;
+}
+.cond-wake-pill[data-state='loading'] .cond-wake-dot,
+.cond-wake-pill[data-state='paused'] .cond-wake-dot {
+  background: var(--color-state-warn, #d29922);
+}
+.cond-wake-pill[data-state='error'] .cond-wake-dot {
+  background: var(--color-state-err, #f85149);
+}
+@keyframes cond-wake-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cond-wake-pill[aria-pressed='true'][data-state='listening'] .cond-wake-dot {
+    animation: none;
+  }
+}
