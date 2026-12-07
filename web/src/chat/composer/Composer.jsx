@@ -17,6 +17,8 @@
 // - Banners above the composer keep a fixed order and never trade places.
 
 import './composer.css'
+import { UsageMeter } from '../usage/UsageBars.jsx'
+import { limitsFor, summarize, usageKey } from '../usage/usage.js'
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { useThreadValue } from '../timeline/Timeline.jsx'
 import { Elapsed, useDelayed } from '../timeline/bits.jsx'
@@ -1038,6 +1040,8 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
             <span class="chat-pick chat-pick-model-wrap">
               <ModelPicker
                 instances={instances}
+                usage={caps?.usage ?? null}
+                machine={machineName}
                 agent={activeAgent}
                 account={activeAccount}
                 model={model}
@@ -1050,6 +1054,7 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
                 keepFocus={keepFocus}
                 toggleRef={toggleModelPicker}
               />
+              <UsageMeter summary={summarize(limitsFor(caps?.usage, usageKey({ account: activeAccount, driver: activeAgent }, machineName)))} class="chat-composer-usage" />
             </span>
             {modePicker ? (
               <label class="chat-pick chat-pick-mode-wrap">

@@ -13,6 +13,8 @@ import { useEffect, useRef, useState } from 'preact/hooks'
 import { needsHttps, HTTPS_WORDS } from '../devices/api.js'
 import { ConfirmStep } from '../devices/DevicesPanel.jsx'
 import { accountsHidden } from './api.js'
+import { UsageBars } from '../usage/UsageBars.jsx'
+import { limitsFor, summarize } from '../usage/usage.js'
 import {
   LABEL_MAX,
   accountRowMeta,
@@ -469,7 +471,7 @@ function AddGeminiAccount({ defaultMachine, onRefresh, onCancel }) {
   )
 }
 
-function AccountRow({ api, account, session, onChanged, now }) {
+function AccountRow({ api, account, session, onChanged, now, usage = null }) {
   const [mode, setMode] = useState('view') // view | rename | remove
   const [draft, setDraft] = useState(account.label || '')
   const [busy, setBusy] = useState('') // 'rename' | 'remove' | ''
@@ -597,6 +599,7 @@ function AccountRow({ api, account, session, onChanged, now }) {
           )}
         </div>
       )}
+      <UsageBars summary={summarize(limitsFor(usage, `hub:${account.id}`), now())} class="acct-usage" />
       <Refusal error={error} session={session} />
     </li>
   )
@@ -615,6 +618,27 @@ export function AccountsPanel({ api, devicesApi, onClose, win = globalThis, now 
   // '' (closed) | 'pick' (choose provider) | 'claude' | 'codex' | 'gemini'
   const [addMode, setAddMode] = useState('')
   const heading = useRef(null)
+  // Every account's usage limits: read again as the panel opens (at most
+  // every 30 s per account, on the hub), then fetched while it stays open.
+  const [usage, setUsage] = useState(null)
+  useEffect(() => {
+    if (!api.usage) return
+    let live = true
+    const get = () =>
+      api
+        .usage()
+        .then((r) => live && r && typeof r.usage === 'object' && setUsage(r.usage))
+        .catch(() => {})
+    api.refreshUsage?.().catch(() => {})
+    get()
+    const again = setTimeout(get, 4000) // the fresh reading
+    const every = setInterval(get, 60000)
+    return () => {
+      live = false
+      clearTimeout(again)
+      clearInterval(every)
+    }
+  }, [api])
 
   const load = async () => {
     setView({ phase: 'loading' })
@@ -770,7 +794,7 @@ export function AccountsPanel({ api, devicesApi, onClose, win = globalThis, now 
                 {g.accounts.length ? (
                   <ul class="dev-list">
                     {g.accounts.map((a) => (
-                      <AccountRow key={a.id} api={api} account={a} session={session} onChanged={changed} now={now} />
+                      <AccountRow key={a.id} api={api} account={a} session={session} onChanged={changed} now={now} usage={usage} />
                     ))}
                   </ul>
                 ) : (

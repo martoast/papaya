@@ -1,0 +1,93 @@
+// Usage limits of the accounts the agents run on, as the hub reports them
+// (internal/usage; hello capabilities.usage and the "usage" frame), shaped
+// for the page the way T3 Code shows them: per window "X% left", when it
+// resets, and whether the account is running low. Pure, tested in Node.
+
+/** The hub's key of the account an instance or a thread runs on. */
+export function usageKey({ account = '', driver = '' } = {}, machine = '') {
+  if (typeof account === 'string' && account.startsWith('hub:')) return account
+  if (!machine || !driver) return ''
+  return `machine:${machine}:${driver}`
+}
+
+/** The limits of one account from the usage map, or null. */
+export function limitsFor(usage, key) {
+  if (!usage || typeof usage !== 'object' || !key) return null
+  const l = usage[key]
+  return l && typeof l === 'object' && Array.isArray(l.windows) ? l : null
+}
+
+const LOW = 20 // % left at or under which an account is running low
+
+/** How a share left reads: 'ok', 'low' or 'out'. */
+export function levelOf(left) {
+  if (left <= 0) return 'out'
+  if (left <= LOW) return 'low'
+  return 'ok'
+}
+
+const pad = (n) => String(n).padStart(2, '0')
+const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+
+/** When a window resets, briefly: "in 42m", "in 3h 5m", "Fri 14:00". */
+export function resetText(resetsAt, now = Date.now()) {
+  if (!resetsAt || !Number.isFinite(resetsAt)) return ''
+  const ms = resetsAt - now
+  if (ms <= 0) return 'resetting now'
+  const mins = Math.ceil(ms / 60000)
+  if (mins < 60) return `in ${mins}m`
+  if (mins < 24 * 60) {
+    const h = Math.floor(mins / 60)
+    const m = mins % 60
+    return m ? `in ${h}h ${m}m` : `in ${h}h`
+  }
+  const d = new Date(resetsAt)
+  return `${DAYS[d.getDay()]} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+/**
+ * Where usage stands in a window against an even pace (T3 Code): 'ahead'
+ * when more is used than time has passed (by over 5 points), 'under' when
+ * less, else 'on'. '' when the window's length or reset is unknown.
+ */
+export function paceOf(w, now = Date.now()) {
+  if (!w.windowMins || !w.resetsAt) return ''
+  const total = w.windowMins * 60000
+  const elapsed = Math.min(Math.max(total - (w.resetsAt - now), 0), total)
+  const elapsedPct = (elapsed / total) * 100
+  const d = w.usedPercent - elapsedPct
+  if (d > 5) return 'ahead'
+  if (d < -5) return 'under'
+  return 'on'
+}
+
+/**
+ * The windows to show, each {id, label, left, level, reset, pace}, and the
+ * headline: the tightest of them (the least left), which is what decides
+ * whether the account can be used now.
+ */
+export function summarize(limits, now = Date.now()) {
+  if (!limits) return null
+  const windows = limits.windows
+    .filter((w) => w && Number.isFinite(w.usedPercent))
+    .map((w) => {
+      const left = Math.max(0, Math.min(100, Math.round(100 - w.usedPercent)))
+      return { id: w.id, kind: w.kind, label: w.label || w.id, left, level: levelOf(left), reset: resetText(w.resetsAt, now), pace: paceOf(w, now) }
+    })
+  let headline = null
+  for (const w of windows) if (!headline || w.left < headline.left) headline = w
+  const note = limits.unavailable
+    ? limits.unavailable.reason === 'unsupported'
+      ? 'Usage is not reported for this provider'
+      : limits.unavailable.message || 'Could not read usage'
+    : ''
+  return { windows, headline, note, plan: limits.plan || '', checkedAt: limits.checkedAt || 0 }
+}
+
+/** One line for a tooltip or a screen reader: "Session 62% left (in 2h) · Weekly 40% left (Fri 14:00)". */
+export function usageLine(summary) {
+  if (!summary) return ''
+  const parts = summary.windows.map((w) => `${w.label} ${w.left}% left${w.reset ? ` (resets ${w.reset})` : ''}`)
+  if (!parts.length && summary.note) return summary.note
+  return parts.join(' · ')
+}

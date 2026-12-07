@@ -93,6 +93,7 @@ function useSocketCaps(socket) {
     return {
       models: socket?.models?.() ?? [],
       providers: Array.isArray(raw.providers) ? raw.providers : null,
+      usage: raw.usage && typeof raw.usage === 'object' ? raw.usage : null,
     }
   }
   const [caps, setCaps] = useState(read)
@@ -207,6 +208,8 @@ export function NewThread({ store, socket = null, onClose, onCreated = () => {},
         <span class="chat-meta">Model</span>
         <ModelPicker
           instances={instances}
+          usage={caps.usage}
+          machine={previewMachine}
           agent={selection.agent}
           account={selection.account}
           model={selection.model}
