@@ -21,7 +21,7 @@ func TestTheBuiltInAccountResolverRefuses(t *testing.T) {
 // voice turn, a turn another agent started (possibly from a call, hops
 // back), or one the agent began itself may not (Sol's review, 2026-12-06).
 // When the turn cannot be read, it is blocked (fail closed).
-func TestOnlyTypedTurnsTypeIntoTabs(t *testing.T) {
+func TestOnlyPersonTurnsTypeIntoTabs(t *testing.T) {
 	runs := map[string]agent.Run{
 		"r_voice": {Origin: agent.OriginVoice}, "r_typed": {Origin: agent.OriginHuman},
 		"r_agent": {Origin: agent.OriginAgent}, "r_self": {Origin: agent.OriginSelf},
@@ -40,7 +40,7 @@ func TestOnlyTypedTurnsTypeIntoTabs(t *testing.T) {
 	}{
 		{"typed turn", agent.Thread{ActiveRunID: "r_typed"}, false},
 		{"typed Conductor turn", agent.Thread{Conductor: true, ActiveRunID: "r_typed"}, false},
-		{"voice turn", agent.Thread{Conductor: true, ActiveRunID: "r_voice"}, true},
+		{"voice turn (Alex, 2026-12-06)", agent.Thread{Conductor: true, ActiveRunID: "r_voice"}, false},
 		{"delegated by another agent", agent.Thread{ActiveRunID: "r_agent"}, true},
 		{"begun by the agent itself", agent.Thread{ActiveRunID: "r_self"}, true},
 		{"unreadable turn", agent.Thread{ActiveRunID: "r_gone"}, true},

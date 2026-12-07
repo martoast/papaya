@@ -411,14 +411,14 @@ func (b peerBackend) Send(ctx context.Context, me agent.Thread, to, text, mode s
 	return b.deliver(ctx, agentCaller(me, sc), tg, text, mode)
 }
 
-// errTurnNoTab refuses typing into a terminal from a turn no person typed:
-// what is typed there runs in a shell, with no Papaya check between. Only a
-// turn a person started by typing may (Sol's review, 2026-12-06): a turn a
-// voice call started, one another agent started (which may itself come from
-// a call, any number of hops back), or one the agent began by itself may
-// not. Chats are still reachable; the thread manager limits what reaches
-// them.
-var errTurnNoTab = errors.New("only a turn a person started by typing can type into terminal tabs (not one started by a voice call or by another agent); send it to a chat instead")
+// errTurnNoTab refuses typing into a terminal from a turn no person
+// started: what is typed there runs in a shell, with no Papaya check
+// between. A turn a person typed or spoke on a call may (Alex, 2026-12-06:
+// spoken requests type into terminals too; Sol's review had blocked voice);
+// one another agent started (which may itself come from a call, any number
+// of hops back) or one the agent began by itself may not. Chats are still
+// reachable; the thread manager limits what reaches them.
+var errTurnNoTab = errors.New("only a turn a person started (typed or spoken on a call) can type into terminal tabs, not one started by another agent; send it to a chat instead")
 
 var errAgentNoSteer = errors.New("an agent cannot steer another chat's running turn; send with mode auto or queue, and it runs as its own turn")
 
@@ -433,7 +433,7 @@ func tabTypingBlockedFor(me agent.Thread, getRun func(id string) (agent.Run, err
 		return true
 	}
 	run, err := getRun(me.ActiveRunID)
-	return err != nil || run.Origin != agent.OriginHuman
+	return err != nil || (run.Origin != agent.OriginHuman && run.Origin != agent.OriginVoice)
 }
 
 // deliver sends text to tg as caller (an agent caller).

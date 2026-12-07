@@ -384,7 +384,7 @@ func toolList() []any {
 			"description": "List the other agents you can reach in Papaya: chats and terminal tabs, with machine, state (idle, working, needs-you) and model.",
 			"inputSchema": obj(map[string]any{"filter": str("Optional text to match against name, machine, kind or model.")})},
 		map[string]any{"name": "send_message", "_meta": always,
-			"description": "Send a message to another agent by name (a chat or a terminal tab). A chat starts a turn if idle, or queues it after the current turn (mode auto, the default; queue always waits). An agent cannot steer another chat's running turn. A tab gets the text typed into it, only from a turn a person started by typing. Returns the delivery and, for a chat, the runId to pass to wait_for_agent.",
+			"description": "Send a message to another agent by name (a chat or a terminal tab). A chat starts a turn if idle, or queues it after the current turn (mode auto, the default; queue always waits). An agent cannot steer another chat's running turn. A tab gets the text typed into it, only from a turn a person started (typed, or spoken on a call). Returns the delivery and, for a chat, the runId to pass to wait_for_agent.",
 			"inputSchema": obj(map[string]any{"to": str("The agent's exact name as list_agents shows it (no partial names); prefix chat: or tab: when a chat and a tab share a name."), "text": str("The message."), "mode": map[string]any{"type": "string", "enum": []string{"auto", "queue"}}}, "to", "text")},
 		map[string]any{"name": "wait_for_agent", "_meta": always,
 			"description": "Wait until another agent finishes (a chat's run, or a tab going idle) and return its final answer or screen. Use after send_message or start_chat to get the reply.",
