@@ -14,7 +14,7 @@ import { useEffect, useRef, useState } from 'preact/hooks'
 import { createDevicesApi, needsHttps } from '../devices/api.js'
 import { ConfirmStep } from '../devices/DevicesPanel.jsx'
 import { threadMachineName } from '../machineName.js'
-import { pendingApprovals, voiceActivityLine, voicePresenceState, voiceStateLabel } from './conductor.js'
+import { noticeBody, pendingApprovals, voiceActivityLine, voicePresenceState, voiceStateLabel } from './conductor.js'
 
 function PresenceIcon({ size = 16 }) {
   return (
@@ -436,7 +436,7 @@ export function CallBar({
         <div key={n.id} class="cond-banner" data-kind={n.kind} role="status">
           <span class="cond-banner-text">
             {n.about ? <strong>{n.about}: </strong> : null}
-            {n.text || (n.kind === 'waiting' ? 'Waiting on you' : n.kind === 'failed' ? 'Failed' : n.kind === 'info' ? 'Update' : n.kind === 'self' ? 'Turn of its own' : 'Turn ended')}
+            {noticeBody(n)}
           </span>
           <div class="cond-banner-actions">
             {n.threadId ? (

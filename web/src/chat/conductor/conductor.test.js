@@ -9,6 +9,7 @@ import {
   formatCallDuration,
   formatCallTimer,
   initialVoiceState,
+  noticeBody,
   pendingApprovals,
   voiceActivityLine,
   voiceCallEndedWords,
@@ -124,6 +125,9 @@ test('applyVoiceEvent reduces voice.state, voice.caption, voice.activity, and co
   s = applyVoiceEvent(s, { type: 'conductor.notice', threadId: 't_n', about: 'Neon', kind: 'failed', runId: 'r-9', text: 'failed: boom' }, 1003)
   assert.equal(s.activity?.kind, 'failed')
   assert.equal(s.activity?.text, 'Neon: failed: boom (in a turn of its own)')
+  // The banner shows the same attribution, in a call or not.
+  assert.equal(noticeBody(s.notices[0]), 'failed: boom (in a turn of its own)')
+  assert.equal(noticeBody({ kind: 'done', text: 'On it', working: 'x' }), 'On it (still working)')
 
   s = applyVoiceEvent(s, { type: 'voice.state', threadId: 't_c', callId: 'call_1', state: 'ended', reason: 'replaced' }, 1004)
   assert.equal(s.active, false)
