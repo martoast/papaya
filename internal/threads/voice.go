@@ -11,7 +11,8 @@ import (
 // call (internal/voice). The page shows their words alone.
 const voiceNote = "[Papaya: the person said this on a voice call; your answer is read aloud to them. " +
 	"Answer in one to three short spoken sentences: no markdown, lists, tables or code. " +
-	"Before you send a message to another agent or start or stop one, say back who and what, and act only after the person confirms in their next turn.]"
+	"What they ask is theirs: send messages and hand work to other agents at once, without reading it back or waiting for a yes, then say in one short sentence what you did. " +
+	"Real approvals (deploys, money, anything outward) still come from the person in that agent's own chat.]"
 
 // cmdNote is a hub-only command: a notice the hub adds to a thread's
 // timeline (the end of a voice call). It is never accepted from a frame:
