@@ -110,12 +110,28 @@ func (l *Live) sessionConfig(o Options) map[string]any {
 		cfg["input"] = input
 	}
 	if len(o.Checks) > 0 {
-		qs := make([]any, 0, len(o.Checks))
+		// One trigger per transcript watched: the model's speech, the
+		// person's.
+		var said, heard []any
 		for _, c := range o.Checks {
-			qs = append(qs, map[string]any{"type": "predicate", "name": c.Name, "instructions": c.Instructions})
+			q := map[string]any{"type": "predicate", "name": c.Name, "instructions": c.Instructions}
+			if c.OnPerson {
+				heard = append(heard, q)
+			} else {
+				said = append(said, q)
+			}
 		}
-		cfg["triggers"] = []any{map[string]any{"type": "decisions", "event_type": "session.output_transcript.delta",
-			"decisions": map[string]any{"questions": qs}}}
+		var triggers []any
+		for _, t := range []struct {
+			event string
+			qs    []any
+		}{{"session.output_transcript.delta", said}, {"session.input_transcript.delta", heard}} {
+			if len(t.qs) > 0 {
+				triggers = append(triggers, map[string]any{"type": "decisions", "event_type": t.event,
+					"decisions": map[string]any{"questions": t.qs}})
+			}
+		}
+		cfg["triggers"] = triggers
 	}
 	return cfg
 }

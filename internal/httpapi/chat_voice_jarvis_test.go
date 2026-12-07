@@ -10,6 +10,7 @@ import (
 
 	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/httpapi"
+	"github.com/martoast/papaya/internal/voice"
 )
 
 func fastVoice(t *testing.T) {
@@ -55,10 +56,9 @@ func TestVoiceSpeaksUpKnowsTheScreenAndBriefs(t *testing.T) {
 	require.Contains(t, call.opts.Instructions, "Personality:")
 	require.NotContains(t, call.opts.Context, "Since the person's last call", "no last call yet")
 
-	// The builder starts: told.
+	// The builder starts: not worth interrupting for.
 	ack := w.do(map[string]any{"type": agent.CmdMessageSend, "threadId": builder.ID, "text": "HOLD and build"})
 	require.True(t, ack.OK, "%s", ack.raw)
-	require.Eventually(t, func() bool { return instructedWith(call, "builder started working") }, 5*time.Second, 10*time.Millisecond, "%v", call.instructions())
 
 	// The person opens the builder's chat: known.
 	w.send(map[string]any{"type": agent.CmdThreadSubscribe, "threadId": builder.ID})
@@ -68,6 +68,7 @@ func TestVoiceSpeaksUpKnowsTheScreenAndBriefs(t *testing.T) {
 	ack = w.do(map[string]any{"type": agent.CmdRunInterrupt, "threadId": builder.ID})
 	require.True(t, ack.OK, "%s", ack.raw)
 	require.Eventually(t, func() bool { return instructedWith(call, "builder finished") }, 5*time.Second, 10*time.Millisecond, "%v", call.instructions())
+	require.False(t, instructedWith(call, "started working"), "a start interrupted the call")
 
 	// Hang up; the builder works again; the next call opens with that.
 	code, _, _ = f.call(rootPhone, "DELETE", "/api/chat/voice/"+callID, nil, phone)
@@ -86,4 +87,35 @@ func TestVoiceSpeaksUpKnowsTheScreenAndBriefs(t *testing.T) {
 	require.Equal(t, http.StatusOK, code)
 	require.Contains(t, fv.last().opts.Context, "Since the person's last call")
 	require.Contains(t, fv.last().opts.Context, "builder started working")
+}
+
+// "That's all, thanks": a short goodbye, then the hub hangs up. A request
+// made on the call is remembered for the next one.
+func TestVoiceEndsWhenThePersonIsDoneAndRemembers(t *testing.T) {
+	fastVoice(t)
+	fv := &fakeVoice{}
+	f := newChatFix(t, fixOpts{script: echoAgent(), voice: fv})
+	phone := f.bootstrap()
+	cond := createConductor(t, f, phone)
+	code, _ := f.startCall(rootPhone, phone, cond.ID)
+	require.Equal(t, http.StatusOK, code)
+	call := fv.last()
+	require.Len(t, call.opts.Checks, 2)
+
+	call.events <- voice.Event{Kind: voice.EventDelegate, Delegation: "d1", Text: "tell the builder to run the tests"}
+	f.waitVoiceRun(cond.ID, 1)
+
+	call.events <- voice.Event{Kind: voice.EventCheck, Check: "ends_call", Probability: 0.6}
+	time.Sleep(100 * time.Millisecond)
+	require.False(t, instructedWith(call, "goodbye"), "a weak signal ended the call")
+	call.events <- voice.Event{Kind: voice.EventCheck, Check: "ends_call", Probability: 0.95}
+	require.Eventually(t, func() bool { return instructedWith(call, "goodbye") }, 5*time.Second, 10*time.Millisecond)
+	require.False(t, call.hasEnded(), "hung up before the goodbye")
+	time.Sleep(600 * time.Millisecond)
+	call.events <- voice.Event{Kind: voice.EventCaption, Who: voice.WhoAgent, Text: "Talk soon.", Final: true}
+	require.Eventually(t, call.hasEnded, 5*time.Second, 10*time.Millisecond)
+
+	code, _ = f.startCall(rootPhone, phone, cond.ID)
+	require.Equal(t, http.StatusOK, code)
+	require.Contains(t, fv.last().opts.Context, `"tell the builder to run the tests"`)
 }

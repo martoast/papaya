@@ -30,8 +30,10 @@ func TestVoiceCallFollowsTheGPTLiveTraining(t *testing.T) {
 	// Opening: the status, a greeting, the claim check; four-part prompt.
 	require.NotEmpty(t, call.opts.Context)
 	require.Contains(t, call.opts.Opening, "Greet the person now")
-	require.Len(t, call.opts.Checks, 1)
-	require.Equal(t, "claims_done", call.opts.Checks[0].Name)
+	require.Len(t, call.opts.Checks, 2)
+	require.Equal(t, "ends_call", call.opts.Checks[0].Name)
+	require.True(t, call.opts.Checks[0].OnPerson)
+	require.Equal(t, "claims_done", call.opts.Checks[1].Name)
 	for _, part := range []string{"Listening:", "Interruptions:", "Delegation:", "Confirmation:"} {
 		require.Contains(t, call.opts.Instructions, part)
 	}

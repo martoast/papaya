@@ -103,6 +103,8 @@ type voiceCall struct {
 	confirmed atomic.Int64
 	// corrected is when the voice model was last told to correct a claim.
 	corrected atomic.Int64
+	// byeAt is when the person was heard ending the call (the run loop's).
+	byeAt time.Time
 	// states are the agents' states at the call's last look; focus is the
 	// chat the device had open (chat_voice_jarvis.go).
 	states map[string]string
@@ -244,12 +246,22 @@ const voiceOpening = "Greet the person now, in one or two short sentences, as th
 // Decisions trigger; lesson 6): a claim that something was done, which only
 // the backend can confirm.
 var voiceChecks = []voice.Check{{
+	Name:         voiceByeCheck,
+	OnPerson:     true,
+	Instructions: "Is the person ending the conversation now: saying goodbye, 'that's all', 'thanks, that's it', 'nothing else', 'talk later'? A thank-you followed by a new request does not count.",
+}, {
 	Name:         voiceClaimCheck,
 	Instructions: "Does the assistant's latest speech claim that it, or the backend, has just carried out something the person asked for: sent a message, or started, stopped or changed work? Reporting what the person's agents are doing or have done (their status, such as 'the builder finished' or 'Neon is waiting on you') does not count.",
 }}
 
 const (
 	voiceClaimCheck = "claims_done"
+	voiceByeCheck   = "ends_call"
+	// voiceByeAt is the probability at which the person is taken to be
+	// done; voiceByeGrace is how long the voice has to say goodbye before
+	// the hub hangs up.
+	voiceByeAt    = 0.85
+	voiceByeGrace = 6 * time.Second
 	// voiceClaimAt is the probability at which a claim counts (the training's
 	// example thresholds are 0.75 to 0.85).
 	voiceClaimAt = 0.8
@@ -451,6 +463,9 @@ func (s *Server) startVoice(w http.ResponseWriter, r *http.Request) {
 	if b := voiceBriefing(t.Owner, states); b != "" {
 		overview += "\n" + b
 	}
+	if a := voiceAskedLine(t.Owner); a != "" {
+		overview += "\n" + a
+	}
 	if n := voiceName(); n != "" {
 		overview += "\nCall the person " + n + "."
 	}
@@ -575,6 +590,10 @@ loop:
 			switch ev.Kind {
 			case voice.EventCaption:
 				vc.heard.Store(time.Now().UnixMilli())
+				if !vc.byeAt.IsZero() && ev.Who == voice.WhoAgent && ev.Final && time.Since(vc.byeAt) > 500*time.Millisecond {
+					s.markEnded(vc, "you")
+					break loop
+				}
 				s.voicePush(vc, map[string]any{"type": "voice.caption", "threadId": vc.threadID, "callId": vc.id,
 					"who": ev.Who, "text": clipRunes(ev.Text, 2000), "final": ev.Final}, false)
 			case voice.EventState:
@@ -585,6 +604,14 @@ loop:
 				vc.heard.Store(time.Now().UnixMilli())
 				s.voiceSendFrom(vc, ev)
 			case voice.EventCheck:
+				// The person is done: a short goodbye, then the hub hangs up
+				// (after the goodbye was said, or voiceByeGrace).
+				if ev.Check == voiceByeCheck && ev.Probability >= voiceByeAt && vc.byeAt.IsZero() {
+					vc.byeAt = time.Now()
+					s.voiceHandoff(vc, func(ctx context.Context) error {
+						return vc.call.Instruct(ctx, "The person is done. Say a brief, warm goodbye in a few words now, and nothing else.")
+					})
+				}
 				// The voice model claimed something was done: only the
 				// backend can say so. Unconfirmed lately, it corrects itself.
 				if ev.Check == voiceClaimCheck && ev.Probability >= voiceClaimAt &&
@@ -603,6 +630,10 @@ loop:
 		case <-tick.C:
 			if !s.voiceAllowed(vc) {
 				s.markEnded(vc, "revoked")
+				break loop
+			}
+			if !vc.byeAt.IsZero() && time.Since(vc.byeAt) > voiceByeGrace {
+				s.markEnded(vc, "you")
 				break loop
 			}
 			if time.Since(time.UnixMilli(vc.heard.Load())) > voiceIdle {
@@ -730,6 +761,7 @@ func (s *Server) voiceSend(vc *voiceCall, delegation, text, said string) {
 		return
 	}
 	caller.Via = agent.OriginVoice
+	voiceRememberAsk(vc.owner, text)
 	id := "vd_" + randHex(12)
 	ack := s.chat.opts.Manager.Do(ctx, caller, agent.ClientCommand{
 		Type: agent.CmdMessageSend, ClientID: "voice-" + id, ThreadID: vc.threadID, Text: voiceMessage(text, said),

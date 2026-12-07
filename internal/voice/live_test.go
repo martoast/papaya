@@ -159,7 +159,7 @@ func TestDelegationCarriesTheCallSoFar(t *testing.T) {
 // checks are a Decisions trigger on the model's own transcript.
 func TestSessionConfigStartsWithContextAndChecks(t *testing.T) {
 	cfg := (&Live{}).sessionConfig(Options{Instructions: "be brief", Context: "Status: builder working", Opening: "Greet now",
-		Checks: []Check{{Name: "claims_done", Instructions: "Does it claim done?"}}})
+		Checks: []Check{{Name: "claims_done", Instructions: "Does it claim done?"}, {Name: "ends_call", Instructions: "Done?", OnPerson: true}}})
 	b, _ := json.Marshal(cfg)
 	var got struct {
 		Input []struct {
@@ -182,7 +182,8 @@ func TestSessionConfigStartsWithContextAndChecks(t *testing.T) {
 		got.Input[0].Content[0].Text != "Status: builder working" || got.Input[1].Content[0].Text != "Greet now" {
 		t.Fatalf("input %s", b)
 	}
-	if len(got.Triggers) != 1 || got.Triggers[0].Type != "decisions" || got.Triggers[0].EventType != "session.output_transcript.delta" ||
+	if len(got.Triggers) != 2 || got.Triggers[1].EventType != "session.input_transcript.delta" || got.Triggers[1].Decisions.Questions[0].Name != "ends_call" ||
+		got.Triggers[0].Type != "decisions" || got.Triggers[0].EventType != "session.output_transcript.delta" ||
 		got.Triggers[0].Decisions.Questions[0].Type != "predicate" || got.Triggers[0].Decisions.Questions[0].Name != "claims_done" {
 		t.Fatalf("triggers %s", b)
 	}

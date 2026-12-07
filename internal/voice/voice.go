@@ -55,6 +55,9 @@ type Event struct {
 type Check struct {
 	Name         string
 	Instructions string
+	// OnPerson asks it about what the person says (the input transcript)
+	// instead of what the voice model says.
+	OnPerson bool
 }
 
 // Options start a call.

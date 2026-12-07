@@ -98,6 +98,20 @@ func voiceChanges(old, cur map[string]string) []string {
 	return out
 }
 
+// voiceInterrupting keeps the changes worth speaking up for mid-call: an
+// agent waiting on the person, stopped, or finished. One that started or
+// was closed waits for the next briefing (Jarvis does not chatter).
+func voiceInterrupting(ch []string) []string {
+	var out []string
+	for _, c := range ch {
+		if strings.HasSuffix(c, " started working") || strings.HasSuffix(c, " was closed") {
+			continue
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
 // voiceLastCalls is, per owner, how the agents stood when their last call
 // ended (for the next call's "since your last call").
 var voiceLastCalls = struct {
@@ -108,6 +122,45 @@ var voiceLastCalls = struct {
 type voiceLastCall struct {
 	at     time.Time
 	states map[string]string
+	// asked are the person's last spoken requests, newest last.
+	asked []voiceAsk
+}
+
+type voiceAsk struct {
+	at   time.Time
+	text string
+}
+
+// voiceAskedKeep is how many spoken requests are remembered per person.
+const voiceAskedKeep = 6
+
+// voiceRememberAsk keeps a spoken request for the next calls' context (the
+// person's own words; "the thing I asked this morning" means it).
+func voiceRememberAsk(owner, text string) {
+	voiceLastCalls.Lock()
+	defer voiceLastCalls.Unlock()
+	l := voiceLastCalls.m[owner]
+	l.asked = append(l.asked, voiceAsk{at: time.Now(), text: clipRunes(text, 200)})
+	if len(l.asked) > voiceAskedKeep {
+		l.asked = l.asked[len(l.asked)-voiceAskedKeep:]
+	}
+	voiceLastCalls.m[owner] = l
+}
+
+// voiceAskedLine is the person's recent spoken requests, for a new call.
+func voiceAskedLine(owner string) string {
+	voiceLastCalls.Lock()
+	asked := append([]voiceAsk(nil), voiceLastCalls.m[owner].asked...)
+	voiceLastCalls.Unlock()
+	if len(asked) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("What the person asked on recent calls (the Conductor has the outcome):")
+	for _, a := range asked {
+		fmt.Fprintf(&b, "\n- %s: %q", a.at.Format("Mon 15:04"), a.text)
+	}
+	return b.String()
 }
 
 // voiceBriefing is what changed since owner's last call, for the opening
@@ -117,6 +170,9 @@ func voiceBriefing(owner string, now map[string]string) string {
 	last, ok := voiceLastCalls.m[owner]
 	voiceLastCalls.Unlock()
 	if !ok {
+		return ""
+	}
+	if last.states == nil {
 		return ""
 	}
 	ch := voiceChanges(last.states, now)
@@ -131,7 +187,9 @@ func voiceRememberCall(owner string, states map[string]string) {
 		return
 	}
 	voiceLastCalls.Lock()
-	voiceLastCalls.m[owner] = voiceLastCall{at: time.Now(), states: states}
+	l := voiceLastCalls.m[owner]
+	l.at, l.states = time.Now(), states
+	voiceLastCalls.m[owner] = l
 	voiceLastCalls.Unlock()
 }
 
@@ -187,7 +245,7 @@ func (s *Server) voiceWatch(vc *voiceCall) {
 		vc.states = cur
 		vc.mu.Unlock()
 		if old != nil {
-			if ch := voiceChanges(old, cur); len(ch) > 0 {
+			if ch := voiceInterrupting(voiceChanges(old, cur)); len(ch) > 0 {
 				// A directive, not commentary: commentary answers a
 				// delegation, and none asked for this.
 				s.voiceHandoff(vc, func(ctx context.Context) error {
