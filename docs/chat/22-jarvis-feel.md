@@ -81,3 +81,19 @@ otherwise; nothing secret in logs or frames.
   trace. Integrates the branches.
 - **Henry:** try-out deploys and log lines. **Main changes only with Alex
   awake to try it.**
+
+## Alex's decisions (2026-12-07)
+
+- **It acts without asking.** "If this is going to feel like a true Jarvis
+  then it needs to just do shit and not be asking me for manual
+  confirmation all the time." Spoken requests go to the Conductor at once;
+  no browser confirmation card, no spoken "go ahead" step. This overrides
+  the confirmed-drafts request in Sol's review of 41cc8bb (and repeats his
+  2026-12-06 decision). What keeps it trustworthy instead: only the
+  person's own words form the command; the call carries its device's
+  authority and is fenced on revocation; the claim check corrects "done"
+  that is not confirmed; the Conductor chat is the record of what was done.
+- **Instant answers: the opt-in readout is on for Alex**
+  (PAPAYA_VOICE_READOUT=1): the voice knows each agent's state, the first
+  sentence it last said and the question it waits on (the Conductor's
+  overview board, his own agents only). Off by default for anyone else.

@@ -36,6 +36,11 @@ Personality: a capable, unflappable assistant, like a trusted chief of staff. Ca
 
 Updates: when you're told to tell the person something now, say it briefly at the next natural pause, without interrupting them.`
 
+// voiceReadout reports whether the person opted in to the voice knowing
+// what their agents last said (PAPAYA_VOICE_READOUT=1; off by default, as
+// Sol's review requires: an explicit opt-in).
+func voiceReadout() bool { return strings.TrimSpace(os.Getenv("PAPAYA_VOICE_READOUT")) == "1" }
+
 // voiceName is what the voice calls the person, when set
 // (PAPAYA_VOICE_NAME, e.g. "Alex" or "sir").
 func voiceName() string { return strings.TrimSpace(os.Getenv("PAPAYA_VOICE_NAME")) }

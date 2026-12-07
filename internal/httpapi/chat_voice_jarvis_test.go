@@ -122,3 +122,35 @@ func TestVoiceEndsWhenThePersonIsDoneAndRemembers(t *testing.T) {
 	next := fv.last()
 	require.Eventually(t, func() bool { return knownWith(next, `"tell the builder to run the tests"`) }, 5*time.Second, 10*time.Millisecond)
 }
+
+// With the person's opt-in readout, the voice knows what each agent last
+// said (instant answers); without it, names and states only.
+func TestVoiceReadoutIsOptIn(t *testing.T) {
+	fv := &fakeVoice{}
+	f := newChatFix(t, fixOpts{script: echoAgent(), voice: fv})
+	phone := f.bootstrap()
+	cond := createConductor(t, f, phone)
+	b := f.createThread(rootPhone, phone, map[string]string{"machine": "box", "name": "builder", "cwd": "/work/b"})
+	w := f.dial(rootPhone, dialOpts{cookie: phone})
+	ack := w.do(map[string]any{"type": agent.CmdMessageSend, "threadId": b.ID, "text": "build it"})
+	require.True(t, ack.OK, "%s", ack.raw)
+	require.Eventually(t, func() bool {
+		r := f.runsOf(b.ID)
+		return len(r) == 1 && r[0].Status == agent.RunCompleted
+	}, 10*time.Second, 10*time.Millisecond)
+
+	code, callID := f.startCall(rootPhone, phone, cond.ID)
+	require.Equal(t, http.StatusOK, code)
+	call := fv.last()
+	require.Eventually(t, func() bool { return knownWith(call, "Status of the person's sessions") }, 5*time.Second, 10*time.Millisecond)
+	require.False(t, knownWith(call, "last said"), "the readout is off by default")
+	code, _, _ = f.call(rootPhone, "DELETE", "/api/chat/voice/"+callID, nil, phone)
+	require.Equal(t, http.StatusNoContent, code)
+
+	t.Setenv("PAPAYA_VOICE_READOUT", "1")
+	code, _ = f.startCall(rootPhone, phone, cond.ID)
+	require.Equal(t, http.StatusOK, code)
+	call = fv.last()
+	require.Eventually(t, func() bool { return knownWith(call, "what each agent last said") }, 5*time.Second, 10*time.Millisecond)
+	require.True(t, knownWith(call, "done: "), "the builder's last words are known")
+}
