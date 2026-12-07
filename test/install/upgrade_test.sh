@@ -25,7 +25,9 @@ while [ \$# -gt 0 ]; do case \$1 in -o) out=\$2; shift ;; -*) ;; *) url=\$1 ;; e
 case \$url in */healthz)
 	id=\$(cat "\$HOME/docker/papaya/id" 2>/dev/null) || exit 7
 	[ "\$(cat "\$HOME/docker/papaya/running")" = true ] || exit 7
-	while read -r p; do case \$id in \$p) exit 0 ;; esac; done <"\$HOME/healthz" 2>/dev/null; exit 7 ;;
+	while read -r p; do case \$id in \$p)
+		case \$id in new*) [ -f "\$HOME/crash-after-probe" ] && echo false >"\$HOME/docker/papaya/running" ;; esac
+		exit 0 ;; esac; done <"\$HOME/healthz" 2>/dev/null; exit 7 ;;
 esac
 f="$W/rel/\$(basename "\$url")"
 [ -f "\$f" ] || exit 22
@@ -90,7 +92,13 @@ ctrlc() {
 dir() { for c in "$D"/*; do [ -d "$c" ] || continue; if [ "$(basename "$c")" = "$1" ] || [ "$(cat "$c/id" 2>/dev/null)" = "$1" ]; then echo "$c"; return; fi; done; return 1; }
 case $1 in
 	info | pull) exit 0 ;;
-	ps) [ -f "$HOME/fail-ps" ] && exit 1; ls "$D" ;;
+	ps) [ -f "$HOME/fail-ps" ] && exit 1
+		case "$*" in *"label=io.papaya.install="*)
+			[ -f "$HOME/fail-ps-label" ] && exit 1
+			want=${*##*label=io.papaya.install=}
+			for c in "$D"/*; do [ -f "$c/runlabel" ] && [ "$(cat "$c/runlabel")" = "$want" ] && cat "$c/id"; done; exit 0 ;;
+		esac
+		ls "$D" ;;
 	image) case "$*" in *Entrypoint*) cat "$HOME/image-cmd" 2>/dev/null || echo '["/usr/local/bin/papaya"]|null|papaya' ;; esac ;;
 	inspect)
 		[ -f "$HOME/fail-inspect" ] && { echo "inspect broke" >&2; exit 1; }
@@ -114,8 +122,8 @@ case $1 in
 			*RestartCount*) echo "$(cat "$c/running") $(cat "$c/restarts" 2>/dev/null || echo 0)" ;;
 		esac ;;
 	stop) c=$(dir "$2") && echo false >"$c/running" ;;
-	start) c=$(dir "$2") && echo true >"$c/running" ;;
-	rename) c=$(dir "$2") && mv "$c" "$D/$3"; [ -f "$HOME/interrupt-on-rename" ] && ctrlc; exit 0 ;;
+	start) c=$(dir "$2") && echo true >"$c/running" && rm -f "$c/restarts" ;; # a manual start resets RestartCount, as Docker does
+	rename) c=$(dir "$2") || exit 1; [ -e "$D/$3" ] && { echo "name $3 is already in use" >&2; exit 1; }; mv "$c" "$D/$3"; [ -f "$HOME/interrupt-on-rename" ] && ctrlc; exit 0 ;;
 	rm) shift; [ "$1" = -f ] && shift; [ -f "$HOME/fail-rm" ] && exit 1; c=$(dir "$1") && rm -rf "$c"; exit 0 ;;
 	logs) shift; [ "$1" = --since ] && shift 2; c=$(dir "$1") || exit 1; [ "$(cat "$c/running")" = true ] && cat "$c/logs" 2>/dev/null; exit 0 ;;
 	run)
@@ -127,9 +135,12 @@ case $1 in
 		esac
 		c="$D/papaya"; mkdir -p "$c"; id="new$$"; echo "$id" >"$c/id"; echo "$*" >"$c/args"; : >"$c/env"; : >"$c/mounts"
 		while [ $# -gt 0 ]; do
-			case $1 in --env-file) cp "$2" "$c/envfile" ;; --mount) echo "$2" >>"$c/mountargs" ;; esac; shift
+			case $1 in --env-file) cp "$2" "$c/envfile" ;; --mount) echo "$2" >>"$c/mountargs" ;; --label) echo "${2#io.papaya.install=}" >"$c/runlabel" ;; esac; shift
 		done
 		if [ -f "$HOME/fail-run" ]; then rm -rf "$c"; exit 125; fi
+		# someone else's container takes the name the moment the run fails
+		if [ -f "$HOME/intruder" ]; then rm -rf "$c"; mkdir -p "$c"; echo intruder >"$c/id"; echo true >"$c/running"; exit 125; fi
+		[ -f "$HOME/restart-new" ] && echo 1 >"$c/restarts"
 		echo true >"$c/running"
 		[ -f "$HOME/interrupt-on-run" ] && ctrlc
 		if [ -f "$HOME/signin-only" ]; then printf 'To authenticate, visit:\n\n\thttps://login.tailscale.com/a/abc123\n' >"$c/logs"
@@ -331,7 +342,8 @@ grep -q restore "$HOME/state-ops" || fail "state not restored after a failed pro
 pass "Docker: a banner without an answering /healthz is not ready; rolled back"
 
 newhome docker-rm-fails; old_container; touch "$HOME/never-ready" "$HOME/fail-rm"
-PAPAYA_READY_SECONDS=3 install_refuses; grep -q "could not be removed" "$HOME/out" || fail "wrong message when the new container cannot be removed"
+PAPAYA_READY_SECONDS=3 install_refuses; grep -q "could not prove its new container is gone" "$HOME/out" || fail "wrong message when the new container cannot be removed"
+grep -q "find /s -mindepth 1 -delete" "$HOME/out" || fail "the manual recovery does not restore the state before starting the old container"
 grep -q restore "$HOME/state-ops" && fail "the state was restored while the new container may still run"
 pass "Docker: the state is never put back while the replacement is still there"
 
@@ -361,7 +373,7 @@ pass "Docker: interrupted after the old container was set aside: it gets its nam
 
 newhome docker-old-restarts; old_container; echo 3 >"$HOME/docker/papaya/restarts"; touch "$HOME/never-ready"
 PAPAYA_READY_SECONDS=3 install_refuses; grep -q "are back and running" "$HOME/out" || fail "an old container with earlier restarts was judged not back"
-pass "Docker: the rollback judges the old container against its own restart count"
+pass "Docker: an old container with earlier restarts comes back (a manual start resets the count)"
 
 newhome docker-no-address; old_container; : >"$HOME/docker/papaya/logs"
 install_refuses; grep -q "could not read the address" "$HOME/out" || fail "wrong refusal without the current address"; untouched no-address
@@ -390,4 +402,23 @@ printf '[Service]\nExecStart=%s/.local/bin/papaya\n' "$HOME" >"$U"; touch "$HOME
 install_refuses --native; grep -q "daemon-reload failed" "$HOME/out" || fail "a failed daemon-reload was trusted"
 grep -q old "$HOME/.local/bin/papaya" || fail "the binary was replaced after a failed reload"
 pass "Linux stops when systemd cannot reload, before trusting its ExecStart"
+newhome docker-rm-and-query-fail; old_container; touch "$HOME/never-ready" "$HOME/fail-rm" "$HOME/fail-ps-label"
+PAPAYA_READY_SECONDS=3 install_refuses; grep -q "could not prove its new container is gone" "$HOME/out" || fail "a failed query was taken for absence"
+grep -q restore "$HOME/state-ops" && fail "the state was restored without proof the replacement stopped"
+pass "Docker: a failed rm and a failed inventory query never count as the replacement being gone"
+
+newhome docker-name-collision; old_container; touch "$HOME/intruder"
+install_refuses; grep -q "could not get its name back" "$HOME/out" || fail "wrong message when another container took the name"
+[ "$(cat "$HOME/docker/papaya/id")" = intruder ] || fail "a container this installer did not create was removed"
+pass "Docker: only this run's labelled candidate is ever removed, never another container holding the name"
+
+newhome docker-early-restart; old_container; touch "$HOME/restart-new"
+PAPAYA_READY_SECONDS=3 install_refuses; grep -q "did not become ready" "$HOME/out" || fail "a candidate that had already restarted was accepted"
+[ "$(cat "$HOME/docker/papaya/id")" = oldid ] || fail "old container not back after an early restart"
+pass "Docker: a candidate that restarted before it was first looked at is not ready"
+
+newhome docker-healthy-then-crash; old_container; printf 'oldid\nnew*\n' >"$HOME/healthz"; touch "$HOME/crash-after-probe"
+install_refuses; grep -q "did not become ready" "$HOME/out" || fail "one healthy answer followed by a crash was accepted"
+[ "$(cat "$HOME/docker/papaya/id")" = oldid ] && [ "$(cat "$HOME/docker/papaya/running")" = true ] || fail "old container not back after healthy-then-crash"
+pass "Docker: one /healthz answer followed by a crash fails the settle window"
 echo "all installer upgrade tests passed"
