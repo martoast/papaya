@@ -77,11 +77,14 @@ export function summarize(limits, now = Date.now()) {
   let headline = null
   for (const w of windows) if (!headline || w.left < headline.left) headline = w
   const note = limits.unavailable
-    ? limits.unavailable.reason === 'unsupported'
-      ? 'Usage is not reported for this provider'
-      : limits.unavailable.message || 'Could not read usage'
+    ? limits.unavailable.message ||
+      (limits.unavailable.reason === 'unsupported' ? 'Usage is not reported for this provider' : 'Could not read usage')
     : ''
-  return { windows, headline, note, plan: limits.plan || '', checkedAt: limits.checkedAt || 0 }
+  // Where the provider shows the usage itself (an https link only).
+  const ext = limits.external
+  const external =
+    ext && typeof ext.url === 'string' && ext.url.startsWith('https://') ? { label: String(ext.label || 'Usage'), url: ext.url } : null
+  return { windows, headline, note, external, plan: limits.plan || '', checkedAt: limits.checkedAt || 0 }
 }
 
 /** One line for a tooltip or a screen reader: "Session 62% left (in 2h) · Weekly 40% left (Fri 14:00)". */

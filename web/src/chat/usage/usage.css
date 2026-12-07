@@ -91,3 +91,11 @@
 .chat-composer-usage {
   margin-left: 6px;
 }
+.chat-usage-external {
+  color: var(--chat-status-answer);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.chat-usage-external:hover {
+  text-decoration: underline;
+}

@@ -18,10 +18,12 @@ const usage = (weeklyUsed) => ({
       { id: 'seven_day', kind: 'weekly', label: 'Weekly', usedPercent: weeklyUsed, resetsAt: NOW + 72 * HOUR, windowMins: 10080 },
     ],
   },
+  // A ChatGPT sign-in that reports no numbers: a link to ChatGPT's page.
   'machine:hub:codex': {
     checkedAt: NOW,
-    plan: 'ChatGPT Pro',
-    windows: [{ id: 'primary', kind: 'session', label: 'Session', usedPercent: 100, resetsAt: NOW + HOUR, windowMins: 300 }],
+    windows: [],
+    unavailable: { reason: 'unsupported', message: "ChatGPT does not tell Papaya this account's usage; see it on ChatGPT." },
+    external: { label: 'ChatGPT usage', url: 'https://chatgpt.com/#settings/Usage' },
   },
 })
 const hello = (u) => ({ commandStatus: true, planMode: false, steer: false, queueEdit: true, attachments: false, approveHere: true, approval: 'here', models: ['opus'], providers, usage: u })
@@ -42,8 +44,14 @@ test('the composer and the picker show each account\'s usage', async ({ page }) 
   await expect(bars).toContainText('Session')
   await expect(bars).toContainText('62% left')
   await expect(bars).toContainText('15% left')
-  await expect(page.locator('.chat-mp-rail .chat-usage-meter.is-out')).toHaveCount(1) // Codex, spent
+  await expect(page.locator('.chat-mp-rail .chat-usage-meter')).toHaveCount(1) // Claude only: GPT has no numbers
   await page.screenshot({ path: 'test-results/usage-picker.png' })
+  await page.locator('.chat-mp-rail-btn', { hasText: 'GPT' }).click()
+  const link = page.locator('.chat-mp-usage .chat-usage-external')
+  await expect(link).toHaveText('ChatGPT usage ↗')
+  await expect(link).toHaveAttribute('href', 'https://chatgpt.com/#settings/Usage')
+  await expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+  await page.screenshot({ path: 'test-results/usage-chatgpt.png' })
 
   // A usage frame updates it live.
   await page.keyboard.press('Escape')

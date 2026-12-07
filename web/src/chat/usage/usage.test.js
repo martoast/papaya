@@ -52,3 +52,10 @@ test('unavailable readings say why; nothing known is null', () => {
   const kept = summarize({ windows: [{ id: 'seven_day', label: 'Weekly', usedPercent: 10 }], unavailable: { reason: 'failed', message: 'x' } }, NOW)
   assert.equal(kept.headline.left, 90, 'the last good reading still shows')
 })
+
+test('an account without numbers links to the provider\'s own page (https only)', () => {
+  const s = summarize({ windows: [], unavailable: { reason: 'unsupported', message: 'ChatGPT does not tell Papaya' }, external: { label: 'ChatGPT usage', url: 'https://chatgpt.com/#settings/Usage' } }, NOW)
+  assert.equal(s.note, 'ChatGPT does not tell Papaya')
+  assert.deepEqual(s.external, { label: 'ChatGPT usage', url: 'https://chatgpt.com/#settings/Usage' })
+  assert.equal(summarize({ windows: [], external: { label: 'x', url: 'javascript:alert(1)' } }, NOW).external, null)
+})

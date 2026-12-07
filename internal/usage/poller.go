@@ -59,7 +59,7 @@ const streamOnlyFor = 6 * time.Hour
 // Words of a stream-only reading.
 const (
 	claudeStreamOnly = "This sign-in can't report its usage; it fills in after each turn."
-	codexStreamOnly  = "Codex reports usage while it runs and when the machines are checked."
+	codexNoNumbers   = "ChatGPT does not tell Papaya this account's usage; see it on ChatGPT."
 )
 
 func (p *Poller) now() time.Time {
@@ -140,12 +140,16 @@ func (p *Poller) read(ctx context.Context, a Account) {
 		return
 	}
 	if a.Driver == DriverCodex {
-		// Papaya's ChatGPT sign-in is for the API (resource
-		// api.openai.com/v1), which ChatGPT's own usage page does not
-		// accept (401). Codex reads its limits with it, and the machine
-		// probe and the agent's stream report them (Store.Update/Set).
+		// Papaya's ChatGPT sign-in is token sharing for the API (resource
+		// api.openai.com/v1): ChatGPT's usage page refuses it (401), and
+		// Codex runs on it as a custom provider with no ChatGPT account, so
+		// it reports no limits either. As T3 Code does for such accounts:
+		// no numbers, a link to ChatGPT's own page. A reading that does
+		// come (a probe or a stream, should Codex start reporting) is kept.
 		if l, ok := p.Store.Get(a.Key); !ok || len(l.Windows) == 0 {
-			p.Store.Set(a.Key, Limits{CheckedAt: now, Unavailable: &Unavailable{Reason: ReasonStreamOnly, Message: codexStreamOnly}})
+			ext := ChatGPTUsage
+			p.Store.Set(a.Key, Limits{CheckedAt: now, Windows: []Window{}, External: &ext,
+				Unavailable: &Unavailable{Reason: ReasonUnsupported, Message: codexNoNumbers}})
 		}
 		return
 	}

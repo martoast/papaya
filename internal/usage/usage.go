@@ -72,7 +72,20 @@ type Limits struct {
 	// Unavailable is set when the last reading failed or cannot be made.
 	// Windows then still hold the last good reading, if any.
 	Unavailable *Unavailable `json:"unavailable,omitempty"`
+	// External is where the provider shows this account's usage itself,
+	// when Papaya cannot read it (T3 Code's externalUsage).
+	External *External `json:"external,omitempty"`
 }
+
+// External is a link to the provider's own usage page.
+type External struct {
+	Label string `json:"label"`
+	URL   string `json:"url"`
+}
+
+// ChatGPTUsage is ChatGPT's own usage page (T3 Code's link for ChatGPT
+// subscription-sharing accounts, which report no numbers either).
+var ChatGPTUsage = External{Label: "ChatGPT usage", URL: "https://chatgpt.com/#settings/Usage"}
 
 // ClampPercent keeps a share within 0..100 (NaN becomes 0).
 func ClampPercent(p float64) float64 {
@@ -90,6 +103,10 @@ func (l Limits) clone() Limits {
 	if l.Unavailable != nil {
 		u := *l.Unavailable
 		l.Unavailable = &u
+	}
+	if l.External != nil {
+		e := *l.External
+		l.External = &e
 	}
 	return l
 }

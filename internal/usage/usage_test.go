@@ -197,8 +197,8 @@ func TestPollerReadsEachAccountWithItsToken(t *testing.T) {
 	if l := all["hub:x1"]; len(l.Windows) != 1 || l.Unavailable != nil {
 		t.Fatalf("the probe's codex reading must stay as it is: %+v", l)
 	}
-	if l := all["hub:x2"]; l.Unavailable == nil || l.Unavailable.Reason != ReasonStreamOnly {
-		t.Fatalf("x2 %+v", l)
+	if l := all["hub:x2"]; l.Unavailable == nil || l.Unavailable.Reason != ReasonUnsupported || l.External == nil || l.External.URL != ChatGPTUsage.URL {
+		t.Fatalf("a ChatGPT account without numbers links to ChatGPT's page: %+v", l)
 	}
 	if codexHits.Load() != 0 {
 		t.Fatal("ChatGPT's usage page was asked with an API sign-in")
