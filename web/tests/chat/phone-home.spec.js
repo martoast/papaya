@@ -54,8 +54,9 @@ test.describe('phone', () => {
     expect(title.height).toBeGreaterThan(40) // two lines of 23
     await expect(a.locator('.ph-line-2')).toContainText('devbox')
     await expect(a.locator('.ph-status')).toContainText('Approval')
-    // Working rows: in the one list with their status (no Working shelf), receded.
-    await expect(page.locator('[data-shelf="working"]')).toHaveCount(0)
+    // Working rows: in the Working shelf (Alex, 2026-12-06), receded.
+    await expect(page.locator('[data-shelf="working"]')).toHaveCount(1)
+    await expect(page.locator('[data-shelf="working"]').getByText('Fix the flaky')).toBeVisible()
     await expect(row(page, 'Fix the flaky')).toHaveAttribute('data-recede', 'true')
     // Every tappable thing is at least 44 px.
     const small = await page.evaluate(() =>

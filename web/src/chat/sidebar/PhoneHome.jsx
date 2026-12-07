@@ -6,7 +6,7 @@
 //
 // - Chats: two-line rows (20 px badge, the title wrapping to two lines, the
 //   time or status at the right; the machine on line 2), working rows recede,
-//   working ones among them with their status (no Working shelf), a Settled shelf. Swipe left for Settle (a full swipe commits,
+//   a Working shelf for the chats at work, a Settled shelf. Swipe left for Settle (a full swipe commits,
 //   then a 5 s Undo toast); long-press for the row's menu.
 // - Terminals: the open terminal sessions, New terminal, and the workspaces
 //   that outlived the page (Resume, Resume all).
@@ -363,6 +363,7 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
   const [searching, setSearching] = useState(false)
   const [query, setQuery] = useState('')
   const [settledOpen, setSettledOpen] = useState(false)
+  const [workingOpen, setWorkingOpen] = useState(true)
   const [settledShown, setSettledShown] = useState(10)
   const [openRow, setOpenRow] = useState(null)
   const [renaming, setRenaming] = useState(null)
@@ -407,6 +408,7 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
   const shown = query ? model(query) : nav
   const conductorThread = findConductor(shell.threads)
   const regularRows = conductorThread ? shown.rows.filter((r) => r.id !== conductorThread.id) : shown.rows
+  const workingRows = conductorThread ? shown.working.filter((r) => r.id !== conductorThread.id) : shown.working
   const showConductor = Boolean(conductor) && (!query || (conductorThread?.name || 'Conductor').toLowerCase().includes(query.trim().toLowerCase()))
   const terms = terminals()
   const settings = menu().filter((m) => !m.hidden)
@@ -549,6 +551,13 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
             <PhoneRow {...rowProps(r)} />
           ))}
         </ul>
+        {workingRows.length ? (
+          <Shelf id="working" label="Working" count={workingRows.length} open={workingOpen} onToggle={() => setWorkingOpen((o) => !o)}>
+            {workingRows.map((r) => (
+              <PhoneRow {...rowProps(r)} />
+            ))}
+          </Shelf>
+        ) : null}
         {shown.settled.length ? (
           <Shelf id="settled" label="Settled" count={shown.settled.length} open={settledOpen} onToggle={() => setSettledOpen((o) => !o)}>
             {shown.settled.slice(0, settledShown).map((r) => (

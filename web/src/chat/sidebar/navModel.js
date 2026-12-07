@@ -6,7 +6,7 @@
 //   2. the title: the chat's name, else the hub's title from the first
 //      message, else "New chat" with its time;
 //   3. the machine's name and, at the right, the agent's kind.
-// Chats by newest activity, working ones among them with their status (the
+// Chats by newest activity, working ones in a Working shelf (the
 // owner: no Working shelf); settled ones in "Settled" at the bottom. Read and
 // working rows recede (17.3). Pure, tested in Node.
 
@@ -198,13 +198,21 @@ export function buildNav(shell, { deleting = () => false, isUnread = () => false
   const newest = (a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? -1 : 1)
   const all = threads.map(toRow).filter((r) => matches(r, q))
   return {
-    // One list (the owner): working chats stay in it with their status, no
-    // Working shelf. A chat being deleted stays, muted, until it is gone.
-    rows: all.filter((r) => !r.settled).sort(newest),
-    working: [],
+    // Alex, 2026-12-06 (T3 Code's sidebar): working chats go in a Working
+    // shelf, so the list shows who is NOT working. The open chat stays in
+    // the list while it works (no jump under the person), and a chat that
+    // needs the person never hides in the shelf. A chat being deleted stays
+    // in the list, muted, until it is gone.
+    rows: all.filter((r) => !r.settled && !inWorking(r, selected)).sort(newest),
+    working: all.filter((r) => !r.settled && inWorking(r, selected)).sort(newest),
     settled: all.filter((r) => r.settled).sort(newest),
     needsYou: all.filter((r) => r.needsYou).length,
   }
+}
+
+/** Whether a row goes in the Working shelf. */
+function inWorking(r, selected) {
+  return (r.status === 'working' || r.status === 'setup') && !r.needsYou && !r.deleting && r.id !== selected
 }
 
 /** "2m 14s", "1h 3m" for an elapsed time. */

@@ -51,18 +51,23 @@ test('one flat list: line 1 project + time or status, line 2 title, line 3 machi
   assert.equal([...nav.rows, ...nav.working, ...nav.settled].some((r) => r.id === 'e' || r.id === 'f'), false)
 })
 
-test('working chats stay in the one list with their status (no Working shelf); read and working rows recede', () => {
+test('working chats go in the Working shelf, except the open one and any that needs the person; read and working rows recede', () => {
   const shell = { threads: [t('w1', { status: 'running' }), t('w2', { status: 'running' }), t('i', {}), t('q', { status: 'waiting', pendingKind: 'question' })] }
   const nav = buildNav(shell, { now: NOW, selected: 'w2', isUnread: (x) => x.id === 'i' })
-  assert.deepEqual(nav.working, [])
-  assert.ok(nav.rows.some((r) => r.id === 'w1' && r.word === 'Working'))
+  assert.deepEqual(nav.working.map((r) => r.id), ['w1'])
+  assert.equal(nav.working[0].word, 'Working')
+  assert.equal(nav.rows.some((r) => r.id === 'w1'), false)
   const byId = Object.fromEntries(nav.rows.map((r) => [r.id, r]))
-  assert.equal(byId.w2.word, 'Working')
+  assert.equal(byId.w2.word, 'Working') // the open chat stays in the list while it works
   assert.equal(byId.w2.dim, false) // the open row never recedes
   assert.equal(byId.i.word, 'Done')
   assert.equal(byId.i.recede, false)
   assert.equal(byId.q.word, 'Input')
   assert.equal(byId.q.recede, false)
+  // Once it is not the open chat, it joins the shelf; when its run ends it comes back.
+  assert.deepEqual(buildNav(shell, { now: NOW }).working.map((r) => r.id).sort(), ['w1', 'w2'])
+  const done = { threads: [t('w1', {}), t('w2', { status: 'running' })] }
+  assert.deepEqual(buildNav(done, { now: NOW }).rows.map((r) => r.id), ['w1'])
 })
 
 test('search narrows by title, project and machine', () => {

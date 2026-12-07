@@ -344,6 +344,7 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
   }, [shell, selected])
   const [query, setQuery] = useState('')
   const [termsOpen, toggleTerms] = useShelf('terminals', true)
+  const [workingOpen, toggleWorking] = useShelf('working', true)
   const [settledOpen, toggleSettled] = useShelf('settled', false)
   // One line above the foot: what an action did (with Undo for a settle), or why it could not.
   const [notice, setNotice] = useState(null) // {text, undo?}
@@ -385,6 +386,7 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
   const shown = query ? buildNav(shell, { deleting, isUnread: (t) => unread?.isUnread(t) ?? false, hasNew: (t) => unread?.hasNew(t) ?? false, attentionSeen: (t) => unread?.attentionSeen(t) ?? false, machineName, query, selected, connection: phase, approval: approval() || 'here', now }) : nav
   const conductorThread = findConductor(shell.threads)
   const regularRows = conductorThread ? shown.rows.filter((r) => r.id !== conductorThread.id) : shown.rows
+  const workingRows = conductorThread ? shown.working.filter((r) => r.id !== conductorThread.id) : shown.working
   const showConductor = Boolean(conductor) && (!query || (conductorThread?.name || 'Conductor').toLowerCase().includes(query.trim().toLowerCase()))
   const terms = terminals().filter((t) => !query || `${t.name} ${t.host}`.toLowerCase().includes(query.trim().toLowerCase()))
   const items = menu().filter((m) => !m.hidden)
@@ -441,6 +443,13 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
           ))}
         </ul>
         <div class="nav-shelves">
+          {workingRows.length ? (
+            <Shelf id="working" label="Working" count={workingRows.length} open={workingOpen} onToggle={toggleWorking}>
+              {workingRows.map((r) => (
+                <ChatRow key={r.id} row={r} selected={r.id === selected} onOpen={onOpen} now={now} act={act} />
+              ))}
+            </Shelf>
+          ) : null}
           {terms.length || actions.newTerminal ? (
             <Shelf id="terminals" label="Terminals" count={terms.length} open={termsOpen} onToggle={toggleTerms}>
               {terms.map((t) => (
