@@ -72,7 +72,8 @@ func (s *Server) voiceAgentStates(ctx context.Context, owner, conductorID string
 
 // voiceChanges says what changed between two looks at the agents, in a few
 // words each, most important first: waiting on the person, stopped,
-// finished, started.
+// turn ended (not "finished": the words say whether the task is done),
+// started.
 func voiceChanges(old, cur map[string]string) []string {
 	type change struct {
 		rank int
@@ -88,7 +89,7 @@ func voiceChanges(old, cur map[string]string) []string {
 		case st == "failed" || st == "limited":
 			cs = append(cs, change{1, fmt.Sprintf("%s stopped (%s)", name, st)})
 		case existed && was == "working" && st != "working":
-			cs = append(cs, change{2, name + " finished"})
+			cs = append(cs, change{2, name + " ended its turn"})
 		case st == "working" && (!existed || was != "working"):
 			cs = append(cs, change{3, name + " started working"})
 		}

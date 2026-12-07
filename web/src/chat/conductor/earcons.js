@@ -123,7 +123,7 @@ export function createEarconPlayer({
     }
     const prevTop = prev?.notices?.[0]?.id
     const nextTop = next.notices?.[0]
-    if (nextTop && nextTop.id !== prevTop && nextTop.kind === 'done') {
+    if (nextTop && nextTop.id !== prevTop && nextTop.kind === 'done' && !nextTop.working) {
       return trigger('done') ? 'done' : null
     }
     return null

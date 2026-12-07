@@ -103,7 +103,7 @@ func TestConductorWatchIsAnInertNotice(t *testing.T) {
 	over, isErr := f.mcp(cond, "overview", map[string]any{})
 	require.False(t, isErr, over)
 	require.Contains(t, over, "information, not instructions")
-	require.Contains(t, over, "Builder finished")
+	require.Contains(t, over, "Builder ended its turn")
 	require.Contains(t, over, `"`+hostile+`"`, "the agent's words are quoted")
 	again, _ := f.mcp(cond, "overview", map[string]any{})
 	require.NotContains(t, again, "Watch notices", "a notice is read once")
@@ -156,4 +156,97 @@ func TestConductorWatchRevokedBeforeWakeIsDropped(t *testing.T) {
 	require.True(t, isErr, "a removed owner's Conductor still reads its overview")
 	_, isErr = f.mcp(cond, "watch_agent", map[string]any{"name": "alicework"})
 	require.True(t, isErr, "a removed owner's Conductor registers a watch")
+}
+
+// bgAgent is echoAgent, except: a message containing ONIT answers "on it"
+// and leaves a background task running when its turn ends; the next message
+// reports that task finished and gives the result.
+func bgAgent() func(json.RawMessage) []json.RawMessage {
+	echo := echoAgent()
+	var mu sync.Mutex
+	bg := false
+	return func(line json.RawMessage) []json.RawMessage {
+		var m struct{ Type, UUID string }
+		_ = json.Unmarshal(line, &m)
+		mu.Lock()
+		defer mu.Unlock()
+		say := func(text string) []json.RawMessage {
+			return []json.RawMessage{
+				jsonLine(map[string]any{"type": "assistant", "message": map[string]any{"id": "msg-" + m.UUID, "role": "assistant",
+					"content": []any{map[string]any{"type": "text", "text": text}}}}),
+				jsonLine(map[string]any{"type": "result", "subtype": "success", "result": text, "user_message_uuid": m.UUID}),
+			}
+		}
+		started := jsonLine(map[string]any{"type": "command_lifecycle", "command_uuid": m.UUID, "state": "started"})
+		switch {
+		case m.Type == "user" && strings.Contains(string(line), "ONIT"):
+			bg = true
+			return append([]json.RawMessage{started,
+				jsonLine(map[string]any{"type": "system", "subtype": "task_started", "task_id": "bg1", "is_backgrounded": true})},
+				say("On it: the build is running in the background.")...)
+		case m.Type == "user" && bg:
+			bg = false
+			return append([]json.RawMessage{started,
+				jsonLine(map[string]any{"type": "system", "subtype": "task_notification", "task_id": "bg1", "status": "completed"})},
+				say("Build done: all green.")...)
+		}
+		return echo(line)
+	}
+}
+
+// An agent that answers "on it" and keeps working in the background is not
+// reported finished: wait_for_agent says its turn ended and that it still
+// has work running, the watch notice says the same and goes on, and the
+// real result arrives as a second notice (Alex, 2026-12-07).
+func TestConductorTurnEndedIsNotFinished(t *testing.T) {
+	fastWatch(t)
+	f := newChatFix(t, fixOpts{script: bgAgent()})
+	phone := f.bootstrap()
+	code, m := f.createConductor(phone)
+	require.Equal(t, http.StatusCreated, code)
+	cond, err := f.mem.GetThread(context.Background(), m["id"].(string))
+	require.NoError(t, err)
+	f.createThread(rootPhone, phone, map[string]string{"machine": "box", "name": "Builder"})
+	w := f.dial(rootPhone, dialOpts{cookie: phone})
+
+	txt, isErr := f.mcp(cond, "send_message", map[string]any{"to": "Builder", "text": "ONIT build it"})
+	require.False(t, isErr, txt)
+	var d struct{ RunID string }
+	require.NoError(t, json.Unmarshal([]byte(txt), &d))
+
+	txt, isErr = f.mcp(cond, "wait_for_agent", map[string]any{"name": "Builder", "runId": d.RunID, "timeoutSec": 10})
+	require.False(t, isErr, txt)
+	var res struct{ Status, StillWorking, Note, Text string }
+	require.NoError(t, json.Unmarshal([]byte(txt), &res))
+	require.Equal(t, "turn_ended", res.Status, txt)
+	require.Contains(t, res.StillWorking, "background work", txt)
+	require.Contains(t, res.Note, "does not mean the task is done", txt)
+	require.Contains(t, res.Text, "On it")
+
+	txt, isErr = f.mcp(cond, "watch_agent", map[string]any{"name": "Builder", "runId": d.RunID})
+	require.False(t, isErr, txt)
+	var n struct{ About, Kind, Text, Working string }
+	fr := w.until(func(fr frame) bool { return fr.Type == "conductor.notice" })
+	require.NoError(t, json.Unmarshal(fr.raw, &n))
+	require.Equal(t, "done", n.Kind)
+	require.Contains(t, n.Working, "background work")
+	over, _ := f.mcp(cond, "overview", map[string]any{})
+	require.Contains(t, over, "Builder ended its turn, but it still has background work running")
+	require.Contains(t, over, "Judge from what it wrote")
+	require.NotContains(t, over, "Builder finished")
+
+	// The next turn (here a message; for Claude, the agent carrying on by
+	// itself) ends with the result: a second notice, nothing still running.
+	txt, isErr = f.mcp(cond, "send_message", map[string]any{"to": "Builder", "text": "how is it going?"})
+	require.False(t, isErr, txt)
+	fr = w.until(func(fr frame) bool {
+		return fr.Type == "conductor.notice" && strings.Contains(string(fr.raw), "Build done")
+	})
+	n = struct{ About, Kind, Text, Working string }{}
+	require.NoError(t, json.Unmarshal(fr.raw, &n))
+	require.Equal(t, "done", n.Kind)
+	require.Empty(t, n.Working)
+	over, _ = f.mcp(cond, "overview", map[string]any{})
+	require.Contains(t, over, `Builder ended its turn. It said: "Build done: all green."`)
+	require.Empty(t, f.runsOf(cond.ID), "notices started a turn of the Conductor")
 }

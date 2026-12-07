@@ -478,6 +478,30 @@ func runEnded(st agent.RunStatus) bool {
 	return false
 }
 
+// runWord is how a run's end is shown to agents: a run that completed is a
+// turn that ended ("turn_ended"), because a completed run is not a finished
+// task (peers.TurnEndedNote).
+func runWord(st agent.RunStatus) string {
+	if st == agent.RunCompleted {
+		return "turn_ended"
+	}
+	return string(st)
+}
+
+// stillWorking says what the chat's agent is still doing after its run
+// runID ended, in a few words, or "" when the hub sees nothing: another turn
+// started (one the agent began by itself, or the next queued message), or
+// background tasks still running (Claude reports them).
+func (b peerBackend) stillWorking(ctx context.Context, threadID, runID string) string {
+	if t, err := b.s.chat.opts.Store.GetThread(ctx, threadID); err == nil && t.ActiveRunID != "" && t.ActiveRunID != runID {
+		return "it has started another turn and is working now"
+	}
+	if m := b.s.chat.opts.Manager; m != nil && m.BackgroundWork(threadID) {
+		return "it still has background work running and will carry on by itself when that finishes"
+	}
+	return ""
+}
+
 func (b peerBackend) Wait(ctx context.Context, me agent.Thread, name, runID string, timeout time.Duration) (peers.WaitResult, error) {
 	sc, err := b.ownerScope(me)
 	if err != nil {
@@ -520,10 +544,20 @@ func (b peerBackend) Wait(ctx context.Context, me agent.Thread, name, runID stri
 				return peers.WaitResult{}, errors.New("that run is not this chat's")
 			}
 			if err == nil && runEnded(r.Status) {
-				return peers.WaitResult{Name: peers.ThreadName(t), Status: string(r.Status), Text: b.lastAnswer(context.Background(), t.ID, runID)}, nil
+				bg := context.Background()
+				res := peers.WaitResult{Name: peers.ThreadName(t), Status: runWord(r.Status), Text: b.lastAnswer(bg, t.ID, runID)}
+				if r.Status == agent.RunCompleted {
+					res.StillWorking, res.Note = b.stillWorking(bg, t.ID, runID), peers.TurnEndedNote
+				}
+				return res, nil
 			}
 		} else if cur, err := st.GetThread(ctx, t.ID); err == nil && chatState(cur) != "working" {
-			return peers.WaitResult{Name: peers.ThreadName(t), Status: chatState(cur), Text: b.lastAnswer(context.Background(), t.ID, cur.ActiveRunID)}, nil
+			bg := context.Background()
+			res := peers.WaitResult{Name: peers.ThreadName(t), Status: chatState(cur), Text: b.lastAnswer(bg, t.ID, cur.ActiveRunID)}
+			if res.Status == "idle" {
+				res.StillWorking, res.Note = b.stillWorking(bg, t.ID, ""), peers.TurnEndedNote
+			}
+			return res, nil
 		}
 		select {
 		case <-ctx.Done():

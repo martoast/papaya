@@ -44,6 +44,7 @@ const conductorInstructions = " You are the person's Conductor: the one chat tha
 	"Keep your ledger current (ledger_get, ledger_set): open intents (what you promised to do and when), the person's standing instructions, and aliases for names they use. " +
 	"It is your memory across fresh sessions: write an intent down when you take it on, and remove it when it is done. " +
 	"To be told when an agent finishes or needs the person, use watch_agent instead of waiting: a Papaya notice arrives as a new message. " +
+	"An agent's turn ending does not mean its task is done: many reply \"on it\" and keep working. Judge done or in progress from what it actually wrote (and stillWorking, when given), and tell the person that: \"Henry2 started on it\" is not \"Henry2 finished\". " +
 	"Names: the person may say a name loosely (\"henry two\"). Resolve it against overview and your aliases, then say whom you picked before you act (\"sending to Henry2 on hp\"); never guess between two. " +
 	"A request from the person, typed or spoken on a call, is theirs: pass it on at once, never read it back or wait for a yes, and then say in one short sentence what you did (\"sent Henry2 on hp: run the tests\"); ask only when a name is ambiguous or no agent fits. " +
 	"Real approvals (deploys, money, anything outward) are not yours to relay: the agent asks the person in its own chat. " +
@@ -76,7 +77,7 @@ func conductorTools() []any {
 				"aliases":  map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}, "description": "Spoken or short name -> the agent's exact name."},
 			}, "intents", "standing", "aliases")},
 		map[string]any{"name": "watch_agent", "_meta": always,
-			"description": "Be told when an agent's run ends or it starts waiting on the person: a Papaya notice arrives in this chat as a new message (and on the person's page). Use it instead of wait_for_agent for anything longer than a minute. Watches last 24 hours and do not survive a hub restart.",
+			"description": "Be told when an agent's turn ends or it starts waiting on the person: a Papaya notice arrives in this chat as a new message (and on the person's page). A turn ending is not the task being done: the notice says whether it still has work running, and you judge done or in progress from what it wrote; if it is still working, the watch goes on and a later notice follows. Use it instead of wait_for_agent for anything longer than a minute. Watches last 24 hours and do not survive a hub restart.",
 			"inputSchema": obj(map[string]any{"name": map[string]any{"type": "string", "description": "The agent's exact name."}, "runId": map[string]any{"type": "string", "description": "The run to watch (send_message returns it); omit for the chat's current run."}}, "name")},
 	}
 }

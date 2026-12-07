@@ -92,6 +92,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/martoast/papaya/internal/agent"
@@ -409,6 +410,11 @@ type actor struct {
 	linkSynced bool  // the current link has replayed the log to its end (synced)
 	applied    int64 // last runner sequence fed to the session
 	proc       string
+	// bgWork says the agent's live process has background tasks still
+	// running (agent.BackgroundReporter), set by the actor's loop after every
+	// event and read from other goroutines (Manager.BackgroundWork): after its
+	// turn ended, such an agent carries on by itself when a task finishes.
+	bgWork atomic.Bool
 	// retired is an agent process that broke the approval protocol (the
 	// adapter's Update.Fatal) or runs above the permission mode it is allowed
 	// (mode.go): it is fenced (nothing more is dispatched to it) and stopped.
@@ -575,7 +581,15 @@ func (a *actor) run() {
 		a.syncSwitch()
 		a.syncIdle()
 		a.syncCred()
+		a.syncBackground()
 	}
+}
+
+// syncBackground publishes whether the live process has background tasks
+// running (bgWork).
+func (a *actor) syncBackground() {
+	br, ok := a.sess.(agent.BackgroundReporter)
+	a.bgWork.Store(ok && a.proc != "" && br.BackgroundTasks() > 0)
 }
 
 // shutdown releases everything the actor started and answers what is waiting.

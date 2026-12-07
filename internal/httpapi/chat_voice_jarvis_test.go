@@ -68,7 +68,7 @@ func TestVoiceSpeaksUpKnowsTheScreenAndBriefs(t *testing.T) {
 	// The builder finishes (stopped): told.
 	ack = w.do(map[string]any{"type": agent.CmdRunInterrupt, "threadId": builder.ID})
 	require.True(t, ack.OK, "%s", ack.raw)
-	require.Eventually(t, func() bool { return instructedWith(call, "builder finished") }, 5*time.Second, 10*time.Millisecond, "%v", call.instructions())
+	require.Eventually(t, func() bool { return instructedWith(call, "builder ended its turn") }, 5*time.Second, 10*time.Millisecond, "%v", call.instructions())
 	require.False(t, instructedWith(call, "started working"), "a start interrupted the call")
 
 	// Hang up; the builder works again; the next call opens with that.
