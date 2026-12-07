@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -120,12 +121,38 @@ type watches struct {
 	mu    sync.Mutex
 	set   map[string]map[string]context.CancelFunc // conductor id -> watch key -> stop
 	inbox map[string][]watchNotice                 // conductor id -> unread notices
+	// claimed are, per Conductor, the turns of their own that agents began
+	// and a watch of that Conductor already reported (in order, at most
+	// maxClaimed): overlapping watches report each such turn once.
+	claimed map[string][]string
+}
+
+const maxClaimed = 256
+
+// claimTurn reports whether run runID is not yet reported to Conductor
+// condID, and marks it reported.
+func (w *watches) claimTurn(condID, runID string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.claimed == nil {
+		w.claimed = map[string][]string{}
+	}
+	if slices.Contains(w.claimed[condID], runID) {
+		return false
+	}
+	l := append(w.claimed[condID], runID)
+	if len(l) > maxClaimed {
+		l = l[len(l)-maxClaimed:]
+	}
+	w.claimed[condID] = l
+	return true
 }
 
 // watchNotice is one thing a watch saw.
 type watchNotice struct {
 	about, kind, text string
-	working           string // with kind "done": what the agent is still doing (stillWorking)
+	working           string // with kind "done" or "self": what the agent is still doing (stillWorking)
+	runID             string // with kind "self": the agent's own turn reported
 	chatID            string // the watched chat, or
 	tabID             string // the watched tab
 }
@@ -212,24 +239,29 @@ func (b peerBackend) Watch(ctx context.Context, me agent.Thread, name, runID str
 			b.deliverNotice(context.WithoutCancel(wctx), me, n)
 			return
 		}
-		// A chat: each ended turn is a notice. While the agent is still
-		// working after one (background tasks, or a turn it began by
-		// itself), the watch goes on to the agent's own next turn, so "on
-		// it" is followed by the real result. A watch whose notice may no
+		// A chat: the watched run's end is a notice. While the agent is
+		// still working after it (background tasks), the watch goes on and
+		// reports, separately identified and in neutral words, the turns the
+		// agent begins by itself: which task such a turn belongs to is not
+		// known (it may be work a later message started), so it is never
+		// called the watched task's result. A watch whose notice may no
 		// longer reach the Conductor ends.
 		for i := 0; i < maxFollowTurns; i++ {
 			var kind, text string
 			if i == 0 {
 				kind, text = b.watchChat(wctx, tg.chat.ID, runID)
 			} else {
-				kind, text, runID = b.followChat(wctx, tg.chat.ID, runID)
+				kind, text, runID = b.followChat(wctx, me.ID, tg.chat.ID, runID)
 			}
 			if kind == "" {
-				return // the hub is closing, or 24 hours passed
+				return // the hub is closing, 24 hours passed, or the trail is lost
 			}
 			n := target
 			n.kind, n.text = kind, clipRunes(text, watchAnswerRunes)
-			if kind == "done" {
+			if i > 0 && kind == "done" {
+				n.kind, n.runID = "self", runID
+			}
+			if n.kind == "done" || n.kind == "self" {
 				n.working = b.stillWorking(wctx, tg.chat.ID, runID)
 			}
 			if !b.deliverNotice(context.WithoutCancel(wctx), me, n) || n.working == "" {
@@ -302,18 +334,20 @@ func (b peerBackend) pendingOf(ctx context.Context, t agent.Thread, runID string
 }
 
 // followChat waits, after run prev ended with the agent still working, for
-// the next turn the agent begins by itself (origin self, after prev: never a
-// run a person or another agent started) and returns how that run ended,
-// with the run. When the background work is over and no such turn began
-// within selfTurnGrace it says so ("info") without claiming anything is
-// done. "" when ctx ends first.
-func (b peerBackend) followChat(ctx context.Context, threadID, prev string) (kind, text, runID string) {
+// the next turn the agent begins by itself (origin self, a later ordinal,
+// not yet reported to Conductor condID: never a run a person or another
+// agent started) and returns how that run ended, with the run. Runs are
+// looked at in order, so an earlier turn is never skipped for a later one.
+// When the background work is over and no such turn began within
+// selfTurnGrace it says so ("info") without claiming anything is done.
+// "" when ctx ends first or prev cannot be read.
+func (b peerBackend) followChat(ctx context.Context, condID, threadID, prev string) (kind, text, runID string) {
 	st := b.s.chat.opts.Store
-	after := 0
-	if r, err := st.GetRun(ctx, prev); err == nil {
-		after = r.Ordinal
+	r, err := st.GetRun(ctx, prev)
+	if err != nil {
+		return "", "", prev // no floor to look after: stop rather than guess
 	}
-	own := func(r agent.Run) bool { return r.Origin == agent.OriginSelf && r.Ordinal > after }
+	after := r.Ordinal
 	tick := time.NewTicker(watchTick)
 	defer tick.Stop()
 	var quiet time.Time
@@ -325,28 +359,20 @@ func (b peerBackend) followChat(ctx context.Context, threadID, prev string) (kin
 			return "failed", "the chat was deleted", prev
 		case err != nil:
 		default:
-			// The agent's own turn running now, or one that began and
-			// ended between two looks (the thread's events moved on).
-			next := ""
-			if t.ActiveRunID != "" && t.ActiveRunID != prev {
-				if r, err := st.GetRun(ctx, t.ActiveRunID); err == nil && own(r) {
-					next = r.ID
-				}
-			}
-			if next == "" && t.LastSeq != lastSeq {
+			if t.LastSeq != lastSeq {
 				if runs, err := st.ListRuns(ctx, threadID); err == nil {
 					lastSeq = t.LastSeq
-					for _, r := range runs { // in order: the earliest of its own turns
-						if own(r) {
-							next = r.ID
-							break
+					for _, r := range runs { // in ordinal order
+						if r.Origin != agent.OriginSelf || r.Ordinal <= after {
+							continue
+						}
+						after = r.Ordinal
+						if b.s.chat.watch.claimTurn(condID, r.ID) {
+							kind, text = b.watchChat(ctx, threadID, r.ID)
+							return kind, text, r.ID
 						}
 					}
 				}
-			}
-			if next != "" {
-				kind, text = b.watchChat(ctx, threadID, next)
-				return kind, text, next
 			}
 			switch m := b.s.chat.opts.Manager; {
 			case m != nil && m.BackgroundWork(threadID):
@@ -430,6 +456,9 @@ func (b peerBackend) deliverNotice(ctx context.Context, me agent.Thread, n watch
 	if n.working != "" {
 		frame["working"] = n.working
 	}
+	if n.runID != "" {
+		frame["runId"] = n.runID
+	}
 	// The inbox first: once the page shows the notice, the overview has it.
 	c.watch.mu.Lock()
 	if c.watch.inbox == nil {
@@ -463,6 +492,18 @@ func (b peerBackend) takeNotices(ctx context.Context, me agent.Thread) string {
 		}
 		if n.kind == "info" {
 			fmt.Fprintf(&sb, "\n- %s: %s.", n.about, strings.TrimSpace(n.text))
+			continue
+		}
+		if n.kind == "self" {
+			fmt.Fprintf(&sb, "\n- %s began a turn of its own (run %s; nobody sent it a message) and ended it", n.about, n.runID)
+			if n.working != "" {
+				fmt.Fprintf(&sb, "; %s (the watch goes on)", n.working)
+			}
+			sb.WriteString(".")
+			if t := strings.TrimSpace(n.text); t != "" {
+				fmt.Fprintf(&sb, " It said: %q", clipRunes(t, 500))
+			}
+			sb.WriteString(" Which task that turn was about is not known: it may be the one you watched or other work it was given. Judge from what it wrote.")
 			continue
 		}
 		verb := map[string]string{"done": "ended its turn", "waiting": "is waiting on the person", "failed": "stopped"}[n.kind]

@@ -193,7 +193,7 @@ func taskEnds(text string) []json.RawMessage {
 		jsonLine(map[string]any{"type": "result", "subtype": "success", "result": text, "origin": map[string]any{"kind": "task-notification"}}))
 }
 
-type noticeFrame struct{ About, Kind, Text, Working string }
+type noticeFrame struct{ About, Kind, Text, Working, RunID string }
 
 func (w *wsc) notice(t *testing.T, match func(noticeFrame) bool) noticeFrame {
 	t.Helper()
@@ -213,7 +213,8 @@ func (w *wsc) notice(t *testing.T, match func(noticeFrame) bool) noticeFrame {
 // reported finished (Alex, 2026-12-07): wait_for_agent adds a note and
 // stillWorking (additive: status stays "completed"); the watch notice says
 // its turn ended and that it still works, ignores a turn someone else
-// started meanwhile, and reports the turn the agent began by itself.
+// started meanwhile, and reports the turn the agent began by itself as that
+// (its own run id, neutral words: which task it was about is not known).
 func TestConductorTurnEndedIsNotFinished(t *testing.T) {
 	fastWatch(t)
 	f := newChatFix(t, fixOpts{script: bgAgent()})
@@ -271,10 +272,14 @@ func TestConductorTurnEndedIsNotFinished(t *testing.T) {
 		return false
 	}, 3*time.Second, 10*time.Millisecond, "no turn of its own: %+v", f.runsOf(builder.ID))
 	n = w.notice(t, func(n noticeFrame) bool { return strings.Contains(n.Text, "Build done") })
-	require.Equal(t, "done", n.Kind)
+	require.Equal(t, "self", n.Kind)
+	require.NotEmpty(t, n.RunID)
 	require.Empty(t, n.Working)
 	over, _ = f.mcp(cond, "overview", map[string]any{})
-	require.Contains(t, over, `Builder ended its turn. It said: "Build done: all green."`)
+	require.Contains(t, over, "Builder began a turn of its own (run "+n.RunID+"; nobody sent it a message) and ended it.")
+	require.Contains(t, over, `It said: "Build done: all green."`)
+	require.Contains(t, over, "Which task that turn was about is not known")
+	require.NotContains(t, over, "Builder ended its turn. It said: \"Build done")
 	require.Empty(t, f.runsOf(cond.ID), "notices started a turn of the Conductor")
 }
 
@@ -404,4 +409,39 @@ func TestWaitForAgentRechecksAccessAtTheEnd(t *testing.T) {
 	case <-time.After(15 * time.Second):
 		t.Fatal("the wait did not end")
 	}
+}
+
+// Two watches of one Conductor that both follow the agent report a turn of
+// its own once (Sol on 1eb23e8).
+func TestConductorOverlappingWatchesReportATurnOnce(t *testing.T) {
+	fastWatch(t)
+	f := newChatFix(t, fixOpts{script: bgAgent()})
+	phone := f.bootstrap()
+	code, m := f.createConductor(phone)
+	require.Equal(t, http.StatusCreated, code)
+	cond, err := f.mem.GetThread(context.Background(), m["id"].(string))
+	require.NoError(t, err)
+	builder := f.createThread(rootPhone, phone, map[string]string{"machine": "box", "name": "Builder"})
+	w := f.dial(rootPhone, dialOpts{cookie: phone})
+
+	for _, msg := range []string{"ONIT one", "ONIT two"} {
+		txt, isErr := f.mcp(cond, "send_message", map[string]any{"to": "Builder", "text": msg})
+		require.False(t, isErr, txt)
+		var d struct{ RunID string }
+		require.NoError(t, json.Unmarshal([]byte(txt), &d))
+		f.waitRun(d.RunID, agent.RunCompleted)
+		txt, isErr = f.mcp(cond, "watch_agent", map[string]any{"name": "Builder", "runId": d.RunID})
+		require.False(t, isErr, txt)
+		n := w.notice(t, func(noticeFrame) bool { return true })
+		require.NotEmpty(t, n.Working)
+	}
+	_, _ = f.mcp(cond, "overview", map[string]any{}) // read the two first notices
+
+	f.runners.emit(builder.ID, taskEnds("Build done: all green.")...)
+	w.notice(t, func(n noticeFrame) bool { return n.Kind == "self" })
+	noFrame(t, w, 300*time.Millisecond, func(fr frame) bool {
+		return fr.Type == "conductor.notice" && strings.Contains(string(fr.raw), `"self"`)
+	})
+	over, _ := f.mcp(cond, "overview", map[string]any{})
+	require.Equal(t, 1, strings.Count(over, "began a turn of its own"), over)
 }

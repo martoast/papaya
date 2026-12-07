@@ -91,9 +91,10 @@ test('createEarconPlayer throttles repeated sounds and maps voice state transiti
   t += 3000
   assert.equal(player.onVoiceChange({ active: true, state: 'listening' }, { active: true, state: 'thinking' }), 'working')
 
-  // Done notice triggers done earcon.
+  // A watch notice (an agent's turn ended) plays no done earcon: a turn
+  // ending is not a confirmed completion.
   const doneNotice = { id: 'n1', kind: 'done', about: 'Builder', text: 'Tests passed' }
-  assert.equal(player.onVoiceChange({ active: true, state: 'listening', notices: [] }, { active: true, state: 'listening', notices: [doneNotice] }), 'done')
+  assert.equal(player.onVoiceChange({ active: true, state: 'listening', notices: [] }, { active: true, state: 'listening', notices: [doneNotice] }), null)
 
   // Activity working/done triggers corresponding earcon.
   t += 3000
@@ -113,5 +114,5 @@ test('createEarconPlayer throttles repeated sounds and maps voice state transiti
   player.setMuted(true)
   t += 10_000
   assert.equal(player.play('woken'), false)
-  assert.deepEqual(played, ['working', 'working', 'done', 'working', 'sleep'])
+  assert.deepEqual(played, ['working', 'working', 'working', 'sleep'])
 })

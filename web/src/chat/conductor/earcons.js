@@ -121,11 +121,8 @@ export function createEarconPlayer({
       if (next.activity.kind === 'working') return trigger('working') ? 'working' : null
       if (next.activity.kind === 'done') return trigger('done') ? 'done' : null
     }
-    const prevTop = prev?.notices?.[0]?.id
-    const nextTop = next.notices?.[0]
-    if (nextTop && nextTop.id !== prevTop && nextTop.kind === 'done' && !nextTop.working) {
-      return trigger('done') ? 'done' : null
-    }
+    // Watch notices play no done cue: an agent's turn ending is not a
+    // confirmed completion (the done cue stays for the call's own activity).
     return null
   }
 
