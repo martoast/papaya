@@ -478,23 +478,18 @@ func runEnded(st agent.RunStatus) bool {
 	return false
 }
 
-// runWord is how a run's end is shown to agents: a run that completed is a
-// turn that ended ("turn_ended"), because a completed run is not a finished
-// task (peers.TurnEndedNote).
-func runWord(st agent.RunStatus) string {
-	if st == agent.RunCompleted {
-		return "turn_ended"
-	}
-	return string(st)
-}
-
 // stillWorking says what the chat's agent is still doing after its run
-// runID ended, in a few words, or "" when the hub sees nothing: another turn
-// started (one the agent began by itself, or the next queued message), or
-// background tasks still running (Claude reports them).
+// runID ended, in a few words, or "" when the hub sees nothing it can
+// attribute to the agent itself: a turn the agent began by itself (origin
+// self, after runID) running now, or background tasks still running (Claude
+// reports them). A run someone else started (a person, another agent) is
+// not the agent still working on this task, and is never counted.
 func (b peerBackend) stillWorking(ctx context.Context, threadID, runID string) string {
-	if t, err := b.s.chat.opts.Store.GetThread(ctx, threadID); err == nil && t.ActiveRunID != "" && t.ActiveRunID != runID {
-		return "it has started another turn and is working now"
+	st := b.s.chat.opts.Store
+	if t, err := st.GetThread(ctx, threadID); err == nil && t.ActiveRunID != "" && t.ActiveRunID != runID {
+		if r, err := st.GetRun(ctx, t.ActiveRunID); err == nil && r.Origin == agent.OriginSelf {
+			return "it has started a turn of its own and is working now"
+		}
 	}
 	if m := b.s.chat.opts.Manager; m != nil && m.BackgroundWork(threadID) {
 		return "it still has background work running and will carry on by itself when that finishes"
@@ -502,14 +497,42 @@ func (b peerBackend) stillWorking(ctx context.Context, threadID, runID string) s
 	return ""
 }
 
+// Wait waits for the agent, then checks again that the caller may still see
+// it before handing over what it wrote: a wait can last ten minutes, and
+// access can be taken away meanwhile.
 func (b peerBackend) Wait(ctx context.Context, me agent.Thread, name, runID string, timeout time.Duration) (peers.WaitResult, error) {
-	sc, err := b.ownerScope(me)
+	res, id, err := b.wait(ctx, me, name, runID, timeout)
+	if err != nil {
+		return res, err
+	}
+	bg := context.WithoutCancel(ctx)
+	cur, err := b.s.chat.opts.Store.GetThread(bg, me.ID)
+	if err != nil || cur.Owner != me.Owner || cur.DeletingAt != 0 {
+		return peers.WaitResult{}, errors.New("this chat can no longer wait for that agent")
+	}
+	sc, err := b.ownerScope(cur)
 	if err != nil {
 		return peers.WaitResult{}, err
 	}
+	tg, err := b.resolve(bg, sc, name)
+	switch {
+	case err != nil:
+		return peers.WaitResult{}, errors.New("that agent is no longer yours to see")
+	case tg.tab != nil && tg.tab.ID != id, tg.chat != nil && tg.chat.ID != id:
+		return peers.WaitResult{}, errors.New("that name now means another agent; wait again")
+	}
+	return res, nil
+}
+
+// wait does Wait's waiting; id is the chat's or tab's id it waited on.
+func (b peerBackend) wait(ctx context.Context, me agent.Thread, name, runID string, timeout time.Duration) (peers.WaitResult, string, error) {
+	sc, err := b.ownerScope(me)
+	if err != nil {
+		return peers.WaitResult{}, "", err
+	}
 	tg, err := b.resolve(ctx, sc, name)
 	if err != nil {
-		return peers.WaitResult{}, err
+		return peers.WaitResult{}, "", err
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -523,33 +546,33 @@ func (b peerBackend) Wait(ctx context.Context, me agent.Thread, name, runID stri
 		for {
 			if s := tabState(sess); s != "working" {
 				out, _ := sess.Screen(ctx, peers.DefaultLines)
-				return peers.WaitResult{Name: v.Name, Status: s, Text: out}, nil
+				return peers.WaitResult{Name: v.Name, Status: s, Text: out}, sess.ID, nil
 			}
 			select {
 			case <-ctx.Done():
 				out, _ := sess.Screen(context.Background(), peers.DefaultLines)
-				return peers.WaitResult{Name: v.Name, Status: "working", TimedOut: true, Text: out}, nil
+				return peers.WaitResult{Name: v.Name, Status: "working", TimedOut: true, Text: out}, sess.ID, nil
 			case <-tick.C:
 			}
 		}
 	}
 	t := *tg.chat
 	if t.ID == me.ID {
-		return peers.WaitResult{}, errors.New("a chat cannot wait for itself")
+		return peers.WaitResult{}, "", errors.New("a chat cannot wait for itself")
 	}
 	for {
 		if runID != "" {
 			r, err := st.GetRun(ctx, runID)
 			if err == nil && r.ThreadID != t.ID {
-				return peers.WaitResult{}, errors.New("that run is not this chat's")
+				return peers.WaitResult{}, "", errors.New("that run is not this chat's")
 			}
 			if err == nil && runEnded(r.Status) {
 				bg := context.Background()
-				res := peers.WaitResult{Name: peers.ThreadName(t), Status: runWord(r.Status), Text: b.lastAnswer(bg, t.ID, runID)}
+				res := peers.WaitResult{Name: peers.ThreadName(t), Status: string(r.Status), Text: b.lastAnswer(bg, t.ID, runID)}
 				if r.Status == agent.RunCompleted {
 					res.StillWorking, res.Note = b.stillWorking(bg, t.ID, runID), peers.TurnEndedNote
 				}
-				return res, nil
+				return res, t.ID, nil
 			}
 		} else if cur, err := st.GetThread(ctx, t.ID); err == nil && chatState(cur) != "working" {
 			bg := context.Background()
@@ -557,11 +580,11 @@ func (b peerBackend) Wait(ctx context.Context, me agent.Thread, name, runID stri
 			if res.Status == "idle" {
 				res.StillWorking, res.Note = b.stillWorking(bg, t.ID, ""), peers.TurnEndedNote
 			}
-			return res, nil
+			return res, t.ID, nil
 		}
 		select {
 		case <-ctx.Done():
-			return peers.WaitResult{Name: peers.ThreadName(t), Status: "working", TimedOut: true}, nil
+			return peers.WaitResult{Name: peers.ThreadName(t), Status: "working", TimedOut: true}, t.ID, nil
 		case <-tick.C:
 		}
 	}

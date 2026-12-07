@@ -211,7 +211,7 @@ function pushCaption(prevList, entry, now) {
 }
 
 function noticeActivityText(item) {
-  let body = item.text || (item.kind === 'waiting' ? 'Waiting on you' : item.kind === 'failed' ? 'Failed' : 'Turn ended')
+  let body = item.text || (item.kind === 'waiting' ? 'Waiting on you' : item.kind === 'failed' ? 'Failed' : item.kind === 'info' ? 'Update' : 'Turn ended')
   // A turn that ended with the agent still working is not "done".
   if (item.working) body += ' (still working)'
   return item.about ? `${item.about}: ${body}` : body
@@ -290,7 +290,7 @@ export function applyVoiceEvent(prev, frame, now = Date.now()) {
       id: `${frame.threadId || ''}:${frame.about || ''}:${now}`,
       threadId: frame.threadId || '',
       about: typeof frame.about === 'string' ? frame.about : '',
-      kind: frame.kind === 'waiting' || frame.kind === 'failed' ? frame.kind : 'done',
+      kind: frame.kind === 'waiting' || frame.kind === 'failed' || frame.kind === 'info' ? frame.kind : 'done',
       text: typeof frame.text === 'string' ? frame.text : '',
       working: typeof frame.working === 'string' ? frame.working : '',
       at: now,
@@ -302,7 +302,7 @@ export function applyVoiceEvent(prev, frame, now = Date.now()) {
       activity: prev.active
         ? {
             // a turn that ended with the agent still working is news, not done
-            kind: item.kind === 'waiting' || item.working ? 'info' : item.kind,
+            kind: item.kind === 'waiting' || item.kind === 'info' || item.working ? 'info' : item.kind,
             text: noticeActivityText(item),
             threadId: item.threadId,
             about: item.about,

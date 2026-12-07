@@ -56,8 +56,8 @@ type Delivery struct {
 type WaitResult struct {
 	Name string `json:"name"`
 	// Status is the run's or the tab's state when the wait ended. A chat's
-	// run that ended normally is "turn_ended", never "completed": the turn
-	// ending says nothing about whether the task is done (Note).
+	// run that "completed" is a turn that ended: it says nothing about
+	// whether the task is done (Note, StillWorking; both additive).
 	Status   string `json:"status"`
 	TimedOut bool   `json:"timedOut,omitempty"`
 	// StillWorking says what the agent is still doing after its turn ended,
@@ -404,7 +404,7 @@ func toolList() []any {
 			"description": "Send a message to another agent by name (a chat or a terminal tab). A chat starts a turn if idle, or queues it after the current turn (mode auto, the default; queue always waits). An agent cannot steer another chat's running turn. A tab gets the text typed into it, only from a turn a person started (typed, or spoken on a call). Returns the delivery and, for a chat, the runId to pass to wait_for_agent.",
 			"inputSchema": obj(map[string]any{"to": str("The agent's exact name as list_agents shows it (no partial names); prefix chat: or tab: when a chat and a tab share a name."), "text": str("The message."), "mode": map[string]any{"type": "string", "enum": []string{"auto", "queue"}}}, "to", "text")},
 		map[string]any{"name": "wait_for_agent", "_meta": always,
-			"description": "Wait until another agent's turn ends (a chat's run, or a tab going idle) and return its last answer or screen. A turn ending is not the task being done: the agent may only have started (\"on it\") and still be working, which stillWorking shows when the hub knows. Judge done or in progress from its answer. Use after send_message or start_chat to get the reply.",
+			"description": "Wait until another agent's turn ends (a chat's run, or a tab going idle) and return its last answer or screen. A turn ending is not the task being done: the agent may only have started (\"on it\") and still be working, which stillWorking shows when the hub knows. Status \"completed\" means the turn completed, not the task: judge done or in progress from its answer. Use after send_message or start_chat to get the reply.",
 			"inputSchema": obj(map[string]any{"name": str("The agent's name."), "runId": str("The runId send_message or start_chat returned (chats); omit to wait for the chat to be idle."), "timeoutSec": num("At most 600; default 300.")}, "name")},
 		map[string]any{"name": "read_agent", "_meta": always, "annotations": ro,
 			"description": "Read another agent's recent output: a chat's last messages, or a tab's screen.",
