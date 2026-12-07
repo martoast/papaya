@@ -111,3 +111,14 @@ func TestGeminiWithoutAProject(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadShapeHasNoValues(t *testing.T) {
+	got := loadShape([]byte(`{"allowedTiers":[{"id":"free-tier","isDefault":true,"name":"secret-name"}],"ineligibleTiers":[{"reasonCode":"UNSUPPORTED_LOCATION","reasonMessage":"a@b.example is not allowed","tierId":"standard-tier"}],"gcpManaged":false,"manageSubscriptionUri":"https://x.example/a@b.example"}`))
+	want := "fields=allowedTiers,gcpManaged,ineligibleTiers,manageSubscriptionUri allowed=free-tier(default) ineligible=standard-tier:UNSUPPORTED_LOCATION"
+	if got != want {
+		t.Fatalf("%q", got)
+	}
+	if strings.Contains(got, "a@b") || strings.Contains(got, "secret") {
+		t.Fatal("a value leaked")
+	}
+}

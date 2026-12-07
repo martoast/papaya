@@ -66,13 +66,79 @@ func ParseGeminiQuota(raw []byte, plan string, now int64) (Limits, error) {
 
 // NoProjectError: Code Assist named no project for the sign-in, so its quota
 // cannot be read (yet). Onboarded says whether the account has a tier.
-type NoProjectError struct{ Onboarded bool }
+type NoProjectError struct {
+	Onboarded bool
+	// Shape describes loadCodeAssist's answer for the hub log: its
+	// top-level field names, the tier ids and the ineligibility reason
+	// codes. No value of the account or the token.
+	Shape string
+}
 
 func (e *NoProjectError) Error() string {
 	if e.Onboarded {
 		return "Google reports this sign-in's quota only with a Google Cloud project set for Gemini."
 	}
 	return "Google does not report this sign-in's quota yet; it can once Gemini has run on this account."
+}
+
+// loadShape describes a loadCodeAssist answer without its values: the
+// top-level field names, the ids of the tiers (free-tier, standard-tier, ...)
+// and the ineligibility reason codes, all Google's own words.
+func loadShape(raw []byte) string {
+	var top map[string]json.RawMessage
+	if json.Unmarshal(raw, &top) != nil {
+		return "unreadable"
+	}
+	keys := make([]string, 0, len(top))
+	for k := range top {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var t struct {
+		CurrentTier *struct {
+			ID string `json:"id"`
+		} `json:"currentTier"`
+		AllowedTiers []struct {
+			ID        string `json:"id"`
+			IsDefault bool   `json:"isDefault"`
+		} `json:"allowedTiers"`
+		IneligibleTiers []struct {
+			ReasonCode string `json:"reasonCode"`
+			TierID     string `json:"tierId"`
+		} `json:"ineligibleTiers"`
+	}
+	_ = json.Unmarshal(raw, &t)
+	// Only a code-like word is logged (letters, digits, _ . -); anything
+	// else, which could be a value, becomes "?".
+	word := func(s string) string {
+		if s == "" || len(s) > 64 {
+			return "?"
+		}
+		for _, r := range s {
+			if !(r == '_' || r == '-' || r == '.' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9') {
+				return "?"
+			}
+		}
+		return s
+	}
+	var b strings.Builder
+	for i, k := range keys {
+		keys[i] = word(k)
+	}
+	b.WriteString("fields=" + strings.Join(keys, ","))
+	if t.CurrentTier != nil {
+		b.WriteString(" currentTier=" + word(t.CurrentTier.ID))
+	}
+	for _, a := range t.AllowedTiers {
+		b.WriteString(" allowed=" + word(a.ID))
+		if a.IsDefault {
+			b.WriteString("(default)")
+		}
+	}
+	for _, i := range t.IneligibleTiers {
+		b.WriteString(" ineligible=" + word(i.TierID) + ":" + word(i.ReasonCode))
+	}
+	return b.String()
 }
 
 // geminiPost sends one Code Assist call.
@@ -113,10 +179,7 @@ func FetchGemini(ctx context.Context, hc *http.Client, base, token string, now i
 		return Limits{}, errors.New("usage: Gemini's answer was not understood")
 	}
 	if load.Project == "" {
-		// The Gemini CLI then onboards the account (onboardUser) or needs
-		// GOOGLE_CLOUD_PROJECT (code_assist/setup.ts). A usage read never
-		// onboards anyone: it says so and looks again next time.
-		return Limits{}, &NoProjectError{Onboarded: load.CurrentTier != nil}
+		return Limits{}, &NoProjectError{Onboarded: load.CurrentTier != nil, Shape: loadShape(raw)}
 	}
 	plan := ""
 	switch {
