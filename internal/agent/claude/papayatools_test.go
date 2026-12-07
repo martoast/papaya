@@ -55,3 +55,43 @@ func TestLaunchSpecPapayaTools(t *testing.T) {
 		}
 	}
 }
+
+// A Conductor has no tools of its own (Alex, 2026-12-07): no built-in tools,
+// no MCP server but Papaya's, no skills; Papaya's tools stay. Other chats
+// keep everything.
+func TestLaunchSpecConductorHasNoToolsOfItsOwn(t *testing.T) {
+	has := func(argv []string, seq ...string) bool {
+		for i := 0; i+len(seq) <= len(argv); i++ {
+			ok := true
+			for j, s := range seq {
+				if argv[i+j] != s {
+					ok = false
+					break
+				}
+			}
+			if ok {
+				return true
+			}
+		}
+		return false
+	}
+	th := agent.Thread{ID: "t1", Name: "Conductor", Cwd: "/home/dev", NativeSessionID: "sid-1", PermMode: agent.ModeAuto, Conductor: true}
+	spec, err := Adapter{}.LaunchSpec(th, agent.LaunchOptions{PapayaTools: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !has(spec.Argv, "--tools", "") || !has(spec.Argv, "--strict-mcp-config") || !has(spec.Argv, "--disable-slash-commands") {
+		t.Errorf("a Conductor keeps tools of its own: %q", spec.Argv)
+	}
+	if !has(spec.Argv, "--mcp-config") || !has(spec.Argv, "--allowedTools", "mcp__papaya") {
+		t.Errorf("a Conductor lost Papaya's tools: %q", spec.Argv)
+	}
+	th.Conductor = false
+	spec, err = Adapter{}.LaunchSpec(th, agent.LaunchOptions{PapayaTools: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if has(spec.Argv, "--tools") || has(spec.Argv, "--strict-mcp-config") || has(spec.Argv, "--disable-slash-commands") {
+		t.Errorf("an ordinary chat lost its tools: %q", spec.Argv)
+	}
+}

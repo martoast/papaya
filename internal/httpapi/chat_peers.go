@@ -389,6 +389,17 @@ func (b peerBackend) Send(ctx context.Context, me agent.Thread, to, text, mode s
 // reachable; the thread manager limits what reaches them.
 var errTurnNoTab = errors.New("only a turn a person started (typed or spoken on a call) can type into terminal tabs, not one started by another agent; send it to a chat instead")
 
+// conductorMayStartFor: any chat but a Conductor may start chats; a Conductor
+// only in a turn the person started (typed or spoken), never on its own after
+// an agent's report or a notice. Unreadable turn: refused (fail closed).
+func conductorMayStartFor(me agent.Thread, getRun func(id string) (agent.Run, error)) bool {
+	return !me.Conductor || !tabTypingBlockedFor(me, getRun)
+}
+
+// errConductorAsk refuses a new chat the Conductor starts on its own (after
+// an agent's report or a notice): it proposes one and the person says yes.
+var errConductorAsk = errors.New("the Conductor starts a new chat only in a turn the person started: propose it (machine, agent, model, what it is for) and ask them")
+
 var errAgentNoSteer = errors.New("an agent cannot steer another chat's running turn; send with mode auto or queue, and it runs as its own turn")
 
 // tabTypingBlocked reports whether me's current turn may not type into a
@@ -549,6 +560,9 @@ func (b peerBackend) Start(ctx context.Context, me agent.Thread, req peers.Start
 	sc, err := b.ownerScope(me)
 	if err != nil {
 		return peers.Delivery{}, err
+	}
+	if !conductorMayStartFor(me, func(id string) (agent.Run, error) { return b.s.chat.opts.Store.GetRun(ctx, id) }) {
+		return peers.Delivery{}, errConductorAsk
 	}
 	mode := me.PermMode
 	if agent.ModeRank(mode) <= 0 {

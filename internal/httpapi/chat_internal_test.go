@@ -52,3 +52,37 @@ func TestOnlyPersonTurnsTypeIntoTabs(t *testing.T) {
 		}
 	}
 }
+
+// The Conductor starts a new chat only in a turn the person started (typed or
+// spoken): after an agent's report, a notice, or its own turn it must propose
+// and ask (Alex, 2026-12-07). Other chats are not limited by this.
+func TestConductorStartsChatsOnlyWhenThePersonAsks(t *testing.T) {
+	runs := map[string]agent.Run{
+		"r_voice": {Origin: agent.OriginVoice}, "r_typed": {Origin: agent.OriginHuman},
+		"r_agent": {Origin: agent.OriginAgent}, "r_self": {Origin: agent.OriginSelf},
+	}
+	get := func(id string) (agent.Run, error) {
+		r, ok := runs[id]
+		if !ok {
+			return agent.Run{}, errors.New("no such run")
+		}
+		return r, nil
+	}
+	cases := []struct {
+		name string
+		me   agent.Thread
+		want bool
+	}{
+		{"Conductor, typed turn", agent.Thread{Conductor: true, ActiveRunID: "r_typed"}, true},
+		{"Conductor, spoken turn", agent.Thread{Conductor: true, ActiveRunID: "r_voice"}, true},
+		{"Conductor, an agent's report", agent.Thread{Conductor: true, ActiveRunID: "r_agent"}, false},
+		{"Conductor, its own turn", agent.Thread{Conductor: true, ActiveRunID: "r_self"}, false},
+		{"Conductor, unreadable turn", agent.Thread{Conductor: true, ActiveRunID: "r_gone"}, false},
+		{"ordinary chat, an agent's request", agent.Thread{ActiveRunID: "r_agent"}, true},
+	}
+	for _, c := range cases {
+		if got := conductorMayStartFor(c.me, get); got != c.want {
+			t.Errorf("%s: may start = %v, want %v", c.name, got, c.want)
+		}
+	}
+}

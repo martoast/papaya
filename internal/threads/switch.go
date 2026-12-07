@@ -51,6 +51,10 @@ import (
 var errSwitchHeld = errors.New("threads: the run waits for the switch of agent")
 
 // switchPending reports whether the thread has a switch of agent waiting.
+// msgConductorClaude refuses a Conductor on another agent: only Claude can be
+// launched with no tools of its own (claude.conductorArgs).
+const msgConductorClaude = "the Conductor runs on Claude only: it must have no tools of its own, and only Claude can be started without them"
+
 func switchPending(t agent.Thread) bool { return t.SwitchAgent != "" }
 
 // decideSwitch handles the agent and account of a thread.set. It reports
@@ -62,6 +66,9 @@ func (a *actor) decideSwitch(c cmdMsg, b *batch) (ack agent.Ack, answered, chose
 	kind := b.t.Agent
 	if cmd.Agent != nil {
 		kind = *cmd.Agent
+	}
+	if b.t.Conductor && kind != agent.KindClaude {
+		return nack(cmd, CodeInvalid, msgConductorClaude), true, false
 	}
 	account := b.t.Account
 	switch {

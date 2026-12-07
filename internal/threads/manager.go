@@ -470,6 +470,9 @@ func (m *Manager) CreateThread(ctx context.Context, caller agent.Caller, spec Th
 	if !ok {
 		return agent.Thread{}, fmt.Errorf("%w: no adapter for agent %q", ErrInvalid, spec.Agent)
 	}
+	if spec.Conductor && spec.Agent != agent.KindClaude {
+		return agent.Thread{}, fmt.Errorf("%w: %s", ErrInvalid, msgConductorClaude)
+	}
 	if spec.Machine == "" || spec.Cwd == "" {
 		return agent.Thread{}, fmt.Errorf("%w: a thread needs a machine and a folder", ErrInvalid)
 	}
