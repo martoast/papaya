@@ -197,8 +197,8 @@ func TestPollerReadsEachAccountWithItsToken(t *testing.T) {
 	if l := all["hub:x1"]; len(l.Windows) != 1 || l.Unavailable != nil {
 		t.Fatalf("the probe's codex reading must stay as it is: %+v", l)
 	}
-	if l := all["hub:x2"]; l.Unavailable == nil || l.Unavailable.Reason != ReasonStreamOnly {
-		t.Fatalf("x2 %+v", l)
+	if l := all["hub:x2"]; l.Unavailable == nil || l.Unavailable.Reason != ReasonUnsupported || l.External == nil || l.External.URL != ChatGPTUsage.URL {
+		t.Fatalf("a ChatGPT account without numbers links to ChatGPT's page: %+v", l)
 	}
 	if codexHits.Load() != 0 {
 		t.Fatal("ChatGPT's usage page was asked with an API sign-in")
@@ -224,5 +224,101 @@ func TestPollerReadsEachAccountWithItsToken(t *testing.T) {
 	p.Poll(context.Background(), false)
 	if claudeHits.Load() != 5 {
 		t.Fatalf("after 6 h the refusing sign-in is asked again: %d", claudeHits.Load())
+	}
+}
+
+// A 429 makes the poller wait per account: what Retry-After says, else 10
+// minutes doubling up to 2 hours; on-demand refreshes wait too. What is
+// known stays as it was (the bars do not turn into a failure); an account
+// with nothing known says why.
+func TestPollerBacksOffOn429(t *testing.T) {
+	var hits atomic.Int32
+	var retryAfter atomic.Value
+	retryAfter.Store("")
+	var ok atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if ok.Load() {
+			_, _ = w.Write([]byte(`{"five_hour":{"utilization":5,"resets_at":null}}`))
+			return
+		}
+		if ra := retryAfter.Load().(string); ra != "" {
+			w.Header().Set("Retry-After", ra)
+		}
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+	now := time.Unix(1_800_000_000, 0)
+	s := NewStore(nil)
+	s.Update("hub:known", []Window{{ID: "seven_day", Kind: KindWeekly, UsedPercent: 10}}, 1)
+	tok := func() (string, string, error) { return "t", "", nil }
+	p := &Poller{Store: s, ClaudeURL: srv.URL, Now: func() time.Time { return now },
+		Accounts: func() []Account {
+			return []Account{{Key: "hub:known", Driver: DriverClaude, Token: tok}, {Key: "hub:new", Driver: DriverClaude, Token: tok}}
+		}}
+	poll := func(forced bool) { p.Poll(context.Background(), forced) }
+
+	poll(false)
+	if hits.Load() != 2 {
+		t.Fatalf("hits %d", hits.Load())
+	}
+	known, _ := s.Get("hub:known")
+	if len(known.Windows) != 1 || known.Unavailable != nil || known.CheckedAt != 1 {
+		t.Fatalf("a 429 must leave what is known as it was: %+v", known)
+	}
+	if l, _ := s.Get("hub:new"); l.Unavailable == nil || !strings.Contains(l.Unavailable.Message, "asked Papaya to wait") {
+		t.Fatalf("an account with nothing known says why: %+v", l)
+	}
+	// Within the first 10 minutes nothing is asked, forced or not.
+	now = now.Add(9 * time.Minute)
+	poll(false)
+	poll(true)
+	if hits.Load() != 2 {
+		t.Fatalf("asked during the backoff: %d", hits.Load())
+	}
+	// After 10: asked again; refused again, the wait doubles to 20.
+	now = now.Add(2 * time.Minute)
+	poll(false)
+	if hits.Load() != 4 {
+		t.Fatalf("hits %d", hits.Load())
+	}
+	now = now.Add(15 * time.Minute)
+	poll(true)
+	if hits.Load() != 4 {
+		t.Fatal("the doubled wait was not kept")
+	}
+	// Retry-After decides when it is given.
+	now = now.Add(6 * time.Minute)
+	retryAfter.Store("3600")
+	poll(false)
+	if hits.Load() != 6 {
+		t.Fatalf("hits %d", hits.Load())
+	}
+	now = now.Add(50 * time.Minute)
+	poll(false)
+	if hits.Load() != 6 {
+		t.Fatal("Retry-After was not honoured")
+	}
+	// An answer ends the backoff.
+	now = now.Add(11 * time.Minute)
+	ok.Store(true)
+	poll(false)
+	if l, _ := s.Get("hub:known"); l.Unavailable != nil || len(l.Windows) != 1 || l.Windows[0].ID != "five_hour" {
+		t.Fatalf("after the answer: %+v", l)
+	}
+	now = now.Add(DefaultEvery)
+	poll(false)
+	if hits.Load() != 10 {
+		t.Fatalf("not asked again normally: %d", hits.Load())
+	}
+}
+
+func TestRetryAfter(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	if retryAfter("120", now) != 2*time.Minute || retryAfter("", now) != 0 || retryAfter("soon", now) != 0 {
+		t.Fatal("seconds")
+	}
+	if d := retryAfter(now.Add(time.Hour).UTC().Format(http.TimeFormat), now); d != time.Hour {
+		t.Fatalf("date: %v", d)
 	}
 }

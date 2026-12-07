@@ -10,10 +10,25 @@ import { usageLine } from './usage.js'
 const PACE = { ahead: 'Using faster than an even pace', under: 'Using slower than an even pace', on: 'On an even pace' }
 
 /** Full bars: one row per window. */
+function External({ summary }) {
+  const ext = summary.external
+  if (!ext) return null
+  return (
+    <a class="chat-usage-external" href={ext.url} target="_blank" rel="noopener noreferrer">
+      {ext.label} ↗
+    </a>
+  )
+}
+
 export function UsageBars({ summary, class: cls = '' }) {
   if (!summary) return null
   if (!summary.windows.length) {
-    return summary.note ? <p class={`chat-usage-note ${cls}`}>{summary.note}</p> : null
+    if (!summary.note && !summary.external) return null
+    return (
+      <p class={`chat-usage-note ${cls}`}>
+        {summary.note} <External summary={summary} />
+      </p>
+    )
   }
   return (
     <div class={`chat-usage ${cls}`} aria-label={`Usage: ${usageLine(summary)}`}>
@@ -29,7 +44,11 @@ export function UsageBars({ summary, class: cls = '' }) {
           {w.reset ? <span class="chat-usage-reset">resets {w.reset}</span> : <span class="chat-usage-reset" />}
         </div>
       ))}
-      {summary.note ? <p class="chat-usage-note">{summary.note}</p> : null}
+      {summary.note || summary.external || summary.checked ? (
+        <p class="chat-usage-note">
+          {summary.checked ? <span class="chat-usage-checked">{summary.checked}</span> : null} {summary.note} <External summary={summary} />
+        </p>
+      ) : null}
     </div>
   )
 }

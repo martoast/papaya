@@ -15,9 +15,19 @@ const (
 	DriverCodex  = "codex"
 )
 
-// DefaultEvery is how often accounts are read (T3 Code's default provider
-// refresh, 5 minutes).
-const DefaultEvery = 5 * time.Minute
+// DefaultEvery is how often accounts are read. T3 Code reads every 5
+// minutes; Anthropic's usage endpoint rate-limits (429) readers that ask
+// that often, and the agents' own streams fill the windows in after every
+// turn, so Papaya asks every 15.
+const DefaultEvery = 15 * time.Minute
+
+// Backoff after a refusal to answer now (429) or a provider error (5xx, no
+// connection), per account, when the provider does not say how long:
+// 10 minutes, doubling, at most 2 hours. On-demand refreshes wait too.
+const (
+	backoffFirst = 10 * time.Minute
+	backoffMax   = 2 * time.Hour
+)
 
 // minForced is the least time between two on-demand readings of one account.
 const minForced = 30 * time.Second
@@ -51,6 +61,13 @@ type Poller struct {
 	// streamOnly: Claude sign-ins the provider refused to report on (401 or
 	// 403), and since when; they are asked again after streamOnlyFor.
 	streamOnly map[string]time.Time
+	// backoff: accounts not to ask before until, and the last wait.
+	backoff map[string]backoffState
+}
+
+type backoffState struct {
+	until time.Time
+	step  time.Duration
 }
 
 // streamOnlyFor is how long a sign-in that refused is not asked again.
@@ -59,7 +76,7 @@ const streamOnlyFor = 6 * time.Hour
 // Words of a stream-only reading.
 const (
 	claudeStreamOnly = "This sign-in can't report its usage; it fills in after each turn."
-	codexStreamOnly  = "Codex reports usage while it runs and when the machines are checked."
+	codexNoNumbers   = "ChatGPT does not tell Papaya this account's usage; see it on ChatGPT."
 )
 
 func (p *Poller) now() time.Time {
@@ -120,7 +137,7 @@ func (p *Poller) start(key string, forced bool) bool {
 	if p.last == nil {
 		p.last, p.busy = map[string]time.Time{}, map[string]bool{}
 	}
-	if p.busy[key] || (forced && p.now().Sub(p.last[key]) < minForced) {
+	if p.busy[key] || (forced && p.now().Sub(p.last[key]) < minForced) || p.now().Before(p.backoff[key].until) {
 		return false
 	}
 	p.busy[key], p.last[key] = true, p.now()
@@ -140,12 +157,16 @@ func (p *Poller) read(ctx context.Context, a Account) {
 		return
 	}
 	if a.Driver == DriverCodex {
-		// Papaya's ChatGPT sign-in is for the API (resource
-		// api.openai.com/v1), which ChatGPT's own usage page does not
-		// accept (401). Codex reads its limits with it, and the machine
-		// probe and the agent's stream report them (Store.Update/Set).
+		// Papaya's ChatGPT sign-in is token sharing for the API (resource
+		// api.openai.com/v1): ChatGPT's usage page refuses it (401), and
+		// Codex runs on it as a custom provider with no ChatGPT account, so
+		// it reports no limits either. As T3 Code does for such accounts:
+		// no numbers, a link to ChatGPT's own page. A reading that does
+		// come (a probe or a stream, should Codex start reporting) is kept.
 		if l, ok := p.Store.Get(a.Key); !ok || len(l.Windows) == 0 {
-			p.Store.Set(a.Key, Limits{CheckedAt: now, Unavailable: &Unavailable{Reason: ReasonStreamOnly, Message: codexStreamOnly}})
+			ext := ChatGPTUsage
+			p.Store.Set(a.Key, Limits{CheckedAt: now, Windows: []Window{}, External: &ext,
+				Unavailable: &Unavailable{Reason: ReasonUnsupported, Message: codexNoNumbers}})
 		}
 		return
 	}
@@ -168,8 +189,9 @@ func (p *Poller) read(ctx context.Context, a Account) {
 	l, err := FetchClaude(rctx, p.HTTP, p.ClaudeURL, token, now)
 	var he *HTTPError
 	if a.Driver == DriverClaude && errors.As(err, &he) && (he.Status == http.StatusUnauthorized || he.Status == http.StatusForbidden) {
-		// A setup token (scope user:inference) may not read its usage;
-		// the agent's rate_limit_event fills it in after each turn.
+		// Anthropic refuses this account's usage reading (seen with one of
+		// two setup tokens made the same way, so not the token type); the
+		// agent's rate_limit_event fills it in after each turn.
 		p.mu.Lock()
 		if p.streamOnly == nil {
 			p.streamOnly = map[string]time.Time{}
@@ -180,13 +202,49 @@ func (p *Poller) read(ctx context.Context, a Account) {
 		return
 	}
 	if err != nil {
-		p.Store.Set(a.Key, Limits{CheckedAt: now, Unavailable: &Unavailable{Reason: ReasonFailed, Message: err.Error()}})
+		// A refusal to answer now (429) or a passing provider error: wait,
+		// longer each time, and keep showing what is known (the last good
+		// reading, the stream's windows) as it is; the page says when it
+		// was checked. Only an account with nothing known says why.
+		p.backOff(a.Key, err)
+		if cur, ok := p.Store.Get(a.Key); !ok || len(cur.Windows) == 0 {
+			msg := err.Error()
+			if errors.As(err, &he) && he.Status == http.StatusTooManyRequests {
+				msg = "The provider asked Papaya to wait before reading usage again; it fills in after each turn meanwhile."
+			}
+			p.Store.Set(a.Key, Limits{CheckedAt: now, Unavailable: &Unavailable{Reason: ReasonFailed, Message: msg}})
+		}
 		return
 	}
 	p.mu.Lock()
 	delete(p.streamOnly, a.Key)
+	delete(p.backoff, a.Key)
 	p.mu.Unlock()
 	p.Store.Set(a.Key, l)
+}
+
+// backOff sets key's wait after err: what the provider asked
+// (Retry-After), else 10 minutes doubling up to 2 hours.
+func (p *Poller) backOff(key string, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.backoff == nil {
+		p.backoff = map[string]backoffState{}
+	}
+	b := p.backoff[key]
+	switch {
+	case b.step == 0:
+		b.step = backoffFirst
+	default:
+		b.step = min(b.step*2, backoffMax)
+	}
+	wait := b.step
+	var he *HTTPError
+	if errors.As(err, &he) && he.RetryAfter > 0 {
+		wait = min(max(he.RetryAfter, minForced), 6*time.Hour)
+	}
+	b.until = p.now().Add(wait)
+	p.backoff[key] = b
 }
 
 func (p *Poller) refusedRecently(key string) bool {

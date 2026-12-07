@@ -37,10 +37,9 @@ const (
 	ReasonUnsupported = "unsupported" // the provider has no reading Papaya can make
 	ReasonFailed      = "failed"      // the last reading failed (Message says why)
 	ReasonSignIn      = "sign_in"     // the account needs a new sign-in
-	// ReasonStreamOnly: this sign-in cannot be asked for its usage (a Claude
-	// setup token's scope is inference only; Papaya's ChatGPT sign-in is
-	// for the API, not ChatGPT's own site). Its windows come from what the
-	// agent reports while it works, and for Codex from the machine probe.
+	// ReasonStreamOnly: the provider will not report this account's usage
+	// (Anthropic answered 401/403 for it). Its windows come from what the
+	// agent reports while it works.
 	ReasonStreamOnly = "stream_only"
 )
 
@@ -72,7 +71,20 @@ type Limits struct {
 	// Unavailable is set when the last reading failed or cannot be made.
 	// Windows then still hold the last good reading, if any.
 	Unavailable *Unavailable `json:"unavailable,omitempty"`
+	// External is where the provider shows this account's usage itself,
+	// when Papaya cannot read it (T3 Code's externalUsage).
+	External *External `json:"external,omitempty"`
 }
+
+// External is a link to the provider's own usage page.
+type External struct {
+	Label string `json:"label"`
+	URL   string `json:"url"`
+}
+
+// ChatGPTUsage is ChatGPT's own usage page (T3 Code's link for ChatGPT
+// subscription-sharing accounts, which report no numbers either).
+var ChatGPTUsage = External{Label: "ChatGPT usage", URL: "https://chatgpt.com/#settings/Usage"}
 
 // ClampPercent keeps a share within 0..100 (NaN becomes 0).
 func ClampPercent(p float64) float64 {
@@ -90,6 +102,10 @@ func (l Limits) clone() Limits {
 	if l.Unavailable != nil {
 		u := *l.Unavailable
 		l.Unavailable = &u
+	}
+	if l.External != nil {
+		e := *l.External
+		l.External = &e
 	}
 	return l
 }
