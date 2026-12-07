@@ -468,7 +468,6 @@ type Caller struct {
 	Via string `json:"via,omitempty"`
 }
 
-
 // MayApprove reports whether this caller may answer authority-bearing requests
 // at all: a person, on an enrolled device, with a person session that has not
 // expired. A login alone is never enough: an agent on a machine shares its

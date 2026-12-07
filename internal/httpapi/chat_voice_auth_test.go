@@ -306,7 +306,6 @@ func TestVoiceCallFromADeviceThatRunsAgents(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, code)
 }
 
-
 // Sol's review of 271f8e9: a call from a device with no person session never
 // replaces one opened on an enrolled device, and such calls are rate limited
 // before the provider is contacted.
