@@ -37,10 +37,9 @@ const (
 	ReasonUnsupported = "unsupported" // the provider has no reading Papaya can make
 	ReasonFailed      = "failed"      // the last reading failed (Message says why)
 	ReasonSignIn      = "sign_in"     // the account needs a new sign-in
-	// ReasonStreamOnly: this sign-in cannot be asked for its usage (a Claude
-	// setup token's scope is inference only; Papaya's ChatGPT sign-in is
-	// for the API, not ChatGPT's own site). Its windows come from what the
-	// agent reports while it works, and for Codex from the machine probe.
+	// ReasonStreamOnly: the provider will not report this account's usage
+	// (Anthropic answered 401/403 for it). Its windows come from what the
+	// agent reports while it works.
 	ReasonStreamOnly = "stream_only"
 )
 

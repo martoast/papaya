@@ -172,8 +172,9 @@ func (p *Poller) read(ctx context.Context, a Account) {
 	l, err := FetchClaude(rctx, p.HTTP, p.ClaudeURL, token, now)
 	var he *HTTPError
 	if a.Driver == DriverClaude && errors.As(err, &he) && (he.Status == http.StatusUnauthorized || he.Status == http.StatusForbidden) {
-		// A setup token (scope user:inference) may not read its usage;
-		// the agent's rate_limit_event fills it in after each turn.
+		// Anthropic refuses this account's usage reading (seen with one of
+		// two setup tokens made the same way, so not the token type); the
+		// agent's rate_limit_event fills it in after each turn.
 		p.mu.Lock()
 		if p.streamOnly == nil {
 			p.streamOnly = map[string]time.Time{}
