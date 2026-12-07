@@ -64,6 +64,17 @@ func ParseGeminiQuota(raw []byte, plan string, now int64) (Limits, error) {
 	return l, nil
 }
 
+// NoProjectError: Code Assist named no project for the sign-in, so its quota
+// cannot be read (yet). Onboarded says whether the account has a tier.
+type NoProjectError struct{ Onboarded bool }
+
+func (e *NoProjectError) Error() string {
+	if e.Onboarded {
+		return "Google reports this sign-in's quota only with a Google Cloud project set for Gemini."
+	}
+	return "Google does not report this sign-in's quota yet; it can once Gemini has run on this account."
+}
+
 // geminiPost sends one Code Assist call.
 func geminiPost(ctx context.Context, hc *http.Client, base, method, token string, body any) ([]byte, error) {
 	if base == "" {
@@ -98,8 +109,14 @@ func FetchGemini(ctx context.Context, hc *http.Client, base, token string, now i
 			Name string `json:"name"`
 		} `json:"paidTier"`
 	}
-	if json.Unmarshal(raw, &load) != nil || load.Project == "" {
-		return Limits{}, errors.New("usage: Gemini named no Code Assist project for this sign-in")
+	if json.Unmarshal(raw, &load) != nil {
+		return Limits{}, errors.New("usage: Gemini's answer was not understood")
+	}
+	if load.Project == "" {
+		// The Gemini CLI then onboards the account (onboardUser) or needs
+		// GOOGLE_CLOUD_PROJECT (code_assist/setup.ts). A usage read never
+		// onboards anyone: it says so and looks again next time.
+		return Limits{}, &NoProjectError{Onboarded: load.CurrentTier != nil}
 	}
 	plan := ""
 	switch {

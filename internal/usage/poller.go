@@ -196,6 +196,13 @@ func (p *Poller) read(ctx context.Context, a Account) {
 		l, err = FetchClaude(rctx, p.HTTP, p.ClaudeURL, token, now)
 	}
 	var he *HTTPError
+	var np *NoProjectError
+	if errors.As(err, &np) {
+		// Not a failure: nothing to read until the account has a project.
+		// Asked again at the next poll (one cheap call).
+		p.Store.Set(a.Key, Limits{CheckedAt: now, Unavailable: &Unavailable{Reason: ReasonUnsupported, Message: np.Error()}})
+		return
+	}
 	if a.Driver == DriverGemini && errors.As(err, &he) && (he.Status == http.StatusUnauthorized || he.Status == http.StatusForbidden) {
 		// Not a Code Assist sign-in Google reports quota for.
 		p.refuse(a.Key)
