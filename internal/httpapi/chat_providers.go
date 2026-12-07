@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/providers"
@@ -106,6 +107,16 @@ func (c *Chat) BroadcastProviders(list []providers.Provider) {
 func (s *Server) refreshProviders(w http.ResponseWriter, r *http.Request) {
 	if s.chat != nil && s.chat.opts.Providers != nil {
 		s.chat.opts.Providers.RequestRefresh()
+	}
+	// The picker opened: the hub accounts' usage is read again too (T3
+	// Code refreshes limits as the menu opens), at most every 30 s per
+	// account. Members do not see it, so it is not read for them.
+	if f, ok := factsOf(r); ok && !f.member && s.chat != nil && s.chat.opts.UsagePoll != nil {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(s.chat.ctx), time.Minute)
+			defer cancel()
+			s.chat.opts.UsagePoll(ctx, true)
+		}()
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

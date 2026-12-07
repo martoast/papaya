@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/martoast/papaya/internal/usage"
 	"io"
 	"net"
 	"net/http"
@@ -191,7 +192,10 @@ type fixOpts struct {
 	// gate, when set, is the manager's dispatch gate; opened, when set, is
 	// called each time the manager opens an attachment's stored bytes.
 	// voice gives the chat a voice driver (chat_voice_test.go).
-	voice  voice.Driver
+	voice voice.Driver
+	// usage, when set, is the chat's usage store (ChatOptions.Usage); the
+	// manager reports agents' windows to the chat (Config.OnUsage).
+	usage  *usage.Store
 	gate   func(context.Context, threads.DispatchInfo) (func(), bool, string)
 	opened func(name string)
 }
@@ -503,6 +507,11 @@ func (f *chatFix) start() {
 		opener = dirOpener{dir, o.opened}
 	}
 	cfg := threads.Config{
+		OnUsage: func(t agent.Thread, ws []usage.Window) {
+			if f.chat != nil {
+				f.chat.OnUsage(t, ws)
+			}
+		},
 		Attachments: opener, DispatchGate: o.gate,
 		Store: f.db, Adapters: map[string]agent.Adapter{agent.KindClaude: claude.Adapter{}}, Runners: f.runners,
 		Now:     func() int64 { return f.clock.Now().UnixMilli() },
@@ -535,6 +544,7 @@ func (f *chatFix) start() {
 		DeleteThread:     deleteSwitch(o),
 		ProviderAccounts: o.providerAccounts,
 		Voice:            o.voice,
+		Usage:            o.usage,
 		NewVerifyTicker:  func(time.Duration) httpapi.Ticker { return manualTicker{f.verifyTicks} },
 		RetryAfter: func(d time.Duration) (<-chan time.Time, func()) {
 			select {

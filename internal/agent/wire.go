@@ -304,6 +304,7 @@ const (
 	FramePong           = "pong"
 	FrameHello          = "hello"          // first frame on a connection; sent again when it changes
 	FrameProviders      = "providers"      // updated per-machine provider and model snapshots
+	FrameUsage          = "usage"          // accounts' usage limits (admins only; internal/usage)
 	FrameCommandStatus  = "command.status" // the answer to a command.status request
 )
 
@@ -505,6 +506,13 @@ type HelloFrame struct {
 }
 
 // ProvidersFrame pushes updated per-machine provider/model snapshots to clients.
+// UsageFrame carries every account's usage limits (FrameUsage), as
+// Capabilities.Usage.
+type UsageFrame struct {
+	Type  string          `json:"type"`
+	Usage json.RawMessage `json:"usage"`
+}
+
 type ProvidersFrame struct {
 	Type      string          `json:"type"` // FrameProviders
 	Providers json.RawMessage `json:"providers"`
@@ -547,6 +555,9 @@ type Capabilities struct {
 	// Providers holds per-machine discovered providers and models (from
 	// internal/providers). Omitted when discovery is not configured.
 	Providers json.RawMessage `json:"providers,omitempty"`
+	// Usage is every account's usage limits, keyed "hub:<id>" or
+	// "machine:<machine>:<driver>" (internal/usage). Admins only.
+	Usage json.RawMessage `json:"usage,omitempty"`
 	// Login is the signed-in person's tailnet login for this socket, and
 	// NodeRole the role of the device it comes from (NodePerson: an enrolled
 	// device; NodeWorker: a machine that runs agents, or any device not

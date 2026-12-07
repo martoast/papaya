@@ -31,6 +31,8 @@ export function useCapabilities(socket) {
       models: socket?.models?.() ?? [],
       // Discovered per-machine providers and their models (hello + providers frames).
       providers: Array.isArray(raw.providers) ? raw.providers : null,
+      // Every account's usage limits (hello + usage frames; admins only).
+      usage: raw.usage && typeof raw.usage === 'object' ? raw.usage : null,
     }
   }
   const [caps, setCaps] = useState(read)

@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"errors"
+	"github.com/martoast/papaya/internal/usage"
 	"strings"
 
 	"github.com/martoast/papaya/internal/runner"
@@ -237,10 +238,13 @@ type ThreadDelta struct {
 	ContextTokens   *int
 	ContextWindow   *int
 	LimitResetAt    *int64
-	Limits          json.RawMessage // rate limit info for the header, as received
-	AgentVersion    *string
-	Commands        []string      // slash commands and skills, from init
-	Models          []ModelOption // models the running agent reports available
+	// Usage are the account's usage windows the agent reported (sparse,
+	// merged by window id; internal/usage).
+	Usage        []usage.Window
+	Limits       json.RawMessage // rate limit info for the header, as received
+	AgentVersion *string
+	Commands     []string      // slash commands and skills, from init
+	Models       []ModelOption // models the running agent reports available
 }
 
 type SteerUpdate struct {

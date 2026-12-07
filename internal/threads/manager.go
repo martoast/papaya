@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/martoast/papaya/internal/usage"
 	"log"
 	"math/rand/v2"
 	"strings"
@@ -57,6 +58,11 @@ type Config struct {
 	// starting a fresh session is given before the recent conversation: its
 	// ledger and the overview (rotate.go). Nil: Conductors never rotate.
 	RotationSeed func(ctx context.Context, t agent.Thread) string
+	// OnUsage, when set, is told the usage windows an agent reported, with
+	// the thread as it runs (Account is the account in effect, "" for the
+	// machine's own sign-in). It is called on the thread's actor and must
+	// not block.
+	OnUsage func(t agent.Thread, ws []usage.Window)
 	// RotateAt is the share of the context window at which a Conductor
 	// rotates to a fresh session; 0 means DefaultRotateAt.
 	RotateAt float64

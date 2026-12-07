@@ -49,6 +49,9 @@ export function createAccountsApi(fetchImpl = (...a) => globalThis.fetch(...a)) 
   return {
     /** {accounts: [Account], signIn: boolean, machineSignIn?: boolean} */
     list: () => call(fetchImpl, 'GET', '/api/chat/accounts'),
+    // Every account's usage limits (internal/usage), and a fresh reading.
+    usage: () => call(fetchImpl, 'GET', '/api/chat/usage'),
+    refreshUsage: () => call(fetchImpl, 'POST', '/api/chat/usage/refresh'),
     /** The chat machine settings: {configured: [{name, chat}]}. */
     machines: () => call(fetchImpl, 'GET', '/api/chat/machines'),
     /** {attempt, mode, machine?, url?, expiresAt} */

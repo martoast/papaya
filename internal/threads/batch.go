@@ -27,6 +27,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/martoast/papaya/internal/usage"
 	"slices"
 	"strings"
 	"time"
@@ -504,6 +505,14 @@ func (b *batch) threadDelta(d agent.ThreadDelta) {
 	}
 	if len(d.Models) > 0 {
 		b.t.Models = agent.EncodeModels(d.Models)
+	}
+	if len(d.Usage) > 0 {
+		if f := b.a.m.cfg.OnUsage; f != nil {
+			// The account the agent runs on now, its default included.
+			t := b.t
+			t.Account = b.a.effectiveAccount(t)
+			f(t, append([]usage.Window(nil), d.Usage...))
+		}
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"github.com/martoast/papaya/internal/usage"
 	"net/http"
 	"slices"
 	"strings"
@@ -278,6 +279,11 @@ type ChatOptions struct {
 	ProviderAccounts *AccountOptions
 	// Providers, when set, supplies discovered per-machine providers and models.
 	Providers *providers.Discoverer
+	// Usage holds the accounts' usage limits (internal/usage); nil: none.
+	// UsagePoll reads the hub accounts again (forced: on demand, throttled
+	// per account); nil when there is no poller.
+	Usage     *usage.Store
+	UsagePoll func(ctx context.Context, forced bool)
 	// Agents are the agent kinds a thread may be created with, each of which
 	// the Manager has an adapter for. Empty: claude only.
 	Agents []string
@@ -901,6 +907,8 @@ func (s *Server) chatRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/chat/machines", s.chatAdminOnly(s.chatBrowserOnly(s.putChatMachines)))
 	mux.HandleFunc("POST /api/chat/machines/verify", s.adminOnly(s.browserOnly(s.verifyMachinesRoute)))
 	mux.HandleFunc("GET /api/chat/accounts", s.chatAdminOnly(s.listAccounts))
+	mux.HandleFunc("GET /api/chat/usage", s.chatAdminOnly(s.getUsage))
+	mux.HandleFunc("POST /api/chat/usage/refresh", s.chatAdminOnly(s.chatBrowserOnly(s.refreshUsage)))
 	mux.HandleFunc("POST /api/chat/providers/refresh", s.chatBrowserOnly(s.refreshProviders))
 	mux.HandleFunc("POST /api/chat/accounts/signin", s.chatAdminOnly(s.chatBrowserOnly(s.startSignIn)))
 	mux.HandleFunc("POST /api/chat/accounts/token", s.chatAdminOnly(s.chatBrowserOnly(s.addAccountToken)))

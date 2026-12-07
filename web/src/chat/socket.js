@@ -169,11 +169,16 @@ export function createSocket({
           ...c,
           models: Object.freeze(Array.isArray(c.models) ? c.models.filter((m) => typeof m === 'string') : []),
           providers: Array.isArray(c.providers) ? c.providers : null,
+          usage: c.usage && typeof c.usage === 'object' ? c.usage : null,
         }),
       )
     }
     if (frame.type === 'providers' && Array.isArray(frame.providers)) {
       setCaps(Object.freeze({ ...(caps || {}), providers: frame.providers }))
+    }
+    // Every account's usage limits (admins only; internal/usage).
+    if (frame.type === 'usage' && frame.usage && typeof frame.usage === 'object') {
+      setCaps(Object.freeze({ ...(caps || {}), usage: frame.usage }))
     }
     // An ack with a client id is always the outcome of that command itself.
     if (frame.type === 'ack') settle(frame)

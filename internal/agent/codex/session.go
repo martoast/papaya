@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"github.com/martoast/papaya/internal/usage"
 	"reflect"
 	"sort"
 	"strings"
@@ -683,6 +684,19 @@ func (s *session) applyNotification(line runner.Line, m rpc) []agent.Update {
 		off := s.outBytes[p.ItemID]
 		s.outBytes[p.ItemID] = off + int64(len(p.Delta))
 		return []agent.Update{{Output: &agent.OutputDelta{ItemID: s.id("item", p.ItemID), Offset: off, Text: p.Delta}}}
+	case "account/rateLimits/updated":
+		// The account's usage windows (internal/usage), as T3 Code reads
+		// them from the same notification.
+		var p struct {
+			RateLimits usage.CodexSnapshot `json:"rateLimits"`
+		}
+		if json.Unmarshal(m.Params, &p) != nil {
+			return nil
+		}
+		if ws := usage.CodexWindows(p.RateLimits); len(ws) > 0 {
+			return []agent.Update{{Thread: &agent.ThreadDelta{Usage: ws}}}
+		}
+		return nil
 	case "thread/tokenUsage/updated":
 		var p struct {
 			TokenUsage json.RawMessage `json:"tokenUsage"`

@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/martoast/papaya/internal/usage"
 	"io"
 	"log"
 	"net/http"
@@ -147,6 +148,10 @@ type Chat struct {
 	// Vault holds the provider sign-ins, when they are on (Options.Accounts).
 	Vault     *vault.Vault
 	Providers *providers.Discoverer
+	// Usage polls the hub accounts' usage limits (nil without accounts).
+	Usage *usage.Poller
+	// stopUsage ends the poller.
+	stopUsage context.CancelFunc
 
 	// creds is the credential service as wired into the manager, kept for
 	// the wiring tests (TestTheWiredCredentialsAnswerWithoutAPanic).
@@ -378,7 +383,11 @@ func Open(o Options) (*Chat, error) {
 			pooled: func(owner string) bool { return c.PooledAccounts(owner) },
 		}
 	}
+	// The accounts' usage limits (internal/usage), told to the admins'
+	// pages on every change.
+	ustore := usage.NewStore(func() { c.UsageChanged() })
 	m := threads.New(threads.Config{
+		OnUsage:  func(t agent.Thread, ws []usage.Window) { c.OnUsage(t, ws) },
 		Store:    st,
 		Adapters: adapters,
 		Runners:  rc,
@@ -498,19 +507,131 @@ func Open(o Options) (*Chat, error) {
 						tok = cred.APIKey
 					}
 					if tok != "" {
-						return rc.ProbeOnWithToken(ctx, conn.Client, driver, tok, cred.ExpiresAt)
+						r, err := rc.ProbeOnWithToken(ctx, conn.Client, driver, tok, cred.ExpiresAt)
+						if err == nil && driver == agent.KindCodex {
+							// Codex read this hub account's limits with its own
+							// token (account/rateLimits/read): the reading is the
+							// account's (internal/usage).
+							if l, ok := probeLimits(r, o.Now().UnixMilli()); ok {
+								ustore.Set(usage.HubKey(in.ID), l)
+							}
+						}
+						return r, err
 					}
 					break
 				}
 			}
 			return rc.ProbeOn(ctx, conn.Client, driver)
 		},
-		Now:      o.Now,
-		OnChange: func(all []providers.Provider) { c.BroadcastProviders(all) },
+		Now: o.Now,
+		OnChange: func(all []providers.Provider) {
+			c.BroadcastProviders(all)
+			machineUsage(ustore, vlt, all, o.Now().UnixMilli())
+		},
 	})
 	co.Providers = disc
+	co.Usage = ustore
+	var poller *usage.Poller
+	if vlt != nil {
+		poller = &usage.Poller{Store: ustore, Accounts: func() []usage.Account { return usageAccounts(vlt) }}
+		co.UsagePoll = poller.Poll
+	}
 	c = httpapi.NewChat(co)
-	return &Chat{Chat: c, Store: st, Manager: m, Runner: rc, Vault: vlt, Providers: disc, creds: creds}, nil
+	return &Chat{Chat: c, Store: st, Manager: m, Runner: rc, Vault: vlt, Providers: disc, Usage: poller, creds: creds}, nil
+}
+
+// usageAccounts are the hub's accounts the usage poller reads, each with a
+// way to its current token that never rotates a sign-in.
+func usageAccounts(v *vault.Vault) []usage.Account {
+	var out []usage.Account
+	for _, in := range v.List() {
+		id := in.ID
+		out = append(out, usage.Account{Key: usage.HubKey(id), Driver: in.Driver, Token: func() (string, string, error) {
+			cred, err := v.UsageCredential(id)
+			switch {
+			case errors.Is(err, vault.ErrStale):
+				return "", "", usage.ErrNoToken
+			case err != nil:
+				return "", "", err
+			}
+			tok := cred.AccessToken
+			if tok == "" {
+				tok = cred.APIKey
+			}
+			return tok, cred.AccountID, nil
+		}})
+	}
+	return out
+}
+
+// probeLimits are a Codex probe's limits as usage windows.
+func probeLimits(r runner.ProbeResult, now int64) (usage.Limits, bool) {
+	if r.Limits == nil {
+		return usage.Limits{}, false
+	}
+	conv := func(w *runner.ProbeWindow) *usage.CodexWindow {
+		if w == nil {
+			return nil
+		}
+		used, resets, mins := w.UsedPercent, w.ResetsAt, w.WindowMins
+		cw := &usage.CodexWindow{UsedPercent: &used}
+		if resets > 0 {
+			cw.ResetsAt = &resets
+		}
+		if mins > 0 {
+			cw.WindowDurationMins = &mins
+		}
+		return cw
+	}
+	snap := usage.CodexSnapshot{Primary: conv(r.Limits.Primary), Secondary: conv(r.Limits.Secondary)}
+	plan := ""
+	if r.Who != nil {
+		snap.PlanType, plan = r.Who.Plan, usage.CodexPlan(r.Who.Plan)
+	}
+	ws := usage.CodexWindows(snap)
+	if len(ws) == 0 {
+		return usage.Limits{}, false
+	}
+	return usage.Limits{CheckedAt: now, Windows: ws, Plan: plan}, true
+}
+
+// machineUsage takes the machine probes' Codex readings for a machine's own
+// sign-in. A machine with a hub Codex account was probed with that
+// account's token, and the poller reads that account itself: those
+// readings are left out rather than shown under the machine.
+func machineUsage(st *usage.Store, v *vault.Vault, all []providers.Provider, now int64) {
+	for _, p := range all {
+		if p.Limits == nil || p.Driver != agent.KindCodex {
+			continue
+		}
+		if v != nil && len(v.For(agent.KindCodex, p.Machine)) > 0 {
+			continue
+		}
+		var snap usage.CodexSnapshot
+		conv := func(w *providers.Window) *usage.CodexWindow {
+			if w == nil {
+				return nil
+			}
+			used, resets, mins := w.UsedPercent, w.ResetsAt, w.WindowMins
+			cw := &usage.CodexWindow{UsedPercent: &used}
+			if resets > 0 {
+				cw.ResetsAt = &resets
+			}
+			if mins > 0 {
+				cw.WindowDurationMins = &mins
+			}
+			return cw
+		}
+		snap.Primary, snap.Secondary = conv(p.Limits.Primary), conv(p.Limits.Secondary)
+		if p.Who != nil {
+			snap.PlanType = p.Who.Plan
+		}
+		l := usage.Limits{CheckedAt: p.CheckedAt, Windows: usage.CodexWindows(snap)}
+		if l.Windows == nil {
+			l.Windows = []usage.Window{}
+		}
+		st.Set(usage.MachineKey(p.Machine, p.Driver), l)
+	}
 }
 
 // chatOptions are the hub's chat options, with the real account resolver
@@ -559,6 +680,11 @@ func (w *Chat) Start(ctx context.Context, api *httpapi.Server) error {
 	if w.Providers != nil {
 		w.Providers.Start(ctx)
 	}
+	if w.Usage != nil {
+		uctx, stop := context.WithCancel(context.WithoutCancel(ctx))
+		w.stopUsage = stop
+		go w.Usage.Run(uctx)
+	}
 	return nil
 }
 
@@ -571,6 +697,9 @@ func (w *Chat) Close() error {
 	w.closeOnce.Do(func() {
 		if w.Providers != nil {
 			w.Providers.Stop()
+		}
+		if w.stopUsage != nil {
+			w.stopUsage()
 		}
 		err := w.Chat.Close()
 		w.Manager.Close()

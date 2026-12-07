@@ -8,6 +8,8 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { agentProvider, effortLabel, resolveCatalogModel } from './modelGroups.js'
 import { modelName } from './modelName.js'
+import { UsageBars, UsageMeter } from '../usage/UsageBars.jsx'
+import { limitsFor, summarize, usageKey } from '../usage/usage.js'
 
 function ProviderIcon({ provider = 'claude', size = 15 }) {
   if (provider === 'openai')
@@ -65,6 +67,10 @@ export function ModelPicker({
   instances = [],
   agent = 'claude',
   account = '',
+  // Every account's usage limits (caps.usage) and the machine the chat runs
+  // on, for the machine sign-in's key: shown per account, as T3 Code does.
+  usage = null,
+  machine = '',
   model = '',
   effort = '',
   switchPending = false,
@@ -147,6 +153,8 @@ export function ModelPicker({
   }, [open])
 
   const selectedRail = instances.find((i) => i.key === railKey) || activeInst || instances[0] || null
+  const usageOf = (inst) => (inst ? summarize(limitsFor(usage, usageKey(inst, machine))) : null)
+  const railUsage = usageOf(selectedRail)
   const q = search.trim().toLowerCase()
 
   const searchResults = useMemo(() => {
@@ -247,6 +255,7 @@ export function ModelPicker({
                 >
                   <ProviderIcon provider={inst.provider} size={16} />
                   <span class="chat-mp-rail-name">{inst.shortLabel}</span>
+                  <UsageMeter summary={usageOf(inst)} />
                 </button>
               )
             })}
@@ -305,6 +314,11 @@ export function ModelPicker({
                         <span class="chat-mp-status">{selectedRail.reason}</span>
                       ) : null}
                     </div>
+                    {railUsage ? (
+                      <div class="chat-mp-usage">
+                        <UsageBars summary={railUsage} />
+                      </div>
+                    ) : null}
                     {selectedRail.models.length > 0 ? (
                       selectedRail.models.map((m) => {
                         const isCur = activeInst?.key === selectedRail.key && activeModelObj?.id === m.id
