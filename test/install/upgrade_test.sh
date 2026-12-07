@@ -95,7 +95,7 @@ case $1 in
 	ps) [ -f "$HOME/fail-ps" ] && exit 1
 		case "$*" in *"label=io.papaya.install="*)
 			[ -f "$HOME/fail-ps-label" ] && exit 1
-			want=${*##*label=io.papaya.install=}
+			want=""; for a; do case $a in label=io.papaya.install=*) want=${a#label=io.papaya.install=} ;; esac; done
 			for c in "$D"/*; do [ -f "$c/runlabel" ] && [ "$(cat "$c/runlabel")" = "$want" ] && cat "$c/id"; done; exit 0 ;;
 		esac
 		ls "$D" ;;

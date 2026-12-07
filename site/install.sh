@@ -253,7 +253,7 @@ if [ "$NATIVE" = 0 ] && command -v docker >/dev/null 2>&1 && docker info >/dev/n
 		s=0
 		while [ "$s" -lt "${PAPAYA_SETTLE_SECONDS:-15}" ]; do sleep 1; up "$1" || return 1; s=$((s + 1)); done
 		up "$1" || return 1
-		[ "$STRICT" = 0 ] || probe "$seen"
+		[ "$STRICT" = 0 ] || { probe "$seen" && up "$1"; } # inspected again after the probe: no restart during it
 	}
 	# candidates: the containers THIS run created (by its transaction label).
 	# Fails if Docker cannot be asked: absence is only ever proven by a
@@ -266,7 +266,9 @@ if [ "$NATIVE" = 0 ] && command -v docker >/dev/null 2>&1 && docker info >/dev/n
 	rollback() {
 		trap '' INT TERM
 		REPLACING=0
-		restore="docker run --rm --user 0:0 --entrypoint sh -v $STATESRC:/s -v $BK:/b:ro $HELPER -c 'find /s -mindepth 1 -delete && tar xzf /b/$BKF -C /s'"
+		# shell-quoted, so a printed command works for paths with spaces
+		q() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+		restore="docker run --rm --user 0:0 --entrypoint sh -v $(q "$STATESRC:/s") -v $(q "$BK:/b:ro") $(q "$HELPER") -c $(q "find /s -mindepth 1 -delete && tar xzf /b/$BKF -C /s")"
 		manual="docker rename $OLD $C && docker start $C"
 		[ "$STARTED" = 0 ] || manual="$restore && $manual"
 		if [ "$STARTED" = 1 ]; then
