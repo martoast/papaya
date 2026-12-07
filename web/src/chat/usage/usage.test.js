@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { usageKey, limitsFor, summarize, resetText, paceOf, levelOf, usageLine } from './usage.js'
+import { usageKey, limitsFor, summarize, resetText, paceOf, levelOf, usageLine, checkedText } from './usage.js'
 
 const NOW = Date.UTC(2026, 11, 6, 12, 0, 0)
 
@@ -58,4 +58,13 @@ test('an account without numbers links to the provider\'s own page (https only)'
   assert.equal(s.note, 'ChatGPT does not tell Papaya')
   assert.deepEqual(s.external, { label: 'ChatGPT usage', url: 'https://chatgpt.com/#settings/Usage' })
   assert.equal(summarize({ windows: [], external: { label: 'x', url: 'javascript:alert(1)' } }, NOW).external, null)
+})
+
+test('a reading over 20 minutes old says when it was made', () => {
+  assert.equal(checkedText(NOW - 5 * 60000, NOW), '')
+  assert.match(checkedText(NOW - 40 * 60000, NOW), /^checked \d\d:\d\d$/)
+  assert.match(checkedText(NOW - 30 * 3600000, NOW), /^checked [A-Z][a-z]{2} \d\d:\d\d$/)
+  const s = summarize({ checkedAt: NOW - 3600000, windows: [{ id: 'seven_day', label: 'Weekly', usedPercent: 10 }] }, NOW)
+  assert.match(s.checked, /^checked /)
+  assert.match(usageLine(s), /Weekly 90% left · checked /)
 })

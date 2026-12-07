@@ -99,3 +99,6 @@
 .chat-usage-external:hover {
   text-decoration: underline;
 }
+.chat-usage-checked {
+  font-variant-numeric: tabular-nums;
+}

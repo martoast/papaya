@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -192,7 +193,27 @@ func FetchClaude(ctx context.Context, hc *http.Client, url, token string, now in
 }
 
 // HTTPError is a provider's refusal, by status only.
-type HTTPError struct{ Status int }
+type HTTPError struct {
+	Status int
+	// RetryAfter is what the provider asked to wait (Retry-After), 0 when
+	// it did not say.
+	RetryAfter time.Duration
+}
+
+// retryAfter reads a Retry-After header: seconds, or an HTTP date.
+func retryAfter(h string, now time.Time) time.Duration {
+	h = strings.TrimSpace(h)
+	if h == "" {
+		return 0
+	}
+	if n, err := strconv.Atoi(h); err == nil && n > 0 {
+		return time.Duration(n) * time.Second
+	}
+	if t, err := http.ParseTime(h); err == nil && t.After(now) {
+		return t.Sub(now)
+	}
+	return 0
+}
 
 func (e *HTTPError) Error() string {
 	switch e.Status {
@@ -218,7 +239,7 @@ func do(hc *http.Client, req *http.Request) ([]byte, error) {
 		return nil, errors.New("usage: the provider's answer could not be read")
 	}
 	if resp.StatusCode/100 != 2 {
-		return nil, &HTTPError{Status: resp.StatusCode}
+		return nil, &HTTPError{Status: resp.StatusCode, RetryAfter: retryAfter(resp.Header.Get("Retry-After"), time.Now())}
 	}
 	return raw, nil
 }

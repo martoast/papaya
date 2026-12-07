@@ -44,9 +44,9 @@ export function UsageBars({ summary, class: cls = '' }) {
           {w.reset ? <span class="chat-usage-reset">resets {w.reset}</span> : <span class="chat-usage-reset" />}
         </div>
       ))}
-      {summary.note || summary.external ? (
+      {summary.note || summary.external || summary.checked ? (
         <p class="chat-usage-note">
-          {summary.note} <External summary={summary} />
+          {summary.checked ? <span class="chat-usage-checked">{summary.checked}</span> : null} {summary.note} <External summary={summary} />
         </p>
       ) : null}
     </div>
