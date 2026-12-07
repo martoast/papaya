@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Gemini's quota, read the way the Gemini CLI does: loadCodeAssist names
@@ -15,7 +16,7 @@ func TestFetchGemini(t *testing.T) {
 	var calls []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls = append(calls, r.URL.Path)
-		if r.Header.Get("Authorization") != "Bearer ya29.synthetic" || r.Method != http.MethodPost {
+		if r.Header.Get("Authorization") != "Bearer ya29.synthetic" || r.Method != http.MethodPost || !strings.HasPrefix(r.Header.Get("User-Agent"), "GeminiCLI/0.21.0/") {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
@@ -39,7 +40,7 @@ func TestFetchGemini(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	l, err := FetchGemini(context.Background(), nil, srv.URL+"/v1internal", "ya29.synthetic", 9)
+	l, err := FetchGemini(context.Background(), nil, srv.URL+"/v1internal", "ya29.synthetic", GeminiUserAgent("0.21.0"), 9)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +58,7 @@ func TestFetchGemini(t *testing.T) {
 		t.Fatalf("pro %+v", w)
 	}
 	// A refused token says so by status, never by body.
-	_, err = FetchGemini(context.Background(), nil, srv.URL+"/v1internal", "wrong", 9)
+	_, err = FetchGemini(context.Background(), nil, srv.URL+"/v1internal", "wrong", GeminiUserAgent("0.21.0"), 9)
 	if he, ok := err.(*HTTPError); !ok || he.Status != http.StatusUnauthorized {
 		t.Fatalf("err %v", err)
 	}
@@ -120,5 +121,38 @@ func TestLoadShapeHasNoValues(t *testing.T) {
 	}
 	if strings.Contains(got, "a@b") || strings.Contains(got, "secret") {
 		t.Fatal("a value leaked")
+	}
+}
+
+// Google refusing the client (UNSUPPORTED_CLIENT) is not asked again for 6
+// hours, and the account says Google does not report its quota.
+func TestGeminiUnsupportedClientPauses(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if !strings.HasPrefix(r.Header.Get("User-Agent"), "GeminiCLI/") {
+			t.Errorf("user agent %q", r.Header.Get("User-Agent"))
+		}
+		_, _ = w.Write([]byte(`{"allowedTiers":[{"id":"standard-tier","isDefault":true}],"ineligibleTiers":[{"tierId":"free-tier","reasonCode":"UNSUPPORTED_CLIENT"}],"isWorkspaceUser":false}`))
+	}))
+	defer srv.Close()
+	now := time.Unix(1_800_000_000, 0)
+	s := NewStore(nil)
+	p := &Poller{Store: s, GeminiURL: srv.URL + "/v1internal", Now: func() time.Time { return now }, Accounts: func() []Account {
+		return []Account{{Key: "hub:g", Driver: DriverGemini, Token: func() (string, string, error) { return "tok", "", nil }}}
+	}}
+	p.Poll(context.Background(), false)
+	if l, _ := s.Get("hub:g"); l.Unavailable == nil || l.Unavailable.Message != "Google does not report this sign-in's quota." {
+		t.Fatalf("%+v", l)
+	}
+	now = now.Add(DefaultEvery)
+	p.Poll(context.Background(), true)
+	if calls != 1 {
+		t.Fatalf("asked again within 6 h: %d", calls)
+	}
+	now = now.Add(streamOnlyFor)
+	p.Poll(context.Background(), false)
+	if calls != 2 {
+		t.Fatalf("not asked again after 6 h: %d", calls)
 	}
 }

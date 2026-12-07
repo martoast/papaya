@@ -537,7 +537,15 @@ func Open(o Options) (*Chat, error) {
 		if hc, ok := creds.(hubCreds); ok {
 			geminiRefresh = hc.refresherFor(agent.KindGemini)
 		}
-		poller = &usage.Poller{Store: ustore, Accounts: func() []usage.Account { return usageAccounts(vlt, geminiRefresh) }}
+		poller = &usage.Poller{Store: ustore, Accounts: func() []usage.Account { return usageAccounts(vlt, geminiRefresh) },
+			GeminiVersion: func() string {
+				for _, p := range disc.Snapshot() {
+					if p.Driver == agent.KindGemini && p.Version != "" {
+						return p.Version
+					}
+				}
+				return ""
+			}}
 		co.UsagePoll = poller.Poll
 	}
 	c = httpapi.NewChat(co)

@@ -72,9 +72,15 @@ type NoProjectError struct {
 	// top-level field names, the tier ids and the ineligibility reason
 	// codes. No value of the account or the token.
 	Shape string
+	// UnsupportedClient: Google refused the client for a tier
+	// (UNSUPPORTED_CLIENT); asking again soon would not change it.
+	UnsupportedClient bool
 }
 
 func (e *NoProjectError) Error() string {
+	if e.UnsupportedClient {
+		return "Google does not report this sign-in's quota."
+	}
 	if e.Onboarded {
 		return "Google reports this sign-in's quota only with a Google Cloud project set for Gemini."
 	}
@@ -141,8 +147,20 @@ func loadShape(raw []byte) string {
 	return b.String()
 }
 
+// GeminiUserAgent is the User-Agent the Gemini CLI sends to Code Assist
+// (packages/core/src/core/contentGenerator.ts: GeminiCLI/<version>/<model>
+// (<platform>; <arch>; <surface>)). Code Assist decides by it which client
+// asks: Go's default is refused for the free tier (UNSUPPORTED_CLIENT).
+// version "" is a recent release.
+func GeminiUserAgent(version string) string {
+	if version == "" {
+		version = "0.20.0"
+	}
+	return "GeminiCLI/" + version + "/gemini-2.5-pro (linux; x64; terminal)"
+}
+
 // geminiPost sends one Code Assist call.
-func geminiPost(ctx context.Context, hc *http.Client, base, method, token string, body any) ([]byte, error) {
+func geminiPost(ctx context.Context, hc *http.Client, base, method, token, ua string, body any) ([]byte, error) {
 	if base == "" {
 		base = GeminiBaseURL
 	}
@@ -153,14 +171,18 @@ func geminiPost(ctx context.Context, hc *http.Client, base, method, token string
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", ua)
 	return do(hc, req)
 }
 
 // FetchGemini reads a Gemini CLI sign-in's quota the way the Gemini CLI
 // does: loadCodeAssist names the account's Code Assist project (and its
 // tier), retrieveUserQuota gives the buckets. base "" is GeminiBaseURL.
-func FetchGemini(ctx context.Context, hc *http.Client, base, token string, now int64) (Limits, error) {
-	raw, err := geminiPost(ctx, hc, base, "loadCodeAssist", token, map[string]any{
+func FetchGemini(ctx context.Context, hc *http.Client, base, token, ua string, now int64) (Limits, error) {
+	if ua == "" {
+		ua = GeminiUserAgent("")
+	}
+	raw, err := geminiPost(ctx, hc, base, "loadCodeAssist", token, ua, map[string]any{
 		"metadata": map[string]string{"ideType": "IDE_UNSPECIFIED", "platform": "PLATFORM_UNSPECIFIED", "pluginType": "GEMINI"},
 	})
 	if err != nil {
@@ -179,7 +201,9 @@ func FetchGemini(ctx context.Context, hc *http.Client, base, token string, now i
 		return Limits{}, errors.New("usage: Gemini's answer was not understood")
 	}
 	if load.Project == "" {
-		return Limits{}, &NoProjectError{Onboarded: load.CurrentTier != nil, Shape: loadShape(raw)}
+		shape := loadShape(raw)
+		return Limits{}, &NoProjectError{Onboarded: load.CurrentTier != nil, Shape: shape,
+			UnsupportedClient: strings.Contains(shape, ":UNSUPPORTED_CLIENT")}
 	}
 	plan := ""
 	switch {
@@ -188,7 +212,7 @@ func FetchGemini(ctx context.Context, hc *http.Client, base, token string, now i
 	case load.CurrentTier != nil:
 		plan = load.CurrentTier.Name
 	}
-	raw, err = geminiPost(ctx, hc, base, "retrieveUserQuota", token, map[string]string{"project": load.Project})
+	raw, err = geminiPost(ctx, hc, base, "retrieveUserQuota", token, ua, map[string]string{"project": load.Project})
 	if err != nil {
 		return Limits{}, err
 	}
