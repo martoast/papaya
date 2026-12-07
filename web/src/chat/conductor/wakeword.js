@@ -30,12 +30,18 @@ export async function createDetector({ ort, mel, embedding, wakeword }) {
     ort.InferenceSession.create(embedding, opts),
     ort.InferenceSession.create(wakeword, opts),
   ])
-  let raw = new Float32Array(0) // the last samples (FRAME + CONTEXT kept)
-  // openWakeWord starts the mel buffer with ones (a silent-ish start).
-  const melBuf = []
-  for (let i = 0; i < MEL_FRAMES; i++) melBuf.push(new Float32Array(MEL_BINS).fill(1))
-  const embBuf = []
-  for (let i = 0; i < EMBEDDINGS; i++) embBuf.push(new Float32Array(EMB_SIZE))
+  let raw, melBuf, embBuf
+  // Forget all audio heard so far: openWakeWord's start (the mel buffer of
+  // ones, no embeddings). After a wake or a pause, the phrase that woke it
+  // must not be scored again.
+  function reset() {
+    raw = new Float32Array(0) // the last samples (FRAME + CONTEXT kept)
+    melBuf = []
+    for (let i = 0; i < MEL_FRAMES; i++) melBuf.push(new Float32Array(MEL_BINS).fill(1))
+    embBuf = []
+    for (let i = 0; i < EMBEDDINGS; i++) embBuf.push(new Float32Array(EMB_SIZE))
+  }
+  reset()
 
   const run = async (s, data, dims) => {
     const out = await s.run({ [s.inputNames[0]]: new ort.Tensor('float32', data, dims) })
@@ -72,7 +78,7 @@ export async function createDetector({ ort, mel, embedding, wakeword }) {
     const score = await run(wwS, wwIn, [1, EMBEDDINGS, EMB_SIZE])
     return score[0]
   }
-  return { push }
+  return { push, reset }
 }
 
 /** Float audio (-1..1) to the int16 scale the models expect. */

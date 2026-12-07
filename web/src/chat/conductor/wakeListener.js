@@ -8,6 +8,9 @@ import { createDetector, toInt16Scale } from './wakeword.js'
 
 export const WAKE_THRESHOLD = 0.85 // "Hey Travis" scored 0.66 in tests; "Hey Jarvis" 0.94-0.999
 const COOLDOWN_MS = 3000
+// After a wake or a resume the detector starts afresh and scores nothing
+// until it has heard this many new frames (16 x 80 ms: its whole window).
+export const WARMUP_FRAMES = 16
 
 /**
  * @param {{onWake: (score: number) => void, onState?: (s: string) => void, threshold?: number,
@@ -23,6 +26,7 @@ export function createWakeListener({
   AudioContextCtor = globalThis.AudioContext,
   AudioWorkletNodeCtor = globalThis.AudioWorkletNode,
   loadOrt = () => import(/* @vite-ignore */ `${base}ort/ort.wasm.min.mjs`),
+  makeDetector = createDetector,
   now = () => Date.now(),
 }) {
   let state = 'off' // off | loading | listening | paused | error
@@ -34,6 +38,14 @@ export function createWakeListener({
   let pending = null // the newest frame waiting while one is scored
   let last = 0
   let gen = 0
+  let warmup = 0 // frames still to hear before scoring counts again
+
+  // Forget what was heard: the phrase that woke it is never scored twice.
+  const fresh = () => {
+    det?.reset?.()
+    pending = null
+    warmup = WARMUP_FRAMES
+  }
 
   const set = (s) => {
     state = s
@@ -44,8 +56,11 @@ export function createWakeListener({
     busy = true
     try {
       const s = await det.push(toInt16Scale(frame))
-      if (!paused && s >= threshold && now() - last > COOLDOWN_MS) {
+      if (warmup > 0) {
+        warmup--
+      } else if (!paused && s >= threshold && now() - last > COOLDOWN_MS) {
         last = now()
+        fresh()
         api.onWake?.(s)
       }
     } catch {
@@ -76,7 +91,7 @@ export function createWakeListener({
       const ort = await loadOrt()
       ort.env.wasm.wasmPaths = `${base}ort/`
       ort.env.wasm.numThreads = 1
-      const d = await createDetector({
+      const d = await makeDetector({
         ort,
         mel: `${base}melspectrogram.onnx`,
         embedding: `${base}embedding_model.onnx`,
@@ -139,6 +154,7 @@ export function createWakeListener({
     },
     resume() {
       paused = false
+      fresh()
       if (state === 'paused') set('listening')
     },
     state: () => state,
