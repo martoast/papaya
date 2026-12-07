@@ -7,7 +7,10 @@
 //   and create/unlock <audio playsinline> synchronously inside the tap handler,
 //   before any await.
 // - Hold a Screen Wake Lock during the call when supported.
-// - Surface 403 needs_session cleanly so CallBar renders ConfirmStep inline.
+// - Spoken requests go to the Conductor at once (no confirm card, Alex
+//   2026-12-06); the screen is a plain phone-call screen.
+// - The speaker button switches the audio output where the browser allows
+//   it (setSinkId); elsewhere the system picks.
 // - Hang up automatically after IDLE_HANGUP_MS of silence.
 
 import { DeviceError, refusalWords } from '../devices/api.js'
@@ -126,8 +129,6 @@ export function createVoiceClient({
         !frame ||
         (frame.type !== 'voice.state' &&
           frame.type !== 'voice.caption' &&
-          frame.type !== 'voice.draft' &&
-          frame.type !== 'voice.draft.closed' &&
           frame.type !== 'conductor.notice')
       ) {
         return
@@ -135,7 +136,7 @@ export function createVoiceClient({
       const next = applyVoiceEvent(state, frame, now())
       if (next === state) return
       setState(next)
-      if (frame.type === 'voice.caption' || frame.type === 'voice.draft' || (frame.type === 'voice.state' && frame.state !== 'ended')) {
+      if (frame.type === 'voice.caption' || (frame.type === 'voice.state' && frame.state !== 'ended')) {
         bumpIdle()
       }
       if (frame.type === 'voice.state' && frame.state === 'ended') {
@@ -189,8 +190,8 @@ export function createVoiceClient({
       reason: '',
       error: null,
       caption: null,
-      drafts: [],
-      draftAlert: null,
+      outputs: [],
+      outputId: '',
     }))
 
     return (async () => {
@@ -285,9 +286,11 @@ export function createVoiceClient({
           active: true,
           callId: data?.callId || s.callId,
           state: s.state === 'connecting' ? 'listening' : s.state,
+          startedAt: now(), // the timer runs from the answer, as on a phone
           error: null,
         }))
         bumpIdle()
+        loadOutputs()
       } catch (err) {
         releaseMedia()
         const code = err?.code || ''
@@ -327,8 +330,6 @@ export function createVoiceClient({
       muted: false,
       reason,
       caption: null,
-      drafts: [],
-      draftAlert: null,
       error: reason === 'idle' ? { message: 'Call ended after 8 minutes of silence.', code: '' } : reason === 'error' ? { message: 'Call disconnected.', code: '' } : null,
     }))
     if (callId) {
@@ -343,107 +344,34 @@ export function createVoiceClient({
     }
   }
 
-  const updateDraft = (draftId, patch) => {
-    setState((s) => ({
-      ...s,
-      drafts: (s.drafts ?? []).map((d) => (d.draftId === draftId ? { ...d, ...patch } : d)),
-    }))
+  const canPickOutput = () => Boolean(audioEl && typeof audioEl.setSinkId === 'function' && mediaDevices?.enumerateDevices)
+
+  /** Lists the audio outputs (speaker, headphones, AirPods) when the browser can switch them. */
+  async function loadOutputs() {
+    if (!canPickOutput()) return
+    try {
+      const all = await mediaDevices.enumerateDevices()
+      const outputs = all
+        .filter((d) => d.kind === 'audiooutput' && d.deviceId && d.deviceId !== 'default' && d.deviceId !== 'communications')
+        .map((d, i) => ({ id: d.deviceId, label: (d.label || '').trim() || `Speaker ${i + 1}` }))
+      if (state.active) setState((s) => ({ ...s, outputs }))
+    } catch {
+      // the system default stays
+    }
   }
 
-  /** Confirm and send a spoken draft with the exact text shown on screen. */
-  async function confirmDraft(draftId) {
-    const draft = (state.drafts ?? []).find((d) => d.draftId === draftId)
-    if (!draft || draft.busy) return
-    const callId = draft.callId || state.callId
-    if (!callId) return
-    updateDraft(draftId, { busy: 'send', error: null })
-    let res
+  /** Switches the call's audio to the next output (default, then each device). */
+  async function nextOutput() {
+    if (!state.active || !canPickOutput()) return
+    const ids = ['', ...(state.outputs ?? []).map((o) => o.id)]
+    if (ids.length < 2) return
+    const next = ids[(ids.indexOf(state.outputId) + 1) % ids.length]
     try {
-      res = await fetchImpl(`/api/chat/voice/${encodeURIComponent(callId)}/drafts/${encodeURIComponent(draftId)}`, {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ text: draft.text }),
-      })
+      await audioEl.setSinkId(next)
+      setState((s) => ({ ...s, outputId: next }))
     } catch {
-      updateDraft(draftId, { busy: '', error: { message: 'Papaya could not be reached.', code: '' } })
-      return
+      // the browser refused that device; keep the current one
     }
-    let data = null
-    if (res.status !== 204) {
-      try {
-        data = await res.json()
-      } catch {
-        data = null
-      }
-    }
-    if (res.ok) {
-      setState((s) => ({
-        ...s,
-        drafts: (s.drafts ?? []).filter((d) => d.draftId !== draftId),
-        draftAlert: s.draftAlert?.draftId === draftId ? null : s.draftAlert,
-      }))
-      return
-    }
-    const code = typeof data?.code === 'string' ? data.code : ''
-    const said = typeof data?.error === 'string' ? data.error.trim() : ''
-    if (res.status === 404) {
-      setState((s) => ({
-        ...s,
-        drafts: (s.drafts ?? []).filter((d) => d.draftId !== draftId),
-        draftAlert: { kind: 'info', message: said || 'That draft is no longer available.', draftId },
-      }))
-      return
-    }
-    const msg =
-      said ||
-      (code === 'draft_changed'
-        ? 'That draft changed before it was sent.'
-        : res.status >= 500
-          ? `Could not send draft (${res.status}).`
-          : refusalWords(code))
-    updateDraft(draftId, { busy: '', error: { message: msg, code } })
-  }
-
-  /** Discard a spoken draft without sending it. */
-  async function discardDraft(draftId) {
-    const draft = (state.drafts ?? []).find((d) => d.draftId === draftId)
-    if (!draft || draft.busy) return
-    const callId = draft.callId || state.callId
-    if (!callId) return
-    updateDraft(draftId, { busy: 'discard', error: null })
-    let res
-    try {
-      res = await fetchImpl(`/api/chat/voice/${encodeURIComponent(callId)}/drafts/${encodeURIComponent(draftId)}`, {
-        method: 'DELETE',
-        credentials: 'same-origin',
-        headers: { Accept: 'application/json' },
-      })
-    } catch {
-      updateDraft(draftId, { busy: '', error: { message: 'Papaya could not be reached.', code: '' } })
-      return
-    }
-    if (res.ok || res.status === 404) {
-      setState((s) => ({
-        ...s,
-        drafts: (s.drafts ?? []).filter((d) => d.draftId !== draftId),
-        draftAlert: s.draftAlert?.draftId === draftId ? null : s.draftAlert,
-      }))
-      return
-    }
-    let data = null
-    try {
-      data = await res.json()
-    } catch {
-      data = null
-    }
-    const code = typeof data?.code === 'string' ? data.code : ''
-    const said = typeof data?.error === 'string' ? data.error.trim() : ''
-    updateDraft(draftId, { busy: '', error: { message: said || refusalWords(code), code } })
-  }
-
-  function dismissDraftAlert() {
-    setState((s) => ({ ...s, draftAlert: null }))
   }
 
   function dismissError() {
@@ -463,9 +391,7 @@ export function createVoiceClient({
     startCall,
     toggleMute,
     hangUp,
-    confirmDraft,
-    discardDraft,
-    dismissDraftAlert,
+    nextOutput,
     dismissError,
     dismissNotice,
     dispose: () => {

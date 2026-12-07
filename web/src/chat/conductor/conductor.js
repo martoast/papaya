@@ -98,7 +98,17 @@ export function formatCallTimer(ms) {
   return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`
 }
 
-/** Plain-word status label for the docked call bar. */
+/** Up to two initials of a name, for the call screen's avatar. */
+export function callInitials(name) {
+  const words = String(name || '').trim().split(/\s+/).filter(Boolean)
+  if (words.length === 0) return 'C'
+  return words
+    .slice(0, 2)
+    .map((w) => [...w][0].toUpperCase())
+    .join('')
+}
+
+/** Plain-word status under the name on the call screen. */
 export function voiceStateLabel(state, muted = false) {
   if (state === 'connecting') return 'Connecting…'
   if (state === 'ended') return 'Call ended'
@@ -144,20 +154,12 @@ function voiceEndMessage(reason) {
     case 'idle':
       return 'Call ended after silence.'
     case 'cap':
-      return 'Call reached the 60-minute limit.'
+      return 'Call reached the 30-minute limit.'
     case 'error':
       return 'Call disconnected.'
     default:
       return ''
   }
-}
-
-/** Countdown string ("1:45" or "0:00") for a voice draft's expiry, or '' if unset. */
-export function draftRemaining(expiresAt, now = Date.now()) {
-  if (!expiresAt) return ''
-  const remMs = Math.max(0, Number(expiresAt) - now)
-  const s = Math.ceil(remMs / 1000)
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
 }
 
 /** Initial ephemeral voice UI state (never persisted to storage). */
@@ -172,8 +174,8 @@ export function initialVoiceState() {
     reason: '',
     error: null, // { message, code }
     caption: null, // { who: 'you'|'agent', text: string, final: boolean }
-    drafts: [], // [{ draftId, callId, threadId, to, text, expiresAt, busy, error }]
-    draftAlert: null, // { kind: 'error'|'info', message, draftId }
+    outputs: [], // [{ id, label }] audio outputs the browser lets us pick
+    outputId: '', // '' = the system default
     notices: [], // [{ id, threadId, about, kind, text, at }]
   }
 }
@@ -202,8 +204,6 @@ export function applyVoiceEvent(prev, frame, now = Date.now()) {
       state: nextState,
       reason,
       caption: ended ? null : prev.caption,
-      drafts: ended ? [] : prev.drafts,
-      draftAlert: ended ? null : prev.draftAlert,
       error: endMsg ? { message: endMsg, code: '' } : prev.error,
     }
   }
@@ -218,48 +218,6 @@ export function applyVoiceEvent(prev, frame, now = Date.now()) {
         text,
         final: frame.final === true,
       },
-    }
-  }
-  if (frame.type === 'voice.draft') {
-    if (prev.callId && frame.callId && frame.callId !== prev.callId) return prev
-    const draftId = typeof frame.draftId === 'string' ? frame.draftId : ''
-    const text = typeof frame.text === 'string' ? frame.text : ''
-    if (!draftId || !text) return prev
-    const draft = {
-      draftId,
-      callId: frame.callId || prev.callId,
-      threadId: frame.threadId || prev.threadId,
-      to: typeof frame.to === 'string' && frame.to.trim() ? frame.to.trim() : 'Conductor',
-      text,
-      expiresAt: Number(frame.expiresAt) || 0,
-      busy: '',
-      error: null,
-    }
-    const rest = (prev.drafts ?? []).filter((d) => d.draftId !== draftId)
-    return {
-      ...prev,
-      drafts: [...rest, draft],
-      draftAlert: prev.draftAlert?.draftId === draftId ? null : prev.draftAlert,
-    }
-  }
-  if (frame.type === 'voice.draft.closed') {
-    if (prev.callId && frame.callId && frame.callId !== prev.callId) return prev
-    const draftId = typeof frame.draftId === 'string' ? frame.draftId : ''
-    if (!draftId) return prev
-    const nextDrafts = (prev.drafts ?? []).filter((d) => d.draftId !== draftId)
-    let draftAlert = prev.draftAlert
-    if (frame.state === 'failed') {
-      const msg = typeof frame.error === 'string' && frame.error.trim() ? frame.error.trim() : 'Could not send voice draft.'
-      draftAlert = { kind: 'error', message: msg, draftId }
-    } else if (frame.state === 'expired') {
-      draftAlert = { kind: 'info', message: 'Voice draft expired before it was sent.', draftId }
-    } else if (draftAlert?.draftId === draftId) {
-      draftAlert = null
-    }
-    return {
-      ...prev,
-      drafts: nextDrafts,
-      draftAlert,
     }
   }
   if (frame.type === 'conductor.notice') {
