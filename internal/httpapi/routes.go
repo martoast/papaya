@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/martoast/papaya/internal/update"
+	"github.com/martoast/papaya/internal/version"
 	"io/fs"
 	"log"
 	"net"
@@ -30,6 +32,10 @@ type Statuser interface {
 
 // Options configures the HTTP layer.
 type Options struct {
+	// Update tells the admin about a newer Papaya release (internal/update);
+	// nil: GET /api/update says nothing is known.
+	Update interface{ Status() update.Status }
+
 	DefaultSSHUser string
 	StaticHosts    []string
 	MaxUploadBytes int64
@@ -130,6 +136,8 @@ func (s *Server) Handler() http.Handler {
 	protected.HandleFunc("POST /upload", s.upload)
 	protected.HandleFunc("POST /api/transcribe", s.transcribeAudio)
 	protected.HandleFunc("GET /api/capabilities", s.capabilities)
+	// Updating is done on the machine by its admin: only they are told.
+	protected.HandleFunc("GET /api/update", s.adminOnly(s.updateStatus))
 	// The voice key is the admin's (it bills their account); a member may use
 	// voice but never set, replace or remove the key.
 	protected.HandleFunc("PUT /api/voice/key", s.adminOnly(s.setVoiceKey))
@@ -254,4 +262,14 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 
 func writeError(w http.ResponseWriter, code int, msg string) {
 	writeJSON(w, code, map[string]string{"error": msg})
+}
+
+// updateStatus answers GET /api/update: the running version and whether a
+// newer release is out, with the command that installs it.
+func (s *Server) updateStatus(w http.ResponseWriter, r *http.Request) {
+	if s.opts.Update == nil {
+		writeJSON(w, http.StatusOK, update.Status{Current: version.Version})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.opts.Update.Status())
 }

@@ -18,6 +18,7 @@ import { initInstall } from './install.js'
 import { showVoiceSetup } from './voicesetup.js'
 import { showThemePicker } from './themepicker.js'
 import { openTeam } from './team.js'
+import { watchUpdates, updateStatus, showUpdate } from './update.js'
 
 const el = (id) => document.getElementById(id)
 
@@ -1036,6 +1037,8 @@ async function start() {
   // Only someone who can see setup (an admin) is told about new machines; a
   // teammate would just be refused every minute.
   if (setupState) watchNewMachines(el('settings-dot'))
+  // The admin is told about a newer release (the sidebar's "Update Papaya").
+  if (setupState) watchUpdates()
   // After setup, so the install guide never covers the first-run screen.
   initInstall(el('install-app'))
 }
@@ -1214,6 +1217,7 @@ function sideMenu() {
     { id: 'team', label: 'Team', onSelect: () => el('team-item').click(), hidden: !shown('team-item') },
     { id: 'themes', label: 'Themes', onSelect: () => el('themes-item').click(), hidden: !el('themes-item') },
     { id: 'install', label: 'Add to Home Screen', onSelect: () => el('install-app').click(), hidden: !shown('install-app') },
+    { id: 'update', label: 'Update Papaya', onSelect: () => showUpdate(), hidden: !updateStatus()?.available, dot: true },
   ]
 }
 function headerMenu() {

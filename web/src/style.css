@@ -606,3 +606,38 @@ html[data-chat='on'][data-backdrop='on'] .ph-li:not([data-open]):not([data-swipi
 html[data-chat='on'] {
   background-color: var(--color-surface-0, #08090d);
 }
+
+/* The "update available" sheet (update.js). */
+#update-sheet {
+  position: fixed; inset: 0; z-index: 60;
+  display: flex; justify-content: center; align-items: flex-end;
+  padding: 0 12px calc(env(safe-area-inset-bottom) + 24px);
+  background: rgba(0, 0, 0, 0.35);
+  font-family: ui-sans-serif, -apple-system, system-ui, sans-serif;
+}
+@media (min-width: 640px) { #update-sheet { align-items: center; padding-bottom: 0; } }
+#update-sheet .up-card {
+  position: relative; width: min(460px, 100%);
+  background: var(--color-surface-1); color: var(--color-text-hi);
+  border: 1px solid var(--color-surface-3); border-radius: 20px;
+  padding: 18px; box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
+}
+#update-sheet .up-close {
+  position: absolute; top: 8px; right: 10px; width: 30px; height: 30px;
+  border-radius: 99px; color: var(--color-text-lo); font-size: 20px; line-height: 1;
+}
+#update-sheet .up-head { padding-right: 26px; margin-bottom: 8px; }
+#update-sheet .up-head b { display: block; font-size: 16px; }
+#update-sheet .up-head span, #update-sheet .up-how { color: var(--color-text-lo); font-size: 13px; }
+#update-sheet .up-how { margin: 0 0 12px; line-height: 1.45; }
+#update-sheet .up-row { display: flex; gap: 8px; align-items: stretch; }
+#update-sheet .up-cmd {
+  flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; user-select: all;
+  padding: 9px 10px; border-radius: 10px; font-size: 12.5px;
+  background: var(--color-surface-2); border: 1px solid var(--color-surface-3);
+}
+#update-sheet .up-copy {
+  padding: 0 14px; border-radius: 10px; font-weight: 600;
+  background: var(--color-accent); color: #120d0a;
+}
+#update-sheet .up-notes { display: inline-block; margin-top: 12px; font-size: 13px; color: var(--color-accent); }

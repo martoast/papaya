@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/martoast/papaya/internal/update"
 	"io"
 	"log"
 	"net"
@@ -289,6 +290,7 @@ func run(addr string, verbose bool) error {
 			SSHUserForHost:  userForHost,
 			VoiceKeyPath:    voiceKeyPath,
 			VoiceKeyFromEnv: cfg.OpenAIAPIKey != "",
+			Update:          updateChecker(ctx),
 		})
 
 	https := &httpsState{}
@@ -847,4 +849,16 @@ func liveVoice(keyFile string) voice.Driver {
 		return nil
 	}
 	return &voice.Live{KeyFile: keyFile, Model: os.Getenv("PAPAYA_LIVE_MODEL"), Voice: os.Getenv("PAPAYA_LIVE_VOICE")}
+}
+
+// updateChecker looks for newer Papaya releases for the admin's notice;
+// PAPAYA_UPDATE_CHECK=off (or 0, false) never asks GitHub.
+func updateChecker(ctx context.Context) interface{ Status() update.Status } {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("PAPAYA_UPDATE_CHECK"))) {
+	case "off", "0", "false", "no":
+		return nil
+	}
+	c := &update.Checker{Current: version.Version}
+	c.Start(ctx)
+	return c
 }

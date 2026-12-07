@@ -11,7 +11,7 @@
     "preview": "vite preview",
     "test": "playwright test",
     "test:headed": "playwright test --headed",
-    "test:unit": "node --test \"src/chat/**/*.test.js\""
+    "test:unit": "node --test \"src/chat/**/*.test.js\" src/update.test.js"
   },
   "dependencies": {
     "@xterm/addon-fit": "^0.10.0",
