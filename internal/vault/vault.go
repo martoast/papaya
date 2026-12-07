@@ -616,6 +616,29 @@ func (v *Vault) Refresh(ctx context.Context, h Holder, marginMs int64, refresh R
 	return v.current(ctx, h, marginMs, refresh, "refresh")
 }
 
+// ErrStale: a subscription's access token is stale; only a running agent's
+// hand-over rotates it (UsageCredential never does).
+var ErrStale = errors.New("vault: the access token is stale until an agent next uses the account")
+
+// UsageCredential is an account's current token for the hub's own reading of
+// the account's usage limits (internal/usage). It is never handed to a
+// machine and never rotates a sign-in: a subscription whose access token is
+// stale gives ErrStale, so a poll can never spend a refresh token.
+func (v *Vault) UsageCredential(id string) (Credential, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	r := v.recs[id]
+	switch {
+	case r == nil:
+		return Credential{}, ErrNotFound
+	case r.State != StateOK:
+		return Credential{}, ErrNeedsSignIn
+	case r.Kind == KindSubscription && (r.AccessToken == "" || (r.ExpiresAt != 0 && r.ExpiresAt-v.now() < 60_000)):
+		return Credential{}, ErrStale
+	}
+	return credential(r), nil
+}
+
 // Release forgets that a process holds a credential (it exited).
 func (v *Vault) Release(h Holder) {
 	v.mu.Lock()

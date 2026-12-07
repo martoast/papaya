@@ -909,6 +909,25 @@ func TestItemsNotRecorded(t *testing.T) {
 	}
 }
 
+// Codex's rate-limit updates become the account's usage windows
+// (internal/usage), the way T3 Code reads them; another limit's snapshot
+// is left out.
+func TestRateLimitUpdatesAreUsage(t *testing.T) {
+	h := started(t, agent.ModeAuto)
+	openTurn(t, h, testNative)
+	before := len(h.ups)
+	h.agent(`{"method":"account/rateLimits/updated","params":{"rateLimits":{"limitId":"codex","planType":"plus","primary":{"usedPercent":12,"windowDurationMins":300,"resetsAt":1800000000},"secondary":{"usedPercent":40}}}}`)
+	h.agent(`{"method":"account/rateLimits/updated","params":{"rateLimits":{"limitId":"other-model","primary":{"usedPercent":99}}}}`)
+	ups := h.ups[before:]
+	if len(ups) != 1 || ups[0].Thread == nil || len(ups[0].Thread.Usage) != 2 {
+		t.Fatalf("updates %+v", ups)
+	}
+	w := ups[0].Thread.Usage[0]
+	if w.ID != "primary" || w.Kind != "session" || w.UsedPercent != 12 || w.ResetsAt != 1800000000000 {
+		t.Fatalf("window %+v", w)
+	}
+}
+
 func TestIgnoredLines(t *testing.T) {
 	h := started(t, agent.ModeAuto)
 	openTurn(t, h, testNative)
@@ -918,7 +937,6 @@ func TestIgnoredLines(t *testing.T) {
 		`{}`,
 		`{"method":"mcpServer/startupStatus/updated","params":{"name":"x","status":"ready"}}`,
 		`{"method":"thread/status/changed","params":{"status":{"type":"active","activeFlags":["waitingOnApproval"]}}}`,
-		`{"method":"account/rateLimits/updated","params":{"rateLimits":{"primary":{"usedPercent":0}}}}`,
 		`{"method":"account/updated","params":{"authMode":"chatgpt"}}`,
 		`{"method":"remoteControl/status/changed","params":{"status":"disabled"}}`,
 		`{"method":"warning","params":{"message":"x"}}`,

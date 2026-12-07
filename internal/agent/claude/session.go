@@ -3,6 +3,7 @@ package claude
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/martoast/papaya/internal/usage"
 	"sort"
 	"strings"
 
@@ -371,7 +372,7 @@ func (s *session) applyAgent(line runner.Line, m wireLine) ([]agent.Update, erro
 	case "result":
 		return s.applyResult(line, m), nil
 	case "rate_limit_event":
-		return []agent.Update{{Thread: &agent.ThreadDelta{Limits: m.RateLimitInfo}}}, nil
+		return []agent.Update{{Thread: &agent.ThreadDelta{Limits: m.RateLimitInfo, Usage: usage.ClaudeEventWindows(m.RateLimitInfo)}}}, nil
 	}
 	return nil, nil // unknown types are ignored, never an error
 }
