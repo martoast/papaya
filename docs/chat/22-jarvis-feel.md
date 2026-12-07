@@ -94,6 +94,7 @@ otherwise; nothing secret in logs or frames.
   authority and is fenced on revocation; the claim check corrects "done"
   that is not confirmed; the Conductor chat is the record of what was done.
 - **Instant answers: the opt-in readout is on for Alex**
-  (PAPAYA_VOICE_READOUT=1): the voice knows each agent's state, the first
+  (PAPAYA_VOICE_READOUT=<his login>, a per-person list; Sol pointed out a
+  hub-wide switch would opt in every owner): the voice knows each agent's state, the first
   sentence it last said and the question it waits on (the Conductor's
   overview board, his own agents only). Off by default for anyone else.

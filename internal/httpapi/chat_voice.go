@@ -549,7 +549,7 @@ func (s *Server) endVoiceCall(vc *voiceCall, by string) {
 // voiceStatus is what the voice model may know of the owner's sessions:
 // status fields only, never what an agent wrote.
 func (s *Server) voiceStatus(ctx context.Context, me agent.Thread) string {
-	if voiceReadout() {
+	if voiceReadout(me.Owner) {
 		// The person's opt-in readout (Sol, voice-live-41cc8bb: a separate
 		// opt-in for a minimized readout): the Conductor's overview board,
 		// their own agents only, each agent's state, the first sentence it

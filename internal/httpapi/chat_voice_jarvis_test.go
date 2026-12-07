@@ -147,7 +147,18 @@ func TestVoiceReadoutIsOptIn(t *testing.T) {
 	code, _, _ = f.call(rootPhone, "DELETE", "/api/chat/voice/"+callID, nil, phone)
 	require.Equal(t, http.StatusNoContent, code)
 
-	t.Setenv("PAPAYA_VOICE_READOUT", "1")
+	// A hub-wide "1" or another person's login is no opt-in.
+	for _, v := range []string{"1", alice} {
+		t.Setenv("PAPAYA_VOICE_READOUT", v)
+		code, callID = f.startCall(rootPhone, phone, cond.ID)
+		require.Equal(t, http.StatusOK, code)
+		c := fv.last()
+		require.Eventually(t, func() bool { return knownWith(c, "Status of the person's sessions") }, 5*time.Second, 10*time.Millisecond)
+		require.False(t, knownWith(c, "last said"), "readout for %q", v)
+		code, _, _ = f.call(rootPhone, "DELETE", "/api/chat/voice/"+callID, nil, phone)
+		require.Equal(t, http.StatusNoContent, code)
+	}
+	t.Setenv("PAPAYA_VOICE_READOUT", alice+", "+root)
 	code, _ = f.startCall(rootPhone, phone, cond.ID)
 	require.Equal(t, http.StatusOK, code)
 	call = fv.last()

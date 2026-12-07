@@ -36,10 +36,18 @@ Personality: a capable, unflappable assistant, like a trusted chief of staff. Ca
 
 Updates: when you're told to tell the person something now, say it briefly at the next natural pause, without interrupting them.`
 
-// voiceReadout reports whether the person opted in to the voice knowing
-// what their agents last said (PAPAYA_VOICE_READOUT=1; off by default, as
-// Sol's review requires: an explicit opt-in).
-func voiceReadout() bool { return strings.TrimSpace(os.Getenv("PAPAYA_VOICE_READOUT")) == "1" }
+// voiceReadout reports whether owner opted in to the voice knowing what
+// their agents last said: PAPAYA_VOICE_READOUT lists the logins that did
+// (comma-separated). Off for everyone else, per person, as Sol's review
+// requires (an explicit opt-in, not a hub-wide switch).
+func voiceReadout(owner string) bool {
+	for _, l := range strings.Split(os.Getenv("PAPAYA_VOICE_READOUT"), ",") {
+		if l = strings.TrimSpace(l); l != "" && strings.EqualFold(l, owner) {
+			return true
+		}
+	}
+	return false
+}
 
 // voiceName is what the voice calls the person, when set
 // (PAPAYA_VOICE_NAME, e.g. "Alex" or "sir").
