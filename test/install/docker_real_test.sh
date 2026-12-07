@@ -9,7 +9,7 @@ W=$(mktemp -d)
 C=papaya-it-$$ V=papaya-it-data-$$
 export PAPAYA_CONTAINER=$C PAPAYA_VOLUME=$V PAPAYA_BACKUP_DIR="$W/backups" PAPAYA_READY_SECONDS=15 PAPAYA_SETTLE_SECONDS=3
 cleanup() { docker ps -aq --filter "name=^$C" | xargs -r docker rm -f >/dev/null 2>&1 || true; docker volume rm "$V" >/dev/null 2>&1 || true
-	docker rmi papaya-it:v1 papaya-it:v2 papaya-it:bad >/dev/null 2>&1 || true; rm -rf "$W"; }
+	docker rmi papaya-it:v1 papaya-it:v2 papaya-it:bad papaya-it:crash >/dev/null 2>&1 || true; rm -rf "$W"; }
 trap cleanup EXIT
 fail() { echo "FAIL: $*"; [ -f "$W/out" ] && sed 's/^/  | /' "$W/out"; docker ps -a --filter "name=^$C" --format '  {{.Names}} {{.Status}} {{.Image}}'; exit 1; }
 pass() { echo "ok - $*"; }
@@ -17,9 +17,10 @@ pass() { echo "ok - $*"; }
 # Images: the release's shape (entrypoint path, non-root USER papaya 10001 owning the state). v1 and v2 serve the
 # same address; on a first start (no marker yet) they first wait for a Tailscale sign-in, as a fresh install does.
 # "bad" rewrites the state (a one-way migration) and never becomes ready.
-for v in v1 v2 bad; do
+for v in v1 v2 bad crash; do
 	d="$W/img-$v"; mkdir -p "$d"
 	if [ $v = bad ]; then body='echo migrated-by-bad >/var/lib/papaya/marker; sleep 3600'
+	elif [ $v = crash ]; then body="printf 'Papaya is running\\n\\n    http://papaya-it.test.ts.net\\n'; sleep 1; exit 1"
 	else body="grep -q . /var/lib/papaya/marker 2>/dev/null || { printf 'To authenticate, visit:\\n\\n\\thttps://login.tailscale.com/a/it$v\\n'; sleep 3; echo $v >/var/lib/papaya/marker; }; echo seen-by-$v >>/var/lib/papaya/log; printf 'Papaya is running\\n\\n    http://papaya-it.test.ts.net\\n'; sleep 3600"; fi
 	printf '#!/bin/sh\n%s\n' "$body" >"$d/papaya"; chmod 755 "$d/papaya"
 	printf 'FROM alpine:3.20\nRUN adduser -D -u 10001 papaya && mkdir -p /var/lib/papaya && chown papaya /var/lib/papaya\nCOPY papaya /usr/local/bin/papaya\nUSER papaya\nENTRYPOINT ["/usr/local/bin/papaya"]\n' >"$d/Dockerfile"
@@ -56,8 +57,14 @@ grep -q "previous Papaya and its state are back" "$W/out" || fail "unexpected me
 ls "$W/backups"/papaya-state-*.tgz >/dev/null || fail "no state backup"
 [ "$(docker ps -aq --filter "name=^$C" | wc -l)" = 1 ] || fail "leftover containers after the rollback"
 [ "$(docker run --rm -v "$V:/s:ro" alpine:3.20 stat -c %u /s/marker)" = 10001 ] || fail "the restored state is not owned by papaya (10001)"
-for f in "$W/backups"/papaya-state-*.tgz; do [ "$(stat -c %u "$f")" = "$(id -u)" ] || fail "the backup is not owned by the person running the installer"; done
+for f in "$W/backups"/papaya-state-*.tgz; do [ "$(stat -c '%u %a' "$f")" = "$(id -u) 600" ] || fail "the backup is not private to the person running the installer"; done
+[ "$(stat -c %a "$W/backups")" = 700 ] || fail "the backup folder is not private"
 pass "real Docker: a never-ready upgrade that rewrote the state is rolled back, state restored, v1 serving"
+
+if inst crash; then fail "an upgrade that announced itself and then crashed succeeded"; fi
+grep -q "previous Papaya and its state are back" "$W/out" || fail "unexpected message for a crashing upgrade"
+[ "$(docker inspect -f '{{.Config.Image}} {{.State.Running}}' $C)" = "papaya-it:v1 true" ] || fail "v1 is not back after a crashing upgrade"
+pass "real Docker: a version that prints its address and then crashes is not ready; v1 is back"
 
 inst v2 || fail "upgrade to v2"
 [ "$(docker inspect -f '{{.Config.Image}} {{.State.Running}}' $C)" = "papaya-it:v2 true" ] || fail "v2 is not running"

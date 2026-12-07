@@ -44,7 +44,11 @@ EOF
 cat >"$W/bin/systemctl" <<'EOF'
 #!/bin/sh
 echo "systemctl $*" >>"$HOME/calls"
-case "$*" in *"show -p ExecStart"*)
+case "$*" in
+*"show -p LoadState"*) { [ -f "$HOME/.config/systemd/user/papaya.service" ] || [ -f "$HOME/fragment" ]; } && echo loaded || echo not-found ;;
+*"show -p FragmentPath"*) if [ -f "$HOME/fragment" ]; then cat "$HOME/fragment"; elif [ -f "$HOME/.config/systemd/user/papaya.service" ]; then echo "$HOME/.config/systemd/user/papaya.service"; fi ;;
+*daemon-reload*) [ -f "$HOME/fail-reload" ] && exit 1 ;;
+*"show -p ExecStart"*)
 	u="$HOME/.config/systemd/user/papaya.service"; o="$HOME/.config/systemd/user/papaya.service.d/override.conf"
 	f=$u; [ -f "$o" ] && f=$o
 	sed -n 's/^ExecStart=\(.*\)/{ path=\1 ; argv[]=\1 ; }/p' "$f" | tail -1 ;;
@@ -73,6 +77,16 @@ cat >"$W/bin/docker" <<'EOF'
 #!/bin/sh
 D="$HOME/docker"; mkdir -p "$D"
 echo "docker $*" >>"$HOME/calls"
+# ctrlc: an interrupt now. Signals the installer itself: the outermost ancestor running install.sh
+# (a $(...) subshell may sit in between). Once only.
+ctrlc() {
+	[ -f "$HOME/interrupted" ] && return 0; : >"$HOME/interrupted"
+	p=$PPID
+	while [ "$p" -gt 1 ] && ! tr '\0' ' ' </proc/$p/cmdline | grep -q 'install\.sh'; do p=$(awk '{print $4}' /proc/$p/stat); done
+	q=$(awk '{print $4}' /proc/$p/stat)
+	while [ "$q" -gt 1 ] && tr '\0' ' ' </proc/$q/cmdline | grep -q 'install\.sh'; do p=$q; q=$(awk '{print $4}' /proc/$q/stat); done
+	kill -TERM "$p"
+}
 dir() { for c in "$D"/*; do [ -d "$c" ] || continue; if [ "$(basename "$c")" = "$1" ] || [ "$(cat "$c/id" 2>/dev/null)" = "$1" ]; then echo "$c"; return; fi; done; return 1; }
 case $1 in
 	info | pull) exit 0 ;;
@@ -83,8 +97,13 @@ case $1 in
 		[ $# = 2 ] && { dir "$2" >/dev/null; exit; }
 		t=$3; c=$(dir "$4") || exit 1
 		case $t in
+			*"HostConfig.Binds"*) cat "$c/binds" 2>/dev/null || true ;;
+			*"HostConfig.Mounts"*) cat "$c/hcmounts" 2>/dev/null || true ;;
+			"{{.Name}}") echo "/$(basename "$c")" ;;
+			*StartedAt*) echo 2026-12-07T00:00:00Z ;;
+			"{{.RestartCount}}") cat "$c/restarts" 2>/dev/null || echo 0 ;;
 			*compose.project*) cat "$c/labels" 2>/dev/null || echo "<no value>" ;;
-			*SecurityOpt*) cat "$c/shape" 2>/dev/null || echo "bridge|{}|false|null|null|[]|null|null|false|null|||0|0" ;;
+			*SecurityOpt*) cat "$c/shape" 2>/dev/null || echo "bridge|{}|false|null|null|[]|null|null|false|null|||0|0|unless-stopped" ;;
 			*"json .Config.Entrypoint"*) cat "$c/cmd" 2>/dev/null || echo '["/usr/local/bin/papaya"]|null|papaya' ;;
 			"{{.Image}}") echo sha256:oldimage ;;
 			"{{.Id}}") cat "$c/id" ;;
@@ -96,13 +115,14 @@ case $1 in
 		esac ;;
 	stop) c=$(dir "$2") && echo false >"$c/running" ;;
 	start) c=$(dir "$2") && echo true >"$c/running" ;;
-	rename) c=$(dir "$2") && mv "$c" "$D/$3" ;;
+	rename) c=$(dir "$2") && mv "$c" "$D/$3"; [ -f "$HOME/interrupt-on-rename" ] && ctrlc; exit 0 ;;
 	rm) shift; [ "$1" = -f ] && shift; [ -f "$HOME/fail-rm" ] && exit 1; c=$(dir "$1") && rm -rf "$c"; exit 0 ;;
-	logs) c=$(dir "$2") || exit 1; [ "$(cat "$c/running")" = true ] && cat "$c/logs" 2>/dev/null; exit 0 ;;
+	logs) shift; [ "$1" = --since ] && shift 2; c=$(dir "$1") || exit 1; [ "$(cat "$c/running")" = true ] && cat "$c/logs" 2>/dev/null; exit 0 ;;
 	run)
 		case "$*" in
 			*" --rm "*czf*) [ -f "$HOME/fail-backup" ] && exit 1
-				for a; do case $a in *:/b) bk=${a%:/b} ;; /b/*) f=${a#/b/} ;; esac; done; echo backup >"$bk/$f"; echo "backup $f" >>"$HOME/state-ops"; exit 0 ;;
+				for a; do case $a in *:/b) bk=${a%:/b} ;; /b/*) f=${a#/b/} ;; esac; done; echo backup >"$bk/$f"; echo "backup $f" >>"$HOME/state-ops"
+				[ -f "$HOME/interrupt-on-backup" ] && ctrlc; exit 0 ;;
 			*" --rm "*"tar xzf"*) echo restore >>"$HOME/state-ops"; exit 0 ;;
 		esac
 		c="$D/papaya"; mkdir -p "$c"; id="new$$"; echo "$id" >"$c/id"; echo "$*" >"$c/args"; : >"$c/env"; : >"$c/mounts"
@@ -111,15 +131,7 @@ case $1 in
 		done
 		if [ -f "$HOME/fail-run" ]; then rm -rf "$c"; exit 125; fi
 		echo true >"$c/running"
-		# an interrupt (Ctrl-C) while the new version starts: signal the installer itself, the nearest
-		# ancestor running install.sh (a $(...) subshell may sit in between)
-		if [ -f "$HOME/interrupt-on-run" ]; then
-			p=$PPID
-			while [ "$p" -gt 1 ] && ! tr '\0' ' ' </proc/$p/cmdline | grep -q 'install\.sh'; do p=$(awk '{print $4}' /proc/$p/stat); done
-			q=$(awk '{print $4}' /proc/$p/stat)
-			while [ "$q" -gt 1 ] && tr '\0' ' ' </proc/$q/cmdline | grep -q 'install\.sh'; do p=$q; q=$(awk '{print $4}' /proc/$q/stat); done
-			kill -TERM "$p"
-		fi
+		[ -f "$HOME/interrupt-on-run" ] && ctrlc
 		if [ -f "$HOME/signin-only" ]; then printf 'To authenticate, visit:\n\n\thttps://login.tailscale.com/a/abc123\n' >"$c/logs"
 		elif [ -f "$HOME/never-ready" ]; then : >"$c/logs"
 		elif [ -f "$HOME/new-address" ]; then printf 'Papaya is running\n\n    %s\n' "$(cat "$HOME/new-address")" >"$c/logs"
@@ -246,7 +258,7 @@ newhome docker-compose; old_container; echo myproj >"$HOME/docker/papaya/labels"
 install_refuses; grep -q "Docker Compose" "$HOME/out" || fail "wrong refusal for compose"; untouched compose
 pass "Docker refuses a Compose-managed container"
 
-newhome docker-ports; old_container; echo 'default|{"8080/tcp":[{"HostIp":"","HostPort":"8080"}]}|false|null|null|[]|null|null|false|null|||0|0' >"$HOME/docker/papaya/shape"
+newhome docker-ports; old_container; echo 'default|{"8080/tcp":[{"HostIp":"","HostPort":"8080"}]}|false|null|null|[]|null|null|false|null|||0|0|unless-stopped' >"$HOME/docker/papaya/shape"
 install_refuses; untouched ports
 pass "Docker refuses a container with published ports"
 
@@ -261,7 +273,7 @@ grep -q PAPAYA_CHAT_MACHINES "$HOME/docker/papaya/env" || fail "restored contain
 [ "$(ls "$HOME/docker")" = papaya ] || fail "leftover containers after rollback"
 pass "Docker brings the old container back when the new one fails"
 
-newhome docker-hardened; old_container; echo 'bridge|{}|false|null|["ALL"]|[]|null|["no-new-privileges"]|true|null|||0|0' >"$HOME/docker/papaya/shape"
+newhome docker-hardened; old_container; echo 'bridge|{}|false|null|["ALL"]|[]|null|["no-new-privileges"]|true|null|||0|0|unless-stopped' >"$HOME/docker/papaya/shape"
 install_refuses; grep -q "set up differently" "$HOME/out" || fail "wrong refusal for a hardened container"; untouched hardened
 pass "Docker refuses a hardened container (security options, dropped capabilities, read-only root) before stopping it"
 
@@ -334,4 +346,48 @@ newhome docker-fresh-signin; touch "$HOME/signin-only"; install_ok
 grep -q 'https://login.tailscale.com/a/abc123' "$HOME/out" || fail "the sign-in link was not shown"
 [ "$(cat "$HOME/docker/papaya/running" 2>/dev/null)" = true ] || fail "the first install's container was removed while it waited for sign-in"
 pass "Docker first install shows the Tailscale sign-in link at once and keeps the container"
+newhome docker-interrupted-after-stop; old_container; touch "$HOME/interrupt-on-backup"
+install_refuses; grep -q "interrupted" "$HOME/out" || fail "no word about the interruption after stop"
+[ "$(cat "$HOME/docker/papaya/id")" = oldid ] && [ "$(cat "$HOME/docker/papaya/running")" = true ] || fail "old container not running after an interrupt after stop"
+grep -q restore "$HOME/state-ops" && fail "state restored though no new version ran"
+grep -q '^docker run -d' "$HOME/calls" && fail "a new version started after the interrupt"
+pass "Docker: interrupted after the old container stopped: it runs again, state untouched"
+
+newhome docker-interrupted-after-rename; old_container; touch "$HOME/interrupt-on-rename"
+install_refuses; grep -q "interrupted" "$HOME/out" || fail "no word about the interruption after rename"
+[ "$(ls "$HOME/docker")" = papaya ] && [ "$(cat "$HOME/docker/papaya/id")" = oldid ] && [ "$(cat "$HOME/docker/papaya/running")" = true ] || fail "old container not back under its name after an interrupt after rename"
+grep -q restore "$HOME/state-ops" && fail "state restored though no new version ran"
+pass "Docker: interrupted after the old container was set aside: it gets its name back and runs"
+
+newhome docker-old-restarts; old_container; echo 3 >"$HOME/docker/papaya/restarts"; touch "$HOME/never-ready"
+PAPAYA_READY_SECONDS=3 install_refuses; grep -q "are back and running" "$HOME/out" || fail "an old container with earlier restarts was judged not back"
+pass "Docker: the rollback judges the old container against its own restart count"
+
+newhome docker-no-address; old_container; : >"$HOME/docker/papaya/logs"
+install_refuses; grep -q "could not read the address" "$HOME/out" || fail "wrong refusal without the current address"; untouched no-address
+pass "Docker refuses to upgrade when it cannot read the address the current version serves"
+
+newhome docker-restart-policy; old_container; echo 'bridge|{}|false|null|null|[]|null|null|false|null|||0|0|no' >"$HOME/docker/papaya/shape"
+install_refuses; grep -q "set up differently" "$HOME/out" || fail "wrong refusal for another restart policy"; untouched restart-policy
+pass "Docker refuses a container with another restart policy"
+
+newhome docker-mount-options; old_container; echo '{"Type":"volume","Source":"papaya-data","Target":"/var/lib/papaya","VolumeOptions":{"NoCopy":true}}' >"$HOME/docker/papaya/hcmounts"
+install_refuses; grep -q "options this installer cannot carry over" "$HOME/out" || fail "wrong refusal for volume-nocopy"; untouched mount-options
+newhome docker-bind-z; old_container; echo '/srv/keys:/keys:ro,z' >"$HOME/docker/papaya/binds"
+install_refuses; grep -q "options this installer cannot carry over" "$HOME/out" || fail "wrong refusal for a :z bind"; untouched bind-z
+newhome docker-plain-mounts; old_container; echo '/srv/keys:/keys:ro' >"$HOME/docker/papaya/binds"
+echo '{"Type":"volume","Source":"papaya-data","Target":"/var/lib/papaya"}' >"$HOME/docker/papaya/hcmounts"; install_ok
+pass "Docker refuses mount options it would drop (volume-nocopy, :z), keeps plain mounts"
+
+newhome linux-unit-elsewhere; mkdir -p "$HOME/.local/bin"; echo old >"$HOME/.local/bin/papaya"; echo /etc/systemd/user/papaya.service >"$HOME/fragment"
+install_refuses --native; grep -q "defined in /etc/systemd/user/papaya.service" "$HOME/out" || fail "a unit defined elsewhere was not refused"
+[ -f "$HOME/.config/systemd/user/papaya.service" ] && fail "a shadowing unit was written"
+grep -q old "$HOME/.local/bin/papaya" || fail "the binary was replaced"
+pass "Linux refuses a papaya user service defined outside ~/.config/systemd/user"
+
+newhome linux-reload-fails; U="$HOME/.config/systemd/user/papaya.service"; mkdir -p "$(dirname "$U")" "$HOME/.local/bin"; echo old >"$HOME/.local/bin/papaya"
+printf '[Service]\nExecStart=%s/.local/bin/papaya\n' "$HOME" >"$U"; touch "$HOME/fail-reload"
+install_refuses --native; grep -q "daemon-reload failed" "$HOME/out" || fail "a failed daemon-reload was trusted"
+grep -q old "$HOME/.local/bin/papaya" || fail "the binary was replaced after a failed reload"
+pass "Linux stops when systemd cannot reload, before trusting its ExecStart"
 echo "all installer upgrade tests passed"
