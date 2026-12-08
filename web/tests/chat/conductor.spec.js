@@ -229,7 +229,7 @@ test('timeline renders voice origin pill on user messages and voice_call divider
 test.describe('phone', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
 
-  test('at 390 px: Conductor Talk + Hey Jarvis pills and ambient controls are >= 44 px and fit without overflow', async ({ page }) => {
+  test('at 390 px: the Conductor call is a round button in the dock, Hey Jarvis a switch in Settings; controls are >= 44 px and fit without overflow', async ({ page }) => {
     await installFakeWebRTC(page)
     await liveHub(page, { threads: [CONDUCTOR_THREAD, WORKER_THREAD] })
     await page.route('**/api/chat/voice/session', async (route) => {
@@ -238,12 +238,18 @@ test.describe('phone', () => {
     await page.route('**/api/chat/voice/call_p1', async (route) => route.fulfill({ status: 204 }))
 
     await page.goto('/')
-    const callPill = page.locator('.cond-pin .cond-call-pill')
-    const wakePill = page.locator('.cond-pin .cond-wake-pill')
+    // No card on top of the list: the Conductor's chat is an ordinary row.
+    await expect(page.locator('.cond-pin')).toHaveCount(0)
+    const callPill = page.locator('.ph-dock .ph-voice')
     await expect(callPill).toBeVisible()
-    await expect(wakePill).toBeVisible()
     expect((await callPill.boundingBox()).height).toBeGreaterThanOrEqual(43.5)
-    expect((await wakePill.boundingBox()).height).toBeGreaterThanOrEqual(43.5)
+    await page.locator('.ph-tab[aria-label="Settings"]').tap()
+    const wake = page.locator('.ph-wake-setting')
+    await expect(wake).toBeVisible()
+    await expect(wake).toHaveAttribute('aria-checked', 'false')
+    expect((await wake.boundingBox()).height).toBeGreaterThanOrEqual(43.5)
+    await expect(callPill).toBeVisible() // the call stays reachable from every tab
+    await page.locator('.ph-tab[aria-label="Chats"]').tap()
 
     await callPill.tap()
     const screen = page.locator('.call-screen')

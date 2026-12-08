@@ -20,7 +20,6 @@ import { buildNav, elapsed } from './navModel.js'
 import { useShell, useTick, useUnread, useConnectionPhase, STATUS_ICON, KIND, BASE_TITLE } from './PageSidebar.jsx'
 import { dragState, release, ACTION_W } from './swipeModel.js'
 import { openThemeSheet } from '../sheet/ThemeSheet.jsx'
-import { findConductor, voiceStateLabel } from '../conductor/conductor.js'
 import { PresenceIcon } from '../conductor/CallBar.jsx'
 
 const LONG_PRESS_MS = 500
@@ -406,10 +405,10 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
     document.title = nav.needsYou ? `(${nav.needsYou}) ${BASE_TITLE}` : BASE_TITLE
   }, [nav.needsYou])
   const shown = query ? model(query) : nav
-  const conductorThread = findConductor(shell.threads)
-  const regularRows = conductorThread ? shown.rows.filter((r) => r.id !== conductorThread.id) : shown.rows
-  const workingRows = conductorThread ? shown.working.filter((r) => r.id !== conductorThread.id) : shown.working
-  const showConductor = Boolean(conductor) && (!query || (conductorThread?.name || 'Conductor').toLowerCase().includes(query.trim().toLowerCase()))
+  // The Conductor's chat is a row like any other; its call lives in the
+  // dock (Alex: a card on top of the list "looks bad").
+  const regularRows = shown.rows
+  const workingRows = shown.working
   const terms = terminals()
   const settings = menu().filter((m) => !m.hidden)
   const [detached, setDetached] = useState([])
@@ -510,74 +509,6 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
       </header>
 
       <div class="ph-pane" data-pane="chats" hidden={tab !== 'chats'} onScroll={onScroll}>
-        {showConductor ? (
-          <div
-            class="cond-pin"
-            data-conductor="true"
-            data-selected={conductorThread && conductorThread.id === selected ? 'true' : undefined}
-            data-active={conductor.active ? 'true' : undefined}
-            data-listening={!conductor.active && conductor.wake?.on && conductor.wake.state === 'listening' ? 'true' : undefined}
-          >
-            <button
-              type="button"
-              class="cond-pin-open"
-              onClick={() => (conductorThread ? onOpen(conductorThread.id) : conductor.onOpen?.())}
-            >
-              <span
-                class="presence-dot"
-                data-state={
-                  conductor.active
-                    ? conductor.muted
-                      ? 'muted'
-                      : conductor.voiceState || 'listening'
-                    : conductor.wake?.on && conductor.wake.state === 'listening'
-                      ? 'standby'
-                      : 'idle'
-                }
-                aria-hidden="true"
-              />
-              <span class="cond-pin-meta">
-                <span class="cond-pin-title">{conductorThread?.name || 'Conductor'}</span>
-                <span class="cond-pin-sub">
-                  {conductor.active
-                    ? voiceStateLabel(conductor.voiceState || 'listening', conductor.muted, conductor.woken)
-                    : conductor.wake?.on && conductor.wake.state === 'listening'
-                      ? 'Listening for “Hey Jarvis”'
-                      : conductor.wake?.on && conductor.wake.state === 'loading'
-                        ? 'Starting “Hey Jarvis”…'
-                        : conductorThread
-                          ? machineName(conductorThread) || 'All sessions'
-                          : 'Runs all sessions'}
-                </span>
-              </span>
-            </button>
-            <div class="cond-pin-actions">
-              <button
-                type="button"
-                class="cond-call-pill"
-                data-active={conductor.active ? 'true' : undefined}
-                aria-label={conductor.active ? 'End voice session' : 'Talk to Conductor'}
-                onClick={() => (conductor.active ? conductor.onHangUp?.() : conductor.onCall?.())}
-              >
-                <PresenceIcon size={14} />
-                <span>{conductor.active ? 'Done' : 'Talk'}</span>
-              </button>
-              {conductor.wake ? (
-                <button
-                  type="button"
-                  class="cond-wake-pill"
-                  aria-pressed={conductor.wake.on ? 'true' : 'false'}
-                  data-state={conductor.wake.state}
-                  aria-label={conductor.wake.on ? 'Stop listening for Hey Jarvis' : 'Listen for Hey Jarvis'}
-                  onClick={() => conductor.wake.toggle()}
-                >
-                  <span class="cond-wake-dot" aria-hidden="true" />
-                  <span>{conductor.wake.state === 'loading' ? 'Starting…' : 'Hey Jarvis'}</span>
-                </button>
-              ) : null}
-            </div>
-          </div>
-        ) : null}
         {loading ? (
           <div class="ph-empty" role="status">
             <span class="ph-spinner" aria-hidden="true" />
@@ -680,6 +611,28 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
       </div>
 
       <div class="ph-pane" data-pane="settings" hidden={tab !== 'settings'}>
+        {conductor?.wake ? (
+          <ul class="ph-group">
+            <li>
+              <button
+                type="button"
+                class="ph-setting ph-wake-setting"
+                role="switch"
+                aria-checked={conductor.wake.on ? 'true' : 'false'}
+                data-state={conductor.wake.state}
+                onClick={() => conductor.wake.toggle()}
+              >
+                <span>
+                  “Hey Jarvis”
+                  <span class="ph-setting-sub">
+                    {conductor.wake.state === 'loading' ? 'Starting…' : conductor.wake.on ? 'Listening on this device' : 'Say it to call the Conductor'}
+                  </span>
+                </span>
+                <span class="ph-switch" aria-hidden="true" />
+              </button>
+            </li>
+          </ul>
+        ) : null}
         <ul class="ph-group">
           {settings.map((m) => (
             <li key={m.id}>
@@ -736,6 +689,19 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
             </button>
           ))}
         </nav>
+        {conductor ? (
+          <button
+            type="button"
+            class="ph-voice"
+            data-active={conductor.active ? 'true' : undefined}
+            data-listening={!conductor.active && conductor.wake?.on && conductor.wake.state === 'listening' ? 'true' : undefined}
+            data-alone={tab !== 'chats' ? 'true' : undefined}
+            aria-label={conductor.active ? 'End voice session' : 'Talk to Conductor'}
+            onClick={() => (conductor.active ? conductor.onHangUp?.() : conductor.onCall?.())}
+          >
+            <PresenceIcon size={22} />
+          </button>
+        ) : null}
         {tab === 'chats' ? (
           <button type="button" class="ph-compose" aria-label="New chat" onClick={onNew}>
             {Icon.compose}
