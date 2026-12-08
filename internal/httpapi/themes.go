@@ -579,27 +579,53 @@ func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
 	ch, cancel := s.events.subscribe(user)
 	defer cancel()
 	rc := http.NewResponseController(w)
-	h := w.Header()
-	h.Set("Content-Type", "text/event-stream")
-	h.Set("Cache-Control", "no-store")
-	h.Set("X-Accel-Buffering", "no")
-	w.WriteHeader(http.StatusOK)
-	fmt.Fprint(w, ": papaya events\n\n")
-	if err := rc.Flush(); err != nil {
-		return
-	}
 	// A browser that stops reading must not hold a write (or a shutdown)
-	// for long: every write has a deadline, and shutdown cuts a write in
-	// progress at once.
+	// for long: every write, the opening one too, has a deadline, and
+	// shutdown cuts a write in progress at once. The watcher is armed before
+	// any I/O and joined before the handler returns. Each write sets its
+	// deadline and only then checks for shutdown, so the watcher's "now"
+	// either comes after it (and cuts the write) or is seen by the check.
 	stop := make(chan struct{})
-	defer close(stop)
+	var watcher sync.WaitGroup
+	watcher.Add(1)
 	go func() {
+		defer watcher.Done()
 		select {
 		case <-s.events.done:
 			_ = rc.SetWriteDeadline(time.Now())
 		case <-stop:
 		}
 	}()
+	defer func() {
+		close(stop)
+		watcher.Wait()
+	}()
+	send := func(out string) bool {
+		_ = rc.SetWriteDeadline(time.Now().Add(eventWriteTimeout))
+		select {
+		case <-s.events.done:
+			return false
+		default:
+		}
+		if _, err := io.WriteString(w, out); err != nil {
+			return false
+		}
+		return rc.Flush() == nil
+	}
+	h := w.Header()
+	h.Set("Content-Type", "text/event-stream")
+	h.Set("Cache-Control", "no-store")
+	h.Set("X-Accel-Buffering", "no")
+	_ = rc.SetWriteDeadline(time.Now().Add(eventWriteTimeout))
+	select {
+	case <-s.events.done:
+		return
+	default:
+	}
+	w.WriteHeader(http.StatusOK)
+	if !send(": papaya events\n\n") {
+		return
+	}
 	ping := time.NewTicker(25 * time.Second)
 	defer ping.Stop()
 	for {
@@ -614,16 +640,7 @@ func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
 		case <-ping.C:
 			out = ": ping\n\n"
 		}
-		select {
-		case <-s.events.done:
-			return
-		default:
-		}
-		_ = rc.SetWriteDeadline(time.Now().Add(eventWriteTimeout))
-		if _, err := io.WriteString(w, out); err != nil {
-			return
-		}
-		if err := rc.Flush(); err != nil {
+		if !send(out) {
 			return
 		}
 	}

@@ -125,3 +125,30 @@ func TestEventStreamStalledWriterHasADeadline(t *testing.T) {
 		t.Fatal("a stalled write never timed out")
 	}
 }
+
+// The opening write of a stream stalls (the browser never reads): shutdown
+// still ends it at once.
+func TestEventStreamStalledOpeningWriteEndsOnShutdown(t *testing.T) {
+	old := eventWriteTimeout
+	eventWriteTimeout = time.Minute
+	t.Cleanup(func() { eventWriteTimeout = old })
+	s := &Server{events: newBroker()}
+	w := &stallWriter{h: http.Header{}, wake: make(chan struct{}, 1), writes: 1} // the first write stalls too
+	r := httptest.NewRequest("GET", "/api/events", nil)
+	r = r.WithContext(tsnode.WithUser(r.Context(), "alice@example.com"))
+	done := make(chan struct{})
+	go func() {
+		s.serveEvents(w, r)
+		close(done)
+	}()
+	for s.events.count("alice@example.com") == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond)
+	s.CloseEvents()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("a stalled opening write held the stream past shutdown")
+	}
+}

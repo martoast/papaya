@@ -588,13 +588,17 @@ type unreach struct {
 	until time.Time
 	last  time.Time
 	fails int
+	// okAt is when the host was last seen answering: a failure of an
+	// attempt that began before it (a slow scan that lost the race with a
+	// recovery) is ignored.
+	okAt time.Time
 }
 
 func (h *Hub) recentlyUnreachable(t Target, now time.Time) bool {
 	h.unreachMu.Lock()
 	defer h.unreachMu.Unlock()
 	u, ok := h.unreachable[t]
-	return ok && now.Before(u.until)
+	return ok && !u.until.IsZero() && now.Before(u.until)
 }
 
 // markReachable records a scan's result for t; began is when its attempt
@@ -604,12 +608,14 @@ func (h *Hub) markReachable(t Target, ok bool, began time.Time) {
 	h.unreachMu.Lock()
 	defer h.unreachMu.Unlock()
 	if ok {
-		delete(h.unreachable, t)
+		// The skip goes; the time it answered stays, to rule out older
+		// failures arriving late.
+		h.unreachable[t] = unreach{okAt: time.Now()}
 		return
 	}
 	u := h.unreachable[t]
-	if !began.After(u.last) {
-		return // counted already by a concurrent attempt
+	if !began.After(u.last) || !began.After(u.okAt) {
+		return // counted already by a concurrent attempt, or older than a recovery
 	}
 	u.last = time.Now()
 	u.fails++
@@ -671,6 +677,7 @@ func (h *Hub) Resumable(ctx context.Context, owner string, targets []Target) []R
 		go func(t Target) {
 			defer wg.Done()
 
+			parent := ctx
 			ctx, cancel := context.WithTimeout(ctx, workspaceListTimeout)
 			defer cancel()
 
@@ -681,7 +688,9 @@ func (h *Hub) Resumable(ctx context.Context, owner string, targets []Target) []R
 				// Only a dial that timed out on its own counts. A browser
 				// giving up on the request cancels ctx too, and that says
 				// nothing about the host.
-				if ctx.Err() == context.DeadlineExceeded {
+				// A deadline the request brought with it (parent done) is
+				// not this scan's timeout.
+				if ctx.Err() == context.DeadlineExceeded && parent.Err() == nil {
 					h.markReachable(t, false, began)
 				}
 				return

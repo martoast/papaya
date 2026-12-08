@@ -75,3 +75,22 @@ func TestUnreachableConcurrentFailuresCountOnce(t *testing.T) {
 		t.Fatal("one outage counted twice")
 	}
 }
+
+// A failed scan that began before the host was seen answering again (a
+// terminal reached it meanwhile) does not bring the skip back.
+func TestUnreachableOlderFailureAfterRecoveryIsIgnored(t *testing.T) {
+	h := &Hub{unreachable: map[Target]unreach{}}
+	t1 := Target{Host: "laptop", User: "alice"}
+	began := time.Now()
+	time.Sleep(time.Millisecond)
+	h.markReachable(t1, true, time.Now()) // recovery seen
+	h.markReachable(t1, false, began)     // the slow, older scan's failure
+	if h.recentlyUnreachable(t1, time.Now()) {
+		t.Fatal("an older failure hid a recovered host")
+	}
+	time.Sleep(time.Millisecond)
+	h.markReachable(t1, false, time.Now())
+	if !h.recentlyUnreachable(t1, time.Now()) {
+		t.Fatal("a newer failure is not counted")
+	}
+}
