@@ -2633,3 +2633,32 @@ body[data-nav='side'][data-main='chat'] #dock:has(#keypad[data-chat='true']) {
   align-items: center;
   gap: 0.375rem;
 }
+
+/* Lazy view recovery (failed/stale-rollout dynamic import). */
+.chat-phone-fallback {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.chat-phone-fallback > :last-child {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.chat-lazy-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 0.75rem;
+  padding: 0.5rem 0.75rem;
+  font-size: 13px;
+  color: var(--chat-text);
+  background: var(--chat-surface-2, rgba(255, 255, 255, 0.06));
+  border-bottom: 1px solid var(--chat-border);
+}
+.chat-lazy-error-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.75rem;
+}

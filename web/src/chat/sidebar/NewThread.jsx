@@ -12,22 +12,18 @@ import { useEffect, useMemo, useReducer, useRef, useState } from 'preact/hooks'
 import { createThread, lastMachine, lastModelSelection, machineChoices, rememberMachine, rememberModelSelection, requestBody } from './newThread.js'
 import { providerInstances } from '../composer/modelGroups.js'
 import { ModelPicker } from '../composer/ModelPicker.jsx'
+import { LazyErrorNotice, useLazyComponent } from '../lazyFallback.jsx'
+
+const defaultLoadImportSession = () => import('./ImportSession.jsx')
 
 // Load ImportSession lazily only when the user opens "Continue an existing session".
-function LazyImportSession(props) {
-  const [Comp, setComp] = useState(null)
-  useEffect(() => {
-    let live = true
-    import('./ImportSession.jsx')
-      .then((m) => {
-        if (live) setComp(() => m.ImportSession)
-      })
-      .catch(() => {})
-    return () => {
-      live = false
-    }
-  }, [])
-  return Comp ? <Comp {...props} /> : null
+// Surfaces Retry / Reload / Close if the chunk fails to load.
+export function LazyImportSession({ load = defaultLoadImportSession, ...props }) {
+  const { Component: Comp, failed } = useLazyComponent(load, (m) => m?.ImportSession)
+  if (failed) {
+    return <LazyErrorNotice message="Couldn't load session import." onClose={props.onBack ?? props.onClose ?? null} />
+  }
+  return Comp ? <Comp {...props} /> : <p class="chat-muted" role="status">Loading…</p>
 }
 
 export const fetchHosts = async () => {

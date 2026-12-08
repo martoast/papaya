@@ -16,7 +16,8 @@ import { ChatTab } from './tab.js'
 import { chatPage, prefetchThread } from './index.js'
 import * as threadCache from './threadCache.js'
 import { setForeground } from './foreground.js'
-import { NewThread, fetchAccounts, fetchHosts, seedAccountsHeld, startOn } from './sidebar/NewThread.jsx'
+import { NewThread, LazyImportSession, fetchAccounts, fetchHosts, seedAccountsHeld, startOn } from './sidebar/NewThread.jsx'
+import { LazyErrorNotice, openThemeSheetLazy } from './lazyFallback.jsx'
 import { agentChoices } from './sidebar/newThread.js'
 import { lastMachine, machineChoices } from './sidebar/newThread.js'
 import { tabIdFor, sessionFor, recallChatTabs, rememberChatTabs, recentThreads, recallSelected, rememberSelected, rememberThreadMachine, machineNameOf } from './liveState.js'
@@ -219,7 +220,7 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
     for (const [cx, cy] of [[7.5, 11.5], [10.5, 7.5], [15.5, 8.5]]) shape('circle', { cx: String(cx), cy: String(cy), r: '1' })
     look.append(icon)
     look.addEventListener('click', () => {
-      import('./sheet/ThemeSheet.jsx').then((m) => m.openThemeSheet()).catch(() => {})
+      openThemeSheetLazy(notice)
     })
     surface.append(look)
   }
@@ -445,76 +446,97 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
 
   // The page's sidebar; on a phone, the home screen (T3's phone app).
   // PhoneHome (~43 KB JS+CSS) is loaded lazily only when the viewport is narrow,
-  // keeping it completely off the desktop chat boot path.
+  // keeping it completely off the desktop chat boot path. If the chunk fails to
+  // load (e.g. mid-rollout), render PageSidebar as a usable fallback with a
+  // visible Retry / Reload banner so mobile navigation is never blank.
   const phoneQuery = globalThis.matchMedia?.('(max-width: 767px)') ?? null
   let phoneHomeComp = null
   let phoneHomeLoading = false
+  let phoneHomeFailed = false
+  const loadPhoneHome = () => {
+    if (phoneHomeLoading) return
+    phoneHomeLoading = true
+    import('./sidebar/PhoneHome.jsx')
+      .then((m) => {
+        if (!m?.PhoneHome) throw new Error('missing PhoneHome export')
+        phoneHomeComp = m.PhoneHome
+        phoneHomeLoading = false
+        phoneHomeFailed = false
+        renderSide()
+      })
+      .catch(() => {
+        phoneHomeLoading = false
+        phoneHomeFailed = true
+        renderSide()
+      })
+  }
   phoneQuery?.addEventListener?.('change', () => renderSide())
   function renderSide() {
     if (!side) return
     const phone = phoneQuery?.matches === true
+    if (phone && !phoneHomeComp && !phoneHomeFailed && !phoneHomeLoading) {
+      loadPhoneHome()
+    }
+    const sideProps = {
+      resumable,
+      storage,
+      onOpenTerminal: (id) => {
+        openTerminal(id)
+      },
+      store: page.store,
+      unread: page.unread,
+      getSelected: selected,
+      onOpen: openById,
+      onNew: () => newThread(),
+      terminals: () =>
+        tabs
+          .all()
+          .filter((t) => !t.kind)
+          .map((t) => ({ id: t.id, name: t.session.name || '', host: t.session.host || '', state: t.state || '', attention: !!t.attention })),
+      onCloseTerminal: (id) => closeTerminal?.(id),
+      machineName: (t) => machineNameOf(t, storage),
+      // Settings: the page's, then clearing this device's saved chats.
+      // On a phone, Appearance is the owner's theme, the same sheet as in a chat
+      // or a terminal (the owner: Settings only changed the chat in front).
+      menu: () =>
+        sideMenu().map((m) =>
+          m.id === 'themes'
+            ? {
+                ...m,
+                onSelect: () => (phoneQuery?.matches ? openThemeSheetLazy(notice) : m.onSelect()),
+              }
+            : m,
+        ),
+      onToggle: frame ? () => frame.toggle() : null,
+      connection: page.connection,
+      actions,
+      approval: () => socket.capabilities?.()?.approval ?? 'here',
+      conductor: {
+        active: voice.getState().active,
+        voiceState: voice.getState().state,
+        muted: voice.getState().muted,
+        woken: voice.getState().woken,
+        onOpen: openConductor,
+        onCall: () => callConductor(),
+        wake: { on: wake.isOn(), state: wake.state(), toggle: () => wake.toggle() },
+        onHangUp: () => voice.hangUp('you'),
+      },
+    }
     if (phone && !phoneHomeComp) {
-      if (!phoneHomeLoading) {
-        phoneHomeLoading = true
-        import('./sidebar/PhoneHome.jsx')
-          .then((m) => {
-            phoneHomeComp = m.PhoneHome
-            renderSide()
-          })
-          .catch(() => {
-            phoneHomeLoading = false
-          })
-      }
+      render(
+        h(
+          'div',
+          { class: 'chat-phone-fallback' },
+          phoneHomeFailed
+            ? h(LazyErrorNotice, { message: "Couldn't load the phone view." })
+            : null,
+          h(PageSidebar, sideProps),
+        ),
+        side,
+      )
       return
     }
-    render(
-      h(phone ? phoneHomeComp : PageSidebar, {
-        resumable,
-        storage,
-        onOpenTerminal: (id) => {
-          openTerminal(id)
-        },
-        store: page.store,
-        unread: page.unread,
-        getSelected: selected,
-        onOpen: openById,
-        onNew: () => newThread(),
-        terminals: () =>
-          tabs
-            .all()
-            .filter((t) => !t.kind)
-            .map((t) => ({ id: t.id, name: t.session.name || '', host: t.session.host || '', state: t.state || '', attention: !!t.attention })),
-        onCloseTerminal: (id) => closeTerminal?.(id),
-        machineName: (t) => machineNameOf(t, storage),
-        // Settings: the page's, then clearing this device's saved chats.
-        // On a phone, Appearance is the owner's theme, the same sheet as in a chat
-        // or a terminal (the owner: Settings only changed the chat in front).
-        menu: () =>
-          sideMenu().map((m) =>
-            m.id === 'themes'
-              ? {
-                  ...m,
-                  onSelect: () => (phoneQuery?.matches ? import('./sheet/ThemeSheet.jsx').then((x) => x.openThemeSheet()).catch(() => {}) : m.onSelect()),
-                }
-              : m,
-          ),
-        onToggle: frame ? () => frame.toggle() : null,
-        connection: page.connection,
-        actions,
-        approval: () => socket.capabilities?.()?.approval ?? 'here',
-        conductor: {
-          active: voice.getState().active,
-          voiceState: voice.getState().state,
-          muted: voice.getState().muted,
-          woken: voice.getState().woken,
-          onOpen: openConductor,
-          onCall: () => callConductor(),
-          wake: { on: wake.isOn(), state: wake.state(), toggle: () => wake.toggle() },
-          onHangUp: () => voice.hangUp('you'),
-        },
-      }),
-      side,
-    )
+    render(h(phone ? phoneHomeComp : PageSidebar, sideProps), side)
   }
   if (nav) {
     socket.watchCapabilities?.(() => renderSide())
@@ -655,7 +677,7 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
 
   /** Opens the "Move to chat" sheet for an existing terminal tab. */
   async function openImportSheet(term) {
-    const [accounts, { ImportSession }] = await Promise.all([fetchAccounts().catch(() => []), import('./sidebar/ImportSession.jsx')])
+    const accounts = await fetchAccounts().catch(() => [])
     return new Promise((resolve) => {
       const root = document.createElement('div')
       root.className = 'chat-new-overlay'
@@ -694,7 +716,7 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
       })
       overlays.appendChild(root)
       render(
-        h(ImportSession, {
+        h(LazyImportSession, {
           machines: (page.store.selectShell().machines ?? []).map((m) => ({ name: m.name })),
           initialMachine: term?.host || '',
           accounts,
