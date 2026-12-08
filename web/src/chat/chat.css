@@ -2230,6 +2230,40 @@ body[data-nav='side'][data-side='closed'] .side-edge:focus-visible {
   color: var(--nav-text);
   outline: none;
 }
+/* The Conductor's call and "Hey Jarvis", first in the footer, on a line of
+   their own above the page's controls. */
+.nav-voice {
+  display: flex;
+  gap: 4px;
+  width: 100%;
+  padding-bottom: 4px;
+  margin-bottom: 2px;
+  border-bottom: 1px solid var(--nav-rule, color-mix(in srgb, currentColor 10%, transparent));
+}
+.nav-call,
+.nav-wake {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.nav-call[data-active='true'] {
+  background: var(--color-accent, #ff9447);
+  color: var(--color-surface-0, #08090d);
+}
+.nav-wake-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.45;
+}
+.nav-wake[aria-pressed='true'] {
+  color: var(--nav-text);
+}
+.nav-wake[aria-pressed='true'] .nav-wake-dot {
+  background: var(--color-accent, #ff9447);
+  opacity: 1;
+}
 .nav-dot {
   position: absolute;
   top: 6px;

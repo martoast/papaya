@@ -89,13 +89,14 @@ test('ambient presence: orb states, live captions, activity line, mute, minimise
   })
 
   await page.goto('/')
-  const pin = page.locator('.cond-pin[data-conductor="true"]')
-  await expect(pin).toBeVisible()
-  await expect(pin).toContainText('Conductor')
-  await expect(pin.locator('.cond-wake-pill')).toBeVisible()
+  // No card on top of the list: the call and "Hey Jarvis" are in the footer.
+  await expect(page.locator('.cond-pin')).toHaveCount(0)
+  const voice = page.locator('.nav-foot .nav-voice')
+  await expect(voice).toBeVisible()
+  await expect(voice.locator('.nav-wake')).toBeVisible()
 
-  // Start ambient voice presence from the pinned Talk pill.
-  await pin.getByRole('button', { name: 'Talk to Conductor' }).click()
+  // Start ambient voice presence from the footer's Talk button.
+  await voice.getByRole('button', { name: 'Talk to Conductor' }).click()
   const screen = page.locator('.call-screen')
   await expect(screen).toBeVisible()
   await expect(screen.locator('.call-name')).toHaveText('Conductor')
@@ -169,7 +170,7 @@ test('403 needs_session on voice/session shows ConfirmStep inline in the error b
   })
 
   await page.goto('/')
-  await page.locator('.cond-pin').getByRole('button', { name: 'Talk to Conductor' }).click()
+  await page.locator('.nav-voice').getByRole('button', { name: 'Talk to Conductor' }).click()
   const errBar = page.locator('.cond-err-bar')
   await expect(errBar).toBeVisible()
   await expect(errBar).toContainText('enrolled device with an active session')
@@ -217,7 +218,7 @@ test('timeline renders voice origin pill on user messages and voice_call divider
   ])
 
   await page.goto('/')
-  await page.locator('.cond-pin .cond-pin-open').click()
+  await page.locator('.nav-card', { hasText: 'Conductor' }).first().click()
   await expect(page.locator('.chat-voice-pill')).toContainText('Voice')
   await expect(page.locator('.chat-voice-call')).toContainText('Voice call · 3m 12s')
   await expect(page.locator('.chat-handoff[data-rotation="true"]')).toContainText('Fresh context')
@@ -275,14 +276,14 @@ test('a revoked session ends with plain explanation; a clean idle end returns qu
   await page.goto('/')
 
   // Clean idle end: returns to sleep quietly with no error alert.
-  await page.locator('.cond-pin .cond-call-pill').click()
+  await page.locator('.nav-voice .nav-call').click()
   await expect(page.locator('.call-screen')).toBeVisible()
   for (const ws of hub.sockets) ws.send(JSON.stringify({ type: 'voice.state', threadId: 't_cond', callId: 'call_d1', state: 'ended', reason: 'idle' }))
   await expect(page.locator('.call-screen')).toHaveCount(0)
   await expect(page.locator('.cond-err-bar')).toHaveCount(0)
 
   // Revoked end: ends and explains plainly.
-  await page.locator('.cond-pin .cond-call-pill').click()
+  await page.locator('.nav-voice .nav-call').click()
   await expect(page.locator('.call-screen')).toBeVisible()
   for (const ws of hub.sockets) ws.send(JSON.stringify({ type: 'voice.state', threadId: 't_cond', callId: 'call_d2', state: 'ended', reason: 'revoked' }))
   await expect(page.locator('.call-screen')).toHaveCount(0)
@@ -292,8 +293,7 @@ test('a revoked session ends with plain explanation; a clean idle end returns qu
 test('wake-mode toggle shows visible listening feedback in sidebar and page standby strip, and turns off cleanly', async ({ page }) => {
   await liveHub(page, { threads: [CONDUCTOR_THREAD, WORKER_THREAD] })
   await page.goto('/')
-  const pin = page.locator('.cond-pin[data-conductor="true"]')
-  const wakeBtn = pin.locator('.cond-wake-pill')
+  const wakeBtn = page.locator('.nav-voice .nav-wake')
   await expect(wakeBtn).toBeVisible()
   await expect(wakeBtn).toHaveAttribute('aria-pressed', 'false')
   await expect(page.locator('.wake-strip')).toHaveCount(0)
@@ -305,8 +305,7 @@ test('wake-mode toggle shows visible listening feedback in sidebar and page stan
   await expect(strip).toBeVisible()
   await expect(strip).toHaveAttribute('data-state', 'listening', { timeout: 30_000 })
   await expect(strip).toContainText('Listening for “Hey Jarvis”')
-  await expect(pin).toHaveAttribute('data-listening', 'true')
-  await expect(pin.locator('.cond-pin-sub')).toContainText('Listening for “Hey Jarvis”')
+  await expect(wakeBtn).toHaveAttribute('data-state', 'listening')
 
   // Turning off via the standby strip clears both the strip and sidebar state.
   await strip.getByRole('button', { name: 'Stop listening for Hey Jarvis' }).click()

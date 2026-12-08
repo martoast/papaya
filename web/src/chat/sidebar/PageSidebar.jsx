@@ -13,7 +13,6 @@
 import { useEffect, useReducer, useRef, useState } from 'preact/hooks'
 import { buildNav, elapsed } from './navModel.js'
 import { RowActions } from './RowActions.jsx'
-import { findConductor, voiceStateLabel } from '../conductor/conductor.js'
 import { PresenceIcon } from '../conductor/CallBar.jsx'
 
 export function useShell(store) {
@@ -384,10 +383,10 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
     document.title = nav.needsYou ? `(${nav.needsYou}) ${BASE_TITLE}` : BASE_TITLE
   }, [nav.needsYou])
   const shown = query ? buildNav(shell, { deleting, isUnread: (t) => unread?.isUnread(t) ?? false, hasNew: (t) => unread?.hasNew(t) ?? false, attentionSeen: (t) => unread?.attentionSeen(t) ?? false, machineName, query, selected, connection: phase, approval: approval() || 'here', now }) : nav
-  const conductorThread = findConductor(shell.threads)
-  const regularRows = conductorThread ? shown.rows.filter((r) => r.id !== conductorThread.id) : shown.rows
-  const workingRows = conductorThread ? shown.working.filter((r) => r.id !== conductorThread.id) : shown.working
-  const showConductor = Boolean(conductor) && (!query || (conductorThread?.name || 'Conductor').toLowerCase().includes(query.trim().toLowerCase()))
+  // The Conductor's chat is a row like any other; its call and "Hey
+  // Jarvis" live in the footer (Alex: the card on top "doesn't look great").
+  const regularRows = shown.rows
+  const workingRows = shown.working
   const terms = terminals().filter((t) => !query || `${t.name} ${t.host}`.toLowerCase().includes(query.trim().toLowerCase()))
   const items = menu().filter((m) => !m.hidden)
   const empty = shell.seq !== null && !regularRows.length && !shown.working.length && !shown.settled.length && !terms.length
@@ -411,79 +410,6 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
         </button>
       </div>
       <div class="nav-scroll">
-        {showConductor ? (
-          <div
-            class="cond-pin"
-            data-conductor="true"
-            data-selected={conductorThread && conductorThread.id === selected ? 'true' : undefined}
-            data-active={conductor.active ? 'true' : undefined}
-            data-listening={!conductor.active && conductor.wake?.on && conductor.wake.state === 'listening' ? 'true' : undefined}
-          >
-            <button
-              type="button"
-              class="cond-pin-open"
-              onClick={() => (conductorThread ? onOpen(conductorThread.id) : conductor.onOpen?.())}
-            >
-              <span
-                class="presence-dot"
-                data-state={
-                  conductor.active
-                    ? conductor.muted
-                      ? 'muted'
-                      : conductor.voiceState || 'listening'
-                    : conductor.wake?.on && conductor.wake.state === 'listening'
-                      ? 'standby'
-                      : 'idle'
-                }
-                aria-hidden="true"
-              />
-              <span class="cond-pin-meta">
-                <span class="cond-pin-title">{conductorThread?.name || 'Conductor'}</span>
-                <span class="cond-pin-sub">
-                  {conductor.active
-                    ? voiceStateLabel(conductor.voiceState || 'listening', conductor.muted, conductor.woken)
-                    : conductor.wake?.on && conductor.wake.state === 'listening'
-                      ? 'Listening for “Hey Jarvis”'
-                      : conductor.wake?.on && conductor.wake.state === 'loading'
-                        ? 'Starting “Hey Jarvis”…'
-                        : conductorThread
-                          ? machineName(conductorThread) || 'All sessions'
-                          : 'Runs all sessions'}
-                </span>
-              </span>
-            </button>
-            <div class="cond-pin-actions">
-              <button
-                type="button"
-                class="cond-call-pill"
-                data-active={conductor.active ? 'true' : undefined}
-                aria-label={conductor.active ? 'End voice session' : 'Talk to Conductor'}
-                onClick={() => (conductor.active ? conductor.onHangUp?.() : conductor.onCall?.())}
-              >
-                <PresenceIcon size={13} />
-                <span>{conductor.active ? 'Done' : 'Talk'}</span>
-              </button>
-              {conductor.wake ? (
-                <button
-                  type="button"
-                  class="cond-wake-pill"
-                  aria-pressed={conductor.wake.on ? 'true' : 'false'}
-                  data-state={conductor.wake.state}
-                  title={
-                    conductor.wake.on
-                      ? 'Listening for "Hey Jarvis" on this device (nothing leaves it until you say it). Click to stop.'
-                      : 'Say "Hey Jarvis" to wake the Conductor: this device listens for the phrase locally.'
-                  }
-                  aria-label={conductor.wake.on ? 'Stop listening for Hey Jarvis' : 'Listen for Hey Jarvis'}
-                  onClick={() => conductor.wake.toggle()}
-                >
-                  <span class="cond-wake-dot" aria-hidden="true" />
-                  <span>{conductor.wake.state === 'loading' ? 'Starting…' : 'Hey Jarvis'}</span>
-                </button>
-              ) : null}
-            </div>
-          </div>
-        ) : null}
         {shell.seq === null && !regularRows.length ? <p class="nav-empty">Loading…</p> : null}
         {empty ? <p class="nav-empty">{query ? 'Nothing matches.' : 'No chats yet. Start one with the pen above.'}</p> : null}
         <ul class="nav-list">
@@ -536,6 +462,39 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
         </p>
       ) : null}
       <div class="nav-foot">
+        {conductor ? (
+          <div class="nav-voice">
+            <button
+              type="button"
+              class="nav-foot-btn nav-call"
+              data-active={conductor.active ? 'true' : undefined}
+              title={conductor.active ? 'End the call with the Conductor' : 'Talk to the Conductor'}
+              aria-label={conductor.active ? 'End voice session' : 'Talk to Conductor'}
+              onClick={() => (conductor.active ? conductor.onHangUp?.() : conductor.onCall?.())}
+            >
+              <PresenceIcon size={14} />
+              <span>{conductor.active ? 'End call' : 'Talk'}</span>
+            </button>
+            {conductor.wake ? (
+              <button
+                type="button"
+                class="nav-foot-btn nav-wake"
+                aria-pressed={conductor.wake.on ? 'true' : 'false'}
+                data-state={conductor.wake.state}
+                title={
+                  conductor.wake.on
+                    ? 'Listening for "Hey Jarvis" on this device (nothing leaves it until you say it). Click to stop.'
+                    : 'Say "Hey Jarvis" to wake the Conductor: this device listens for the phrase locally.'
+                }
+                aria-label={conductor.wake.on ? 'Stop listening for Hey Jarvis' : 'Listen for Hey Jarvis'}
+                onClick={() => conductor.wake.toggle()}
+              >
+                <span class="nav-wake-dot" aria-hidden="true" />
+                <span>{conductor.wake.state === 'loading' ? 'Starting…' : 'Hey Jarvis'}</span>
+              </button>
+            ) : null}
+          </div>
+        ) : null}
         {items.map((m) => (
           <button key={m.id} type="button" class="nav-foot-btn" data-menu={m.id} title={m.label} onClick={m.onSelect}>
             {m.label}
