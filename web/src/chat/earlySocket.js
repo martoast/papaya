@@ -106,6 +106,15 @@ export function preopenChatSocket({
       close()
       return
     }
+    let type = ''
+    try {
+      const parsed = JSON.parse(event.data)
+      type = parsed && typeof parsed.type === 'string' ? parsed.type : ''
+    } catch {
+      return
+    }
+    // Buffer only connection-level metadata before chat initialization; drop unsolicited notices/captions/snapshots.
+    if (type !== 'hello' && type !== 'providers' && type !== 'usage') return
     bufferedBytes += event.data.length
     if (maxBytes > 0 && bufferedBytes > maxBytes) {
       close()

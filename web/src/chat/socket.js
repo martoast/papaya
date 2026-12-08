@@ -400,8 +400,18 @@ export function createSocket({
 
   const adopted = early?.take?.() ?? null
   if (adopted) {
-    const isOpen = adopted.ws.readyState === 1
-    bind(adopted.ws, isOpen, isOpen ? adopted.buffered : null, true)
+    try {
+      const isOpen = adopted.ws.readyState === 1
+      bind(adopted.ws, isOpen, isOpen ? adopted.buffered : null, true)
+    } catch (err) {
+      try {
+        adopted.ws.close()
+      } catch {
+        // already closed
+      }
+      detach()
+      throw err
+    }
   } else {
     open()
   }

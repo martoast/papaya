@@ -123,6 +123,15 @@
               closeEarly()
               return
             }
+            var t
+            try {
+              var parsed = JSON.parse(ev.data)
+              t = parsed && typeof parsed.type === 'string' ? parsed.type : ''
+            } catch (e) {
+              return
+            }
+            // Buffer only connection-level metadata before chat initialization; drop unsolicited notices/captions/snapshots.
+            if (t !== 'hello' && t !== 'providers' && t !== 'usage') return
             bufferedBytes += ev.data.length
             if (bufferedBytes > EARLY_MAX_BYTES) {
               closeEarly()

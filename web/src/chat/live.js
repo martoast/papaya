@@ -58,7 +58,9 @@ function wakeThresholdParam() {
 export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), notice = () => {}, storage = globalThis.localStorage, surface = null, sideMenu = () => [], headerMenu = () => [], closeTerminal = null, terminals = null, openSetupTerminal = null, renameTerminal = null, newTerminal = null, resumable = null, earlySocket = null, caps = null }) {
   if (caps) seedAccountsHeld(caps)
   const socket = createSocket({ url: socketUrl(), early: earlySocket })
-  const page = chatPage(socket)
+  let page = null
+  try {
+  page = chatPage(socket)
   const voice = createVoiceClient({ socket })
   const frame = surface ? createFrame({ surface, storage }) : null
   const side = frame?.side ?? null
@@ -695,4 +697,9 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
   const threads = () => recentThreads(page.store.selectShell().threads)
 
   return { socket, store: page.store, connection: page.connection, voice, openThread, newThread, threads, adoptTerminal, clearCache: () => threadCache.clearAll() }
+  } catch (err) {
+    page?.connection?.dispose?.()
+    socket.close()
+    throw err
+  }
 }

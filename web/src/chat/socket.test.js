@@ -273,6 +273,10 @@ test('preopenChatSocket runs handshake+hello only, replays hello before sending 
   // Security invariant: no protected subscriptions are sent before chat-on + live hello.
   assert.deepEqual(raw.sent, [])
   raw.serverSend({ type: 'hello', capabilities: { models: ['opus'] } })
+  // Unsolicited notices/captions/snapshots arriving pre-adoption must be dropped, never buffered for replay.
+  raw.serverSend({ type: 'voice.caption', text: 'unsolicited caption' })
+  raw.serverSend({ type: 'conductor.notice', text: 'unsolicited notice' })
+  raw.serverSend({ type: 'thread.snapshot', threadId: 't_1', seq: 1 })
   raw.serverSend({ type: 'providers', providers: [{ id: 'claude' }] })
 
   const frames = []
