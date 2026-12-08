@@ -706,6 +706,7 @@ func (c *SSHClient) ProbeReadyOn(ctx context.Context, sshClient *ssh.Client, age
 	nonce := hex.EncodeToString(nonceBytes[:])
 	installOK := "PAPAYA_READY_INSTALL_OK_" + nonce
 	versionEnd := "PAPAYA_READY_VERSION_END_" + nonce
+	resolveStart := "PAPAYA_READY_RESOLVE_START_" + nonce
 
 	// Only invoke `resolve` in the same exec if `papaya-runner version` prints
 	// the exact canonical JSON for ExpectedVersion on a supported platform (no
@@ -731,6 +732,7 @@ func (c *SSHClient) ProbeReadyOn(ctx context.Context, sshClient *ssh.Client, age
 		"ver=$(" + c.runnerCmdPrefix() + " version 2>/dev/null) || exit 2\n" +
 		"printf '%s\\n%s\\n' \"$ver\" " + shellQuote(versionEnd) + "\n" +
 		versionGate +
+		"printf '%s\\n' " + shellQuote(resolveStart) + "\n" +
 		c.runnerCmdPrefix() + " resolve " + shellQuote(agentExe)
 
 	fctx, cancel := context.WithTimeout(ctx, readyTimeout)
@@ -748,14 +750,16 @@ func (c *SSHClient) ProbeReadyOn(ctx context.Context, sshClient *ssh.Client, age
 		return true, fmt.Errorf("papaya-runner cannot be installed there (%s); make that folder private to the account (owned by it, not writable by group or others)", why)
 	}
 
-	// installChecks passed. Accept the fast-path resolve only when the installed
-	// runner reported a valid version matching ExpectedVersion.
+	// installChecks passed. Accept the fast-path resolve only when version
+	// matched ExpectedVersion AND the version gate actually entered resolve.
 	rest := strings.TrimPrefix(outStr, installPrefix)
 	verSep := "\n" + versionEnd + "\n"
+	resolvePrefix := resolveStart + "\n"
 	if before, after, ok := strings.Cut(rest, verSep); ok {
 		var vr versionResp
-		if json.Unmarshal(bytes.TrimSpace([]byte(before)), &vr) == nil && vr.Version != "" &&
-			(c.cfg.ExpectedVersion == "" || vr.Version == c.cfg.ExpectedVersion) {
+		if c.cfg.ExpectedVersion != "" && strings.HasPrefix(after, resolvePrefix) &&
+			json.Unmarshal(bytes.TrimSpace([]byte(before)), &vr) == nil && vr.Version == c.cfg.ExpectedVersion {
+			resolveOut := strings.TrimPrefix(after, resolvePrefix)
 			if err != nil {
 				if fctxErr != nil {
 					return true, fmt.Errorf("runner: the agent check did not answer: %w", fctxErr)
@@ -769,8 +773,8 @@ func (c *SSHClient) ProbeReadyOn(ctx context.Context, sshClient *ssh.Client, age
 			var resp struct {
 				Path string `json:"path"`
 			}
-			if json.Unmarshal(bytes.TrimSpace([]byte(after)), &resp) != nil || resp.Path == "" {
-				return true, fmt.Errorf("runner: unexpected resolve output %q", strings.TrimSpace(after))
+			if json.Unmarshal(bytes.TrimSpace([]byte(resolveOut)), &resp) != nil || resp.Path == "" {
+				return true, fmt.Errorf("runner: unexpected resolve output %q", strings.TrimSpace(resolveOut))
 			}
 			return true, nil
 		}
