@@ -4,7 +4,10 @@ import { test, expect } from '@playwright/test'
 // arrives; controls follow it; a new hello replaces it; a new session needs a
 // new connection.
 
-const open = (page, name, extra = '') => page.goto(`/?chat-fixture=${name}&chat-realtime=0${extra}`)
+const open = async (page, name, extra = '') => {
+  await page.goto(`/?chat-fixture=${name}&chat-realtime=0${extra}`)
+  await page.waitForFunction(() => Boolean(window.papayaChatMock))
+}
 const mock = (page, fn, arg) => page.evaluate(fn, arg)
 const banner = (page) => page.locator('.chat-banner-request')
 const PILOT = { commandStatus: true, planMode: false, steer: false, queueEdit: false, attachments: false, approveHere: true, models: ['opus', 'sonnet', 'haiku'] }

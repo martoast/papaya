@@ -243,3 +243,40 @@ test('Confirm it is you with chat on: the page socket reconnects and its hello t
   expect(hub.sessions).toBe(1)
   expect(hub.helloCount).toBe(2)
 })
+
+test('warm chat-off and query-string guards: stale chat hint closes early socket with no subscribes, and query strings skip early boot', async ({ page }) => {
+  // Stale papaya.chat.mode='on' when hub now reports chat off: early socket closes cleanly, no globals leak.
+  const sentOnEarly = []
+  await page.routeWebSocket('**/ws/chat', (ws) => {
+    ws.onMessage((raw) => sentOnEarly.push(String(raw)))
+  })
+  await page.goto('/healthz')
+  await page.evaluate(() => {
+    localStorage.setItem('papaya.chat.mode', 'on')
+    localStorage.setItem('papaya.chat.selected.v1', 't_stale')
+  })
+  await page.goto('/')
+  await expect(page.locator('#tabbar')).toBeVisible()
+  await expect(page.locator('#side')).toHaveCount(0)
+  const leaked = await page.evaluate(() => ({
+    earlyWS: '__papayaEarlyWS' in window,
+    earlyCaps: '__papayaEarlyCaps' in window,
+    varH: 'h' in window,
+    varWs: 'ws' in window,
+    mode: localStorage.getItem('papaya.chat.mode'),
+  }))
+  expect(leaked).toEqual({ earlyWS: false, earlyCaps: false, varH: false, varWs: false, mode: 'off' })
+  expect(sentOnEarly).toEqual([])
+
+  // Query string load with papaya.chat.mode='on': neither boot.js nor initChat pre-opens /ws/chat.
+  let wsOpenedOnQuery = 0
+  await page.unrouteAll()
+  await page.routeWebSocket('**/ws/chat', () => {
+    wsOpenedOnQuery += 1
+  })
+  await page.goto('/healthz')
+  await page.evaluate(() => localStorage.setItem('papaya.chat.mode', 'on'))
+  await page.goto('/?probe=1')
+  await expect(page.locator('#tabbar')).toBeVisible()
+  expect(wsOpenedOnQuery).toBe(0)
+})

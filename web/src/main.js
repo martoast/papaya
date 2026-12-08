@@ -1150,102 +1150,110 @@ el('settings').addEventListener('click', () => openMachinesPanel())
 // chatReady resolves with {live}, or null when chat is off.
 async function initChat() {
   // boot.js already tagged dataset.chat='on' synchronously from the last load:
-  // overlap downloading the chat bundle AND opening /ws/chat (with pipelined
-  // shell + remembered thread subscriptions) with /api/capabilities instead of
-  // waiting serially; on terminal-only hubs, preload xterm in parallel instead.
-  const chatHint = document.documentElement.dataset.chat === 'on'
-  const livePreload = chatHint ? import('./chat/live.js').catch(() => null) : null
+  // on normal loads (!location.search), overlap downloading the chat bundle AND
+  // opening the /ws/chat handshake + hello with /api/capabilities; on
+  // terminal-only hubs, preload xterm in parallel instead.
+  const chatHint = document.documentElement.dataset.chat === 'on' && !location.search
   let earlySocket = null
   if (chatHint) {
-    let selectedThreadId = ''
-    try {
-      const v = localStorage.getItem('papaya.chat.selected.v1')
-      if (typeof v === 'string') selectedThreadId = v
-    } catch {
-      // private mode
-    }
     const wsUrl = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/chat`
-    earlySocket = preopenChatSocket({ url: wsUrl, selectedThreadId })
+    earlySocket = preopenChatSocket({ url: wsUrl })
   } else {
-    preloadTerminal().catch(() => {})
-  }
-
-  let caps
-  try {
-    caps = await bootCapabilities()
-  } catch {
-    earlySocket?.close()
-    // Papaya not reachable at launch: the plain page, which says so.
-    delete document.documentElement.dataset.chat
-    return null
-  }
-  // Remember the mode for the next launch's first paint (public/boot.js).
-  const chatOn = caps?.chat === true
-  try {
-    localStorage.setItem('papaya.chat.mode', chatOn ? 'on' : 'off')
-  } catch {
-    // no storage: every launch decides late, as before
-  }
-  if (!chatOn) {
-    earlySocket?.close()
-    delete document.documentElement.dataset.chat
-    preloadTerminal().catch(() => {})
-    return null
-  }
-  document.documentElement.dataset.chat = 'on'
-  const m = (await livePreload) || (await import('./chat/live.js'))
-  const linked = caps.linkedTerminal === true
-  // With chat on, the empty main area starts a chat (+ is New chat); work
-  // still running out there is listed under it as before.
-  document.querySelector('#empty-state .lg-empty-title')?.replaceChildren('Start a chat')
-  document.querySelector('#empty-state .lg-empty-sub')?.replaceChildren('Pick a machine and go. Your chats and terminals are in the sidebar.')
-  el('empty-new')?.setAttribute('aria-label', 'New chat')
-  const live = m.startChat({
-    tabs,
-    overlays: el('overlays'),
-    earlySocket,
-    adopt: (s, o) => adoptSession(s, o),
-    notice,
-    // The frame: the sidebar is the only navigation; the top bar's controls
-    // are offered by the sidebar's foot and the chat header's overflow.
-    surface: el('surface'),
-    sideMenu: () => sideMenu(),
-    headerMenu: () => headerMenu(),
-    closeTerminal: (id) => closeSession(id),
-    // The workspaces that outlived the page (a phone's Terminals tab).
-    resumable: {
-      list: () => api.listResumable(),
-      resume: (w) => resume(w),
-      resumeAll: async () => {
-        for (const w of await api.listResumable()) await resume(w)
-      },
-    },
-    newTerminal: () => newTerminal(),
-    renameTerminal: async (id, name) => {
-      await api.patchSession(id, { name })
-      tabs.updateName(id, name)
-      tabs.get(id)?.markUserNamed?.(name)
-    },
-    // A chat's own terminal only where the hub offers it
-    // (capabilities.linkedTerminal; absent is off): without it no control
-    // opens one, and none is restored as a chat's.
-    terminals: linked
-      ? {
-          open: (req) => api.createChatTerminal(req),
-          make: (session, callbacks) => new LazyTerminalTab(session, callbacks),
-          close: (session) => api.deleteSession(session.id),
-        }
-      : null,
-    // A machine not ready for chat: a plain terminal there, to set it up.
-    openSetupTerminal: async (host) => {
+    const stray = globalThis.__papayaEarlyWS
+    if (stray) {
       try {
-        adoptSession(await api.createSession({ host, cols: tabs.active?.term?.cols ?? 80, rows: tabs.active?.term?.rows ?? 24 }))
-      } catch (err) {
-        notice(err.message, 'error')
+        delete globalThis.__papayaEarlyWS
+      } catch {
+        globalThis.__papayaEarlyWS = null
       }
-    },
-  })
-  return { live, module: m, linked }
+      stray.close?.()
+    }
+    preloadTerminal().catch(() => {})
+  }
+  const livePreload = chatHint ? import('./chat/live.js').catch(() => null) : null
+
+  try {
+    let caps
+    try {
+      caps = await bootCapabilities()
+    } catch {
+      earlySocket?.close()
+      // Papaya not reachable at launch: the plain page, which says so.
+      delete document.documentElement.dataset.chat
+      return null
+    }
+    // Remember the mode for the next launch's first paint (public/boot.js).
+    const chatOn = caps?.chat === true
+    try {
+      localStorage.setItem('papaya.chat.mode', chatOn ? 'on' : 'off')
+    } catch {
+      // no storage: every launch decides late, as before
+    }
+    if (!chatOn) {
+      earlySocket?.close()
+      delete document.documentElement.dataset.chat
+      preloadTerminal().catch(() => {})
+      return null
+    }
+    document.documentElement.dataset.chat = 'on'
+    const m = (await livePreload) || (await import('./chat/live.js'))
+    const linked = caps.linkedTerminal === true
+    // With chat on, the empty main area starts a chat (+ is New chat); work
+    // still running out there is listed under it as before.
+    document.querySelector('#empty-state .lg-empty-title')?.replaceChildren('Start a chat')
+    document.querySelector('#empty-state .lg-empty-sub')?.replaceChildren('Pick a machine and go. Your chats and terminals are in the sidebar.')
+    el('empty-new')?.setAttribute('aria-label', 'New chat')
+    const live = m.startChat({
+      tabs,
+      overlays: el('overlays'),
+      earlySocket,
+      caps,
+      adopt: (s, o) => adoptSession(s, o),
+      notice,
+      // The frame: the sidebar is the only navigation; the top bar's controls
+      // are offered by the sidebar's foot and the chat header's overflow.
+      surface: el('surface'),
+      sideMenu: () => sideMenu(),
+      headerMenu: () => headerMenu(),
+      closeTerminal: (id) => closeSession(id),
+      // The workspaces that outlived the page (a phone's Terminals tab).
+      resumable: {
+        list: () => api.listResumable(),
+        resume: (w) => resume(w),
+        resumeAll: async () => {
+          for (const w of await api.listResumable()) await resume(w)
+        },
+      },
+      newTerminal: () => newTerminal(),
+      renameTerminal: async (id, name) => {
+        await api.patchSession(id, { name })
+        tabs.updateName(id, name)
+        tabs.get(id)?.markUserNamed?.(name)
+      },
+      // A chat's own terminal only where the hub offers it
+      // (capabilities.linkedTerminal; absent is off): without it no control
+      // opens one, and none is restored as a chat's.
+      terminals: linked
+        ? {
+            open: (req) => api.createChatTerminal(req),
+            make: (session, callbacks) => new LazyTerminalTab(session, callbacks),
+            close: (session) => api.deleteSession(session.id),
+          }
+        : null,
+      // A machine not ready for chat: a plain terminal there, to set it up.
+      openSetupTerminal: async (host) => {
+        try {
+          adoptSession(await api.createSession({ host, cols: tabs.active?.term?.cols ?? 80, rows: tabs.active?.term?.rows ?? 24 }))
+        } catch (err) {
+          notice(err.message, 'error')
+        }
+      },
+    })
+    return { live, module: m, linked }
+  } catch (err) {
+    earlySocket?.close()
+    throw err
+  }
 }
 const fixtureMode = __PAPAYA_CHAT_FIXTURES__ && new URLSearchParams(location.search).has('chat-fixture') // eslint-disable-line no-undef
 // The top bar's controls, with chat on: the same buttons do the work (they
@@ -1385,7 +1393,9 @@ el('themes-item').addEventListener('click', () => {
     }
   }
   document.addEventListener('visibilitychange', check)
-  window.addEventListener('pageshow', check)
+  window.addEventListener('pageshow', (e) => {
+    if (e.persisted) check()
+  })
   setInterval(check, 10 * 60 * 1000)
 }
 

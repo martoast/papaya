@@ -17,7 +17,7 @@ import { chatPage, prefetchThread } from './index.js'
 import { openThemeSheet } from './sheet/ThemeSheet.jsx'
 import * as threadCache from './threadCache.js'
 import { setForeground } from './foreground.js'
-import { NewThread, fetchAccounts, fetchHosts, startOn } from './sidebar/NewThread.jsx'
+import { NewThread, fetchAccounts, fetchHosts, seedAccountsHeld, startOn } from './sidebar/NewThread.jsx'
 import { ImportSession } from './sidebar/ImportSession.jsx'
 import { agentChoices } from './sidebar/newThread.js'
 import { lastMachine, machineChoices } from './sidebar/newThread.js'
@@ -55,16 +55,10 @@ function wakeThresholdParam() {
   return v >= 0.3 && v <= 0.99 ? v : undefined
 }
 
-export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), notice = () => {}, storage = globalThis.localStorage, surface = null, sideMenu = () => [], headerMenu = () => [], closeTerminal = null, terminals = null, openSetupTerminal = null, renameTerminal = null, newTerminal = null, resumable = null, earlySocket = null }) {
+export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), notice = () => {}, storage = globalThis.localStorage, surface = null, sideMenu = () => [], headerMenu = () => [], closeTerminal = null, terminals = null, openSetupTerminal = null, renameTerminal = null, newTerminal = null, resumable = null, earlySocket = null, caps = null }) {
+  if (caps) seedAccountsHeld(caps)
   const socket = createSocket({ url: socketUrl(), early: earlySocket })
   const page = chatPage(socket)
-  const wasSelectedEarly = recallSelected(storage)
-  // Pipeline the remembered chat's thread.subscribe in the very first WS
-  // opening burst alongside shell.subscribe, saving an entire round-trip on
-  // cold loads. If the thread was deleted or forbidden, thread.closed cleans up.
-  if (surface && wasSelectedEarly) {
-    prefetchThread(socket, wasSelectedEarly, 10_000)
-  }
   const voice = createVoiceClient({ socket })
   const frame = surface ? createFrame({ surface, storage }) : null
   const side = frame?.side ?? null

@@ -109,10 +109,9 @@ export function createSocket({
   const pending = new Map() // clientId -> { command, status, resolve, reject, timer }
   const threads = new Map() // threadId -> afterSeq (number | function | undefined)
   let shell = null // null: not subscribed; otherwise { afterSeq }
-  // Subscriptions already sent by an adopted pre-opened socket; consumed once
-  // when chatPage / prefetchThread register their normal subscriptions.
-  let preSentShell = false
-  let preSentThread = ''
+  // On an adopted early socket, wait until the buffered pre-subscription frames
+  // drain and live hello is processed before sending shell/thread subscriptions.
+  let awaitingHello = false
   let earlyQueue = null // FIFO queue while buffered frames from early socket drain
 
   const setState = (next) => {
@@ -198,14 +197,17 @@ export function createSocket({
       }
     }
     for (const fn of frameListeners) fn(frame)
+    if (frame.type === 'hello' && awaitingHello && !earlyQueue && state === 'open') {
+      awaitingHello = false
+      sendSubscriptions()
+    }
   }
 
   const detach = () => {
     if (!ws) return
     const old = ws
     ws = null
-    preSentShell = false
-    preSentThread = ''
+    awaitingHello = false
     earlyQueue = null
     old.onopen = old.onmessage = old.onclose = old.onerror = null
     old.close()
@@ -220,19 +222,31 @@ export function createSocket({
     setState('closed')
   }
 
-  const bind = (socket, alreadyOpen, buffered) => {
+  const bind = (socket, alreadyOpen, buffered, waitHello) => {
     ws = socket
+    awaitingHello = !!waitHello
     if (alreadyOpen) {
       setState('open')
-      if (buffered && buffered.length > 0) {
-        earlyQueue = buffered.slice()
+      if (waitHello || (buffered && buffered.length > 0)) {
+        earlyQueue = buffered ? buffered.slice() : []
         queueMicrotask(() => {
           if (ws !== socket || !earlyQueue) return
-          const q = earlyQueue
-          earlyQueue = null
-          for (const d of q) {
-            if (ws !== socket) break
+          let sawHello = false
+          while (ws === socket && earlyQueue && earlyQueue.length > 0) {
+            const d = earlyQueue.shift()
+            try {
+              const parsed = JSON.parse(d)
+              if (parsed?.type === 'hello') sawHello = true
+            } catch {
+              // ignored in receive()
+            }
             receive(d)
+          }
+          if (ws !== socket) return
+          earlyQueue = null
+          if (state === 'open' && awaitingHello && sawHello) {
+            awaitingHello = false
+            sendSubscriptions()
           }
         })
       }
@@ -242,7 +256,7 @@ export function createSocket({
     socket.onopen = () => {
       if (ws !== socket) return
       setState('open')
-      sendSubscriptions()
+      if (!awaitingHello) sendSubscriptions()
     }
     socket.onmessage = (event) => {
       if (ws !== socket) return
@@ -257,7 +271,7 @@ export function createSocket({
   }
 
   const open = () => {
-    bind(new WebSocketImpl(url), false, null)
+    bind(new WebSocketImpl(url), false, null, false)
   }
 
   const api = {
@@ -287,28 +301,19 @@ export function createSocket({
 
     subscribeThread(threadId, afterSeq) {
       threads.set(threadId, afterSeq)
-      if (state === 'open') {
-        if (preSentThread === threadId && !Number.isFinite(typeof afterSeq === 'function' ? afterSeq() : afterSeq)) {
-          preSentThread = ''
-          return
-        }
+      if (state === 'open' && !awaitingHello && !earlyQueue) {
         write({ type: 'thread.subscribe', threadId, ...cursor(afterSeq) })
       }
     },
 
     unsubscribeThread(threadId) {
-      if (preSentThread === threadId) preSentThread = ''
       if (!threads.delete(threadId)) return
-      if (state === 'open') write({ type: 'thread.unsubscribe', threadId })
+      if (state === 'open' && !awaitingHello && !earlyQueue) write({ type: 'thread.unsubscribe', threadId })
     },
 
     subscribeShell(afterSeq) {
       shell = { afterSeq }
-      if (state === 'open') {
-        if (preSentShell && !Number.isFinite(typeof afterSeq === 'function' ? afterSeq() : afterSeq)) {
-          preSentShell = false
-          return
-        }
+      if (state === 'open' && !awaitingHello && !earlyQueue) {
         write({ type: 'shell.subscribe', ...cursor(afterSeq) })
       }
     },
@@ -396,9 +401,7 @@ export function createSocket({
   const adopted = early?.take?.() ?? null
   if (adopted) {
     const isOpen = adopted.ws.readyState === 1
-    preSentShell = isOpen && adopted.sentShell
-    preSentThread = isOpen ? adopted.sentThread : ''
-    bind(adopted.ws, isOpen, isOpen ? adopted.buffered : null)
+    bind(adopted.ws, isOpen, isOpen ? adopted.buffered : null, true)
   } else {
     open()
   }

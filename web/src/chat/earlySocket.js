@@ -2,15 +2,33 @@
 // index.js finishes loading, or in main.js while the chat bundle downloads and
 // /api/capabilities resolves, only when chat was already confirmed on). Zero
 // dependencies so main.js stays tiny.
+//
+// Security invariant: only the WebSocket handshake + server hello run early.
+// No shell.subscribe or thread.subscribe is sent until the initialized chat
+// client confirms chat-on and processes hello. Buffered frames are bounded in
+// bytes and lifetime and wiped on take() or close().
+
+export const EARLY_TIMEOUT_MS = 10_000
+export const EARLY_MAX_BYTES = 262_144
 
 /**
- * Adopts an early socket started by public/boot.js (if any), or opens /ws/chat
- * immediately, sending shell.subscribe (and thread.subscribe for
- * selectedThreadId when set) as soon as the socket opens and buffering early
- * server frames until createSocket adopts the connection.
- * @param {{ url: string, selectedThreadId?: string, WebSocketImpl?: typeof WebSocket, win?: object }} o
+ * Adopts an early socket handle started by public/boot.js (if any), or opens
+ * /ws/chat immediately for handshake + hello only, buffering early server
+ * frames (bounded in bytes and lifetime) until createSocket adopts or closes
+ * the connection.
+ * @param {{ url: string, WebSocketImpl?: typeof WebSocket, win?: object,
+ *   timeoutMs?: number, maxBytes?: number, setTimeoutImpl?: typeof setTimeout,
+ *   clearTimeoutImpl?: typeof clearTimeout }} o
  */
-export function preopenChatSocket({ url, selectedThreadId = '', WebSocketImpl = globalThis.WebSocket, win = globalThis }) {
+export function preopenChatSocket({
+  url,
+  WebSocketImpl = globalThis.WebSocket,
+  win = globalThis,
+  timeoutMs = EARLY_TIMEOUT_MS,
+  maxBytes = EARLY_MAX_BYTES,
+  setTimeoutImpl = globalThis.setTimeout,
+  clearTimeoutImpl = globalThis.clearTimeout,
+}) {
   const boot = win && win.__papayaEarlyWS
   if (boot) {
     try {
@@ -18,7 +36,9 @@ export function preopenChatSocket({ url, selectedThreadId = '', WebSocketImpl = 
     } catch {
       win.__papayaEarlyWS = null
     }
-    return wrapHandle(boot)
+    if (typeof boot.take === 'function' && typeof boot.close === 'function') {
+      return boot
+    }
   }
   if (!WebSocketImpl) return null
   let ws
@@ -27,60 +47,79 @@ export function preopenChatSocket({ url, selectedThreadId = '', WebSocketImpl = 
   } catch {
     return null
   }
-  const h = { ws, buffered: [], sentShell: false, sentThread: '', closed: false, taken: false }
+  const buffered = []
+  let bufferedBytes = 0
+  let closed = false
+  let taken = false
+  let timer = null
 
-  ws.onopen = () => {
-    if (h.taken || h.closed) return
-    try {
-      ws.send(JSON.stringify({ type: 'shell.subscribe' }))
-      h.sentShell = true
-      if (selectedThreadId) {
-        ws.send(JSON.stringify({ type: 'thread.subscribe', threadId: selectedThreadId }))
-        h.sentThread = selectedThreadId
-      }
-    } catch {
-      // createSocket handles normal open/reconnect if send fails
+  const clearTimer = () => {
+    if (timer !== null) {
+      clearTimeoutImpl?.(timer)
+      timer = null
     }
   }
-  ws.onmessage = (event) => {
-    if (!h.taken && !h.closed) h.buffered.push(event.data)
-  }
-  ws.onclose = () => {
-    h.closed = true
-  }
-  ws.onerror = () => {}
 
-  return wrapHandle(h)
-}
+  const close = () => {
+    if (taken) return
+    taken = true
+    closed = true
+    clearTimer()
+    buffered.length = 0
+    bufferedBytes = 0
+    ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null
+    try {
+      ws.close()
+    } catch {
+      // already closed
+    }
+  }
 
-function wrapHandle(h) {
-  return {
-    /** Transfers ownership of the socket and buffered frames to createSocket. */
-    take() {
-      if (h.taken) return null
-      h.taken = true
-      h.ws.onopen = h.ws.onmessage = h.ws.onclose = h.ws.onerror = null
-      if (h.closed || h.ws.readyState >= 2) {
-        try {
-          h.ws.close()
-        } catch {
-          // already closed
-        }
-        return null
-      }
-      return { ws: h.ws, buffered: h.buffered, sentShell: h.sentShell, sentThread: h.sentThread }
-    },
-    /** Closes the speculative socket if chat turns out to be off. */
-    close() {
-      if (h.taken) return
-      h.taken = true
-      h.closed = true
-      h.ws.onopen = h.ws.onmessage = h.ws.onclose = h.ws.onerror = null
+  const take = () => {
+    if (taken) return null
+    taken = true
+    clearTimer()
+    ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null
+    if (closed || ws.readyState >= 2) {
+      buffered.length = 0
+      bufferedBytes = 0
       try {
-        h.ws.close()
+        ws.close()
       } catch {
         // already closed
       }
-    },
+      return null
+    }
+    const out = buffered.slice()
+    buffered.length = 0
+    bufferedBytes = 0
+    return { ws, buffered: out }
   }
+
+  if (timeoutMs > 0 && typeof setTimeoutImpl === 'function') {
+    timer = setTimeoutImpl(close, timeoutMs)
+  }
+
+  ws.onmessage = (event) => {
+    if (taken || closed) return
+    if (typeof event.data !== 'string') {
+      close()
+      return
+    }
+    bufferedBytes += event.data.length
+    if (maxBytes > 0 && bufferedBytes > maxBytes) {
+      close()
+      return
+    }
+    buffered.push(event.data)
+  }
+  ws.onclose = () => {
+    closed = true
+    buffered.length = 0
+    bufferedBytes = 0
+    clearTimer()
+  }
+  ws.onerror = () => {}
+
+  return { take, close }
 }
