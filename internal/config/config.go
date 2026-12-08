@@ -108,8 +108,9 @@ type Config struct {
 	// Defaults to runnerbin.DefaultDir ("/usr/local/share/papaya/runners").
 	RunnerBinDir string
 
-	// Chat turns on the chat interface for coding agents (PAPAYA_CHAT=1):
-	// its store under the state directory, its routes and its socket. Off,
+	// Chat turns on the chat interface for coding agents: its store under
+	// the state directory, its routes and its socket. On by default since
+	// 0.4.2 (Alex, 2026-12-07); PAPAYA_CHAT=0 switches it off, and then
 	// nothing of it exists: no route, no store, no file.
 	Chat bool
 	// ChatPilot is PAPAYA_CHAT_PILOT. Chat used to run only as the
@@ -255,7 +256,7 @@ func loadFrom(get func(string) string) (*Config, error) {
 	if c.Tmux, err = envBool(get, "PAPAYA_TMUX", false); err != nil {
 		bind(err)
 	}
-	if c.Chat, err = envBool(get, "PAPAYA_CHAT", false); err != nil {
+	if c.Chat, err = envBool(get, "PAPAYA_CHAT", true); err != nil {
 		bind(err)
 	}
 	c.ChatPilot = strings.TrimSpace(get("PAPAYA_CHAT_PILOT"))

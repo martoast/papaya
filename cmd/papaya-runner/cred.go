@@ -32,6 +32,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -300,7 +301,7 @@ type credServer struct {
 	path       string // the socket
 	ln         *net.UnixListener
 	store      *credStore
-	uid        int // the only peer uid answered
+	uid        atomic.Int64 // the only peer uid answered (a test changes it while serving)
 	clk        clock
 	reqTimeout time.Duration
 	sem        chan struct{}
@@ -325,11 +326,11 @@ func startCredServer(threadDir string, clk clock, reqTimeout time.Duration) (*cr
 		path:       path,
 		ln:         ln,
 		store:      &credStore{},
-		uid:        os.Geteuid(),
 		clk:        clk,
 		reqTimeout: reqTimeout,
 		sem:        make(chan struct{}, credMaxConns),
 	}
+	s.uid.Store(int64(os.Geteuid()))
 	s.wg.Add(1)
 	go s.acceptLoop()
 	return s, nil
@@ -373,7 +374,7 @@ func (s *credServer) serveConn(conn *net.UnixConn) {
 	_ = conn.SetDeadline(time.Now().Add(s.reqTimeout))
 
 	uid, err := peerUID(conn)
-	if err != nil || uid != s.uid {
+	if err != nil || int64(uid) != s.uid.Load() {
 		return
 	}
 

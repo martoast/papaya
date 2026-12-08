@@ -537,9 +537,9 @@ func TestCredServerPeerLimitAndTimeout(t *testing.T) {
 	require.True(t, srv.store.set([]byte("tok-"+credMarker), 0))
 
 	// A peer of another uid gets nothing at all.
-	srv.uid++
+	srv.uid.Add(1)
 	require.Empty(t, credAsk(t, srv.path, `{"v":1}`+"\n"))
-	srv.uid--
+	srv.uid.Add(-1)
 	require.Contains(t, credAsk(t, srv.path, `{"v":1}`+"\n"), credMarker)
 
 	// Eight connections may be open; the ninth is closed unanswered.

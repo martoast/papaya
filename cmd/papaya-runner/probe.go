@@ -224,12 +224,9 @@ func versionOf(exe string, timeout time.Duration) string {
 	return parseVersionOutput(string(out.buf))
 }
 
-// probeCodex starts `exe app-server`, asks it (codexExchange), and stops it:
-// stdin closed, a moment to leave, then its whole process group killed and
-// the child reaped. Exe is filled in by the caller.
-func probeCodex(exe string, timeout time.Duration) runner.ProbeResult {
-	return probeCodexWithCred(exe, timeout, probeCred{})
-}
+// probeCodexWithCred starts `exe app-server`, asks it (codexExchange), and
+// stops it: stdin closed, a moment to leave, then its whole process group
+// killed and the child reaped. Exe is filled in by the caller.
 
 func probeCodexWithCred(exe string, timeout time.Duration, cred probeCred) runner.ProbeResult {
 	unknown := func(format string, a ...any) runner.ProbeResult {

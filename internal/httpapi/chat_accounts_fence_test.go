@@ -63,7 +63,7 @@ func TestAccountWritesRecheckTheirCaller(t *testing.T) {
 			var in vault.Info
 			require.NoError(t, json.Unmarshal(body, &in))
 			held := newGateOnce()
-			release := held.releaseOnTestEnd(t)
+			var release func()
 			httpapi.SetBeforeAccountWrite(f.chat, held.pass)
 
 			for _, r := range []struct {

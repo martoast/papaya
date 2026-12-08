@@ -474,12 +474,17 @@ func TestRunnerBinDirDefaultAndOverride(t *testing.T) {
 	require.Equal(t, "/opt/custom/runners", cfg.RunnerBinDir)
 }
 
-func TestChatIsOffUnlessAskedFor(t *testing.T) {
+func TestChatIsOnUnlessSwitchedOff(t *testing.T) {
 	cfg, err := loadFrom(env(base()))
 	require.NoError(t, err)
-	require.False(t, cfg.Chat, "chat must be off by default")
+	require.True(t, cfg.Chat, "chat is on by default (0.4.2)")
 
 	e := base()
+	e["PAPAYA_CHAT"] = "0"
+	cfg, err = loadFrom(env(e))
+	require.NoError(t, err)
+	require.False(t, cfg.Chat, "PAPAYA_CHAT=0 switches it off")
+
 	e["PAPAYA_CHAT"] = "1"
 	cfg, err = loadFrom(env(e))
 	require.NoError(t, err, "team mode: chat needs no pilot setting")

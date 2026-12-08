@@ -25,10 +25,6 @@ import (
 	"github.com/martoast/papaya/internal/agent"
 )
 
-// voiceWatchEvery is how often a call looks at the agents and at what the
-// person has on screen (a variable for tests).
-var voiceWatchEvery = 5 * time.Second
-
 // voicePersona is added to the voice model's instructions.
 const voicePersona = `
 

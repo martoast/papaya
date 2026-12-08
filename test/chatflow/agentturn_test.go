@@ -18,7 +18,9 @@ import (
 // ones: a person's turn starts a background task and ends; the task
 // finishes; the agent runs a turn of its own, which asks for approval.
 
-// waitAgentTurn waits for the agent's own run and its pending request.
+// waitAgentTurn waits for the agent's own run and its pending request, and
+// for the run to show it waits (its event can arrive just after the
+// request's: slower under -race).
 func (e *env) waitAgentTurn(r *recorder) (agent.Run, agent.Request) {
 	e.t.Helper()
 	var run agent.Run
@@ -30,7 +32,7 @@ func (e *env) waitAgentTurn(r *recorder) (agent.Run, agent.Request) {
 			}
 		}
 		for _, rq := range v.reqs {
-			if run.ID != "" && rq.RunID == run.ID && rq.Status == agent.ReqPending {
+			if run.ID != "" && rq.RunID == run.ID && rq.Status == agent.ReqPending && run.Status == agent.RunWaiting {
 				req = rq
 				return true
 			}

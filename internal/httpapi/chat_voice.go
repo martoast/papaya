@@ -67,9 +67,18 @@ const (
 	voiceAnswerRunes = 560 // within the provider's bound on one append (voice.maxAppend)
 )
 
-// voiceTick is how often a call checks its own authority and idleness (a
-// variable for tests).
-var voiceTick = time.Second
+// voiceTick is how often a call checks its own authority and idleness, in
+// nanoseconds (atomic: a test sets it while an earlier call may still run).
+var voiceTick atomic.Int64
+
+// voiceWatchEvery is how often a call looks at the agents and at what the
+// person has on screen, in nanoseconds (atomic, as voiceTick).
+var voiceWatchEvery atomic.Int64
+
+func init() {
+	voiceTick.Store(int64(time.Second))
+	voiceWatchEvery.Store(int64(5 * time.Second))
+}
 
 // voiceInstructions are the voice model's standing instructions.
 const voiceInstructions = `You're the voice of the person's Papaya Conductor: the agent that runs their other coding agents (chats and terminal tabs) on their machines. Help them hear where their work stands and pass their requests to the Conductor. Speak in a calm, friendly tone and keep your replies brief: one to three short spoken sentences. No lists, markdown, code or long ids; say names as people say them.
@@ -616,7 +625,7 @@ func or(s, d string) string {
 
 func (s *Server) runVoice(vc *voiceCall) {
 	s.voiceState(vc, "listening", "", false)
-	tick := time.NewTicker(voiceTick)
+	tick := time.NewTicker(time.Duration(voiceTick.Load()))
 	defer tick.Stop()
 	lastRefresh, lastWatch := time.Now(), time.Time{}
 	reason := ""
@@ -691,7 +700,7 @@ loop:
 				s.markEnded(vc, "cap")
 				break loop
 			}
-			if time.Since(lastWatch) >= voiceWatchEvery {
+			if time.Since(lastWatch) >= time.Duration(voiceWatchEvery.Load()) {
 				lastWatch = time.Now()
 				s.voiceWatch(vc)
 			}

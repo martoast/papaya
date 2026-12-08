@@ -732,3 +732,4 @@ d3da7ee24978045a651bedd10a57c6a5edde3c86:internal/agent/claude/testdata/08-plan.
 d3da7ee24978045a651bedd10a57c6a5edde3c86:internal/agent/claude/testdata/08-plan.ndjson:generic-api-key:96
 d3da7ee24978045a651bedd10a57c6a5edde3c86:internal/agent/claude/testdata/08-plan.ndjson:generic-api-key:97
 d3da7ee24978045a651bedd10a57c6a5edde3c86:internal/agent/claude/testdata/08-plan.ndjson:generic-api-key:98
+9f81ba916071d8b24d3b4cf9aa7019cc227b9a8e:internal/voice/key_test.go:generic-api-key:16

@@ -41,7 +41,7 @@ func (c *Chat) HandleMCP(ctx context.Context, t agent.Thread, payload json.RawMe
 
 type offBackend struct{}
 
-var errPeersOff = errors.New("Papaya chat is not ready on this hub yet")
+var errPeersOff = errors.New("chat is not ready on this Papaya hub yet")
 
 func (offBackend) List(context.Context, agent.Thread) ([]peers.Agent, error) { return nil, errPeersOff }
 func (offBackend) Read(context.Context, agent.Thread, string, int) (string, error) {
@@ -214,7 +214,7 @@ func (b peerBackend) resolve(ctx context.Context, sc scope, name string) (target
 			names = append(names, c.label)
 		}
 		sort.Strings(names)
-		return target{}, fmt.Errorf("%q could mean %s; use the full name, or prefix chat: or tab:", name, strings.Join(names, ", "))
+		return target{}, fmt.Errorf("%q could mean %s; use the full name, or put chat: or tab: before it", name, strings.Join(names, ", "))
 	}
 	if len(exact) > 0 {
 		return pick(exact)

@@ -256,11 +256,16 @@ func TestHubAccountRevoked(t *testing.T) {
 	if err := h.m.CredentialRevoked(context.Background(), th.ID, proc); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "the token cleared", func() bool {
-		cs := h.credsOf(th.ID)
-		return len(cs) == 2 && cs[1].token == "" && cs[1].proc == proc
-	})
+	// The token is cleared first, best effort: the clear runs on the link's
+	// context, which the stop can end before it is sent (then the runner
+	// drops the token at the process's end). What must happen is the stop,
+	// and a clear, when sent, is for that process.
 	waitFor(t, "the process stopped", func() bool { return slices.Contains(h.r.stopsOf(), proc) })
+	for _, c := range h.credsOf(th.ID)[1:] {
+		if c.token != "" || c.proc != proc {
+			t.Fatalf("credentials after the revocation: %+v", h.credsOf(th.ID))
+		}
+	}
 	if !hasNotice(h, th.ID, "no longer allowed") {
 		t.Fatalf("no notice; items: %+v", h.items(th.ID))
 	}

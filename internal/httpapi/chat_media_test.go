@@ -230,7 +230,7 @@ func TestShareFile(t *testing.T) {
 	require.NoError(t, json.Unmarshal(ack.raw, &a))
 	f.waitRun(a.RunID, agent.RunCompleted)
 
-	text, isErr := f.shareCall(th, map[string]any{"path": "/home/dev/shots/login page.png", "caption": "The login page\nafter the fix‮"})
+	text, isErr := f.shareCall(th, map[string]any{"path": "/home/dev/shots/login page.png", "caption": "The login page\nafter the fix\u202e"})
 	require.Falsef(t, isErr, "%s", text)
 	require.Contains(t, text, `"name": "login page.png"`)
 	text, isErr = f.shareCall(th, map[string]any{"path": "/tmp/rec/run.mp4"})

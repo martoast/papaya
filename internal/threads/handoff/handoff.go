@@ -399,7 +399,7 @@ func defuse(s string) string {
 	lines := strings.Split(s, "\n")
 	for i, l := range lines {
 		if t := strings.TrimLeft(l, " \t"); strings.HasPrefix(t, "/") {
-			lines[i] = l[:len(l)-len(t)] + "/⁠" + t[1:]
+			lines[i] = l[:len(l)-len(t)] + "/\u2060" + t[1:]
 		}
 	}
 	return strings.Join(lines, "\n")

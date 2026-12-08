@@ -157,7 +157,7 @@ func TestSlashCommandsAreDefused(t *testing.T) {
 	if strings.Contains(r.Text, "\n/clear") || strings.Contains(r.Text, "  /model") {
 		t.Errorf("slash command survived:\n%q", r.Text)
 	}
-	if !strings.Contains(r.Text, "/⁠clear") || !strings.Contains(r.Text, "keep a/b") {
+	if !strings.Contains(r.Text, "/\u2060clear") || !strings.Contains(r.Text, "keep a/b") {
 		t.Errorf("defuse changed too much:\n%q", r.Text)
 	}
 }

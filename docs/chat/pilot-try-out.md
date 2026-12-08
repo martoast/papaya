@@ -278,7 +278,7 @@ What the hub does, and what the machine needs, as wired in `internal/chatwire`
 
 To disable chat while keeping terminals working:
 
-1. Set `PAPAYA_CHAT: "0"` (or remove `PAPAYA_CHAT`) in
+1. Set `PAPAYA_CHAT: "0"` (since 0.4.2 removing it is not enough: chat is on by default) in
    `deploy/docker-compose.chat-pilot.yml`.
 2. Recreate the container:
 
