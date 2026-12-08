@@ -707,16 +707,24 @@ func (c *SSHClient) ProbeReadyOn(ctx context.Context, sshClient *ssh.Client, age
 	installOK := "PAPAYA_READY_INSTALL_OK_" + nonce
 	versionEnd := "PAPAYA_READY_VERSION_END_" + nonce
 
-	// Only invoke `resolve` in the same exec if the installed runner's version
-	// output already matches ExpectedVersion (or reports a non-empty version
-	// when ExpectedVersion is empty); an outdated/malformed binary is never
-	// asked to run `resolve`. Go still parses and verifies both JSON outputs strictly.
+	// Only invoke `resolve` in the same exec if `papaya-runner version` prints
+	// the exact canonical JSON for ExpectedVersion on a supported platform (no
+	// substring wildcards, so malformed or conflicting version output never
+	// triggers `resolve`). When ExpectedVersion is unset, fail closed and let
+	// ReadyOn validate in Go before resolving.
 	var versionGate string
 	if c.cfg.ExpectedVersion != "" {
-		wantFrag := `"version":` + strconv.Quote(c.cfg.ExpectedVersion)
-		versionGate = "case \"$ver\" in *" + shellQuote(wantFrag) + "*) ;; *) exit 0 ;; esac\n"
+		exacts := make([]string, 0, 4)
+		for _, p := range [][2]string{{"amd64", "linux"}, {"arm64", "linux"}, {"amd64", "darwin"}, {"arm64", "darwin"}} {
+			raw, err := json.Marshal(map[string]string{"arch": p[0], "os": p[1], "version": c.cfg.ExpectedVersion})
+			if err != nil {
+				return true, fmt.Errorf("runner: encode expected version: %w", err)
+			}
+			exacts = append(exacts, shellQuote(string(raw)))
+		}
+		versionGate = "case \"$ver\" in " + strings.Join(exacts, "|") + ") ;; *) exit 0 ;; esac\n"
 	} else {
-		versionGate = "case \"$ver\" in *'\"version\":\"'?*'\"'*) ;; *) exit 0 ;; esac\n"
+		versionGate = "exit 0\n"
 	}
 	fastCmd := installChecks(remotePathExpr(c.cfg.RemoteBinPath)) +
 		"printf '%s\\n' " + shellQuote(installOK) + "\n" +

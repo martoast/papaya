@@ -179,22 +179,33 @@ func TestInstallLocationAndReadiness(t *testing.T) {
 		require.ErrorContains(t, c.ReadyOn(ctx, conn(), agentName), bin+" is not a regular file")
 	})
 
-	t.Run("outdated runner does not invoke resolve during ProbeReadyOn", func(t *testing.T) {
-		home := homeDir(t)
-		t.Setenv("HOME", home)
-		binDir := filepath.Join(home, ".local", "share", "papaya", "bin")
-		require.NoError(t, os.MkdirAll(binDir, 0o700))
-		marker := filepath.Join(home, "resolve-called")
-		fakeRunner := "#!/bin/sh\nif [ \"$1\" = \"version\" ]; then printf '{\"version\":\"0.0.1\"}\\n'; exit 0; fi\ntouch " + marker + "\nexit 1\n"
-		require.NoError(t, os.WriteFile(filepath.Join(binDir, "papaya-runner"), []byte(fakeRunner), 0o700))
-		installAgent(home)
-		c := newClient()
-		ready, err := c.ProbeReadyOn(ctx, conn(), agentName)
-		require.NoError(t, err)
-		require.False(t, ready, "outdated runner must report not ready")
-		_, statErr := os.Stat(marker)
-		require.True(t, os.IsNotExist(statErr), "ProbeReadyOn must not invoke resolve on an outdated runner")
-		// ReadyOn upgrades the outdated binary and resolves fresh.
-		require.NoError(t, c.ReadyOn(ctx, conn(), agentName))
+	t.Run("outdated or conflicting runner version does not invoke resolve during ProbeReadyOn", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			out  string
+		}{
+			{name: "outdated", out: `{"arch":"amd64","os":"linux","version":"0.0.1"}`},
+			{name: "conflicting duplicate key", out: `{"arch":"amd64","os":"linux","version":"0.1.0","version":"0.0.1"}`},
+			{name: "malformed prefix", out: `noise {"version":"0.1.0"}`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				home := homeDir(t)
+				t.Setenv("HOME", home)
+				binDir := filepath.Join(home, ".local", "share", "papaya", "bin")
+				require.NoError(t, os.MkdirAll(binDir, 0o700))
+				marker := filepath.Join(home, "resolve-called")
+				fakeRunner := "#!/bin/sh\nif [ \"$1\" = \"version\" ]; then printf '%s\\n' '" + tc.out + "'; exit 0; fi\ntouch " + marker + "\nexit 1\n"
+				require.NoError(t, os.WriteFile(filepath.Join(binDir, "papaya-runner"), []byte(fakeRunner), 0o700))
+				installAgent(home)
+				c := newClient()
+				ready, err := c.ProbeReadyOn(ctx, conn(), agentName)
+				require.NoError(t, err)
+				require.False(t, ready, "non-matching runner must report not ready")
+				_, statErr := os.Stat(marker)
+				require.True(t, os.IsNotExist(statErr), "ProbeReadyOn must not invoke resolve for %s version output", tc.name)
+				// ReadyOn upgrades the binary and resolves fresh.
+				require.NoError(t, c.ReadyOn(ctx, conn(), agentName))
+			})
+		}
 	})
 }
