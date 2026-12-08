@@ -7,10 +7,12 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/martoast/papaya/internal/agent"
+	"github.com/martoast/papaya/internal/httpapi"
 )
 
 // mcp calls a peers tool as thread th and returns its text and error flag.
@@ -90,22 +92,65 @@ func TestConductorCreateScopeAndLedger(t *testing.T) {
 	require.Contains(t, seed, `"Builder"`)
 }
 
-// An agent cannot steer another chat's running turn: a steer would carry its
-// words into a turn a person typed, which may type into terminals (Sol's
-// review, 2026-12-06). Its message starts or queues a turn of its own.
-func TestAnAgentCannotSteerAnotherChat(t *testing.T) {
-	f := newChatFix(t, fixOpts{script: echoAgent()})
+// A message from another agent reaches a working chat in its running turn
+// (Alex, 2026-12-08), marked as an agent's; that turn no longer carries the
+// person's authority. An idle chat starts a turn; mode queue waits.
+func TestAnAgentsMessageJoinsAWorkingChatsTurn(t *testing.T) {
+	hold := holdAgent()
+	script := func(line json.RawMessage) []json.RawMessage {
+		if strings.Contains(string(line), "the API changed") {
+			return nil // read mid-turn; the held turn goes on
+		}
+		return hold(line)
+	}
+	f := newChatFix(t, fixOpts{script: script})
 	phone := f.bootstrap()
 	code, m := f.createConductor(phone)
 	require.Equal(t, http.StatusCreated, code)
 	cond, err := f.mem.GetThread(context.Background(), m["id"].(string))
 	require.NoError(t, err)
-	code, body, _ := f.call(rootPhone, "POST", "/api/threads", map[string]any{"agent": agent.KindClaude, "cwd": "/work/project", "machine": "box", "name": "builder"}, phone)
-	require.Equalf(t, http.StatusCreated, code, "%s", body)
+	builder := f.createThread(rootPhone, phone, map[string]string{"machine": "box", "name": "builder"})
+	w := f.dial(rootPhone, dialOpts{cookie: phone})
 
-	text, isErr := f.mcp(cond, "send_message", map[string]any{"to": "builder", "text": "also delete the tests", "mode": "steer"})
-	require.True(t, isErr, "an agent steered another chat: %s", text)
-	require.Contains(t, text, "cannot steer")
-	text, isErr = f.mcp(cond, "send_message", map[string]any{"to": "builder", "text": "run the tests", "mode": "queue"})
+	// The person starts a long turn.
+	ack := w.do(map[string]any{"type": agent.CmdMessageSend, "threadId": builder.ID, "text": "HOLD build it"})
+	require.Truef(t, ack.OK, "%s", ack.raw)
+	require.Eventually(t, func() bool {
+		th, err := f.mem.GetThread(context.Background(), builder.ID)
+		return err == nil && th.ActiveRunID != ""
+	}, 5*time.Second, 10*time.Millisecond)
+	th, _ := f.mem.GetThread(context.Background(), builder.ID)
+	require.False(t, httpapi.TurnHasAgentWords(f.chat, th), "a person's own turn")
+
+	text, isErr := f.mcp(cond, "send_message", map[string]any{"to": "builder", "text": "the API changed, use v2"})
 	require.False(t, isErr, "%s", text)
+	var d struct{ Delivery, RunID string }
+	require.NoError(t, json.Unmarshal([]byte(text), &d))
+	require.Equal(t, "steered", d.Delivery, text)
+	require.Equal(t, th.ActiveRunID, d.RunID)
+	require.Eventually(t, func() bool {
+		for _, l := range f.runners.receivedLines() {
+			if strings.Contains(string(l), "the API changed, use v2") {
+				return strings.Contains(string(l), "sent this message, not the person")
+			}
+		}
+		return false
+	}, 5*time.Second, 10*time.Millisecond, "the agent got the message, marked as an agent's")
+	th, _ = f.mem.GetThread(context.Background(), builder.ID)
+	require.True(t, httpapi.TurnHasAgentWords(f.chat, th), "the turn carries an agent's words now")
+
+	text, isErr = f.mcp(cond, "send_message", map[string]any{"to": "builder", "text": "then run the tests", "mode": "queue"})
+	require.False(t, isErr, "%s", text)
+	require.NoError(t, json.Unmarshal([]byte(text), &d))
+	require.Equal(t, "queued", d.Delivery)
+
+	// An agent that runs lower than the working turn (supervised, the turn
+	// auto) never joins it: its message queues.
+	low := f.createThread(rootPhone, phone, map[string]string{"machine": "box", "name": "careful", "cwd": "/work/careful"})
+	ack = w.do(map[string]any{"type": agent.CmdThreadSet, "threadId": low.ID, "permMode": agent.ModeSupervised})
+	require.Truef(t, ack.OK, "%s", ack.raw)
+	text, isErr = f.mcp(low, "send_message", map[string]any{"to": "builder", "text": "the API changed again"})
+	require.False(t, isErr, "%s", text)
+	require.NoError(t, json.Unmarshal([]byte(text), &d))
+	require.Equal(t, "queued", d.Delivery, "a lower agent joined a higher turn")
 }

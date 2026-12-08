@@ -36,7 +36,9 @@ Tab names are case-insensitive and a unique prefix works ("front" → frontend).
 
 Papaya chats (Claude, Codex or Gemini) are reachable the same way: `--list`
 shows them after the tabs (`chat@<machine>` and the model), `papaya-say <chat>
-"…"` starts a turn in that chat (or queues it behind the running one), and
+"…"` starts a turn in that chat, or, if it is working, reaches it in its
+running turn so it reads it now (queued only when that turn runs with more
+permission than you have), and
 `--peek <chat>` shows its last messages. When a chat and a tab share a name,
 write `chat:<name>` or `tab:<name>`. The chat shows your message as coming from
 you, not from its person, and is told to answer you with its tools.

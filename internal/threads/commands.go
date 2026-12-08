@@ -476,11 +476,21 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 	}
 	active := b.t.ActiveRunID
 	ack := agent.Ack{OK: true}
+	steer := cmd.Mode == agent.SendSteer
+	if steer && fromAgent && active != "" {
+		// An agent's message joins a running turn only when that turn runs
+		// no higher than the agent itself may (it never lends itself more
+		// authority); otherwise it queues, as before (Alex, 2026-12-08:
+		// messages from the team must reach a working agent).
+		if r, ok := b.runs[active]; !ok || agent.ModeRank(effectiveMode(b.t.PermMode, r)) > agent.ModeRank(sm) {
+			steer = false
+		}
+	}
 	switch {
 	// A retired process gets nothing more: a steer for it becomes the next run.
-	case active != "" && cmd.Mode == agent.SendSteer && !a.retiredRunning() && len(cmd.Attachments) > 0:
+	case active != "" && steer && !a.retiredRunning() && len(cmd.Attachments) > 0:
 		return nack(cmd, CodeInvalid, "attachments cannot be sent into a running turn yet; send the message without steering to queue it")
-	case active != "" && cmd.Mode == agent.SendSteer && !a.retiredRunning():
+	case active != "" && steer && !a.retiredRunning():
 		msgID := a.m.cfg.NewID("m")
 		payload, err := marshal(agent.UserMessage{Text: cmd.Text, Intent: agent.IntentSteer, Steer: agent.SteerPending, Sender: sender})
 		if err != nil {
@@ -491,8 +501,13 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 			Status: agent.ItemPending, Payload: payload, StartedAt: b.now, UpdatedAt: b.now,
 		}
 		b.putItem(it)
+		text := cmd.Text
+		if fromAgent {
+			// The agent reads who sent it, as for a turn of its own.
+			text = agentSenderNote(sender) + "\n\n" + text
+		}
 		err = b.write(kindSteer, "", func() error {
-			return a.sess.Steer(agent.TurnInput{RunID: active, MessageID: msgID, Text: cmd.Text})
+			return a.sess.Steer(agent.TurnInput{RunID: active, MessageID: msgID, Text: text})
 		})
 		if err != nil {
 			return nack(cmd, CodeInvalid, err.Error())

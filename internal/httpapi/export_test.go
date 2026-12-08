@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"time"
 
 	"github.com/martoast/papaya/internal/agent"
@@ -145,3 +146,8 @@ func SetVoiceTiming(tick, watch time.Duration) {
 // BackedOff reports whether host's last identification failed and its
 // backoff has not run out.
 func BackedOff(c *Chat, host string) bool { return c.waitingRetry(normHost(host)) }
+
+// TurnHasAgentWords is peerBackend.turnHasAgentWords for th.
+func TurnHasAgentWords(c *Chat, th agent.Thread) bool {
+	return peerBackend{s: c.srv.Load()}.turnHasAgentWords(context.Background(), th)
+}

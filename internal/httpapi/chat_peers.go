@@ -403,12 +403,11 @@ func conductorMayStartFor(me agent.Thread, getRun func(id string) (agent.Run, er
 // an agent's report or a notice): it proposes one and the person says yes.
 var errConductorAsk = errors.New("the Conductor starts a new chat only in a turn the person started: propose it (machine, agent, model, what it is for) and ask them")
 
-var errAgentNoSteer = errors.New("an agent cannot steer another chat's running turn; send with mode auto or queue, and it runs as its own turn")
-
 // tabTypingBlocked reports whether me's current turn may not type into a
 // terminal tab. When the turn cannot be read it says blocked (fail closed).
 func (b peerBackend) tabTypingBlocked(ctx context.Context, me agent.Thread) bool {
-	return tabTypingBlockedFor(me, func(id string) (agent.Run, error) { return b.s.chat.opts.Store.GetRun(ctx, id) })
+	return tabTypingBlockedFor(me, func(id string) (agent.Run, error) { return b.s.chat.opts.Store.GetRun(ctx, id) }) ||
+		b.turnHasAgentWords(ctx, me)
 }
 
 func tabTypingBlockedFor(me agent.Thread, getRun func(id string) (agent.Run, error)) bool {
@@ -417,6 +416,51 @@ func tabTypingBlockedFor(me agent.Thread, getRun func(id string) (agent.Run, err
 	}
 	run, err := getRun(me.ActiveRunID)
 	return err != nil || (run.Origin != agent.OriginHuman && run.Origin != agent.OriginVoice)
+}
+
+// turnHasAgentWords reports whether another agent's message joined me's
+// running turn (a steer): that turn then carries an agent's words and has
+// no person's authority any more. Fails closed: an error reading says yes.
+func (b peerBackend) turnHasAgentWords(ctx context.Context, me agent.Thread) bool {
+	if me.ActiveRunID == "" {
+		return false
+	}
+	st := b.s.chat.opts.Store
+	run, err := st.GetRun(ctx, me.ActiveRunID)
+	if err != nil {
+		return true
+	}
+	start, err := st.GetItem(ctx, run.UserItemID)
+	if err != nil {
+		return true
+	}
+	// Pages from the newest, each newest last, read backwards to the turn's
+	// own first message.
+	before := ""
+	for range 50 {
+		items, next, err := st.ListItems(ctx, me.ID, 200, before)
+		if err != nil {
+			return true
+		}
+		for i := len(items) - 1; i >= 0; i-- {
+			it := items[i]
+			if it.Pos < start.Pos {
+				return false
+			}
+			if it.Type != agent.ItemUserMessage || it.RunID != run.ID || it.ID == start.ID {
+				continue
+			}
+			var um agent.UserMessage
+			if json.Unmarshal(it.Payload, &um) != nil || um.Sender.Kind != agent.OriginHuman {
+				return true
+			}
+		}
+		if next == "" {
+			return false
+		}
+		before = next
+	}
+	return true
 }
 
 // deliver sends text to tg as caller (an agent caller).
@@ -437,18 +481,17 @@ func (b peerBackend) deliver(ctx context.Context, caller agent.Caller, tg target
 	if t.ID == caller.AgentOf {
 		return peers.Delivery{}, errors.New("that is this chat itself")
 	}
-	if mode == agent.SendSteer {
-		// A steer joins the running turn, which a person may have typed:
-		// it would carry the agent's words (perhaps from a voice call, hops
-		// back) into a turn allowed to type into terminals. An agent's
-		// message always starts or queues a turn of its own (Sol's review,
-		// 2026-12-06).
-		return peers.Delivery{}, errAgentNoSteer
-	}
+	// A message to a working agent joins its running turn (auto, the
+	// default), so the agent reads it now rather than after it finished
+	// (Alex, 2026-12-08); queue waits for the turn to end. A turn an agent's
+	// message joined loses the person's authority it had (typing into
+	// terminal tabs, the Conductor's start_chat: turnHasAgentWords), and the
+	// thread manager joins it only if the turn runs no higher than the
+	// sender may; otherwise the message queues.
 	wasActive := t.ActiveRunID != ""
 	sendMode := mode
-	if sendMode == agent.SendAuto {
-		sendMode = ""
+	if sendMode == agent.SendAuto || sendMode == "" {
+		sendMode = agent.SendSteer
 	}
 	ack := b.s.chat.opts.Manager.Do(ctx, caller, agent.ClientCommand{
 		Type: agent.CmdMessageSend, ClientID: clientID(), ThreadID: t.ID, Text: text, Mode: sendMode,
@@ -462,8 +505,8 @@ func (b peerBackend) deliver(ctx context.Context, caller agent.Caller, tg target
 	}
 	d := peers.Delivery{To: peers.ThreadName(t), Kind: "chat", RunID: ack.RunID, Delivery: "started"}
 	switch {
-	case mode == agent.SendSteer && wasActive:
-		d.Delivery = "steered"
+	case sendMode == agent.SendSteer && wasActive && ack.RunID == t.ActiveRunID:
+		d.Delivery = "steered" // joined the running turn: the agent reads it now
 	case wasActive || mode == agent.SendQueue:
 		d.Delivery = "queued"
 	}
@@ -621,7 +664,8 @@ func (b peerBackend) Start(ctx context.Context, me agent.Thread, req peers.Start
 	if err != nil {
 		return peers.Delivery{}, err
 	}
-	if !conductorMayStartFor(me, func(id string) (agent.Run, error) { return b.s.chat.opts.Store.GetRun(ctx, id) }) {
+	if !conductorMayStartFor(me, func(id string) (agent.Run, error) { return b.s.chat.opts.Store.GetRun(ctx, id) }) ||
+		(me.Conductor && b.turnHasAgentWords(ctx, me)) {
 		return peers.Delivery{}, errConductorAsk
 	}
 	mode := me.PermMode
