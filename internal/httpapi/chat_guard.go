@@ -107,6 +107,7 @@ func (k *chatSocket) sendShell(v any, gen int64) bool {
 		}
 		k.c.gate.RUnlock()
 		k.shellResync.Store(true)
+		k.wakeShell()
 		return false, nil
 	}
 	if !k.sock.SendGuarded(v, guard) {

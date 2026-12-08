@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,9 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
+
+	"tailscale.com/ipn/ipnstate"
 
 	"github.com/martoast/papaya/internal/hub"
 	"github.com/martoast/papaya/internal/sshx"
@@ -311,45 +315,85 @@ type Host struct {
 	Known bool `json:"known"`
 }
 
-// listHosts derives the picker from live tailnet peers, merged with any
-// statically configured hosts.
-func (s *Server) listHosts(w http.ResponseWriter, r *http.Request) {
-	sc, ok := s.scopeOf(w, r)
-	if !ok {
-		return
+// peerSnapshot holds an immutable view of tailnet peers' raw names, aliases,
+// and online state. It never stores authorization, scope, user mapping, or
+// chat eligibility.
+type peerSnapshot struct {
+	peers   []Host
+	aliases map[string]string
+}
+
+func buildPeerSnapshot(st *ipnstate.Status) peerSnapshot {
+	if st == nil || len(st.Peer) == 0 {
+		return peerSnapshot{}
 	}
-
-	byName := make(map[string]Host)
-	// Maps every address and name a peer answers to, so a statically configured
-	// host given as a 100.x address is recognised as that peer rather than
-	// listed a second time with unknown state.
-	aliasToName := make(map[string]string)
-
-	if s.status != nil {
-		if st, err := s.status.Status(r.Context()); err == nil && st != nil {
-			for _, peer := range st.Peer {
-				if peer == nil {
-					continue
-				}
-				fqdn := strings.TrimSuffix(peer.DNSName, ".")
-				name := shortName(fqdn, peer.HostName)
-				if name == "" {
-					continue
-				}
-				byName[name] = Host{Name: name, FQDN: fqdn, Online: peer.Online, Known: true}
-
-				aliasToName[strings.ToLower(name)] = name
-				if fqdn != "" {
-					aliasToName[strings.ToLower(fqdn)] = name
-				}
-				if peer.HostName != "" {
-					aliasToName[strings.ToLower(peer.HostName)] = name
-				}
-				for _, ip := range peer.TailscaleIPs {
-					aliasToName[ip.String()] = name
-				}
-			}
+	peers := make([]Host, 0, len(st.Peer))
+	aliases := make(map[string]string, len(st.Peer)*3)
+	for _, peer := range st.Peer {
+		if peer == nil {
+			continue
 		}
+		fqdn := strings.TrimSuffix(peer.DNSName, ".")
+		name := shortName(fqdn, peer.HostName)
+		if name == "" {
+			continue
+		}
+		peers = append(peers, Host{Name: name, FQDN: fqdn, Online: peer.Online, Known: true})
+		aliases[strings.ToLower(name)] = name
+		if fqdn != "" {
+			aliases[strings.ToLower(fqdn)] = name
+		}
+		if peer.HostName != "" {
+			aliases[strings.ToLower(peer.HostName)] = name
+		}
+		for _, ip := range peer.TailscaleIPs {
+			aliases[ip.String()] = name
+		}
+	}
+	return peerSnapshot{peers: peers, aliases: aliases}
+}
+
+func (s *Server) tailnetPeers(ctx context.Context) peerSnapshot {
+	if s.status == nil {
+		return peerSnapshot{}
+	}
+	ttl := s.opts.PeerStatusCacheTTL
+	nowFn := s.peerCacheNow
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	if ttl > 0 {
+		now := nowFn()
+		s.peerCacheMu.Lock()
+		if s.peerCacheValid && now.Sub(s.peerCacheAt) < ttl {
+			snap := s.peerCache
+			s.peerCacheMu.Unlock()
+			return snap
+		}
+		s.peerCacheMu.Unlock()
+	}
+	st, err := s.status.Status(ctx)
+	if err != nil || st == nil {
+		return peerSnapshot{}
+	}
+	snap := buildPeerSnapshot(st)
+	if ttl > 0 {
+		s.peerCacheMu.Lock()
+		s.peerCache = snap
+		s.peerCacheAt = nowFn()
+		s.peerCacheValid = true
+		s.peerCacheMu.Unlock()
+	}
+	return snap
+}
+
+// hostsForScope derives the host list for sc from tailnet peers merged with
+// static hosts, applying every scope, allowlist, and SSH user rule fresh.
+func (s *Server) hostsForScope(ctx context.Context, sc scope) []Host {
+	snap := s.tailnetPeers(ctx)
+	byName := make(map[string]Host, len(snap.peers)+len(s.opts.StaticHosts))
+	for _, p := range snap.peers {
+		byName[p.Name] = p
 	}
 
 	for _, h := range s.opts.StaticHosts {
@@ -359,7 +403,7 @@ func (s *Server) listHosts(w http.ResponseWriter, r *http.Request) {
 		}
 		// Already known as a peer under some other spelling: keep the richer
 		// entry rather than adding a duplicate with unknown state.
-		if _, ok := aliasToName[strings.ToLower(h)]; ok {
+		if _, ok := snap.aliases[strings.ToLower(h)]; ok {
 			continue
 		}
 
@@ -406,8 +450,17 @@ func (s *Server) listHosts(w http.ResponseWriter, r *http.Request) {
 		}
 		return hosts[i].Name < hosts[j].Name
 	})
+	return hosts
+}
 
-	writeJSON(w, http.StatusOK, hosts)
+// listHosts derives the picker from live tailnet peers, merged with any
+// statically configured hosts.
+func (s *Server) listHosts(w http.ResponseWriter, r *http.Request) {
+	sc, ok := s.scopeOf(w, r)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, s.hostsForScope(r.Context(), sc))
 }
 
 // shortName reduces an FQDN to its first label, falling back to the hostname.

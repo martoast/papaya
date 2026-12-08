@@ -51,9 +51,49 @@ type SQLite struct {
 	// (schema 5). Without them every attachment operation answers
 	// ErrAttachmentsOff.
 	attachments bool
+	// watchers receive a coalesced post-commit wake signal when threads,
+	// events, or policy version change durably.
+	watchersMu sync.Mutex
+	watchers   map[chan struct{}]struct{}
 }
 
-var _ Store = (*SQLite)(nil)
+var (
+	_ Store          = (*SQLite)(nil)
+	_ ChangeNotifier = (*SQLite)(nil)
+)
+
+// WatchChanges returns a channel that receives a non-blocking wake signal
+// after durable commits affecting threads, events, or policy version, along
+// with an idempotent stop function that unregisters the watcher.
+func (s *SQLite) WatchChanges() (<-chan struct{}, func()) {
+	ch := make(chan struct{}, 1)
+	s.watchersMu.Lock()
+	if s.watchers == nil {
+		s.watchers = make(map[chan struct{}]struct{})
+	}
+	s.watchers[ch] = struct{}{}
+	s.watchersMu.Unlock()
+	var once sync.Once
+	stop := func() {
+		once.Do(func() {
+			s.watchersMu.Lock()
+			delete(s.watchers, ch)
+			s.watchersMu.Unlock()
+		})
+	}
+	return ch, stop
+}
+
+func (s *SQLite) notifyChange() {
+	s.watchersMu.Lock()
+	for ch := range s.watchers {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+	s.watchersMu.Unlock()
+}
 
 // SQLiteOptions configures OpenSQLiteWithOptions.
 type SQLiteOptions struct {
@@ -921,6 +961,9 @@ func (s *SQLite) CreateThread(ctx context.Context, t agent.Thread) error {
 	if isConstraintErr(err) {
 		return ErrConflict
 	}
+	if err == nil {
+		s.notifyChange()
+	}
 	return err
 }
 
@@ -1086,7 +1129,11 @@ func (s *SQLite) deleteThread(ctx context.Context, id string, audit *AuditEntry)
 			return err
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.notifyChange()
+	return nil
 }
 
 // --- Per-user read state ---
@@ -1614,6 +1661,7 @@ func (s *SQLite) CommitBatch(ctx context.Context, threadID string, b Batch) ([]a
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	s.notifyChange()
 	return assigned, nil
 }
 
@@ -2115,6 +2163,7 @@ func (s *SQLite) AppendEvent(ctx context.Context, ev agent.Event) (agent.Event, 
 	if err := tx.Commit(); err != nil {
 		return agent.Event{}, err
 	}
+	s.notifyChange()
 	return ev, nil
 }
 
@@ -2430,6 +2479,7 @@ func (s *SQLite) BumpPolicyVersion(ctx context.Context) (int64, error) {
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
+	s.notifyChange()
 	return v, nil
 }
 

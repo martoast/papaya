@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"net/http/httptest"
 	"path"
 	"slices"
 	"strconv"
@@ -125,21 +124,11 @@ func (s *Server) sidebar(ctx context.Context, sc scope) ([]agent.Thread, int64, 
 	return out, seq, nil
 }
 
-// machinesFor is the machine list of the sidebar: the host picker's own list
-// (GET /api/hosts), with every scope rule it applies, as agent.Machine rows.
-// It runs that handler on r rather than restating its rules here.
-func (s *Server) machinesFor(r *http.Request) []agent.Machine {
-	rec := httptest.NewRecorder()
-	s.listHosts(rec, r)
-	out := []agent.Machine{}
-	if rec.Code != http.StatusOK {
-		return out
-	}
-	var hosts []Host
-	if err := json.Unmarshal(rec.Body.Bytes(), &hosts); err != nil {
-		log.Printf("chat: read the host list: %v", err)
-		return out
-	}
+// machinesForScope is the machine list of the sidebar: the host picker's own
+// rules (hostsForScope), with every scope rule applied fresh, as agent.Machine rows.
+func (s *Server) machinesForScope(ctx context.Context, sc scope) []agent.Machine {
+	hosts := s.hostsForScope(ctx, sc)
+	out := make([]agent.Machine, 0, len(hosts))
 	for _, h := range hosts {
 		out = append(out, agent.Machine{Name: h.Name, Online: h.Online, Chat: s.machineChat(h.Name)})
 	}
@@ -165,12 +154,20 @@ func (s *Server) listThreads(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "forbidden")
 		return
 	}
+	var machines []agent.Machine
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		machines = s.machinesForScope(r.Context(), sc)
+	}()
 	ts, seq, err := s.sidebar(r.Context(), sc)
+	wg.Wait()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not read the threads")
 		return
 	}
-	writeJSON(w, http.StatusOK, ThreadList{Seq: seq, Threads: ts, Machines: s.machinesFor(r)})
+	writeJSON(w, http.StatusOK, ThreadList{Seq: seq, Threads: ts, Machines: machines})
 }
 
 // deleteThread is DELETE /api/threads/{id}, for the thread's owner only

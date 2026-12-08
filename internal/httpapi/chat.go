@@ -188,6 +188,9 @@ type Chat struct {
 	// open are the open chat sockets, so a device enrolled or removed can
 	// tell its own sockets at once (nudgeNode). Guarded by sockMu.
 	open map[*chatSocket]struct{}
+	// manualShellTick is true when the caller supplied ChatOptions.NewTicker
+	// to drive sidebar polls deterministically (tests).
+	manualShellTick bool
 }
 
 // Ticker is a source of ticks, as time.Ticker is.
@@ -221,7 +224,9 @@ type ChatOptions struct {
 	// compared with the manager's time. Nil uses the system clock.
 	Now func() time.Time
 	// NewTicker makes the ticker the sidebar of a socket polls the store on.
-	// Nil uses the system clock; a test passes ticks it sends itself.
+	// Nil uses the system clock with immediate post-commit wakes (when the
+	// store implements store.ChangeNotifier) and a slow fallback tick; a test
+	// passes ticks it sends itself for deterministic ordering.
 	NewTicker func(d time.Duration) Ticker
 	// NewCapsTicker makes the ticker on which an open socket rebuilds its
 	// caller, so an idle socket learns that it may no longer (or may now)
@@ -412,9 +417,12 @@ func (s managerService) Subscribe(ctx context.Context, c agent.Caller, id string
 // Limits of the chat routes and socket.
 const (
 	defaultSessionTTL = 12 * time.Hour
-	// shellPollEvery is how often a socket's sidebar reads new events. The
-	// manager has no hook for "any thread changed", so the sidebar polls.
-	shellPollEvery = 250 * time.Millisecond
+	// shellPollEvery is how often a socket's sidebar polls when the store
+	// does not offer change notifications. When the store implements
+	// store.ChangeNotifier (SQLite), sidebars wake immediately after commits
+	// and fall back to shellFallbackPollEvery.
+	shellPollEvery         = 250 * time.Millisecond
+	shellFallbackPollEvery = 5 * time.Second
 	// maxThreadSubs bounds the thread subscriptions of one socket.
 	maxThreadSubs = 32
 	// maxHistoryPage caps a history page.
@@ -443,6 +451,7 @@ func NewChat(o ChatOptions) *Chat {
 	if o.Now == nil {
 		o.Now = time.Now
 	}
+	manualShellTick := o.NewTicker != nil
 	if o.NewTicker == nil {
 		o.NewTicker = func(d time.Duration) Ticker { return sysTicker{time.NewTicker(d)} }
 	}
@@ -475,7 +484,7 @@ func NewChat(o ChatOptions) *Chat {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &Chat{opts: o, ctx: ctx, cancel: cancel, linkedTerminal: pilotLinkedTerminal || o.LinkedTerminal,
-		deleteThread: pilotDeleteThread, kick: make(chan struct{}, 1),
+		deleteThread: pilotDeleteThread, kick: make(chan struct{}, 1), manualShellTick: manualShellTick,
 		sessionCap: maxSessionsPerLogin, latch: map[string]bool{}, startPending: map[string]bool{},
 		recGen: map[string]uint64{}, runVerified: map[string]bool{}, open: map[*chatSocket]struct{}{},
 		uploadSlots: make(chan struct{}, maxUploadsInFlight)}
@@ -568,6 +577,16 @@ func (c *Chat) nudgeAll() {
 // request was answered.
 func (c *Chat) ThreadRemoved(id string) { c.threadRemoved(id) }
 
+// wakeShells nudges every open socket's sidebar poller to check immediately
+// (after a policy change or deletion). Never blocks.
+func (c *Chat) wakeShells() {
+	c.sockMu.Lock()
+	defer c.sockMu.Unlock()
+	for k := range c.open {
+		k.wakeShell()
+	}
+}
+
 func (c *Chat) threadRemoved(id string) {
 	c.sockMu.Lock()
 	defer c.sockMu.Unlock()
@@ -575,6 +594,7 @@ func (c *Chat) threadRemoved(id string) {
 		k.removedMu.Lock()
 		k.removed = append(k.removed, id)
 		k.removedMu.Unlock()
+		k.wakeShell()
 	}
 }
 

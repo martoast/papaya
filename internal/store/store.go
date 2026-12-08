@@ -469,3 +469,11 @@ type Store interface {
 	ListOpenAgentMessages(ctx context.Context, toThread string) ([]agent.AgentMessage, error)
 	CountPairMessagesSince(ctx context.Context, threadA, threadB string, sinceMs int64) (int, error)
 }
+
+// ChangeNotifier is an optional interface implemented by stores that signal
+// watchers after a durable commit affecting threads, events, or policy.
+// Signals are coalesced (at least one wake per commit) and carry no data;
+// callers still read from the store with their own cursor and authority checks.
+type ChangeNotifier interface {
+	WatchChanges() (ch <-chan struct{}, stop func())
+}

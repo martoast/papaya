@@ -288,9 +288,10 @@ func run(addr string, verbose bool) error {
 			HostAllowed:     cfg.HostAllowed,
 			SSHUserAllowed:  cfg.SSHUserAllowed,
 			SSHUserForHost:  userForHost,
-			VoiceKeyPath:    voiceKeyPath,
-			VoiceKeyFromEnv: cfg.OpenAIAPIKey != "",
-			Update:          updateChecker(ctx),
+			VoiceKeyPath:       voiceKeyPath,
+			VoiceKeyFromEnv:    cfg.OpenAIAPIKey != "",
+			Update:             updateChecker(ctx),
+			PeerStatusCacheTTL: 3 * time.Second,
 		})
 
 	https := &httpsState{}

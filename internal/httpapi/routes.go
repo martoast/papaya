@@ -58,6 +58,11 @@ type Options struct {
 	// server's environment already provides one, which the app does not touch.
 	VoiceKeyPath    string
 	VoiceKeyFromEnv bool
+
+	// PeerStatusCacheTTL caches only the raw tailnet peer list and online state
+	// returned by Statuser.Status for this duration (never authorization, scope,
+	// HostAllowed, SSHUserAllowed, or chat eligibility). Zero disables caching.
+	PeerStatusCacheTTL time.Duration
 }
 
 // Server holds the handler dependencies.
@@ -83,6 +88,13 @@ type Server struct {
 	// chat is the chat interface. It is nil when chat is switched off, and
 	// then none of its routes exist.
 	chat *Chat
+	// peerCache caches only raw tailnet peer online status when
+	// opts.PeerStatusCacheTTL > 0; scope and policy are always applied fresh.
+	peerCacheMu    sync.Mutex
+	peerCacheAt    time.Time
+	peerCache      peerSnapshot
+	peerCacheValid bool
+	peerCacheNow   func() time.Time
 }
 
 func New(h *hub.Hub, auth *tsnode.Auth, status Statuser, static fs.FS, opts Options) *Server {

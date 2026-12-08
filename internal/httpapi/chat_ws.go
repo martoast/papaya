@@ -117,6 +117,9 @@ type chatSocket struct {
 	removed   []string
 	// nudge asks watchApproval for a rebuild now (Chat.nudgeNode).
 	nudge chan struct{}
+	// shellWake asks pollShell to run pollOnce immediately after a policy
+	// change, thread removal, or resync request.
+	shellWake chan struct{}
 }
 
 // cmdLane is the commands of one thread waiting on one socket, in arrival
@@ -152,8 +155,10 @@ func (cs *chatSub) current() ThreadSubscription {
 }
 
 type shellWatch struct {
-	stop chan struct{}
-	done chan struct{}
+	stop       chan struct{}
+	done       chan struct{}
+	storeWake  <-chan struct{}
+	stopWatch  func()
 }
 
 func (s *Server) serveChatWS(w http.ResponseWriter, r *http.Request) {
@@ -185,7 +190,8 @@ func (s *Server) serveChatWS(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithCancel(c.ctx)
 	k := &chatSocket{s: s, c: c, sock: sock, req: r, facts: f, token: sessionToken(r), ctx: ctx, cancel: cancel,
-		subs: map[string]*chatSub{}, lanes: map[string]*cmdLane{}, slots: make(chan struct{}, maxCommandsInFlight), nudge: make(chan struct{}, 1)}
+		subs: map[string]*chatSub{}, lanes: map[string]*cmdLane{}, slots: make(chan struct{}, maxCommandsInFlight),
+		nudge: make(chan struct{}, 1), shellWake: make(chan struct{}, 1)}
 	c.track(k, true)
 	defer c.track(k, false)
 	k.run()
@@ -843,19 +849,51 @@ func (k *chatSocket) recheck(policy int64) {
 
 // ---- the sidebar ----
 
-// startShell sends the sidebar snapshot and follows it. The manager offers no
-// hook for "a thread changed", so the store's events are polled.
+// wakeShell nudges the socket's sidebar poller without blocking.
+func (k *chatSocket) wakeShell() {
+	select {
+	case k.shellWake <- struct{}{}:
+	default:
+	}
+}
+
+// startShell sends the sidebar snapshot and follows it. When the store
+// implements store.ChangeNotifier (SQLite) and the caller did not supply a
+// manual ticker, the watcher is registered before reading the initial snapshot
+// so commits racing the snapshot are never missed.
 func (k *chatSocket) startShell(sc scope) bool {
 	k.stopShell()
+	var storeWake <-chan struct{}
+	var stopWatch func()
+	if !k.c.manualShellTick {
+		if cn, ok := k.c.opts.Store.(store.ChangeNotifier); ok {
+			storeWake, stopWatch = cn.WatchChanges()
+		}
+	}
+	cleanupWatch := true
+	defer func() {
+		if cleanupWatch && stopWatch != nil {
+			stopWatch()
+		}
+	}()
 	// Taken before the list is read: a policy change after this makes the
 	// writer re-check the snapshot.
 	gen := k.c.gen.Load()
+	var machines []agent.Machine
+	var mwg sync.WaitGroup
+	mwg.Add(1)
+	go func() {
+		defer mwg.Done()
+		machines = k.s.machinesForScope(k.ctx, sc)
+	}()
 	ts, seq, err := k.s.sidebar(k.ctx, sc)
 	if err != nil {
+		mwg.Wait()
 		log.Printf("chat: sidebar: %v", err)
 		return true
 	}
 	policy, err := k.c.opts.Store.PolicyVersion(k.ctx)
+	mwg.Wait()
 	if err != nil {
 		return true
 	}
@@ -863,10 +901,11 @@ func (k *chatSocket) startShell(sc scope) bool {
 	for _, t := range ts {
 		st.known[t.ID] = t.LastSeq
 	}
-	if !k.sendShell(agent.ShellSnapshotFrame{Type: agent.FrameShellSnapshot, Seq: seq, Threads: ts, Machines: k.s.machinesFor(k.req)}, gen) {
+	if !k.sendShell(agent.ShellSnapshotFrame{Type: agent.FrameShellSnapshot, Seq: seq, Threads: ts, Machines: machines}, gen) {
 		return false
 	}
-	sw := &shellWatch{stop: make(chan struct{}), done: make(chan struct{})}
+	sw := &shellWatch{stop: make(chan struct{}), done: make(chan struct{}), storeWake: storeWake, stopWatch: stopWatch}
+	cleanupWatch = false
 	k.mu.Lock()
 	k.shell = sw
 	k.mu.Unlock()
@@ -911,7 +950,18 @@ func (st *shellState) frameSeq(at int64) int64 {
 func (k *chatSocket) pollShell(sw *shellWatch, st *shellState) {
 	defer k.wg.Done()
 	defer close(sw.done)
-	t := k.c.opts.NewTicker(shellPollEvery)
+	if sw.stopWatch != nil {
+		defer sw.stopWatch()
+	}
+	interval := shellPollEvery
+	if sw.storeWake != nil {
+		interval = shellFallbackPollEvery
+	}
+	var shellWake <-chan struct{}
+	if !k.c.manualShellTick {
+		shellWake = k.shellWake
+	}
+	t := k.c.opts.NewTicker(interval)
 	defer t.Stop()
 	for {
 		select {
@@ -919,6 +969,8 @@ func (k *chatSocket) pollShell(sw *shellWatch, st *shellState) {
 			return
 		case <-k.ctx.Done():
 			return
+		case <-sw.storeWake:
+		case <-shellWake:
 		case <-t.C():
 		}
 		if !k.pollOnce(st) {
@@ -977,7 +1029,7 @@ func (k *chatSocket) pollOnce(st *shellState) bool {
 		for _, t := range ts {
 			st.known[t.ID] = t.LastSeq
 		}
-		return k.sendShell(agent.ShellSnapshotFrame{Type: agent.FrameShellSnapshot, Seq: st.frameSeq(seq), Threads: ts, Machines: k.s.machinesFor(k.req)}, gen)
+		return k.sendShell(agent.ShellSnapshotFrame{Type: agent.FrameShellSnapshot, Seq: st.frameSeq(seq), Threads: ts, Machines: k.s.machinesForScope(k.ctx, sc)}, gen)
 	}
 	if len(evs) == 0 {
 		return true

@@ -61,6 +61,8 @@ func (c *Chat) policyChangeLocked(ctx context.Context, apply func(version int64)
 	// Every voice call checks its device session again once the gate is
 	// released (it waits for it): a revocation ends the call.
 	calls.nudgeAll()
+	// Every open sidebar re-checks visibility once the gate is released.
+	c.wakeShells()
 	return err
 }
 
