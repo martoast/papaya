@@ -192,6 +192,13 @@ type Session interface {
 	IdleOK() bool
 }
 
+// BackgroundReporter is a Session that knows how many background tasks its
+// agent process still runs (tasks the agent started and left running when
+// its turn ended). Called only from the goroutine that applies the lines.
+type BackgroundReporter interface {
+	BackgroundTasks() int
+}
+
 // Update is one change produced by Session.Apply. Exactly one field is set.
 type Update struct {
 	Item             *Item        // upsert by ID; whole item

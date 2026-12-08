@@ -691,6 +691,18 @@ func (m *Manager) Subscribe(ctx context.Context, caller agent.Caller, threadID s
 
 // actorForID loads the thread, checks the caller may see it, and returns its
 // actor, starting one if needed.
+// BackgroundWork reports whether the thread's agent process has background
+// tasks still running, which the store does not show: after its turn ended
+// such an agent carries on by itself. Only agents that report their tasks
+// (agent.BackgroundReporter: Claude) can say yes; false when no actor or
+// process is live. A snapshot, for words shown to agents.
+func (m *Manager) BackgroundWork(threadID string) bool {
+	m.mu.Lock()
+	a := m.actors[threadID]
+	m.mu.Unlock()
+	return a != nil && a.bgWork.Load()
+}
+
 func (m *Manager) actorForID(ctx context.Context, caller agent.Caller, threadID string) (*actor, error) {
 	t, err := m.cfg.Store.GetThread(ctx, threadID)
 	if errors.Is(err, store.ErrNotFound) {

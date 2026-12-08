@@ -42,8 +42,9 @@ write `chat:<name>` or `tab:<name>`. The chat shows your message as coming from
 you, not from its person, and is told to answer you with its tools.
 
 **Inside a Papaya chat, use the `papaya` tools instead of this command:**
-`list_agents`, `send_message`, `wait_for_agent` (blocks until the other agent
-finishes and returns its answer), `read_agent`, `start_chat` (delegate a task to
+`list_agents`, `send_message`, `wait_for_agent` (blocks until the other agent's
+turn ends and returns its answer; a turn ending is not the task being done, so
+read the answer and `stillWorking`), `read_agent`, `start_chat` (delegate a task to
 a new chat on any machine), `interrupt_agent`, `whoami`. They work inside any
 sandbox and need no network or URL.
 

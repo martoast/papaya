@@ -207,6 +207,17 @@ func (c *fakeConn) Write(_ context.Context, proc, id string, line json.RawMessag
 	return seq, nil
 }
 
+// emit appends lines from the agent of thread threadID, unprompted (a turn
+// the agent begins by itself).
+func (r *fakeRunners) emit(threadID string, lines ...json.RawMessage) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	l := r.log(threadID)
+	for _, out := range lines {
+		l.append(runner.Line{Src: runner.SrcAgent, Line: out, Proc: l.proc})
+	}
+}
+
 func (c *fakeConn) SetIdleOK(context.Context, bool, string, int64) error     { return nil }
 func (c *fakeConn) Tail(context.Context, string, string, int64) error        { return nil }
 func (c *fakeConn) Untail(context.Context, string) error                     { return nil }

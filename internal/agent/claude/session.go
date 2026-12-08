@@ -1399,6 +1399,10 @@ func (s *session) IdleOK() bool {
 	return !s.turnOpen && len(s.requests) == 0 && len(s.bg) == 0
 }
 
+// BackgroundTasks is how many background tasks of the live process are still
+// running (agent.BackgroundReporter).
+func (s *session) BackgroundTasks() int { return len(s.bg) }
+
 // sortUpdates orders item updates by position so output never depends on map
 // iteration order.
 func sortUpdates(u []agent.Update) {

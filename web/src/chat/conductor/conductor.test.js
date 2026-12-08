@@ -9,6 +9,7 @@ import {
   formatCallDuration,
   formatCallTimer,
   initialVoiceState,
+  noticeBody,
   pendingApprovals,
   voiceActivityLine,
   voiceCallEndedWords,
@@ -112,6 +113,21 @@ test('applyVoiceEvent reduces voice.state, voice.caption, voice.activity, and co
   assert.equal(s.notices.length, 1)
   assert.equal(s.notices[0].about, 'Neon')
   assert.equal(s.activity?.text, 'Neon: Approval needed')
+
+  // A turn of its own, and a turn that ended: news, never 'done'.
+  s = applyVoiceEvent(s, { type: 'conductor.notice', threadId: 't_n', about: 'Neon', kind: 'self', runId: 'r-8', text: '' }, 1003)
+  assert.equal(s.notices[0].kind, 'self')
+  assert.equal(s.activity?.kind, 'info')
+  assert.equal(s.activity?.text, 'Neon: Turn of its own')
+  s = applyVoiceEvent(s, { type: 'conductor.notice', threadId: 't_n', about: 'Neon', kind: 'done', text: 'On it', working: 'it still has background work running' }, 1003)
+  assert.equal(s.activity?.kind, 'info')
+  assert.equal(s.activity?.text, 'Neon: On it (still working)')
+  s = applyVoiceEvent(s, { type: 'conductor.notice', threadId: 't_n', about: 'Neon', kind: 'failed', runId: 'r-9', text: 'failed: boom' }, 1003)
+  assert.equal(s.activity?.kind, 'failed')
+  assert.equal(s.activity?.text, 'Neon: failed: boom (in a turn of its own)')
+  // The banner shows the same attribution, in a call or not.
+  assert.equal(noticeBody(s.notices[0]), 'failed: boom (in a turn of its own)')
+  assert.equal(noticeBody({ kind: 'done', text: 'On it', working: 'x' }), 'On it (still working)')
 
   s = applyVoiceEvent(s, { type: 'voice.state', threadId: 't_c', callId: 'call_1', state: 'ended', reason: 'replaced' }, 1004)
   assert.equal(s.active, false)
@@ -260,7 +276,7 @@ test('createVoiceClient: synchronous iOS getUserMedia + oai-events offer + mute 
   assert.equal(fetchCalls[0][1], '/api/chat/voice/session')
   assert.equal(fetchCalls[0][2].threadId, 't_cond')
 
-  // Live captions, thinking -> working earcon, and done notice -> done earcon.
+  // Live captions, thinking -> working earcon; a watch notice plays no done earcon.
   sockHandler({ type: 'voice.state', threadId: 't_cond', callId: 'call_42', state: 'thinking' })
   sockHandler({ type: 'voice.caption', threadId: 't_cond', callId: 'call_42', who: 'agent', text: 'Checking Neon now.', final: false })
   assert.equal(client.getState().caption?.text, 'Checking Neon now.')
@@ -280,7 +296,7 @@ test('createVoiceClient: synchronous iOS getUserMedia + oai-events offer + mute 
   assert.equal(wakeReleased, true)
   assert.equal(fetchCalls[1][0], 'DELETE')
   assert.equal(fetchCalls[1][1], '/api/chat/voice/call_42')
-  assert.deepEqual(playedEarcons, ['working', 'done', 'sleep'])
+  assert.deepEqual(playedEarcons, ['working', 'sleep'])
 
   // 403 needs_session surfaces code cleanly.
   const client403 = createVoiceClient({

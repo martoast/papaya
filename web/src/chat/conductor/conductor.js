@@ -210,8 +210,23 @@ function pushCaption(prevList, entry, now) {
   return [...list, { id, ...entry, at: now }].slice(-MAX_CAPTIONS)
 }
 
+/**
+ * noticeBody is a watch notice's words without its agent's name, with the
+ * attribution the Conductor's inbox gives (still working; in a turn of its
+ * own): the banner and the call's activity line both show it.
+ */
+export function noticeBody(item) {
+  let body = item.text || (item.kind === 'waiting' ? 'Waiting on you' : item.kind === 'failed' ? 'Failed' : item.kind === 'info' ? 'Update' : item.kind === 'self' ? 'Turn of its own' : 'Turn ended')
+  // A turn that ended with the agent still working is not "done".
+  if (item.working) body += ' (still working)'
+  // A failure or a request in a turn the agent began by itself: which task
+  // it belongs to is not known.
+  if (item.runId && item.kind !== 'self') body += ' (in a turn of its own)'
+  return body
+}
+
 function noticeActivityText(item) {
-  const body = item.text || (item.kind === 'waiting' ? 'Waiting on you' : item.kind === 'failed' ? 'Failed' : 'Done')
+  const body = noticeBody(item)
   return item.about ? `${item.about}: ${body}` : body
 }
 
@@ -288,8 +303,10 @@ export function applyVoiceEvent(prev, frame, now = Date.now()) {
       id: `${frame.threadId || ''}:${frame.about || ''}:${now}`,
       threadId: frame.threadId || '',
       about: typeof frame.about === 'string' ? frame.about : '',
-      kind: frame.kind === 'waiting' || frame.kind === 'failed' ? frame.kind : 'done',
+      kind: ['waiting', 'failed', 'info', 'self'].includes(frame.kind) ? frame.kind : 'done',
       text: typeof frame.text === 'string' ? frame.text : '',
+      working: typeof frame.working === 'string' ? frame.working : '',
+      runId: typeof frame.runId === 'string' ? frame.runId : '',
       at: now,
     }
     const rest = prev.notices.filter((n) => n.about !== item.about || n.kind !== item.kind)
@@ -298,7 +315,9 @@ export function applyVoiceEvent(prev, frame, now = Date.now()) {
       notices: [item, ...rest].slice(0, MAX_NOTICES),
       activity: prev.active
         ? {
-            kind: item.kind === 'waiting' ? 'info' : item.kind,
+            // A watch notice is news, never a confirmed completion: a turn
+            // ending does not say the task is done, so no done cue for it.
+            kind: item.kind === 'failed' ? 'failed' : 'info',
             text: noticeActivityText(item),
             threadId: item.threadId,
             about: item.about,

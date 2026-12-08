@@ -63,6 +63,34 @@ func (k *chatSocket) sendProtected(v any, threadID string, cs *chatSub, gen int6
 	return true
 }
 
+// sendProtectedAll is sendProtected for a frame about several threads: the
+// writer re-authorises every one of them. With strict, any policy change
+// since gen drops the frame (for what the writer cannot recheck).
+func (k *chatSocket) sendProtectedAll(v any, threadIDs []string, strict bool, gen int64) bool {
+	guard := func() (bool, func()) {
+		k.c.gate.RLock()
+		if strict && k.c.gen.Load() != gen {
+			k.c.gate.RUnlock()
+			return false, nil
+		}
+		for _, id := range threadIDs {
+			if !k.reauthoriseLocked(id, gen) {
+				k.c.gate.RUnlock()
+				return false, nil
+			}
+		}
+		return true, k.releaseHandoff
+	}
+	if !k.sock.SendGuarded(v, guard) {
+		k.sock.Close()
+		return false
+	}
+	if f := k.c.frameQueued; f != nil {
+		f(v)
+	}
+	return true
+}
+
 // sendShell queues a sidebar frame authorised under gen. A snapshot lists
 // many threads, so on a policy change it is not filtered but dropped, and the
 // poller sends a new one under the current policy.
