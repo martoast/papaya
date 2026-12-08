@@ -29,3 +29,37 @@ func TestColdStartHoldsOneTransportAcrossItsSteps(t *testing.T) {
 		t.Fatalf("a second hold: %v", ev)
 	}
 }
+
+// The actor stops while a cold start is held at the launch gate: the start's
+// result, with its transport hold, may be queued (connRes is buffered) and
+// never read, or dropped by the worker; either way the hold is released by
+// the time the manager has closed (reviews/cold-hub-e62c1d7.md).
+func TestColdStartHoldIsReleasedWhenTheActorStops(t *testing.T) {
+	for i := range 12 {
+		h := newHarness(t)
+		g := withDispatchGate(h)
+		h.r.mu.Lock()
+		h.r.holdable = true
+		h.r.mu.Unlock()
+		th := h.create(echoAgent())
+		reached, _ := holdLaunch(g, 1)
+		h.send(th.ID, "go")
+		waitClosed(t, "the launch held at the gate", reached)
+		h.m.Close()
+		h.r.mu.Lock()
+		ev := slices.Clone(h.r.events)
+		h.r.mu.Unlock()
+		holds, releases := 0, 0
+		for _, e := range ev {
+			switch e {
+			case "hold":
+				holds++
+			case "release":
+				releases++
+			}
+		}
+		if holds != 1 || releases != 1 {
+			t.Fatalf("run %d: %d holds, %d releases after the manager closed: %v", i, holds, releases, ev)
+		}
+	}
+}

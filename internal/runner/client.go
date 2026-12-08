@@ -524,7 +524,7 @@ func (c *SSHClient) EnsureBinary(ctx context.Context, t Target) (string, error) 
 // outlives the operation that held it (reviews/cold-hub-b2dbc3a.md).
 // Every step still acquires (and checks) on its own.
 func (c *SSHClient) Hold(ctx context.Context, t Target) (func(), error) {
-	_, release, err := c.acquirer.Acquire(ctx, t)
+	_, release, err := c.acquire(ctx, t) // with the runner-level gate guard
 	if err != nil {
 		return nil, err
 	}

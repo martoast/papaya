@@ -614,6 +614,23 @@ func (a *actor) shutdown() {
 	a.stopCredTimer()
 	a.dropLink()
 	a.bg.Wait()
+	// Every worker has returned; a result one queued before the actor
+	// stopped reading (connRes is buffered) still owns its connection and
+	// its transport hold: released here, so neither outlives the actor
+	// (reviews/cold-hub-e62c1d7.md).
+	for drained := false; !drained; {
+		select {
+		case r := <-a.connRes:
+			if r.conn != nil {
+				r.conn.Close()
+			}
+			if r.hold != nil {
+				r.hold()
+			}
+		default:
+			drained = true
+		}
+	}
 	if a.cred.issued != "" && a.m.cfg.Credentials != nil {
 		// The actor ends; the process may go on, but this hub no longer
 		// refreshes for it. A new actor hands over again.
