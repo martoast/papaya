@@ -183,7 +183,7 @@ test.describe('timeline progressive backfill edge cases', () => {
   test('handles streaming arrival before backfill, generation switch, off-bottom anchor, and reports frame timings', async ({ page }) => {
     await clean(page)
     const items = []
-    for (let i = 1; i <= 60; i++) {
+    for (let i = 1; i <= 200; i++) {
       items.push({
         id: `it_${i}`,
         pos: i,
@@ -193,16 +193,30 @@ test.describe('timeline progressive backfill edge cases', () => {
         payload: { text: `Message number ${i} with enough text to lay out cleanly.` },
       })
     }
-    const thread = { ...threadOf({ id: 't_long', name: 'Long chat', machine: 'node:a', cwd: '/home/dev' }), machineName: 'devbox', lastSeq: 60 }
+    const thread = { ...threadOf({ id: 't_long', name: 'Long chat', machine: 'node:a', cwd: '/home/dev' }), machineName: 'devbox', lastSeq: 200 }
     const hub = await liveHub(page, { threads: [thread] })
     hub.items.set('t_long', items)
 
     await page.goto('/')
+    // Install a MutationObserver before clicking so we inject a live streaming
+    // item on the exact frame the initial 24-row window mounts (before backfill).
+    await page.evaluate(() => {
+      window.__firstRowsCount = 0
+      window.__firstRowsReady = new Promise((resolve) => {
+        const obs = new MutationObserver(() => {
+          const n = document.querySelectorAll('.chat-row').length
+          if (n > 0) {
+            window.__firstRowsCount = n
+            obs.disconnect()
+            resolve(n)
+          }
+        })
+        obs.observe(document.body, { childList: true, subtree: true })
+      })
+    })
     await page.locator('#side .nav-card', { hasText: 'Long chat' }).click()
-
-    // Wait for first paint (>= 24 rows), then immediately push a live streaming item
-    // alongside backfill so streaming + backfill overlap cleanly.
-    await expect.poll(() => page.locator('.chat-row').count()).toBeGreaterThanOrEqual(24)
+    const rowsBeforeStream = await page.evaluate(() => window.__firstRowsReady)
+    expect(rowsBeforeStream).toBe(24)
     for (const ws of hub.sockets) {
       ws.send(
         JSON.stringify({
@@ -210,8 +224,8 @@ test.describe('timeline progressive backfill edge cases', () => {
           threadId: 't_long',
           itemId: 'it_stream',
           itemType: 'assistant_message',
-          runId: 'r_31',
-          pos: 61,
+          runId: 'r_101',
+          pos: 201,
           rev: 1,
           text: 'Streaming live ',
         }),
@@ -222,79 +236,129 @@ test.describe('timeline progressive backfill edge cases', () => {
           threadId: 't_long',
           itemId: 'it_stream',
           itemType: 'assistant_message',
-          runId: 'r_31',
-          pos: 61,
+          runId: 'r_101',
+          pos: 201,
           rev: 2,
           text: 'Streaming live update!',
         }),
       )
     }
 
-    // All 60 snapshot items + 1 live streamed item render with zero duplicates.
-    await expect.poll(() => page.locator('.chat-row').count()).toBe(61)
+    // All 200 snapshot items + 1 live streamed item render with zero duplicates.
+    await expect.poll(() => page.locator('.chat-row').count()).toBe(201)
+    console.log('STREAM_OVERLAP:', JSON.stringify({ rowsBeforeStream, finalRows: 201 }))
     await expect(page.locator('.chat-row[data-row-key="it_1"]')).toHaveCount(1)
     await expect(page.locator('.chat-row[data-row-key="it_stream"]')).toContainText('Streaming live update!')
 
     // Generation switch (socket drop + reconnect re-sending snapshot):
     // backfills cleanly with zero .chat-row-new animations on snapshot rows.
     for (const ws of hub.sockets) ws.close()
-    await expect.poll(() => page.locator('.chat-row').count()).toBeGreaterThanOrEqual(60)
+    await expect.poll(() => page.locator('.chat-row').count()).toBeGreaterThanOrEqual(200)
     await page.waitForTimeout(100)
     expect(await page.locator('.chat-row-new').count()).toBe(0)
+  })
 
-    // Measure worst-frame gap and first-interaction delay on big-120 & big-400 + off-bottom anchor.
-    for (const size of [120, 400]) {
-      await page.goto(`/?chat-fixture=big-${size}&chat-realtime=0`)
-      const metrics = await page.evaluate(async () => {
+  test('bounds frame & input delay during backfill and preserves off-bottom anchor across active backfill', async ({ page }) => {
+    // Measure first paint, worst-frame gap, and input delay *during* active backfill on big-120 & big-400.
+    for (const [size, minRows] of [
+      [120, 170],
+      [400, 580],
+    ]) {
+      await page.goto(`/?chat-fixture=big-${size}&chat-realtime=0`, { waitUntil: 'domcontentloaded' })
+      const metrics = await page.evaluate(async (targetRows) => {
         const t0 = performance.now()
         let firstPaintMs = null
-        let worstFrameMs = 0
+        let firstPaintRows = 0
+        let worstBackfillFrameMs = 0
+        let maxInputDelayDuringBackfillMs = 0
+        let backfillFrames = 0
         let last = t0
         await new Promise((resolve) => {
           const tick = (now) => {
-            worstFrameMs = Math.max(worstFrameMs, now - last)
+            const gap = now - last
             last = now
             const n = document.querySelectorAll('.chat-row').length
-            if (firstPaintMs === null && n > 0) firstPaintMs = now - t0
-            if (n > 100 && now - t0 > 120) resolve()
-            else if (now - t0 > 5000) resolve()
-            else requestAnimationFrame(tick)
+            if (firstPaintMs === null && n > 0) {
+              firstPaintMs = now - t0
+              firstPaintRows = n
+            } else if (firstPaintMs !== null && n < targetRows) {
+              backfillFrames++
+              if (gap > worstBackfillFrameMs) worstBackfillFrameMs = gap
+              // Measure event-loop/input latency while backfill is actively running.
+              const scheduled = performance.now()
+              setTimeout(() => {
+                const delay = performance.now() - scheduled
+                if (delay > maxInputDelayDuringBackfillMs) maxInputDelayDuringBackfillMs = delay
+              }, 0)
+            }
+            if (n >= targetRows) {
+              if (gap > worstBackfillFrameMs) worstBackfillFrameMs = gap
+              resolve()
+            } else if (now - t0 > 10000) {
+              resolve()
+            } else {
+              requestAnimationFrame(tick)
+            }
           }
           requestAnimationFrame(tick)
         })
-        const inputStart = performance.now()
-        await new Promise((r) => setTimeout(r, 0))
-        const inputDelayMs = performance.now() - inputStart
+        await new Promise((r) => setTimeout(r, 20))
         return {
           rows: document.querySelectorAll('.chat-row').length,
           firstPaintMs: Math.round(firstPaintMs ?? -1),
-          worstFrameMs: Math.round(worstFrameMs),
-          inputDelayMs: Math.round(inputDelayMs),
+          firstPaintRows,
+          backfillFrames,
+          worstBackfillFrameMs: Math.round(worstBackfillFrameMs),
+          maxInputDelayDuringBackfillMs: Math.round(maxInputDelayDuringBackfillMs),
         }
-      })
+      }, minRows)
       console.log(`TIMELINE_METRICS big-${size}:`, JSON.stringify(metrics))
+      expect(metrics.rows).toBeGreaterThanOrEqual(minRows)
+      expect(metrics.maxInputDelayDuringBackfillMs).toBeLessThan(150)
     }
 
-    // Off-bottom anchor stability on big-400.
-    await expect.poll(() => page.locator('.chat-row').count()).toBeGreaterThan(300)
-    const scroller = page.locator('.chat-scroll')
-    await scroller.evaluate((el) => {
-      el.scrollTop = el.scrollHeight / 2
+    // Off-bottom anchor stability *across* active backfill: navigate to a fresh
+    // big-400 load, scroll up as soon as the scroll container is laid out and
+    // initial rows mount (while backfill is still running), and verify the
+    // reading row stays anchored (< 3 px shift) after all 600 rows mount.
+    await page.goto('/healthz')
+    await page.goto('/?chat-fixture=big-400&chat-realtime=0', { waitUntil: 'domcontentloaded' })
+    const anchorResult = await page.evaluate(async () => {
+      const waitReady = () =>
+        new Promise((resolve) => {
+          const check = () => {
+            const el = document.querySelector('.chat-scroll')
+            const n = document.querySelectorAll('.chat-row').length
+            if (el && el.clientHeight > 0 && el.scrollHeight > el.clientHeight + 100 && n >= 24) resolve()
+            else requestAnimationFrame(check)
+          }
+          requestAnimationFrame(check)
+        })
+      await waitReady()
+      const el = document.querySelector('.chat-scroll')
+      const rowsAtScroll = document.querySelectorAll('.chat-row').length
+      el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight - 100)
       el.dispatchEvent(new Event('scroll'))
-    })
-    await page.waitForTimeout(100)
-    const before = await page.evaluate(() => {
-      const el = document.querySelector('.chat-scroll')
       const edge = el.getBoundingClientRect().top
-      const row = [...el.querySelectorAll('[data-row-key]')].find((r) => r.getBoundingClientRect().bottom > edge + 40)
-      return { key: row.dataset.rowKey, top: row.getBoundingClientRect().top - edge }
+      const anchor = [...el.querySelectorAll('[data-row-key]')].find((r) => r.getBoundingClientRect().bottom > edge + 40)
+      const beforeKey = anchor.dataset.rowKey
+      const beforeTop = anchor.getBoundingClientRect().top - edge
+      // Wait for full backfill to finish while scrolled off-bottom.
+      await new Promise((resolve) => {
+        const done = () => {
+          if (document.querySelectorAll('.chat-row').length >= 580) resolve()
+          else requestAnimationFrame(done)
+        }
+        requestAnimationFrame(done)
+      })
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+      const afterEl = el.querySelector(`[data-row-key="${beforeKey}"]`)
+      const afterTop = afterEl.getBoundingClientRect().top - el.getBoundingClientRect().top
+      return { rowsAtScroll, finalRows: document.querySelectorAll('.chat-row').length, drift: Math.abs(afterTop - beforeTop) }
     })
-    await page.waitForTimeout(150)
-    const after = await page.evaluate((key) => {
-      const el = document.querySelector('.chat-scroll')
-      const row = el.querySelector(`[data-row-key="${key}"]`)
-      return row.getBoundingClientRect().top - el.getBoundingClientRect().top
-    }, before.key)
-    expect(Math.abs(after - before.top)).toBeLessThan(3)
+    console.log('ANCHOR_DURING_BACKFILL:', JSON.stringify(anchorResult))
+    expect(anchorResult.rowsAtScroll).toBeLessThan(580)
+    expect(anchorResult.finalRows).toBeGreaterThanOrEqual(580)
+    expect(anchorResult.drift).toBeLessThan(3)
   })
 })
