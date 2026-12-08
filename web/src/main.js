@@ -1032,9 +1032,18 @@ window.addEventListener('beforeunload', () => {
 
 // Share one /api/capabilities request across boot (initChat, initVoice,
 // initRole) instead of firing three identical requests on cold load.
+// Adopts the request pre-started in <head> by public/boot.js when present.
 let _bootCaps = null
 function bootCapabilities() {
-  if (!_bootCaps) _bootCaps = api.capabilities()
+  if (!_bootCaps) {
+    const early = globalThis.__papayaEarlyCaps
+    if (early) {
+      delete globalThis.__papayaEarlyCaps
+      _bootCaps = early
+    } else {
+      _bootCaps = api.capabilities()
+    }
+  }
   return _bootCaps
 }
 
