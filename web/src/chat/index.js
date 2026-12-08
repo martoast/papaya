@@ -220,6 +220,12 @@ export function mountChat(container, { socket, threadId, loadItem = fetchItem, l
   let current = null
   const hold = (id) => entry.hold(id)
   const release = (id) => entry.release(id)
+  const onShow = (id) => {
+    if (id === current) return
+    if (id) hold(id)
+    if (current) release(current)
+    current = id
+  }
   const props = {
     store,
     socket,
@@ -239,15 +245,14 @@ export function mountChat(container, { socket, threadId, loadItem = fetchItem, l
     menu,
     terminal,
     // The shell tells which thread is shown; holding follows it.
-    onShow: (id) => {
-      if (id === current) return
-      if (id) hold(id)
-      if (current) release(current)
-      current = id
-    },
+    onShow,
     hold,
     release,
   }
+  // Subscribe the initial thread immediately before Preact renders ChatShell so
+  // the thread.subscribe round-trip overlaps initial UI mount instead of waiting
+  // for ChatShell's post-paint useEffect.
+  if (threadId) onShow(threadId)
   render(h(ChatShell, props), container)
 
   let mounted = true
