@@ -30,10 +30,15 @@ type Chat struct {
 	ID       string
 	Name     string
 	Machine  string
+	Folder   string // working directory (shortened for compact display)
 	Provider string // claude | codex | gemini
 	Model    string
 	// State: working | needs-you | idle | failed | limited.
 	State string
+	// Settled marks a chat the person put away (SettledAt != 0).
+	Settled bool
+	// Queued is how many messages wait behind the active run.
+	Queued int
 	// Since is when the current run started (working), in unix ms; 0: unknown.
 	Since int64
 	Title string
@@ -221,6 +226,9 @@ func (b *Board) chatLine(c Chat) string {
 	if c.Machine != "" {
 		who = append(who, "on "+c.Machine)
 	}
+	if f := shortFolder(c.Folder); f != "" {
+		who = append(who, "in "+f)
+	}
 	if p := strings.TrimSpace(c.Provider + " " + c.Model); p != "" {
 		who = append(who, p)
 	}
@@ -250,6 +258,9 @@ func (b *Board) chatLine(c Chat) string {
 		}
 	default:
 		line += c.State
+		if c.Settled {
+			line += ", settled"
+		}
 		if t := clip(c.Title, 60); t != "" {
 			line += " (" + t + ")"
 		}
@@ -257,7 +268,31 @@ func (b *Board) chatLine(c Chat) string {
 			line += "; last said: " + a
 		}
 	}
+	if c.Queued > 0 {
+		line += fmt.Sprintf(" [%d queued]", c.Queued)
+	}
 	return line
+}
+
+// shortFolder keeps the tail of a workspace path (e.g. "~/projects/papaya" or
+// "projects/papaya") so overview lines stay compact while preserving routing cues.
+func shortFolder(p string) string {
+	p = clip(p, 120)
+	if p == "" {
+		return ""
+	}
+	parts := strings.Split(strings.TrimRight(p, "/"), "/")
+	if len(parts) >= 3 && (parts[1] == "home" || parts[1] == "Users") {
+		rest := parts[3:]
+		if len(rest) == 0 {
+			return "~"
+		}
+		return "~/" + strings.Join(rest, "/")
+	}
+	if len(parts) > 3 {
+		return "…/" + strings.Join(parts[len(parts)-2:], "/")
+	}
+	return p
 }
 
 func tabLine(t Tab) string {

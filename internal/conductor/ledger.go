@@ -21,6 +21,9 @@ type Ledger struct {
 	// Aliases map a spoken or short name to an agent's exact name
 	// ("henry two" -> "Henry2").
 	Aliases map[string]string `json:"aliases"`
+	// Projects map a project or area to the agent that owns it
+	// ("papaya" -> "Papaya", "infra" -> "Henry"). Optional.
+	Projects map[string]string `json:"projects,omitempty"`
 }
 
 // MaxLedgerBytes caps the stored ledger (its JSON).
@@ -93,6 +96,22 @@ func (l Ledger) Encode() (string, error) {
 		al[k] = v
 	}
 	l.Aliases = al
+	if len(l.Projects) > 0 {
+		pr := map[string]string{}
+		for k, v := range l.Projects {
+			k, v = strings.TrimSpace(k), strings.TrimSpace(v)
+			if k == "" || v == "" {
+				return "", errors.New("a project entry needs both a project name and the agent that owns it")
+			}
+			if utf8.RuneCountInString(k) > maxAliasRunes || utf8.RuneCountInString(v) > maxAliasRunes {
+				return "", fmt.Errorf("a project entry is over %d characters", maxAliasRunes)
+			}
+			pr[k] = v
+		}
+		l.Projects = pr
+	} else {
+		l.Projects = nil
+	}
 	b, err := json.Marshal(l.norm())
 	if err != nil {
 		return "", err
@@ -129,6 +148,17 @@ func (l Ledger) Text() string {
 	sort.Strings(keys)
 	for _, k := range keys {
 		fmt.Fprintf(&sb, "  - %q means %q\n", k, l.Aliases[k])
+	}
+	if len(l.Projects) > 0 {
+		sb.WriteString("Projects:\n")
+		pkeys := make([]string, 0, len(l.Projects))
+		for k := range l.Projects {
+			pkeys = append(pkeys, k)
+		}
+		sort.Strings(pkeys)
+		for _, k := range pkeys {
+			fmt.Fprintf(&sb, "  - %q -> %q\n", k, l.Projects[k])
+		}
 	}
 	return strings.TrimRight(sb.String(), "\n")
 }

@@ -193,7 +193,8 @@ export function initialVoiceState() {
     activity: null, // { kind: 'working'|'done'|'failed'|'info', text, threadId?, about?, at }
     outputs: [], // [{ id, label }] audio outputs the browser lets us pick
     outputId: '', // '' = the system default
-    notices: [], // [{ id, threadId, about, kind, text, at }]
+    notices: [], // [{ id, threadId, targetThreadId, about, kind, text, followUp, at }]
+    focusEvent: null, // { id, kind: 'chat'|'tab', threadId, tabId, name, at }
   }
 }
 
@@ -228,6 +229,14 @@ export function noticeBody(item) {
 function noticeActivityText(item) {
   const body = noticeBody(item)
   return item.about ? `${item.about}: ${body}` : body
+}
+
+/** Plain person-authored message sent to Conductor when tapping "Go ahead" on a watch follow-up. */
+export function followUpPrompt(notice) {
+  const next = String(notice?.followUp || '').trim()
+  if (!next) return ''
+  const about = String(notice?.about || '').trim()
+  return about ? `${about} finished — go ahead: ${next}` : `Go ahead: ${next}`
 }
 
 /**
@@ -299,14 +308,18 @@ export function applyVoiceEvent(prev, frame, now = Date.now()) {
     }
   }
   if (frame.type === 'conductor.notice') {
+    const targetThreadId = typeof frame.targetThreadId === 'string' ? frame.targetThreadId : ''
+    const followUp = typeof frame.followUp === 'string' ? frame.followUp.trim() : ''
     const item = {
       id: `${frame.threadId || ''}:${frame.about || ''}:${now}`,
       threadId: frame.threadId || '',
+      targetThreadId,
       about: typeof frame.about === 'string' ? frame.about : '',
       kind: ['waiting', 'failed', 'info', 'self'].includes(frame.kind) ? frame.kind : 'done',
       text: typeof frame.text === 'string' ? frame.text : '',
       working: typeof frame.working === 'string' ? frame.working : '',
       runId: typeof frame.runId === 'string' ? frame.runId : '',
+      followUp,
       at: now,
     }
     const rest = prev.notices.filter((n) => n.about !== item.about || n.kind !== item.kind)
@@ -319,8 +332,31 @@ export function applyVoiceEvent(prev, frame, now = Date.now()) {
             // ending does not say the task is done, so no done cue for it.
             kind: item.kind === 'failed' ? 'failed' : 'info',
             text: noticeActivityText(item),
-            threadId: item.threadId,
+            threadId: targetThreadId || item.threadId,
             about: item.about,
+            followUp,
+            noticeId: item.id,
+            at: now,
+          }
+        : prev.activity,
+    }
+  }
+  if (frame.type === 'conductor.focus') {
+    const kind = frame.kind === 'tab' ? 'tab' : 'chat'
+    const threadId = typeof frame.threadId === 'string' ? frame.threadId : ''
+    const tabId = typeof frame.tabId === 'string' ? frame.tabId : ''
+    const name = typeof frame.name === 'string' ? frame.name.trim() : ''
+    if (kind === 'tab' ? !tabId : !threadId) return prev
+    const id = `${kind}:${kind === 'tab' ? tabId : threadId}:${now}`
+    return {
+      ...prev,
+      focusEvent: { id, kind, threadId, tabId, name, at: now },
+      activity: prev.active
+        ? {
+            kind: 'info',
+            text: name ? `Opened ${name}` : 'Opened on screen',
+            threadId: threadId || prev.threadId,
+            about: name,
             at: now,
           }
         : prev.activity,

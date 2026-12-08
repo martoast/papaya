@@ -46,6 +46,20 @@ type Snapshot struct {
 	HistoryCursor string
 }
 
+// ConductorWatch is a persisted watch_agent registration for a chat run so
+// active watches survive hub restarts and re-arm automatically on startup.
+type ConductorWatch struct {
+	ConductorID string
+	WatchKey    string
+	Owner       string
+	ChatID      string
+	RunID       string
+	About       string
+	Then        string
+	ExpiresAt   int64 // unix ms
+	CreatedAt   int64 // unix ms
+}
+
 // ThreadFilter scopes ListThreads queries.
 type ThreadFilter struct {
 	// Owners limits results to these owners; empty returns all owners (admin).
@@ -432,12 +446,18 @@ type Store interface {
 	// sshUser), if any, without creating or modifying a claim.
 	MachineAccountOwner(ctx context.Context, machine, sshUser string) (owner string, ok bool, err error)
 
-	// --- The Conductor's ledger (internal/conductor): one per person ---
+	// --- The Conductor's ledger & persistent watches (internal/conductor) ---
 	// GetLedger returns owner's ledger and when it was written; ErrNotFound
 	// when there is none.
 	GetLedger(ctx context.Context, owner string) (body string, updatedAt int64, err error)
 	// PutLedger replaces owner's ledger.
 	PutLedger(ctx context.Context, owner, body string, at int64) error
+	// PutWatch stores or replaces a Conductor chat watch so it survives hub restarts.
+	PutWatch(ctx context.Context, w ConductorWatch) error
+	// DeleteWatch removes a persisted Conductor watch (no error if absent).
+	DeleteWatch(ctx context.Context, conductorID, watchKey string) error
+	// ListWatches returns all persisted Conductor watches, oldest first.
+	ListWatches(ctx context.Context) ([]ConductorWatch, error)
 	// --- Media (agent.Media: pictures and videos agents produced) ---
 	// CreateMedia records m; an existing record with its id is kept, no error.
 	CreateMedia(ctx context.Context, m agent.MediaFile) error

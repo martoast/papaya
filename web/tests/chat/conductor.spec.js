@@ -312,3 +312,51 @@ test('wake-mode toggle shows visible listening feedback in sidebar and page stan
   await expect(page.locator('.wake-strip')).toHaveCount(0)
   await expect(wakeBtn).toHaveAttribute('aria-pressed', 'false')
 })
+
+test('conductor.focus opens target chat and minimises voice overlay; followUp Go ahead sends to Conductor; ?voice=1 shows quick launch', async ({ page }) => {
+  await installFakeWebRTC(page)
+  const hub = await liveHub(page, { threads: [CONDUCTOR_THREAD, WORKER_THREAD] })
+  await page.route('**/api/chat/voice/session', async (route) => {
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ callId: 'call_f1', sdp: 'v=0\r\no=ans\r\n' }) })
+  })
+  await page.route('**/api/chat/voice/call_f1', async (route) => route.fulfill({ status: 204 }))
+
+  // ?voice=1 opens the 1-tap quick-launch screen and strips the query param.
+  await page.goto('/?voice=1')
+  const quick = page.locator('.voice-quick-launch')
+  await expect(quick).toBeVisible()
+  expect(new URL(page.url()).searchParams.get('voice')).toBeNull()
+
+  // Tapping the quick-launch orb starts the ambient voice presence.
+  await quick.locator('.voice-quick-tap').click()
+  await expect(page.locator('.call-screen')).toBeVisible()
+
+  // conductor.focus opens Neon's chat and minimises the full voice overlay to the top strip.
+  for (const ws of hub.sockets) {
+    ws.send(JSON.stringify({ type: 'conductor.focus', kind: 'chat', threadId: 't_neon', name: 'Neon' }))
+  }
+  await expect(page.locator('.call-screen')).toHaveCount(0)
+  await expect(page.locator('.call-pill')).toBeVisible()
+  await expect(page.locator('.chat-header >> visible=true')).toContainText('Neon')
+
+  // conductor.notice with followUp renders a 1-tap "Go ahead" button that sends a real person message to Conductor.
+  for (const ws of hub.sockets) {
+    ws.send(JSON.stringify({
+      type: 'conductor.notice',
+      threadId: 't_cond',
+      targetThreadId: 't_neon',
+      about: 'Neon',
+      kind: 'done',
+      text: 'UI ready',
+      followUp: 'tell Henry to deploy',
+    }))
+  }
+  const goBtn = page.locator('.cond-banner .cond-banner-go')
+  await expect(goBtn).toBeVisible()
+  await goBtn.click()
+  await expect(goBtn).toHaveCount(0)
+  await expect(page.locator('.cond-banner', { hasText: 'UI ready' })).toHaveCount(0)
+  const sent = hub.commands.filter((f) => f.type === 'message.send' && f.threadId === 't_cond')
+  expect(sent.length).toBeGreaterThanOrEqual(1)
+  expect(sent[sent.length - 1].text).toContain('Neon finished — go ahead: tell Henry to deploy')
+})

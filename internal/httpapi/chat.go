@@ -859,6 +859,7 @@ func (s *Server) EnableChat(c *Chat) {
 			c.bg.Add(1)
 			go c.runSweeper()
 		}
+		c.restoreWatches(s)
 	})
 }
 

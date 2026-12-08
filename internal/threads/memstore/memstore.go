@@ -34,6 +34,7 @@ type Store struct {
 
 	threads  map[string]agent.Thread
 	ledgers  map[string]ledger
+	watches  map[watchKey]store.ConductorWatch
 	runs     map[string]agent.Run
 	items    map[string]agent.Item
 	requests map[string]agent.Request
@@ -145,6 +146,11 @@ func (s *Store) GetLedger(_ context.Context, owner string) (string, int64, error
 	return l.body, l.at, nil
 }
 
+type watchKey struct {
+	conductorID string
+	watchKey    string
+}
+
 // PutLedger implements store.Store.
 func (s *Store) PutLedger(_ context.Context, owner, body string, at int64) error {
 	s.mu.Lock()
@@ -154,6 +160,45 @@ func (s *Store) PutLedger(_ context.Context, owner, body string, at int64) error
 	}
 	s.ledgers[owner] = ledger{body, at}
 	return nil
+}
+
+// PutWatch implements store.Store.
+func (s *Store) PutWatch(_ context.Context, w store.ConductorWatch) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.watches == nil {
+		s.watches = map[watchKey]store.ConductorWatch{}
+	}
+	s.watches[watchKey{w.ConductorID, w.WatchKey}] = w
+	return nil
+}
+
+// DeleteWatch implements store.Store.
+func (s *Store) DeleteWatch(_ context.Context, conductorID, key string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.watches, watchKey{conductorID, key})
+	return nil
+}
+
+// ListWatches implements store.Store.
+func (s *Store) ListWatches(_ context.Context) ([]store.ConductorWatch, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]store.ConductorWatch, 0, len(s.watches))
+	for _, w := range s.watches {
+		out = append(out, w)
+	}
+	slices.SortFunc(out, func(a, b store.ConductorWatch) int {
+		if c := cmp.Compare(a.CreatedAt, b.CreatedAt); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.ConductorID, b.ConductorID); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.WatchKey, b.WatchKey)
+	})
+	return out, nil
 }
 
 // checkName enforces the per-owner uniqueness of agent names among threads

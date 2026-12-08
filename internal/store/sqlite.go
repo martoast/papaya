@@ -687,15 +687,27 @@ var handoffColumns = []struct{ table, column, ddl string }{
 	{"threads", "config_dir", "TEXT NOT NULL DEFAULT ''"},
 }
 
-// conductorSchema: at most one live Conductor per person, and the
-// Conductor's ledger. Created idempotently, outside the numbered steps,
-// after the conductor column exists.
+// conductorSchema: at most one live Conductor per person, the Conductor's
+// ledger, and persisted chat watches. Created idempotently, outside the
+// numbered steps, after the conductor column exists.
 const conductorSchema = `
 CREATE UNIQUE INDEX IF NOT EXISTS idx_threads_one_conductor ON threads(owner) WHERE conductor = 1 AND archived_at = 0;
 CREATE TABLE IF NOT EXISTS conductor_ledger (
 	owner      TEXT PRIMARY KEY,
 	body       TEXT NOT NULL,
 	updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS conductor_watches (
+	conductor_id TEXT NOT NULL,
+	watch_key    TEXT NOT NULL,
+	owner        TEXT NOT NULL,
+	chat_id      TEXT NOT NULL,
+	run_id       TEXT NOT NULL DEFAULT '',
+	about        TEXT NOT NULL,
+	then_note    TEXT NOT NULL DEFAULT '',
+	expires_at   INTEGER NOT NULL,
+	created_at   INTEGER NOT NULL,
+	PRIMARY KEY (conductor_id, watch_key)
 );`
 
 // mediaTable holds the pictures and videos agents produced (agent.Media).
@@ -2501,6 +2513,53 @@ func (s *SQLite) PutLedger(ctx context.Context, owner, body string, at int64) er
 		INSERT INTO conductor_ledger (owner, body, updated_at) VALUES (?, ?, ?)
 		ON CONFLICT(owner) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at`, owner, body, at)
 	return err
+}
+
+// PutWatch implements Store.
+func (s *SQLite) PutWatch(ctx context.Context, w ConductorWatch) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err := s.writer.ExecContext(ctx, `
+		INSERT INTO conductor_watches (conductor_id, watch_key, owner, chat_id, run_id, about, then_note, expires_at, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(conductor_id, watch_key) DO UPDATE SET
+			owner = excluded.owner,
+			chat_id = excluded.chat_id,
+			run_id = excluded.run_id,
+			about = excluded.about,
+			then_note = excluded.then_note,
+			expires_at = excluded.expires_at,
+			created_at = excluded.created_at`,
+		w.ConductorID, w.WatchKey, w.Owner, w.ChatID, w.RunID, w.About, w.Then, w.ExpiresAt, w.CreatedAt)
+	return err
+}
+
+// DeleteWatch implements Store.
+func (s *SQLite) DeleteWatch(ctx context.Context, conductorID, watchKey string) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err := s.writer.ExecContext(ctx, `DELETE FROM conductor_watches WHERE conductor_id = ? AND watch_key = ?`, conductorID, watchKey)
+	return err
+}
+
+// ListWatches implements Store.
+func (s *SQLite) ListWatches(ctx context.Context) ([]ConductorWatch, error) {
+	rows, err := s.reader.QueryContext(ctx, `
+		SELECT conductor_id, watch_key, owner, chat_id, run_id, about, then_note, expires_at, created_at
+		FROM conductor_watches ORDER BY created_at ASC, conductor_id ASC, watch_key ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ConductorWatch
+	for rows.Next() {
+		var w ConductorWatch
+		if err := rows.Scan(&w.ConductorID, &w.WatchKey, &w.Owner, &w.ChatID, &w.RunID, &w.About, &w.Then, &w.ExpiresAt, &w.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, w)
+	}
+	return out, rows.Err()
 }
 
 func (s *SQLite) MachineAccountOwner(ctx context.Context, machine, sshUser string) (string, bool, error) {

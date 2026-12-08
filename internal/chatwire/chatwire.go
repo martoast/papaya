@@ -453,6 +453,14 @@ func Open(o Options) (*Chat, error) {
 			}
 			return c.ConductorSeed(ctx, t)
 		},
+		// Each Conductor turn gets the incremental overview diff and unread
+		// watch notices up front so routing takes one turn instead of two.
+		TurnContext: func(ctx context.Context, t agent.Thread) string {
+			if c == nil {
+				return ""
+			}
+			return c.ConductorTurnContext(ctx, t)
+		},
 		MCP: mcpFunc(func(ctx context.Context, t agent.Thread, payload json.RawMessage) json.RawMessage {
 			if c == nil {
 				return nil

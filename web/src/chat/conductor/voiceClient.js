@@ -217,7 +217,8 @@ export function createVoiceClient({
         (frame.type !== 'voice.state' &&
           frame.type !== 'voice.caption' &&
           frame.type !== 'voice.activity' &&
-          frame.type !== 'conductor.notice')
+          frame.type !== 'conductor.notice' &&
+          frame.type !== 'conductor.focus')
       ) {
         return
       }

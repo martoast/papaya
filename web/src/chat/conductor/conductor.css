@@ -95,6 +95,17 @@
   border-color: color-mix(in srgb, var(--color-text-hi, #f2f2f7) 24%, transparent);
   font-weight: 600;
 }
+.cond-banner-go {
+  border-color: color-mix(in srgb, #34d399 55%, transparent);
+  background: color-mix(in srgb, #34d399 20%, transparent);
+  font-weight: 600;
+}
+.cond-banner-go:hover {
+  background: color-mix(in srgb, #34d399 30%, transparent);
+}
+.cond-banner-followup {
+  color: color-mix(in srgb, var(--color-text-hi, #f2f2f7) 75%, transparent);
+}
 
 /* ---- Pinned Conductor presence card (sidebar + phone home) ---- */
 .cond-pin {
@@ -790,6 +801,32 @@
 }
 .presence-activity-open:hover {
   background: rgba(255, 255, 255, 0.22);
+}
+.presence-activity-go {
+  border-color: rgba(52, 211, 153, 0.52);
+  background: rgba(52, 211, 153, 0.22);
+}
+.presence-activity-go:hover {
+  background: rgba(52, 211, 153, 0.34);
+}
+.voice-quick-tap {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1.15rem;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.voice-quick-tap:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: -4px;
+  border-radius: 1rem;
 }
 
 /* Live Captions Stage */

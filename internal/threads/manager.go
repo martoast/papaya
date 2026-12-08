@@ -58,6 +58,11 @@ type Config struct {
 	// starting a fresh session is given before the recent conversation: its
 	// ledger and the overview (rotate.go). Nil: Conductors never rotate.
 	RotationSeed func(ctx context.Context, t agent.Thread) string
+	// TurnContext, when set, is prepended to each non-handoff turn sent to a
+	// Conductor (batch.go): the incremental overview diff and unread watch
+	// notices, so the Conductor can route on turn 0 without an extra overview
+	// tool round-trip. Never mutates the stored user message item.
+	TurnContext func(ctx context.Context, t agent.Thread) string
 	// OnUsage, when set, is told the usage windows an agent reported, with
 	// the thread as it runs (Account is the account in effect, "" for the
 	// machine's own sign-in). It is called on the thread's actor and must

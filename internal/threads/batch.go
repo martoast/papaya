@@ -905,6 +905,10 @@ func (b *batch) startRun(run agent.Run) error {
 			return fmt.Errorf("handoff item %s: %w", h.ID, err)
 		}
 		text = composeHandoff(ho.Text, um.Text)
+	} else if b.t.Conductor && b.a.m.cfg.TurnContext != nil {
+		if ctxBlock := strings.TrimSpace(b.a.m.cfg.TurnContext(b.a.ctx, b.t)); ctxBlock != "" {
+			text = ctxBlock + "\n\n" + text
+		}
 	}
 	run.Agent, run.Account, run.Model, run.Effort = b.t.Agent, b.t.Account, b.t.Model, b.t.Effort
 	run.Status, run.QueuePos = agent.RunStarting, 0

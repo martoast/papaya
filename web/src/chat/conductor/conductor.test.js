@@ -6,6 +6,7 @@ import {
   conductorInstances,
   ensureConductor,
   findConductor,
+  followUpPrompt,
   formatCallDuration,
   formatCallTimer,
   initialVoiceState,
@@ -368,4 +369,24 @@ test('conductorInstances: a Conductor is offered Claude accounts only; other cha
   const all = [{ driver: 'claude', account: '' }, { driver: 'codex', account: 'a1' }, { driver: 'gemini', account: 'a2' }, { driver: 'claude', account: 'hub:acct_1' }]
   assert.deepEqual(conductorInstances({ conductor: true }, all).map((i) => i.driver), ['claude', 'claude'])
   assert.equal(conductorInstances({ name: 'Robin' }, all), all)
+})
+
+test('conductor.focus and conductor.notice followUp / targetThreadId reduce cleanly', () => {
+  let s = applyVoiceEvent(initialVoiceState(), { type: 'voice.state', threadId: 't_c', callId: 'call_1', state: 'listening' }, 1000)
+
+  s = applyVoiceEvent(
+    s,
+    { type: 'conductor.notice', threadId: 't_c', targetThreadId: 't_neon', about: 'Neon', kind: 'done', text: 'UI ready', followUp: 'tell Henry to deploy' },
+    1005,
+  )
+  assert.equal(s.notices[0].targetThreadId, 't_neon')
+  assert.equal(s.notices[0].followUp, 'tell Henry to deploy')
+  assert.equal(s.activity?.threadId, 't_neon')
+  assert.equal(s.activity?.followUp, 'tell Henry to deploy')
+  assert.equal(followUpPrompt(s.notices[0]), 'Neon finished — go ahead: tell Henry to deploy')
+
+  s = applyVoiceEvent(s, { type: 'conductor.focus', kind: 'chat', threadId: 't_neon', name: 'Neon' }, 1010)
+  assert.equal(s.focusEvent?.kind, 'chat')
+  assert.equal(s.focusEvent?.threadId, 't_neon')
+  assert.equal(s.activity?.text, 'Opened Neon')
 })

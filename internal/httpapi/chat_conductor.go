@@ -80,9 +80,20 @@ func (c *Chat) conductorSnapshot(ctx context.Context, owner string) (conductor.S
 	}
 	var snap conductor.Snapshot
 	for _, t := range cs {
+		queued := 0
+		if t.ActiveRunID != "" {
+			if runs, err := c.opts.Store.ListRuns(ctx, t.ID); err == nil {
+				for _, r := range runs {
+					if r.Status == agent.RunQueued {
+						queued++
+					}
+				}
+			}
+		}
 		ch := conductor.Chat{
-			ID: t.ID, Name: peers.ThreadName(t), Machine: t.MachineName, Provider: t.Agent, Model: t.Model,
-			State: chatState(t), Since: t.ActiveRunStartedAt, Title: t.Title, LastAnswer: t.LastLine, Self: t.Conductor,
+			ID: t.ID, Name: peers.ThreadName(t), Machine: t.MachineName, Folder: t.Cwd, Provider: t.Agent, Model: t.Model,
+			State: chatState(t), Settled: t.SettledAt != 0, Queued: queued, Since: t.ActiveRunStartedAt,
+			Title: t.Title, LastAnswer: t.LastLine, Self: t.Conductor,
 		}
 		switch ch.State {
 		case "needs-you":

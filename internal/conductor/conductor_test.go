@@ -152,4 +152,31 @@ func TestLedger(t *testing.T) {
 	if _, err := (Ledger{Standing: []string{strings.Repeat("é", 1001)}}).Encode(); err == nil || !strings.Contains(err.Error(), "shorten") {
 		t.Errorf("an overlong entry: %v", err)
 	}
+	lp := Ledger{Projects: map[string]string{"papaya": "Papaya", "infra": "Henry"}}
+	bp, err := lp.Encode()
+	if err != nil {
+		t.Fatalf("projects encode: %v", err)
+	}
+	backP, err := ParseLedger(bp)
+	if err != nil || backP.Projects["papaya"] != "Papaya" || !strings.Contains(backP.Text(), `"papaya" -> "Papaya"`) {
+		t.Fatalf("projects round-trip: %+v %v\n%s", backP, err, backP.Text())
+	}
+	if _, err := (Ledger{Projects: map[string]string{"papaya": " "}}).Encode(); err == nil {
+		t.Error("blank project target accepted")
+	}
+}
+
+func TestOverviewFolderSettledAndQueued(t *testing.T) {
+	src := &fakeSrc{snap: Snapshot{
+		Chats: []Chat{
+			{ID: "t1", Name: "Papaya", Machine: "hp", Folder: "/home/hp/projects/papaya", Provider: "claude", Model: "opus", State: "working", Queued: 2, Title: "voice"},
+			{ID: "t2", Name: "Old", Machine: "hp", Folder: "/var/tmp/scratch/work/demo", Provider: "codex", State: "idle", Settled: true},
+		},
+	}}
+	out, _ := board(src).Overview(context.Background(), "alex")
+	for _, want := range []string{"in ~/projects/papaya", "[2 queued]", "in …/work/demo", "idle, settled"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("overview missing %q:\n%s", want, out)
+		}
+	}
 }

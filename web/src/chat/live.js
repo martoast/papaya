@@ -131,6 +131,36 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
     onHangUp: () => voice.hangUp('you'),
   }
 
+  // Sends a person-authored message to the Conductor chat (used by 1-tap
+  // "Go ahead" follow-up buttons on watch notices).
+  const sendToConductor = async (text) => {
+    const clean = String(text || '').trim()
+    if (!clean) return
+    try {
+      const t = await resolveConductorThread()
+      if (!t?.id) return
+      await socket.send({ type: 'message.send', threadId: t.id, text: clean })
+      notice('Sent to Conductor.', 'info')
+    } catch (err) {
+      notice(err?.ack?.error || err?.message || 'Could not send to Conductor.', 'error')
+    }
+  }
+
+  // ?voice=1 quick-launch shortcut (e.g. phone Home Screen / Siri Shortcut):
+  // opens a 1-tap ambient launch screen (iOS Safari requires a tap gesture for
+  // getUserMedia) and clears the param so reloads do not repeat it.
+  let quickVoice = false
+  try {
+    const u = new URL(location.href)
+    if (u.searchParams.get('voice') === '1') {
+      quickVoice = true
+      u.searchParams.delete('voice')
+      history.replaceState?.(null, '', u.pathname + u.search + u.hash)
+    }
+  } catch {
+    // ignore malformed URL
+  }
+
   // Docked CallBar above the page surface (pushes sidebar & chat down cleanly, never overlaps).
   const dockHost = document.createElement('div')
   dockHost.className = 'cond-dock-host'
@@ -143,7 +173,10 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
       wake,
       machineName: (t) => machineNameOf(t, storage),
       onOpenThread: openById,
+      onOpenTerminal: openTerminal,
+      onSendConductor: sendToConductor,
       onRetryCall: callConductor,
+      quickVoice,
     }),
     dockHost,
   )

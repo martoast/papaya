@@ -40,6 +40,33 @@ func TestConductorFlagAndLedger(t *testing.T) {
 			require.Equal(t, int64(7), at)
 			_, _, err = s.GetLedger(ctx, "bob")
 			require.ErrorIs(t, err, store.ErrNotFound)
+
+			// Persistent Conductor watches round-trip, upsert, and delete cleanly.
+			w1 := store.ConductorWatch{
+				ConductorID: "c1", WatchKey: "chat:p1/r1", Owner: "alice",
+				ChatID: "p1", RunID: "r1", About: "Builder", Then: "tell Henry to deploy",
+				ExpiresAt: 9000, CreatedAt: 1000,
+			}
+			w2 := store.ConductorWatch{
+				ConductorID: "c1", WatchKey: "chat:p2/r2", Owner: "alice",
+				ChatID: "p2", RunID: "r2", About: "Neon",
+				ExpiresAt: 9500, CreatedAt: 2000,
+			}
+			require.NoError(t, s.PutWatch(ctx, w2))
+			require.NoError(t, s.PutWatch(ctx, w1))
+			gotW, err := s.ListWatches(ctx)
+			require.NoError(t, err)
+			require.Equal(t, []store.ConductorWatch{w1, w2}, gotW)
+			w1.Then = "tell Papaya to deploy"
+			require.NoError(t, s.PutWatch(ctx, w1))
+			gotW, err = s.ListWatches(ctx)
+			require.NoError(t, err)
+			require.Equal(t, "tell Papaya to deploy", gotW[0].Then)
+			require.NoError(t, s.DeleteWatch(ctx, "c1", "chat:p1/r1"))
+			gotW, err = s.ListWatches(ctx)
+			require.NoError(t, err)
+			require.Equal(t, []store.ConductorWatch{w2}, gotW)
+			require.NoError(t, s.DeleteWatch(ctx, "c1", "missing"))
 		})
 	}
 }

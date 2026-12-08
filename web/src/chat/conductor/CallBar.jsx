@@ -14,7 +14,7 @@ import { useEffect, useRef, useState } from 'preact/hooks'
 import { createDevicesApi, needsHttps } from '../devices/api.js'
 import { ConfirmStep } from '../devices/DevicesPanel.jsx'
 import { threadMachineName } from '../machineName.js'
-import { noticeBody, pendingApprovals, voiceActivityLine, voicePresenceState, voiceStateLabel } from './conductor.js'
+import { followUpPrompt, noticeBody, pendingApprovals, voiceActivityLine, voicePresenceState, voiceStateLabel } from './conductor.js'
 
 function PresenceIcon({ size = 16 }) {
   return (
@@ -143,7 +143,10 @@ export function CallBar({
   wake = null,
   machineName = (t) => threadMachineName(t),
   onOpenThread,
+  onOpenTerminal = null,
+  onSendConductor = null,
   onRetryCall = null,
+  quickVoice = false,
   devicesApi = null,
   win = globalThis,
 }) {
@@ -151,7 +154,9 @@ export function CallBar({
   const [threads, setThreads] = useState(() => store?.selectShell?.()?.threads ?? [])
   const [wakeSnap, setWakeSnap] = useState(() => (wake ? { on: wake.isOn(), state: wake.state() } : { on: false, state: 'off' }))
   const [small, setSmall] = useState(false)
+  const [showQuickVoice, setShowQuickVoice] = useState(() => Boolean(quickVoice))
   const [devApi] = useState(() => devicesApi ?? createDevicesApi())
+  const lastFocusId = useRef('')
 
   useEffect(() => voice.subscribe(setVs), [voice])
   useEffect(() => {
@@ -167,7 +172,20 @@ export function CallBar({
   }, [wake])
   useEffect(() => {
     if (!vs.active) setSmall(false)
+    else setShowQuickVoice(false)
   }, [vs.active])
+
+  // Apply Conductor focus_chat ("show me Neon") once per focus frame: switch to
+  // the requested chat or tab and minimise any full-screen voice overlay so the
+  // person immediately sees it on screen while staying on voice.
+  useEffect(() => {
+    const fe = vs.focusEvent
+    if (!fe || fe.id === lastFocusId.current) return
+    lastFocusId.current = fe.id
+    if (vs.active) setSmall(true)
+    if (fe.kind === 'tab' && fe.tabId) onOpenTerminal?.(fe.tabId)
+    else if (fe.threadId) onOpenThread?.(fe.threadId)
+  }, [vs.focusEvent, vs.active, onOpenThread, onOpenTerminal])
 
   // Escape quietly minimises the full ambient presence so the person can check chats.
   useEffect(() => {
@@ -195,8 +213,9 @@ export function CallBar({
     return () => clearInterval(id)
   }, [wakeDebug, showWakeStrip, wake])
   const full = vs.active && !small
+  const showQuick = showQuickVoice && !vs.active && Boolean(onRetryCall)
   const showDock = (vs.active && small) || showWakeStrip || Boolean(vs.error) || approvals.length > 0 || notices.length > 0
-  if (!full && !showDock) return null
+  if (!full && !showQuick && !showDock) return null
 
   const secure = !needsHttps(win)
   const conductor = threads.find((t) => t.id === vs.threadId)
@@ -212,6 +231,43 @@ export function CallBar({
     if (!threadId) return
     setSmall(true)
     onOpenThread(threadId)
+  }
+
+  const runFollowUp = (item, noticeId = '') => {
+    const prompt = followUpPrompt(item)
+    if (!prompt || !onSendConductor) return
+    if (noticeId) voice.dismissNotice(noticeId)
+    onSendConductor(prompt)
+  }
+
+  if (showQuick) {
+    return (
+      <div class="call-screen voice-quick-launch" role="dialog" aria-modal="true" aria-label="Start Conductor voice" data-state="waking">
+        <div class="presence-top">
+          <div class="presence-ident">
+            <span class="presence-dot" data-state="standby" aria-hidden="true" />
+            <span class="call-name">{name}</span>
+          </div>
+          <button type="button" class="call-min" aria-label="Dismiss quick launch" onClick={() => setShowQuickVoice(false)}>
+            <CloseIcon size={16} />
+            <span>Close</span>
+          </button>
+        </div>
+        <button
+          type="button"
+          class="voice-quick-tap"
+          onClick={() => {
+            setShowQuickVoice(false)
+            onRetryCall()
+          }}
+        >
+          <PresenceOrb presenceState="listening" voice={voice} />
+          <span class="call-status">Tap to talk</span>
+          <span class="presence-hint">Opens Conductor voice immediately on this device</span>
+        </button>
+        <div class="call-controls" />
+      </div>
+    )
   }
 
   if (full) {
@@ -264,6 +320,17 @@ export function CallBar({
             <div class="presence-activity" data-kind={activity.kind} role="status">
               <span class="presence-activity-dot" aria-hidden="true" />
               <span class="presence-activity-text">{activity.text}</span>
+              {activity.followUp && onSendConductor ? (
+                <button
+                  type="button"
+                  class="presence-activity-open presence-activity-go"
+                  aria-label={`Go ahead: ${activity.followUp}`}
+                  title={activity.followUp}
+                  onClick={() => runFollowUp(activity, activity.noticeId)}
+                >
+                  Go ahead
+                </button>
+              ) : null}
               {activity.threadId && activity.threadId !== vs.threadId ? (
                 <button type="button" class="presence-activity-open" onClick={() => openAndMinimise(activity.threadId)}>
                   Open
@@ -432,24 +499,38 @@ export function CallBar({
         </div>
       ))}
 
-      {notices.map((n) => (
-        <div key={n.id} class="cond-banner" data-kind={n.kind} role="status">
-          <span class="cond-banner-text">
-            {n.about ? <strong>{n.about}: </strong> : null}
-            {noticeBody(n)}
-          </span>
-          <div class="cond-banner-actions">
-            {n.threadId ? (
-              <button type="button" class="cond-btn cond-banner-open" onClick={() => onOpenThread(n.threadId)}>
-                Open
+      {notices.map((n) => {
+        const openId = n.targetThreadId || n.threadId
+        return (
+          <div key={n.id} class="cond-banner" data-kind={n.kind} role="status">
+            <span class="cond-banner-text">
+              {n.about ? <strong>{n.about}: </strong> : null}
+              {noticeBody(n)}
+              {n.followUp ? <span class="cond-banner-followup"> · Next: {n.followUp}</span> : null}
+            </span>
+            <div class="cond-banner-actions">
+              {n.followUp && onSendConductor ? (
+                <button
+                  type="button"
+                  class="cond-btn cond-banner-go"
+                  aria-label={`Go ahead: ${n.followUp}`}
+                  onClick={() => runFollowUp(n, n.id)}
+                >
+                  Go ahead
+                </button>
+              ) : null}
+              {openId ? (
+                <button type="button" class="cond-btn cond-banner-open" onClick={() => onOpenThread(openId)}>
+                  Open
+                </button>
+              ) : null}
+              <button type="button" class="cond-btn" aria-label="Dismiss notice" onClick={() => voice.dismissNotice(n.id)}>
+                Dismiss
               </button>
-            ) : null}
-            <button type="button" class="cond-btn" aria-label="Dismiss notice" onClick={() => voice.dismissNotice(n.id)}>
-              Dismiss
-            </button>
+            </div>
           </div>
-        </div>
-      ))}
+        )
+      })}
     </div>
   )
 }

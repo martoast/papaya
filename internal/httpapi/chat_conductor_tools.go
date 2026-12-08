@@ -6,24 +6,46 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/conductor"
 	"github.com/martoast/papaya/internal/hub"
 	"github.com/martoast/papaya/internal/peers"
 	"github.com/martoast/papaya/internal/store"
+	"github.com/martoast/papaya/internal/usage"
 )
 
 // The Conductor's own tools, the hub's end (peers.ConductorBackend): the
-// overview, the ledger and watch_agent. peers answers them for a conductor
-// thread only; each method checks that again.
+// overview, the ledger, persistent watch_agent with optional follow-up
+// suggestions, screen focus, chat lifecycle controls, and account/machine
+// usage. peers answers them for a conductor thread only; each method checks
+// that again.
 
 var _ peers.ConductorBackend = peerBackend{}
 
 var errNotConductor = errors.New("only the Conductor has this tool")
+
+// errConductorPersonTurn refuses mutating Conductor drive actions (focus,
+// rename, settle, config change, queue cancel) from any turn not started by
+// the person (typed or spoken).
+var errConductorPersonTurn = errors.New("the Conductor can only perform that action in a turn the person started (typed or spoken), not after an agent report or notice")
+
+const (
+	maxThenRunes  = 300
+	maxRenameLen  = 64
+)
+
+func (b peerBackend) conductorPersonTurn(ctx context.Context, me agent.Thread) error {
+	if tabTypingBlockedFor(me, func(id string) (agent.Run, error) { return b.s.chat.opts.Store.GetRun(ctx, id) }) {
+		return errConductorPersonTurn
+	}
+	return nil
+}
 
 func (b peerBackend) Overview(ctx context.Context, me agent.Thread, since int64) (string, int64, error) {
 	if !me.Conductor {
@@ -33,6 +55,7 @@ func (b peerBackend) Overview(ctx context.Context, me agent.Thread, since int64)
 		return "", 0, err
 	}
 	text, v := b.s.chat.Diff(ctx, me.Owner, since)
+	b.s.chat.setCondVer(me.ID, v)
 	if inbox := b.takeNotices(ctx, me); inbox != "" {
 		text += "\n\n" + inbox
 	}
@@ -88,11 +111,406 @@ func (c *Chat) ledger(ctx context.Context, owner string) (conductor.Ledger, erro
 // (rotation, threads.Config.RotationSeed): its ledger and the overview.
 func (c *Chat) ConductorSeed(ctx context.Context, t agent.Thread) string {
 	l, _ := c.ledger(ctx, t.Owner)
-	ov, _ := c.Overview(ctx, t.Owner)
+	ov, v := c.Overview(ctx, t.Owner)
+	c.setCondVer(t.ID, v)
 	return "Your ledger (kept by Papaya; keep it current with ledger_set):\n" + l.Text() + "\n\n" + ov
 }
 
-// ---- watch_agent ----
+// ConductorTurnContext returns the incremental overview diff and unread watch
+// notices to prepend to a Conductor turn (threads.Config.TurnContext), so the
+// Conductor can route immediately on turn 0 without an extra overview MCP call.
+func (c *Chat) ConductorTurnContext(ctx context.Context, t agent.Thread) string {
+	if !t.Conductor {
+		return ""
+	}
+	s := c.srv.Load()
+	if s == nil {
+		return ""
+	}
+	since := c.condVer(t.ID)
+	b := peerBackend{s: s}
+	ov, _, err := b.Overview(ctx, t, since)
+	if err != nil || strings.TrimSpace(ov) == "" {
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString("[Papaya: current state for this turn — you already have the latest overview and notices; call overview only if you need to refresh mid-turn.]\n")
+	if since == 0 {
+		if l, err := c.ledger(ctx, t.Owner); err == nil {
+			sb.WriteString("Your ledger:\n")
+			sb.WriteString(l.Text())
+			sb.WriteString("\n\n")
+		}
+	}
+	sb.WriteString(ov)
+	return sb.String()
+}
+
+func (c *Chat) condVer(condID string) int64 {
+	c.watch.mu.Lock()
+	defer c.watch.mu.Unlock()
+	return c.watch.ver[condID]
+}
+
+func (c *Chat) setCondVer(condID string, v int64) {
+	if condID == "" || v <= 0 {
+		return
+	}
+	c.watch.mu.Lock()
+	if c.watch.ver == nil {
+		c.watch.ver = map[string]int64{}
+	}
+	c.watch.ver[condID] = v
+	c.watch.mu.Unlock()
+}
+
+// ---- Conductor drive tools (focus, rename, settle, config, queue, usage) ----
+
+func (b peerBackend) Focus(ctx context.Context, me agent.Thread, name string) (string, error) {
+	if !me.Conductor {
+		return "", errNotConductor
+	}
+	sc, err := b.ownerScope(me)
+	if err != nil {
+		return "", err
+	}
+	if err := b.conductorPersonTurn(ctx, me); err != nil {
+		return "", err
+	}
+	tg, err := b.resolve(ctx, sc, name)
+	if err != nil {
+		return "", err
+	}
+	c := b.s.chat
+	gen := c.gen.Load()
+	if tg.tab != nil {
+		v := tg.tab.View()
+		frame := map[string]any{"type": "conductor.focus", "tabId": tg.tab.ID, "name": v.Name, "kind": "tab"}
+		c.sendToOwnerAbout(me.Owner, me.ID, "", true, frame, gen)
+		return fmt.Sprintf("focused tab %q on the person's screen", v.Name), nil
+	}
+	t := *tg.chat
+	label := peers.ThreadName(t)
+	frame := map[string]any{"type": "conductor.focus", "threadId": t.ID, "name": label, "kind": "chat"}
+	c.sendToOwnerAbout(me.Owner, me.ID, t.ID, false, frame, gen)
+	return fmt.Sprintf("focused chat %q on the person's screen", label), nil
+}
+
+func (b peerBackend) Rename(ctx context.Context, me agent.Thread, name, newName string) (string, error) {
+	if !me.Conductor {
+		return "", errNotConductor
+	}
+	sc, err := b.ownerScope(me)
+	if err != nil {
+		return "", err
+	}
+	if err := b.conductorPersonTurn(ctx, me); err != nil {
+		return "", err
+	}
+	tg, err := b.resolve(ctx, sc, "chat:"+strings.TrimPrefix(strings.TrimPrefix(name, "chat:"), "tab:"))
+	if err != nil {
+		return "", err
+	}
+	if tg.chat.ID == me.ID {
+		return "", errors.New("the Conductor cannot rename itself")
+	}
+	clean := strings.TrimSpace(newName)
+	if clean == "" {
+		return "", errors.New("newName cannot be empty")
+	}
+	if utf8.RuneCountInString(clean) > maxRenameLen {
+		return "", fmt.Errorf("newName is over %d characters", maxRenameLen)
+	}
+	oldLabel := peers.ThreadName(*tg.chat)
+	ack := b.s.chat.opts.Manager.Do(ctx, agentCaller(me, sc), agent.ClientCommand{
+		Type: agent.CmdThreadSet, ClientID: clientID(), ThreadID: tg.chat.ID, Name: &clean,
+	})
+	if !ack.OK {
+		if ack.Error != "" {
+			return "", errors.New(ack.Error)
+		}
+		return "", errors.New("could not rename chat")
+	}
+	return fmt.Sprintf("renamed %q to %q", oldLabel, clean), nil
+}
+
+func (b peerBackend) Settle(ctx context.Context, me agent.Thread, name string, settled bool) (string, error) {
+	if !me.Conductor {
+		return "", errNotConductor
+	}
+	sc, err := b.ownerScope(me)
+	if err != nil {
+		return "", err
+	}
+	if err := b.conductorPersonTurn(ctx, me); err != nil {
+		return "", err
+	}
+	tg, err := b.resolve(ctx, sc, "chat:"+strings.TrimPrefix(strings.TrimPrefix(name, "chat:"), "tab:"))
+	if err != nil {
+		return "", err
+	}
+	if tg.chat.ID == me.ID {
+		return "", errors.New("the Conductor cannot settle itself")
+	}
+	cmdType := agent.CmdThreadSettle
+	word := "settled"
+	if !settled {
+		cmdType = agent.CmdThreadUnsettle
+		word = "unsettled"
+	}
+	ack := b.s.chat.opts.Manager.Do(ctx, agentCaller(me, sc), agent.ClientCommand{
+		Type: cmdType, ClientID: clientID(), ThreadID: tg.chat.ID,
+	})
+	if !ack.OK {
+		if ack.Error != "" {
+			return "", errors.New(ack.Error)
+		}
+		return "", errors.New("could not update settled state")
+	}
+	return fmt.Sprintf("%s %q", word, peers.ThreadName(*tg.chat)), nil
+}
+
+func (b peerBackend) SetConfig(ctx context.Context, me agent.Thread, req peers.ConfigRequest) (string, error) {
+	if !me.Conductor {
+		return "", errNotConductor
+	}
+	sc, err := b.ownerScope(me)
+	if err != nil {
+		return "", err
+	}
+	if err := b.conductorPersonTurn(ctx, me); err != nil {
+		return "", err
+	}
+	tg, err := b.resolve(ctx, sc, "chat:"+strings.TrimPrefix(strings.TrimPrefix(req.Name, "chat:"), "tab:"))
+	if err != nil {
+		return "", err
+	}
+	t := *tg.chat
+	cmd := agent.ClientCommand{
+		Type:     agent.CmdThreadSet,
+		ClientID: clientID(),
+		ThreadID: t.ID,
+		Agent:    req.Agent,
+		Model:    req.Model,
+		Effort:   req.Effort,
+		Account:  req.Account,
+	}
+	if req.Account != nil {
+		if _, isHub := agent.HubAccountID(*req.Account); isHub && sc.member && !b.s.chat.PooledAccounts(me.Owner) {
+			return "", errors.New("hub accounts are not available to this user")
+		}
+	}
+	if msg := b.s.chat.validateEffort(t, cmd); msg != "" {
+		return "", errors.New(msg)
+	}
+	ack := b.s.chat.opts.Manager.Do(ctx, agentCaller(me, sc), cmd)
+	if !ack.OK {
+		if ack.Error != "" {
+			return "", errors.New(ack.Error)
+		}
+		return "", errors.New("could not update chat settings")
+	}
+	var parts []string
+	if req.Agent != nil {
+		parts = append(parts, "agent="+*req.Agent)
+	}
+	if req.Model != nil {
+		parts = append(parts, "model="+*req.Model)
+	}
+	if req.Effort != nil {
+		parts = append(parts, "effort="+*req.Effort)
+	}
+	if req.Account != nil {
+		a := *req.Account
+		if a == "" {
+			a = "machine"
+		}
+		parts = append(parts, "account="+a)
+	}
+	return fmt.Sprintf("updated %q (%s)", peers.ThreadName(t), strings.Join(parts, ", ")), nil
+}
+
+func (b peerBackend) CancelQueued(ctx context.Context, me agent.Thread, name, runID string) (string, error) {
+	if !me.Conductor {
+		return "", errNotConductor
+	}
+	sc, err := b.ownerScope(me)
+	if err != nil {
+		return "", err
+	}
+	if err := b.conductorPersonTurn(ctx, me); err != nil {
+		return "", err
+	}
+	tg, err := b.resolve(ctx, sc, "chat:"+strings.TrimPrefix(strings.TrimPrefix(name, "chat:"), "tab:"))
+	if err != nil {
+		return "", err
+	}
+	t := *tg.chat
+	label := peers.ThreadName(t)
+	runs, err := b.s.chat.opts.Store.ListRuns(ctx, t.ID)
+	if err != nil {
+		return "", errors.New("could not read queued messages")
+	}
+	var queued []agent.Run
+	for _, r := range runs {
+		if r.Status == agent.RunQueued {
+			queued = append(queued, r)
+		}
+	}
+	if len(queued) == 0 {
+		return fmt.Sprintf("no queued messages on %q", label), nil
+	}
+	targetRun := strings.TrimSpace(runID)
+	if targetRun == "" {
+		if len(queued) > 1 {
+			var sb strings.Builder
+			fmt.Fprintf(&sb, "%q has %d queued messages; pass runId to cancel one:\n", label, len(queued))
+			for _, r := range queued {
+				preview := b.queuedPreview(ctx, r.UserItemID)
+				fmt.Fprintf(&sb, "- %s: %q\n", r.ID, preview)
+			}
+			return strings.TrimRight(sb.String(), "\n"), nil
+		}
+		targetRun = queued[0].ID
+	}
+	ack := b.s.chat.opts.Manager.Do(ctx, agentCaller(me, sc), agent.ClientCommand{
+		Type:     agent.CmdQueueEdit,
+		ClientID: clientID(),
+		ThreadID: t.ID,
+		RunID:    targetRun,
+		Op:       agent.QueueCancel,
+	})
+	if !ack.OK {
+		if ack.Error != "" {
+			return "", errors.New(ack.Error)
+		}
+		return "", errors.New("could not cancel queued message")
+	}
+	return fmt.Sprintf("cancelled queued message %s on %q", targetRun, label), nil
+}
+
+func (b peerBackend) queuedPreview(ctx context.Context, itemID string) string {
+	if itemID == "" {
+		return ""
+	}
+	it, err := b.s.chat.opts.Store.GetItem(ctx, itemID)
+	if err != nil {
+		return ""
+	}
+	var um agent.UserMessage
+	if json.Unmarshal(it.Payload, &um) != nil {
+		return ""
+	}
+	return clipRunes(strings.TrimSpace(um.Text), 100)
+}
+
+func (b peerBackend) AccountUsage(ctx context.Context, me agent.Thread) (string, error) {
+	if !me.Conductor {
+		return "", errNotConductor
+	}
+	sc, err := b.ownerScope(me)
+	if err != nil {
+		return "", err
+	}
+	c := b.s.chat
+	var sb strings.Builder
+
+	// Machines visible to this user.
+	machines := c.ChatAllowedMachines()
+	sort.Strings(machines)
+	var mParts []string
+	for _, m := range machines {
+		if sc.member && !slices.Contains(sc.machines, m) {
+			continue
+		}
+		st := c.MachineState(m)
+		status := "ready"
+		if st.Quarantined {
+			status = "quarantined"
+		}
+		mParts = append(mParts, fmt.Sprintf("%s (%s)", m, status))
+	}
+	if len(mParts) > 0 {
+		sb.WriteString("Machines: " + strings.Join(mParts, ", "))
+	} else {
+		sb.WriteString("Machines: none configured")
+	}
+
+	// Hub accounts and usage limits belong to admins only (chat_usage.go).
+	if sc.member {
+		return sb.String(), nil
+	}
+
+	allUsage := map[string]usage.Limits{}
+	if c.opts.Usage != nil {
+		allUsage = c.opts.Usage.All()
+	}
+	seenKeys := map[string]bool{}
+	if c.opts.ProviderAccounts != nil && c.opts.ProviderAccounts.Vault != nil {
+		infos := c.opts.ProviderAccounts.Vault.List()
+		if len(infos) > 0 {
+			sb.WriteString("\nAccounts:")
+			for _, in := range infos {
+				key := usage.HubKey(in.ID)
+				seenKeys[key] = true
+				label := in.Label
+				if label == "" {
+					label = in.ID
+				}
+				fmt.Fprintf(&sb, "\n- %s (id %s, %s, %s)", label, agent.HubAccountPrefix+in.ID, in.Driver, in.State)
+				if lim, ok := allUsage[key]; ok {
+					if summary := formatLimits(lim); summary != "" {
+						sb.WriteString(": " + summary)
+					}
+				}
+			}
+		}
+	}
+	// Any machine sign-in usage readings not covered by hub accounts.
+	var extraKeys []string
+	for k := range allUsage {
+		if !seenKeys[k] {
+			extraKeys = append(extraKeys, k)
+		}
+	}
+	sort.Strings(extraKeys)
+	if len(extraKeys) > 0 {
+		sb.WriteString("\nMachine sign-in usage:")
+		for _, k := range extraKeys {
+			if summary := formatLimits(allUsage[k]); summary != "" {
+				fmt.Fprintf(&sb, "\n- %s: %s", k, summary)
+			}
+		}
+	}
+	return sb.String(), nil
+}
+
+func formatLimits(l usage.Limits) string {
+	var parts []string
+	for _, w := range l.Windows {
+		label := w.Label
+		if label == "" {
+			label = w.ID
+		}
+		p := fmt.Sprintf("%s %.0f%% used", label, usage.ClampPercent(w.UsedPercent))
+		if w.ResetsAt > 0 {
+			p += " (resets " + time.UnixMilli(w.ResetsAt).In(time.Local).Format("15:04") + ")"
+		}
+		parts = append(parts, p)
+	}
+	if len(parts) > 0 {
+		return strings.Join(parts, ", ")
+	}
+	if l.Unavailable != nil && l.Unavailable.Message != "" {
+		return l.Unavailable.Message
+	}
+	if l.Unavailable != nil && l.Unavailable.Reason != "" {
+		return l.Unavailable.Reason
+	}
+	return ""
+}
+
+// ---- watch_agent (persistent chat watches + follow-up suggestions) ----
 
 // watchTick is how often a watch looks (a variable for tests).
 var watchTick = 2 * time.Second
@@ -113,14 +531,15 @@ const watchInbox = 32
 // A watch never acts (reviews/conductor-integ-2ed56b7.md finding 3): what it
 // saw is an inert notice, tied to the Conductor's owner and the exact chat
 // run or tab watched. It reaches the person's pages (conductor.notice) and
-// the Conductor's inbox, which the Conductor reads with its overview tool
-// in a turn the person started. No turn is started for it and no authority
-// is lent. The owner's authority and the target's visibility are checked at
-// registration, again when the watch fires, and again when the inbox is read.
+// the Conductor's inbox, which the Conductor reads in a turn the person
+// started. No turn is started for it and no authority is lent. The owner's
+// authority and the target's visibility are checked at registration, again
+// when the watch fires, and again when the inbox is read.
 type watches struct {
 	mu    sync.Mutex
 	set   map[string]map[string]context.CancelFunc // conductor id -> watch key -> stop
 	inbox map[string][]watchNotice                 // conductor id -> unread notices
+	ver   map[string]int64                         // conductor id -> last overview version sent
 	// claimed are, per Conductor, the turns of their own that agents began
 	// and a watch of that Conductor already reported (in order, at most
 	// maxClaimed): overlapping watches report each such turn once.
@@ -155,9 +574,10 @@ type watchNotice struct {
 	runID             string // with kind "self": the agent's own turn reported
 	chatID            string // the watched chat, or
 	tabID             string // the watched tab
+	then              string // optional planned follow-up suggestion (never auto-executed)
 }
 
-func (b peerBackend) Watch(ctx context.Context, me agent.Thread, name, runID string) (string, error) {
+func (b peerBackend) Watch(ctx context.Context, me agent.Thread, name, runID, thenNote string) (string, error) {
 	if !me.Conductor {
 		return "", errNotConductor
 	}
@@ -170,8 +590,10 @@ func (b peerBackend) Watch(ctx context.Context, me agent.Thread, name, runID str
 		return "", err
 	}
 	c := b.s.chat
+	thenClean := clipRunes(strings.TrimSpace(thenNote), maxThenRunes)
 	var key, about string
 	var target watchNotice
+	target.then = thenClean
 	switch {
 	case tg.tab != nil:
 		about = tg.tab.View().Name
@@ -220,6 +642,21 @@ func (b peerBackend) Watch(ctx context.Context, me agent.Thread, name, runID str
 	mine[key] = cancel
 	c.watch.mu.Unlock()
 
+	if tg.tab == nil {
+		nowMs := c.now().UnixMilli()
+		_ = c.opts.Store.PutWatch(ctx, store.ConductorWatch{
+			ConductorID: me.ID,
+			WatchKey:    key,
+			Owner:       me.Owner,
+			ChatID:      target.chatID,
+			RunID:       runID,
+			About:       about,
+			Then:        thenClean,
+			ExpiresAt:   nowMs + watchLifetime.Milliseconds(),
+			CreatedAt:   nowMs,
+		})
+	}
+
 	c.bg.Add(1)
 	go func() {
 		defer c.bg.Done()
@@ -228,6 +665,9 @@ func (b peerBackend) Watch(ctx context.Context, me agent.Thread, name, runID str
 			c.watch.mu.Lock()
 			delete(c.watch.set[me.ID], key)
 			c.watch.mu.Unlock()
+			if tg.tab == nil {
+				_ = c.opts.Store.DeleteWatch(context.Background(), me.ID, key)
+			}
 		}()
 		if tg.tab != nil {
 			kind, text := b.watchTab(wctx, tg.tab)
@@ -239,49 +679,120 @@ func (b peerBackend) Watch(ctx context.Context, me agent.Thread, name, runID str
 			b.deliverNotice(context.WithoutCancel(wctx), me, n)
 			return
 		}
-		// A chat: the watched run's end is a notice. While the agent is
-		// still working after it (background tasks), the watch goes on and
-		// reports, separately identified and in neutral words, the turns the
-		// agent begins by itself: which task such a turn belongs to is not
-		// known (it may be work a later message started), so it is never
-		// called the watched task's result. A watch whose notice may no
-		// longer reach the Conductor ends.
-		for i := 0; i < maxFollowTurns; i++ {
-			var kind, text string
-			prev := runID
-			if i == 0 {
-				kind, text = b.watchChat(wctx, tg.chat.ID, runID)
-			} else {
-				kind, text, runID = b.followChat(wctx, me.ID, tg.chat.ID, runID)
-			}
-			if kind == "" {
-				return // the hub is closing, 24 hours passed, or the trail is lost
-			}
-			n := target
-			n.kind, n.text = kind, clipRunes(text, watchAnswerRunes)
-			// An outcome of a turn the agent began by itself (done, failed,
-			// interrupted, waiting) carries that turn's run id and neutral
-			// words, keeping its severity; the chat's deletion is the
-			// target's, not the turn's.
-			if i > 0 && runID != prev && text != chatDeleted {
-				n.runID = runID
-				if kind == "done" {
-					n.kind = "self"
-				}
-			}
-			if n.kind == "done" || n.kind == "self" {
-				n.working = b.stillWorking(wctx, tg.chat.ID, runID)
-			}
-			if !b.deliverNotice(context.WithoutCancel(wctx), me, n) || n.working == "" {
-				return
-			}
-		}
+		b.runChatWatch(wctx, me, target, runID)
 	}()
 	what := "its turn ends (the notice says if it is still working)"
 	if tg.tab != nil {
 		what = "it stops working"
 	}
-	return fmt.Sprintf("watching %s: when %s or it waits on the person, the person's page shows a notice and your next overview lists it. Nothing wakes you: look at the overview in a later turn.", about, what), nil
+	msg := fmt.Sprintf("watching %s: when %s or it waits on the person, the person's page shows a notice and your next overview lists it. Nothing wakes you: look at the overview in a later turn.", about, what)
+	if thenClean != "" {
+		msg += fmt.Sprintf(" Planned follow-up %q will be surfaced as a 1-tap Go ahead suggestion once it finishes.", thenClean)
+	}
+	return msg, nil
+}
+
+// runChatWatch drives one chat watch through its primary run and any
+// self-started follow-up turns while background work remains active.
+func (b peerBackend) runChatWatch(wctx context.Context, me agent.Thread, target watchNotice, runID string) {
+	// A chat: the watched run's end is a notice. While the agent is
+	// still working after it (background tasks), the watch goes on and
+	// reports, separately identified and in neutral words, the turns the
+	// agent begins by itself: which task such a turn belongs to is not
+	// known (it may be work a later message started), so it is never
+	// called the watched task's result. A watch whose notice may no
+	// longer reach the Conductor ends.
+	for i := 0; i < maxFollowTurns; i++ {
+		var kind, text string
+		prev := runID
+		if i == 0 {
+			kind, text = b.watchChat(wctx, target.chatID, runID)
+		} else {
+			kind, text, runID = b.followChat(wctx, me.ID, target.chatID, runID)
+		}
+		if kind == "" {
+			return // the hub is closing, 24 hours passed, or the trail is lost
+		}
+		n := target
+		n.kind, n.text = kind, clipRunes(text, watchAnswerRunes)
+		// An outcome of a turn the agent began by itself (done, failed,
+		// interrupted, waiting) carries that turn's run id and neutral
+		// words, keeping its severity; the chat's deletion is the
+		// target's, not the turn's.
+		if i > 0 && runID != prev && text != chatDeleted {
+			n.runID = runID
+			if kind == "done" {
+				n.kind = "self"
+			}
+		}
+		if n.kind == "done" || n.kind == "self" {
+			n.working = b.stillWorking(wctx, target.chatID, runID)
+		}
+		if !b.deliverNotice(context.WithoutCancel(wctx), me, n) || n.working == "" {
+			return
+		}
+	}
+}
+
+// restoreWatches re-arms persisted Conductor chat watches after a hub restart.
+// Expired or no-longer-allowed watches are cleaned up immediately.
+func (c *Chat) restoreWatches(s *Server) {
+	if c == nil || s == nil || c.opts.Store == nil {
+		return
+	}
+	list, err := c.opts.Store.ListWatches(c.ctx)
+	if err != nil || len(list) == 0 {
+		return
+	}
+	b := peerBackend{s: s}
+	nowMs := c.now().UnixMilli()
+	for _, w := range list {
+		remMs := w.ExpiresAt - nowMs
+		if remMs <= 0 {
+			_ = c.opts.Store.DeleteWatch(c.ctx, w.ConductorID, w.WatchKey)
+			continue
+		}
+		me, err := c.opts.Store.GetThread(c.ctx, w.ConductorID)
+		if err != nil || !me.Conductor || me.Owner != w.Owner || me.ArchivedAt != 0 || me.DeletingAt != 0 {
+			_ = c.opts.Store.DeleteWatch(c.ctx, w.ConductorID, w.WatchKey)
+			continue
+		}
+		target := watchNotice{about: w.About, chatID: w.ChatID, then: w.Then}
+		if !b.noticeAllowed(c.ctx, me, target) {
+			_ = c.opts.Store.DeleteWatch(c.ctx, w.ConductorID, w.WatchKey)
+			continue
+		}
+		c.watch.mu.Lock()
+		if c.watch.set == nil {
+			c.watch.set = map[string]map[string]context.CancelFunc{}
+		}
+		mine := c.watch.set[me.ID]
+		if mine == nil {
+			mine = map[string]context.CancelFunc{}
+			c.watch.set[me.ID] = mine
+		}
+		if _, exists := mine[w.WatchKey]; exists || len(mine) >= maxWatches {
+			c.watch.mu.Unlock()
+			continue
+		}
+		wctx, cancel := context.WithTimeout(c.ctx, time.Duration(remMs)*time.Millisecond)
+		mine[w.WatchKey] = cancel
+		c.watch.mu.Unlock()
+
+		watch := w
+		c.bg.Add(1)
+		go func() {
+			defer c.bg.Done()
+			defer func() {
+				cancel()
+				c.watch.mu.Lock()
+				delete(c.watch.set[me.ID], watch.WatchKey)
+				c.watch.mu.Unlock()
+				_ = c.opts.Store.DeleteWatch(context.Background(), me.ID, watch.WatchKey)
+			}()
+			b.runChatWatch(wctx, me, target, watch.RunID)
+		}()
+	}
 }
 
 // watchChat waits until the run ends or the chat waits on the person, and
@@ -465,11 +976,17 @@ func (b peerBackend) deliverNotice(ctx context.Context, me agent.Thread, n watch
 		return false
 	}
 	frame := map[string]any{"type": "conductor.notice", "threadId": me.ID, "about": n.about, "kind": n.kind, "text": clipRunes(n.text, 300)}
+	if n.chatID != "" {
+		frame["targetThreadId"] = n.chatID
+	}
 	if n.working != "" {
 		frame["working"] = n.working
 	}
 	if n.runID != "" {
 		frame["runId"] = n.runID
+	}
+	if n.then != "" && (n.kind == "done" || n.kind == "self") && n.working == "" {
+		frame["followUp"] = n.then
 	}
 	// The inbox first: once the page shows the notice, the overview has it.
 	c.watch.mu.Lock()
@@ -516,6 +1033,9 @@ func (b peerBackend) takeNotices(ctx context.Context, me agent.Thread) string {
 			if t := strings.TrimSpace(n.text); t != "" {
 				fmt.Fprintf(&sb, " It said: %q", clipRunes(t, 500))
 			}
+			if n.then != "" && n.working == "" && n.kind == "self" {
+				fmt.Fprintf(&sb, " Planned next step (ask the person before acting): %q.", n.then)
+			}
 			sb.WriteString(" Which task that turn was about is not known: it may be the one you watched or other work it was given. Judge from what it wrote.")
 			continue
 		}
@@ -527,6 +1047,9 @@ func (b peerBackend) takeNotices(ctx context.Context, me agent.Thread) string {
 		sb.WriteString(".")
 		if t := strings.TrimSpace(n.text); t != "" {
 			fmt.Fprintf(&sb, " It said: %q", clipRunes(t, 500))
+		}
+		if n.then != "" && n.working == "" && n.kind == "done" {
+			fmt.Fprintf(&sb, " Planned next step (ask the person before acting): %q.", n.then)
 		}
 		if n.kind == "done" {
 			sb.WriteString(" " + peers.TurnEndedNote)
