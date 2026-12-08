@@ -19,6 +19,8 @@ type stallWriter struct {
 	deadline time.Time
 	writes   int
 	wake     chan struct{}
+	stalled  chan struct{} // closed when a write first blocks (if set)
+	once     sync.Once
 }
 
 func (w *stallWriter) Header() http.Header { return w.h }
@@ -43,6 +45,9 @@ func (w *stallWriter) Write(p []byte) (int, error) {
 	w.mu.Unlock()
 	if first {
 		return len(p), nil
+	}
+	if w.stalled != nil {
+		w.once.Do(func() { close(w.stalled) })
 	}
 	for {
 		w.mu.Lock()
@@ -133,7 +138,7 @@ func TestEventStreamStalledOpeningWriteEndsOnShutdown(t *testing.T) {
 	eventWriteTimeout = time.Minute
 	t.Cleanup(func() { eventWriteTimeout = old })
 	s := &Server{events: newBroker()}
-	w := &stallWriter{h: http.Header{}, wake: make(chan struct{}, 1), writes: 1} // the first write stalls too
+	w := &stallWriter{h: http.Header{}, wake: make(chan struct{}, 1), writes: 1, stalled: make(chan struct{})} // the first write stalls too
 	r := httptest.NewRequest("GET", "/api/events", nil)
 	r = r.WithContext(tsnode.WithUser(r.Context(), "alice@example.com"))
 	done := make(chan struct{})
@@ -141,10 +146,11 @@ func TestEventStreamStalledOpeningWriteEndsOnShutdown(t *testing.T) {
 		s.serveEvents(w, r)
 		close(done)
 	}()
-	for s.events.count("alice@example.com") == 0 {
-		time.Sleep(time.Millisecond)
+	select {
+	case <-w.stalled:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the opening write never stalled")
 	}
-	time.Sleep(50 * time.Millisecond)
 	s.CloseEvents()
 	select {
 	case <-done:
