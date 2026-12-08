@@ -253,7 +253,13 @@ export function mountChat(container, { socket, threadId, loadItem = fetchItem, l
   // the thread.subscribe round-trip overlaps initial UI mount instead of waiting
   // for ChatShell's post-paint useEffect.
   if (threadId) onShow(threadId)
-  render(h(ChatShell, props), container)
+  try {
+    render(h(ChatShell, props), container)
+  } catch (err) {
+    if (current) release(current)
+    current = null
+    throw err
+  }
 
   let mounted = true
   const unmount = () => {
