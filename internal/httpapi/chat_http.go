@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/store"
@@ -180,28 +181,46 @@ func (s *Server) listThreads(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "could not read the threads")
 			return
 		}
-		if s.chat == nil {
-			writeJSON(w, http.StatusOK, ThreadList{Seq: seq, Threads: ts, Machines: machines})
+		body, err := json.Marshal(ThreadList{Seq: seq, Threads: ts, Machines: machines})
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "could not encode the threads")
 			return
 		}
-		// Final policy/scope check before responding: if a policy transition
-		// occurred while sidebar or tailnet peer lookup ran outside the gate,
-		// recompute under the current scope (or refuse if revoked).
+		if s.chat == nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(body)
+			return
+		}
+		// Final policy/scope check held across the bounded response write so no
+		// revocation can complete between checking policy and flushing bytes.
+		timeout := s.chat.opts.SocketWriteTimeout
+		if timeout <= 0 {
+			timeout = defaultHandoffTimeout
+		}
+		rc := http.NewResponseController(w)
 		s.chat.gate.RLock()
 		moved := s.chat.gen.Load() != gen
 		var scopeErr error
 		if !moved {
 			_, scopeErr = s.scopeFor(f)
 		}
-		s.chat.gate.RUnlock()
 		if moved {
+			s.chat.gate.RUnlock()
 			continue
 		}
 		if scopeErr != nil {
+			s.chat.gate.RUnlock()
 			writeError(w, http.StatusForbidden, "forbidden")
 			return
 		}
-		writeJSON(w, http.StatusOK, ThreadList{Seq: seq, Threads: ts, Machines: machines})
+		_ = rc.SetWriteDeadline(time.Now().Add(timeout))
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(body)
+		_ = rc.Flush()
+		_ = rc.SetWriteDeadline(time.Time{})
+		s.chat.gate.RUnlock()
 		return
 	}
 	writeError(w, http.StatusServiceUnavailable, "policy changed; retry")
