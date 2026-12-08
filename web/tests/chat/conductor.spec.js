@@ -95,13 +95,17 @@ test('ambient presence: orb states, live captions, activity line, mute, minimise
   await expect(voice).toBeVisible()
   await expect(voice.locator('.nav-wake')).toBeVisible()
 
-  // Start ambient voice presence from the footer's Talk button.
+  // Start compact Jarvis ambient presence from the footer's Talk button (never covers the workspace).
   await voice.getByRole('button', { name: 'Talk to Conductor' }).click()
-  const screen = page.locator('.call-screen')
-  await expect(screen).toBeVisible()
-  await expect(screen.locator('.call-name')).toHaveText('Conductor')
-  await expect(screen.locator('.presence-orb')).toHaveAttribute('data-state', 'listening')
-  await expect(screen.locator('.call-status')).toHaveText('Listening')
+  const hud = page.locator('.jarvis-hud')
+  await expect(hud).toBeVisible()
+  await expect(page.locator('.call-screen')).toHaveCount(0)
+  await expect(hud.locator('.jarvis-name')).toHaveText('Conductor')
+  await expect(hud.locator('.presence-orb')).toHaveAttribute('data-state', 'listening')
+  await expect(hud.locator('.jarvis-state')).toHaveText('Listening')
+  // Compact background HUD: stays slim at the top so the workspace remains visible underneath.
+  expect((await hud.boundingBox()).height).toBeLessThan(100)
+  await expect(page.locator('.nav-card', { hasText: 'Neon' }).first()).toBeVisible()
 
   // Verify oai-events data channel and SDP POST.
   const fv = await page.evaluate(() => window.__fakeVoice)
@@ -110,8 +114,10 @@ test('ambient presence: orb states, live captions, activity line, mute, minimise
   expect(fv.remoteAnswer?.sdp).toBe('v=0\r\no=gpt-live-answer\r\n')
   expect(voiceCalls[0]).toEqual(['POST', { threadId: 't_cond', sdp: 'v=0\r\no=papaya-offer\r\n' }])
 
-  // Pending approval surfaces right in the activity line.
-  await expect(screen.locator('.presence-activity')).toContainText('Approval waiting on hp')
+  // Pending approval surfaces right in the dock banner with 1-tap Open.
+  const approvalBanner = page.locator('.cond-banner-approval')
+  await expect(approvalBanner).toContainText('Approval waiting on hp')
+  await expect(approvalBanner).toContainText('Neon')
 
   // Thinking state + explicit activity line ("Sent to the builder…") + live captions.
   for (const ws of hub.sockets) {
@@ -119,41 +125,38 @@ test('ambient presence: orb states, live captions, activity line, mute, minimise
     ws.send(JSON.stringify({ type: 'voice.state', threadId: 't_cond', callId: 'call_1', state: 'thinking' }))
     ws.send(JSON.stringify({ type: 'voice.activity', threadId: 't_cond', callId: 'call_1', kind: 'working', text: 'Sent to the builder…' }))
   }
-  await expect(screen.locator('.presence-orb')).toHaveAttribute('data-state', 'thinking')
-  await expect(screen.locator('.call-status')).toHaveText('Thinking…')
-  await expect(screen.locator('.presence-activity')).toContainText('Sent to the builder…')
-  await expect(screen.locator('.presence-captions')).toContainText('Tell the builder to run the tests.')
+  await expect(hud.locator('.presence-orb')).toHaveAttribute('data-state', 'thinking')
+  await expect(hud.locator('.jarvis-state')).toHaveText('Thinking…')
+  await expect(hud.locator('.jarvis-ticker')).toContainText('Sent to the builder…')
 
-  // Speaking state + agent caption + conductor.notice.
+  // Expanding the compact HUD tray reveals the live captions log and activity line without blocking the page.
+  await hud.locator('.jarvis-main').click()
+  await expect(hud.locator('.jarvis-tray')).toBeVisible()
+  await expect(hud.locator('.presence-activity')).toContainText('Sent to the builder…')
+  await expect(hud.locator('.jarvis-captions')).toContainText('Tell the builder to run the tests.')
+
+  // Speaking state + agent caption.
   for (const ws of hub.sockets) {
     ws.send(JSON.stringify({ type: 'voice.state', threadId: 't_cond', callId: 'call_1', state: 'speaking' }))
     ws.send(JSON.stringify({ type: 'voice.caption', threadId: 't_cond', callId: 'call_1', who: 'agent', text: 'Sent to the builder. Neon is also waiting for your approval on hp.', final: true }))
   }
-  await expect(screen.locator('.presence-orb')).toHaveAttribute('data-state', 'speaking')
-  await expect(screen.locator('.call-status')).toHaveText('Speaking')
-  await expect(screen.locator('.presence-captions')).toContainText('Neon is also waiting for your approval on hp.')
+  await expect(hud.locator('.presence-orb')).toHaveAttribute('data-state', 'speaking')
+  await expect(hud.locator('.jarvis-state')).toHaveText('Speaking')
+  await expect(hud.locator('.jarvis-captions')).toContainText('Neon is also waiting for your approval on hp.')
 
   // Mute toggles orb to muted.
-  await screen.getByRole('button', { name: 'Mute' }).click()
-  await expect(screen.getByRole('button', { name: 'Unmute' })).toHaveAttribute('aria-pressed', 'true')
-  await expect(screen.locator('.presence-orb')).toHaveAttribute('data-state', 'muted')
+  await hud.getByRole('button', { name: 'Mute' }).click()
+  await expect(hud.getByRole('button', { name: 'Unmute' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(hud.locator('.presence-orb')).toHaveAttribute('data-state', 'muted')
 
-  // Minimise: sleek ambient strip at top with live snippet, approval banner with 1-tap Open, and back.
-  await screen.getByRole('button', { name: 'Minimise call' }).click()
-  await expect(screen).toHaveCount(0)
-  const pill = page.locator('.call-pill')
-  await expect(pill).toBeVisible()
-  await expect(pill).toContainText('Sent to the builder…')
-  const approvalBanner = page.locator('.cond-banner-approval')
-  await expect(approvalBanner).toContainText('Approval waiting on hp')
-  await expect(approvalBanner).toContainText('Neon')
-  await pill.getByRole('button', { name: /Conductor/ }).click()
-  await expect(page.locator('.call-screen')).toBeVisible()
+  // Escape quietly collapses the captions tray while keeping Jarvis active in the top bar.
+  await page.keyboard.press('Escape')
+  await expect(hud.locator('.jarvis-tray')).toHaveCount(0)
+  await expect(hud).toBeVisible()
 
   // Quiet Done closes the presence and sends DELETE.
-  await page.locator('.call-screen').getByRole('button', { name: 'End call' }).click()
-  await expect(page.locator('.call-screen')).toHaveCount(0)
-  await expect(page.locator('.call-pill')).toHaveCount(0)
+  await hud.getByRole('button', { name: 'End call' }).click()
+  await expect(page.locator('.jarvis-hud')).toHaveCount(0)
   await expect(page.locator('.cond-err-bar')).toHaveCount(0)
   expect(voiceCalls.some((c) => c[0] === 'DELETE' && c[1] === 'call_1')).toBe(true)
 })
@@ -253,10 +256,12 @@ test.describe('phone', () => {
     await page.locator('.ph-tab[aria-label="Chats"]').tap()
 
     await callPill.tap()
-    const screen = page.locator('.call-screen')
-    await expect(screen).toBeVisible()
-    for (const name of ['End call', 'Mute', 'Minimise call']) {
-      const box = await screen.getByRole('button', { name }).boundingBox()
+    const hud = page.locator('.jarvis-hud')
+    await expect(hud).toBeVisible()
+    // Compact HUD leaves the chat list visible underneath instead of taking over the screen.
+    expect((await hud.boundingBox()).height).toBeLessThan(120)
+    for (const name of ['End call', 'Mute']) {
+      const box = await hud.getByRole('button', { name }).boundingBox()
       expect(box.height).toBeGreaterThanOrEqual(43.5)
       expect(box.y + box.height).toBeLessThanOrEqual(844)
     }
@@ -277,16 +282,16 @@ test('a revoked session ends with plain explanation; a clean idle end returns qu
 
   // Clean idle end: returns to sleep quietly with no error alert.
   await page.locator('.nav-voice .nav-call').click()
-  await expect(page.locator('.call-screen')).toBeVisible()
+  await expect(page.locator('.jarvis-hud')).toBeVisible()
   for (const ws of hub.sockets) ws.send(JSON.stringify({ type: 'voice.state', threadId: 't_cond', callId: 'call_d1', state: 'ended', reason: 'idle' }))
-  await expect(page.locator('.call-screen')).toHaveCount(0)
+  await expect(page.locator('.jarvis-hud')).toHaveCount(0)
   await expect(page.locator('.cond-err-bar')).toHaveCount(0)
 
   // Revoked end: ends and explains plainly.
   await page.locator('.nav-voice .nav-call').click()
-  await expect(page.locator('.call-screen')).toBeVisible()
+  await expect(page.locator('.jarvis-hud')).toBeVisible()
   for (const ws of hub.sockets) ws.send(JSON.stringify({ type: 'voice.state', threadId: 't_cond', callId: 'call_d2', state: 'ended', reason: 'revoked' }))
-  await expect(page.locator('.call-screen')).toHaveCount(0)
+  await expect(page.locator('.jarvis-hud')).toHaveCount(0)
   await expect(page.locator('.cond-err-bar')).toContainText(/revoked|session expired/i)
 })
 
@@ -313,7 +318,7 @@ test('wake-mode toggle shows visible listening feedback in sidebar and page stan
   await expect(wakeBtn).toHaveAttribute('aria-pressed', 'false')
 })
 
-test('conductor.focus opens target chat and minimises voice overlay; followUp Go ahead sends to Conductor; ?voice=1 shows quick launch', async ({ page }) => {
+test('conductor.focus opens target chat cleanly with compact Jarvis HUD; followUp shows visible text next to Go ahead; ?voice=1 shows compact quick launch', async ({ page }) => {
   await installFakeWebRTC(page)
   const hub = await liveHub(page, { threads: [CONDUCTOR_THREAD, WORKER_THREAD] })
   await page.route('**/api/chat/voice/session', async (route) => {
@@ -321,25 +326,31 @@ test('conductor.focus opens target chat and minimises voice overlay; followUp Go
   })
   await page.route('**/api/chat/voice/call_f1', async (route) => route.fulfill({ status: 204 }))
 
-  // ?voice=1 opens the 1-tap quick-launch screen and strips the query param.
+  // ?voice=1 opens the compact 1-tap quick-launch bar (workspace visible underneath) and strips the query param.
   await page.goto('/?voice=1')
   const quick = page.locator('.voice-quick-launch')
   await expect(quick).toBeVisible()
+  expect((await quick.boundingBox()).height).toBeLessThan(100)
   expect(new URL(page.url()).searchParams.get('voice')).toBeNull()
 
-  // Tapping the quick-launch orb starts the ambient voice presence.
+  // Tapping "Tap to talk" starts the compact Jarvis ambient HUD.
   await quick.locator('.voice-quick-tap').click()
-  await expect(page.locator('.call-screen')).toBeVisible()
+  const hud = page.locator('.jarvis-hud')
+  await expect(hud).toBeVisible()
+  await expect(page.locator('.voice-quick-launch')).toHaveCount(0)
 
-  // conductor.focus opens Neon's chat and minimises the full voice overlay to the top strip.
+  // Expand the tray, then send conductor.focus: opens Neon's chat and collapses the tray.
+  await hud.locator('.jarvis-main').click()
+  await expect(hud.locator('.jarvis-tray')).toBeVisible()
   for (const ws of hub.sockets) {
     ws.send(JSON.stringify({ type: 'conductor.focus', kind: 'chat', threadId: 't_neon', name: 'Neon' }))
   }
-  await expect(page.locator('.call-screen')).toHaveCount(0)
-  await expect(page.locator('.call-pill')).toBeVisible()
+  await expect(hud.locator('.jarvis-tray')).toHaveCount(0)
+  await expect(hud).toBeVisible()
   await expect(page.locator('.chat-header >> visible=true')).toContainText('Neon')
 
-  // conductor.notice with followUp renders a 1-tap "Go ahead" button that sends a real person message to Conductor.
+  // conductor.notice with followUp displays the exact follow-up text visibly right next to "Go ahead"
+  // and clicking "Go ahead" sends a real person message to Conductor.
   for (const ws of hub.sockets) {
     ws.send(JSON.stringify({
       type: 'conductor.notice',
@@ -351,11 +362,13 @@ test('conductor.focus opens target chat and minimises voice overlay; followUp Go
       followUp: 'tell Henry to deploy',
     }))
   }
-  const goBtn = page.locator('.cond-banner .cond-banner-go')
+  const noticeBanner = page.locator('.cond-banner', { hasText: 'UI ready' })
+  await expect(noticeBanner).toContainText('Next: tell Henry to deploy')
+  const goBtn = noticeBanner.locator('.cond-banner-go')
   await expect(goBtn).toBeVisible()
   await goBtn.click()
   await expect(goBtn).toHaveCount(0)
-  await expect(page.locator('.cond-banner', { hasText: 'UI ready' })).toHaveCount(0)
+  await expect(noticeBanner).toHaveCount(0)
   const sent = hub.commands.filter((f) => f.type === 'message.send' && f.threadId === 't_cond')
   expect(sent.length).toBeGreaterThanOrEqual(1)
   expect(sent[sent.length - 1].text).toContain('Neon finished — go ahead: tell Henry to deploy')

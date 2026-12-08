@@ -1,10 +1,11 @@
-// The Conductor's ambient voice presence:
-// - Full presence overlay: luminous state-aware orb + waveform (waking,
-//   listening, thinking, speaking, muted), live captions, a single calm
-//   activity line ("Sent to the builder…", notices, pending approvals), and
-//   a quiet way out (Done / Escape to minimise).
-// - Minimised ambient strip: docked sleek bar with live orb dot, state/caption
-//   snippet, mute, and quiet dismiss.
+// The Conductor's ambient Jarvis voice presence:
+// - Compact ambient HUD bar docked quietly at the top of the workspace so your
+//   chats, approvals, and terminals stay 100% visible and interactive while the
+//   Conductor oversees everything and drives the UI (focus_chat, notices).
+// - Mini state-aware orb + 5-bar live waveform (waking, listening, thinking,
+//   speaking, muted), inline live caption/activity ticker, and an optional
+//   compact expandable tray for recent captions, transcript link, and audio
+//   output switching.
 // - Wake standby strip: whisper-thin ambient indicator when "Hey Jarvis" is
 //   listening on this device, visible even with the sidebar collapsed or on a
 //   phone inside a chat.
@@ -33,7 +34,7 @@ function PhoneIcon({ size = 16 }) {
   return <PresenceIcon size={size} />
 }
 
-function MicIcon({ muted = false, size = 18 }) {
+function MicIcon({ muted = false, size = 16 }) {
   return muted ? (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
       <line x1="2" y1="2" x2="22" y2="22" />
@@ -52,7 +53,7 @@ function MicIcon({ muted = false, size = 18 }) {
   )
 }
 
-function CloseIcon({ size = 18 }) {
+function CloseIcon({ size = 16 }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
       <line x1="18" y1="6" x2="6" y2="18" />
@@ -61,7 +62,7 @@ function CloseIcon({ size = 18 }) {
   )
 }
 
-function SpeakerIcon({ size = 18 }) {
+function SpeakerIcon({ size = 16 }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
       <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
@@ -71,15 +72,27 @@ function SpeakerIcon({ size = 18 }) {
   )
 }
 
-function MinimiseIcon({ size = 16 }) {
+function ChevronIcon({ open = false, size = 14 }) {
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="2"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+      class="jarvis-chevron"
+      data-open={open ? 'true' : undefined}
+    >
       <polyline points="6 9 12 15 18 9" />
     </svg>
   )
 }
 
-const WAVE_BARS = [0, 1, 2, 3, 4, 5, 6]
+const MINI_WAVE_BARS = [0, 1, 2, 3, 4]
 
 function PresenceOrb({ presenceState, voice }) {
   const orbRef = useRef(null)
@@ -94,14 +107,12 @@ function PresenceOrb({ presenceState, voice }) {
   }, [voice])
 
   return (
-    <div class="presence-orb" ref={orbRef} data-state={presenceState} aria-hidden="true">
+    <div class="presence-orb presence-orb-mini" ref={orbRef} data-state={presenceState} aria-hidden="true">
       <div class="presence-aura" />
-      <div class="presence-ring presence-ring-outer" />
-      <div class="presence-ring presence-ring-inner" />
       <div class="presence-orbit" />
       <div class="presence-core">
         <div class="presence-wave">
-          {WAVE_BARS.map((i) => (
+          {MINI_WAVE_BARS.map((i) => (
             <span key={i} class="presence-bar" style={{ '--bar-i': i }} />
           ))}
         </div>
@@ -132,7 +143,10 @@ export { PhoneIcon, PresenceIcon }
  *   wake?: { isOn: () => boolean, state: () => string, subscribe?: (fn: Function) => Function, toggle: () => void } | null,
  *   machineName?: (t: object) => string,
  *   onOpenThread: (threadId: string) => void,
+ *   onOpenTerminal?: (tabId: string) => void,
+ *   onSendConductor?: (text: string) => void,
  *   onRetryCall?: () => void,
+ *   quickVoice?: boolean,
  *   devicesApi?: ReturnType<typeof createDevicesApi>,
  *   win?: object,
  * }} props
@@ -153,7 +167,7 @@ export function CallBar({
   const [vs, setVs] = useState(() => voice.getState())
   const [threads, setThreads] = useState(() => store?.selectShell?.()?.threads ?? [])
   const [wakeSnap, setWakeSnap] = useState(() => (wake ? { on: wake.isOn(), state: wake.state() } : { on: false, state: 'off' }))
-  const [small, setSmall] = useState(false)
+  const [expanded, setExpanded] = useState(false)
   const [showQuickVoice, setShowQuickVoice] = useState(() => Boolean(quickVoice))
   const [devApi] = useState(() => devicesApi ?? createDevicesApi())
   const lastFocusId = useRef('')
@@ -171,34 +185,34 @@ export function CallBar({
     return wake.subscribe((snap) => setWakeSnap(snap ?? { on: wake.isOn(), state: wake.state() }))
   }, [wake])
   useEffect(() => {
-    if (!vs.active) setSmall(false)
+    if (!vs.active) setExpanded(false)
     else setShowQuickVoice(false)
   }, [vs.active])
 
-  // Apply Conductor focus_chat ("show me Neon") once per focus frame: switch to
-  // the requested chat or tab and minimise any full-screen voice overlay so the
-  // person immediately sees it on screen while staying on voice.
+  // Apply Conductor focus_chat ("show me Neon") once per focus frame: switch
+  // directly to the requested chat or tab while Jarvis stays quietly docked at
+  // the top, and collapse the captions tray so the focused view has full room.
   useEffect(() => {
     const fe = vs.focusEvent
     if (!fe || fe.id === lastFocusId.current) return
     lastFocusId.current = fe.id
-    if (vs.active) setSmall(true)
+    setExpanded(false)
     if (fe.kind === 'tab' && fe.tabId) onOpenTerminal?.(fe.tabId)
     else if (fe.threadId) onOpenThread?.(fe.threadId)
-  }, [vs.focusEvent, vs.active, onOpenThread, onOpenTerminal])
+  }, [vs.focusEvent, onOpenThread, onOpenTerminal])
 
-  // Escape quietly minimises the full ambient presence so the person can check chats.
+  // Escape collapses the compact captions tray quietly.
   useEffect(() => {
-    if (!vs.active || small) return
+    if (!vs.active || !expanded) return
     const onKey = (e) => {
       if (e.key === 'Escape' && !e.repeat && !e.defaultPrevented) {
         e.preventDefault()
-        setSmall(true)
+        setExpanded(false)
       }
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
-  }, [vs.active, small])
+  }, [vs.active, expanded])
 
   const approvals = vs.active ? pendingApprovals(threads, machineName) : []
   const notices = vs.notices ?? []
@@ -212,10 +226,10 @@ export function CallBar({
     const id = setInterval(() => setWakeLevel(wake.level()), 250)
     return () => clearInterval(id)
   }, [wakeDebug, showWakeStrip, wake])
-  const full = vs.active && !small
+
   const showQuick = showQuickVoice && !vs.active && Boolean(onRetryCall)
-  const showDock = (vs.active && small) || showWakeStrip || Boolean(vs.error) || approvals.length > 0 || notices.length > 0
-  if (!full && !showQuick && !showDock) return null
+  const showDock = vs.active || showQuick || showWakeStrip || Boolean(vs.error) || approvals.length > 0 || notices.length > 0
+  if (!showDock) return null
 
   const secure = !needsHttps(win)
   const conductor = threads.find((t) => t.id === vs.threadId)
@@ -224,14 +238,9 @@ export function CallBar({
   const stateWords = voiceStateLabel(vs.state, vs.muted, vs.woken)
   const activity = voiceActivityLine(vs, threads, machineName)
   const captions = vs.captions?.length ? vs.captions : vs.caption ? [{ id: 'cur', ...vs.caption }] : []
+  const latestCaption = captions.length > 0 ? captions[captions.length - 1] : null
   const outputs = vs.outputs ?? []
   const output = outputs.find((o) => o.id === vs.outputId)?.label || 'Audio'
-
-  const openAndMinimise = (threadId) => {
-    if (!threadId) return
-    setSmall(true)
-    onOpenThread(threadId)
-  }
 
   const runFollowUp = (item, noticeId = '') => {
     const prompt = followUpPrompt(item)
@@ -240,202 +249,192 @@ export function CallBar({
     onSendConductor(prompt)
   }
 
-  if (showQuick) {
-    return (
-      <div class="call-screen voice-quick-launch" role="dialog" aria-modal="true" aria-label="Start Conductor voice" data-state="waking">
-        <div class="presence-top">
-          <div class="presence-ident">
-            <span class="presence-dot" data-state="standby" aria-hidden="true" />
-            <span class="call-name">{name}</span>
-          </div>
-          <button type="button" class="call-min" aria-label="Dismiss quick launch" onClick={() => setShowQuickVoice(false)}>
-            <CloseIcon size={16} />
-            <span>Close</span>
-          </button>
-        </div>
-        <button
-          type="button"
-          class="voice-quick-tap"
-          onClick={() => {
-            setShowQuickVoice(false)
-            onRetryCall()
-          }}
-        >
-          <PresenceOrb presenceState="listening" voice={voice} />
-          <span class="call-status">Tap to talk</span>
-          <span class="presence-hint">Opens Conductor voice immediately on this device</span>
-        </button>
-        <div class="call-controls" />
-      </div>
-    )
-  }
-
-  if (full) {
-    return (
-      <div
-        class="call-screen"
-        role="dialog"
-        aria-modal="true"
-        aria-label={`${name} voice presence`}
-        data-state={presenceState}
-        data-woken={vs.woken ? 'true' : undefined}
-      >
-        <div class="presence-top">
-          <div class="presence-ident">
-            <span class="presence-dot" data-state={presenceState} aria-hidden="true" />
-            <span class="call-name">{name}</span>
-            {vs.woken ? <span class="presence-badge">Hey Jarvis</span> : null}
-          </div>
-          <div class="presence-top-actions">
-            {vs.threadId ? (
-              <button
-                type="button"
-                class="presence-ghost-btn"
-                onClick={() => openAndMinimise(vs.threadId)}
-                title="View Conductor transcript"
-              >
-                Transcript
-              </button>
-            ) : null}
-            <button
-              type="button"
-              class="call-min"
-              aria-label="Minimise call"
-              title="Show chats (Esc)"
-              onClick={() => setSmall(true)}
-            >
-              <MinimiseIcon />
-              <span>Chats</span>
-            </button>
-          </div>
-        </div>
-
-        <div class="presence-stage">
-          <PresenceOrb presenceState={presenceState} voice={voice} />
-          <p class="call-status" role="status" aria-live="polite">
-            {stateWords}
-          </p>
-
-          {activity ? (
-            <div class="presence-activity" data-kind={activity.kind} role="status">
-              <span class="presence-activity-dot" aria-hidden="true" />
-              <span class="presence-activity-text">{activity.text}</span>
-              {activity.followUp && onSendConductor ? (
-                <button
-                  type="button"
-                  class="presence-activity-open presence-activity-go"
-                  aria-label={`Go ahead: ${activity.followUp}`}
-                  title={activity.followUp}
-                  onClick={() => runFollowUp(activity, activity.noticeId)}
-                >
-                  Go ahead
-                </button>
-              ) : null}
-              {activity.threadId && activity.threadId !== vs.threadId ? (
-                <button type="button" class="presence-activity-open" onClick={() => openAndMinimise(activity.threadId)}>
-                  Open
-                </button>
-              ) : null}
-            </div>
-          ) : null}
-
-          <div class="presence-captions" role="log" aria-live="polite" aria-label="Live captions">
-            {captions.length > 0 ? (
-              captions.map((c, idx) => {
-                const isLatest = idx === captions.length - 1
-                return (
-                  <p
-                    key={c.id}
-                    class="presence-caption"
-                    data-who={c.who}
-                    data-final={c.final ? 'true' : 'false'}
-                    data-latest={isLatest ? 'true' : undefined}
-                  >
-                    {c.who === 'you' ? <span class="presence-caption-who">You</span> : null}
-                    <span class="presence-caption-text">{c.text}</span>
-                  </p>
-                )
-              })
-            ) : (
-              <p class="presence-hint">
-                {vs.muted
-                  ? 'Microphone muted'
-                  : vs.state === 'connecting'
-                    ? vs.woken
-                      ? 'Waking Conductor…'
-                      : 'Opening voice presence…'
-                    : 'Speak naturally — say “that’s all” when done'}
-              </p>
-            )}
-          </div>
-        </div>
-
-        <div class="call-controls">
-          <button
-            type="button"
-            class="call-btn"
-            aria-pressed={vs.muted ? 'true' : 'false'}
-            aria-label={vs.muted ? 'Unmute' : 'Mute'}
-            data-on={vs.muted ? 'true' : undefined}
-            onClick={() => voice.toggleMute()}
-          >
-            <MicIcon muted={vs.muted} size={20} />
-            <span class="call-ctl-label">{vs.muted ? 'Unmute' : 'Mute'}</span>
-          </button>
-
-          {outputs.length > 0 ? (
-            <button
-              type="button"
-              class="call-btn"
-              aria-label={`Audio output: ${output}`}
-              data-on={vs.outputId ? 'true' : undefined}
-              onClick={() => voice.nextOutput()}
-            >
-              <SpeakerIcon size={20} />
-              <span class="call-ctl-label">{output}</span>
-            </button>
-          ) : null}
-
-          <button
-            type="button"
-            class="call-btn call-end"
-            aria-label="End call"
-            title="Go back to sleep"
-            onClick={() => voice.hangUp('you')}
-          >
-            <CloseIcon size={18} />
-            <span class="call-ctl-label">Done</span>
-          </button>
-        </div>
-      </div>
-    )
-  }
-
   const activityShownAsBanner = Boolean(activity?.text && notices.some((n) => activity.text.includes(n.text || n.about || '')))
-  const pillSnippet = (activityShownAsBanner ? vs.caption?.text : activity?.text) || vs.caption?.text || activity?.text || ''
+  const captionText = latestCaption ? (latestCaption.who === 'you' ? `You: ${latestCaption.text}` : latestCaption.text) : ''
+  const tickerText = (activityShownAsBanner ? captionText : activity?.text || captionText) || captionText || activity?.text || ''
 
   return (
     <div class="cond-dock" data-active={vs.active ? 'true' : undefined} data-wake={showWakeStrip ? wakeSnap.state : undefined}>
+      {showQuick ? (
+        <div class="jarvis-hud voice-quick-launch" role="region" aria-label="Start Conductor voice" data-state="waking">
+          <div class="jarvis-bar">
+            <div class="jarvis-quick-ident">
+              <PresenceOrb presenceState="listening" voice={voice} />
+              <span class="jarvis-name">{name}</span>
+              <span class="jarvis-state">Ready on this device</span>
+            </div>
+            <div class="jarvis-controls">
+              <button
+                type="button"
+                class="jarvis-quick-tap voice-quick-tap"
+                onClick={() => {
+                  setShowQuickVoice(false)
+                  onRetryCall()
+                }}
+              >
+                <PresenceIcon size={15} />
+                <span>Tap to talk</span>
+              </button>
+              <button type="button" class="jarvis-btn" aria-label="Dismiss quick launch" onClick={() => setShowQuickVoice(false)}>
+                <CloseIcon size={15} />
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
       {vs.active ? (
-        <div class="call-pill" role="region" aria-label="Voice presence active" data-state={presenceState}>
-          <button type="button" class="call-pill-open" onClick={() => setSmall(false)} title="Return to voice presence">
-            <span class="presence-dot" data-state={presenceState} aria-hidden="true" />
-            <span class="call-pill-name">{name}</span>
-            <span class="call-pill-state">{stateWords}</span>
-            {pillSnippet ? <span class="call-pill-snippet">{pillSnippet}</span> : null}
-          </button>
-          <button
-            type="button"
-            class="call-pill-btn"
-            aria-pressed={vs.muted ? 'true' : 'false'}
-            aria-label={vs.muted ? 'Unmute' : 'Mute'}
-            onClick={() => voice.toggleMute()}
-          >
-            <MicIcon muted={vs.muted} size={15} />
-          </button>
-          <button type="button" class="call-pill-btn call-pill-end" aria-label="End call" title="Done" onClick={() => voice.hangUp('you')}>
-            <CloseIcon size={15} />
-          </button>
+        <div
+          class="jarvis-hud"
+          role="region"
+          aria-label={`${name} voice presence`}
+          data-state={presenceState}
+          data-woken={vs.woken ? 'true' : undefined}
+          data-expanded={expanded ? 'true' : undefined}
+        >
+          <div class="jarvis-bar">
+            <button
+              type="button"
+              class="jarvis-main"
+              aria-expanded={expanded ? 'true' : 'false'}
+              aria-label={expanded ? 'Collapse Conductor captions' : 'Show Conductor captions and details'}
+              onClick={() => setExpanded((v) => !v)}
+            >
+              <PresenceOrb presenceState={presenceState} voice={voice} />
+              <span class="jarvis-ident">
+                <span class="jarvis-name">{name}</span>
+                {vs.woken ? <span class="presence-badge">Hey Jarvis</span> : null}
+                <span class="jarvis-state" role="status" aria-live="polite">
+                  {stateWords}
+                </span>
+              </span>
+              {tickerText ? <span class="jarvis-ticker">{tickerText}</span> : null}
+              <ChevronIcon open={expanded} />
+            </button>
+
+            <div class="jarvis-controls">
+              {outputs.length > 0 ? (
+                <button
+                  type="button"
+                  class="jarvis-btn"
+                  aria-label={`Audio output: ${output}`}
+                  title={`Audio output: ${output}`}
+                  data-on={vs.outputId ? 'true' : undefined}
+                  onClick={() => voice.nextOutput()}
+                >
+                  <SpeakerIcon size={16} />
+                </button>
+              ) : null}
+              <button
+                type="button"
+                class="jarvis-btn"
+                aria-pressed={vs.muted ? 'true' : 'false'}
+                aria-label={vs.muted ? 'Unmute' : 'Mute'}
+                title={vs.muted ? 'Unmute' : 'Mute'}
+                data-on={vs.muted ? 'true' : undefined}
+                onClick={() => voice.toggleMute()}
+              >
+                <MicIcon muted={vs.muted} size={16} />
+              </button>
+              <button
+                type="button"
+                class="jarvis-btn jarvis-end"
+                aria-label="End call"
+                title="Done — go back to sleep"
+                onClick={() => voice.hangUp('you')}
+              >
+                <CloseIcon size={15} />
+                <span class="jarvis-end-label">Done</span>
+              </button>
+            </div>
+          </div>
+
+          {!expanded && tickerText ? (
+            <div class="jarvis-mobile-ticker" aria-hidden="true">
+              {tickerText}
+            </div>
+          ) : null}
+
+          {expanded ? (
+            <div class="jarvis-tray">
+              {activity ? (
+                <div class="presence-activity" data-kind={activity.kind} role="status">
+                  <span class="presence-activity-dot" aria-hidden="true" />
+                  <span class="presence-activity-text">
+                    {activity.text}
+                    {activity.followUp ? <span class="cond-banner-followup"> · Next: {activity.followUp}</span> : null}
+                  </span>
+                  {activity.followUp && onSendConductor ? (
+                    <button
+                      type="button"
+                      class="presence-activity-open presence-activity-go"
+                      aria-label={`Go ahead: ${activity.followUp}`}
+                      onClick={() => runFollowUp(activity, activity.noticeId)}
+                    >
+                      Go ahead
+                    </button>
+                  ) : null}
+                  {activity.threadId && activity.threadId !== vs.threadId ? (
+                    <button
+                      type="button"
+                      class="presence-activity-open"
+                      onClick={() => {
+                        setExpanded(false)
+                        onOpenThread(activity.threadId)
+                      }}
+                    >
+                      Open
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
+
+              <div class="jarvis-captions" role="log" aria-live="polite" aria-label="Live captions">
+                {captions.length > 0 ? (
+                  captions.map((c, idx) => {
+                    const isLatest = idx === captions.length - 1
+                    return (
+                      <p
+                        key={c.id}
+                        class="presence-caption"
+                        data-who={c.who}
+                        data-final={c.final ? 'true' : 'false'}
+                        data-latest={isLatest ? 'true' : undefined}
+                      >
+                        {c.who === 'you' ? <span class="presence-caption-who">You</span> : null}
+                        <span class="presence-caption-text">{c.text}</span>
+                      </p>
+                    )
+                  })
+                ) : (
+                  <p class="presence-hint">
+                    {vs.muted
+                      ? 'Microphone muted'
+                      : vs.state === 'connecting'
+                        ? vs.woken
+                          ? 'Waking Conductor…'
+                          : 'Opening voice presence…'
+                        : 'Speak naturally — say “that’s all” when done'}
+                  </p>
+                )}
+              </div>
+
+              {vs.threadId ? (
+                <div class="jarvis-tray-foot">
+                  <button
+                    type="button"
+                    class="cond-btn"
+                    onClick={() => {
+                      setExpanded(false)
+                      onOpenThread(vs.threadId)
+                    }}
+                  >
+                    Open transcript
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
         </div>
       ) : null}
 

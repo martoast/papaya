@@ -53,16 +53,16 @@ type ConductorBackend interface {
 }
 
 var conductorToolNames = map[string]bool{
-	"overview":      true,
-	"ledger_get":    true,
-	"ledger_set":    true,
-	"watch_agent":   true,
-	"focus_chat":    true,
-	"rename_chat":   true,
-	"settle_chat":   true,
+	"overview":        true,
+	"ledger_get":      true,
+	"ledger_set":      true,
+	"watch_agent":     true,
+	"focus_chat":      true,
+	"rename_chat":     true,
+	"settle_chat":     true,
 	"set_chat_config": true,
-	"cancel_queued": true,
-	"account_usage": true,
+	"cancel_queued":   true,
+	"account_usage":   true,
 }
 
 // conductorInstructions are added to the server's instructions for a

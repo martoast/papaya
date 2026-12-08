@@ -455,9 +455,9 @@ func Open(o Options) (*Chat, error) {
 		},
 		// Each Conductor turn gets the incremental overview diff and unread
 		// watch notices up front so routing takes one turn instead of two.
-		TurnContext: func(ctx context.Context, t agent.Thread) string {
+		TurnContext: func(ctx context.Context, t agent.Thread) (string, func()) {
 			if c == nil {
-				return ""
+				return "", nil
 			}
 			return c.ConductorTurnContext(ctx, t)
 		},

@@ -895,6 +895,7 @@ func (b *batch) startRun(run agent.Run) error {
 			text = voiceNote + "\n\n" + text
 		}
 	}
+	var ackTurnContext func()
 	if run.HandoffItemID != "" {
 		h, err := b.getItem(run.HandoffItemID)
 		if err != nil {
@@ -906,8 +907,10 @@ func (b *batch) startRun(run agent.Run) error {
 		}
 		text = composeHandoff(ho.Text, um.Text)
 	} else if b.t.Conductor && b.a.m.cfg.TurnContext != nil {
-		if ctxBlock := strings.TrimSpace(b.a.m.cfg.TurnContext(b.a.ctx, b.t)); ctxBlock != "" {
+		ctxBlock, ack := b.a.m.cfg.TurnContext(b.a.ctx, b.t)
+		if ctxBlock = strings.TrimSpace(ctxBlock); ctxBlock != "" {
 			text = ctxBlock + "\n\n" + text
+			ackTurnContext = ack
 		}
 	}
 	run.Agent, run.Account, run.Model, run.Effort = b.t.Agent, b.t.Account, b.t.Model, b.t.Effort
@@ -934,6 +937,8 @@ func (b *batch) startRun(run agent.Run) error {
 		run.Failure = &agent.Failure{Class: agent.FailStartup, Message: err.Error()}
 		b.t.ActiveRunID, b.t.Phase = "", ""
 		b.t.Status, b.t.LastError, b.t.LastErrorClass = agent.ThreadFailed, err.Error(), agent.FailStartup
+	} else if ackTurnContext != nil {
+		ackTurnContext()
 	}
 	b.putRun(run)
 	return nil

@@ -42,24 +42,34 @@ func TestConductorTurnContextAndDiff(t *testing.T) {
 	})
 	require.False(t, isErr)
 
-	// First turn: full overview + ledger + folder metadata.
-	ctx1 := f.chat.ConductorTurnContext(context.Background(), cond)
+	// First turn: full overview + ledger + folder metadata + explicit data fence.
+	ctx1, ack1 := f.chat.ConductorTurnContext(context.Background(), cond)
+	require.Contains(t, ctx1, "[Papaya turn context")
+	require.Contains(t, ctx1, "[End of Papaya turn context")
 	require.Contains(t, ctx1, "Your ledger:")
 	require.Contains(t, ctx1, "ship conductor-drive")
 	require.Contains(t, ctx1, `"papaya" -> "Builder"`)
 	require.Contains(t, ctx1, `"Builder"`)
 	require.Contains(t, ctx1, "in /work/project")
 
-	// Second turn with no changes: tight "No changes" diff (no full ledger dump).
-	ctx2 := f.chat.ConductorTurnContext(context.Background(), cond)
+	// Un-acknowledged turn (simulating StartTurn failure): nothing is consumed yet.
+	ctxRetry, ackRetry := f.chat.ConductorTurnContext(context.Background(), cond)
+	require.Contains(t, ctxRetry, "Your ledger:")
+	_ = ack1
+	ackRetry()
+
+	// Second turn with no changes after ack: tight "No changes" diff (no full ledger dump).
+	ctx2, ack2 := f.chat.ConductorTurnContext(context.Background(), cond)
 	require.NotContains(t, ctx2, "Your ledger:")
 	require.Contains(t, ctx2, "No changes since version")
+	ack2()
 
 	// Add another chat: third turn receives only the diff.
 	f.createThread(rootPhone, phone, map[string]string{"machine": "box", "name": "Neon"})
-	ctx3 := f.chat.ConductorTurnContext(context.Background(), cond)
+	ctx3, ack3 := f.chat.ConductorTurnContext(context.Background(), cond)
 	require.Contains(t, ctx3, "Changes since version")
 	require.Contains(t, ctx3, `+ chat "Neon"`)
+	ack3()
 }
 
 func TestConductorDriveToolsAndSecurityBoundaries(t *testing.T) {
@@ -71,7 +81,8 @@ func TestConductorDriveToolsAndSecurityBoundaries(t *testing.T) {
 	require.NoError(t, err)
 	builder := f.createThread(rootPhone, phone, map[string]string{"machine": "box", "name": "Builder"})
 
-	// Security boundary: agent-started turn is refused for every mutating drive tool.
+	// Security boundary: agent-started turn is refused for every mutating drive tool
+	// and for watch_agent with a planned follow-up ("then").
 	f.setConductorRun(cond.ID, "r-agent", 1, agent.OriginAgent)
 	for _, tc := range []struct {
 		tool string
@@ -82,6 +93,7 @@ func TestConductorDriveToolsAndSecurityBoundaries(t *testing.T) {
 		{"settle_chat", map[string]any{"name": "Builder", "settled": true}},
 		{"set_chat_config", map[string]any{"name": "Builder", "model": "sonnet"}},
 		{"cancel_queued", map[string]any{"name": "Builder"}},
+		{"watch_agent", map[string]any{"name": "Builder", "then": "deploy main"}},
 	} {
 		txt, isErr := f.mcp(cond, tc.tool, tc.args)
 		require.True(t, isErr, "%s should be refused on agent turn: %s", tc.tool, txt)
@@ -133,14 +145,18 @@ func TestConductorDriveToolsAndSecurityBoundaries(t *testing.T) {
 	got, _ = f.mem.GetThread(context.Background(), builder.ID)
 	require.Zero(t, got.SettledAt)
 
-	// 4. set_chat_config updates model & effort (and never accepts permMode).
+	// 4. set_chat_config updates model & effort (never accepts permMode, refuses targeting Conductor).
+	txt, isErr = f.mcp(cond, "set_chat_config", map[string]any{"name": "Conductor", "model": "sonnet"})
+	require.True(t, isErr, txt)
 	txt, isErr = f.mcp(cond, "set_chat_config", map[string]any{"name": "Deployer", "model": "sonnet", "effort": "high"})
 	require.False(t, isErr, txt)
 	got, _ = f.mem.GetThread(context.Background(), builder.ID)
 	require.Equal(t, "sonnet", got.Model)
 	require.Equal(t, "high", got.Effort)
 
-	// 5. cancel_queued cancels a queued run on a busy chat, and lists when multiple are queued.
+	// 5. cancel_queued refuses targeting Conductor, cancels queued runs on busy chats, and lists when multiple are queued.
+	txt, isErr = f.mcp(cond, "cancel_queued", map[string]any{"name": "Conductor"})
+	require.True(t, isErr, txt)
 	txt, isErr = f.mcp(cond, "send_message", map[string]any{"to": "Deployer", "text": "HOLD first"})
 	require.False(t, isErr, txt)
 	// Queue two messages behind the held run.
@@ -210,6 +226,9 @@ func TestConductorWatchPersistsAndEmitsFollowUp(t *testing.T) {
 	require.NoError(t, err)
 	builder := f.createThread(rootPhone, phone, map[string]string{"machine": "box", "name": "Builder"})
 
+	// Attaching a planned follow-up ("then") requires a person-started Conductor turn.
+	f.setConductorRun(cond.ID, "r-voice-watch", 1, agent.OriginVoice)
+
 	// Start a held run on Builder and register a watch with a planned follow-up.
 	txt, isErr := f.mcp(cond, "send_message", map[string]any{"to": "Builder", "text": "HOLD build"})
 	require.False(t, isErr, txt)
@@ -260,7 +279,10 @@ func TestConductorWatchPersistsAndEmitsFollowUp(t *testing.T) {
 	}, 2*time.Second, 20*time.Millisecond)
 
 	// Drain the interrupted notice from Conductor's inbox.
-	_ = f.chat.ConductorTurnContext(context.Background(), cond)
+	_, ackDrain := f.chat.ConductorTurnContext(context.Background(), cond)
+	if ackDrain != nil {
+		ackDrain()
+	}
 
 	// Now exercise a clean RunCompleted watch with a planned follow-up:
 	// install a running run, register watch_agent(then), then complete the run.
@@ -297,9 +319,15 @@ func TestConductorWatchPersistsAndEmitsFollowUp(t *testing.T) {
 	require.Equal(t, "done", doneNotice.Kind)
 	require.Equal(t, "tell Henry to deploy", doneNotice.FollowUp)
 
-	// Conductor's inbox / next turn context includes the planned next step without auto-acting.
-	ctxText := f.chat.ConductorTurnContext(context.Background(), cond)
-	require.Contains(t, ctxText, `Planned next step (ask the person before acting): "tell Henry to deploy"`)
+	// Conductor's inbox / next turn context includes the planned next step without auto-acting,
+	// and preserves the notice until StartTurn acknowledges delivery.
+	ctxText1, _ := f.chat.ConductorTurnContext(context.Background(), cond)
+	require.Contains(t, ctxText1, `Planned next step (ask the person before acting): "tell Henry to deploy"`)
+	ctxText2, ack2 := f.chat.ConductorTurnContext(context.Background(), cond)
+	require.Contains(t, ctxText2, `Planned next step (ask the person before acting): "tell Henry to deploy"`)
+	ack2()
+	ctxText3, _ := f.chat.ConductorTurnContext(context.Background(), cond)
+	require.NotContains(t, ctxText3, `tell Henry to deploy`)
 
 	// Persisted watch row is cleaned up once the watch finishes.
 	require.Eventually(t, func() bool {
@@ -318,26 +346,24 @@ func TestConductorWatchRestoredAfterRestart(t *testing.T) {
 	require.NoError(t, err)
 	builder := f.createThread(rootPhone, phone, map[string]string{"machine": "box", "name": "Builder"})
 
-	// Seed a completed run and a persisted watch as if the hub restarted while
-	// Builder finished.
-	runID := "r-done-offline"
+	// Register a REAL live watch on an active run during a person-started turn.
+	f.setConductorRun(cond.ID, "r-voice-live", 1, agent.OriginVoice)
+	runID := "r-live-across-restart"
 	_, err = f.mem.CommitBatch(context.Background(), builder.ID, store.Batch{
-		Runs: []agent.Run{{ID: runID, ThreadID: builder.ID, Ordinal: 1, Status: agent.RunCompleted}},
+		Runs:        []agent.Run{{ID: runID, ThreadID: builder.ID, Ordinal: 1, Status: agent.RunRunning}},
+		ThreadPatch: &store.ThreadPatch{ActiveRunID: &runID},
 	})
 	require.NoError(t, err)
-	now := f.clock.Now().UnixMilli()
-	require.NoError(t, f.mem.PutWatch(context.Background(), store.ConductorWatch{
-		ConductorID: cond.ID,
-		WatchKey:    "chat:" + builder.ID + "/" + runID,
-		Owner:       root,
-		ChatID:      builder.ID,
-		RunID:       runID,
-		About:       "Builder",
-		Then:        "notify Alex",
-		ExpiresAt:   now + int64(time.Hour/time.Millisecond),
-		CreatedAt:   now - 1000,
-	}))
+
+	txt, isErr := f.mcp(cond, "watch_agent", map[string]any{
+		"name":  "Builder",
+		"runId": runID,
+		"then":  "notify Alex",
+	})
+	require.False(t, isErr, txt)
+
 	// Also seed an already-expired watch to confirm startup purges it without firing.
+	now := f.clock.Now().UnixMilli()
 	require.NoError(t, f.mem.PutWatch(context.Background(), store.ConductorWatch{
 		ConductorID: cond.ID,
 		WatchKey:    "chat:" + builder.ID + "/r-expired",
@@ -350,8 +376,19 @@ func TestConductorWatchRestoredAfterRestart(t *testing.T) {
 		CreatedAt:   now - 5000,
 	}))
 
-	// Hub restart over the same store restores persisted watches automatically on EnableChat.
+	// Graceful hub shutdown & restart must NOT wipe the live watch row.
 	f.restart()
+	kept, err := f.mem.ListWatches(context.Background())
+	require.NoError(t, err)
+	require.Len(t, kept, 2, "graceful shutdown must preserve persisted watches")
+
+	// Complete Builder's run while/after restarting, then EnableChat restores live watches.
+	empty := ""
+	_, err = f.mem.CommitBatch(context.Background(), builder.ID, store.Batch{
+		Runs:        []agent.Run{{ID: runID, ThreadID: builder.ID, Ordinal: 1, Status: agent.RunCompleted}},
+		ThreadPatch: &store.ThreadPatch{ActiveRunID: &empty},
+	})
+	require.NoError(t, err)
 	_ = f.server(rootPhone) // EnableChat starts background tasks including restoreWatches.
 
 	// The restored live watch fires immediately, delivers to the Conductor's inbox,
@@ -361,8 +398,11 @@ func TestConductorWatchRestoredAfterRestart(t *testing.T) {
 		return len(left) == 0
 	}, 2*time.Second, 20*time.Millisecond)
 
-	txt := f.chat.ConductorTurnContext(context.Background(), cond)
-	require.Contains(t, txt, "Builder ended its turn")
-	require.Contains(t, txt, `Planned next step (ask the person before acting): "notify Alex"`)
-	require.NotContains(t, txt, "should not fire")
+	ctxOut, ack := f.chat.ConductorTurnContext(context.Background(), cond)
+	require.Contains(t, ctxOut, "Builder ended its turn")
+	require.Contains(t, ctxOut, `Planned next step (ask the person before acting): "notify Alex"`)
+	require.NotContains(t, ctxOut, "should not fire")
+	if ack != nil {
+		ack()
+	}
 }
