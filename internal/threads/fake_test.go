@@ -94,7 +94,11 @@ type writeHook struct {
 }
 
 type fakeRunner struct {
-	mu       sync.Mutex
+	mu sync.Mutex
+	// holdable: the runner offers Hold (runner.SSHClient.Hold); events
+	// records "hold", "attach" and "release" in order.
+	holdable bool
+	events   []string
 	threads  map[string]*fakeThread
 	specs    []runner.Spec
 	ensured  int
@@ -261,8 +265,27 @@ func (r *fakeRunner) Start(_ context.Context, _ runner.Target, spec runner.Spec)
 	return nil
 }
 
+// Hold is runner.SSHClient.Hold: one transport held until release.
+func (r *fakeRunner) Hold(context.Context, runner.Target) (func(), error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.holdable {
+		return nil, errors.New("no hold")
+	}
+	r.events = append(r.events, "hold")
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			r.mu.Lock()
+			r.events = append(r.events, "release")
+			r.mu.Unlock()
+		})
+	}, nil
+}
+
 func (r *fakeRunner) Attach(_ context.Context, _ runner.Target, threadID string, afterSeq, gen int64) (runner.Conn, error) {
 	r.mu.Lock()
+	r.events = append(r.events, "attach")
 	hook := r.onAttach
 	r.mu.Unlock()
 	if hook != nil {

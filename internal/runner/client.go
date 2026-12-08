@@ -517,6 +517,20 @@ func (c *SSHClient) EnsureBinary(ctx context.Context, t Target) (string, error) 
 	return c.ensureBinaryOn(ctx, sshClient)
 }
 
+// Hold acquires a transport to t and keeps it until the returned release is
+// called: the steps of one operation (a cold chat start's attach, provision
+// and attach again) then share one connection instead of dialling each,
+// while the pool still closes it at zero references, so no connection
+// outlives the operation that held it (reviews/cold-hub-b2dbc3a.md).
+// Every step still acquires (and checks) on its own.
+func (c *SSHClient) Hold(ctx context.Context, t Target) (func(), error) {
+	_, release, err := c.acquirer.Acquire(ctx, t)
+	if err != nil {
+		return nil, err
+	}
+	return release, nil
+}
+
 // EnsureBinaryOn verifies that papaya-runner is installed on an already-dialed
 // sshClient at ExpectedVersion, uploading it if missing or outdated.
 func (c *SSHClient) EnsureBinaryOn(ctx context.Context, sshClient *ssh.Client) (string, error) {

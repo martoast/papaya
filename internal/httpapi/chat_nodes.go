@@ -589,11 +589,6 @@ func (s *Server) quarantine(ctx context.Context, h string, against setup.Machine
 	}
 	c.setLatch(h, true)
 	c.raiseRecordGen(h)
-	// A connection kept idle for the next user is closed now, not after its
-	// grace (no acquisition could take it anyway: targetRecord refuses).
-	if ev, ok := c.opts.Targets.(interface{ EvictIdle(host string) }); ok {
-		ev.EvictIdle(h)
-	}
 	rec.Changed = true
 	err := c.policyChangeLocked(ctx, func(int64) error {
 		_, err := s.saveRecordIf(h, nil, rec, false)

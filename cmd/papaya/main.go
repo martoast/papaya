@@ -39,10 +39,6 @@ import (
 	"github.com/martoast/papaya/web"
 )
 
-// sshIdleGrace is how long an SSH connection stays open after its last user
-// (sshx.Pool.SetIdleGrace).
-const sshIdleGrace = 75 * time.Second
-
 func main() {
 	// The operator's commands on the hub host come before the server's flags.
 	if len(os.Args) > 1 && os.Args[1] == "chat-enrol-code" {
@@ -223,10 +219,6 @@ func run(addr string, verbose bool) error {
 		DialTimeout:         10 * time.Second,
 	}
 	pool := sshx.NewPool(node, sshCfg)
-	// A connection outlives its last user by a short grace, so the several
-	// short acquisitions of a cold chat start (and a tab reopened soon after)
-	// share one dial (sshx.Pool.SetIdleGrace).
-	pool.SetIdleGrace(sshIdleGrace)
 	defer pool.CloseAll()
 
 	h := hub.New(pool, hub.Options{

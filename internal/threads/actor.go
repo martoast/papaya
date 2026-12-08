@@ -179,6 +179,9 @@ type connResult struct {
 	// outcome in startErr); an attach with a generation of its own follows.
 	reattach bool
 	startErr error
+	// hold, with reattach: the transport held across the start, handed to
+	// the attach that follows (connJob.hold).
+	hold func()
 	// refused: the hub's dispatch gate refused to launch an agent for the
 	// job's launch row (provision), with this reason; nothing was started.
 	refused string
@@ -196,6 +199,10 @@ type connJob struct {
 	// startErr: this attach follows a start that failed. It goes ahead only
 	// if hello shows an agent running after all.
 	startErr error
+	// hold keeps one SSH transport to the target from a cold start's first
+	// attach through the attach after the start, so the steps share one
+	// connection (holdTransport). Released by the job that ends the chain.
+	hold func()
 	// logID is the identity of the log the stored runner sequence refers to
 	// ("" before the first attach). A runner whose log has another one is
 	// never started against.
@@ -813,6 +820,9 @@ func (a *actor) launch(job connJob) {
 		b.keepStatus = true
 		b.t.AttachGen = a.thread.AttachGen + 1
 		if err := a.commit(b); err != nil {
+			if job.hold != nil {
+				job.hold()
+			}
 			a.fail(fmt.Errorf("store the attach generation: %w", err))
 			return
 		}
@@ -829,8 +839,28 @@ func (a *actor) launch(job connJob) {
 			if r.conn != nil {
 				r.conn.Close()
 			}
+			if r.hold != nil {
+				r.hold()
+			}
 		}
 	}()
+}
+
+// holdTransport holds one transport to t for the steps of a cold start
+// (runner.SSHClient.Hold), or returns nil when the client cannot hold one
+// or the hold fails: each step then dials on its own, as before.
+func (a *actor) holdTransport(t runner.Target) func() {
+	h, ok := a.m.cfg.Runners.(interface {
+		Hold(context.Context, runner.Target) (func(), error)
+	})
+	if !ok {
+		return nil
+	}
+	release, err := h.Hold(a.ctx, t)
+	if err != nil {
+		return nil
+	}
+	return release
 }
 
 func activeStatus(s agent.ThreadStatus) bool {
@@ -855,8 +885,22 @@ func activeStatus(s agent.ThreadStatus) bool {
 // running agent has lost a race with another start, or found the agent
 // already running; the attach goes ahead on that evidence, whatever the
 // error said.
-func (a *actor) dial(job connJob) connResult {
+func (a *actor) dial(job connJob) (res connResult) {
 	rc, t := a.m.cfg.Runners, job.target
+	// A cold start attaches, provisions and attaches again: one transport is
+	// held across the three (handed on with reattach), released when the
+	// chain ends, so they share one dial.
+	hold := job.hold
+	if hold == nil && job.attach && job.start {
+		hold = a.holdTransport(t)
+	}
+	defer func() {
+		if res.reattach {
+			res.hold = hold
+		} else if hold != nil {
+			hold()
+		}
+	}()
 	if !job.attach {
 		refused, err := a.provision(job)
 		switch {
@@ -1010,7 +1054,7 @@ func (a *actor) handleConnResult(r connResult) {
 			a.startAsked, a.launchMode = false, ""
 		}
 		a.launch(connJob{target: r.job.target, attach: true, after: r.job.after, check: r.job.check,
-			logID: r.job.logID, startErr: r.startErr})
+			logID: r.job.logID, startErr: r.startErr, hold: r.hold})
 		return
 	}
 	if r.err != nil {
