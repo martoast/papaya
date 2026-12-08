@@ -165,6 +165,10 @@ func bgAgent() func(json.RawMessage) []json.RawMessage {
 	return func(line json.RawMessage) []json.RawMessage {
 		var m struct{ Type, UUID string }
 		_ = json.Unmarshal(line, &m)
+		if m.Type == "user" && strings.Contains(string(line), "HOLD") {
+			// A turn that goes on (the sender's own, while it calls tools).
+			return []json.RawMessage{jsonLine(map[string]any{"type": "command_lifecycle", "command_uuid": m.UUID, "state": "started"})}
+		}
 		if m.Type == "user" && strings.Contains(string(line), "ONIT") {
 			return []json.RawMessage{
 				jsonLine(map[string]any{"type": "command_lifecycle", "command_uuid": m.UUID, "state": "started"}),
@@ -233,6 +237,7 @@ func TestConductorTurnEndedIsNotFinished(t *testing.T) {
 	require.NoError(t, err)
 	builder := f.createThread(rootPhone, phone, map[string]string{"machine": "box", "name": "Builder"})
 	w := f.dial(rootPhone, dialOpts{cookie: phone})
+	condTurn(t, f, w, cond.ID) // an agent calls from a turn of its own
 
 	txt, isErr := f.mcp(cond, "send_message", map[string]any{"to": "Builder", "text": "ONIT build it"})
 	require.False(t, isErr, txt)
@@ -288,7 +293,7 @@ func TestConductorTurnEndedIsNotFinished(t *testing.T) {
 	require.Contains(t, over, `It said: "Build done: all green."`)
 	require.Contains(t, over, "Which task that turn was about is not known")
 	require.NotContains(t, over, "Builder ended its turn. It said: \"Build done")
-	require.Empty(t, f.runsOf(cond.ID), "notices started a turn of the Conductor")
+	require.Len(t, f.runsOf(cond.ID), 1, "notices started a turn of the Conductor (its own held turn aside)")
 }
 
 // Background work that ends without a turn of the agent's own is reported
@@ -305,6 +310,7 @@ func TestConductorWatchBackgroundEndsQuietly(t *testing.T) {
 	require.NoError(t, err)
 	builder := f.createThread(rootPhone, phone, map[string]string{"machine": "box", "name": "Builder"})
 	w := f.dial(rootPhone, dialOpts{cookie: phone})
+	condTurn(t, f, w, cond.ID) // an agent calls from a turn of its own
 
 	txt, isErr := f.mcp(cond, "send_message", map[string]any{"to": "Builder", "text": "ONIT build it"})
 	require.False(t, isErr, txt)
@@ -467,6 +473,7 @@ func TestConductorSelfTurnFailureIsAttributed(t *testing.T) {
 	require.NoError(t, err)
 	builder := f.createThread(rootPhone, phone, map[string]string{"machine": "box", "name": "Builder"})
 	w := f.dial(rootPhone, dialOpts{cookie: phone})
+	condTurn(t, f, w, cond.ID) // an agent calls from a turn of its own
 
 	txt, isErr := f.mcp(cond, "send_message", map[string]any{"to": "Builder", "text": "ONIT build it"})
 	require.False(t, isErr, txt)
@@ -484,4 +491,16 @@ func TestConductorSelfTurnFailureIsAttributed(t *testing.T) {
 	over, _ := f.mcp(cond, "overview", map[string]any{})
 	require.Contains(t, over, "Builder began a turn of its own (run "+n.RunID+"; nobody sent it a message) and it stopped.")
 	require.Contains(t, over, "Which task that turn was about is not known")
+}
+
+// condTurn starts a turn of the Conductor that goes on (HOLD), as an agent's
+// tool calls always come from a turn of its own: its mode is what it lends.
+func condTurn(t *testing.T, f *chatFix, w *wsc, condID string) {
+	t.Helper()
+	ack := w.do(map[string]any{"type": agent.CmdMessageSend, "threadId": condID, "text": "HOLD coordinate"})
+	require.Truef(t, ack.OK, "%s", ack.raw)
+	require.Eventually(t, func() bool {
+		c, err := f.mem.GetThread(context.Background(), condID)
+		return err == nil && c.ActiveRunID != ""
+	}, 5*time.Second, 10*time.Millisecond)
 }

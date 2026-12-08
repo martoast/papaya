@@ -120,7 +120,17 @@ func TestAnAgentsMessageJoinsAWorkingChatsTurn(t *testing.T) {
 		return err == nil && th.ActiveRunID != ""
 	}, 5*time.Second, 10*time.Millisecond)
 	th, _ := f.mem.GetThread(context.Background(), builder.ID)
-	require.False(t, httpapi.TurnHasAgentWords(f.chat, th), "a person's own turn")
+	require.True(t, httpapi.HoldPersonTurn(f.chat, th), "a person's own turn holds their authority")
+	before, err := f.mem.GetRun(context.Background(), th.ActiveRunID)
+	require.NoError(t, err)
+
+	// The sender calls from a turn of its own (as an agent always does).
+	ack = w.do(map[string]any{"type": agent.CmdMessageSend, "threadId": cond.ID, "text": "HOLD coordinate"})
+	require.Truef(t, ack.OK, "%s", ack.raw)
+	require.Eventually(t, func() bool {
+		c, err := f.mem.GetThread(context.Background(), cond.ID)
+		return err == nil && c.ActiveRunID != ""
+	}, 5*time.Second, 10*time.Millisecond)
 
 	text, isErr := f.mcp(cond, "send_message", map[string]any{"to": "builder", "text": "the API changed, use v2"})
 	require.False(t, isErr, "%s", text)
@@ -137,7 +147,22 @@ func TestAnAgentsMessageJoinsAWorkingChatsTurn(t *testing.T) {
 		return false
 	}, 5*time.Second, 10*time.Millisecond, "the agent got the message, marked as an agent's")
 	th, _ = f.mem.GetThread(context.Background(), builder.ID)
-	require.True(t, httpapi.TurnHasAgentWords(f.chat, th), "the turn carries an agent's words now")
+	require.False(t, httpapi.HoldPersonTurn(f.chat, th), "the turn carries an agent's words now")
+	after, err := f.mem.GetRun(context.Background(), th.ActiveRunID)
+	require.NoError(t, err)
+	if agent.ModeRank(before.SenderMode) > agent.ModeRank(agent.ModeAuto) {
+		require.Equal(t, agent.ModeAuto, after.SenderMode, "the turn's ceiling drops to the agent's")
+	}
+
+	// A restart keeps it: the taint is rebuilt from the steer.
+	f.restart()
+	f.server(rootPhone)
+	f.startupDone()
+	th, _ = f.mem.GetThread(context.Background(), builder.ID)
+	require.NotEmpty(t, th.ActiveRunID)
+	require.False(t, httpapi.HoldPersonTurn(f.chat, th), "the taint was lost in a restart")
+	phone = f.mint(rootPhone)
+	w = f.dial(rootPhone, dialOpts{cookie: phone})
 
 	text, isErr = f.mcp(cond, "send_message", map[string]any{"to": "builder", "text": "then run the tests", "mode": "queue"})
 	require.False(t, isErr, "%s", text)

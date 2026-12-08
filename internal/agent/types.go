@@ -474,6 +474,9 @@ type UserMessage struct {
 	Sender         Sender `json:"sender"`
 	AgentMessageID string `json:"agentMessageId,omitempty"`
 	ExpectReply    bool   `json:"expectReply,omitempty"`
+	// SenderMode is a steer's ceiling (the highest mode its sender may
+	// run), kept so a steer requeued after a restart keeps it.
+	SenderMode string `json:"senderMode,omitempty"`
 }
 
 type AssistantMessage struct {

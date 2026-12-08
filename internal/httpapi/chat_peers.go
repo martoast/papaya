@@ -18,6 +18,7 @@ import (
 	"github.com/martoast/papaya/internal/hub"
 	"github.com/martoast/papaya/internal/peers"
 	"github.com/martoast/papaya/internal/store"
+	"github.com/martoast/papaya/internal/threads"
 	"github.com/martoast/papaya/internal/tsnode"
 	"github.com/martoast/papaya/internal/version"
 )
@@ -105,12 +106,27 @@ func (b peerBackend) scopeOfOwner(owner string) (scope, error) {
 	return sc, nil
 }
 
-// agentCaller is the calling thread as a caller of the thread manager.
-func agentCaller(me agent.Thread, sc scope) agent.Caller {
+// agentCaller is the calling thread as a caller of the thread manager, with
+// mode the mode its calling run executes at (sourceMode).
+func agentCaller(me agent.Thread, sc scope, mode string) agent.Caller {
 	return agent.Caller{
 		Login: me.Owner, Admin: !sc.member, AgentOf: me.ID, Policy: sc.policy,
-		AgentName: peers.ThreadName(me), AgentMachine: me.MachineName, AgentMode: me.PermMode,
+		AgentName: peers.ThreadName(me), AgentMachine: me.MachineName, AgentMode: mode,
 	}
+}
+
+// sourceMode is the mode the calling thread's active run executes at (its
+// ceiling caps the thread's setting), the most it may lend; supervised when
+// it has no readable active run (Sol on agent-steer 9a55761).
+func (b peerBackend) sourceMode(ctx context.Context, me agent.Thread) string {
+	if me.ActiveRunID == "" {
+		return agent.ModeSupervised
+	}
+	r, err := b.s.chat.opts.Store.GetRun(ctx, me.ActiveRunID)
+	if err != nil {
+		return agent.ModeSupervised
+	}
+	return threads.EffectiveMode(me.PermMode, r)
 }
 
 // target is one resolved name.
@@ -377,10 +393,17 @@ func (b peerBackend) Send(ctx context.Context, me agent.Thread, to, text, mode s
 	if err != nil {
 		return peers.Delivery{}, err
 	}
-	if tg.tab != nil && b.tabTypingBlocked(ctx, me) {
-		return peers.Delivery{}, errTurnNoTab
+	if tg.tab != nil {
+		// Typing into a tab runs on the person's authority of the calling
+		// turn: held, on that exact still-active run, for the whole paste
+		// (no agent's message joins it meanwhile).
+		release, ok := b.holdPersonTurn(ctx, me)
+		if !ok {
+			return peers.Delivery{}, errTurnNoTab
+		}
+		defer release()
 	}
-	return b.deliver(ctx, agentCaller(me, sc), tg, text, mode)
+	return b.deliver(ctx, agentCaller(me, sc, b.sourceMode(ctx, me)), tg, text, mode)
 }
 
 // errTurnNoTab refuses typing into a terminal from a turn no person
@@ -405,9 +428,18 @@ var errConductorAsk = errors.New("the Conductor starts a new chat only in a turn
 
 // tabTypingBlocked reports whether me's current turn may not type into a
 // terminal tab. When the turn cannot be read it says blocked (fail closed).
-func (b peerBackend) tabTypingBlocked(ctx context.Context, me agent.Thread) bool {
-	return tabTypingBlockedFor(me, func(id string) (agent.Run, error) { return b.s.chat.opts.Store.GetRun(ctx, id) }) ||
-		b.turnHasAgentWords(ctx, me)
+// holdPersonTurn holds the person's authority of me's active run for a
+// privileged action (threads.Manager.HoldPersonTurn): only a run a person
+// started, still active, that no agent's message joined.
+func (b peerBackend) holdPersonTurn(ctx context.Context, me agent.Thread) (func(), bool) {
+	if tabTypingBlockedFor(me, func(id string) (agent.Run, error) { return b.s.chat.opts.Store.GetRun(ctx, id) }) {
+		return nil, false
+	}
+	m := b.s.chat.opts.Manager
+	if m == nil {
+		return nil, false
+	}
+	return m.HoldPersonTurn(ctx, me.ID, me.ActiveRunID)
 }
 
 func tabTypingBlockedFor(me agent.Thread, getRun func(id string) (agent.Run, error)) bool {
@@ -416,51 +448,6 @@ func tabTypingBlockedFor(me agent.Thread, getRun func(id string) (agent.Run, err
 	}
 	run, err := getRun(me.ActiveRunID)
 	return err != nil || (run.Origin != agent.OriginHuman && run.Origin != agent.OriginVoice)
-}
-
-// turnHasAgentWords reports whether another agent's message joined me's
-// running turn (a steer): that turn then carries an agent's words and has
-// no person's authority any more. Fails closed: an error reading says yes.
-func (b peerBackend) turnHasAgentWords(ctx context.Context, me agent.Thread) bool {
-	if me.ActiveRunID == "" {
-		return false
-	}
-	st := b.s.chat.opts.Store
-	run, err := st.GetRun(ctx, me.ActiveRunID)
-	if err != nil {
-		return true
-	}
-	start, err := st.GetItem(ctx, run.UserItemID)
-	if err != nil {
-		return true
-	}
-	// Pages from the newest, each newest last, read backwards to the turn's
-	// own first message.
-	before := ""
-	for range 50 {
-		items, next, err := st.ListItems(ctx, me.ID, 200, before)
-		if err != nil {
-			return true
-		}
-		for i := len(items) - 1; i >= 0; i-- {
-			it := items[i]
-			if it.Pos < start.Pos {
-				return false
-			}
-			if it.Type != agent.ItemUserMessage || it.RunID != run.ID || it.ID == start.ID {
-				continue
-			}
-			var um agent.UserMessage
-			if json.Unmarshal(it.Payload, &um) != nil || um.Sender.Kind != agent.OriginHuman {
-				return true
-			}
-		}
-		if next == "" {
-			return false
-		}
-		before = next
-	}
-	return true
 }
 
 // deliver sends text to tg as caller (an agent caller).
@@ -485,7 +472,7 @@ func (b peerBackend) deliver(ctx context.Context, caller agent.Caller, tg target
 	// default), so the agent reads it now rather than after it finished
 	// (Alex, 2026-12-08); queue waits for the turn to end. A turn an agent's
 	// message joined loses the person's authority it had (typing into
-	// terminal tabs, the Conductor's start_chat: turnHasAgentWords), and the
+	// terminal tabs, the Conductor's start_chat: Manager.HoldPersonTurn), and the
 	// thread manager joins it only if the turn runs no higher than the
 	// sender may; otherwise the message queues.
 	wasActive := t.ActiveRunID != ""
@@ -645,7 +632,7 @@ func (b peerBackend) Interrupt(ctx context.Context, me agent.Thread, name string
 	if tg.chat.ID == me.ID {
 		return errors.New("a chat cannot interrupt itself")
 	}
-	ack := b.s.chat.opts.Manager.Do(ctx, agentCaller(me, sc), agent.ClientCommand{Type: agent.CmdRunInterrupt, ClientID: clientID(), ThreadID: tg.chat.ID})
+	ack := b.s.chat.opts.Manager.Do(ctx, agentCaller(me, sc, b.sourceMode(ctx, me)), agent.ClientCommand{Type: agent.CmdRunInterrupt, ClientID: clientID(), ThreadID: tg.chat.ID})
 	if !ack.OK {
 		if ack.Error != "" {
 			return errors.New(ack.Error)
@@ -664,11 +651,16 @@ func (b peerBackend) Start(ctx context.Context, me agent.Thread, req peers.Start
 	if err != nil {
 		return peers.Delivery{}, err
 	}
-	if !conductorMayStartFor(me, func(id string) (agent.Run, error) { return b.s.chat.opts.Store.GetRun(ctx, id) }) ||
-		(me.Conductor && b.turnHasAgentWords(ctx, me)) {
-		return peers.Delivery{}, errConductorAsk
+	if me.Conductor {
+		// Only on the person's authority of the calling turn, held on that
+		// exact still-active run until the new chat has its task.
+		release, ok := b.holdPersonTurn(ctx, me)
+		if !ok {
+			return peers.Delivery{}, errConductorAsk
+		}
+		defer release()
 	}
-	mode := me.PermMode
+	mode := b.sourceMode(ctx, me)
 	if agent.ModeRank(mode) <= 0 {
 		mode = agent.ModeSupervised
 	}
@@ -701,7 +693,7 @@ func (b peerBackend) Start(ctx context.Context, me agent.Thread, req peers.Start
 	if err := json.Unmarshal(w.Body.Bytes(), &t); err != nil || t.ID == "" {
 		return peers.Delivery{}, errors.New("the chat was created but its answer was unreadable")
 	}
-	return b.deliver(ctx, agentCaller(me, sc), target{chat: &t}, req.Task, agent.SendAuto)
+	return b.deliver(ctx, agentCaller(me, sc, mode), target{chat: &t}, req.Task, agent.SendAuto)
 }
 
 // peerRequestContext is the request context of an agent's call made through

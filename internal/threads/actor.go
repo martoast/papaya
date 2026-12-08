@@ -380,6 +380,7 @@ type actor struct {
 	cmds     chan cmdMsg
 	machines chan machineMsg
 	revokes  chan revokeMsg  // Manager.CredentialRevoked (cred.go)
+	holds    chan holdMsg    // Manager.HoldPersonTurn
 	media    chan mediaMsg   // Manager.PostMedia (media.go)
 	credRes  chan credResult // the outcome of a credential hand-over
 	cred     credState       // the hub-held sign-in of the running process
@@ -453,7 +454,15 @@ type actor struct {
 	// failure, so a fresh actor gives it up again instead of sending it.
 	givenUp *modeChange
 
-	mode         modeState
+	mode modeState
+	// tainted are the runs another agent's message joined (a steer): they
+	// carry an agent's words and no longer the person's authority. Rebuilt
+	// from the run's items at load (loadSteers).
+	tainted map[string]bool
+	// personHolds counts, per run, the privileged actions in progress on
+	// that run's person authority (Manager.HoldPersonTurn): no agent's
+	// message joins a run while one runs.
+	personHolds  map[string]int
 	modeTimer    Timer // the confirmation deadline of mode.wait
 	modeTimerC   <-chan time.Time
 	modeTimerFor string // the change modeTimer is for
@@ -487,7 +496,7 @@ func newActor(m *Manager, t agent.Thread, ad agent.Adapter) *actor {
 	ctx, cancel := context.WithCancel(m.ctx)
 	a := &actor{
 		m: m, id: t.ID, adapter: ad, ctx: ctx, cancel: cancel, done: make(chan struct{}),
-		cmds: make(chan cmdMsg), machines: make(chan machineMsg), revokes: make(chan revokeMsg), media: make(chan mediaMsg), credRes: make(chan credResult), subReqs: make(chan subReq), frames: make(chan frameMsg),
+		cmds: make(chan cmdMsg), machines: make(chan machineMsg), revokes: make(chan revokeMsg), holds: make(chan holdMsg), media: make(chan mediaMsg), credRes: make(chan credResult), subReqs: make(chan subReq), frames: make(chan frameMsg),
 		sendRes: make(chan sendResult, 1), stopRes: make(chan stopResult, 1), connRes: make(chan connResult, 1),
 		thread: t, subs: map[*Subscription]struct{}{}, streamRev: map[string]int{},
 		logged: map[string]logRec{}, runnerErrs: map[string]bool{}, idleAt: t.UpdatedAt,
@@ -552,6 +561,8 @@ func (a *actor) run() {
 			mm.reply <- a.setMachine(mm.st)
 		case rv := <-a.revokes:
 			rv.reply <- a.credRevoked(rv.proc)
+		case h := <-a.holds:
+			h.reply <- a.handleHold(h)
 		case mm := <-a.media:
 			mm.reply <- a.postMedia(mm)
 		case r := <-a.credRes:
@@ -707,8 +718,21 @@ func (a *actor) loadSteers() error {
 				continue
 			}
 			var um agent.UserMessage
-			if json.Unmarshal(it.Payload, &um) == nil && um.Intent == agent.IntentSteer && um.Steer == agent.SteerPending {
-				found = append(found, steerRef{msgID: msgOfItem(a.id, it.ID), itemID: it.ID, runID: run.ID, senderMode: agent.ModeAuto})
+			if json.Unmarshal(it.Payload, &um) != nil {
+				// Unreadable: it may be an agent's steer; the run loses the
+				// person's authority (fail closed).
+				a.taint(run.ID)
+				continue
+			}
+			if um.Intent == agent.IntentSteer && um.Sender.Kind != agent.OriginHuman {
+				a.taint(run.ID)
+			}
+			if um.Intent == agent.IntentSteer && um.Steer == agent.SteerPending {
+				sm := um.SenderMode
+				if sm == "" {
+					sm = agent.ModeAuto // stored before ceilings were kept: only people steered then
+				}
+				found = append(found, steerRef{msgID: msgOfItem(a.id, it.ID), itemID: it.ID, runID: run.ID, senderMode: sm})
 			}
 		}
 		if next == "" {
@@ -718,6 +742,44 @@ func (a *actor) loadSteers() error {
 		}
 		cursor = next
 	}
+}
+
+// taint marks run as joined by another agent's message.
+func (a *actor) taint(runID string) {
+	if a.tainted == nil {
+		a.tainted = map[string]bool{}
+	}
+	a.tainted[runID] = true
+}
+
+// holdMsg asks the actor to take (or give back) a hold on a run's person
+// authority (Manager.HoldPersonTurn).
+type holdMsg struct {
+	runID   string
+	acquire bool
+	reply   chan bool
+}
+
+// handleHold takes a hold when run runID is the active run, was started by
+// a person (typed or spoken) and no agent's message joined it; gives one
+// back otherwise.
+func (a *actor) handleHold(h holdMsg) bool {
+	if !h.acquire {
+		if a.personHolds[h.runID] > 0 {
+			a.personHolds[h.runID]--
+		}
+		return true
+	}
+	r, ok := a.runs[h.runID]
+	if !ok || a.thread.ActiveRunID != h.runID || a.tainted[h.runID] ||
+		(r.Origin != agent.OriginHuman && r.Origin != agent.OriginVoice) {
+		return false
+	}
+	if a.personHolds == nil {
+		a.personHolds = map[string]int{}
+	}
+	a.personHolds[h.runID]++
+	return true
 }
 
 // ---- runner connection ----

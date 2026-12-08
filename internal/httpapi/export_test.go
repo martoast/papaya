@@ -147,7 +147,11 @@ func SetVoiceTiming(tick, watch time.Duration) {
 // backoff has not run out.
 func BackedOff(c *Chat, host string) bool { return c.waitingRetry(normHost(host)) }
 
-// TurnHasAgentWords is peerBackend.turnHasAgentWords for th.
-func TurnHasAgentWords(c *Chat, th agent.Thread) bool {
-	return peerBackend{s: c.srv.Load()}.turnHasAgentWords(context.Background(), th)
+// HoldPersonTurn is peerBackend.holdPersonTurn for th (released at once).
+func HoldPersonTurn(c *Chat, th agent.Thread) bool {
+	release, ok := peerBackend{s: c.srv.Load()}.holdPersonTurn(context.Background(), th)
+	if ok {
+		release()
+	}
+	return ok
 }

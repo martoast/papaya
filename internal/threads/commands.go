@@ -478,11 +478,16 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 	ack := agent.Ack{OK: true}
 	steer := cmd.Mode == agent.SendSteer
 	if steer && fromAgent && active != "" {
-		// An agent's message joins a running turn only when that turn runs
-		// no higher than the agent itself may (it never lends itself more
-		// authority); otherwise it queues, as before (Alex, 2026-12-08:
-		// messages from the team must reach a working agent).
-		if r, ok := b.runs[active]; !ok || agent.ModeRank(effectiveMode(b.t.PermMode, r)) > agent.ModeRank(sm) {
+		// An agent's message joins a running turn (Alex, 2026-12-08:
+		// messages from the team must reach a working agent) only when the
+		// agent kind can take one, no privileged action holds the turn's
+		// person authority, and the turn runs no higher than the agent may:
+		// its effective mode and the mode its process may be at (an
+		// unconfirmed raise counts). Otherwise it queues, as before.
+		r, ok := b.runs[active]
+		running := higher(effectiveMode(b.t.PermMode, r), a.mode.agent)
+		if !ok || !a.adapter.Capabilities().Steer || a.personHolds[active] > 0 ||
+			agent.ModeRank(running) > agent.ModeRank(sm) {
 			steer = false
 		}
 	}
@@ -492,7 +497,7 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 		return nack(cmd, CodeInvalid, "attachments cannot be sent into a running turn yet; send the message without steering to queue it")
 	case active != "" && steer && !a.retiredRunning():
 		msgID := a.m.cfg.NewID("m")
-		payload, err := marshal(agent.UserMessage{Text: cmd.Text, Intent: agent.IntentSteer, Steer: agent.SteerPending, Sender: sender})
+		payload, err := marshal(agent.UserMessage{Text: cmd.Text, Intent: agent.IntentSteer, Steer: agent.SteerPending, Sender: sender, SenderMode: sm})
 		if err != nil {
 			return nack(cmd, CodeInvalid, err.Error())
 		}
@@ -513,6 +518,17 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 			return nack(cmd, CodeInvalid, err.Error())
 		}
 		b.steers = append(b.steers, steerRef{msgID: msgID, itemID: it.ID, runID: active, senderMode: sm})
+		if fromAgent {
+			// The turn carries an agent's words now: it loses the person's
+			// authority for good (taint, rebuilt from this item at load),
+			// and its ceiling drops to the agent's, so a later raise of the
+			// thread's mode cannot lift what runs on the agent's words.
+			a.taint(active)
+			if r := b.runs[active]; agent.ModeRank(ceiling(r)) > agent.ModeRank(sm) {
+				r.SenderMode = sm
+				b.putRun(r)
+			}
+		}
 		ack.RunID, ack.ItemID = active, it.ID
 	case active != "":
 		runID, itemID, err := b.addRun(agent.RunQueued, len(b.queued())+1, cmd.Text, sender, sm, agent.IntentQueued, b.decider())

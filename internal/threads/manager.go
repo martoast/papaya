@@ -691,6 +691,45 @@ func (m *Manager) Subscribe(ctx context.Context, caller agent.Caller, threadID s
 
 // actorForID loads the thread, checks the caller may see it, and returns its
 // actor, starting one if needed.
+// HoldPersonTurn takes a hold on the person's authority of run runID of the
+// thread, for a privileged action (typing into a terminal tab, a
+// Conductor's start_chat): it succeeds only while that exact run is the
+// active one, a person started it (typed or spoken) and no agent's message
+// joined it; while held, no agent's message joins it (it queues). The
+// returned release must be called when the action is over.
+func (m *Manager) HoldPersonTurn(ctx context.Context, threadID, runID string) (func(), bool) {
+	if runID == "" {
+		return nil, false
+	}
+	t, err := m.cfg.Store.GetThread(ctx, threadID)
+	if err != nil {
+		return nil, false
+	}
+	a, err := m.actorFor(t)
+	if err != nil {
+		return nil, false
+	}
+	ask := func(acquire bool) bool {
+		reply := make(chan bool, 1)
+		select {
+		case a.holds <- holdMsg{runID: runID, acquire: acquire, reply: reply}:
+		case <-a.done:
+			return false
+		}
+		select {
+		case ok := <-reply:
+			return ok
+		case <-a.done:
+			return false
+		}
+	}
+	if !ask(true) {
+		return nil, false
+	}
+	var once sync.Once
+	return func() { once.Do(func() { ask(false) }) }, true
+}
+
 // BackgroundWork reports whether the thread's agent process has background
 // tasks still running, which the store does not show: after its turn ended
 // such an agent carries on by itself. Only agents that report their tasks

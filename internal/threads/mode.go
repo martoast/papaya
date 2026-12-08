@@ -154,6 +154,10 @@ func senderMode(c agent.Caller, nowMs int64) string {
 	return agent.ModeAuto
 }
 
+// EffectiveMode is the mode run r executes at on a thread in threadMode (its
+// ceiling caps the setting): what an agent calling from r may lend.
+func EffectiveMode(threadMode string, r agent.Run) string { return effectiveMode(threadMode, r) }
+
 // effectiveMode is the mode a run executes at on a thread in threadMode.
 func effectiveMode(threadMode string, r agent.Run) string {
 	if c := ceiling(r); agent.ModeRank(c) < agent.ModeRank(threadMode) {
