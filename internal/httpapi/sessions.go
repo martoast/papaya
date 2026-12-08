@@ -353,8 +353,12 @@ func buildPeerSnapshot(st *ipnstate.Status) peerSnapshot {
 	return peerSnapshot{peers: peers, aliases: aliases}
 }
 
+// peerStatusTimeout bounds a single tailnet peer-status RPC so a stalled
+// tailscaled call cannot stall /api/hosts, /api/threads, or shell.subscribe.
+const peerStatusTimeout = 2 * time.Second
+
 func (s *Server) tailnetPeers(ctx context.Context) peerSnapshot {
-	if s.status == nil {
+	if s.status == nil || ctx.Err() != nil {
 		return peerSnapshot{}
 	}
 	ttl := s.opts.PeerStatusCacheTTL
@@ -362,35 +366,76 @@ func (s *Server) tailnetPeers(ctx context.Context) peerSnapshot {
 	if nowFn == nil {
 		nowFn = time.Now
 	}
-	if ttl > 0 {
-		now := nowFn()
-		s.peerCacheMu.Lock()
-		if s.peerCacheValid && now.Sub(s.peerCacheAt) < ttl {
-			snap := s.peerCache
-			s.peerCacheMu.Unlock()
-			return snap
+	if ttl <= 0 {
+		rpcCtx, cancel := context.WithTimeout(ctx, peerStatusTimeout)
+		defer cancel()
+		st, err := s.status.Status(rpcCtx)
+		if err != nil || st == nil {
+			return peerSnapshot{}
 		}
-		s.peerCacheMu.Unlock()
+		return buildPeerSnapshot(st)
 	}
-	st, err := s.status.Status(ctx)
-	if err != nil || st == nil {
+
+	s.peerCacheMu.Lock()
+	if s.peerCacheValid && nowFn().Sub(s.peerCacheAt) < ttl {
+		snap := s.peerCache
+		s.peerCacheMu.Unlock()
+		return snap
+	}
+	if waitCh := s.peerRefreshCh; waitCh != nil {
+		s.peerCacheMu.Unlock()
+		select {
+		case <-waitCh:
+		case <-ctx.Done():
+			return peerSnapshot{}
+		}
+		s.peerCacheMu.Lock()
+		defer s.peerCacheMu.Unlock()
+		if s.peerCacheValid && nowFn().Sub(s.peerCacheAt) < ttl {
+			return s.peerCache
+		}
 		return peerSnapshot{}
 	}
-	snap := buildPeerSnapshot(st)
-	if ttl > 0 {
-		s.peerCacheMu.Lock()
+	done := make(chan struct{})
+	s.peerRefreshCh = done
+	s.peerCacheMu.Unlock()
+
+	// Run Status outside peerCacheMu and any policy lock; decouple from a
+	// single caller's cancellation while bounding with peerStatusTimeout so
+	// one cancelled tab cannot abort a coalesced refresh for other waiters.
+	rpcCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), peerStatusTimeout)
+	st, err := s.status.Status(rpcCtx)
+	cancel()
+
+	var snap peerSnapshot
+	ok := err == nil && st != nil
+	if ok {
+		snap = buildPeerSnapshot(st)
+	}
+	s.peerCacheMu.Lock()
+	if ok {
 		s.peerCache = snap
 		s.peerCacheAt = nowFn()
 		s.peerCacheValid = true
-		s.peerCacheMu.Unlock()
+	} else {
+		s.peerCacheValid = false
 	}
+	s.peerRefreshCh = nil
+	close(done)
+	s.peerCacheMu.Unlock()
 	return snap
 }
 
 // hostsForScope derives the host list for sc from tailnet peers merged with
 // static hosts, applying every scope, allowlist, and SSH user rule fresh.
 func (s *Server) hostsForScope(ctx context.Context, sc scope) []Host {
-	snap := s.tailnetPeers(ctx)
+	return s.hostsFromSnapshot(s.tailnetPeers(ctx), sc)
+}
+
+// hostsFromSnapshot applies static hosts, allowlist, member scope, SSH user
+// resolution, and sorting to an already-fetched peer snapshot without making
+// any RPC. Safe to call under policy locks.
+func (s *Server) hostsFromSnapshot(snap peerSnapshot, sc scope) []Host {
 	byName := make(map[string]Host, len(snap.peers)+len(s.opts.StaticHosts))
 	for _, p := range snap.peers {
 		byName[p.Name] = p

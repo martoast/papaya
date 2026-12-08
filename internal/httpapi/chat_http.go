@@ -127,7 +127,11 @@ func (s *Server) sidebar(ctx context.Context, sc scope) ([]agent.Thread, int64, 
 // machinesForScope is the machine list of the sidebar: the host picker's own
 // rules (hostsForScope), with every scope rule applied fresh, as agent.Machine rows.
 func (s *Server) machinesForScope(ctx context.Context, sc scope) []agent.Machine {
-	hosts := s.hostsForScope(ctx, sc)
+	return s.machinesFromSnapshot(s.tailnetPeers(ctx), sc)
+}
+
+func (s *Server) machinesFromSnapshot(snap peerSnapshot, sc scope) []agent.Machine {
+	hosts := s.hostsFromSnapshot(snap, sc)
 	out := make([]agent.Machine, 0, len(hosts))
 	for _, h := range hosts {
 		out = append(out, agent.Machine{Name: h.Name, Online: h.Online, Chat: s.machineChat(h.Name)})
@@ -149,25 +153,58 @@ func (s *Server) listThreads(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "forbidden")
 		return
 	}
-	sc, err := s.scopeFor(f)
-	if err != nil {
-		writeError(w, http.StatusForbidden, "forbidden")
+	for range 3 {
+		var gen int64
+		if s.chat != nil {
+			s.chat.gate.RLock()
+			gen = s.chat.gen.Load()
+		}
+		sc, err := s.scopeFor(f)
+		if s.chat != nil {
+			s.chat.gate.RUnlock()
+		}
+		if err != nil {
+			writeError(w, http.StatusForbidden, "forbidden")
+			return
+		}
+		var machines []agent.Machine
+		var wg sync.WaitGroup
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			machines = s.machinesForScope(r.Context(), sc)
+		}()
+		ts, seq, err := s.sidebar(r.Context(), sc)
+		wg.Wait()
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "could not read the threads")
+			return
+		}
+		if s.chat == nil {
+			writeJSON(w, http.StatusOK, ThreadList{Seq: seq, Threads: ts, Machines: machines})
+			return
+		}
+		// Final policy/scope check before responding: if a policy transition
+		// occurred while sidebar or tailnet peer lookup ran outside the gate,
+		// recompute under the current scope (or refuse if revoked).
+		s.chat.gate.RLock()
+		moved := s.chat.gen.Load() != gen
+		var scopeErr error
+		if !moved {
+			_, scopeErr = s.scopeFor(f)
+		}
+		s.chat.gate.RUnlock()
+		if moved {
+			continue
+		}
+		if scopeErr != nil {
+			writeError(w, http.StatusForbidden, "forbidden")
+			return
+		}
+		writeJSON(w, http.StatusOK, ThreadList{Seq: seq, Threads: ts, Machines: machines})
 		return
 	}
-	var machines []agent.Machine
-	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		machines = s.machinesForScope(r.Context(), sc)
-	}()
-	ts, seq, err := s.sidebar(r.Context(), sc)
-	wg.Wait()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "could not read the threads")
-		return
-	}
-	writeJSON(w, http.StatusOK, ThreadList{Seq: seq, Threads: ts, Machines: machines})
+	writeError(w, http.StatusServiceUnavailable, "policy changed; retry")
 }
 
 // deleteThread is DELETE /api/threads/{id}, for the thread's owner only

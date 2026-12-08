@@ -94,6 +94,7 @@ type Server struct {
 	peerCacheAt    time.Time
 	peerCache      peerSnapshot
 	peerCacheValid bool
+	peerRefreshCh  chan struct{}
 	peerCacheNow   func() time.Time
 }
 

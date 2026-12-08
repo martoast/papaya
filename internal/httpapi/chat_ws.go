@@ -350,7 +350,7 @@ func (k *chatSocket) handle(raw []byte) bool {
 			Type string `json:"type"`
 		}{agent.FramePong})
 	case agent.CmdShellSubscribe:
-		return k.startShell(sc)
+		return k.startShell(sc, gen)
 	case agent.CmdThreadSubscribe:
 		return k.subscribe(caller, sc, cmd)
 	case agent.CmdThreadUnsubscribe:
@@ -857,11 +857,14 @@ func (k *chatSocket) wakeShell() {
 	}
 }
 
-// startShell sends the sidebar snapshot and follows it. When the store
-// implements store.ChangeNotifier (SQLite) and the caller did not supply a
-// manual ticker, the watcher is registered before reading the initial snapshot
-// so commits racing the snapshot are never missed.
-func (k *chatSocket) startShell(sc scope) bool {
+// startShell sends the sidebar snapshot and follows it. gen must be the policy
+// generation captured before sc was built, so any revocation between building
+// sc and writing the snapshot causes sendShell's writer guard to drop it and
+// trigger a fresh resync rather than stamping a stale scope with a newer gen.
+// When the store implements store.ChangeNotifier (SQLite) and the caller did
+// not supply a manual ticker, the watcher is registered before reading the
+// initial snapshot so commits racing the snapshot are never missed.
+func (k *chatSocket) startShell(sc scope, gen int64) bool {
 	k.stopShell()
 	var storeWake <-chan struct{}
 	var stopWatch func()
@@ -876,9 +879,6 @@ func (k *chatSocket) startShell(sc scope) bool {
 			stopWatch()
 		}
 	}()
-	// Taken before the list is read: a policy change after this makes the
-	// writer re-check the snapshot.
-	gen := k.c.gen.Load()
 	var machines []agent.Machine
 	var mwg sync.WaitGroup
 	mwg.Add(1)
@@ -897,7 +897,7 @@ func (k *chatSocket) startShell(sc scope) bool {
 	if err != nil {
 		return true
 	}
-	st := &shellState{seq: seq, sent: seq, gen: k.c.gen.Load(), policy: policy, known: map[string]int64{}}
+	st := &shellState{seq: seq, sent: seq, gen: gen, policy: policy, known: map[string]int64{}}
 	for _, t := range ts {
 		st.known[t.ID] = t.LastSeq
 	}
@@ -985,7 +985,12 @@ func (k *chatSocket) pollShell(sw *shellWatch, st *shellState) {
 // socket must end.
 func (k *chatSocket) pollOnce(st *shellState) bool {
 	k.c.gate.RLock()
-	defer k.c.gate.RUnlock()
+	locked := true
+	defer func() {
+		if locked {
+			k.c.gate.RUnlock()
+		}
+	}()
 	sc, err := k.s.scopeFor(k.facts)
 	if err != nil {
 		return false
@@ -1019,17 +1024,36 @@ func (k *chatSocket) pollOnce(st *shellState) bool {
 		return true
 	}
 	if outcome != store.ReplayOK || k.shellResync.Swap(false) {
-		// Too much changed, or the cursor is older than what is kept: the
-		// whole sidebar again.
-		ts, seq, err := k.s.sidebar(k.ctx, sc)
+		// Too much changed, or the cursor is older than what is kept, or the
+		// writer dropped a snapshot from an older generation: fetch peer status
+		// outside the policy lock, then re-check scope/gen and send a fresh
+		// snapshot.
+		k.c.gate.RUnlock()
+		locked = false
+		snap := k.s.tailnetPeers(k.ctx)
+		k.c.gate.RLock()
+		locked = true
+		sc, err = k.s.scopeFor(k.facts)
 		if err != nil {
+			return false
+		}
+		policy, err = db.PolicyVersion(k.ctx)
+		if err != nil {
+			k.shellResync.Store(true)
 			return true
 		}
-		st.seq, st.known = seq, map[string]int64{}
+		gen = k.c.gen.Load()
+		ts, seq, err := k.s.sidebar(k.ctx, sc)
+		if err != nil {
+			k.shellResync.Store(true)
+			return true
+		}
+		st.seq, st.gen, st.policy, st.known = seq, gen, policy, map[string]int64{}
 		for _, t := range ts {
 			st.known[t.ID] = t.LastSeq
 		}
-		return k.sendShell(agent.ShellSnapshotFrame{Type: agent.FrameShellSnapshot, Seq: st.frameSeq(seq), Threads: ts, Machines: k.s.machinesForScope(k.ctx, sc)}, gen)
+		machines := k.s.machinesFromSnapshot(snap, sc)
+		return k.sendShell(agent.ShellSnapshotFrame{Type: agent.FrameShellSnapshot, Seq: st.frameSeq(seq), Threads: ts, Machines: machines}, gen)
 	}
 	if len(evs) == 0 {
 		return true
