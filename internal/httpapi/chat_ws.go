@@ -155,10 +155,10 @@ func (cs *chatSub) current() ThreadSubscription {
 }
 
 type shellWatch struct {
-	stop       chan struct{}
-	done       chan struct{}
-	storeWake  <-chan struct{}
-	stopWatch  func()
+	stop      chan struct{}
+	done      chan struct{}
+	storeWake <-chan struct{}
+	stopWatch func()
 }
 
 func (s *Server) serveChatWS(w http.ResponseWriter, r *http.Request) {
