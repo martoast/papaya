@@ -89,25 +89,36 @@ func TestUnresolvableHomeRefusesWithNothingWritten(t *testing.T) {
 }
 
 type barrierPreparer struct {
-	mu     sync.Mutex
-	asked  []string
-	onCall func()
-	retErr error
+	mu         sync.Mutex
+	probed     []string
+	prepared   []string
+	onProbe    func()
+	probeReady bool
+	probeErr   error
+	prepareErr error
+}
+
+func (p *barrierPreparer) ProbeTarget(_ context.Context, conn *httpapi.TargetConn, _ string) (bool, error) {
+	if p.onProbe != nil {
+		p.onProbe()
+	}
+	p.mu.Lock()
+	p.probed = append(p.probed, conn.Target+"/"+conn.User)
+	p.mu.Unlock()
+	return p.probeReady, p.probeErr
 }
 
 func (p *barrierPreparer) PrepareTarget(_ context.Context, conn *httpapi.TargetConn, _ string) error {
-	if p.onCall != nil {
-		p.onCall()
-	}
 	p.mu.Lock()
-	p.asked = append(p.asked, conn.Target+"/"+conn.User)
+	p.prepared = append(p.prepared, conn.Target+"/"+conn.User)
 	p.mu.Unlock()
-	return p.retErr
+	return p.prepareErr
 }
 
-// POST /api/threads runs EffectiveUser, HomeDir, and PrepareTarget concurrently
-// on the single verified connection (a serial implementation would deadlock at
-// the barrier) and preserves error precedence (uid -> home -> prepare).
+// POST /api/threads runs EffectiveUser, HomeDir, and read-only ProbeTarget
+// concurrently on the single verified connection (a serial implementation would
+// deadlock at the barrier), preserves error precedence (uid -> home -> prepare),
+// and never runs PrepareTarget (install/write) if UID or home validation fails.
 func TestResolveAccountRunsChecksConcurrentlyAndPreservesErrorPrecedence(t *testing.T) {
 	started := make(chan struct{}, 3)
 	release := make(chan struct{})
@@ -118,7 +129,7 @@ func TestResolveAccountRunsChecksConcurrentlyAndPreservesErrorPrecedence(t *test
 		case <-time.After(5 * time.Second):
 		}
 	}
-	prep := &barrierPreparer{onCall: waitAtBarrier}
+	prep := &barrierPreparer{onProbe: waitAtBarrier, probeReady: true}
 	f := newChatFix(t, fixOpts{prepare: prep})
 	f.accounts.mu.Lock()
 	f.accounts.hold = waitAtBarrier
@@ -134,26 +145,38 @@ func TestResolveAccountRunsChecksConcurrentlyAndPreservesErrorPrecedence(t *test
 		done <- code
 	}()
 
-	// All three checks must enter concurrently before any of them is released.
+	// All three read-only checks must enter concurrently before any is released.
 	for i := 0; i < 3; i++ {
 		select {
 		case <-started:
 		case <-time.After(3 * time.Second):
 			close(release)
-			t.Fatalf("expected EffectiveUser, HomeDir, and PrepareTarget to run concurrently (only %d/3 entered)", i)
+			t.Fatalf("expected EffectiveUser, HomeDir, and ProbeTarget to run concurrently (only %d/3 entered)", i)
 		}
 	}
 	close(release)
 	require.Equal(t, http.StatusCreated, <-done)
-	require.Equal(t, []string{"node:nBox/dev"}, prep.asked)
+	require.Equal(t, []string{"node:nBox/dev"}, prep.probed)
+	require.Empty(t, prep.prepared, "warm ProbeTarget=ready skips PrepareTarget")
 
-	// Error precedence: home failure wins over prepare failure when both fail.
-	prepErr := &barrierPreparer{retErr: errors.New("runner missing")}
-	f2 := newChatFix(t, fixOpts{prepare: prepErr})
+	// When ProbeTarget says not yet installed and HomeDir fails, PrepareTarget
+	// (install/write) must never be invoked, and home error wins.
+	prepSlow := &barrierPreparer{probeReady: false, prepareErr: errors.New("should not install")}
+	f2 := newChatFix(t, fixOpts{prepare: prepSlow})
 	f2.accounts.mu.Lock()
 	f2.accounts.home = func(*httpapi.TargetConn) (string, error) { return "", errors.New("HOME unset") }
 	f2.accounts.mu.Unlock()
 	code, out, _ := f2.call(rootPhone, "POST", "/api/threads", map[string]string{"machine": "box", "agent": "claude"}, "")
 	require.Equal(t, http.StatusServiceUnavailable, code)
 	require.Contains(t, string(out), "cannot find the home folder of dev on box.tail0000.ts.net")
+	require.Empty(t, prepSlow.prepared, "PrepareTarget must not run when HomeDir validation fails")
+
+	// When ProbeTarget says not yet installed and UID + HomeDir succeed,
+	// PrepareTarget runs sequentially afterwards.
+	prepInstall := &barrierPreparer{probeReady: false}
+	f3 := newChatFix(t, fixOpts{prepare: prepInstall})
+	code, _, _ = f3.call(rootPhone, "POST", "/api/threads", map[string]string{"machine": "box", "agent": "claude"}, "")
+	require.Equal(t, http.StatusCreated, code)
+	require.Equal(t, []string{"node:nBox/dev"}, prepInstall.probed)
+	require.Equal(t, []string{"node:nBox/dev"}, prepInstall.prepared)
 }

@@ -686,26 +686,43 @@ const (
 // it is the step the thread's first message would take anyway, made earlier.
 // If it cannot be made, the machine is not ready and the error says why.
 // The error says what to fix.
-func (c *SSHClient) ReadyOn(ctx context.Context, sshClient *ssh.Client, agentExe string) error {
+// ProbeReadyOn performs a strictly read-only readiness check in one SSH exec
+// on sshClient: it runs installChecks, probes the installed runner version, and
+// invokes `resolve <agentExe>` ONLY when the installed runner reports
+// ExpectedVersion (or any non-empty version when ExpectedVersion is empty).
+// It never writes or installs anything on the machine.
+//
+// Returns (true, nil) when ready, (true, err) on a definitive refusal (unsafe
+// install path or expected-version resolve failure), or (false, nil) when the
+// runner is missing or outdated and needs PrepareTarget / ReadyOn to install.
+func (c *SSHClient) ProbeReadyOn(ctx context.Context, sshClient *ssh.Client, agentExe string) (bool, error) {
 	if sshClient == nil {
-		return errors.New("runner: no connection to check the machine on")
+		return true, errors.New("runner: no connection to check the machine on")
 	}
 	var nonceBytes [12]byte
 	if _, err := rand.Read(nonceBytes[:]); err != nil {
-		return fmt.Errorf("runner: generate readiness marker: %w", err)
+		return true, fmt.Errorf("runner: generate readiness marker: %w", err)
 	}
 	nonce := hex.EncodeToString(nonceBytes[:])
 	installOK := "PAPAYA_READY_INSTALL_OK_" + nonce
 	versionEnd := "PAPAYA_READY_VERSION_END_" + nonce
 
-	// Fast path: run installChecks, version probe, and agent resolve in one
-	// SSH exec on the verified connection. installChecks runs under `set -eu`
-	// and exits before installOK is printed if any ancestor or destination is
-	// unsafe, so nothing runs or installs past a failed check.
+	// Only invoke `resolve` in the same exec if the installed runner's version
+	// output already matches ExpectedVersion (or reports a non-empty version
+	// when ExpectedVersion is empty); an outdated/malformed binary is never
+	// asked to run `resolve`. Go still parses and verifies both JSON outputs strictly.
+	var versionGate string
+	if c.cfg.ExpectedVersion != "" {
+		wantFrag := `"version":` + strconv.Quote(c.cfg.ExpectedVersion)
+		versionGate = "case \"$ver\" in *" + shellQuote(wantFrag) + "*) ;; *) exit 0 ;; esac\n"
+	} else {
+		versionGate = "case \"$ver\" in *'\"version\":\"'?*'\"'*) ;; *) exit 0 ;; esac\n"
+	}
 	fastCmd := installChecks(remotePathExpr(c.cfg.RemoteBinPath)) +
 		"printf '%s\\n' " + shellQuote(installOK) + "\n" +
-		c.runnerCmdPrefix() + " version 2>/dev/null || exit 2\n" +
-		"printf '\\n%s\\n' " + shellQuote(versionEnd) + "\n" +
+		"ver=$(" + c.runnerCmdPrefix() + " version 2>/dev/null) || exit 2\n" +
+		"printf '%s\\n%s\\n' \"$ver\" " + shellQuote(versionEnd) + "\n" +
+		versionGate +
 		c.runnerCmdPrefix() + " resolve " + shellQuote(agentExe)
 
 	fctx, cancel := context.WithTimeout(ctx, readyTimeout)
@@ -720,7 +737,7 @@ func (c *SSHClient) ReadyOn(ctx context.Context, sshClient *ssh.Client, agentExe
 		if why == "" && err != nil {
 			why = err.Error()
 		}
-		return fmt.Errorf("papaya-runner cannot be installed there (%s); make that folder private to the account (owned by it, not writable by group or others)", why)
+		return true, fmt.Errorf("papaya-runner cannot be installed there (%s); make that folder private to the account (owned by it, not writable by group or others)", why)
 	}
 
 	// installChecks passed. Accept the fast-path resolve only when the installed
@@ -733,38 +750,46 @@ func (c *SSHClient) ReadyOn(ctx context.Context, sshClient *ssh.Client, agentExe
 			(c.cfg.ExpectedVersion == "" || vr.Version == c.cfg.ExpectedVersion) {
 			if err != nil {
 				if fctxErr != nil {
-					return fmt.Errorf("runner: the agent check did not answer: %w", fctxErr)
+					return true, fmt.Errorf("runner: the agent check did not answer: %w", fctxErr)
 				}
 				why := strings.TrimPrefix(strings.TrimSpace(string(stderr)), "papaya-runner: ")
 				if why == "" {
 					why = err.Error()
 				}
-				return errors.New(why)
+				return true, errors.New(why)
 			}
 			var resp struct {
 				Path string `json:"path"`
 			}
 			if json.Unmarshal(bytes.TrimSpace([]byte(after)), &resp) != nil || resp.Path == "" {
-				return fmt.Errorf("runner: unexpected resolve output %q", strings.TrimSpace(after))
+				return true, fmt.Errorf("runner: unexpected resolve output %q", strings.TrimSpace(after))
 			}
-			return nil
+			return true, nil
 		}
 	} else if ctx.Err() != nil {
-		return ctx.Err()
+		return true, ctx.Err()
+	}
+
+	return false, nil
+}
+
+func (c *SSHClient) ReadyOn(ctx context.Context, sshClient *ssh.Client, agentExe string) error {
+	if ready, err := c.ProbeReadyOn(ctx, sshClient, agentExe); ready || err != nil {
+		return err
 	}
 
 	// Slow path: runner is missing or outdated. installChecks already passed;
 	// ensureBinaryOn re-validates under uploadCmd before writing atomically,
 	// then resolve runs against the newly installed binary.
 	ictx, cancel := context.WithTimeout(ctx, readyInstallTimeout)
-	_, err = c.ensureBinaryOn(ictx, sshClient)
+	_, err := c.ensureBinaryOn(ictx, sshClient)
 	cancel()
 	if err != nil {
 		return fmt.Errorf("papaya-runner could not be installed there: %w", err)
 	}
 	rctx, cancel := context.WithTimeout(ctx, readyTimeout)
 	defer cancel()
-	out, stderr, err = c.execCaptureOnClient(rctx, sshClient, c.runnerCmdPrefix()+" resolve "+shellQuote(agentExe), nil)
+	out, stderr, err := c.execCaptureOnClient(rctx, sshClient, c.runnerCmdPrefix()+" resolve "+shellQuote(agentExe), nil)
 	if err != nil {
 		if rctx.Err() != nil {
 			return fmt.Errorf("runner: the agent check did not answer: %w", rctx.Err())

@@ -237,13 +237,32 @@ type preparer struct {
 	agentExe string
 }
 
-func (p preparer) PrepareTarget(ctx context.Context, conn *httpapi.TargetConn, agentKind string) error {
+func (p preparer) resolveExe(agentKind string) (string, error) {
 	exe, ok := p.agentExe, true
 	if agentKind != "" && agentKind != agent.KindClaude {
 		exe, ok = agentExecutables[agentKind]
 	}
 	if !ok {
-		return fmt.Errorf("this hub does not know how to find a %s agent", agentKind)
+		return "", fmt.Errorf("this hub does not know how to find a %s agent", agentKind)
+	}
+	return exe, nil
+}
+
+// ProbeTarget is the read-only fast path (httpapi.TargetProber): checks the
+// runner's install directory, version, and agent availability in one SSH exec
+// without writing or installing anything.
+func (p preparer) ProbeTarget(ctx context.Context, conn *httpapi.TargetConn, agentKind string) (bool, error) {
+	exe, err := p.resolveExe(agentKind)
+	if err != nil {
+		return true, err
+	}
+	return p.rc.ProbeReadyOn(ctx, conn.Client, exe)
+}
+
+func (p preparer) PrepareTarget(ctx context.Context, conn *httpapi.TargetConn, agentKind string) error {
+	exe, err := p.resolveExe(agentKind)
+	if err != nil {
+		return err
 	}
 	return p.rc.ReadyOn(ctx, conn.Client, exe)
 }

@@ -178,4 +178,23 @@ func TestInstallLocationAndReadiness(t *testing.T) {
 		require.ErrorContains(t, err, "unsafe destination: "+bin+" is not a regular file")
 		require.ErrorContains(t, c.ReadyOn(ctx, conn(), agentName), bin+" is not a regular file")
 	})
+
+	t.Run("outdated runner does not invoke resolve during ProbeReadyOn", func(t *testing.T) {
+		home := homeDir(t)
+		t.Setenv("HOME", home)
+		binDir := filepath.Join(home, ".local", "share", "papaya", "bin")
+		require.NoError(t, os.MkdirAll(binDir, 0o700))
+		marker := filepath.Join(home, "resolve-called")
+		fakeRunner := "#!/bin/sh\nif [ \"$1\" = \"version\" ]; then printf '{\"version\":\"0.0.1\"}\\n'; exit 0; fi\ntouch " + marker + "\nexit 1\n"
+		require.NoError(t, os.WriteFile(filepath.Join(binDir, "papaya-runner"), []byte(fakeRunner), 0o700))
+		installAgent(home)
+		c := newClient()
+		ready, err := c.ProbeReadyOn(ctx, conn(), agentName)
+		require.NoError(t, err)
+		require.False(t, ready, "outdated runner must report not ready")
+		_, statErr := os.Stat(marker)
+		require.True(t, os.IsNotExist(statErr), "ProbeReadyOn must not invoke resolve on an outdated runner")
+		// ReadyOn upgrades the outdated binary and resolves fresh.
+		require.NoError(t, c.ReadyOn(ctx, conn(), agentName))
+	})
 }

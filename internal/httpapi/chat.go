@@ -350,6 +350,15 @@ type TargetPreparer interface {
 	PrepareTarget(ctx context.Context, conn *TargetConn, agentKind string) error
 }
 
+// TargetProber is an optional read-only fast path for TargetPreparer. It checks
+// whether the machine is already ready (without installing or writing anything)
+// so resolveAccount can run it concurrently with EffectiveUser and HomeDir; if
+// ready is false, resolveAccount calls PrepareTarget only after UID and home
+// validation succeed.
+type TargetProber interface {
+	ProbeTarget(ctx context.Context, conn *TargetConn, agentKind string) (ready bool, err error)
+}
+
 // unresolvedAccounts is the AccountResolver of a hub built without a runner
 // client: it can resolve nothing, so no thread is created on a guessed
 // identity.

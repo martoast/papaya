@@ -529,16 +529,21 @@ func (s *Server) resolveAccount(ctx context.Context, target, acct, agentKind str
 	}
 	defer conn.Close()
 
-	// Run the independent checks concurrently on the single verified connection
-	// (at most 3 concurrent execs: uid, optional home, prepare — strictly below
-	// runner's defaultMaxPendingOpens=4), joining all goroutines before conn
-	// closes and preserving exact error precedence (uid -> home -> prepare).
+	// Run only read-only checks concurrently on the single verified connection
+	// (at most 3 concurrent opens: uid, optional home, optional read-only probe,
+	// strictly below runner's defaultMaxPendingOpens=4), joining all goroutines
+	// before conn closes and preserving exact error precedence (uid -> home ->
+	// prepare). Any write/install (PrepareTarget when the probe reports not yet
+	// installed, or when the preparer has no read-only probe) runs only after
+	// UID and home validation succeed.
 	var (
-		wg      sync.WaitGroup
-		uidErr  error
-		homeErr error
-		prepErr error
+		wg         sync.WaitGroup
+		uidErr     error
+		homeErr    error
+		probeErr   error
+		probeReady bool
 	)
+	prober, canProbe := s.chat.opts.Prepare.(TargetProber)
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -557,11 +562,11 @@ func (s *Server) resolveAccount(ctx context.Context, target, acct, agentKind str
 			}
 		}()
 	}
-	if p := s.chat.opts.Prepare; p != nil {
+	if canProbe {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			prepErr = p.PrepareTarget(ctx, conn, agentKind)
+			probeReady, probeErr = prober.ProbeTarget(ctx, conn, agentKind)
 		}()
 	}
 	wg.Wait()
@@ -573,8 +578,13 @@ func (s *Server) resolveAccount(ctx context.Context, target, acct, agentKind str
 		return "", "", http.StatusServiceUnavailable,
 			fmt.Errorf("cannot find the home folder of %s on %s: %w; choose a folder for the thread", acct, conn.Host, homeErr)
 	}
-	if prepErr != nil {
-		return "", "", http.StatusServiceUnavailable, errNotReady{fmt.Errorf("chat cannot run on %s: %w", conn.Host, prepErr)}
+	if probeErr != nil {
+		return "", "", http.StatusServiceUnavailable, errNotReady{fmt.Errorf("chat cannot run on %s: %w", conn.Host, probeErr)}
+	}
+	if p := s.chat.opts.Prepare; p != nil && !probeReady {
+		if err := p.PrepareTarget(ctx, conn, agentKind); err != nil {
+			return "", "", http.StatusServiceUnavailable, errNotReady{fmt.Errorf("chat cannot run on %s: %w", conn.Host, err)}
+		}
 	}
 	return uid, home, 0, nil
 }
