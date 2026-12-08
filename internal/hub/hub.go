@@ -578,11 +578,15 @@ const unreachableFor = 60 * time.Second
 // twice as long after each failure (unreachableFor, then 2, 4 … minutes), up
 // to this. A laptop asleep for days used to cost a full
 // workspaceListTimeout on the first scan of every minute.
-const unreachableMax = 30 * time.Minute
+const unreachableMax = 8 * time.Minute
 
-// unreach is a host's run of failed scans: skipped until until.
+// unreach is a host's run of failed scans: skipped until until. last is
+// when the latest counted failure was recorded: a failure of an attempt
+// that began before it is the same outage seen by a concurrent scan (the
+// pool shares one dial) and is not counted again.
 type unreach struct {
 	until time.Time
+	last  time.Time
 	fails int
 }
 
@@ -593,7 +597,10 @@ func (h *Hub) recentlyUnreachable(t Target, now time.Time) bool {
 	return ok && now.Before(u.until)
 }
 
-func (h *Hub) markReachable(t Target, ok bool) {
+// markReachable records a scan's result for t; began is when its attempt
+// started. A success (here or any connection to the host: Session.acquire)
+// clears the skip at once.
+func (h *Hub) markReachable(t Target, ok bool, began time.Time) {
 	h.unreachMu.Lock()
 	defer h.unreachMu.Unlock()
 	if ok {
@@ -601,6 +608,10 @@ func (h *Hub) markReachable(t Target, ok bool) {
 		return
 	}
 	u := h.unreachable[t]
+	if !began.After(u.last) {
+		return // counted already by a concurrent attempt
+	}
+	u.last = time.Now()
 	u.fails++
 	skip := unreachableFor
 	for i := 1; i < u.fails && skip < unreachableMax; i++ {
@@ -663,6 +674,7 @@ func (h *Hub) Resumable(ctx context.Context, owner string, targets []Target) []R
 			ctx, cancel := context.WithTimeout(ctx, workspaceListTimeout)
 			defer cancel()
 
+			began := time.Now()
 			client, release, err := h.pool.Acquire(ctx, t.Host, t.User)
 			if err != nil {
 				log.Printf("resumable: cannot reach %s@%s: %v", t.User, t.Host, err)
@@ -670,12 +682,12 @@ func (h *Hub) Resumable(ctx context.Context, owner string, targets []Target) []R
 				// giving up on the request cancels ctx too, and that says
 				// nothing about the host.
 				if ctx.Err() == context.DeadlineExceeded {
-					h.markReachable(t, false)
+					h.markReachable(t, false, began)
 				}
 				return
 			}
 			defer release()
-			h.markReachable(t, true)
+			h.markReachable(t, true, began)
 
 			ws, err := sshx.ListWorkspaces(ctx, client)
 			if err != nil {

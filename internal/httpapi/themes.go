@@ -588,21 +588,46 @@ func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
 	if err := rc.Flush(); err != nil {
 		return
 	}
+	// A browser that stops reading must not hold a write (or a shutdown)
+	// for long: every write has a deadline, and shutdown cuts a write in
+	// progress at once.
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		select {
+		case <-s.events.done:
+			_ = rc.SetWriteDeadline(time.Now())
+		case <-stop:
+		}
+	}()
 	ping := time.NewTicker(25 * time.Second)
 	defer ping.Stop()
 	for {
+		var out string
 		select {
 		case <-r.Context().Done():
 			return
 		case <-s.events.done:
 			return
 		case msg := <-ch:
-			fmt.Fprintf(w, "data: %s\n\n", msg)
+			out = fmt.Sprintf("data: %s\n\n", msg)
 		case <-ping.C:
-			fmt.Fprint(w, ": ping\n\n")
+			out = ": ping\n\n"
+		}
+		select {
+		case <-s.events.done:
+			return
+		default:
+		}
+		_ = rc.SetWriteDeadline(time.Now().Add(eventWriteTimeout))
+		if _, err := io.WriteString(w, out); err != nil {
+			return
 		}
 		if err := rc.Flush(); err != nil {
 			return
 		}
 	}
 }
+
+// eventWriteTimeout bounds one write of an event stream.
+var eventWriteTimeout = 5 * time.Second

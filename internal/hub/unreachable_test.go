@@ -16,7 +16,7 @@ func TestUnreachableHostsAreSkippedForAWhile(t *testing.T) {
 	if h.recentlyUnreachable(t1, now) {
 		t.Fatal("unknown host treated as unreachable")
 	}
-	h.markReachable(t1, false)
+	h.markReachable(t1, false, time.Now())
 	if !h.recentlyUnreachable(t1, time.Now()) {
 		t.Fatal("host that just failed was not skipped")
 	}
@@ -27,8 +27,8 @@ func TestUnreachableHostsAreSkippedForAWhile(t *testing.T) {
 		t.Fatal("host still skipped after unreachableFor")
 	}
 
-	h.markReachable(t1, false)
-	h.markReachable(t1, true)
+	h.markReachable(t1, false, time.Now())
+	h.markReachable(t1, true, time.Now())
 	if h.recentlyUnreachable(t1, time.Now()) {
 		t.Fatal("host that answered is still skipped")
 	}
@@ -39,13 +39,15 @@ func TestUnreachableHostsAreSkippedForAWhile(t *testing.T) {
 func TestUnreachableSkipGrowsWithRepeatedFailures(t *testing.T) {
 	h := &Hub{unreachable: map[Target]unreach{}}
 	t1 := Target{Host: "laptop", User: "alice"}
-	h.markReachable(t1, false)
-	h.markReachable(t1, false)
+	h.markReachable(t1, false, time.Now())
+	time.Sleep(time.Millisecond)
+	h.markReachable(t1, false, time.Now())
 	if !h.recentlyUnreachable(t1, time.Now().Add(unreachableFor+time.Second)) {
 		t.Fatal("a second failure is not skipped for longer")
 	}
 	for range 20 {
-		h.markReachable(t1, false)
+		time.Sleep(time.Millisecond)
+		h.markReachable(t1, false, time.Now())
 	}
 	if !h.recentlyUnreachable(t1, time.Now().Add(unreachableMax-time.Minute)) {
 		t.Fatal("not skipped up to the cap")
@@ -53,9 +55,23 @@ func TestUnreachableSkipGrowsWithRepeatedFailures(t *testing.T) {
 	if h.recentlyUnreachable(t1, time.Now().Add(unreachableMax+time.Second)) {
 		t.Fatal("skipped past the cap")
 	}
-	h.markReachable(t1, true)
-	h.markReachable(t1, false)
+	h.markReachable(t1, true, time.Now())
+	h.markReachable(t1, false, time.Now())
 	if h.recentlyUnreachable(t1, time.Now().Add(unreachableFor+time.Second)) {
 		t.Fatal("an answer did not reset the run of failures")
+	}
+}
+
+// Concurrent scans that share one failed dial count one failure: an attempt
+// that began before the last counted failure adds nothing.
+func TestUnreachableConcurrentFailuresCountOnce(t *testing.T) {
+	h := &Hub{unreachable: map[Target]unreach{}}
+	t1 := Target{Host: "laptop", User: "alice"}
+	began := time.Now()
+	time.Sleep(time.Millisecond)
+	h.markReachable(t1, false, began)
+	h.markReachable(t1, false, began) // the other scan, same attempt window
+	if h.recentlyUnreachable(t1, time.Now().Add(unreachableFor+time.Second)) {
+		t.Fatal("one outage counted twice")
 	}
 }

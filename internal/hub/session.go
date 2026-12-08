@@ -204,7 +204,12 @@ func (s *Session) Name() string {
 // fails or no acquirer is wired.
 func (s *Session) acquire(ctx context.Context) (*ssh.Client, func(), error) {
 	if s.Thread == "" {
-		return s.hub.pool.Acquire(ctx, s.Host, s.User)
+		c, release, err := s.hub.pool.Acquire(ctx, s.Host, s.User)
+		if err == nil {
+			// The host answers: the resumable scan stops skipping it.
+			s.hub.markReachable(Target{Host: s.Host, User: s.User}, true, time.Now())
+		}
+		return c, release, err
 	}
 	if s.target == "" || s.targetUID == "" {
 		return nil, nil, fmt.Errorf("%w: missing persisted target identity", ErrLinkedRefused)
