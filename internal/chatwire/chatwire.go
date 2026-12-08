@@ -260,6 +260,9 @@ func (p preparer) ProbeTarget(ctx context.Context, conn *httpapi.TargetConn, age
 }
 
 func (p preparer) PrepareTarget(ctx context.Context, conn *httpapi.TargetConn, agentKind string) error {
+	if err := p.rc.BinaryAvailableOn(ctx, conn.Client); err != nil {
+		return err
+	}
 	exe, err := p.resolveExe(agentKind)
 	if err != nil {
 		return err
