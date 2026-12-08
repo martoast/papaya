@@ -162,7 +162,7 @@ test('terminals: New terminal opens the terminal dialog; a terminal row renames 
   await expect(page.locator('.term-host[data-active="true"]')).toBeVisible()
 
   await term.click({ button: 'right' })
-  await expect(menu(page).getByRole('menuitem')).toHaveText(['Rename', 'Close'])
+  await expect(menu(page).getByRole('menuitem')).toHaveText(['Move to chat', 'Rename', 'Close'])
   await menu(page).getByRole('menuitem', { name: 'Rename' }).click()
   await page.getByRole('textbox', { name: /^New name for / }).fill('logs')
   await page.keyboard.press('Enter')

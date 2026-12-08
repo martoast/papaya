@@ -1073,9 +1073,10 @@ async function initRole() {
     }
     // Only a hub with chat on has devices; asking one without it would only
     // log a 404. The capabilities say which.
-    if (caps.chat === true) {
+    if (caps.chat === true && caps.accounts !== false) {
       // Provider accounts: only a hub that holds them answers the list (404
-      // accounts_off otherwise), and only to its owner (403 otherwise).
+      // accounts_off otherwise; the capabilities say which, so it is not
+      // asked), and only to its owner (403 otherwise).
       try {
         const res = await fetch('/api/chat/accounts', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
         if (res.ok) el('accounts-item').classList.remove('hidden')

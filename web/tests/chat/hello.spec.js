@@ -21,7 +21,9 @@ test('no hello: everything off; the picker offers only the current model', async
 test('the pilot hello: models listed, no plan mode', async ({ page }) => {
   await open(page, '01-plain-answer')
   await page.locator('.chat-pick-model').click()
-  await expect.poll(() => page.locator('.chat-mp-popover .chat-mp-row-label').allTextContents()).toEqual(['Opus', 'Sonnet', 'Haiku', 'Opus 5.5'])
+  // The thread's full model id (claude-opus-5-5) is the catalog's Opus, not a
+  // row of its own (2c44d72).
+  await expect.poll(() => page.locator('.chat-mp-popover .chat-mp-row-label').allTextContents()).toEqual(['Opus', 'Sonnet', 'Haiku'])
   expect(await page.locator('.chat-pick-mode option').allTextContents()).toEqual(['Supervised', 'Accept edits', 'Auto', 'Full access'])
 })
 

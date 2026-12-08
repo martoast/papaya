@@ -217,16 +217,17 @@ test('root is welcome: the one-line join works as root', async ({ page }) => {
   await expect(setup.locator('[data-access="web-server"]')).toHaveAttribute('data-joined', 'true', { timeout: 10_000 })
 })
 
-test('Machines in the menu reopens setup, and it can be closed', async ({ page }) => {
+test('Machines in the menu opens the Machines page with the configured machines, and it can be closed', async ({ page }) => {
   await page.goto('/')
   await expect(page.locator('[data-modal="setup"]')).toHaveCount(0)
   await page.click('#more')
   await page.click('#settings')
-  const setup = page.locator('[data-modal="setup"]')
-  await expect(setup).toHaveAttribute('data-step', 'machines')
-  await expect(setup.locator('[data-machine]')).toHaveCount(3)
-  await setup.locator('[data-act="close"]').click()
-  await expect(setup).toHaveCount(0)
+  // Machines and Devices are one page (machines-merge): the setup steps open from it.
+  const panel = page.locator('[data-modal="machines"]')
+  await expect(panel).toBeVisible()
+  await expect(panel.locator('[data-machine]')).toHaveCount(3)
+  await panel.getByRole('button', { name: 'Close' }).click()
+  await expect(panel).toHaveCount(0)
 })
 
 test('typing an account survives the background refresh', async ({ page }) => {

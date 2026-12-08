@@ -143,7 +143,9 @@ test.describe('phone', () => {
     await expect(page.locator('.ph-pane[data-pane="terminals"] .ph-term-row')).toHaveCount(1)
     await page.screenshot({ path: `${DIR}/terminals-390.png` })
     await page.getByRole('button', { name: 'Settings' }).tap()
-    await expect(page.locator('.ph-setting')).toContainText(['Machines', 'Devices', 'Team', 'Appearance'])
+    // "Hey Jarvis" first (the Conductor's switch), then the page's settings;
+    // Devices is part of Machines (machines-merge).
+    await expect(page.locator('.ph-setting')).toContainText(['Hey Jarvis', 'Machines', 'Team', 'Appearance'])
     await page.screenshot({ path: `${DIR}/settings-390.png` })
     // The tab is remembered.
     await page.reload()

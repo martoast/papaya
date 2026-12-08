@@ -29,6 +29,10 @@ type Capabilities struct {
 	// offers chat (its Devices menu) only then and never probes chat routes
 	// on a hub without it.
 	Chat bool `json:"chat"`
+	// Accounts is true when this hub holds provider accounts, so the page
+	// asks for them only then (the route answers 404 otherwise, which a
+	// browser logs as an error).
+	Accounts bool `json:"accounts"`
 }
 
 func (s *Server) capabilities(w http.ResponseWriter, r *http.Request) {
@@ -49,6 +53,7 @@ func (s *Server) capabilities(w http.ResponseWriter, r *http.Request) {
 		VoiceSettable: !sc.member && s.transcriber != nil && s.opts.VoiceKeyPath != "" && !s.opts.VoiceKeyFromEnv,
 		Role:          role,
 		Chat:          s.chat != nil,
+		Accounts:      s.chat != nil && s.chat.opts.ProviderAccounts != nil && s.chat.opts.ProviderAccounts.Vault != nil,
 	})
 }
 

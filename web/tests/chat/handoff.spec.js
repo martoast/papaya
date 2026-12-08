@@ -26,7 +26,7 @@ test('handoff: dividers, the pending switch and a mark on each answer', async ({
 
   // The divider opens on what was handed over.
   await handoffs.first().getByRole('button').click()
-  await expect(handoffs.first()).toContainText('The conversation so far (turn 1): 2 items handed over')
+  await expect(handoffs.first()).toContainText('The conversation so far (turn 1): 2 items carried over')
 
   // Send: the pending line goes, the second handoff waits, then is delivered.
   await page.locator('.chat-input').fill('what did GPT say?')
@@ -42,7 +42,7 @@ test('handoff: dividers, the pending switch and a mark on each answer', async ({
   await expect(second).toHaveAttribute('data-status', 'completed')
   await expect(second).toContainText('Context handoff · GPT → Claude')
   await second.getByRole('button').click()
-  await expect(second).toContainText('Only what Claude missed (turn 2): 3 items handed over, 2 left out to fit, 2 KB.')
+  await expect(second).toContainText('Only what Claude missed (turn 2): 3 items carried over, 2 left out to fit, 2 KB.')
   // The handoff comes before the message it went with.
   const ids = await page.locator('.chat-timeline > li[data-item-id]').evaluateAll((lis) => lis.map((li) => li.dataset.itemId))
   expect(ids.indexOf('h3')).toBe(ids.indexOf('u3') - 1)

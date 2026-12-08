@@ -89,7 +89,7 @@ test.describe('phone settings sheet', () => {
     await expect(sheet).toBeVisible()
     await expect(sheet.locator('.sheet-grabber')).toBeVisible()
     await expect(sheet.locator('.chat-settings-provider')).toHaveText(['Claude'])
-    await expect(sheet.getByRole('radiogroup', { name: 'Claude models' }).getByRole('radio', { checked: true })).toContainText('Opus 5.5')
+    await expect(sheet.getByRole('radiogroup', { name: 'Claude models' }).getByRole('radio', { checked: true })).toContainText('Opus')
     await expect(sheet.getByRole('radiogroup', { name: 'Permission mode' }).getByRole('radio')).toHaveText([/^Supervised/, /^Accept edits/, /^Auto/, /^Full access · needs this device enrolled/])
     for (const r of await sheet.getByRole('radio').all()) expect((await r.boundingBox()).height).toBeGreaterThanOrEqual(44)
     await page.screenshot({ path: 'test-results/phone-composer/sheet-390.png' })

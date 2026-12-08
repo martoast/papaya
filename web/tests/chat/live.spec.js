@@ -93,7 +93,9 @@ test('several machines: a list, the last one used first, the rest last with why;
   await expect(sheet.getByRole('alert')).toHaveText('The agent cannot start there yet. Chat cannot run on box: papaya-runner is not installed.')
   await sheet.getByRole('button', { name: /^box/ }).click()
   await expect(sheet).toHaveCount(0)
-  expect(hub.creates).toEqual([{ machine: 'box', ...BODY }, { machine: 'box', ...BODY }])
+  // The machine sheet starts the chat on the model its picker shows (the
+  // catalog's default, Opus); one machine with no sheet sends "default".
+  expect(hub.creates).toEqual([{ machine: 'box', ...BODY, model: 'opus' }, { machine: 'box', ...BODY, model: 'opus' }])
   await expect(chat(page, 't_new2')).toBeVisible()
   await expect(row(page, 'New chat').locator('.nav-machine')).toHaveText('box')
 
@@ -198,7 +200,7 @@ test.describe('phone', () => {
     await sheet.getByRole('button', { name: /^hub/ }).tap()
     const view = chat(page, 't_new1')
     await expect(view).toBeVisible()
-    expect(hub.creates).toEqual([{ machine: 'hub', ...BODY }])
+    expect(hub.creates).toEqual([{ machine: 'hub', ...BODY, model: 'opus' }])
     await expect(view.locator('.chat-input')).toBeFocused()
     await expect(page.locator('aside.side')).toBeHidden()
     await view.getByRole('button', { name: 'Back to chats' }).tap()

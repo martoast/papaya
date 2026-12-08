@@ -61,9 +61,22 @@ export async function startOn(machine, { create = createThread, storage = global
   return { thread, body }
 }
 
+// Whether the hub holds provider accounts, from its capabilities, asked once
+// a page: a hub without them answers the list 404, which the browser logs as
+// an error on every chat that opens.
+let accountsHeld = null
+function hubHoldsAccounts() {
+  accountsHeld ??= fetch('/api/capabilities', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((c) => c?.accounts !== false)
+    .catch(() => true)
+  return accountsHeld
+}
+
 /** The team accounts the hub holds; none when it holds none or will not say. */
 export async function fetchAccounts() {
   try {
+    if (!(await hubHoldsAccounts())) return []
     const res = await fetch('/api/chat/accounts', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
     if (!res.ok) return []
     const data = await res.json()
