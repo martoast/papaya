@@ -55,9 +55,16 @@ function wakeThresholdParam() {
   return v >= 0.3 && v <= 0.99 ? v : undefined
 }
 
-export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), notice = () => {}, storage = globalThis.localStorage, surface = null, sideMenu = () => [], headerMenu = () => [], closeTerminal = null, terminals = null, openSetupTerminal = null, renameTerminal = null, newTerminal = null, resumable = null }) {
-  const socket = createSocket({ url: socketUrl() })
+export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), notice = () => {}, storage = globalThis.localStorage, surface = null, sideMenu = () => [], headerMenu = () => [], closeTerminal = null, terminals = null, openSetupTerminal = null, renameTerminal = null, newTerminal = null, resumable = null, earlySocket = null }) {
+  const socket = createSocket({ url: socketUrl(), early: earlySocket })
   const page = chatPage(socket)
+  const wasSelectedEarly = recallSelected(storage)
+  // Pipeline the remembered chat's thread.subscribe in the very first WS
+  // opening burst alongside shell.subscribe, saving an entire round-trip on
+  // cold loads. If the thread was deleted or forbidden, thread.closed cleans up.
+  if (surface && wasSelectedEarly) {
+    prefetchThread(socket, wasSelectedEarly, 10_000)
+  }
   const voice = createVoiceClient({ socket })
   const frame = surface ? createFrame({ surface, storage }) : null
   const side = frame?.side ?? null

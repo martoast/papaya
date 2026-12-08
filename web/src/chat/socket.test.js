@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createSocket, isMutating, CommandError, ACK_TIMEOUT_MS } from './socket.js'
+import { preopenChatSocket } from './earlySocket.js'
 import { createManualClock } from './fakes/manualClock.js'
 
 // A WebSocket stand-in the test drives by hand.
@@ -11,6 +12,7 @@ function fakeWebSocketClass() {
       this.url = url
       this.sent = []
       this.closed = false
+      this.readyState = 0
       instances.push(this)
     }
     send(data) {
@@ -18,15 +20,18 @@ function fakeWebSocketClass() {
     }
     close() {
       this.closed = true
+      this.readyState = 3
     }
     // test controls
     serverOpen() {
+      this.readyState = 1
       this.onopen?.({})
     }
     serverSend(frame) {
       this.onmessage?.({ data: JSON.stringify(frame) })
     }
     serverClose() {
+      this.readyState = 3
       this.onclose?.({ code: 1006 })
     }
   }
@@ -257,4 +262,57 @@ test('listen and watchState add listeners that can be removed', () => {
   socket.close()
   assert.deepEqual(seen, ['pong'])
   assert.deepEqual(states, ['open'])
+})
+
+test('adopting an already-open preopenChatSocket replays buffered frames in FIFO order without duplicate subscribes', async () => {
+  const { FakeWebSocket, instances } = fakeWebSocketClass()
+  const early = preopenChatSocket({ url: 'ws://test/ws/chat', selectedThreadId: 't_1', WebSocketImpl: FakeWebSocket })
+  assert.equal(instances.length, 1)
+  const raw = instances[0]
+  raw.serverOpen()
+  assert.deepEqual(raw.sent, [
+    { type: 'shell.subscribe' },
+    { type: 'thread.subscribe', threadId: 't_1' },
+  ])
+  raw.serverSend({ type: 'hello', capabilities: { models: ['opus'] } })
+  raw.serverSend({ type: 'shell.snapshot', seq: 1, threads: [] })
+
+  const frames = []
+  const socket = createSocket({ url: 'ws://test/ws/chat', WebSocketImpl: FakeWebSocket, early })
+  assert.equal(instances.length, 1)
+  assert.equal(socket.state, 'open')
+  socket.listen((f) => frames.push(f.type))
+  socket.subscribeShell()
+  socket.subscribeThread('t_1')
+  // Already sent on early open: no duplicate subscribe frames written.
+  assert.equal(raw.sent.length, 2)
+  // A live frame arriving before the microtask drains must stay strictly after buffered frames.
+  raw.serverSend({ type: 'thread.snapshot', threadId: 't_1', seq: 2 })
+  await Promise.resolve()
+  assert.deepEqual(frames, ['hello', 'shell.snapshot', 'thread.snapshot'])
+  assert.deepEqual(socket.models(), ['opus'])
+  socket.close()
+})
+
+test('adopting a still-connecting preopenChatSocket hands off onopen cleanly; closed early falls back to open()', () => {
+  const { FakeWebSocket, instances } = fakeWebSocketClass()
+  const earlyConnecting = preopenChatSocket({ url: 'ws://test/ws/chat', selectedThreadId: 't_1', WebSocketImpl: FakeWebSocket })
+  const s1 = createSocket({ url: 'ws://test/ws/chat', WebSocketImpl: FakeWebSocket, early: earlyConnecting })
+  assert.equal(instances.length, 1)
+  assert.equal(s1.state, 'connecting')
+  s1.subscribeShell()
+  s1.subscribeThread('t_1')
+  instances[0].serverOpen()
+  assert.deepEqual(instances[0].sent, [
+    { type: 'shell.subscribe' },
+    { type: 'thread.subscribe', threadId: 't_1' },
+  ])
+  s1.close()
+
+  const earlyClosed = preopenChatSocket({ url: 'ws://test/ws/chat', WebSocketImpl: FakeWebSocket })
+  instances[1].serverClose()
+  const s2 = createSocket({ url: 'ws://test/ws/chat', WebSocketImpl: FakeWebSocket, early: earlyClosed })
+  assert.equal(instances.length, 3)
+  assert.equal(s2.state, 'connecting')
+  s2.close()
 })

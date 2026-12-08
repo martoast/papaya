@@ -72,7 +72,7 @@ test('desktop: the terminal opens as a 280 px drawer at the bottom of the chat, 
   // Close ends the session; the chat gets the whole space.
   await chat(page, 't_new1').getByRole('button', { name: 'Close the terminal' }).click()
   await expect(chat(page, 't_new1').locator('.chat-pane-term')).toBeHidden()
-  expect(hub.sessionCalls.filter(([m]) => m === 'DELETE')).toHaveLength(1)
+  await expect.poll(() => hub.sessionCalls.filter(([m]) => m === 'DELETE').length).toBe(1)
 })
 
 test.describe('phone', () => {
@@ -123,5 +123,5 @@ test('a machine that cannot run a chat offers a plain terminal there to set it u
   await expect(sheet).toHaveCount(0)
   await expect(page.locator('.term-host[data-active="true"]')).toBeVisible()
   expect(hub.sessionCalls.filter(([m, b]) => m === 'POST' && b.host === 'devbox-1')).toHaveLength(1)
-  await expect(page.locator('#side [data-shelf="terminals"] .nav-slim')).toHaveCount(1)
+  await expect(page.locator('#side [data-shelf="terminals"] .nav-slim[data-state]')).toHaveCount(1)
 })

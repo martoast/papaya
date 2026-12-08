@@ -7,6 +7,9 @@ import { WebglAddon } from '@xterm/addon-webgl'
 
 import { xtermTheme, monoFont } from './theme.js'
 import { sceneEvent, themeState, colorsForTab, setTabTheme } from './themes.js'
+import { writeClipboard } from './clipboard.js'
+
+export { writeClipboard }
 
 // A touch screen: focusing a terminal there raises the on-screen keyboard.
 const TOUCH = window.matchMedia?.('(pointer: coarse)').matches ?? false
@@ -23,42 +26,6 @@ const encoder = new TextEncoder()
 // A generous cap on an OSC 52 payload. Copying a whole file is legitimate;
 // unbounded growth from a runaway program is not.
 const MAX_CLIPBOARD_B64 = 2_000_000
-
-// writeClipboard puts text on the system clipboard, by whichever route the
-// browser permits.
-export async function writeClipboard(text) {
-  try {
-    await navigator.clipboard.writeText(text)
-    return true
-  } catch {
-    // The async API needs a recent user gesture in some browsers, and OSC 52
-    // arrives from the network a turn later than the keystroke that caused it.
-    // The old synchronous path has no such requirement.
-    return legacyCopy(text)
-  }
-}
-
-function legacyCopy(text) {
-  const ta = document.createElement('textarea')
-  ta.value = text
-  ta.setAttribute('readonly', '')
-  ta.style.cssText = 'position:fixed;top:-9999px;opacity:0'
-  document.body.appendChild(ta)
-
-  // Selecting the textarea steals focus; the terminal must get it back or the
-  // next keystroke goes nowhere.
-  const focused = document.activeElement
-  ta.select()
-  let ok = false
-  try {
-    ok = document.execCommand('copy')
-  } catch {
-    ok = false
-  }
-  ta.remove()
-  focused?.focus?.()
-  return ok
-}
 
 // isCopyKey reports the platform's "copy the selection" chord: Cmd+C on a Mac,
 // Ctrl+Shift+C everywhere else.
@@ -91,7 +58,7 @@ function isAppShortcut(e) {
 export class TerminalTab {
   constructor(
     session,
-    { onStateChange, onRename, onClose, onNotice, onAttention, onActivity, onClipboardPending },
+    { onStateChange, onRename, onClose, onNotice, onAttention, onActivity, onClipboardPending, el = null },
   ) {
     this.session = session
     this.onStateChange = onStateChange
@@ -137,9 +104,9 @@ export class TerminalTab {
     // Set by the grid view: every panel is visible, so each syncs its own size.
     this.syncAlways = false
 
-    this.el = document.createElement('div')
+    this.el = el || document.createElement('div')
     this.el.className = 'term-host'
-    this.el.dataset.active = 'false'
+    if (!this.el.dataset.active) this.el.dataset.active = 'false'
     this.el.dataset.terminalId = session.id
 
     this.term = new Terminal({

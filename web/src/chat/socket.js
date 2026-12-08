@@ -88,6 +88,7 @@ export function createSocket({
   clock = systemClock,
   ackTimeoutMs = ACK_TIMEOUT_MS,
   newClientId = () => crypto.randomUUID(),
+  early = null,
 }) {
   // What the hub serves this caller on this connection, from its hello frame
   // (wire.go HelloFrame): commandStatus, planMode, steer, queueEdit,
@@ -108,6 +109,11 @@ export function createSocket({
   const pending = new Map() // clientId -> { command, status, resolve, reject, timer }
   const threads = new Map() // threadId -> afterSeq (number | function | undefined)
   let shell = null // null: not subscribed; otherwise { afterSeq }
+  // Subscriptions already sent by an adopted pre-opened socket; consumed once
+  // when chatPage / prefetchThread register their normal subscriptions.
+  let preSentShell = false
+  let preSentThread = ''
+  let earlyQueue = null // FIFO queue while buffered frames from early socket drain
 
   const setState = (next) => {
     if (state === next) return
@@ -198,6 +204,9 @@ export function createSocket({
     if (!ws) return
     const old = ws
     ws = null
+    preSentShell = false
+    preSentThread = ''
+    earlyQueue = null
     old.onopen = old.onmessage = old.onclose = old.onerror = null
     old.close()
     for (const [clientId, entry] of pending) if (entry.status === 'waiting') markUnknown(clientId, entry)
@@ -211,23 +220,44 @@ export function createSocket({
     setState('closed')
   }
 
-  const open = () => {
-    const socket = new WebSocketImpl(url)
+  const bind = (socket, alreadyOpen, buffered) => {
     ws = socket
-    setState('connecting')
+    if (alreadyOpen) {
+      setState('open')
+      if (buffered && buffered.length > 0) {
+        earlyQueue = buffered.slice()
+        queueMicrotask(() => {
+          if (ws !== socket || !earlyQueue) return
+          const q = earlyQueue
+          earlyQueue = null
+          for (const d of q) {
+            if (ws !== socket) break
+            receive(d)
+          }
+        })
+      }
+    } else {
+      setState('connecting')
+    }
     socket.onopen = () => {
       if (ws !== socket) return
       setState('open')
       sendSubscriptions()
     }
     socket.onmessage = (event) => {
-      if (ws === socket) receive(event.data)
+      if (ws !== socket) return
+      if (earlyQueue) earlyQueue.push(event.data)
+      else receive(event.data)
     }
     socket.onclose = () => {
       if (ws === socket) detach()
     }
     // An error is always followed by close, which does the work.
     socket.onerror = () => {}
+  }
+
+  const open = () => {
+    bind(new WebSocketImpl(url), false, null)
   }
 
   const api = {
@@ -257,17 +287,30 @@ export function createSocket({
 
     subscribeThread(threadId, afterSeq) {
       threads.set(threadId, afterSeq)
-      if (state === 'open') write({ type: 'thread.subscribe', threadId, ...cursor(afterSeq) })
+      if (state === 'open') {
+        if (preSentThread === threadId && !Number.isFinite(typeof afterSeq === 'function' ? afterSeq() : afterSeq)) {
+          preSentThread = ''
+          return
+        }
+        write({ type: 'thread.subscribe', threadId, ...cursor(afterSeq) })
+      }
     },
 
     unsubscribeThread(threadId) {
+      if (preSentThread === threadId) preSentThread = ''
       if (!threads.delete(threadId)) return
       if (state === 'open') write({ type: 'thread.unsubscribe', threadId })
     },
 
     subscribeShell(afterSeq) {
       shell = { afterSeq }
-      if (state === 'open') write({ type: 'shell.subscribe', ...cursor(afterSeq) })
+      if (state === 'open') {
+        if (preSentShell && !Number.isFinite(typeof afterSeq === 'function' ? afterSeq() : afterSeq)) {
+          preSentShell = false
+          return
+        }
+        write({ type: 'shell.subscribe', ...cursor(afterSeq) })
+      }
     },
 
     listen(fn) {
@@ -350,6 +393,14 @@ export function createSocket({
     },
   }
 
-  open()
+  const adopted = early?.take?.() ?? null
+  if (adopted) {
+    const isOpen = adopted.ws.readyState === 1
+    preSentShell = isOpen && adopted.sentShell
+    preSentThread = isOpen ? adopted.sentThread : ''
+    bind(adopted.ws, isOpen, isOpen ? adopted.buffered : null)
+  } else {
+    open()
+  }
   return api
 }
