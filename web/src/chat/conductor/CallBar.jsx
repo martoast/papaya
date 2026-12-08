@@ -12,9 +12,26 @@
 import './conductor.css'
 import { useEffect, useRef, useState } from 'preact/hooks'
 import { createDevicesApi, needsHttps } from '../devices/api.js'
-import { ConfirmStep } from '../devices/DevicesPanel.jsx'
 import { threadMachineName } from '../machineName.js'
 import { noticeBody, pendingApprovals, voiceActivityLine, voicePresenceState, voiceStateLabel } from './conductor.js'
+
+// Load DevicesPanel lazily only when a voice error actually needs session
+// confirmation, keeping its 28 KB bundle off the initial chat boot path.
+function LazyConfirmStep({ api, secure }) {
+  const [Comp, setComp] = useState(null)
+  useEffect(() => {
+    let live = true
+    import('../devices/DevicesPanel.jsx')
+      .then((m) => {
+        if (live) setComp(() => m.ConfirmStep)
+      })
+      .catch(() => {})
+    return () => {
+      live = false
+    }
+  }, [])
+  return Comp ? <Comp api={api} secure={secure} /> : null
+}
 
 function PresenceIcon({ size = 16 }) {
   return (
@@ -417,7 +434,7 @@ export function CallBar({
               </button>
             </div>
           </div>
-          {vs.error.code === 'needs_session' ? <ConfirmStep api={devApi} secure={secure} /> : null}
+          {vs.error.code === 'needs_session' ? <LazyConfirmStep api={devApi} secure={secure} /> : null}
         </div>
       ) : null}
 

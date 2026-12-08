@@ -131,3 +131,15 @@ test('headings stay small: # is shown as h3 with its level as a class', () => {
   assert.equal(tree[0][1].class, 'chat-h1')
   assert.equal(tree[1][0], 'h6')
 })
+
+test('parse with cache:false does not evict settled blocks from the shared LRU cache', () => {
+  const settled = 'settled-message-' + 'a'.repeat(64)
+  const first = parse(settled, false)
+  // Simulate streaming prefixes without caching them: must not evict settled entries.
+  const bigPrefix = 'streaming-' + 'x'.repeat(250_000)
+  for (let i = 0; i < 12; i++) {
+    const tokens = parse(bigPrefix + i, false, { cache: false })
+    assert.ok(Array.isArray(tokens) && tokens.length > 0)
+  }
+  assert.equal(parse(settled, false), first, 'settled block stayed cached by identity')
+})

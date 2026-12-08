@@ -33,7 +33,6 @@ import { modelGroups, currentProvider, modelEfforts, providerInstances, effortLa
 import { ModelPicker } from './ModelPicker.jsx'
 import { fetchAccounts } from '../sidebar/NewThread.jsx'
 import { Sheet } from '../sheet/Sheet.jsx'
-import { openThemeSheet } from '../sheet/ThemeSheet.jsx'
 import { createPortal } from 'preact/compat'
 import { FILES_OFF, limitsFrom, pickerAccept, sendState } from './attachments.js'
 import { attachmentQueue } from './attachmentQueue.js'
@@ -1267,7 +1266,7 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
                       class="chat-settings-row"
                       onClick={() => {
                         setSettingsOpen(false)
-                        openThemeSheet()
+                        import('../sheet/ThemeSheet.jsx').then((m) => m.openThemeSheet()).catch(() => {})
                       }}
                     >
                       <span>Appearance</span>

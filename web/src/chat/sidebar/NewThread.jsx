@@ -12,7 +12,23 @@ import { useEffect, useMemo, useReducer, useRef, useState } from 'preact/hooks'
 import { createThread, lastMachine, lastModelSelection, machineChoices, rememberMachine, rememberModelSelection, requestBody } from './newThread.js'
 import { providerInstances } from '../composer/modelGroups.js'
 import { ModelPicker } from '../composer/ModelPicker.jsx'
-import { ImportSession } from './ImportSession.jsx'
+
+// Load ImportSession lazily only when the user opens "Continue an existing session".
+function LazyImportSession(props) {
+  const [Comp, setComp] = useState(null)
+  useEffect(() => {
+    let live = true
+    import('./ImportSession.jsx')
+      .then((m) => {
+        if (live) setComp(() => m.ImportSession)
+      })
+      .catch(() => {})
+    return () => {
+      live = false
+    }
+  }, [])
+  return Comp ? <Comp {...props} /> : null
+}
 
 export const fetchHosts = async () => {
   const res = await fetch('/api/hosts', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
@@ -194,7 +210,7 @@ export function NewThread({ store, socket = null, onClose, onCreated = () => {},
   if (importing) {
     return (
       <section class="chat-new" aria-label="Continue an existing session" onKeyDown={onKey}>
-        <ImportSession
+        <LazyImportSession
           machines={choices}
           initialMachine={previewMachine}
           accounts={accounts}

@@ -19,7 +19,6 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { buildNav, elapsed } from './navModel.js'
 import { useShell, useTick, useUnread, useConnectionPhase, STATUS_ICON, KIND, BASE_TITLE } from './PageSidebar.jsx'
 import { dragState, release, ACTION_W } from './swipeModel.js'
-import { openThemeSheet } from '../sheet/ThemeSheet.jsx'
 import { PresenceIcon } from '../conductor/CallBar.jsx'
 
 const LONG_PRESS_MS = 500
@@ -642,7 +641,7 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
                 data-menu={m.id}
                 onClick={
                   m.id === 'themes'
-                    ? openThemeSheet
+                    ? () => import('../sheet/ThemeSheet.jsx').then((x) => x.openThemeSheet()).catch(() => {})
                     : m.id === 'clear-cache'
                       ? () => Promise.resolve(m.onSelect()).then(() => say('Saved chats cleared on this device'))
                       : m.onSelect
