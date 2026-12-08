@@ -18,7 +18,6 @@ import (
 	"github.com/martoast/papaya/internal/hub"
 	"github.com/martoast/papaya/internal/peers"
 	"github.com/martoast/papaya/internal/store"
-	"github.com/martoast/papaya/internal/threads"
 	"github.com/martoast/papaya/internal/tsnode"
 	"github.com/martoast/papaya/internal/version"
 )
@@ -119,14 +118,14 @@ func agentCaller(me agent.Thread, sc scope, mode string) agent.Caller {
 // ceiling caps the thread's setting), the most it may lend; supervised when
 // it has no readable active run (Sol on agent-steer 9a55761).
 func (b peerBackend) sourceMode(ctx context.Context, me agent.Thread) string {
-	if me.ActiveRunID == "" {
+	m := b.s.chat.opts.Manager
+	if m == nil {
 		return agent.ModeSupervised
 	}
-	r, err := b.s.chat.opts.Store.GetRun(ctx, me.ActiveRunID)
-	if err != nil {
-		return agent.ModeSupervised
-	}
-	return threads.EffectiveMode(me.PermMode, r)
+	// Asked of the source's actor now, not of the copy of the thread the
+	// call came with: the current setting and the run active now.
+	_, mode := m.CallerMode(ctx, me.ID)
+	return mode
 }
 
 // target is one resolved name.

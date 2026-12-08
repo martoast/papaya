@@ -379,11 +379,12 @@ type actor struct {
 
 	cmds     chan cmdMsg
 	machines chan machineMsg
-	revokes  chan revokeMsg  // Manager.CredentialRevoked (cred.go)
-	holds    chan holdMsg    // Manager.HoldPersonTurn
-	media    chan mediaMsg   // Manager.PostMedia (media.go)
-	credRes  chan credResult // the outcome of a credential hand-over
-	cred     credState       // the hub-held sign-in of the running process
+	revokes  chan revokeMsg       // Manager.CredentialRevoked (cred.go)
+	holds    chan holdMsg         // Manager.HoldPersonTurn
+	modeQs   chan chan callerMode // Manager.CallerMode
+	media    chan mediaMsg        // Manager.PostMedia (media.go)
+	credRes  chan credResult      // the outcome of a credential hand-over
+	cred     credState            // the hub-held sign-in of the running process
 	subReqs  chan subReq
 	frames   chan frameMsg
 	sendRes  chan sendResult
@@ -496,7 +497,7 @@ func newActor(m *Manager, t agent.Thread, ad agent.Adapter) *actor {
 	ctx, cancel := context.WithCancel(m.ctx)
 	a := &actor{
 		m: m, id: t.ID, adapter: ad, ctx: ctx, cancel: cancel, done: make(chan struct{}),
-		cmds: make(chan cmdMsg), machines: make(chan machineMsg), revokes: make(chan revokeMsg), holds: make(chan holdMsg), media: make(chan mediaMsg), credRes: make(chan credResult), subReqs: make(chan subReq), frames: make(chan frameMsg),
+		cmds: make(chan cmdMsg), machines: make(chan machineMsg), revokes: make(chan revokeMsg), holds: make(chan holdMsg), modeQs: make(chan chan callerMode), media: make(chan mediaMsg), credRes: make(chan credResult), subReqs: make(chan subReq), frames: make(chan frameMsg),
 		sendRes: make(chan sendResult, 1), stopRes: make(chan stopResult, 1), connRes: make(chan connResult, 1),
 		thread: t, subs: map[*Subscription]struct{}{}, streamRev: map[string]int{},
 		logged: map[string]logRec{}, runnerErrs: map[string]bool{}, idleAt: t.UpdatedAt,
@@ -563,6 +564,8 @@ func (a *actor) run() {
 			rv.reply <- a.credRevoked(rv.proc)
 		case h := <-a.holds:
 			h.reply <- a.handleHold(h)
+		case q := <-a.modeQs:
+			q <- a.callerMode()
 		case mm := <-a.media:
 			mm.reply <- a.postMedia(mm)
 		case r := <-a.credRes:
@@ -742,6 +745,28 @@ func (a *actor) loadSteers() error {
 		}
 		cursor = next
 	}
+}
+
+// callerMode is what the thread's agent may lend when it calls a Papaya
+// tool now: its active run and the mode that run executes at, from the
+// actor's own state (the current setting, the run's ceiling, and a lower
+// mode in flight counts at once).
+type callerMode struct {
+	runID string
+	mode  string
+}
+
+func (a *actor) callerMode() callerMode {
+	run := a.thread.ActiveRunID
+	r, ok := a.runs[run]
+	if run == "" || !ok {
+		return callerMode{}
+	}
+	mode := effectiveMode(a.thread.PermMode, r)
+	if w := a.mode.wait; w != nil && agent.ModeRank(w.target) < agent.ModeRank(mode) {
+		mode = w.target
+	}
+	return callerMode{runID: run, mode: mode}
 }
 
 // taint marks run as joined by another agent's message.

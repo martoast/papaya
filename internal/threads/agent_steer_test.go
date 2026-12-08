@@ -91,3 +91,64 @@ func TestAgentSteerJoinsOrQueues(t *testing.T) {
 		})
 	}
 }
+
+// A person's raise accepted but not confirmed by the agent yet counts as in
+// force: a lower agent's message then queues (Sol on e2cd0c1).
+func TestAgentSteerCountsAPendingRaise(t *testing.T) {
+	h := newHarness(t)
+	hold := steerHoldAgent()
+	th := h.create(scriptFunc(func(line json.RawMessage) []json.RawMessage {
+		if strings.Contains(string(line), "set_permission_mode") {
+			return nil // the agent has not confirmed the raise yet
+		}
+		return hold(line)
+	}))
+	sup := agent.ModeSupervised
+	h.mustDo(alice, agent.ClientCommand{Type: agent.CmdThreadSet, ThreadID: th.ID, PermMode: &sup})
+	first := h.send(th.ID, "HOLD work")
+	waitFor(t, "the person's turn running on a live process", func() bool {
+		t2 := h.thread(th.ID)
+		return t2.ActiveRunID == first.RunID && t2.RunnerProc != ""
+	})
+	auto := agent.ModeAuto
+	h.mustDo(alice, agent.ClientCommand{Type: agent.CmdThreadSet, ThreadID: th.ID, PermMode: &auto})
+	if p := h.thread(th.ID).PermMode; p != agent.ModeSupervised {
+		t.Fatalf("the raise is not pending: the setting is %s already", p)
+	}
+	ack := h.do(agentCallerOf(agent.ModeSupervised), agent.ClientCommand{Type: agent.CmdMessageSend, ThreadID: th.ID, Text: "from-agent: news", Mode: agent.SendSteer})
+	if !ack.OK {
+		t.Fatalf("refused: %+v", ack)
+	}
+	if ack.RunID == first.RunID {
+		t.Fatal("a supervised agent joined a turn whose raise to auto was pending")
+	}
+}
+
+// CallerMode is the mode the thread's active run executes at, from its
+// actor; supervised with no active run.
+func TestCallerModeIsTheActiveRunsMode(t *testing.T) {
+	h := newHarness(t)
+	th := h.create(steerHoldAgent())
+	if run, mode := h.m.CallerMode(bg, th.ID); run != "" || mode != agent.ModeSupervised {
+		t.Fatalf("idle: %q %q", run, mode)
+	}
+	auto := agent.ModeAuto
+	h.mustDo(alice, agent.ClientCommand{Type: agent.CmdThreadSet, ThreadID: th.ID, PermMode: &auto})
+	first := h.send(th.ID, "HOLD work")
+	waitFor(t, "the turn running", func() bool { return h.thread(th.ID).ActiveRunID == first.RunID })
+	if run, mode := h.m.CallerMode(bg, th.ID); run != first.RunID || mode != agent.ModeAuto {
+		t.Fatalf("running: %q %q", run, mode)
+	}
+}
+
+// A hold is given only while the exact run is active: none once it ended
+// (the accepted lifetime: an action admitted before is not undone).
+func TestHoldPersonTurnOnlyWhileTheRunIsActive(t *testing.T) {
+	h := newHarness(t)
+	th := h.create(echoAgent())
+	a := h.send(th.ID, "hello")
+	waitFor(t, "the run to complete", func() bool { return lastRun(h, th.ID).Status == agent.RunCompleted })
+	if _, ok := h.m.HoldPersonTurn(bg, th.ID, a.RunID); ok {
+		t.Fatal("a hold on a run that ended")
+	}
+}

@@ -486,6 +486,12 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 		// unconfirmed raise counts). Otherwise it queues, as before.
 		r, ok := b.runs[active]
 		running := higher(effectiveMode(b.t.PermMode, r), a.mode.agent)
+		if w := a.mode.wait; w != nil {
+			// A raise accepted and not confirmed yet counts as in force
+			// (Sol on e2cd0c1). One confirmed after admission cannot lift
+			// this turn: the steer lowers its ceiling below.
+			running = higher(running, w.target)
+		}
 		if !ok || !a.adapter.Capabilities().Steer || a.personHolds[active] > 0 ||
 			agent.ModeRank(running) > agent.ModeRank(sm) {
 			steer = false

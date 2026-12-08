@@ -691,12 +691,48 @@ func (m *Manager) Subscribe(ctx context.Context, caller agent.Caller, threadID s
 
 // actorForID loads the thread, checks the caller may see it, and returns its
 // actor, starting one if needed.
+// CallerMode is the mode thread threadID's agent may lend when it calls a
+// Papaya tool now: the mode its active run executes at, from the thread's
+// actor (never a copy of the thread), and that run; supervised and "" when
+// it has no active run (Sol on agent-steer e2cd0c1).
+func (m *Manager) CallerMode(ctx context.Context, threadID string) (runID, mode string) {
+	t, err := m.cfg.Store.GetThread(ctx, threadID)
+	if err != nil {
+		return "", agent.ModeSupervised
+	}
+	a, err := m.actorFor(t)
+	if err != nil {
+		return "", agent.ModeSupervised
+	}
+	q := make(chan callerMode, 1)
+	select {
+	case a.modeQs <- q:
+	case <-a.done:
+		return "", agent.ModeSupervised
+	case <-ctx.Done():
+		return "", agent.ModeSupervised
+	}
+	select {
+	case cm := <-q:
+		if cm.runID == "" || agent.ModeRank(cm.mode) <= 0 {
+			return cm.runID, agent.ModeSupervised
+		}
+		return cm.runID, cm.mode
+	case <-a.done:
+		return "", agent.ModeSupervised
+	}
+}
+
 // HoldPersonTurn takes a hold on the person's authority of run runID of the
 // thread, for a privileged action (typing into a terminal tab, a
 // Conductor's start_chat): it succeeds only while that exact run is the
 // active one, a person started it (typed or spoken) and no agent's message
 // joined it; while held, no agent's message joins it (it queues). The
-// returned release must be called when the action is over.
+// returned release must be called when the action is over. The hold is the
+// authority at hand-off: the action is admitted while the run is active and
+// untainted, and an action already under way (a paste, a chat's creation)
+// is not undone if the run ends meanwhile; ending the run only means no new
+// hold is given (Sol on e2cd0c1: the accepted lifetime).
 func (m *Manager) HoldPersonTurn(ctx context.Context, threadID, runID string) (func(), bool) {
 	if runID == "" {
 		return nil, false
