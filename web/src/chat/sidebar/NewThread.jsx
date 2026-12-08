@@ -12,7 +12,19 @@ import { useEffect, useMemo, useReducer, useRef, useState } from 'preact/hooks'
 import { createThread, lastMachine, lastModelSelection, machineChoices, rememberMachine, rememberModelSelection, requestBody } from './newThread.js'
 import { providerInstances } from '../composer/modelGroups.js'
 import { ModelPicker } from '../composer/ModelPicker.jsx'
-import { ImportSession } from './ImportSession.jsx'
+import { LazyErrorNotice, useLazyComponent } from '../lazyFallback.jsx'
+
+const defaultLoadImportSession = () => import('./ImportSession.jsx')
+
+// Load ImportSession lazily only when the user opens "Continue an existing session".
+// Surfaces Retry / Reload / Close if the chunk fails to load.
+export function LazyImportSession({ load = defaultLoadImportSession, ...props }) {
+  const { Component: Comp, failed } = useLazyComponent(load, (m) => m?.ImportSession)
+  if (failed) {
+    return <LazyErrorNotice message="Couldn't load session import." onClose={props.onBack ?? props.onClose ?? null} />
+  }
+  return Comp ? <Comp {...props} /> : <p class="chat-muted" role="status">Loading…</p>
+}
 
 export const fetchHosts = async () => {
   const res = await fetch('/api/hosts', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
@@ -194,7 +206,7 @@ export function NewThread({ store, socket = null, onClose, onCreated = () => {},
   if (importing) {
     return (
       <section class="chat-new" aria-label="Continue an existing session" onKeyDown={onKey}>
-        <ImportSession
+        <LazyImportSession
           machines={choices}
           initialMachine={previewMachine}
           accounts={accounts}

@@ -30,7 +30,10 @@ const chatPreload = () => ({
       const bundle = ctx.bundle
       if (!bundle) return html
       const liveChunk = Object.values(bundle).find(
-        (item) => item.type === 'chunk' && typeof item.facadeModuleId === 'string' && item.facadeModuleId.endsWith('/src/chat/live.js'),
+        (item) =>
+          item.type === 'chunk' &&
+          ((typeof item.facadeModuleId === 'string' && item.facadeModuleId.endsWith('/src/chat/live.js')) ||
+            (Array.isArray(item.moduleIds) && item.moduleIds.some((id) => id.endsWith('/src/chat/live.js')))),
       )
       if (!liveChunk) return html
       const entryFiles = new Set(

@@ -12,9 +12,22 @@
 import './conductor.css'
 import { useEffect, useRef, useState } from 'preact/hooks'
 import { createDevicesApi, needsHttps } from '../devices/api.js'
-import { ConfirmStep } from '../devices/DevicesPanel.jsx'
+import { LazyErrorNotice, useLazyComponent } from '../lazyFallback.jsx'
 import { threadMachineName } from '../machineName.js'
 import { noticeBody, pendingApprovals, voiceActivityLine, voicePresenceState, voiceStateLabel } from './conductor.js'
+
+const defaultLoadDevicesPanel = () => import('../devices/DevicesPanel.jsx')
+
+// Load DevicesPanel lazily only when a voice error actually needs session
+// confirmation, keeping its bundle off the initial chat boot path. If the
+// chunk fails to load (e.g. stale rollout), surface a Retry / Reload notice.
+export function LazyConfirmStep({ api, secure, load = defaultLoadDevicesPanel }) {
+  const { Component: Comp, failed } = useLazyComponent(load, (m) => m?.ConfirmStep)
+  if (failed) {
+    return <LazyErrorNotice message="Couldn't load confirmation controls." />
+  }
+  return Comp ? <Comp api={api} secure={secure} /> : null
+}
 
 function PresenceIcon({ size = 16 }) {
   return (
@@ -417,7 +430,7 @@ export function CallBar({
               </button>
             </div>
           </div>
-          {vs.error.code === 'needs_session' ? <ConfirmStep api={devApi} secure={secure} /> : null}
+          {vs.error.code === 'needs_session' ? <LazyConfirmStep api={devApi} secure={secure} /> : null}
         </div>
       ) : null}
 

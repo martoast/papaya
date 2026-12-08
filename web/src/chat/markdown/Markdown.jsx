@@ -29,11 +29,11 @@ class Block extends Component {
     return p.text !== this.props.text || p.openFence !== this.props.openFence || p.breaks !== this.props.breaks
   }
 
-  render({ text, breaks, openFence }) {
+  render({ text, breaks, openFence, skipCache }) {
     markdownStats.blockRenders++
     return (
       <div class={this.fresh ? 'chat-block chat-block-new' : 'chat-block'}>
-        {render(parse(text, breaks), { CodeBlock, openFence, breaks })}
+        {render(parse(text, breaks, { cache: !skipCache }), { CodeBlock, openFence, breaks })}
       </div>
     )
   }
@@ -54,6 +54,7 @@ export function Markdown({ text, breaks = false, streaming = false, id = null })
           text={b}
           breaks={breaks}
           streaming={streaming}
+          skipCache={streaming && i === last}
           openFence={streaming && i === last && endsInOpenFence(b)}
           seenKey={id ? `${id}:${i}` : null}
         />

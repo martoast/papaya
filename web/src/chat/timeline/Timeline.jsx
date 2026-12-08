@@ -19,6 +19,10 @@ import { ProviderMark } from '../composer/Composer.jsx'
 import { agentName, providerOf } from './agentWords.js'
 
 const EMPTY = Object.freeze([])
+// Initial row window rendered on frame 1 when opening a long thread so first
+// paint stays O(1); earlier rows backfill on subsequent animation frames.
+const INITIAL_WINDOW = 24
+const CHUNK_SIZE = 48
 const selectEntries = (store, id) => store.selectTimeline(id)
 const selectThread = (store, id) => store.selectThread(id)
 const selectRuns = (store, id) => store.selectThreadState(id)?.runs ?? EMPTY
@@ -190,6 +194,19 @@ class MemoRow extends Component {
   }
 }
 
+class MemoChunk extends Component {
+  shouldComponentUpdate(next) {
+    if (next.ctx !== this.props.ctx || next.rows.length !== this.props.rows.length) return true
+    for (let i = 0; i < next.rows.length; i++) {
+      if (next.rows[i] !== this.props.rows[i]) return true
+    }
+    return false
+  }
+  render({ rows, ctx }) {
+    return rows.map((row) => <MemoRow key={row.key} row={row} ctx={ctx} />)
+  }
+}
+
 function EarlierTurns({ store, threadId, cursor, gen, loadHistory, scroller }) {
   const [phase, setPhase] = useState('idle')
   const loading = useDelayed(phase === 'loading' ? 'Loading…' : null)
@@ -299,22 +316,83 @@ export function Timeline({ store, threadId, loadItem = null, loadHistory = null,
   const [open, setOpen] = useState(() => new Set())
   const build = useMemo(createRowBuilder, [])
   const rows = build(entries, runs, open)
+  // Render only the latest INITIAL_WINDOW rows on initial mount/switch so long
+  // chats paint in O(1) time, then backfill earlier rows one fixed CHUNK_SIZE
+  // MemoChunk per animation frame (newest-first, closest to the viewport first).
+  // Fixed sibling chunk slots let Preact skip already-mounted chunks in O(1),
+  // bounding per-frame work and keeping input responsive during backfill.
+  const winKey = `${threadId}:${gen}`
+  const [backfill, setBackfill] = useState({ key: winKey, tailKey: null, revealed: 0, done: false })
+  const active = backfill.key === winKey ? backfill : { key: winKey, tailKey: null, revealed: 0, done: false }
+  let splitIdx = 0
+  if (loaded) {
+    if (active.tailKey !== null) {
+      const idx = rows.findIndex((r) => r.key === active.tailKey)
+      if (idx > 0) splitIdx = idx
+    } else if (!active.done && rows.length > INITIAL_WINDOW) {
+      splitIdx = rows.length - INITIAL_WINDOW
+    }
+  }
+  const chunks = []
+  if (splitIdx > 0) {
+    const rem = splitIdx % CHUNK_SIZE
+    let pos = 0
+    if (rem > 0) {
+      chunks.push(rows.slice(0, rem))
+      pos = rem
+    }
+    while (pos < splitIdx) {
+      chunks.push(rows.slice(pos, pos + CHUNK_SIZE))
+      pos += CHUNK_SIZE
+    }
+  }
+  const numChunks = chunks.length
+  const revealed = active.done ? numChunks : Math.min(active.revealed, numChunks)
+  const hasHidden = !active.done && revealed < numChunks
+  const tailRows = splitIdx > 0 ? rows.slice(splitIdx) : rows
+  const tailKeyRef = useRef(null)
+  tailKeyRef.current = active.tailKey ?? (splitIdx > 0 ? rows[splitIdx].key : null)
+  const numChunksRef = useRef(numChunks)
+  numChunksRef.current = numChunks
+  useEffect(() => {
+    if (!loaded) return
+    if (!hasHidden) {
+      if (!active.done) setBackfill({ key: winKey, tailKey: tailKeyRef.current, revealed: numChunksRef.current, done: true })
+      return
+    }
+    const raf = requestAnimationFrame(() => {
+      scroller.current?.holdPosition()
+      setBackfill((prev) => {
+        const cur = prev.key === winKey ? prev : { key: winKey, tailKey: tailKeyRef.current, revealed: 0, done: false }
+        const nextRev = cur.revealed + 1
+        const total = numChunksRef.current
+        return {
+          key: winKey,
+          tailKey: cur.tailKey ?? tailKeyRef.current,
+          revealed: nextRev,
+          done: nextRev >= total,
+        }
+      })
+    })
+    return () => cancelAnimationFrame(raf)
+  }, [loaded, hasHidden, revealed, active.done, winKey])
   // The jump control names what is below it (14.7): queued messages wait above the composer.
   const queuedCount = runs.filter((r) => r.status === 'queued').length
 
-  // Rows present at the first paint, and for two frames after it, do not
-  // animate (14.2: nothing animates two frames after a navigation).
+  // Rows present at the first paint, and for two frames after initial backfill
+  // completes, do not animate (14.2: nothing animates two frames after a navigation).
   const seen = useRef(new Set())
   const ready = useRef(false)
   useEffect(() => {
-    if (!loaded) return
+    ready.current = false
+    if (!loaded || hasHidden) return
     let a = requestAnimationFrame(() => {
       a = requestAnimationFrame(() => {
         ready.current = true
       })
     })
     return () => cancelAnimationFrame(a)
-  }, [loaded])
+  }, [loaded, hasHidden, winKey])
 
   const toggle = useCallback((key) => {
     setOpen((prev) => {
@@ -379,7 +457,7 @@ export function Timeline({ store, threadId, loadItem = null, loadHistory = null,
       scroller.current?.placeTurn(contentEl.current.querySelector(`[data-row-key="${CSS.escape(id)}"]`))
     } else scroller.current?.settle()
     if (!loaded) lastTurn.current = undefined
-  }, [rows, loaded])
+  }, [rows, revealed, loaded])
 
   // A message just sent goes 24 px from the top at once, before the hub answers.
   const lastPending = useRef(null)
@@ -403,7 +481,9 @@ export function Timeline({ store, threadId, loadItem = null, loadHistory = null,
                 {loading}
               </div>
             ) : null}
-            <EarlierTurns store={store} threadId={threadId} cursor={cursor} gen={gen} loadHistory={loadHistory} scroller={scroller} />
+            {!hasHidden ? (
+              <EarlierTurns store={store} threadId={threadId} cursor={cursor} gen={gen} loadHistory={loadHistory} scroller={scroller} />
+            ) : null}
             {closed ? (
               <p class="chat-closed" role="status">
                 {CLOSED_WORDS[closed]}
@@ -417,9 +497,11 @@ export function Timeline({ store, threadId, loadItem = null, loadHistory = null,
               </div>
             ) : null}
             <ol class="chat-timeline">
-              {rows.map((row) => (
-                <MemoRow key={row.key} row={row} ctx={ctx} />
-              ))}
+              {chunks.map((chunk, i) => {
+                const distFromTail = numChunks - 1 - i
+                return distFromTail < revealed ? <MemoChunk key={`b:${distFromTail}`} rows={chunk} ctx={ctx} /> : null
+              })}
+              <MemoChunk key="tail" rows={tailRows} ctx={ctx} />
               {closed ? null : <SwitchPending thread={thread} />}
               {/* A sent entry stays until its committed item replaces it, so it never blinks. */}
               {closed

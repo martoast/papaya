@@ -35,8 +35,9 @@ const CACHE_LIMIT_CHARS = 2_000_000
 const cache = new Map()
 let cachedChars = 0
 
-/** Tokens for one block, from a bounded cache keyed by its text. */
-export function parse(text, breaks = false) {
+/** Tokens for one block, from a bounded cache keyed by its text (bypassed when cache=false, e.g. actively streaming). */
+export function parse(text, breaks = false, { cache: useCache = true } = {}) {
+  if (!useCache) return parser(breaks).parse(text, {})
   const key = (breaks ? 'b:' : 'p:') + text
   const hit = cache.get(key)
   if (hit) {

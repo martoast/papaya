@@ -48,4 +48,10 @@ if (hits.length) {
   console.error(`The production build carries chat test code:\n${hits.join('\n')}`)
   process.exit(1)
 }
-console.log(`ok: ${list.length} files, no chat test code`)
+const indexHtml = readFileSync(join(dir, 'index.html'), 'utf8')
+const bootTag = indexHtml.match(/<script\s+src="\/boot\.js"[^>]*><\/script>/)
+if (!bootTag || !bootTag[0].includes('data-chat-js=') || !bootTag[0].includes('data-chat-css=')) {
+  console.error(`${dir}/index.html: <script src="/boot.js"> is missing data-chat-js / data-chat-css preload hints`)
+  process.exit(1)
+}
+console.log(`ok: ${list.length} files, no chat test code, chat preload hints stamped`)
