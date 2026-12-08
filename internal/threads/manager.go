@@ -692,10 +692,19 @@ func (m *Manager) Subscribe(ctx context.Context, caller agent.Caller, threadID s
 // actorForID loads the thread, checks the caller may see it, and returns its
 // actor, starting one if needed.
 // CallerMode is the mode thread threadID's agent may lend when it calls a
-// Papaya tool now: the mode its active run executes at, from the thread's
-// actor (never a copy of the thread), and that run; supervised and "" when
-// it has no active run (Sol on agent-steer e2cd0c1).
-func (m *Manager) CallerMode(ctx context.Context, threadID string) (runID, mode string) {
+// Papaya tool from run expectRun: the mode that run executes at, from the
+// thread's actor (never a copy of the thread). Supervised when expectRun is
+// not the active run any more (a delayed call must not borrow a later run's
+// ceiling) or there is none (Sol on agent-steer e2cd0c1, 5d7d791).
+func (m *Manager) CallerMode(ctx context.Context, threadID, expectRun string) string {
+	run, mode := m.callerMode(ctx, threadID)
+	if expectRun == "" || run != expectRun {
+		return agent.ModeSupervised
+	}
+	return mode
+}
+
+func (m *Manager) callerMode(ctx context.Context, threadID string) (runID, mode string) {
 	t, err := m.cfg.Store.GetThread(ctx, threadID)
 	if err != nil {
 		return "", agent.ModeSupervised
@@ -734,36 +743,48 @@ func (m *Manager) CallerMode(ctx context.Context, threadID string) (runID, mode 
 // is not undone if the run ends meanwhile; ending the run only means no new
 // hold is given (Sol on e2cd0c1: the accepted lifetime).
 func (m *Manager) HoldPersonTurn(ctx context.Context, threadID, runID string) (func(), bool) {
+	release, _, ok := m.HoldPersonTurnMode(ctx, threadID, runID)
+	return release, ok
+}
+
+// HoldPersonTurnMode is HoldPersonTurn that also says the mode the held run
+// executes at, read in the same step as the hold: authority and ceiling come
+// from the same run at acquisition.
+func (m *Manager) HoldPersonTurnMode(ctx context.Context, threadID, runID string) (func(), string, bool) {
 	if runID == "" {
-		return nil, false
+		return nil, "", false
 	}
 	t, err := m.cfg.Store.GetThread(ctx, threadID)
 	if err != nil {
-		return nil, false
+		return nil, "", false
 	}
 	a, err := m.actorFor(t)
 	if err != nil {
-		return nil, false
+		return nil, "", false
 	}
+	var mode string
 	ask := func(acquire bool) bool {
-		reply := make(chan bool, 1)
+		reply := make(chan holdReply, 1)
 		select {
 		case a.holds <- holdMsg{runID: runID, acquire: acquire, reply: reply}:
 		case <-a.done:
 			return false
 		}
 		select {
-		case ok := <-reply:
-			return ok
+		case r := <-reply:
+			if acquire {
+				mode = r.mode
+			}
+			return r.ok
 		case <-a.done:
 			return false
 		}
 	}
 	if !ask(true) {
-		return nil, false
+		return nil, "", false
 	}
 	var once sync.Once
-	return func() { once.Do(func() { ask(false) }) }, true
+	return func() { once.Do(func() { ask(false) }) }, mode, true
 }
 
 // BackgroundWork reports whether the thread's agent process has background

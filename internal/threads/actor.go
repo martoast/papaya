@@ -782,29 +782,35 @@ func (a *actor) taint(runID string) {
 type holdMsg struct {
 	runID   string
 	acquire bool
-	reply   chan bool
+	reply   chan holdReply
+}
+
+// holdReply is a hold's answer, with the mode the held run executes at.
+type holdReply struct {
+	ok   bool
+	mode string
 }
 
 // handleHold takes a hold when run runID is the active run, was started by
 // a person (typed or spoken) and no agent's message joined it; gives one
 // back otherwise.
-func (a *actor) handleHold(h holdMsg) bool {
+func (a *actor) handleHold(h holdMsg) holdReply {
 	if !h.acquire {
 		if a.personHolds[h.runID] > 0 {
 			a.personHolds[h.runID]--
 		}
-		return true
+		return holdReply{ok: true}
 	}
 	r, ok := a.runs[h.runID]
 	if !ok || a.thread.ActiveRunID != h.runID || a.tainted[h.runID] ||
 		(r.Origin != agent.OriginHuman && r.Origin != agent.OriginVoice) {
-		return false
+		return holdReply{}
 	}
 	if a.personHolds == nil {
 		a.personHolds = map[string]int{}
 	}
 	a.personHolds[h.runID]++
-	return true
+	return holdReply{ok: true, mode: a.callerMode().mode}
 }
 
 // ---- runner connection ----

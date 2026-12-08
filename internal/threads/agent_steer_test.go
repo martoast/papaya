@@ -129,15 +129,37 @@ func TestAgentSteerCountsAPendingRaise(t *testing.T) {
 func TestCallerModeIsTheActiveRunsMode(t *testing.T) {
 	h := newHarness(t)
 	th := h.create(steerHoldAgent())
-	if run, mode := h.m.CallerMode(bg, th.ID); run != "" || mode != agent.ModeSupervised {
-		t.Fatalf("idle: %q %q", run, mode)
+	if mode := h.m.CallerMode(bg, th.ID, ""); mode != agent.ModeSupervised {
+		t.Fatalf("idle: %q", mode)
 	}
 	auto := agent.ModeAuto
 	h.mustDo(alice, agent.ClientCommand{Type: agent.CmdThreadSet, ThreadID: th.ID, PermMode: &auto})
 	first := h.send(th.ID, "HOLD work")
 	waitFor(t, "the turn running", func() bool { return h.thread(th.ID).ActiveRunID == first.RunID })
-	if run, mode := h.m.CallerMode(bg, th.ID); run != first.RunID || mode != agent.ModeAuto {
-		t.Fatalf("running: %q %q", run, mode)
+	if mode := h.m.CallerMode(bg, th.ID, first.RunID); mode != agent.ModeAuto {
+		t.Fatalf("running: %q", mode)
+	}
+}
+
+// A call delayed from a supervised run, arriving while a later auto run is
+// active, gets supervised, not the later run's mode (Sol on 5d7d791).
+func TestCallerModeOfADelayedCallFromAnEarlierRun(t *testing.T) {
+	h := newHarness(t)
+	th := h.create(steerHoldAgent())
+	sup := agent.ModeSupervised
+	h.mustDo(alice, agent.ClientCommand{Type: agent.CmdThreadSet, ThreadID: th.ID, PermMode: &sup})
+	first := h.send(th.ID, "hello") // a supervised run that ends
+	waitFor(t, "the first run to complete", func() bool { return lastRun(h, th.ID).Status == agent.RunCompleted })
+	auto := agent.ModeAuto
+	h.mustDo(alice, agent.ClientCommand{Type: agent.CmdThreadSet, ThreadID: th.ID, PermMode: &auto})
+	waitFor(t, "the raise confirmed", func() bool { return h.thread(th.ID).PermMode == agent.ModeAuto })
+	second := h.send(th.ID, "HOLD work")
+	waitFor(t, "the auto run active", func() bool { return h.thread(th.ID).ActiveRunID == second.RunID })
+	if mode := h.m.CallerMode(bg, th.ID, first.RunID); mode != agent.ModeSupervised {
+		t.Fatalf("a delayed call from the supervised run lends %q", mode)
+	}
+	if mode := h.m.CallerMode(bg, th.ID, second.RunID); mode != agent.ModeAuto {
+		t.Fatalf("the active run lends %q", mode)
 	}
 }
 

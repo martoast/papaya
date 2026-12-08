@@ -123,9 +123,9 @@ func (b peerBackend) sourceMode(ctx context.Context, me agent.Thread) string {
 		return agent.ModeSupervised
 	}
 	// Asked of the source's actor now, not of the copy of the thread the
-	// call came with: the current setting and the run active now.
-	_, mode := m.CallerMode(ctx, me.ID)
-	return mode
+	// call came with: the current setting, for the run the call came from
+	// only (a delayed call from an earlier run gets supervised).
+	return m.CallerMode(ctx, me.ID, me.ActiveRunID)
 }
 
 // target is one resolved name.
@@ -431,14 +431,20 @@ var errConductorAsk = errors.New("the Conductor starts a new chat only in a turn
 // privileged action (threads.Manager.HoldPersonTurn): only a run a person
 // started, still active, that no agent's message joined.
 func (b peerBackend) holdPersonTurn(ctx context.Context, me agent.Thread) (func(), bool) {
+	release, _, ok := b.holdPersonTurnMode(ctx, me)
+	return release, ok
+}
+
+// holdPersonTurnMode is holdPersonTurn with the mode the held run executes at.
+func (b peerBackend) holdPersonTurnMode(ctx context.Context, me agent.Thread) (func(), string, bool) {
 	if tabTypingBlockedFor(me, func(id string) (agent.Run, error) { return b.s.chat.opts.Store.GetRun(ctx, id) }) {
-		return nil, false
+		return nil, "", false
 	}
 	m := b.s.chat.opts.Manager
 	if m == nil {
-		return nil, false
+		return nil, "", false
 	}
-	return m.HoldPersonTurn(ctx, me.ID, me.ActiveRunID)
+	return m.HoldPersonTurnMode(ctx, me.ID, me.ActiveRunID)
 }
 
 func tabTypingBlockedFor(me agent.Thread, getRun func(id string) (agent.Run, error)) bool {
@@ -650,16 +656,20 @@ func (b peerBackend) Start(ctx context.Context, me agent.Thread, req peers.Start
 	if err != nil {
 		return peers.Delivery{}, err
 	}
+	var mode string
 	if me.Conductor {
 		// Only on the person's authority of the calling turn, held on that
-		// exact still-active run until the new chat has its task.
-		release, ok := b.holdPersonTurn(ctx, me)
+		// exact still-active run until the new chat has its task; the mode
+		// it lends is read with the hold, from the same run.
+		release, held, ok := b.holdPersonTurnMode(ctx, me)
 		if !ok {
 			return peers.Delivery{}, errConductorAsk
 		}
 		defer release()
+		mode = held
+	} else {
+		mode = b.sourceMode(ctx, me)
 	}
-	mode := b.sourceMode(ctx, me)
 	if agent.ModeRank(mode) <= 0 {
 		mode = agent.ModeSupervised
 	}
