@@ -52,6 +52,11 @@ type pooledClient struct {
 	// of opening a second connection to the same host.
 	ready chan struct{}
 	err   error
+
+	// idle, when set, is the timer that closes the connection after the pool's
+	// idle grace with no references (Pool.SetIdleGrace). Guarded by Pool.mu.
+	idle    *time.Timer
+	idleGen uint64 // which arming of idle a firing timer belongs to
 }
 
 // DeathFunc is invoked when a pooled connection dies underneath its users.
@@ -89,6 +94,73 @@ type Pool struct {
 	deathMu        sync.Mutex
 	nextDeathID    uint64
 	deathListeners []deathListener
+
+	// idleGrace is how long a connection with no references stays open for
+	// the next user (0: closed at once). Guarded by mu.
+	idleGrace time.Duration
+}
+
+// SetIdleGrace keeps a connection whose last user released it open for d,
+// so the next user within d does not pay a new dial and handshake: a cold
+// chat start makes several short acquisitions in a row (attach, provision,
+// attach again), and each used to dial afresh. An idle connection keeps its
+// keepalive, so its death still evicts it; CloseAll and EvictIdle close it
+// at once. Verified acquisitions keep their own key (identity), and their
+// callers recheck the identity before every acquisition, so reuse never
+// skips a check. 0 restores closing at once.
+func (p *Pool) SetIdleGrace(d time.Duration) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.idleGrace = d
+}
+
+// EvictIdle closes, at once, every pooled connection to host that has no
+// references (host "" means every host): for a machine that was
+// quarantined, removed or changed policy, nothing waits out the grace.
+func (p *Pool) EvictIdle(host string) {
+	p.mu.Lock()
+	var gone []*pooledClient
+	for k, pc := range p.clients {
+		if pc.refs == 0 && pc.client != nil && (host == "" || k.Host == host) {
+			delete(p.clients, k)
+			p.stopIdle(pc)
+			gone = append(gone, pc)
+		}
+	}
+	p.mu.Unlock()
+	for _, pc := range gone {
+		select {
+		case <-pc.keepStop:
+		default:
+			close(pc.keepStop)
+		}
+		closeClient(pc)
+	}
+}
+
+// stopIdle disarms pc's idle timer. The caller holds mu.
+func (p *Pool) stopIdle(pc *pooledClient) {
+	if pc.idle != nil {
+		pc.idle.Stop()
+		pc.idle = nil
+	}
+}
+
+// expireIdle closes pc if it is still the pooled connection for k and still
+// unused when its idle grace ran out.
+func (p *Pool) expireIdle(k clientKey, pc *pooledClient, gen uint64) {
+	p.mu.Lock()
+	cur, ok := p.clients[k]
+	if !ok || cur != pc || pc.refs > 0 || pc.idle == nil || pc.idleGen != gen {
+		p.mu.Unlock()
+		return
+	}
+	pc.idle = nil
+	delete(p.clients, k)
+	close(pc.keepStop)
+	p.mu.Unlock()
+	closeClient(pc)
+	log.Printf("pool: closed %s@%s (idle)", k.User, k.Host)
 }
 
 // SetOnDeath sets OnDeath under the pool's lock, for a caller that sets it
@@ -179,6 +251,7 @@ func (p *Pool) acquire(ctx context.Context, k clientKey, verify ConnVerifier) (*
 	p.mu.Lock()
 	if pc, ok := p.clients[k]; ok {
 		pc.refs++
+		p.stopIdle(pc)
 		p.mu.Unlock()
 		return p.await(ctx, k, pc)
 	}
@@ -295,6 +368,13 @@ func (p *Pool) release(k clientKey, pc *pooledClient) {
 		return
 	}
 
+	if p.idleGrace > 0 && pc.client != nil {
+		// Kept for the next user; the timer closes it if none comes.
+		pc.idleGen++
+		gen := pc.idleGen
+		pc.idle = time.AfterFunc(p.idleGrace, func() { p.expireIdle(k, pc, gen) })
+		return
+	}
 	delete(p.clients, k)
 	close(pc.keepStop)
 	closeClient(pc)
@@ -353,6 +433,7 @@ func (p *Pool) watch(k clientKey, pc *pooledClient) {
 	// the same key must not be torn down by an older connection's death.
 	if cur, ok := p.clients[k]; ok && cur == pc {
 		delete(p.clients, k)
+		p.stopIdle(pc)
 		select {
 		case <-pc.keepStop:
 		default:
@@ -401,6 +482,7 @@ func (p *Pool) CloseAll() {
 	for k, pc := range p.clients {
 		clients = append(clients, pc)
 		delete(p.clients, k)
+		p.stopIdle(pc)
 	}
 	p.mu.Unlock()
 

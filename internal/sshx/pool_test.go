@@ -558,3 +558,54 @@ func TestPoolStaleReleaseSparesTheReplacement(t *testing.T) {
 	require.Equal(t, 1, p.Refs("devbox-1", "tester"),
 		"only the new session's reference may be counted")
 }
+
+// With an idle grace, the next user within it reuses the connection (no new
+// dial); after it the connection is closed; CloseAll and EvictIdle close an
+// idle one at once; a used one is never evicted.
+func TestPoolIdleGrace(t *testing.T) {
+	srv := harness.NewSSHServer(t, harness.AuthNone)
+	p, d := newTestPool(t, map[string]string{"devbox-1": srv.Addr}, srv.KnownHostsFile(t, "devbox-1"))
+	p.SetIdleGrace(300 * time.Millisecond)
+	ctx := testCtx(t)
+
+	_, rel, err := p.Acquire(ctx, "devbox-1", "tester")
+	require.NoError(t, err)
+	rel()
+	require.Equal(t, 1, p.Len(), "kept for the next user")
+	_, rel, err = p.Acquire(ctx, "devbox-1", "tester")
+	require.NoError(t, err)
+	require.Equal(t, int32(1), d.Dials.Load(), "reused within the grace")
+	time.Sleep(400 * time.Millisecond)
+	require.Equal(t, 1, p.Len(), "a used connection never expires")
+	rel()
+	require.Eventually(t, func() bool { return p.Len() == 0 }, 3*time.Second, 10*time.Millisecond, "closed after the grace")
+
+	_, rel, err = p.Acquire(ctx, "devbox-1", "tester")
+	require.NoError(t, err)
+	require.Equal(t, int32(2), d.Dials.Load())
+	p.EvictIdle("devbox-1")
+	require.Equal(t, 1, p.Len(), "EvictIdle spares a used connection")
+	rel()
+	p.EvictIdle("devbox-1")
+	require.Equal(t, 0, p.Len(), "EvictIdle closes an idle one at once")
+
+	_, rel, err = p.Acquire(ctx, "devbox-1", "tester")
+	require.NoError(t, err)
+	rel()
+	p.CloseAll()
+	require.Equal(t, 0, p.Len())
+}
+
+// An idle connection that dies is evicted (its keepalive and watch keep
+// running while it waits).
+func TestPoolIdleConnectionDeathEvicts(t *testing.T) {
+	srv := harness.NewSSHServer(t, harness.AuthNone)
+	p, _ := newTestPool(t, map[string]string{"devbox-1": srv.Addr}, srv.KnownHostsFile(t, "devbox-1"))
+	p.SetIdleGrace(time.Minute)
+	_, rel, err := p.Acquire(testCtx(t), "devbox-1", "tester")
+	require.NoError(t, err)
+	rel()
+	require.Equal(t, 1, p.Len())
+	srv.DropAllConns()
+	require.Eventually(t, func() bool { return p.Len() == 0 }, 10*time.Second, 20*time.Millisecond)
+}

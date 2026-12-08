@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -320,15 +321,19 @@ func (s *Server) seedStartup() []string {
 }
 
 // startupVerify is the verifier's first pass: queued operator requests, then
-// every host of start that is still unverified in this run or latched.
+// every host of start that is still unverified in this run or latched. The
+// hosts are identified all at once, as identifyFirst does: each is bounded by
+// its own timeout, so one sleeping laptop no longer holds every healthy
+// machine behind it at start (cold start).
 func (s *Server) startupVerify(ctx context.Context, start []string) {
 	c := s.chat
 	applied := s.applyOperatorRequests(ctx)
 	s.prunePending()
 	s.recordLatchedElsewhere(ctx)
+	var wg sync.WaitGroup
 	for _, h := range start {
 		if ctx.Err() != nil {
-			return
+			break
 		}
 		if !s.chatScope()[h] {
 			continue // no longer a machine chat may run on
@@ -340,7 +345,15 @@ func (s *Server) startupVerify(ctx context.Context, start []string) {
 		if !snap.had && !c.isLatched(h) {
 			continue // no longer anything to check
 		}
-		s.verifyHost(ctx, h, verifyAgain)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			s.verifyHost(ctx, h, verifyAgain)
+		}()
+	}
+	wg.Wait()
+	if ctx.Err() != nil {
+		return
 	}
 	if applied || c.verifyFlipped.Swap(false) {
 		c.nudgeAll()

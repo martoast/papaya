@@ -476,3 +476,21 @@ func TestAnUnreachableMachineIsRetriedWithBackoffAndLoggedRarely(t *testing.T) {
 	default:
 	}
 }
+
+// The start-up pass identifies the machines all at once: two machines that
+// do not answer are both being identified at the same time, so the pass
+// waits for one identification window, not one per machine (cold start).
+func TestStartupVerifyIdentifiesMachinesAtOnce(t *testing.T) {
+	f := newChatFix(t, fixOpts{onePerson: true})
+	phone := f.bootstrap()
+	f.verifyAll(phone)
+	enteredSpare, releaseSpare := f.ident.hang(t, spareHost)
+	enteredDesk, releaseDesk := f.ident.hang(t, "bobbox.tail0000.ts.net")
+
+	f.restart()
+	f.server(rootPhone)
+	waitFor(t, enteredSpare, "spare's identification")
+	waitFor(t, enteredDesk, "the other machine's identification, while spare's still hangs")
+	releaseSpare()
+	releaseDesk()
+}

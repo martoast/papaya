@@ -274,15 +274,24 @@ func (s *Server) nextRetry() (d time.Duration, ok bool) {
 // are trusted are left for the periodic pass.
 func (s *Server) retryPass(ctx context.Context) {
 	c := s.chat
+	var wg sync.WaitGroup
 	for _, h := range s.scopeHosts() {
 		rec, had := s.recordedID(h)
 		if c.trusted(h, rec, had) || (had && rec.Changed && !c.isLatched(h)) || c.waitingRetry(h) {
 			continue
 		}
 		if ctx.Err() != nil {
-			return
+			break
 		}
-		s.verifyHost(ctx, h, verifyAgain)
+		wg.Add(1)
+		go func() { // all at once, as identifyFirst
+			defer wg.Done()
+			s.verifyHost(ctx, h, verifyAgain)
+		}()
+	}
+	wg.Wait()
+	if ctx.Err() != nil {
+		return
 	}
 	if c.verifyFlipped.Swap(false) {
 		c.nudgeAll()
@@ -580,6 +589,11 @@ func (s *Server) quarantine(ctx context.Context, h string, against setup.Machine
 	}
 	c.setLatch(h, true)
 	c.raiseRecordGen(h)
+	// A connection kept idle for the next user is closed now, not after its
+	// grace (no acquisition could take it anyway: targetRecord refuses).
+	if ev, ok := c.opts.Targets.(interface{ EvictIdle(host string) }); ok {
+		ev.EvictIdle(h)
+	}
 	rec.Changed = true
 	err := c.policyChangeLocked(ctx, func(int64) error {
 		_, err := s.saveRecordIf(h, nil, rec, false)
@@ -691,12 +705,20 @@ func (s *Server) VerifyMachines(ctx context.Context) []MachineStatus {
 	s.prunePending()
 	s.recordLatchedElsewhere(ctx)
 	hosts := s.scopeHosts()
-	out := make([]MachineStatus, 0, len(hosts))
-	for _, h := range hosts {
-		// Only machines chat may run on are dialled (chat_restart.go).
-		m, ok := s.verifyHost(ctx, h, verifyAgain)
-		out = append(out, MachineStatus{Host: h, Verified: ok, Changed: m.Changed, NodeID: m.NodeID, NotTailnet: m.NotTailnet})
+	out := make([]MachineStatus, len(hosts))
+	var wg sync.WaitGroup
+	for i, h := range hosts {
+		// Only machines chat may run on are dialled (chat_restart.go). All
+		// at once, as identifyFirst: one machine that does not answer no
+		// longer holds up the others.
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			m, ok := s.verifyHost(ctx, h, verifyAgain)
+			out[i] = MachineStatus{Host: h, Verified: ok, Changed: m.Changed, NodeID: m.NodeID, NotTailnet: m.NotTailnet}
+		}()
 	}
+	wg.Wait()
 	if applied || c.verifyFlipped.Swap(false) {
 		c.nudgeAll()
 	}
