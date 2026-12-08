@@ -1,10 +1,13 @@
 package httpapi_test
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -83,4 +86,74 @@ func TestUnresolvableHomeRefusesWithNothingWritten(t *testing.T) {
 			}
 		})
 	}
+}
+
+type barrierPreparer struct {
+	mu     sync.Mutex
+	asked  []string
+	onCall func()
+	retErr error
+}
+
+func (p *barrierPreparer) PrepareTarget(_ context.Context, conn *httpapi.TargetConn, _ string) error {
+	if p.onCall != nil {
+		p.onCall()
+	}
+	p.mu.Lock()
+	p.asked = append(p.asked, conn.Target+"/"+conn.User)
+	p.mu.Unlock()
+	return p.retErr
+}
+
+// POST /api/threads runs EffectiveUser, HomeDir, and PrepareTarget concurrently
+// on the single verified connection (a serial implementation would deadlock at
+// the barrier) and preserves error precedence (uid -> home -> prepare).
+func TestResolveAccountRunsChecksConcurrentlyAndPreservesErrorPrecedence(t *testing.T) {
+	started := make(chan struct{}, 3)
+	release := make(chan struct{})
+	waitAtBarrier := func() {
+		started <- struct{}{}
+		select {
+		case <-release:
+		case <-time.After(5 * time.Second):
+		}
+	}
+	prep := &barrierPreparer{onCall: waitAtBarrier}
+	f := newChatFix(t, fixOpts{prepare: prep})
+	f.accounts.mu.Lock()
+	f.accounts.hold = waitAtBarrier
+	f.accounts.home = func(conn *httpapi.TargetConn) (string, error) {
+		waitAtBarrier()
+		return "/home/" + conn.User, nil
+	}
+	f.accounts.mu.Unlock()
+
+	done := make(chan int, 1)
+	go func() {
+		code, _, _ := f.call(rootPhone, "POST", "/api/threads", map[string]string{"machine": "box", "agent": "claude"}, "")
+		done <- code
+	}()
+
+	// All three checks must enter concurrently before any of them is released.
+	for i := 0; i < 3; i++ {
+		select {
+		case <-started:
+		case <-time.After(3 * time.Second):
+			close(release)
+			t.Fatalf("expected EffectiveUser, HomeDir, and PrepareTarget to run concurrently (only %d/3 entered)", i)
+		}
+	}
+	close(release)
+	require.Equal(t, http.StatusCreated, <-done)
+	require.Equal(t, []string{"node:nBox/dev"}, prep.asked)
+
+	// Error precedence: home failure wins over prepare failure when both fail.
+	prepErr := &barrierPreparer{retErr: errors.New("runner missing")}
+	f2 := newChatFix(t, fixOpts{prepare: prepErr})
+	f2.accounts.mu.Lock()
+	f2.accounts.home = func(*httpapi.TargetConn) (string, error) { return "", errors.New("HOME unset") }
+	f2.accounts.mu.Unlock()
+	code, out, _ := f2.call(rootPhone, "POST", "/api/threads", map[string]string{"machine": "box", "agent": "claude"}, "")
+	require.Equal(t, http.StatusServiceUnavailable, code)
+	require.Contains(t, string(out), "cannot find the home folder of dev on box.tail0000.ts.net")
 }

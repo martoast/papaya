@@ -238,9 +238,6 @@ type preparer struct {
 }
 
 func (p preparer) PrepareTarget(ctx context.Context, conn *httpapi.TargetConn, agentKind string) error {
-	if err := p.rc.BinaryAvailableOn(ctx, conn.Client); err != nil {
-		return err
-	}
 	exe, ok := p.agentExe, true
 	if agentKind != "" && agentKind != agent.KindClaude {
 		exe, ok = agentExecutables[agentKind]

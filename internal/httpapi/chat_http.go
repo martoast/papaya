@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/store"
@@ -527,27 +528,53 @@ func (s *Server) resolveAccount(ctx context.Context, target, acct, agentKind str
 		return "", "", http.StatusServiceUnavailable, err
 	}
 	defer conn.Close()
-	uid, err = s.chat.opts.Accounts.EffectiveUser(ctx, conn)
-	if err == nil && strings.TrimSpace(uid) == "" {
-		err = errors.New("the machine reported no identity for that account")
-	}
-	if err != nil {
-		return "", "", http.StatusServiceUnavailable, err
-	}
+
+	// Run the independent checks concurrently on the single verified connection
+	// (at most 3 concurrent execs: uid, optional home, prepare — strictly below
+	// runner's defaultMaxPendingOpens=4), joining all goroutines before conn
+	// closes and preserving exact error precedence (uid -> home -> prepare).
+	var (
+		wg      sync.WaitGroup
+		uidErr  error
+		homeErr error
+		prepErr error
+	)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		uid, uidErr = s.chat.opts.Accounts.EffectiveUser(ctx, conn)
+		if uidErr == nil && strings.TrimSpace(uid) == "" {
+			uidErr = errors.New("the machine reported no identity for that account")
+		}
+	}()
 	if wantHome {
-		home, err = s.chat.opts.Accounts.HomeDir(ctx, conn)
-		if err == nil && !path.IsAbs(home) {
-			err = fmt.Errorf("the machine reported %q, not an absolute path", clipText(home, 200))
-		}
-		if err != nil {
-			return "", "", http.StatusServiceUnavailable,
-				fmt.Errorf("cannot find the home folder of %s on %s: %w; choose a folder for the thread", acct, conn.Host, err)
-		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			home, homeErr = s.chat.opts.Accounts.HomeDir(ctx, conn)
+			if homeErr == nil && !path.IsAbs(home) {
+				homeErr = fmt.Errorf("the machine reported %q, not an absolute path", clipText(home, 200))
+			}
+		}()
 	}
 	if p := s.chat.opts.Prepare; p != nil {
-		if err := p.PrepareTarget(ctx, conn, agentKind); err != nil {
-			return "", "", http.StatusServiceUnavailable, errNotReady{fmt.Errorf("chat cannot run on %s: %w", conn.Host, err)}
-		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			prepErr = p.PrepareTarget(ctx, conn, agentKind)
+		}()
+	}
+	wg.Wait()
+
+	if uidErr != nil {
+		return "", "", http.StatusServiceUnavailable, uidErr
+	}
+	if homeErr != nil {
+		return "", "", http.StatusServiceUnavailable,
+			fmt.Errorf("cannot find the home folder of %s on %s: %w; choose a folder for the thread", acct, conn.Host, homeErr)
+	}
+	if prepErr != nil {
+		return "", "", http.StatusServiceUnavailable, errNotReady{fmt.Errorf("chat cannot run on %s: %w", conn.Host, prepErr)}
 	}
 	return uid, home, 0, nil
 }

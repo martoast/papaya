@@ -357,10 +357,11 @@ type fakeAccounts struct {
 // HomeDir answers over the checked connection it is given.
 func (a *fakeAccounts) HomeDir(_ context.Context, conn *httpapi.TargetConn) (string, error) {
 	a.mu.Lock()
-	defer a.mu.Unlock()
 	a.homeAsked++
-	if a.home != nil {
-		return a.home(conn)
+	fn := a.home
+	a.mu.Unlock()
+	if fn != nil {
+		return fn(conn)
 	}
 	return "/home/" + conn.User, nil
 }

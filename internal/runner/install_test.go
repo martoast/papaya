@@ -106,11 +106,15 @@ func TestInstallLocationAndReadiness(t *testing.T) {
 		}
 		require.Equal(t, os.FileMode(0o775), mode(t, shared), "the account's bin folder is left alone")
 
-		// Installed: the runner answers (the same rule as its start).
+		// Installed: the runner answers in one fast-path SSH exec (the same rule as its start).
+		beforeExecs := len(srv.Execs())
 		require.NoError(t, c.ReadyOn(ctx, conn(), agentName))
+		require.Equal(t, 1, len(srv.Execs())-beforeExecs, "warm ReadyOn must run installChecks + version + resolve in 1 SSH exec")
 		require.NoError(t, os.Remove(filepath.Join(home, ".claude", "local", agentName)))
+		beforeExecs = len(srv.Execs())
 		err = c.ReadyOn(ctx, conn(), agentName)
 		require.ErrorContains(t, err, runner.AgentNotFound(agentName))
+		require.Equal(t, 1, len(srv.Execs())-beforeExecs, "warm ReadyOn missing-agent refusal must stay 1 SSH exec")
 	})
 
 	// First use, the runner absent: readiness and launch agree, both
