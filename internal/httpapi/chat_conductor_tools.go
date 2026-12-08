@@ -566,10 +566,11 @@ const watchInbox = 32
 // A watch never acts (reviews/conductor-integ-2ed56b7.md finding 3): what it
 // saw is an inert notice, tied to the Conductor's owner and the exact chat
 // run or tab watched. It reaches the person's pages (conductor.notice) and
-// the Conductor's inbox, which the Conductor reads in a turn the person
-// started. No turn is started for it and no authority is lent. The owner's
-// authority and the target's visibility are checked at registration, again
-// when the watch fires, and again when the inbox is read.
+// the Conductor's inbox, which is delivered on the Conductor's next turn (via
+// TurnContext once StartTurn succeeds, or overview). No turn is started for it
+// and no authority is lent. The owner's authority and the target's visibility
+// are checked at registration, again when the watch fires, and again when the
+// inbox is read.
 type watches struct {
 	mu      sync.Mutex
 	nextSeq uint64
@@ -1036,7 +1037,10 @@ func (b peerBackend) deliverNotice(ctx context.Context, me agent.Thread, n watch
 	if n.runID != "" {
 		frame["runId"] = n.runID
 	}
-	if n.then != "" && (n.kind == "done" || n.kind == "self") && n.working == "" {
+	// Surface a planned follow-up only when the watched run itself completed
+	// cleanly with no background work still active (never on a self-started
+	// turn whose task is unknown).
+	if n.then != "" && n.kind == "done" && n.working == "" {
 		frame["followUp"] = n.then
 	}
 	// The inbox first: once the page shows the notice, the overview has it.
@@ -1134,9 +1138,6 @@ func (b peerBackend) formatNotices(ctx context.Context, me agent.Thread, box []w
 			sb.WriteString(".")
 			if t := strings.TrimSpace(n.text); t != "" {
 				fmt.Fprintf(&sb, " It said: %q", clipRunes(t, 500))
-			}
-			if n.then != "" && n.working == "" && n.kind == "self" {
-				fmt.Fprintf(&sb, " Planned next step (ask the person before acting): %q.", n.then)
 			}
 			sb.WriteString(" Which task that turn was about is not known: it may be the one you watched or other work it was given. Judge from what it wrote.")
 			continue
