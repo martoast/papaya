@@ -497,9 +497,29 @@ func cleanLabel(v string, max int) string {
 type broker struct {
 	mu   sync.Mutex
 	subs map[string]map[chan []byte]struct{}
+	// done is closed when the server shuts down (closeAll): every stream
+	// ends, so a graceful shutdown does not wait out its deadline on open
+	// browsers (an event stream is an ordinary request it waits for).
+	done     chan struct{}
+	doneOnce sync.Once
 }
 
-func newBroker() *broker { return &broker{subs: map[string]map[chan []byte]struct{}{}} }
+func newBroker() *broker {
+	return &broker{subs: map[string]map[chan []byte]struct{}{}, done: make(chan struct{})}
+}
+
+// closeAll ends every open stream, now and later. Safe to call more than once.
+func (b *broker) closeAll() {
+	b.doneOnce.Do(func() { close(b.done) })
+}
+
+// CloseEvents ends every open event stream (/api/events): call it when the
+// server starts shutting down (http.Server.RegisterOnShutdown).
+func (s *Server) CloseEvents() {
+	if s.events != nil {
+		s.events.closeAll()
+	}
+}
 
 func (b *broker) subscribe(user string) (chan []byte, func()) {
 	ch := make(chan []byte, 16)
@@ -573,6 +593,8 @@ func (s *Server) serveEvents(w http.ResponseWriter, r *http.Request) {
 	for {
 		select {
 		case <-r.Context().Done():
+			return
+		case <-s.events.done:
 			return
 		case msg := <-ch:
 			fmt.Fprintf(w, "data: %s\n\n", msg)

@@ -458,10 +458,18 @@ func (s *Server) verifyHost(ctx context.Context, h string, mode verifyMode) (set
 	}
 	c.ids.inflight[h] = true
 	c.ids.mu.Unlock()
+	began := time.Now()
 	m, err := s.identify(ctx, h)
 	c.ids.mu.Lock()
 	delete(c.ids.inflight, h)
 	c.ids.mu.Unlock()
+	// One line per identification, with its time: start-up and cold-start
+	// measurements read it (/var/tmp/coldstart).
+	if err != nil {
+		log.Printf("chat: verify %s failed in %d ms", h, time.Since(began).Milliseconds())
+	} else {
+		log.Printf("chat: verify %s ok in %d ms", h, time.Since(began).Milliseconds())
+	}
 	if err != nil {
 		if !errors.Is(err, errIdentifyUnderGate) && ctx.Err() == nil {
 			c.identifyFailed(h, err)

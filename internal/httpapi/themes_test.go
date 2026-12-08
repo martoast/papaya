@@ -228,3 +228,36 @@ func TestWallpaperThemes(t *testing.T) {
 	code, body, _ = do(t, "PUT", url+"/api/themes/starship/image", "image/svg+xml", "<svg/>")
 	require.Equal(t, 422, code, body)
 }
+
+// An open event stream does not hold a graceful shutdown to its deadline:
+// CloseEvents (registered with http.Server.RegisterOnShutdown) ends it, and
+// Shutdown returns at once (cold start: every deploy waited 10 s).
+func TestEventStreamsEndOnShutdown(t *testing.T) {
+	dir := t.TempDir()
+	h := hub.New(sshx.NewPool(harness.NewCountingDialer(map[string]string{}), sshx.Config{}), hub.Options{UploadDir: filepath.Join(dir, "up")})
+	t.Cleanup(func() { h.CloseAll("test over") })
+	api := httpapi.New(h,
+		tsnode.NewAuth(whoIs{"alice@example.com"}, map[string]bool{"alice@example.com": true}, nil),
+		&peers{}, nil, httpapi.Options{Hostname: "papaya"})
+	store, err := themes.Open(filepath.Join(dir, "themes"))
+	require.NoError(t, err)
+	api.EnableThemes(store)
+	srv := httptest.NewUnstartedServer(api.Handler())
+	srv.Config.RegisterOnShutdown(api.CloseEvents)
+	srv.Start()
+	t.Cleanup(srv.Close)
+
+	res, err := http.Get(srv.URL + "/api/events")
+	require.NoError(t, err)
+	defer res.Body.Close()
+	require.Equal(t, "text/event-stream", res.Header.Get("Content-Type"))
+	buf := make([]byte, 64)
+	_, err = res.Body.Read(buf) // the stream is open
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	start := time.Now()
+	require.NoError(t, srv.Config.Shutdown(ctx))
+	require.Less(t, time.Since(start), 2*time.Second, "Shutdown waited for the event stream")
+}

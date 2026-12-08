@@ -66,7 +66,7 @@ type Hub struct {
 	// when, so the next scan within unreachableFor skips them instead of
 	// waiting out another full dial timeout. See Resumable.
 	unreachMu   sync.Mutex
-	unreachable map[Target]time.Time
+	unreachable map[Target]unreach
 
 	// persistMu orders saving the tab list against shutting tabs down: a save
 	// in flight finishes before CloseAll empties the registry, and none starts
@@ -90,7 +90,7 @@ func New(pool *sshx.Pool, opts Options) *Hub {
 		pool:        pool,
 		opts:        opts,
 		sessions:    make(map[string]*Session),
-		unreachable: make(map[Target]time.Time),
+		unreachable: make(map[Target]unreach),
 	}
 
 	// A dead connection must not leave tabs looking alive.
@@ -574,18 +574,23 @@ const workspaceListTimeout = 8 * time.Second
 // this long it is asked again.
 const unreachableFor = 60 * time.Second
 
+// unreachableMax caps the skip: a host that keeps failing is skipped for
+// twice as long after each failure (unreachableFor, then 2, 4 … minutes), up
+// to this. A laptop asleep for days used to cost a full
+// workspaceListTimeout on the first scan of every minute.
+const unreachableMax = 30 * time.Minute
+
+// unreach is a host's run of failed scans: skipped until until.
+type unreach struct {
+	until time.Time
+	fails int
+}
+
 func (h *Hub) recentlyUnreachable(t Target, now time.Time) bool {
 	h.unreachMu.Lock()
 	defer h.unreachMu.Unlock()
-	at, ok := h.unreachable[t]
-	if !ok {
-		return false
-	}
-	if now.Sub(at) >= unreachableFor {
-		delete(h.unreachable, t)
-		return false
-	}
-	return true
+	u, ok := h.unreachable[t]
+	return ok && now.Before(u.until)
 }
 
 func (h *Hub) markReachable(t Target, ok bool) {
@@ -593,9 +598,16 @@ func (h *Hub) markReachable(t Target, ok bool) {
 	defer h.unreachMu.Unlock()
 	if ok {
 		delete(h.unreachable, t)
-	} else {
-		h.unreachable[t] = time.Now()
+		return
 	}
+	u := h.unreachable[t]
+	u.fails++
+	skip := unreachableFor
+	for i := 1; i < u.fails && skip < unreachableMax; i++ {
+		skip *= 2
+	}
+	u.until = time.Now().Add(min(skip, unreachableMax))
+	h.unreachable[t] = u
 }
 
 // Resumable is a remote workspace with no tab attached to it.

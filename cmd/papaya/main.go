@@ -362,6 +362,10 @@ func run(addr string, verbose bool) error {
 		// No WriteTimeout: it would kill long-lived WebSockets.
 		IdleTimeout: 120 * time.Second,
 	}
+	// Event streams are ordinary requests that Shutdown would wait for until
+	// its deadline (10 s, then docker kills the process): every open browser
+	// held one, so every deploy waited 10 s. They end as shutdown starts.
+	srv.RegisterOnShutdown(api.CloseEvents)
 	errCh := make(chan error, 2)
 	serve := func(ln net.Listener, url string) {
 		log.Printf("serving on tailnet at %s", url)

@@ -8,7 +8,7 @@ import (
 // A host that just failed the resumable scan is skipped by the next one, and
 // asked again once unreachableFor has passed or it answers.
 func TestUnreachableHostsAreSkippedForAWhile(t *testing.T) {
-	h := &Hub{unreachable: map[Target]time.Time{}}
+	h := &Hub{unreachable: map[Target]unreach{}}
 	t1 := Target{Host: "workstation-2", User: "alice"}
 	other := Target{Host: "workstation", User: "alice"}
 	now := time.Now()
@@ -31,5 +31,31 @@ func TestUnreachableHostsAreSkippedForAWhile(t *testing.T) {
 	h.markReachable(t1, true)
 	if h.recentlyUnreachable(t1, time.Now()) {
 		t.Fatal("host that answered is still skipped")
+	}
+}
+
+// A host that keeps failing is skipped for twice as long each time, up to
+// unreachableMax; answering once resets it.
+func TestUnreachableSkipGrowsWithRepeatedFailures(t *testing.T) {
+	h := &Hub{unreachable: map[Target]unreach{}}
+	t1 := Target{Host: "laptop", User: "alice"}
+	h.markReachable(t1, false)
+	h.markReachable(t1, false)
+	if !h.recentlyUnreachable(t1, time.Now().Add(unreachableFor+time.Second)) {
+		t.Fatal("a second failure is not skipped for longer")
+	}
+	for range 20 {
+		h.markReachable(t1, false)
+	}
+	if !h.recentlyUnreachable(t1, time.Now().Add(unreachableMax-time.Minute)) {
+		t.Fatal("not skipped up to the cap")
+	}
+	if h.recentlyUnreachable(t1, time.Now().Add(unreachableMax+time.Second)) {
+		t.Fatal("skipped past the cap")
+	}
+	h.markReachable(t1, true)
+	h.markReachable(t1, false)
+	if h.recentlyUnreachable(t1, time.Now().Add(unreachableFor+time.Second)) {
+		t.Fatal("an answer did not reset the run of failures")
 	}
 }
