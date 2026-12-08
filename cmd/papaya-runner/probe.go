@@ -426,6 +426,14 @@ func (c *codexRPC) call(ctx context.Context, method string, params any) (json.Ra
 		req["params"] = params
 	}
 	if err := c.send(req); err != nil {
+		// A write to a process that already exited fails (broken pipe)
+		// before its end is read: that is the same exit, said the same way.
+		select {
+		case <-c.src.eof:
+			return nil, fmt.Errorf("it exited before answering %s", method)
+		case <-time.After(2 * time.Second):
+		case <-ctx.Done():
+		}
 		return nil, fmt.Errorf("write %s: %w", method, err)
 	}
 	for {
