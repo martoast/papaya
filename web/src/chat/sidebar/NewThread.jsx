@@ -65,6 +65,10 @@ export async function startOn(machine, { create = createThread, storage = global
 // a page: a hub without them answers the list 404, which the browser logs as
 // an error on every chat that opens.
 let accountsHeld = null
+/** Seeds hubHoldsAccounts from the boot /api/capabilities response so opening a chat avoids redundant fetches. */
+export function seedAccountsHeld(caps) {
+  if (caps && typeof caps === 'object') accountsHeld = Promise.resolve(caps.accounts !== false)
+}
 function hubHoldsAccounts() {
   accountsHeld ??= fetch('/api/capabilities', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
     .then((r) => (r.ok ? r.json() : null))

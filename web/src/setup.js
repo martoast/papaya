@@ -1,5 +1,5 @@
 import { api } from './api.js'
-import { writeClipboard } from './terminal.js'
+import { writeClipboard } from './clipboard.js'
 
 // The first-run setup screen: pick machines, let Papaya in, test, done.
 //

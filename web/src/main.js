@@ -2,7 +2,9 @@ import './style.css'
 
 import { api } from './api.js'
 import { TabManager, MAX_TABS } from './tabs.js'
-import { writeClipboard, TerminalTab } from './terminal.js'
+import { writeClipboard } from './clipboard.js'
+import { LazyTerminalTab, preloadTerminal } from './lazyTerminal.js'
+import { preopenChatSocket } from './chat/earlySocket.js'
 import { wireUploads } from './upload.js'
 import { newSessionModal, confirmModal, searchOverlay } from './modal.js'
 import { VoiceRecorder, transcribe, micAvailable, micUnavailableReason } from './voice.js'
@@ -184,17 +186,19 @@ function adoptSession(session, { activate = true } = {}) {
 // them: without this the only way back in is to recreate a tab with exactly the
 // original name, which nobody memorises — least of all the "-2" a second
 // unnamed tab was silently given.
-async function refreshResumable() {
+async function refreshResumable(prefetched = null) {
   const panel = el('resumable')
   const list = el('resumable-list')
   if (!panel || !list) return
 
-  let items = []
-  try {
-    items = await api.listResumable()
-  } catch {
-    // A host being unreachable is not worth an error here; there is simply
-    // nothing to offer.
+  let items = Array.isArray(prefetched) ? prefetched : []
+  if (!Array.isArray(prefetched)) {
+    try {
+      items = await api.listResumable()
+    } catch {
+      // A host being unreachable is not worth an error here; there is simply
+      // nothing to offer.
+    }
   }
 
   panel.classList.toggle('hidden', items.length === 0)
@@ -660,7 +664,7 @@ document.addEventListener('keydown', (e) => {
 async function initVoice() {
   let caps
   try {
-    caps = await api.capabilities()
+    caps = await bootCapabilities()
   } catch {
     return // older server, or not reachable; leave the button hidden
   }
@@ -750,9 +754,9 @@ async function resync() {
     // work started on the laptop.
     adoptLiveSessions(sessions)
 
-    await reattachRemembered(sessions, remembered)
+    const resumed = await reattachRemembered(sessions, remembered)
     updateStatusLeft()
-    refreshResumable()
+    refreshResumable(resumed?.remaining ?? null)
   } finally {
     resyncing = false
   }
@@ -892,11 +896,11 @@ window.__papaya_tab_for = (id) => tabs.get(id)
 async function reattachRemembered(live, remembered = recallTabs()) {
   const key = (host, user, workspace) => `${host}\u0000${user}\u0000${workspace}`
 
-  if (!remembered.length) return
+  if (!remembered.length) return null
 
   const alive = new Set(live.map((s) => key(s.host, s.user, s.workspace)))
   const missing = remembered.filter((e) => !alive.has(key(e.host, e.user, e.workspace)))
-  if (!missing.length) return
+  if (!missing.length) return null
 
   let running = []
   try {
@@ -904,7 +908,7 @@ async function reattachRemembered(live, remembered = recallTabs()) {
   } catch {
     // A host that cannot be reached has nothing to offer; leave the entries in
     // storage so a later load can still find them.
-    return
+    return null
   }
   const runningKeys = new Set(running.map((w) => key(w.host, w.user, w.name)))
 
@@ -912,12 +916,13 @@ async function reattachRemembered(live, remembered = recallTabs()) {
   const cols = active?.term?.cols ?? 80
   const rows = active?.term?.rows ?? 24
 
-  let restored = 0
-  for (const e of missing) {
-    if (tabs.atLimit) break
-    if (!runningKeys.has(key(e.host, e.user, e.workspace))) continue
-
-    try {
+  // Respect the tab cap up front and resume every matching workspace concurrently
+  // instead of paying an SSH/tmux round-trip per tab serially.
+  const room = Math.max(0, MAX_TABS - tabs.all().filter((t) => !t.kind).length)
+  const toResume = missing.filter((e) => runningKeys.has(key(e.host, e.user, e.workspace))).slice(0, room)
+  const resumedKeys = new Set()
+  const results = await Promise.allSettled(
+    toResume.map(async (e) => {
       const resumed = await api.resumeSession({
         host: e.host,
         user: e.user,
@@ -926,22 +931,31 @@ async function reattachRemembered(live, remembered = recallTabs()) {
         cols,
         rows,
       })
-      // Never yank the user off a tab they are already looking at.
-      adoptSession(resumed, { activate: !tabs.active })
-      restored += 1
-    } catch {
-      // One workspace failing must not stop the rest coming back.
-    }
+      return { e, resumed }
+    }),
+  )
+
+  let restored = 0
+  for (const r of results) {
+    if (r.status !== 'fulfilled') continue
+    const { e, resumed } = r.value
+    resumedKeys.add(key(e.host, e.user, e.workspace))
+    // Never yank the user off a tab they are already looking at.
+    adoptSession(resumed, { activate: !tabs.active })
+    restored += 1
   }
 
   if (restored) {
     notice(`reconnected ${restored} session${restored === 1 ? '' : 's'}`)
   }
+  const remaining = running.filter((w) => !resumedKeys.has(key(w.host, w.user, w.name)))
+  return { restored, remaining }
 }
 
-async function restore() {
+async function restore(prefetchedSessions = null) {
+  let resumablePrefetch = null
   try {
-    const sessions = await api.listSessions()
+    const sessions = Array.isArray(prefetchedSessions) ? prefetchedSessions : await api.listSessions()
     for (const s of sessions) {
       // A chat's own terminal goes back into its chat, not into a tab.
       if (s.thread) adoptChatTerminal(s)
@@ -957,7 +971,8 @@ async function restore() {
 
     // Then the work the server forgot but tmux kept. A reattached tab is
     // only brought to the front if nothing else was on screen.
-    await reattachRemembered(sessions)
+    const reattached = await reattachRemembered(sessions)
+    resumablePrefetch = reattached?.remaining ?? null
 
     let saved = null
     try {
@@ -979,10 +994,9 @@ async function restore() {
     reachability.check()
   }
 
-  // Ask what is still running out there. Deliberately after the tabs are on
-  // screen: it costs an SSH round trip per host, and the sessions that already
-  // exist must not wait on a host that may be unreachable.
-  refreshResumable()
+  // Ask what is still running out there. Reuses the list reattachRemembered
+  // already fetched when it ran, avoiding a second SSH scan across every host.
+  refreshResumable(resumablePrefetch)
 
   el('resume-all')?.addEventListener('click', async () => {
     let items = []
@@ -1016,23 +1030,37 @@ window.addEventListener('beforeunload', () => {
   // Sessions deliberately survive a reload; only the sockets go away.
 })
 
-// A fresh install opens on the setup screen; everything else starts as before.
-// Asking first costs one request, and a failure to ask (an older server, a
-// blip) falls through to the normal app rather than blocking it.
-async function start() {
-  let setupState = null
-  try {
-    setupState = await api.setup()
-  } catch {
-    // Not available: carry on as configured.
+// Share one /api/capabilities request across boot (initChat, initVoice,
+// initRole) instead of firing three identical requests on cold load.
+// Adopts the request pre-started in <head> by public/boot.js when present.
+let _bootCaps = null
+function bootCapabilities() {
+  if (!_bootCaps) {
+    const early = globalThis.__papayaEarlyCaps
+    if (early) {
+      delete globalThis.__papayaEarlyCaps
+      _bootCaps = early
+    } else {
+      _bootCaps = api.capabilities()
+    }
   }
+  return _bootCaps
+}
+
+// A fresh install opens on the setup screen; everything else starts as before.
+// Fire /api/setup and /api/sessions in parallel so normal boots never wait an
+// extra round-trip before adopting live sessions.
+async function start() {
+  const setupReq = api.setup().catch(() => null)
+  const sessionsReq = api.listSessions().catch(() => null)
+  const setupState = await setupReq
 
   if (setupState && !setupState.complete) {
     const first = await runSetup(el('overlays'), setupState)
     await restore()
     if (first && tabs.size === 0) openOn(first)
   } else {
-    restore()
+    restore(await sessionsReq)
   }
   // Only someone who can see setup (an admin) is told about new machines; a
   // teammate would just be refused every minute.
@@ -1057,7 +1085,7 @@ async function openOn({ host, user }) {
 async function initRole() {
   let caps
   try {
-    caps = await api.capabilities()
+    caps = await bootCapabilities()
   } catch {
     return
   }
@@ -1065,25 +1093,19 @@ async function initRole() {
     el('settings').classList.add('hidden')
     el('team-item').classList.add('hidden')
   } else if (caps.role === 'admin') {
-    try {
-      await api.team()
-      el('team-item').classList.remove('hidden')
-    } catch {
-      // No setup on this server: there is nothing to give out.
-    }
-    // Only a hub with chat on has devices; asking one without it would only
-    // log a 404. The capabilities say which.
-    if (caps.chat === true && caps.accounts !== false) {
-      // Provider accounts: only a hub that holds them answers the list (404
-      // accounts_off otherwise; the capabilities say which, so it is not
-      // asked), and only to its owner (403 otherwise).
-      try {
-        const res = await fetch('/api/chat/accounts', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
-        if (res.ok) el('accounts-item').classList.remove('hidden')
-      } catch {
-        // The hub is unreachable: the item stays hidden until the next load.
-      }
-    }
+    const teamReq = api.team().then(
+      () => el('team-item').classList.remove('hidden'),
+      () => {},
+    )
+    const accountsReq =
+      caps.chat === true && caps.accounts !== false
+        ? fetch('/api/chat/accounts', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
+            .then((res) => {
+              if (res.ok) el('accounts-item').classList.remove('hidden')
+            })
+            .catch(() => {})
+        : Promise.resolve()
+    await Promise.all([teamReq, accountsReq])
   }
 }
 
@@ -1127,78 +1149,111 @@ el('settings').addEventListener('click', () => openMachinesPanel())
 // become a tab kind, and + starts a chat. A hub without chat loads none of it.
 // chatReady resolves with {live}, or null when chat is off.
 async function initChat() {
-  let caps
-  try {
-    caps = await api.capabilities()
-  } catch {
-    // Papaya not reachable at launch: the plain page, which says so.
-    delete document.documentElement.dataset.chat
-    return null
-  }
-  // Remember the mode for the next launch's first paint (public/boot.js).
-  const chatOn = caps?.chat === true
-  try {
-    localStorage.setItem('papaya.chat.mode', chatOn ? 'on' : 'off')
-  } catch {
-    // no storage: every launch decides late, as before
-  }
-  if (!chatOn) {
-    delete document.documentElement.dataset.chat
-    return null
-  }
-  document.documentElement.dataset.chat = 'on'
-  const m = await import('./chat/live.js')
-  const linked = caps.linkedTerminal === true
-  // With chat on, the empty main area starts a chat (+ is New chat); work
-  // still running out there is listed under it as before.
-  document.querySelector('#empty-state .lg-empty-title')?.replaceChildren('Start a chat')
-  document.querySelector('#empty-state .lg-empty-sub')?.replaceChildren('Pick a machine and go. Your chats and terminals are in the sidebar.')
-  el('empty-new')?.setAttribute('aria-label', 'New chat')
-  const live = m.startChat({
-    tabs,
-    overlays: el('overlays'),
-    adopt: (s, o) => adoptSession(s, o),
-    notice,
-    // The frame: the sidebar is the only navigation; the top bar's controls
-    // are offered by the sidebar's foot and the chat header's overflow.
-    surface: el('surface'),
-    sideMenu: () => sideMenu(),
-    headerMenu: () => headerMenu(),
-    closeTerminal: (id) => closeSession(id),
-    // The workspaces that outlived the page (a phone's Terminals tab).
-    resumable: {
-      list: () => api.listResumable(),
-      resume: (w) => resume(w),
-      resumeAll: async () => {
-        for (const w of await api.listResumable()) await resume(w)
-      },
-    },
-    newTerminal: () => newTerminal(),
-    renameTerminal: async (id, name) => {
-      await api.patchSession(id, { name })
-      tabs.updateName(id, name)
-      tabs.get(id)?.markUserNamed?.(name)
-    },
-    // A chat's own terminal only where the hub offers it
-    // (capabilities.linkedTerminal; absent is off): without it no control
-    // opens one, and none is restored as a chat's.
-    terminals: linked
-      ? {
-          open: (req) => api.createChatTerminal(req),
-          make: (session, callbacks) => new TerminalTab(session, callbacks),
-          close: (session) => api.deleteSession(session.id),
-        }
-      : null,
-    // A machine not ready for chat: a plain terminal there, to set it up.
-    openSetupTerminal: async (host) => {
+  // boot.js already tagged dataset.chat='on' synchronously from the last load:
+  // on normal loads (!location.search), overlap downloading the chat bundle AND
+  // opening the /ws/chat handshake + hello with /api/capabilities; on
+  // terminal-only hubs, preload xterm in parallel instead.
+  const chatHint = document.documentElement.dataset.chat === 'on' && !location.search
+  let earlySocket = null
+  if (chatHint) {
+    const wsUrl = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/chat`
+    earlySocket = preopenChatSocket({ url: wsUrl })
+  } else {
+    const stray = globalThis.__papayaEarlyWS
+    if (stray) {
       try {
-        adoptSession(await api.createSession({ host, cols: tabs.active?.term?.cols ?? 80, rows: tabs.active?.term?.rows ?? 24 }))
-      } catch (err) {
-        notice(err.message, 'error')
+        delete globalThis.__papayaEarlyWS
+      } catch {
+        globalThis.__papayaEarlyWS = null
       }
-    },
-  })
-  return { live, module: m, linked }
+      stray.close?.()
+    }
+    preloadTerminal().catch(() => {})
+  }
+  const livePreload = chatHint ? import('./chat/live.js').catch(() => null) : null
+
+  try {
+    let caps
+    try {
+      caps = await bootCapabilities()
+    } catch {
+      earlySocket?.close()
+      // Papaya not reachable at launch: the plain page, which says so.
+      delete document.documentElement.dataset.chat
+      return null
+    }
+    // Remember the mode for the next launch's first paint (public/boot.js).
+    const chatOn = caps?.chat === true
+    try {
+      localStorage.setItem('papaya.chat.mode', chatOn ? 'on' : 'off')
+    } catch {
+      // no storage: every launch decides late, as before
+    }
+    if (!chatOn) {
+      earlySocket?.close()
+      delete document.documentElement.dataset.chat
+      preloadTerminal().catch(() => {})
+      return null
+    }
+    document.documentElement.dataset.chat = 'on'
+    const m = (await livePreload) || (await import('./chat/live.js'))
+    const linked = caps.linkedTerminal === true
+    // With chat on, the empty main area starts a chat (+ is New chat); work
+    // still running out there is listed under it as before.
+    document.querySelector('#empty-state .lg-empty-title')?.replaceChildren('Start a chat')
+    document.querySelector('#empty-state .lg-empty-sub')?.replaceChildren('Pick a machine and go. Your chats and terminals are in the sidebar.')
+    el('empty-new')?.setAttribute('aria-label', 'New chat')
+    const live = m.startChat({
+      tabs,
+      overlays: el('overlays'),
+      earlySocket,
+      caps,
+      adopt: (s, o) => adoptSession(s, o),
+      notice,
+      // The frame: the sidebar is the only navigation; the top bar's controls
+      // are offered by the sidebar's foot and the chat header's overflow.
+      surface: el('surface'),
+      sideMenu: () => sideMenu(),
+      headerMenu: () => headerMenu(),
+      closeTerminal: (id) => closeSession(id),
+      // The workspaces that outlived the page (a phone's Terminals tab).
+      resumable: {
+        list: () => api.listResumable(),
+        resume: (w) => resume(w),
+        resumeAll: async () => {
+          for (const w of await api.listResumable()) await resume(w)
+        },
+      },
+      newTerminal: () => newTerminal(),
+      renameTerminal: async (id, name) => {
+        await api.patchSession(id, { name })
+        tabs.updateName(id, name)
+        tabs.get(id)?.markUserNamed?.(name)
+      },
+      // A chat's own terminal only where the hub offers it
+      // (capabilities.linkedTerminal; absent is off): without it no control
+      // opens one, and none is restored as a chat's.
+      terminals: linked
+        ? {
+            open: (req) => api.createChatTerminal(req),
+            make: (session, callbacks) => new LazyTerminalTab(session, callbacks),
+            close: (session) => api.deleteSession(session.id),
+          }
+        : null,
+      // A machine not ready for chat: a plain terminal there, to set it up.
+      openSetupTerminal: async (host) => {
+        try {
+          adoptSession(await api.createSession({ host, cols: tabs.active?.term?.cols ?? 80, rows: tabs.active?.term?.rows ?? 24 }))
+        } catch (err) {
+          notice(err.message, 'error')
+        }
+      },
+    })
+    return { live, module: m, linked }
+  } catch (err) {
+    earlySocket?.close()
+    throw err
+  }
 }
 const fixtureMode = __PAPAYA_CHAT_FIXTURES__ && new URLSearchParams(location.search).has('chat-fixture') // eslint-disable-line no-undef
 // The top bar's controls, with chat on: the same buttons do the work (they
@@ -1338,7 +1393,9 @@ el('themes-item').addEventListener('click', () => {
     }
   }
   document.addEventListener('visibilitychange', check)
-  window.addEventListener('pageshow', check)
+  window.addEventListener('pageshow', (e) => {
+    if (e.persisted) check()
+  })
   setInterval(check, 10 * 60 * 1000)
 }
 

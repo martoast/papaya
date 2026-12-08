@@ -88,6 +88,7 @@ export function createSocket({
   clock = systemClock,
   ackTimeoutMs = ACK_TIMEOUT_MS,
   newClientId = () => crypto.randomUUID(),
+  early = null,
 }) {
   // What the hub serves this caller on this connection, from its hello frame
   // (wire.go HelloFrame): commandStatus, planMode, steer, queueEdit,
@@ -108,6 +109,10 @@ export function createSocket({
   const pending = new Map() // clientId -> { command, status, resolve, reject, timer }
   const threads = new Map() // threadId -> afterSeq (number | function | undefined)
   let shell = null // null: not subscribed; otherwise { afterSeq }
+  // On an adopted early socket, wait until the buffered pre-subscription frames
+  // drain and live hello is processed before sending shell/thread subscriptions.
+  let awaitingHello = false
+  let earlyQueue = null // FIFO queue while buffered frames from early socket drain
 
   const setState = (next) => {
     if (state === next) return
@@ -192,12 +197,18 @@ export function createSocket({
       }
     }
     for (const fn of frameListeners) fn(frame)
+    if (frame.type === 'hello' && awaitingHello && !earlyQueue && state === 'open') {
+      awaitingHello = false
+      sendSubscriptions()
+    }
   }
 
   const detach = () => {
     if (!ws) return
     const old = ws
     ws = null
+    awaitingHello = false
+    earlyQueue = null
     old.onopen = old.onmessage = old.onclose = old.onerror = null
     old.close()
     for (const [clientId, entry] of pending) if (entry.status === 'waiting') markUnknown(clientId, entry)
@@ -211,23 +222,56 @@ export function createSocket({
     setState('closed')
   }
 
-  const open = () => {
-    const socket = new WebSocketImpl(url)
+  const bind = (socket, alreadyOpen, buffered, waitHello) => {
     ws = socket
-    setState('connecting')
+    awaitingHello = !!waitHello
+    if (alreadyOpen) {
+      setState('open')
+      if (waitHello || (buffered && buffered.length > 0)) {
+        earlyQueue = buffered ? buffered.slice() : []
+        queueMicrotask(() => {
+          if (ws !== socket || !earlyQueue) return
+          let sawHello = false
+          while (ws === socket && earlyQueue && earlyQueue.length > 0) {
+            const d = earlyQueue.shift()
+            try {
+              const parsed = JSON.parse(d)
+              if (parsed?.type === 'hello') sawHello = true
+            } catch {
+              // ignored in receive()
+            }
+            receive(d)
+          }
+          if (ws !== socket) return
+          earlyQueue = null
+          if (state === 'open' && awaitingHello && sawHello) {
+            awaitingHello = false
+            sendSubscriptions()
+          }
+        })
+      }
+    } else {
+      setState('connecting')
+    }
     socket.onopen = () => {
       if (ws !== socket) return
       setState('open')
-      sendSubscriptions()
+      if (!awaitingHello) sendSubscriptions()
     }
     socket.onmessage = (event) => {
-      if (ws === socket) receive(event.data)
+      if (ws !== socket) return
+      if (earlyQueue) earlyQueue.push(event.data)
+      else receive(event.data)
     }
     socket.onclose = () => {
       if (ws === socket) detach()
     }
     // An error is always followed by close, which does the work.
     socket.onerror = () => {}
+  }
+
+  const open = () => {
+    bind(new WebSocketImpl(url), false, null, false)
   }
 
   const api = {
@@ -257,17 +301,21 @@ export function createSocket({
 
     subscribeThread(threadId, afterSeq) {
       threads.set(threadId, afterSeq)
-      if (state === 'open') write({ type: 'thread.subscribe', threadId, ...cursor(afterSeq) })
+      if (state === 'open' && !awaitingHello && !earlyQueue) {
+        write({ type: 'thread.subscribe', threadId, ...cursor(afterSeq) })
+      }
     },
 
     unsubscribeThread(threadId) {
       if (!threads.delete(threadId)) return
-      if (state === 'open') write({ type: 'thread.unsubscribe', threadId })
+      if (state === 'open' && !awaitingHello && !earlyQueue) write({ type: 'thread.unsubscribe', threadId })
     },
 
     subscribeShell(afterSeq) {
       shell = { afterSeq }
-      if (state === 'open') write({ type: 'shell.subscribe', ...cursor(afterSeq) })
+      if (state === 'open' && !awaitingHello && !earlyQueue) {
+        write({ type: 'shell.subscribe', ...cursor(afterSeq) })
+      }
     },
 
     listen(fn) {
@@ -350,6 +398,22 @@ export function createSocket({
     },
   }
 
-  open()
+  const adopted = early?.take?.() ?? null
+  if (adopted) {
+    try {
+      const isOpen = adopted.ws.readyState === 1
+      bind(adopted.ws, isOpen, isOpen ? adopted.buffered : null, true)
+    } catch (err) {
+      try {
+        adopted.ws.close()
+      } catch {
+        // already closed
+      }
+      detach()
+      throw err
+    }
+  } else {
+    open()
+  }
   return api
 }

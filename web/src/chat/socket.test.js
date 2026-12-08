@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createSocket, isMutating, CommandError, ACK_TIMEOUT_MS } from './socket.js'
+import { preopenChatSocket } from './earlySocket.js'
 import { createManualClock } from './fakes/manualClock.js'
 
 // A WebSocket stand-in the test drives by hand.
@@ -11,6 +12,7 @@ function fakeWebSocketClass() {
       this.url = url
       this.sent = []
       this.closed = false
+      this.readyState = 0
       instances.push(this)
     }
     send(data) {
@@ -18,15 +20,18 @@ function fakeWebSocketClass() {
     }
     close() {
       this.closed = true
+      this.readyState = 3
     }
     // test controls
     serverOpen() {
+      this.readyState = 1
       this.onopen?.({})
     }
     serverSend(frame) {
       this.onmessage?.({ data: JSON.stringify(frame) })
     }
     serverClose() {
+      this.readyState = 3
       this.onclose?.({ code: 1006 })
     }
   }
@@ -257,4 +262,104 @@ test('listen and watchState add listeners that can be removed', () => {
   socket.close()
   assert.deepEqual(seen, ['pong'])
   assert.deepEqual(states, ['open'])
+})
+
+test('preopenChatSocket runs handshake+hello only, replays hello before sending subscriptions, and wipes buffered frames', async () => {
+  const { FakeWebSocket, instances } = fakeWebSocketClass()
+  const early = preopenChatSocket({ url: 'ws://test/ws/chat', WebSocketImpl: FakeWebSocket })
+  assert.equal(instances.length, 1)
+  const raw = instances[0]
+  raw.serverOpen()
+  // Security invariant: no protected subscriptions are sent before chat-on + live hello.
+  assert.deepEqual(raw.sent, [])
+  raw.serverSend({ type: 'hello', capabilities: { models: ['opus'] } })
+  // Unsolicited notices/captions/snapshots arriving pre-adoption must be dropped, never buffered for replay.
+  raw.serverSend({ type: 'voice.caption', text: 'unsolicited caption' })
+  raw.serverSend({ type: 'conductor.notice', text: 'unsolicited notice' })
+  raw.serverSend({ type: 'thread.snapshot', threadId: 't_1', seq: 1 })
+  raw.serverSend({ type: 'providers', providers: [{ id: 'claude' }] })
+
+  const frames = []
+  const socket = createSocket({ url: 'ws://test/ws/chat', WebSocketImpl: FakeWebSocket, early })
+  assert.equal(instances.length, 1)
+  assert.equal(socket.state, 'open')
+  // A second take() must return null (buffer already transferred and wiped).
+  assert.equal(early.take(), null)
+  socket.listen((f) => frames.push(f.type))
+  socket.subscribeShell()
+  socket.subscribeThread('t_1')
+  // Subscriptions wait until buffered hello drains cleanly.
+  assert.deepEqual(raw.sent, [])
+  await Promise.resolve()
+  assert.deepEqual(frames, ['hello', 'providers'])
+  assert.deepEqual(socket.models(), ['opus'])
+  assert.deepEqual(raw.sent, [
+    { type: 'shell.subscribe' },
+    { type: 'thread.subscribe', threadId: 't_1' },
+  ])
+  socket.close()
+})
+
+test('adopting a still-connecting preopenChatSocket waits for live hello before subscribing; closed early falls back to open()', () => {
+  const { FakeWebSocket, instances } = fakeWebSocketClass()
+  const earlyConnecting = preopenChatSocket({ url: 'ws://test/ws/chat', WebSocketImpl: FakeWebSocket })
+  const s1 = createSocket({ url: 'ws://test/ws/chat', WebSocketImpl: FakeWebSocket, early: earlyConnecting })
+  assert.equal(instances.length, 1)
+  assert.equal(s1.state, 'connecting')
+  s1.subscribeShell()
+  s1.subscribeThread('t_1')
+  instances[0].serverOpen()
+  // Still awaiting live hello on the adopted socket.
+  assert.deepEqual(instances[0].sent, [])
+  instances[0].serverSend({ type: 'hello', capabilities: { models: ['sonnet'] } })
+  assert.deepEqual(instances[0].sent, [
+    { type: 'shell.subscribe' },
+    { type: 'thread.subscribe', threadId: 't_1' },
+  ])
+  s1.close()
+
+  const earlyClosed = preopenChatSocket({ url: 'ws://test/ws/chat', WebSocketImpl: FakeWebSocket })
+  instances[1].serverClose()
+  const s2 = createSocket({ url: 'ws://test/ws/chat', WebSocketImpl: FakeWebSocket, early: earlyClosed })
+  assert.equal(instances.length, 3)
+  assert.equal(s2.state, 'connecting')
+  s2.close()
+})
+
+test('preopenChatSocket enforces lifetime cap, byte cap, and close() cleanup', () => {
+  const { FakeWebSocket, instances } = fakeWebSocketClass()
+  let scheduled = null
+  const earlyTimeout = preopenChatSocket({
+    url: 'ws://test/ws/chat',
+    WebSocketImpl: FakeWebSocket,
+    timeoutMs: 5000,
+    setTimeoutImpl: (fn) => {
+      scheduled = fn
+      return 1
+    },
+    clearTimeoutImpl: () => {},
+  })
+  instances[0].serverOpen()
+  instances[0].serverSend({ type: 'hello', capabilities: {} })
+  assert.equal(typeof scheduled, 'function')
+  scheduled()
+  assert.equal(instances[0].closed, true)
+  assert.equal(earlyTimeout.take(), null)
+
+  const earlyCap = preopenChatSocket({
+    url: 'ws://test/ws/chat',
+    WebSocketImpl: FakeWebSocket,
+    maxBytes: 32,
+  })
+  instances[1].serverOpen()
+  instances[1].serverSend({ type: 'hello', capabilities: { padding: 'x'.repeat(64) } })
+  assert.equal(instances[1].closed, true)
+  assert.equal(earlyCap.take(), null)
+
+  const earlyClose = preopenChatSocket({ url: 'ws://test/ws/chat', WebSocketImpl: FakeWebSocket })
+  instances[2].serverOpen()
+  instances[2].serverSend({ type: 'hello', capabilities: {} })
+  earlyClose.close()
+  assert.equal(instances[2].closed, true)
+  assert.equal(earlyClose.take(), null)
 })

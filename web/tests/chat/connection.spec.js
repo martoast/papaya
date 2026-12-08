@@ -6,7 +6,7 @@ import { resetSessions, newTab, runCommand } from '../helpers.js'
 // committed cursor; the header says the state meanwhile, once (14.3).
 
 const open = (page, extra = '') => page.goto(`/?chat-fixture=01-plain-answer&chat-realtime=0${extra}`)
-const finished = (page) => expect.poll(() => page.evaluate(() => window.papayaChatMock.finished)).toBe(true)
+const finished = (page) => expect.poll(() => page.evaluate(() => window.papayaChatMock?.finished)).toBe(true)
 const subscribes = (page) => page.evaluate(() => window.papayaChatMock.received.filter((c) => c.type === 'thread.subscribe'))
 
 test('a dropped socket: the header says Reconnecting…, probed, reopened, resumed from the cursor', async ({ page }) => {

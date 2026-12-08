@@ -17,6 +17,49 @@ const ortRuntime = () => ({
   },
 })
 
+// Stamp the chat bundle's static JS and CSS dependencies onto <script src="/boot.js">
+// so boot.js can preload them in <head> when papaya.chat.mode === 'on', overlapping
+// chat code download/parse with index.js, /api/capabilities, and /ws/chat without
+// fetching a single byte of chat code on terminal-only hubs.
+const chatPreload = () => ({
+  name: 'papaya-chat-preload',
+  apply: 'build',
+  transformIndexHtml: {
+    order: 'post',
+    handler(html, ctx) {
+      const bundle = ctx.bundle
+      if (!bundle) return html
+      const liveChunk = Object.values(bundle).find(
+        (item) => item.type === 'chunk' && typeof item.facadeModuleId === 'string' && item.facadeModuleId.endsWith('/src/chat/live.js'),
+      )
+      if (!liveChunk) return html
+      const entryFiles = new Set(
+        Object.values(bundle)
+          .filter((item) => item.type === 'chunk' && item.isEntry)
+          .map((item) => item.fileName),
+      )
+      const js = new Set()
+      const css = new Set()
+      const seen = new Set()
+      const walk = (fileName) => {
+        if (seen.has(fileName) || entryFiles.has(fileName)) return
+        seen.add(fileName)
+        const item = bundle[fileName]
+        if (!item || item.type !== 'chunk') return
+        js.add('/' + item.fileName)
+        for (const c of item.viteMetadata?.importedCss ?? []) css.add('/' + c)
+        for (const imp of item.imports ?? []) walk(imp)
+      }
+      walk(liveChunk.fileName)
+      const attrs = []
+      if (js.size) attrs.push(`data-chat-js="${[...js].join(',')}"`)
+      if (css.size) attrs.push(`data-chat-css="${[...css].join(',')}"`)
+      if (!attrs.length) return html
+      return html.replace('<script src="/boot.js"></script>', `<script src="/boot.js" ${attrs.join(' ')}></script>`)
+    },
+  },
+})
+
 // The chat's fixture mode (?chat-fixture=…, src/chat/devFixture.js) exists
 // only in a test build (`npm run build:test`, mode chat-test) and in the dev
 // server. In a production build the flag is false, the branch in main.js is
@@ -25,7 +68,7 @@ export default defineConfig(({ mode }) => ({
   define: {
     __PAPAYA_CHAT_FIXTURES__: JSON.stringify(mode === 'chat-test' || mode === 'development'),
   },
-  plugins: [tailwindcss(), ortRuntime()],
+  plugins: [tailwindcss(), ortRuntime(), chatPreload()],
   // The chat views (src/chat/**/*.jsx) are Preact components. esbuild compiles
   // their JSX to calls into preact/jsx-runtime; no plugin and no eval needed.
   esbuild: {

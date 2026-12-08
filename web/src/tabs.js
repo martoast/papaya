@@ -1,5 +1,5 @@
 import { api } from './api.js'
-import { TerminalTab } from './terminal.js'
+import { LazyTerminalTab } from './lazyTerminal.js'
 import { sceneEvent, registerTab, forgetTab, setActiveTab } from './themes.js'
 
 import { onLongPress } from './longpress.js'
@@ -151,7 +151,7 @@ export class TabManager {
       onActivity: (t, state) => this.setActivity(t.id, state),
       onClipboardPending: this.onClipboardPending,
     }
-    const tab = make ? make(session, callbacks) : new TerminalTab(session, callbacks)
+    const tab = make ? make(session, callbacks) : new LazyTerminalTab(session, callbacks)
 
     if (!this.suspended) this.stackEl.appendChild(tab.el)
     sceneEvent({ type: 'tab-open', id: session.id, tab: session.name || session.host, host: session.host })
