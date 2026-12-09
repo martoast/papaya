@@ -212,3 +212,13 @@ test('attention stays in view (Sol): a pending action through a reconnect and an
   assert.equal(nav.needsYou, 1)
   assert.match(row.spoken, /^Deploy\. Reconnecting, Approval\. .*waiting for approval \(paused\)/)
 })
+
+test('a chat with only background work running goes in the Working shelf too', () => {
+  const shell = { threads: [t('bg', { background: [{ kind: 'subagent' }, { kind: 'subagent' }] }), t('i', {})] }
+  const nav = buildNav(shell, { now: NOW })
+  assert.deepEqual(nav.working.map((r) => r.id), ['bg'])
+  assert.equal(nav.working[0].status, 'background')
+  assert.deepEqual(nav.rows.map((r) => r.id), ['i'])
+  // The open chat stays in the list, as for any working chat.
+  assert.deepEqual(buildNav(shell, { now: NOW, selected: 'bg' }).working, [])
+})

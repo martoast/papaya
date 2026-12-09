@@ -226,9 +226,13 @@ export function buildNav(shell, { deleting = () => false, isUnread = () => false
   }
 }
 
-/** Whether a row goes in the Working shelf. */
+/**
+ * Whether a row goes in the Working shelf. A chat whose agent left work
+ * running in the background (subagents, watchers, commands) is working too,
+ * though its main turn is quiet (Alex, 2026-12-09).
+ */
 function inWorking(r, selected) {
-  return (r.status === 'working' || r.status === 'setup') && !r.needsYou && !r.deleting && r.id !== selected
+  return (r.status === 'working' || r.status === 'setup' || r.status === 'background') && !r.needsYou && !r.deleting && r.id !== selected
 }
 
 /** "2m 14s", "1h 3m" for an elapsed time. */
