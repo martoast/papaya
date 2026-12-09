@@ -544,6 +544,10 @@ type UserMessage struct {
 	// Interrupts is, for an urgent message (IntentUrgent), the run that was
 	// running when it was sent and was asked to stop for it.
 	Interrupts string `json:"interrupts,omitempty"`
+	// StopID is the stop (interrupt row) asked for that run, when this
+	// message staged one: the "interrupted" wording needs that very stop to
+	// have been sent and the run to have ended stopped.
+	StopID string `json:"stopId,omitempty"`
 }
 
 type AssistantMessage struct {

@@ -553,8 +553,14 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 		if err != nil {
 			return nack(cmd, CodeInvalid, err.Error())
 		}
-		if a.cancels[active] != "" {
+		for run := range a.cancels {
+			if run != active {
+				delete(a.cancels, run) // stops of runs that ended
+			}
+		}
+		if id := a.cancels[active]; id != "" {
 			ack.Interrupting = true // that run was asked to stop already: one stop per run
+			b.setStopOf(itemID, id)
 		} else if reqID := a.m.cfg.NewID("o"); b.write(kindInterrupt, "", func() error { return a.sess.Interrupt(reqID) }) == nil {
 			// The stop is staged: its item records the attempt (the outcome
 			// is how the run ends).
@@ -568,6 +574,7 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 				a.cancels = map[string]string{}
 			}
 			a.cancels[active] = reqID
+			b.setStopOf(itemID, reqID)
 			b.t.Status = agent.ThreadStopping
 			ack.Interrupting = true
 		}

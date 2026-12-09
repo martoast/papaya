@@ -839,6 +839,44 @@ func (b *batch) addUrgentRun(text string, sender agent.Sender, senderMode, inter
 	return runID, itemID, nil
 }
 
+// setStopOf records on an urgent message the stop asked for its
+// predecessor (UserMessage.StopID).
+func (b *batch) setStopOf(itemID, stopID string) {
+	it, err := b.getItem(itemID)
+	if err != nil {
+		return
+	}
+	var um agent.UserMessage
+	if json.Unmarshal(it.Payload, &um) != nil {
+		return
+	}
+	um.StopID = stopID
+	if p, err := marshal(um); err == nil {
+		it.Payload = p
+		b.putItem(it)
+	}
+}
+
+// stopConfirmed reports whether stop stopID of run predID took: the run
+// ended interrupted or cancelled (Gemini's ACP reports a cancel) and the
+// stop's row was sent to the agent, so it was this stop, not another.
+func (b *batch) stopConfirmed(predID, stopID string) bool {
+	pred, ok := b.runs[predID]
+	if !ok || stopID == "" || (pred.Status != agent.RunInterrupted && pred.Status != agent.RunCancelled) {
+		return false
+	}
+	rows, err := b.a.store().ListOutbox(b.a.ctx, b.a.id)
+	if err != nil {
+		return false
+	}
+	for _, r := range rows {
+		if r.ID == stopID {
+			return r.State == store.OutboxSent
+		}
+	}
+	return false
+}
+
 // addRun creates run N+1 and its user message, and returns both ids.
 // senderMode is the highest permission mode the sender may run (mode.go);
 // dec is the authorisation the run was asked for under, kept with it so the
@@ -956,7 +994,7 @@ func (b *batch) startRun(run agent.Run) error {
 		if um.Intent == agent.IntentUrgent {
 			// Only a stop of that very run, confirmed by how it ended, is
 			// told as one; otherwise the message is plainly urgent.
-			if pred, ok := b.runs[um.Interrupts]; ok && pred.Status == agent.RunInterrupted {
+			if b.stopConfirmed(um.Interrupts, um.StopID) {
 				text = "[Papaya: your previous turn was interrupted so you could read this message now. Deal with it, then carry on with the task you were doing.]\n" + text
 			} else {
 				text = "[Papaya: this message was sent to you as urgent.]\n" + text

@@ -328,6 +328,12 @@ func TestAgentMessageInterruptsAKindThatCannotSteer(t *testing.T) {
 // unless finishFirst, when the turn ends normally first (the stop then finds
 // nothing). It records the user lines it gets and counts interrupts.
 func interruptibleAgent(finishFirst bool, got *[]string, interrupts *int) scriptFunc {
+	return interruptibleAgentHeld(finishFirst, false, got, interrupts)
+}
+
+// interruptibleAgentHeld is interruptibleAgent; with holdEnd the stopped
+// turn's end is not sent (the test emits it).
+func interruptibleAgentHeld(finishFirst, holdEnd bool, got *[]string, interrupts *int) scriptFunc {
 	echo := echoAgent()
 	held := ""
 	return func(line json.RawMessage) []json.RawMessage {
@@ -345,7 +351,7 @@ func interruptibleAgent(finishFirst bool, got *[]string, interrupts *int) script
 		case m.Type == "control_request" && m.Request.Subtype == "interrupt":
 			*interrupts++
 			ok := jsonLine(map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success", "request_id": m.RequestID, "response": map[string]any{}}})
-			if held == "" {
+			if held == "" || holdEnd {
 				return []json.RawMessage{ok}
 			}
 			uuid := held
@@ -373,7 +379,7 @@ func TestUrgentMessagesSendOneStopPerRun(t *testing.T) {
 	interrupts := 0
 	h.r.mu.Lock()
 	h.r.mu.Unlock()
-	th := h.create(interruptibleAgent(false, &got, &interrupts))
+	th := h.create(interruptibleAgentHeld(false, true, &got, &interrupts))
 	auto := agent.ModeAuto
 	h.mustDo(alice, agent.ClientCommand{Type: agent.CmdThreadSet, ThreadID: th.ID, PermMode: &auto})
 	first := h.send(th.ID, "HOLD work")
@@ -383,6 +389,35 @@ func TestUrgentMessagesSendOneStopPerRun(t *testing.T) {
 	if !a1.Interrupting || !a2.Interrupting {
 		t.Fatalf("not interrupting: %+v %+v", a1, a2)
 	}
+	if h.thread(th.ID).ActiveRunID != first.RunID {
+		t.Fatal("the first run ended before the second message")
+	}
+	// Both messages target the first run; once its stop reached the agent,
+	// it ends, stopped.
+	waitFor(t, "the stop answered", func() bool {
+		stop := false
+		for _, l := range h.r.logOf(th.ID) {
+			if l.Src == runner.SrcHub && strings.Contains(string(l.Line), `"interrupt"`) {
+				stop = true
+			}
+			if stop && l.Src == runner.SrcAgent && strings.Contains(string(l.Line), `"control_response"`) {
+				return true
+			}
+		}
+		return false
+	})
+	h.r.emit(th.ID, jsonLine(map[string]any{"type": "result", "subtype": "error_during_execution", "is_error": true, "result": "x", "user_message_uuid": msgOfItem(th.ID, first.ItemID)}))
+	defer func() {
+		if t.Failed() {
+			for _, r := range h.runs(th.ID) {
+				t.Logf("run %s %s %s item=%s", r.ID, r.Origin, r.Status, r.UserItemID)
+			}
+			t.Logf("first item %s thread status %s", first.ItemID, h.thread(th.ID).Status)
+			for _, l := range h.r.logOf(th.ID) {
+				t.Logf("log %d %s %.150s", l.Seq, l.Src, string(l.Line))
+			}
+		}
+	}()
 	waitFor(t, "both messages run", func() bool {
 		r1, e1 := h.st.GetRun(bg, a1.RunID)
 		r2, e2 := h.st.GetRun(bg, a2.RunID)
@@ -517,9 +552,82 @@ func TestRefusedSteerReattachAndWithdrawal(t *testing.T) {
 			if withdraw && completed != 0 {
 				t.Fatal("a withdrawn message was handed to the agent")
 			}
+			if withdraw {
+				for _, r := range h.runs(th.ID) {
+					if r.Origin != agent.OriginAgent {
+						continue
+					}
+					msg := msgOfItem(th.ID, r.UserItemID)
+					h.r.mu.Lock()
+					for _, w := range h.r.writes {
+						if w.thread == th.ID && w.id == msg && !w.refused {
+							h.r.mu.Unlock()
+							t.Fatalf("the withdrawn fallback %s was written to the agent", msg)
+						}
+					}
+					h.r.mu.Unlock()
+				}
+			}
 			if !withdraw && completed != 1 {
 				t.Fatal("the fallback did not run after a reattach")
 			}
 		})
 	}
+}
+
+// cancelReporting is noSteer whose session reports a stopped turn as
+// cancelled, as Gemini's ACP does (stopReason "cancelled").
+type cancelReporting struct{ noSteer }
+
+func (cancelReporting) NewSession(t agent.Thread, w agent.Writer) agent.Session {
+	return &cancelSession{Session: claude.Adapter{}.NewSession(t, w)}
+}
+
+type cancelSession struct{ agent.Session }
+
+func (s *cancelSession) Apply(line runner.Line) ([]agent.Update, error) {
+	ups, err := s.Session.Apply(line)
+	for i, u := range ups {
+		if u.TurnEnd != nil && u.TurnEnd.Status == agent.RunInterrupted {
+			te := *u.TurnEnd
+			te.Status = agent.RunCancelled
+			ups[i].TurnEnd = &te
+		}
+	}
+	return ups, err
+}
+
+// A stop that took on an agent reporting a cancel (Gemini) is told as an
+// interruption, with the carry-on (Sol on dd8f25e).
+func TestUrgentMessageAfterACancelIsToldAsInterrupted(t *testing.T) {
+	h := newHarness(t)
+	h.adapters = map[string]agent.Adapter{agent.KindClaude: cancelReporting{}}
+	h.m.Close()
+	h.m = h.newManager()
+	var got []string
+	interrupts := 0
+	th := h.create(interruptibleAgent(false, &got, &interrupts))
+	auto := agent.ModeAuto
+	h.mustDo(alice, agent.ClientCommand{Type: agent.CmdThreadSet, ThreadID: th.ID, PermMode: &auto})
+	first := h.send(th.ID, "HOLD work")
+	waitFor(t, "the person's turn running", func() bool { return h.thread(th.ID).ActiveRunID == first.RunID })
+	ack := h.do(agentCallerOf(agent.ModeAuto), agent.ClientCommand{Type: agent.CmdMessageSend, ThreadID: th.ID, Text: "from-agent: news", Mode: agent.SendSteer})
+	waitFor(t, "the message runs", func() bool {
+		r, err := h.st.GetRun(bg, ack.RunID)
+		return err == nil && r.Status == agent.RunCompleted
+	})
+	if r, _ := h.st.GetRun(bg, first.RunID); r.Status != agent.RunCancelled {
+		t.Fatalf("the stopped run is %s", r.Status)
+	}
+	h.r.mu.Lock()
+	defer h.r.mu.Unlock()
+	for _, l := range got {
+		if strings.Contains(l, "from-agent: news") {
+			if !strings.Contains(l, "interrupted so you could read this message") {
+				t.Fatalf("wording: %s", l)
+			}
+			return
+		}
+	}
+	t.Fatal("the message never reached the agent")
 }

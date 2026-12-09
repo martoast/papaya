@@ -720,6 +720,18 @@ func (a *actor) loadSteers() error {
 			if it.RunID == run.ID && a.forced == nil {
 				a.forced = forcedFromItem(a.id, it)
 			}
+			if it.RunID == run.ID && it.Type == agent.ItemInterrupt {
+				// A stop staged for the active run before this actor: one
+				// stop per run holds across a restart.
+				if stop, ok := strings.CutPrefix(it.ID, a.id+"/interrupt:"); ok && stop != "" {
+					if a.cancels == nil {
+						a.cancels = map[string]string{}
+					}
+					if a.cancels[run.ID] == "" {
+						a.cancels[run.ID] = stop
+					}
+				}
+			}
 			if it.RunID != run.ID || it.Type != agent.ItemUserMessage {
 				continue
 			}
