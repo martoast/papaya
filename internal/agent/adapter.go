@@ -192,6 +192,13 @@ type Session interface {
 	IdleOK() bool
 }
 
+// SteerReady is a Session that can say whether a steer can be taken now
+// (Codex needs its turn announced, with its id): when it cannot, a message
+// that would steer is queued instead.
+type SteerReady interface {
+	SteerReady() bool
+}
+
 // BackgroundReporter is a Session that knows how many background tasks its
 // agent process still runs (tasks the agent started and left running when
 // its turn ended). Called only from the goroutine that applies the lines.

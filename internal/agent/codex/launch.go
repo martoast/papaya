@@ -26,7 +26,9 @@ func (Adapter) Capabilities() agent.Caps {
 	// Declared only what is built and proven. Images and questions are not;
 	// the permission mode is fixed when the chat starts, and the model comes
 	// with each message, so neither is switched live.
-	return agent.Caps{Interrupt: true, Resume: true}
+	// Steer: turn/steer, on an announced turn; a refusal makes the message
+	// the next turn (agent.SteerRefused).
+	return agent.Caps{Steer: true, Interrupt: true, Resume: true}
 }
 
 // policy is what one Papaya permission mode means to Codex

@@ -572,6 +572,29 @@ func (b *batch) steerUpdate(u agent.SteerUpdate) error {
 	if err := json.Unmarshal(it.Payload, &um); err != nil {
 		return fmt.Errorf("steer item %s: %w", id, err)
 	}
+	if u.State == agent.SteerRefused {
+		// The agent turned it down: it becomes the next run, as a steer the
+		// turn ended before taking, under the authorisation it was sent with.
+		var ref steerRef
+		for _, s := range b.steers {
+			if s.msgID == u.MessageID {
+				ref = s
+			}
+		}
+		sm := ref.senderMode
+		if sm == "" {
+			sm = um.SenderMode
+		}
+		um.Steer = agent.SteerRequeued
+		if it.Payload, err = marshal(um); err != nil {
+			return err
+		}
+		it.Status, it.UpdatedAt = agent.ItemCompleted, b.now
+		b.putItem(it)
+		b.steers = slices.DeleteFunc(b.steers, func(s steerRef) bool { return s.msgID == u.MessageID })
+		_, _, err := b.addRun(agent.RunQueued, 0, um.Text, um.Sender, sm, agent.IntentQueued, ref.decider)
+		return err
+	}
 	um.Steer = u.State
 	if it.Payload, err = marshal(um); err != nil {
 		return err

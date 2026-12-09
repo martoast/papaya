@@ -413,6 +413,12 @@ func (s *session) applyHub(line runner.Line, m rpc) {
 		p = &pendingReq{kind: "turn", msg: in.Message}
 	case "turn/interrupt":
 		p = &pendingReq{kind: "interrupt"}
+	case "turn/steer":
+		var in struct {
+			Message string `json:"clientUserMessageId"`
+		}
+		_ = json.Unmarshal(m.Params, &in)
+		p = &pendingReq{kind: "steer", msg: in.Message}
 	case "model/list":
 		p = &pendingReq{kind: "model_list"}
 	}
@@ -537,6 +543,12 @@ func (s *session) applyResponse(line runner.Line, m rpc) []agent.Update {
 	case "interrupt":
 		// The turn ends as interrupted when Codex says so (turn/completed).
 		return []agent.Update{{Control: oc}}
+	case "steer":
+		state := agent.SteerDelivered
+		if !oc.OK {
+			state = agent.SteerRefused
+		}
+		return []agent.Update{{Steer: &agent.SteerUpdate{MessageID: p.msg, State: state}}}
 	}
 	return nil
 }

@@ -477,6 +477,9 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 	active := b.t.ActiveRunID
 	ack := agent.Ack{OK: true}
 	steer := cmd.Mode == agent.SendSteer
+	if sr, isSR := a.sess.(agent.SteerReady); steer && active != "" && isSR && !sr.SteerReady() {
+		steer = false // the agent cannot take one yet (Codex before its turn is announced): it queues
+	}
 	if steer && fromAgent && active != "" {
 		// An agent's message joins a running turn (Alex, 2026-12-08:
 		// messages from the team must reach a working agent) only when the
@@ -523,7 +526,7 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 		if err != nil {
 			return nack(cmd, CodeInvalid, err.Error())
 		}
-		b.steers = append(b.steers, steerRef{msgID: msgID, itemID: it.ID, runID: active, senderMode: sm})
+		b.steers = append(b.steers, steerRef{msgID: msgID, itemID: it.ID, runID: active, senderMode: sm, decider: b.decider()})
 		if fromAgent {
 			// The turn carries an agent's words now: it loses the person's
 			// authority for good (taint, rebuilt from this item at load),

@@ -131,7 +131,7 @@ func TestAdapterSurface(t *testing.T) {
 	if ad.Kind() != agent.KindCodex || ad.NewSessionID() != "" {
 		t.Errorf("kind %q, new session id %q", ad.Kind(), ad.NewSessionID())
 	}
-	if got, want := ad.Capabilities(), (agent.Caps{Interrupt: true, Resume: true}); got != want {
+	if got, want := ad.Capabilities(), (agent.Caps{Steer: true, Interrupt: true, Resume: true}); got != want {
 		t.Errorf("capabilities = %+v", got)
 	}
 	s := ad.NewSession(testThread(""), &fakeWriter{})
@@ -634,7 +634,6 @@ func TestCommandsThatAreNotAvailable(t *testing.T) {
 	}{
 		"SetPermissionMode": {h.s.SetPermissionMode("o1~set~auto", agent.ModeAuto), "codex: the permission mode is fixed when the chat starts"},
 		"SetModel":          {h.s.SetModel("o1", "gpt-6-luna"), "codex: the model is chosen with each message"},
-		"Steer":             {h.s.Steer(agent.TurnInput{MessageID: "m9", Text: "x"}), "codex: steering is not available yet"},
 		"SetMCPServers":     {h.s.SetMCPServers("o1", map[string]agent.MCPServer{"a": {Type: "http", URL: "https://x"}}), "codex: MCP servers are set in its own configuration"},
 	} {
 		if c.err == nil || c.err.Error() != c.want {
@@ -644,6 +643,63 @@ func TestCommandsThatAreNotAvailable(t *testing.T) {
 	if ws := h.take(); len(ws) != 0 {
 		t.Errorf("a refused command wrote %+v", ws)
 	}
+}
+
+// Steer adds a message to the announced turn (turn/steer with its id); not
+// before Codex announced it. Codex's answer: delivered, or refused (the
+// message then becomes the next turn in the thread manager).
+func TestSteer(t *testing.T) {
+	h := started(t, agent.ModeSupervised)
+	openSession(t, h, testNative)
+	if h.s.SteerReady() {
+		t.Fatal("ready with no turn")
+	}
+	h.must(h.s.StartTurn(agent.TurnInput{MessageID: "m1", Text: "hi"}))
+	h.deliver()
+	h.agent(`{"id":"m1","result":{"turn":{"id":"turn-1","status":"inProgress"}}}`)
+	if err := h.s.Steer(agent.TurnInput{MessageID: "m2", Text: "news"}); err == nil || h.s.SteerReady() {
+		t.Fatal("a steer before turn/started")
+	}
+	h.take()
+	h.agent(`{"method":"turn/started","params":{"threadId":"` + testNative + `","turn":{"id":"turn-1"}}}`)
+	if !h.s.SteerReady() {
+		t.Fatal("not ready on an announced turn")
+	}
+	h.must(h.s.Steer(agent.TurnInput{MessageID: "m2", Text: "news"}))
+	w := h.take()
+	want := map[string]any{"id": "m2", "method": "turn/steer", "params": map[string]any{
+		"threadId": testNative, "expectedTurnId": "turn-1", "clientUserMessageId": "m2",
+		"input": []any{map[string]any{"type": "text", "text": "news"}}}}
+	if len(w) != 1 || !reflect.DeepEqual(decode[map[string]any](t, w[0].line), want) {
+		t.Fatalf("steer wrote %+v", w)
+	}
+	h.w.writes = w
+	h.deliver()
+	ups := h.agent(`{"id":"m2","result":{"turnId":"turn-1"}}`)
+	if got := steers(ups); len(got) != 1 || got[0].MessageID != "m2" || got[0].State != agent.SteerDelivered {
+		t.Fatalf("steer outcome %+v", got)
+	}
+
+	h.must(h.s.Steer(agent.TurnInput{MessageID: "m3", Text: "more"}))
+	h.w.writes = h.take()
+	h.deliver()
+	ups = h.agent(`{"id":"m3","error":{"code":-32600,"message":"turn moved on"}}`)
+	if got := steers(ups); len(got) != 1 || got[0].State != agent.SteerRefused {
+		t.Fatalf("refused steer outcome %+v", got)
+	}
+	if len(turnEnds(ups)) != 0 {
+		t.Fatal("a refused steer ended the turn")
+	}
+}
+
+func steers(ups []agent.Update) []agent.SteerUpdate {
+	var out []agent.SteerUpdate
+	for _, u := range ups {
+		if u.Steer != nil {
+			out = append(out, *u.Steer)
+		}
+	}
+	return out
 }
 
 // ---- requests ----

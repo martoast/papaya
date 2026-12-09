@@ -461,6 +461,10 @@ const (
 	SteerPending   = "pending"
 	SteerDelivered = "delivered"
 	SteerRequeued  = "requeued" // the turn ended first; it became the next run
+	// SteerRefused is an adapter's report that the agent turned the steer
+	// down (Codex's turn/steer can fail when its turn just moved on): the
+	// thread manager makes it the next run, as a requeued steer.
+	SteerRefused = "refused"
 )
 
 type UserMessage struct {

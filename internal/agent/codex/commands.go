@@ -126,8 +126,32 @@ func (s *session) StartTurn(in agent.TurnInput) error {
 	return s.request(in.MessageID, "turn/start", params)
 }
 
-func (s *session) Steer(agent.TurnInput) error {
-	return fmt.Errorf("codex: steering is not available yet")
+// Steer adds a message to the running turn (turn/steer), on the turn Codex
+// announced: expectedTurnId makes Codex refuse it if that turn has moved on
+// (the refusal comes back as agent.SteerRefused and the message becomes the
+// next turn).
+func (s *session) Steer(in agent.TurnInput) error {
+	if in.MessageID == "" || in.Text == "" {
+		return fmt.Errorf("codex: a steer needs an id and text")
+	}
+	if len(in.Attachments) > 0 {
+		return fmt.Errorf("codex: attachments are not available yet")
+	}
+	if !s.SteerReady() {
+		return fmt.Errorf("codex: no announced turn to add the message to yet")
+	}
+	return s.request(in.MessageID, "turn/steer", map[string]any{
+		"threadId":            s.native,
+		"expectedTurnId":      s.turnID,
+		"input":               []map[string]any{{"type": "text", "text": in.Text}},
+		"clientUserMessageId": in.MessageID,
+	})
+}
+
+// SteerReady implements agent.SteerReady: Codex has announced the open turn
+// and its id.
+func (s *session) SteerReady() bool {
+	return s.turnOpen && s.turnStarted && s.turnID != "" && s.native != "" && s.retired == ""
 }
 
 // Interrupt stops the open turn. It is refused until Codex has announced the
