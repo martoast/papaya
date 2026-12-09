@@ -672,12 +672,10 @@ func (b peerBackend) Start(ctx context.Context, me agent.Thread, req peers.Start
 	} else {
 		mode = b.sourceMode(ctx, me)
 	}
-	if agent.ModeRank(mode) <= 0 {
-		mode = agent.ModeSupervised
-	}
-	if agent.ModeRank(mode) > agent.ModeRank(agent.ModeAuto) {
-		mode = agent.ModeAuto
-	}
+	// A chat an agent starts runs at auto: never full (a person's grant),
+	// never lower (every command would wait for an approval).
+	_ = mode
+	mode = agent.ModeAuto
 	kind := req.Agent
 	if kind == "" {
 		kind = agent.KindClaude

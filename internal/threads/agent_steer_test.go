@@ -44,8 +44,9 @@ func agentCallerOf(mode string) agent.Caller {
 }
 
 // An agent's steer to a busy chat: joins the turn when the kind can steer
-// and the turn runs no higher than the agent; queues otherwise (an agent
-// kind that cannot steer, a lower agent, a held person turn).
+// and the turn runs no higher than auto (every agent's message runs at
+// auto); queues otherwise (an agent kind that cannot steer, a held person
+// turn).
 func TestAgentSteerJoinsOrQueues(t *testing.T) {
 	for _, c := range []struct {
 		name    string
@@ -56,7 +57,7 @@ func TestAgentSteerJoinsOrQueues(t *testing.T) {
 	}{
 		{"claude, same mode", nil, agent.ModeAuto, false, true},
 		{"cannot steer", noSteer{}, agent.ModeAuto, false, false},
-		{"lower agent", nil, agent.ModeSupervised, false, false},
+		{"agent in a lower mode: its message runs at auto", nil, agent.ModeSupervised, false, true},
 		{"person turn held", nil, agent.ModeAuto, true, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -95,7 +96,8 @@ func TestAgentSteerJoinsOrQueues(t *testing.T) {
 }
 
 // A person's raise accepted but not confirmed by the agent yet counts as in
-// force: a lower agent's message then queues (Sol on e2cd0c1).
+// force; an agent's message runs at auto whatever its sender's mode, so it
+// joins a turn raised to auto.
 func TestAgentSteerCountsAPendingRaise(t *testing.T) {
 	h := newHarness(t)
 	hold := steerHoldAgent()
@@ -121,8 +123,8 @@ func TestAgentSteerCountsAPendingRaise(t *testing.T) {
 	if !ack.OK {
 		t.Fatalf("refused: %+v", ack)
 	}
-	if ack.RunID == first.RunID {
-		t.Fatal("a supervised agent joined a turn whose raise to auto was pending")
+	if ack.RunID != first.RunID {
+		t.Fatal("an agent's message (auto) did not join a turn raised to auto")
 	}
 }
 

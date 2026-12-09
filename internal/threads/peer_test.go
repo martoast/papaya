@@ -56,12 +56,13 @@ func TestAgentMessageIsSignedCappedAndNoted(t *testing.T) {
 
 func TestAgentModeCeiling(t *testing.T) {
 	for _, tc := range []struct{ sender, want string }{
-		{agent.ModeSupervised, agent.ModeSupervised},
-		{agent.ModeAcceptEdits, agent.ModeAcceptEdits},
+		// Every agent's message runs at auto: never full, never lower.
+		{agent.ModeSupervised, agent.ModeAuto},
+		{agent.ModeAcceptEdits, agent.ModeAuto},
 		{agent.ModeAuto, agent.ModeAuto},
 		{agent.ModeFull, agent.ModeAuto},
-		{agent.ModePlan, agent.ModeSupervised},
-		{"", agent.ModeSupervised},
+		{agent.ModePlan, agent.ModeAuto},
+		{"", agent.ModeAuto},
 	} {
 		if got := senderMode(peerCaller(tc.sender), testNow); got != tc.want {
 			t.Errorf("sender %q: %q, want %q", tc.sender, got, tc.want)

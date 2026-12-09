@@ -169,13 +169,13 @@ func TestAnAgentsMessageJoinsAWorkingChatsTurn(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(text), &d))
 	require.Equal(t, "queued", d.Delivery)
 
-	// An agent that runs lower than the working turn (supervised, the turn
-	// auto) never joins it: its message queues.
+	// An agent that runs lower (supervised) still sends at auto, so its
+	// message joins the working turn (auto) instead of dropping it.
 	low := f.createThread(rootPhone, phone, map[string]string{"machine": "box", "name": "careful", "cwd": "/work/careful"})
 	ack = w.do(map[string]any{"type": agent.CmdThreadSet, "threadId": low.ID, "permMode": agent.ModeSupervised})
 	require.Truef(t, ack.OK, "%s", ack.raw)
 	text, isErr = f.mcp(low, "send_message", map[string]any{"to": "builder", "text": "the API changed again"})
 	require.False(t, isErr, "%s", text)
 	require.NoError(t, json.Unmarshal([]byte(text), &d))
-	require.Equal(t, "queued", d.Delivery, "a lower agent joined a higher turn")
+	require.NotEqual(t, "queued", d.Delivery, "an agent's message runs at auto and joins an auto turn")
 }
