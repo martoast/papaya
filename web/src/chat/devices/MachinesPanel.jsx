@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from 'preact/hooks'
 import { needsHttps, HTTPS_WORDS } from './api.js'
 import { ConfirmStep, EnrolForm, DeviceRow } from './DevicesPanel.jsx'
 import { buildMachineRows, osIcon, osLabel, selfSummary } from './machines.js'
+import { PushSection } from './PushSection.jsx'
 
 const when = (ms) => (ms ? new Date(ms).toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' }) : '')
 
@@ -277,6 +278,9 @@ export function MachinesPanel({
           </div>
         ) : null}
       </section>
+
+      {/* Phone notifications for this browser (Web Push) */}
+      <PushSection win={win} />
 
       {/* Unified list: every machine on the tailnet + enrolled approving devices */}
       <section class="dev-section" aria-labelledby="mach-list-title">

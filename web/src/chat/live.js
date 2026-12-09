@@ -743,7 +743,23 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
   /** The threads to offer under + now. */
   const threads = () => recentThreads(page.store.selectShell().threads)
 
-  return { socket, store: page.store, connection: page.connection, voice, openThread, newThread, threads, adoptTerminal, clearCache: () => threadCache.clearAll() }
+  // A chat named by address (?thread=<id>: a tapped notification), opened
+  // once the hub's list has arrived, after the restore above. One that is
+  // not in the list (deleted, or not this person's) opens nothing.
+  const openThreadId = (id) => {
+    if (!id) return
+    const go = () => {
+      const t = threadById(id)
+      if (t && !deleting(t)) openThread(t)
+    }
+    if (page.store.selectShell().seq !== null) return go()
+    const off = page.store.subscribeShell(() => {
+      if (page.store.selectShell().seq === null) return
+      off()
+      go()
+    })
+  }
+  return { socket, store: page.store, connection: page.connection, voice, openThread, openThreadId, newThread, threads, adoptTerminal, clearCache: () => threadCache.clearAll() }
   } catch (err) {
     page?.connection?.dispose?.()
     socket.close()

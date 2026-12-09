@@ -1255,6 +1255,18 @@ async function initChat() {
     throw err
   }
 }
+// A tapped notification opens Papaya at /?thread=<id> (public/sw.js). The
+// address goes back to / at once, so the launch below takes its usual fast
+// path and a reload does not reopen the chat; the chat opens once chat is up.
+const launchThread = (() => {
+  const params = new URLSearchParams(location.search)
+  const id = params.get('thread')
+  if (!id) return ''
+  params.delete('thread')
+  const rest = params.toString()
+  history.replaceState(history.state, '', location.pathname + (rest ? `?${rest}` : '') + location.hash)
+  return id
+})()
 const fixtureMode = __PAPAYA_CHAT_FIXTURES__ && new URLSearchParams(location.search).has('chat-fixture') // eslint-disable-line no-undef
 // The top bar's controls, with chat on: the same buttons do the work (they
 // stay in the page, hidden with the bar); these lists offer them elsewhere.
@@ -1317,11 +1329,30 @@ if (__PAPAYA_CHAT_FIXTURES__ && new URLSearchParams(location.search).has('chat-f
 initVoice()
 initRole()
 
-// The worker only supplies an offline fallback page (see public/sw.js). It is
-// registered last and never awaited: the app must behave identically whether or
-// not it installs, and a browser that refuses it loses nothing but the
-// explanation on a cold load with the tailnet down.
+// The worker supplies an offline fallback page and shows phone notifications
+// (see public/sw.js). It is registered last and never awaited: the app must
+// behave identically whether or not it installs, and a browser that refuses
+// it loses the explanation on a cold load with the tailnet down, and the
+// notifications.
+// A tap on a notification with this page open is sent here
+// ({type: 'papaya:open', url}) and the chat opens in place.
+const openThreadAt = (url) => {
+  let id = ''
+  try {
+    const u = new URL(url, location.href)
+    if (u.origin === location.origin) id = u.searchParams.get('thread') ?? ''
+  } catch {
+    // not an address: nothing to open
+  }
+  if (id) chatReady.then((chat) => chat?.live?.openThreadId?.(id))
+}
+if (launchThread) chatReady.then((chat) => chat?.live?.openThreadId?.(launchThread))
 if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.addEventListener('message', (e) => {
+    if (e.data?.type === 'papaya:open' && typeof e.data.url === 'string') openThreadAt(e.data.url)
+  })
+  // Messages sent before the page finished loading are delivered now too.
+  navigator.serviceWorker.startMessages?.()
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('/sw.js').catch(() => {
       // Not supported, or blocked by policy. Nothing else depends on it.
