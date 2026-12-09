@@ -241,6 +241,9 @@ func applyPatch(t agent.Thread, p store.ThreadPatch) agent.Thread {
 	set(&t.SwitchAccount, p.SwitchAccount)
 	set(&t.SwitchModel, p.SwitchModel)
 	set(&t.SwitchEffort, p.SwitchEffort)
+	if p.Background != nil {
+		t.Background = agent.BackgroundList(*p.Background)
+	}
 	set(&t.NativeOpened, p.NativeOpened)
 	if p.Status != nil {
 		t.Status = agent.ThreadStatus(*p.Status)

@@ -1726,6 +1726,9 @@ func applyThreadPatch(t *agent.Thread, p ThreadPatch) {
 	if p.SwitchModel != nil {
 		t.SwitchModel = *p.SwitchModel
 	}
+	if p.Background != nil {
+		t.Background = agent.BackgroundList(*p.Background)
+	}
 	if p.SwitchEffort != nil {
 		t.SwitchEffort = *p.SwitchEffort
 	}
