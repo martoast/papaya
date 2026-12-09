@@ -1,4 +1,5 @@
-// A service worker with exactly one job: explain why the page will not load.
+// A service worker with two jobs: explain why the page will not load, and
+// show phone notifications (at the end of this file).
 //
 // papaya lives on a tailnet address. With Tailscale switched off there is no
 // route to it at all, so the browser never reaches the server and shows its own
@@ -83,4 +84,60 @@ function syntheticFallback() {
       '<p>This terminal is only reachable over your tailnet. Turn on Tailscale, then reload.</p>',
     { status: 503, headers: { 'Content-Type': 'text/html; charset=utf-8' } },
   )
+}
+
+// Phone notifications (Web Push). The hub posts an encrypted message to the
+// browser's push service; the browser wakes this worker with it, already
+// decrypted: JSON {title, body, url, tag} (internal/httpapi/chat_push.go).
+// Every push shows a notification: browsers (Safari on iPhone above all)
+// revoke the subscription of a worker that receives pushes silently.
+self.addEventListener('push', (e) => {
+  let d = {}
+  try {
+    d = e.data ? e.data.json() : {}
+  } catch {
+    d = { body: e.data ? e.data.text() : '' }
+  }
+  const tag = typeof d.tag === 'string' && d.tag ? d.tag : undefined
+  e.waitUntil(
+    self.registration.showNotification(typeof d.title === 'string' && d.title ? d.title : 'Papaya', {
+      body: typeof d.body === 'string' ? d.body : '',
+      icon: '/icon-192.png',
+      badge: '/icon-192.png',
+      tag,
+      // A repeat with the same tag replaces the one shown and still alerts.
+      renotify: !!tag,
+      data: { url: samePath(d.url) },
+    }),
+  )
+})
+
+// A tap opens what the notification is about. An open Papaya window is
+// brought forward and told where to go (the page opens the chat in place,
+// without a reload: src/main.js listens for papaya:open); with none open, a
+// new one opens at that address.
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close()
+  const url = new URL(samePath(e.notification.data && e.notification.data.url), self.location.origin).href
+  e.waitUntil(openOrFocus(url))
+})
+
+async function openOrFocus(url) {
+  const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
+  const win = wins.find((c) => new URL(c.url).origin === self.location.origin)
+  if (win) {
+    try {
+      await win.focus()
+    } catch {
+      // Focus can be refused; the message still arrives.
+    }
+    win.postMessage({ type: 'papaya:open', url })
+    return
+  }
+  if (self.clients.openWindow) await self.clients.openWindow(url)
+}
+
+// Only a path on this origin is ever opened, whatever a message says.
+function samePath(u) {
+  return typeof u === 'string' && u.startsWith('/') && !u.startsWith('//') && !u.includes('\\') ? u : '/'
 }

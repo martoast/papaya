@@ -47,6 +47,7 @@ import (
 	geminivault "github.com/martoast/papaya/internal/vault/gemini"
 	"github.com/martoast/papaya/internal/version"
 	"github.com/martoast/papaya/internal/voice"
+	"github.com/martoast/papaya/internal/webpush"
 )
 
 // Dialer opens the SSH connections of chat work, each checked by the
@@ -506,6 +507,14 @@ func Open(o Options) (*Chat, error) {
 	}
 
 	co := chatOptions(o, filepath.Join(root, "chat"), st, m, rc)
+	// Phone notifications sign with the hub's VAPID key, made once and kept
+	// beside the store: every subscription is bound to it. Without it chat
+	// still runs, only without notifications.
+	if push, err := webpush.Open(filepath.Join(root, "chat", "vapid.pem")); err != nil {
+		log.Printf("chat: phone notifications off: %v", err)
+	} else {
+		co.Push = push
+	}
 	co.ProviderAccounts = acct
 	co.ScanSessions = rc.ScanSessions
 	co.ReadSession = rc.ReadSession

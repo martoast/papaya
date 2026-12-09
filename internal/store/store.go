@@ -317,6 +317,20 @@ type AuditFilter struct {
 	Limit    int
 }
 
+// PushSubscription is one browser that takes Web Push notifications for a
+// person (internal/webpush). The endpoint is the browser's own address on
+// its push service, so it is unique: one browser belongs to one login, the
+// last to subscribe it.
+type PushSubscription struct {
+	Login    string
+	Endpoint string
+	P256dh   string
+	Auth     string
+	// Label says which browser it is ("Safari on iPhone"), for the person.
+	Label     string
+	CreatedAt int64
+}
+
 // Store is the persistence contract used by internal/threads and internal/mcp.
 // All methods are safe for concurrent use.
 type Store interface {
@@ -445,6 +459,17 @@ type Store interface {
 	GetMedia(ctx context.Context, id string) (agent.MediaFile, error)
 	// ListMediaPaths returns the stored file names of every media record.
 	ListMediaPaths(ctx context.Context) (map[string]bool, error)
+
+	// --- Push subscriptions (internal/webpush) ---
+	// PutPushSubscription stores p, replacing the row with its endpoint
+	// (whoever's it was) but keeping that row's CreatedAt when the login is
+	// the same.
+	PutPushSubscription(ctx context.Context, p PushSubscription) error
+	// ListPushSubscriptions returns login's subscriptions, oldest first.
+	ListPushSubscriptions(ctx context.Context, login string) ([]PushSubscription, error)
+	// DeletePushSubscription removes login's subscription at endpoint; one
+	// that is not there, or is another login's, is no error and stays.
+	DeletePushSubscription(ctx context.Context, login, endpoint string) error
 
 	// --- Attachments ---
 	CreateAttachment(ctx context.Context, a agent.Attachment) error

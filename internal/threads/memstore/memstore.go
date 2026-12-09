@@ -48,6 +48,7 @@ type Store struct {
 	claims           map[claimKey]string // machine account -> owner
 	attachments      map[string]agent.Attachment
 	media            map[string]agent.MediaFile
+	push             map[string]store.PushSubscription // by endpoint
 	messages         map[string]agent.AgentMessage
 	reads            map[string]map[string]int64 // user -> thread -> last read seq
 	// pruned is, per thread, the highest event sequence PruneEventsBefore has
@@ -1241,6 +1242,46 @@ func (s *Store) ListMediaPaths(_ context.Context) (map[string]bool, error) {
 		}
 	}
 	return out, nil
+}
+
+// PutPushSubscription implements store.Store.
+func (s *Store) PutPushSubscription(_ context.Context, p store.PushSubscription) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.push == nil {
+		s.push = map[string]store.PushSubscription{}
+	}
+	if old, ok := s.push[p.Endpoint]; ok && old.Login == p.Login {
+		p.CreatedAt = old.CreatedAt
+	}
+	s.push[p.Endpoint] = p
+	return nil
+}
+
+// ListPushSubscriptions implements store.Store.
+func (s *Store) ListPushSubscriptions(_ context.Context, login string) ([]store.PushSubscription, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []store.PushSubscription
+	for _, p := range s.push {
+		if p.Login == login {
+			out = append(out, p)
+		}
+	}
+	slices.SortFunc(out, func(a, b store.PushSubscription) int {
+		return cmp.Or(cmp.Compare(a.CreatedAt, b.CreatedAt), strings.Compare(a.Endpoint, b.Endpoint))
+	})
+	return out, nil
+}
+
+// DeletePushSubscription implements store.Store.
+func (s *Store) DeletePushSubscription(_ context.Context, login, endpoint string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if p, ok := s.push[endpoint]; ok && p.Login == login {
+		delete(s.push, endpoint)
+	}
+	return nil
 }
 
 func (s *Store) CreateAttachment(_ context.Context, a agent.Attachment) error {
