@@ -54,6 +54,18 @@ var errSwitchHeld = errors.New("threads: the run waits for the switch of agent")
 
 func switchPending(t agent.Thread) bool { return t.SwitchAgent != "" }
 
+// modeRefusal is why agent kind (adapter ad) cannot run a thread in mode,
+// or "" when it can.
+func modeRefusal(ad agent.Adapter, kind, mode string) string {
+	switch {
+	case mode == agent.ModePlan && !ad.Capabilities().Plans:
+		return fmt.Sprintf("plan mode is not available for %s chats; choose another permission mode first.", kind)
+	case mode == agent.ModeFull && !ad.Capabilities().LiveModeSwitch:
+		return fmt.Sprintf("full access is not available for %s chats yet; lower the permission mode first.", kind)
+	}
+	return ""
+}
+
 // decideSwitch handles the agent and account of a thread.set. It reports
 // whether the command is answered (refused) and whether a switch was chosen;
 // on a switch, the model and effort of the command are the new agent's and
@@ -80,12 +92,15 @@ func (a *actor) decideSwitch(c cmdMsg, b *batch) (ack agent.Ack, answered, chose
 	if !ok {
 		return nack(cmd, CodeInvalid, fmt.Sprintf("there is no %q agent on this hub", kind)), true, false
 	}
-	if b.t.PermMode == agent.ModePlan && !ad.Capabilities().Plans {
-		// Its launch would refuse the mode (Sol on f05ee6d).
-		return nack(cmd, CodeInvalid, fmt.Sprintf("plan mode is not available for %s chats; choose another permission mode first", kind)), true, false
+	// The mode the thread will have, this command's own included (it is
+	// applied after the agent's choice): its launch would refuse a mode the
+	// new agent cannot run (Sol on f05ee6d).
+	mode := b.t.PermMode
+	if cmd.PermMode != nil {
+		mode = *cmd.PermMode
 	}
-	if b.t.PermMode == agent.ModeFull && !ad.Capabilities().LiveModeSwitch {
-		return nack(cmd, CodeInvalid, fmt.Sprintf("full access is not available for %s chats yet; lower the permission mode first", kind)), true, false
+	if msg := modeRefusal(ad, kind, mode); msg != "" {
+		return nack(cmd, CodeInvalid, msg), true, false
 	}
 	if check := a.m.cfg.SwitchCheck; check != nil {
 		if msg := check(a.ctx, c.caller, b.t, kind, account); msg != "" {
@@ -130,12 +145,20 @@ func (a *actor) syncSwitch() {
 	}
 	kind, account := b.t.SwitchAgent, b.t.SwitchAccount
 	ad, ok := a.m.cfg.Adapters[kind]
-	if !ok {
-		// The agent went away from the hub since it was chosen: the choice
-		// is dropped and the held runs go to the thread's own agent.
+	why := ""
+	switch {
+	case !ok:
+		why = fmt.Sprintf("The %s agent is no longer on this hub; the chat stays with %s.", kind, b.t.Agent)
+	case modeRefusal(ad, kind, b.t.PermMode) != "":
+		// The mode changed since the switch was chosen (Sol on 8ff6f8f):
+		// the new agent could not be launched in it.
+		why = fmt.Sprintf("The switch to %s was not made: %s The chat stays with %s.", kind, modeRefusal(ad, kind, b.t.PermMode), b.t.Agent)
+	}
+	if why != "" {
+		// The choice is dropped and the held runs go to the thread's own
+		// agent.
 		b.t.SwitchAgent, b.t.SwitchAccount, b.t.SwitchModel, b.t.SwitchEffort = "", "", "", ""
-		b.putItem(b.notice(noticeID(a.id, "switch", a.m.cfg.NewID("n")), b.managerPos(), "warn",
-			fmt.Sprintf("The %s agent is no longer on this hub; the chat stays with %s.", kind, b.t.Agent)))
+		b.putItem(b.notice(noticeID(a.id, "switch", a.m.cfg.NewID("n")), b.managerPos(), "warn", why))
 		if err := b.startNextQueued(); err != nil {
 			a.fail(err)
 			return

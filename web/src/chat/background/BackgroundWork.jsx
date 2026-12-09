@@ -2,7 +2,7 @@
 // background (T3 Code's "Now" line): one summary with a running clock; open
 // it for each task, its command and, for a subagent, its latest step.
 
-import { useEffect, useReducer, useState } from 'preact/hooks'
+import { useEffect, useReducer, useRef, useState } from 'preact/hooks'
 import { backgroundOf, backgroundSummary, since, taskLabel, taskVerb } from './background.js'
 
 /** How long a stop the hub accepted may take before the button comes back. */
@@ -46,8 +46,13 @@ export function BackgroundWork({ thread, socket = null }) {
   // taskId -> 'stopping' | an error's words; a task leaves the list when the
   // agent reports it ended.
   const [stops, setStops] = useState({})
+  // Each press is an attempt; a late answer to an earlier one (the same task
+  // id reused) changes nothing.
+  const attempts = useRef({})
   const stop = (id) => {
     if (!socket || stops[id] === 'stopping') return
+    const n = (attempts.current[id] = (attempts.current[id] || 0) + 1)
+    const mine = () => attempts.current[id] === n
     setStops((s) => ({ ...s, [id]: 'stopping' }))
     socket
       .send({ type: 'task.stop', threadId: thread.id, taskId: id })
@@ -55,16 +60,19 @@ export function BackgroundWork({ thread, socket = null }) {
         // Accepted: the task leaves the list when the agent reports it
         // ended. One the agent (or the hub's check) turned down stays: after
         // a while the button comes back, to try again (Sol on f05ee6d).
-        setTimeout(() => setStops((s) => (s[id] === 'stopping' ? { ...s, [id]: 'It has not stopped yet. Try again.' } : s)), STOP_WAIT_MS)
+        setTimeout(() => {
+          if (mine()) setStops((s) => (s[id] === 'stopping' ? { ...s, [id]: 'It has not stopped yet. Try again.' } : s))
+        }, STOP_WAIT_MS)
       })
       .catch((err) => {
-        setStops((s) => ({ ...s, [id]: `Could not stop: ${err?.ack?.error || err?.message || err?.code || 'unknown'}` }))
+        if (mine()) setStops((s) => ({ ...s, [id]: `Could not stop: ${err?.ack?.error || err?.message || err?.code || 'unknown'}` }))
       })
   }
   // A task that left the list takes its pending stop with it.
   const ids = tasks.map((t) => t.id).join(' ')
   useEffect(() => {
     const listed = new Set(ids.split(' '))
+    for (const id of Object.keys(attempts.current)) if (!listed.has(id)) delete attempts.current[id]
     setStops((s) => (Object.keys(s).some((id) => !listed.has(id)) ? Object.fromEntries(Object.entries(s).filter(([id]) => listed.has(id))) : s))
   }, [ids])
   useTick(1000, tasks.length > 0)

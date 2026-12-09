@@ -504,6 +504,43 @@ func TestSwitchRefusesAModeTheDestinationCannotRun(t *testing.T) {
 	}
 }
 
+// A switch chosen in auto, then the thread put in plan mode before the
+// switch takes effect: at the next message the switch is dropped with a
+// notice, and the message runs on the thread's own agent. One thread.set
+// choosing Codex and plan mode together is refused (Sol on 8ff6f8f).
+func TestDeferredSwitchRecheckedAtTheNextMessage(t *testing.T) {
+	h := newHarness(t)
+	h.adapters = map[string]agent.Adapter{agent.KindClaude: claude.Adapter{}, agent.KindCodex: codex.Adapter{}}
+	h.m.Close()
+	h.m = h.newManager()
+	th := h.create(echoAgent())
+	auto, plan := agent.ModeAuto, agent.ModePlan
+	h.mustDo(alice, agent.ClientCommand{Type: agent.CmdThreadSet, ThreadID: th.ID, PermMode: &auto})
+	codexKind := agent.KindCodex
+	if ack := h.do(alice, agent.ClientCommand{Type: agent.CmdThreadSet, ThreadID: th.ID, Agent: &codexKind, PermMode: &plan}); ack.OK {
+		t.Fatalf("Codex and plan mode together: %+v", ack)
+	}
+	if ack := chooseAgent(h, th.ID, agent.KindCodex, ""); !ack.OK {
+		t.Fatalf("the switch in auto: %+v", ack)
+	}
+	h.mustDo(alice, agent.ClientCommand{Type: agent.CmdThreadSet, ThreadID: th.ID, PermMode: &plan})
+	a := h.send(th.ID, "hello")
+	waitFor(t, "the message ran", func() bool {
+		r, err := h.st.GetRun(bg, a.RunID)
+		return err == nil && r.Status == agent.RunCompleted
+	})
+	got := h.thread(th.ID)
+	if got.Agent != agent.KindClaude || got.SwitchAgent != "" {
+		t.Fatalf("the unlaunchable switch was applied: agent %q, pending %q", got.Agent, got.SwitchAgent)
+	}
+	if r, _ := h.st.GetRun(bg, a.RunID); r.Agent != agent.KindClaude {
+		t.Fatalf("the message ran on %q", r.Agent)
+	}
+	if !hasNotice(h, th.ID, "was not made") {
+		t.Fatal("no notice says the switch was not made")
+	}
+}
+
 // The Conductor runs on any agent the person picks (Alex, 2026-12-08): it
 // can be created on another agent and switched to one. (Only on Claude is it
 // started with no tools of its own; claude.conductorArgs.)
