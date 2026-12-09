@@ -88,6 +88,10 @@ type Options struct {
 	// (config.Config.ChatLinkedTerminal; httpapi.ChatOptions.LinkedTerminal):
 	// for testing only, not for production until accepted.
 	LinkedTerminal bool
+	// EnrolledApprovals keeps the old rule that only an enrolled device
+	// with a person session may approve (httpapi.ChatOptions). Off in the
+	// product; the end-to-end tests of that rule turn it on.
+	EnrolledApprovals bool
 	// DeleteThread is PAPAYA_CHAT_DELETE (config.Config.ChatDelete;
 	// httpapi.ChatOptions.DeleteThread): when set, it overrides the hub's
 	// switch for deleting chats either way.
@@ -717,6 +721,8 @@ func chatOptions(o Options, chatDir string, st store.Store, m *threads.Manager, 
 		DeleteThread:   o.DeleteThread,
 		AttachmentsOn:  o.AttachmentsOn,
 		Voice:          o.Voice,
+
+		EnrolledApprovals: o.EnrolledApprovals,
 	}
 	if o.Targets != nil {
 		co.Targets = o.Targets

@@ -233,6 +233,12 @@ type ChatOptions struct {
 	// answer approvals. Nil uses the system clock; a test passes ticks it
 	// sends itself.
 	NewCapsTicker func(d time.Duration) Ticker
+	// EnrolledApprovals turns on the old rule that only an enrolled device
+	// with a live person session ("Confirm it is you"), on a machine that
+	// runs no agents, may approve. Off (the default, Alex 2026-12-08): any
+	// device the person signs in from may approve; only an install-wide
+	// pause (a machine not verified) stops approvals, and agents never may.
+	EnrolledApprovals bool
 	// SessionTTL is how long a person session lasts. Zero means 12 hours.
 	SessionTTL time.Duration
 	// SocketQueueFrames and SocketQueueBytes bound what waits to be written to

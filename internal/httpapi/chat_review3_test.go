@@ -626,7 +626,7 @@ func TestAFailedReconciliationKeepsTheClaimForTheRetry(t *testing.T) {
 	require.NoError(t, httpapi.JournalClaim(f.chat, "node:nBox", "node:nBox", "uid-dev", root))
 
 	// The restart: a new Chat over the same store and state directory.
-	restarted := httpapi.NewChat(httpapi.ChatOptions{Store: f.db, Manager: f.mgr, Now: f.clock.Now, StateDir: f.stateDir})
+	restarted := httpapi.NewChat(httpapi.ChatOptions{Store: f.db, Manager: f.mgr, Now: f.clock.Now, StateDir: f.stateDir, EnrolledApprovals: true})
 	t.Cleanup(func() { restarted.Close() })
 	f.db.failNextList(errors.New("fake: database busy"))
 	_, err := restarted.CheckClaims(t.Context())

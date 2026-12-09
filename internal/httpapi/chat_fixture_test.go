@@ -168,6 +168,10 @@ type fixOpts struct {
 	// linkedTerminal turns on the terminal opened for a chat (off in this
 	// release: ChatOptions.LinkedTerminal).
 	linkedTerminal bool
+	// anyDevice runs the default approval rule: any device of the person
+	// may approve (ChatOptions.EnrolledApprovals off). The fixture keeps the
+	// enrolled-device rule otherwise, which most of these tests exercise.
+	anyDevice bool
 	// The deletion switch: by default the fixture turns deletion on
 	// (ChatOptions.DeleteThread), since most deletion tests exercise it.
 	// deleteOff turns it off; deleteDefault passes no override, so the
@@ -552,12 +556,13 @@ func (f *chatFix) start() {
 	chatOpts := httpapi.ChatOptions{
 		Store: f.db, Manager: f.mgr, Threads: svc, Now: f.clock.Now, Identify: f.ident, Accounts: accounts,
 		Targets: f.targets, Terminals: f.terminals, StateDir: f.stateDir, SocketWriteTimeout: o.writeTimeout, Prepare: o.prepare,
-		LinkedTerminal:   o.linkedTerminal,
-		DeleteThread:     deleteSwitch(o),
-		ProviderAccounts: o.providerAccounts,
-		Voice:            o.voice,
-		Usage:            o.usage,
-		NewVerifyTicker:  func(time.Duration) httpapi.Ticker { return manualTicker{f.verifyTicks} },
+		LinkedTerminal:    o.linkedTerminal,
+		EnrolledApprovals: !o.anyDevice,
+		DeleteThread:      deleteSwitch(o),
+		ProviderAccounts:  o.providerAccounts,
+		Voice:             o.voice,
+		Usage:             o.usage,
+		NewVerifyTicker:   func(time.Duration) httpapi.Ticker { return manualTicker{f.verifyTicks} },
 		RetryAfter: func(d time.Duration) (<-chan time.Time, func()) {
 			select {
 			case f.retryAsked <- d:

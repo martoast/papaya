@@ -327,3 +327,27 @@ func TestFullAccessNeedsAnApprover(t *testing.T) {
 	th := f.createThread(rootPhone, phone, spec)
 	require.Equal(t, agent.ModeFull, th.PermMode)
 }
+
+// TestAnyDeviceMayApproveByDefault: with the enrolled-device rule off (the
+// default), the person approves from any device they sign in from, with no
+// enrolment and no session, a machine that runs agents included; the hello
+// says "here". A caller with no node id still may not.
+func TestAnyDeviceMayApproveByDefault(t *testing.T) {
+	f := newChatFix(t, fixOpts{script: askingAgent(), anyDevice: true})
+	f.ident.set("box", rootBox.node)
+
+	th := f.createThread(alicePhone, "", map[string]string{"machine": "box"})
+	owner := f.dial(alicePhone, dialOpts{})
+	req := owner.pendingRequest(th.ID)
+
+	ack := f.respondAllow(ident{root, "", ""}, "", req)
+	require.Falsef(t, ack.OK, "no node id: %s", ack.raw)
+
+	for _, id := range []ident{rootBox, rootDesk} {
+		ws := f.dial(id, dialOpts{})
+		require.Equalf(t, agent.ApprovalHere, ws.hello.Capabilities.Approval, "%s", id.name)
+	}
+	ack = f.respondAllow(rootBox, "", req)
+	require.Truef(t, ack.OK, "a machine that runs agents, never enrolled: %s", ack.raw)
+	require.Equal(t, 1, countOf(f.outboxKinds(th.ID), "respond"))
+}

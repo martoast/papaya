@@ -317,7 +317,9 @@ func (h *hubEnv) start() {
 		NewID:          h.ids.next,
 		IdleCloseAfter: h.idleClose,
 		AttachmentsOn:  true,
-		Now:            func() time.Time { return time.Now().Add(time.Duration(h.skew.Load())) },
+		// These tests exercise the enrolled-device rule (mint, revoke).
+		EnrolledApprovals: true,
+		Now:               func() time.Time { return time.Now().Add(time.Duration(h.skew.Load())) },
 		// The readiness probe at creation looks for the agent the fake
 		// adapter starts.
 		AgentExecutable: h.adapter.bin,

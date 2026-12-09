@@ -234,6 +234,24 @@ func (s *Server) buildAuthority(ctx context.Context, f connFacts, token []byte) 
 	}
 	c := agent.Caller{Login: f.login, Admin: !f.member, Node: f.node, NodeRole: agent.NodeWorker, Policy: policy}
 	paused, worker := s.machineStanding(ctx, f, false)
+	if !s.chat.opts.EnrolledApprovals {
+		// Any device the person signs in from may approve: no enrolment,
+		// no "Confirm it is you", and a machine that runs agents is no
+		// exception. Agents never get here: their callers are built with
+		// AgentOf set (chat_peers.go), which MayApprove refuses.
+		if !paused && f.node != "" {
+			c.NodeRole = agent.NodePerson
+			c.SessionExpiresAt = anyDeviceSession
+		}
+		a := authority{caller: c, sc: sc, approval: agent.ApprovalOtherDevice}
+		switch {
+		case c.MayApprove(s.chat.now().UnixMilli()):
+			a.approval = agent.ApprovalHere
+		case paused:
+			a.approval = agent.ApprovalPaused
+		}
+		return a, nil
+	}
 	_, enrolled := s.deviceOf(f.node)
 	if enrolled && !paused && !worker {
 		c.NodeRole = agent.NodePerson
@@ -260,6 +278,11 @@ func (s *Server) buildAuthority(ctx context.Context, f connFacts, token []byte) 
 	}
 	return a, nil
 }
+
+// anyDeviceSession is the session end of a person on any device when
+// approvals are not tied to enrolment: never (far enough that adding to it
+// or taking one off cannot overflow).
+const anyDeviceSession = int64(1) << 62
 
 // deviceOf is the enrolled device with node id node, if any.
 func (s *Server) deviceOf(node string) (setup.Device, bool) {

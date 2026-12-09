@@ -174,6 +174,16 @@ func (s *Server) acceptRefusal(r *http.Request, fresh []setup.MachineID) (code, 
 	if st == nil || !ok || f.member || f.node == "" {
 		return refusalForbidden, "forbidden"
 	}
+	if !s.chat.opts.EnrolledApprovals {
+		// Any device of an admin may accept, except one of the machines
+		// being accepted.
+		for _, n := range fresh {
+			if n.NodeID == f.node {
+				return refusalWorker, errAcceptSelf
+			}
+		}
+		return "", ""
+	}
 	if st.BootstrapConsumed() {
 		if _, enrolled := st.Device(f.node); !enrolled {
 			return refusalNeedsSession, errNeedsPersonDevice
