@@ -34,10 +34,22 @@ const ICON = {
   ),
 }
 
-/** @param {{thread: object}} props */
-export function BackgroundWork({ thread }) {
+/**
+ * @param {{thread: object, socket?: {send: (cmd: object) => Promise<unknown>}}} props
+ */
+export function BackgroundWork({ thread, socket = null }) {
   const tasks = backgroundOf(thread)
   const [open, setOpen] = useState(false)
+  // taskId -> 'stopping' | an error's words; a task leaves the list when the
+  // agent reports it ended.
+  const [stops, setStops] = useState({})
+  const stop = (id) => {
+    if (!socket || stops[id] === 'stopping') return
+    setStops((s) => ({ ...s, [id]: 'stopping' }))
+    socket.send({ type: 'task.stop', threadId: thread.id, taskId: id }).catch((err) => {
+      setStops((s) => ({ ...s, [id]: `Could not stop: ${err?.ack?.error || err?.message || err?.code || 'unknown'}` }))
+    })
+  }
   useTick(1000, tasks.length > 0)
   if (!tasks.length) return null
   const now = Date.now()
@@ -64,7 +76,23 @@ export function BackgroundWork({ thread }) {
                 <span class="chat-bg-verb">{taskVerb(t)}</span>
                 <span class="chat-bg-task-label">{taskLabel(t)}</span>
                 <span class="chat-bg-time">{since(t.startedAt, now)}</span>
+                {socket ? (
+                  <button
+                    type="button"
+                    class="chat-bg-stop"
+                    disabled={stops[t.id] === 'stopping'}
+                    aria-label={`Stop ${taskLabel(t)}`}
+                    onClick={() => stop(t.id)}
+                  >
+                    {stops[t.id] === 'stopping' ? 'Stopping…' : 'Stop'}
+                  </button>
+                ) : null}
               </span>
+              {stops[t.id] && stops[t.id] !== 'stopping' ? (
+                <span class="chat-bg-error" role="alert">
+                  {stops[t.id]}
+                </span>
+              ) : null}
               {t.command && t.command !== taskLabel(t) ? <code class="chat-bg-cmd">{t.command}</code> : null}
               {t.kind === 'subagent' && (t.progress || t.toolUses) ? (
                 <span class="chat-bg-progress">

@@ -17,8 +17,11 @@ const (
 	CmdThreadUnsubscribe = "thread.unsubscribe"
 	CmdMessageSend       = "message.send"
 	CmdRunInterrupt      = "run.interrupt"
-	CmdRequestRespond    = "request.respond"
-	CmdThreadSet         = "thread.set"
+	// CmdTaskStop stops one background task of the agent (TaskID: a
+	// Thread.Background entry's id).
+	CmdTaskStop       = "task.stop"
+	CmdRequestRespond = "request.respond"
+	CmdThreadSet      = "thread.set"
 	// CmdThreadSettle puts a thread away (agent.Thread.SettledAt), and
 	// CmdThreadUnsettle brings it back. Only a thread with nothing working,
 	// queued or waiting is settled; its idle agent is closed at once. A
@@ -63,6 +66,9 @@ type ClientCommand struct {
 	// run.interrupt
 	Force bool `json:"force,omitempty"`
 
+	// task.stop
+	TaskID string `json:"taskId,omitempty"`
+
 	// request.respond
 	RequestID string            `json:"requestId,omitempty"`
 	Decision  string            `json:"decision,omitempty"`
@@ -104,7 +110,7 @@ const (
 // Mutates reports whether the command changes state and so needs a ClientID.
 func (c ClientCommand) Mutates() bool {
 	switch c.Type {
-	case CmdMessageSend, CmdRunInterrupt, CmdRequestRespond, CmdThreadSet, CmdQueueEdit, CmdThreadSettle, CmdThreadUnsettle:
+	case CmdMessageSend, CmdRunInterrupt, CmdTaskStop, CmdRequestRespond, CmdThreadSet, CmdQueueEdit, CmdThreadSettle, CmdThreadUnsettle:
 		return true
 	}
 	return false
@@ -209,6 +215,11 @@ func (c ClientCommand) Validate() error {
 		}
 		return nil
 	case CmdRunInterrupt:
+		return needThread()
+	case CmdTaskStop:
+		if c.TaskID == "" || len(c.TaskID) > 200 {
+			return invalid("task.stop needs a taskId")
+		}
 		return needThread()
 	case CmdRequestRespond:
 		if c.RequestID == "" {

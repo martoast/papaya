@@ -2760,3 +2760,29 @@ body[data-nav='side'][data-main='chat'] #dock:has(#keypad[data-chat='true']) {
   color: var(--nav-muted);
   font-weight: 500;
 }
+.chat-bg-stop {
+  flex: none;
+  min-height: 24px;
+  padding: 0 0.55rem;
+  border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--chat-text, #f2f2f7);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.chat-bg-stop:hover:not(:disabled),
+.chat-bg-stop:focus-visible {
+  border-color: var(--color-state-err, #f85149);
+  color: var(--color-state-err, #f85149);
+  outline: none;
+}
+.chat-bg-stop:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.chat-bg-error {
+  margin-left: 1.3rem;
+  color: var(--color-state-err, #f85149);
+}

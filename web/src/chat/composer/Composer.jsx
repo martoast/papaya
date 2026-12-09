@@ -862,8 +862,6 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
   const modePicker = modePickerWas.current
   const availModels = thread?.models?.length ? thread.models : (caps?.models ?? [])
   const machineName = thread?.machineName || ''
-  // The Conductor runs on Claude only (the hub refuses another agent): only
-  // Claude accounts are offered for it.
   const instances = conductorInstances(thread, providerInstances({
     providers: caps?.providers ?? null,
     accounts,

@@ -487,9 +487,6 @@ func (m *Manager) CreateThread(ctx context.Context, caller agent.Caller, spec Th
 	if !ok {
 		return agent.Thread{}, fmt.Errorf("%w: no adapter for agent %q", ErrInvalid, spec.Agent)
 	}
-	if spec.Conductor && spec.Agent != agent.KindClaude {
-		return agent.Thread{}, fmt.Errorf("%w: %s", ErrInvalid, msgConductorClaude)
-	}
 	if spec.Machine == "" || spec.Cwd == "" {
 		return agent.Thread{}, fmt.Errorf("%w: a thread needs a machine and a folder", ErrInvalid)
 	}
@@ -585,7 +582,7 @@ func (m *Manager) Do(ctx context.Context, caller agent.Caller, cmd agent.ClientC
 		return nack(cmd, CodeInvalid, err.Error())
 	}
 	switch cmd.Type {
-	case agent.CmdMessageSend, agent.CmdRunInterrupt, agent.CmdRequestRespond, agent.CmdThreadSet,
+	case agent.CmdMessageSend, agent.CmdRunInterrupt, agent.CmdTaskStop, agent.CmdRequestRespond, agent.CmdThreadSet,
 		agent.CmdThreadSettle, agent.CmdThreadUnsettle:
 	case agent.CmdQueueEdit:
 		if cmd.Op != agent.QueueCancel && cmd.Op != agent.QueueEdit {

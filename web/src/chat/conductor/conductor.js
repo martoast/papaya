@@ -16,11 +16,11 @@ export function isConductor(t) {
   return t.conductor === true || String(t.name || '').trim().toLowerCase() === 'conductor'
 }
 
-/** The model picker's providers for thread: Claude only for a Conductor
- * (it must run with no tools of its own, which only Claude can). */
+/** The model picker's providers for thread: every one, for a Conductor too
+ * (on Claude it runs with no tools of its own; on others it keeps theirs). */
 export function conductorInstances(thread, instances = []) {
-  if (!isConductor(thread) || !Array.isArray(instances)) return instances
-  return instances.filter((i) => i?.driver === 'claude')
+  // The Conductor may run on any agent the person picks (Alex, 2026-12-08).
+  return instances
 }
 
 /** Find the caller's active Conductor thread in the shell thread list, or null. */

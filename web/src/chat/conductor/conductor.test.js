@@ -364,8 +364,8 @@ test('no drafts any more: draft frames are ignored, a revoked call ends plainly,
   client.dispose()
 })
 
-test('conductorInstances: a Conductor is offered Claude accounts only; other chats every provider', () => {
+test('conductorInstances: a Conductor is offered every provider, as any chat', () => {
   const all = [{ driver: 'claude', account: '' }, { driver: 'codex', account: 'a1' }, { driver: 'gemini', account: 'a2' }, { driver: 'claude', account: 'hub:acct_1' }]
-  assert.deepEqual(conductorInstances({ conductor: true }, all).map((i) => i.driver), ['claude', 'claude'])
+  assert.equal(conductorInstances({ conductor: true }, all), all)
   assert.equal(conductorInstances({ name: 'Robin' }, all), all)
 })

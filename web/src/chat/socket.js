@@ -15,7 +15,7 @@ import { systemClock } from './helpers/clock.js'
 export const ACK_TIMEOUT_MS = 10_000
 
 // wire.go ClientCommand.Mutates: the commands that need a clientId.
-const MUTATING = new Set(['message.send', 'run.interrupt', 'request.respond', 'thread.set', 'queue.edit', 'thread.settle', 'thread.unsettle'])
+const MUTATING = new Set(['message.send', 'run.interrupt', 'task.stop', 'request.respond', 'thread.set', 'queue.edit', 'thread.settle', 'thread.unsettle'])
 
 /**
  * Reports whether a command changes state, and so carries a clientId and is

@@ -199,6 +199,13 @@ type SteerReady interface {
 	SteerReady() bool
 }
 
+// TaskStopper is a Session that can stop one of its background tasks (Claude's
+// stop_task control request), answered as a ControlOutcome with Subtype
+// "stop_task".
+type TaskStopper interface {
+	StopTask(id, taskID string) error
+}
+
 // BackgroundRoster is a Session that lists the background work of its live
 // process (agent.BackgroundTask), as it reports it in ThreadDelta.Background.
 type BackgroundRoster interface {

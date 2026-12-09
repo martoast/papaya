@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/martoast/papaya/internal/agent"
@@ -354,6 +355,8 @@ func (a *actor) decide(c cmdMsg, b *batch) agent.Ack {
 		return a.decideSend(c, b)
 	case agent.CmdRunInterrupt:
 		return a.decideInterrupt(c, b)
+	case agent.CmdTaskStop:
+		return a.decideTaskStop(c, b)
 	case agent.CmdRequestRespond:
 		return a.decideRespond(c, b)
 	case agent.CmdThreadSet:
@@ -694,6 +697,28 @@ func (a *actor) decideInterrupt(c cmdMsg, b *batch) agent.Ack {
 	b.t.Status = agent.ThreadStopping
 	b.audit = append(b.audit, auditOf(c.caller, a.thread, b.now, cmd.Type, active))
 	return agent.Ack{OK: true, RunID: active, ItemID: it.ID}
+}
+
+// decideTaskStop asks the agent's live process to stop one background task
+// it listed (Thread.Background). The list changes when the agent reports
+// the task ended; a stop it refuses is shown like any refused control.
+func (a *actor) decideTaskStop(c cmdMsg, b *batch) agent.Ack {
+	cmd := c.cmd
+	ts, ok := a.sess.(agent.TaskStopper)
+	if !ok || a.proc == "" || a.retiredRunning() {
+		return nack(cmd, CodeInvalid, "this agent has no background task that can be stopped")
+	}
+	var list []agent.BackgroundTask
+	_ = json.Unmarshal([]byte(b.t.Background), &list)
+	if !slices.ContainsFunc(list, func(t agent.BackgroundTask) bool { return t.ID == cmd.TaskID }) {
+		return nack(cmd, CodeNotFound, "that background task is not running any more")
+	}
+	reqID := a.m.cfg.NewID("o")
+	if err := b.write(kindTaskStop, "", func() error { return ts.StopTask(reqID, cmd.TaskID) }); err != nil {
+		return nack(cmd, CodeInvalid, err.Error())
+	}
+	b.audit = append(b.audit, auditOf(c.caller, a.thread, b.now, cmd.Type, cmd.TaskID))
+	return agent.Ack{OK: true}
 }
 
 // raisesMode reports whether going from cur to next gives the agent more

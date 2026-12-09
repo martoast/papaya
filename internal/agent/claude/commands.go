@@ -162,6 +162,15 @@ func (s *session) Steer(in agent.TurnInput) error {
 
 func (s *session) Interrupt(id string) error { return s.control(id, "interrupt", nil, nil) }
 
+// StopTask stops one background task (agent.TaskStopper): the stop_task
+// control request, by the task id the agent gave it.
+func (s *session) StopTask(id, taskID string) error {
+	if taskID == "" {
+		return fmt.Errorf("claude: stop_task needs a task id")
+	}
+	return s.control(id, "stop_task", map[string]any{"task_id": taskID}, nil)
+}
+
 func (s *session) SetModel(id, model string) error {
 	if model == "" || model == "default" {
 		return fmt.Errorf("claude: %q is not a model id", model) // "default" is a sentinel, never sent

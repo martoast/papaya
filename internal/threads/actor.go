@@ -2435,7 +2435,7 @@ func (a *actor) refuseDispatch(row store.OutboxEntry, reason string) error {
 	}
 	what := map[string]string{
 		kindTurn: "Your message", kindSteer: "Your message", kindRespond: "Your answer",
-		kindInterrupt: "Your stop request", kindSet: "A settings change", kindInit: "The agent's setup",
+		kindInterrupt: "Your stop request", kindTaskStop: "Your stop of a background task", kindSet: "A settings change", kindInit: "The agent's setup",
 		// A change made for the active run's turn, which goes with it.
 		kindMode: "Your message",
 	}[row.Kind]

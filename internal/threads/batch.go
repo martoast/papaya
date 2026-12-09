@@ -45,6 +45,7 @@ const (
 	kindSteer     = "steer"
 	kindRespond   = "respond"
 	kindInterrupt = "interrupt"
+	kindTaskStop  = "task_stop" // a background task's stop (task.stop)
 	kindSet       = "set"
 	kindInit      = "init"
 	// kindMode is a permission change Papaya makes for one run (mode.go),
@@ -301,7 +302,7 @@ func (b *batch) notice(id string, pos int64, level, text string) agent.Item {
 func (b *batch) noticeUndelivered(mk mark, line runner.Line, i int) {
 	what := map[string]string{
 		kindTurn: "Your message", kindSteer: "Your message", kindRespond: "Your answer",
-		kindInterrupt: "Your stop request", kindSet: "A settings change",
+		kindInterrupt: "Your stop request", kindTaskStop: "Your stop of a background task", kindSet: "A settings change",
 	}[mk.row.Kind]
 	if what == "" || mk.state == store.OutboxSent || mk.quiet {
 		return // Papaya's own lines, delivered ones and rows with a notice of their own need no word
@@ -625,7 +626,7 @@ func (b *batch) steerRefused(msgID string, it agent.Item, um agent.UserMessage) 
 }
 
 var controlWhat = map[string]string{
-	"initialize": "start up", "interrupt": "stop the run", "set_model": "switch the model",
+	"initialize": "start up", "interrupt": "stop the run", "stop_task": "stop the background task", "set_model": "switch the model",
 	"set_permission_mode": "change the permission mode", "mcp_set_servers": "register its tools",
 }
 
