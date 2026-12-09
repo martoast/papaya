@@ -137,12 +137,10 @@ func ceiling(r agent.Run) string {
 // senderMode is the ceiling of a run sent by this caller now.
 func senderMode(c agent.Caller, nowMs int64) string {
 	if c.AgentOf != "" {
-		// An agent's message runs at auto at most (full access is authority
-		// only a person grants) and never lowers the thread below it either:
-		// a message from another agent must not turn every command into an
-		// approval (Alex, 2026-12-09: Colibri's overnight shift asked for
-		// every command when its peer's mode could not be read).
-		return agent.ModeAuto
+		// An agent's message runs at the thread's own setting, full access
+		// included (Alex, 2026-12-09: "Full everywhere"): a message from
+		// another agent must never turn the chat's commands into approvals.
+		return agent.ModeFull
 	}
 	if c.MayApprove(nowMs) {
 		return agent.ModeFull

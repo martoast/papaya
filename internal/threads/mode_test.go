@@ -127,7 +127,8 @@ func TestSendToAFullAccessThreadNeedsAnApprovingDevice(t *testing.T) {
 	refused := []struct {
 		name string
 		c    agent.Caller
-	}{{"worker machine", aliceWorker}, {"expired session", expired}, {"agent", agentCaller}}
+	}{{"worker machine", aliceWorker}, {"expired session", expired}}
+	_ = agentCaller // another agent may message a full-access thread (Full everywhere; TestAgentMessageIsSignedCappedAndNoted)
 
 	// written counts everything a send could write.
 	type written struct{ runs, items, rows, events, specs int }

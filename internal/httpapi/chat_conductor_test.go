@@ -150,9 +150,7 @@ func TestAnAgentsMessageJoinsAWorkingChatsTurn(t *testing.T) {
 	require.False(t, httpapi.HoldPersonTurn(f.chat, th), "the turn carries an agent's words now")
 	after, err := f.mem.GetRun(context.Background(), th.ActiveRunID)
 	require.NoError(t, err)
-	if agent.ModeRank(before.SenderMode) > agent.ModeRank(agent.ModeAuto) {
-		require.Equal(t, agent.ModeAuto, after.SenderMode, "the turn's ceiling drops to the agent's")
-	}
+	require.Equal(t, before.SenderMode, after.SenderMode, "an agent's words do not lower the turn (Full everywhere)")
 
 	// A restart keeps it: the taint is rebuilt from the steer.
 	f.restart()

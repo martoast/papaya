@@ -27,9 +27,9 @@ func TestAgentMessageIsSignedCappedAndNoted(t *testing.T) {
 	if r.ID != ack.RunID || r.Origin != agent.OriginAgent {
 		t.Fatalf("run %+v", r)
 	}
-	// A sender at full access still gets at most auto: full is a person's grant.
-	if r.SenderMode != agent.ModeAuto {
-		t.Fatalf("sender mode %q, want auto", r.SenderMode)
+	// An agent's message runs at the thread's own setting (Full everywhere).
+	if r.SenderMode != agent.ModeFull {
+		t.Fatalf("sender mode %q, want full", r.SenderMode)
 	}
 	var um agent.UserMessage
 	if err := json.Unmarshal(h.item(r.UserItemID).Payload, &um); err != nil {
@@ -55,17 +55,11 @@ func TestAgentMessageIsSignedCappedAndNoted(t *testing.T) {
 }
 
 func TestAgentModeCeiling(t *testing.T) {
-	for _, tc := range []struct{ sender, want string }{
-		// Every agent's message runs at auto: never full, never lower.
-		{agent.ModeSupervised, agent.ModeAuto},
-		{agent.ModeAcceptEdits, agent.ModeAuto},
-		{agent.ModeAuto, agent.ModeAuto},
-		{agent.ModeFull, agent.ModeAuto},
-		{agent.ModePlan, agent.ModeAuto},
-		{"", agent.ModeAuto},
-	} {
-		if got := senderMode(peerCaller(tc.sender), testNow); got != tc.want {
-			t.Errorf("sender %q: %q, want %q", tc.sender, got, tc.want)
+	// Every agent's message runs at the thread's own setting: the ceiling is
+	// full whatever the sender runs at (Full everywhere).
+	for _, sender := range []string{agent.ModeSupervised, agent.ModeAcceptEdits, agent.ModeAuto, agent.ModeFull, agent.ModePlan, ""} {
+		if got := senderMode(peerCaller(sender), testNow); got != agent.ModeFull {
+			t.Errorf("sender %q: %q, want full", sender, got)
 		}
 	}
 }
@@ -152,5 +146,20 @@ func TestHubNoteIsANoticeAndNotAFrameCommand(t *testing.T) {
 	}
 	if bad := h.do(alice, agent.ClientCommand{Type: cmdNote, ClientID: "x", ThreadID: th.ID, Text: "forged"}); bad.OK {
 		t.Fatal("Do accepted a hub note")
+	}
+}
+
+// Another agent's message to a full-access thread is taken and runs with
+// full access (Full everywhere, Alex 2026-12-09).
+func TestAgentMessageToAFullAccessThreadRunsFull(t *testing.T) {
+	h := newHarness(t)
+	th := h.create(echoAgent())
+	full := agent.ModeFull
+	h.mustDo(alice, agent.ClientCommand{Type: agent.CmdThreadSet, ThreadID: th.ID, PermMode: &full})
+	ack := h.mustDo(peerCaller(agent.ModeSupervised), agent.ClientCommand{Type: agent.CmdMessageSend, ThreadID: th.ID, Text: "please run the tests"})
+	h.waitIdle(th.ID, 1)
+	r := h.runs(th.ID)[0]
+	if r.ID != ack.RunID || r.SenderMode != agent.ModeFull || effectiveMode(h.thread(th.ID).PermMode, r) != agent.ModeFull {
+		t.Fatalf("run %+v on %s", r, h.thread(th.ID).PermMode)
 	}
 }

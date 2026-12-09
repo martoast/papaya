@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { requestBody, refusalWords, createThread, lastMachine, rememberMachine, machineChoices, agentChoices, lastAgent, rememberAgent, lastModelSelection, rememberModelSelection } from './newThread.js'
 
 test('a chat starts at the home folder, the default model, Auto, no name: all of it changed in the chat', () => {
-  assert.deepEqual(requestBody('hub'), { machine: 'hub', sshUser: '', cwd: '', agent: 'claude', name: '', model: 'default', permMode: 'auto' })
+  assert.deepEqual(requestBody('hub'), { machine: 'hub', sshUser: '', cwd: '', agent: 'claude', name: '', model: 'default', permMode: '' })
 })
 
 test('every refusal of the hub is said in words, keeping its reason', () => {
@@ -100,7 +100,7 @@ test('machines the operator has not allowed chat on are terminal only, last', ()
 
 test('Codex on a team account: the request names the agent and the account', () => {
   assert.deepEqual(requestBody('hub', { kind: 'codex', account: 'hub:acct_1', key: 'hub:acct_1' }),
-    { machine: 'hub', sshUser: '', cwd: '', agent: 'codex', name: '', model: 'default', permMode: 'auto', account: 'hub:acct_1' })
+    { machine: 'hub', sshUser: '', cwd: '', agent: 'codex', name: '', model: 'default', permMode: '', account: 'hub:acct_1' })
 })
 
 test('the agents offered: Claude first, then Codex and Gemini on each signed-in team account; the last pick is kept', () => {
@@ -136,6 +136,6 @@ test('new chat picks a model: sticky selection sets agent, account, model, and e
   const picked = lastModelSelection(instances, storage)
   assert.deepEqual(picked, { agent: 'codex', account: 'hub:acct_1', model: 'gpt-5.4', effort: 'minimal' })
   assert.deepEqual(requestBody('hp', picked), {
-    machine: 'hp', sshUser: '', cwd: '', agent: 'codex', name: '', model: 'gpt-5.4', permMode: 'auto', account: 'hub:acct_1', effort: 'minimal',
+    machine: 'hp', sshUser: '', cwd: '', agent: 'codex', name: '', model: 'gpt-5.4', permMode: '', account: 'hub:acct_1', effort: 'minimal',
   })
 })

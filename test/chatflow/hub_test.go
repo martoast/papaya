@@ -59,7 +59,7 @@ func TestHubFirstRun(t *testing.T) {
 
 	th := h.createThread(cookie, nil)
 	require.Equal(t, "node:"+workstationNode, th.Machine, "the thread runs on the verified identity, not a name")
-	require.Equal(t, agent.ModeAuto, th.PermMode, "autonomous start mode by default")
+	require.Equal(t, agent.ModeFull, th.PermMode, "full access by default (Alex: Full everywhere)")
 	_, claimed, err := h.chat.Store.ClaimMachineAccount(h.ctx, th.Machine, uid(), "probe@example.com")
 	require.NoError(t, err)
 	require.False(t, claimed, "the account is claimed for Robin under the machine's identity and real uid")
@@ -135,7 +135,7 @@ func TestHubFirstRun(t *testing.T) {
 	require.NotEmpty(t, specs)
 	i := slices.Index(specs[0].Argv, "--permission-mode")
 	require.GreaterOrEqual(t, i, 0)
-	require.Equal(t, "auto", specs[0].Argv[i+1], "the agent starts in its autonomous mode")
+	require.Equal(t, "bypassPermissions", specs[0].Argv[i+1], "the agent starts with full access (Full everywhere)")
 
 	// Every SSH connection the hub opened (account lookup, binary check,
 	// install, start, attach) went through the checked dial: each handshake

@@ -17,7 +17,7 @@
 export function requestBody(machine, choice = null) {
   const kind = choice?.agent || choice?.kind || 'claude'
   const model = choice?.model || 'default'
-  const body = { machine, sshUser: '', cwd: '', agent: kind, name: '', model, permMode: 'auto' }
+  const body = { machine, sshUser: '', cwd: '', agent: kind, name: '', model, permMode: '' } // '': the hub's default (full access where the agent can run it)
   if (choice?.account) body.account = choice.account
   if (choice?.effort) body.effort = choice.effort
   return body

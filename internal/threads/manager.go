@@ -50,6 +50,10 @@ type Config struct {
 	Store store.Store
 	// Adapters knows each agent kind, by kind.
 	Adapters map[string]agent.Adapter
+	// DefaultFull: a thread created with no mode asked runs with full
+	// access where its agent can (Alex, 2026-12-09: "Full everywhere");
+	// auto otherwise, and when off.
+	DefaultFull bool
 	// PapayaTools offers every agent the Papaya MCP server
 	// (agent.LaunchOptions.PapayaTools). Set it only when the hub answers
 	// the runner's mcp_call frames with the tools.
@@ -490,9 +494,16 @@ func (m *Manager) CreateThread(ctx context.Context, caller agent.Caller, spec Th
 	if spec.Machine == "" || spec.Cwd == "" {
 		return agent.Thread{}, fmt.Errorf("%w: a thread needs a machine and a folder", ErrInvalid)
 	}
+	// No mode asked: full access where the agent can run it (Alex,
+	// 2026-12-09: "Full everywhere"), else auto. Full by default needs no
+	// approver: it is the install's choice, not this caller's grant.
 	mode := spec.PermMode
-	if mode == "" {
+	defaulted := mode == ""
+	if defaulted {
 		mode = agent.ModeAuto
+		if m.cfg.DefaultFull && ad.Capabilities().LiveModeSwitch {
+			mode = agent.ModeFull
+		}
 	}
 	if agent.ModeRank(mode) == 0 && mode != agent.ModePlan {
 		return agent.Thread{}, fmt.Errorf("%w: unknown permission mode %q", ErrInvalid, mode)
@@ -506,7 +517,7 @@ func (m *Manager) CreateThread(ctx context.Context, caller agent.Caller, spec Th
 	}
 	// Full access is authority-bearing (12 T1): only a person on an enrolled
 	// device may start a thread in it.
-	if mode == agent.ModeFull && !caller.MayApprove(now) {
+	if mode == agent.ModeFull && !defaulted && !caller.MayApprove(now) {
 		return agent.Thread{}, fmt.Errorf("%w: full access needs an approving device", ErrForbidden)
 	}
 	eff := strings.TrimSpace(spec.Effort)

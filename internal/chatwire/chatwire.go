@@ -429,10 +429,11 @@ func Open(o Options) (*Chat, error) {
 	})
 	keep = &usage.Persist{Path: filepath.Join(root, "chat", "usage.json"), Store: ustore}
 	m := threads.New(threads.Config{
-		OnUsage:  func(t agent.Thread, ws []usage.Window) { c.OnUsage(t, ws) },
-		Store:    st,
-		Adapters: adapters,
-		Runners:  rc,
+		DefaultFull: true,
+		OnUsage:     func(t agent.Thread, ws []usage.Window) { c.OnUsage(t, ws) },
+		Store:       st,
+		Adapters:    adapters,
+		Runners:     rc,
 		// One restart or a slow identity check must not post a notice.
 		OutageNoticeAfter: 20 * time.Second,
 		Now:               func() int64 { return o.Now().UnixMilli() },

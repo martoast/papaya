@@ -672,10 +672,10 @@ func (b peerBackend) Start(ctx context.Context, me agent.Thread, req peers.Start
 	} else {
 		mode = b.sourceMode(ctx, me)
 	}
-	// A chat an agent starts runs at auto: never full (a person's grant),
-	// never lower (every command would wait for an approval).
+	// A chat an agent starts takes the hub's default mode (full access
+	// where the agent can run it, chat_http/threads.CreateThread).
 	_ = mode
-	mode = agent.ModeAuto
+	mode = ""
 	kind := req.Agent
 	if kind == "" {
 		kind = agent.KindClaude

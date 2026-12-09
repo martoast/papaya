@@ -459,8 +459,10 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 	// refused before anything is written.
 	// That includes another agent (agent-to-agent messaging): its message
 	// to a full-access thread is refused like a worker's.
+	// Since "Full everywhere" (Alex, 2026-12-09) another agent may message a
+	// full-access thread; its turn runs at the thread's setting.
 	fromAgent := c.caller.AgentOf != ""
-	if b.t.PermMode == agent.ModeFull && !c.caller.MayApprove(b.now) {
+	if b.t.PermMode == agent.ModeFull && !fromAgent && !c.caller.MayApprove(b.now) {
 		return nack(cmd, CodeForbidden, "this thread runs with full access: send from an enrolled device, or lower the thread's permission mode first")
 	}
 	sm := senderMode(c.caller, b.now)
