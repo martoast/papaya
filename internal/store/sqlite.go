@@ -760,6 +760,21 @@ CREATE TABLE IF NOT EXISTS media (
 CREATE INDEX IF NOT EXISTS idx_media_thread ON media(thread_id, created_at, id);
 `
 
+// pushTable holds the browsers that take Web Push notifications
+// (PushSubscription). Made outside the numbered schema steps, like media:
+// an older hub opens the database and ignores it.
+const pushTable = `
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+	endpoint TEXT PRIMARY KEY,
+	login TEXT NOT NULL,
+	p256dh TEXT NOT NULL,
+	auth TEXT NOT NULL,
+	label TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_push_subscriptions_login ON push_subscriptions(login, created_at);
+`
+
 // ensureHandoffColumns adds the handoff columns a database lacks.
 func ensureHandoffColumns(tx *sql.Tx) error {
 	have := map[string]map[string]bool{}
@@ -824,6 +839,9 @@ func migrate(db *sql.DB, attachments bool) (int, error) {
 		if _, err := tx.Exec(mediaTable); err != nil {
 			return 0, fmt.Errorf("media table: %w", err)
 		}
+		if _, err := tx.Exec(pushTable); err != nil {
+			return 0, fmt.Errorf("push table: %w", err)
+		}
 		return version, tx.Commit()
 	}
 
@@ -875,6 +893,9 @@ func migrate(db *sql.DB, attachments bool) (int, error) {
 	}
 	if _, err := tx.Exec(mediaTable); err != nil {
 		return 0, fmt.Errorf("media table: %w", err)
+	}
+	if _, err := tx.Exec(pushTable); err != nil {
+		return 0, fmt.Errorf("push table: %w", err)
 	}
 	return target, tx.Commit()
 }
@@ -2627,6 +2648,48 @@ func (s *SQLite) ListMediaPaths(ctx context.Context) (map[string]bool, error) {
 		out[p] = true
 	}
 	return out, rows.Err()
+}
+
+// PutPushSubscription implements Store.
+func (s *SQLite) PutPushSubscription(ctx context.Context, p PushSubscription) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err := s.writer.ExecContext(ctx, `
+		INSERT INTO push_subscriptions (endpoint, login, p256dh, auth, label, created_at) VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT(endpoint) DO UPDATE SET
+			p256dh = excluded.p256dh, auth = excluded.auth, label = excluded.label,
+			created_at = CASE WHEN push_subscriptions.login = excluded.login THEN push_subscriptions.created_at ELSE excluded.created_at END,
+			login = excluded.login`,
+		p.Endpoint, p.Login, p.P256dh, p.Auth, p.Label, p.CreatedAt)
+	return err
+}
+
+// ListPushSubscriptions implements Store.
+func (s *SQLite) ListPushSubscriptions(ctx context.Context, login string) ([]PushSubscription, error) {
+	rows, err := s.reader.QueryContext(ctx, `
+		SELECT endpoint, login, p256dh, auth, label, created_at FROM push_subscriptions
+		WHERE login = ? ORDER BY created_at, endpoint`, login)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PushSubscription
+	for rows.Next() {
+		var p PushSubscription
+		if err := rows.Scan(&p.Endpoint, &p.Login, &p.P256dh, &p.Auth, &p.Label, &p.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// DeletePushSubscription implements Store.
+func (s *SQLite) DeletePushSubscription(ctx context.Context, login, endpoint string) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err := s.writer.ExecContext(ctx, `DELETE FROM push_subscriptions WHERE endpoint = ? AND login = ?`, endpoint, login)
+	return err
 }
 
 func (s *SQLite) CreateAttachment(ctx context.Context, a agent.Attachment) error {
