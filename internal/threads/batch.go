@@ -813,6 +813,29 @@ func (b *batch) requeueSteers(runID string) error {
 	return nil
 }
 
+// addUrgentRun is addRun for an agent's urgent message (IntentUrgent): first
+// in the queue, recording the run it asked to stop (interrupts).
+func (b *batch) addUrgentRun(text string, sender agent.Sender, senderMode, interrupts string) (string, string, error) {
+	runID, itemID, err := b.addRun(agent.RunQueued, 0, text, sender, senderMode, agent.IntentUrgent, b.decider())
+	if err != nil {
+		return "", "", err
+	}
+	it, err := b.getItem(itemID)
+	if err != nil {
+		return "", "", err
+	}
+	var um agent.UserMessage
+	if err := json.Unmarshal(it.Payload, &um); err != nil {
+		return "", "", err
+	}
+	um.Interrupts = interrupts
+	if it.Payload, err = marshal(um); err != nil {
+		return "", "", err
+	}
+	b.putItem(it)
+	return runID, itemID, nil
+}
+
 // addRun creates run N+1 and its user message, and returns both ids.
 // senderMode is the highest permission mode the sender may run (mode.go);
 // dec is the authorisation the run was asked for under, kept with it so the
@@ -928,7 +951,13 @@ func (b *batch) startRun(run agent.Run) error {
 	case agent.OriginAgent:
 		text = agentSenderNote(um.Sender) + "\n\n" + text
 		if um.Intent == agent.IntentUrgent {
-			text = "[Papaya: your previous turn was interrupted so you could read this message now. Deal with it, then carry on with the task you were doing.]\n" + text
+			// Only a stop of that very run, confirmed by how it ended, is
+			// told as one; otherwise the message is plainly urgent.
+			if pred, ok := b.runs[um.Interrupts]; ok && pred.Status == agent.RunInterrupted {
+				text = "[Papaya: your previous turn was interrupted so you could read this message now. Deal with it, then carry on with the task you were doing.]\n" + text
+			} else {
+				text = "[Papaya: this message was sent to you as urgent.]\n" + text
+			}
 		}
 	case agent.SenderSystem:
 		text = "[Papaya: a notice from Papaya itself (watch_agent), not a message from the person.]\n\n" + text

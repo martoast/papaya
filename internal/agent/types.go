@@ -485,6 +485,9 @@ type UserMessage struct {
 	// SenderMode is a steer's ceiling (the highest mode its sender may
 	// run), kept so a steer requeued after a restart keeps it.
 	SenderMode string `json:"senderMode,omitempty"`
+	// Interrupts is, for an urgent message (IntentUrgent), the run that was
+	// running when it was sent and was asked to stop for it.
+	Interrupts string `json:"interrupts,omitempty"`
 }
 
 type AssistantMessage struct {

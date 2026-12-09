@@ -463,7 +463,10 @@ type actor struct {
 	// personHolds counts, per run, the privileged actions in progress on
 	// that run's person authority (Manager.HoldPersonTurn): no agent's
 	// message joins a run while one runs.
-	personHolds  map[string]int
+	personHolds map[string]int
+	// cancels are the runs an urgent message asked to stop (the interrupt
+	// row's id): one stop per run, however many urgent messages arrive.
+	cancels      map[string]string
 	modeTimer    Timer // the confirmation deadline of mode.wait
 	modeTimerC   <-chan time.Time
 	modeTimerFor string // the change modeTimer is for
@@ -2398,6 +2401,18 @@ func (a *actor) refuseDispatch(row store.OutboxEntry, reason string) error {
 		// A person's message or answer that never left: the row says so
 		// until their next message is accepted (decideSend).
 		b.attend(agent.AttentionNotSent, what+" was not sent: "+reason+".")
+	}
+	if row.Kind == kindInterrupt {
+		// A stop that never left: the run goes on, so the thread is not
+		// stopping, and a later urgent message may ask again.
+		for run, id := range a.cancels {
+			if id == row.ID {
+				delete(a.cancels, run)
+			}
+		}
+		if b.t.Status == agent.ThreadStopping {
+			b.t.Status = agent.ThreadRunning
+		}
 	}
 	switch row.Kind {
 	case kindRespond:

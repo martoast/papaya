@@ -549,20 +549,27 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 		// First in the queue, then the running turn is interrupted: the
 		// message runs as soon as it stops. A stop that cannot be sent
 		// leaves it queued first, as any message.
-		runID, itemID, err := b.addRun(agent.RunQueued, 0, cmd.Text, sender, sm, agent.IntentUrgent, b.decider())
+		runID, itemID, err := b.addUrgentRun(cmd.Text, sender, sm, active)
 		if err != nil {
 			return nack(cmd, CodeInvalid, err.Error())
 		}
-		reqID := a.m.cfg.NewID("o")
-		if payload, err := marshal(agent.Interrupt{By: sender.Name}); err == nil {
-			b.putItem(agent.Item{
-				ID: interruptItemID(a.id, reqID), RunID: active, Pos: b.managerPos(), Type: agent.ItemInterrupt,
-				Status: agent.ItemCompleted, Payload: payload, StartedAt: b.now, CompletedAt: b.now, UpdatedAt: b.now,
-			})
-			if b.write(kindInterrupt, "", func() error { return a.sess.Interrupt(reqID) }) == nil {
-				b.t.Status = agent.ThreadStopping
-				ack.Interrupting = true
+		if a.cancels[active] != "" {
+			ack.Interrupting = true // that run was asked to stop already: one stop per run
+		} else if reqID := a.m.cfg.NewID("o"); b.write(kindInterrupt, "", func() error { return a.sess.Interrupt(reqID) }) == nil {
+			// The stop is staged: its item records the attempt (the outcome
+			// is how the run ends).
+			if payload, err := marshal(agent.Interrupt{By: sender.Name}); err == nil {
+				b.putItem(agent.Item{
+					ID: interruptItemID(a.id, reqID), RunID: active, Pos: b.managerPos(), Type: agent.ItemInterrupt,
+					Status: agent.ItemCompleted, Payload: payload, StartedAt: b.now, CompletedAt: b.now, UpdatedAt: b.now,
+				})
 			}
+			if a.cancels == nil {
+				a.cancels = map[string]string{}
+			}
+			a.cancels[active] = reqID
+			b.t.Status = agent.ThreadStopping
+			ack.Interrupting = true
 		}
 		ack.RunID, ack.ItemID = runID, itemID
 	case active != "":

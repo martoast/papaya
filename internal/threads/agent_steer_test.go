@@ -323,3 +323,203 @@ func TestAgentMessageInterruptsAKindThatCannotSteer(t *testing.T) {
 		t.Fatalf("the agent was not told it was interrupted for it: %v", got)
 	}
 }
+
+// interruptibleAgent holds a HOLD turn; an interrupt ends it as stopped,
+// unless finishFirst, when the turn ends normally first (the stop then finds
+// nothing). It records the user lines it gets and counts interrupts.
+func interruptibleAgent(finishFirst bool, got *[]string, interrupts *int) scriptFunc {
+	echo := echoAgent()
+	held := ""
+	return func(line json.RawMessage) []json.RawMessage {
+		var m struct {
+			Type      string
+			UUID      string
+			RequestID string `json:"request_id"`
+			Request   struct{ Subtype string }
+		}
+		_ = json.Unmarshal(line, &m)
+		switch {
+		case m.Type == "user" && strings.Contains(string(line), "HOLD"):
+			held = m.UUID
+			return []json.RawMessage{jsonLine(map[string]any{"type": "command_lifecycle", "command_uuid": m.UUID, "state": "started"})}
+		case m.Type == "control_request" && m.Request.Subtype == "interrupt":
+			*interrupts++
+			ok := jsonLine(map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success", "request_id": m.RequestID, "response": map[string]any{}}})
+			if held == "" {
+				return []json.RawMessage{ok}
+			}
+			uuid := held
+			held = ""
+			if finishFirst {
+				// the turn ended on its own just before the stop arrived
+				return []json.RawMessage{jsonLine(map[string]any{"type": "result", "subtype": "success", "result": "x", "user_message_uuid": uuid}), ok}
+			}
+			return []json.RawMessage{ok, jsonLine(map[string]any{"type": "result", "subtype": "error_during_execution", "is_error": true, "result": "x", "user_message_uuid": uuid})}
+		case m.Type == "user":
+			*got = append(*got, string(line))
+		}
+		return echo(line)
+	}
+}
+
+// Two urgent messages to one running turn: one stop for that run, and both
+// messages run after it (Sol on 0131fe5).
+func TestUrgentMessagesSendOneStopPerRun(t *testing.T) {
+	h := newHarness(t)
+	h.adapters = map[string]agent.Adapter{agent.KindClaude: noSteer{}}
+	h.m.Close()
+	h.m = h.newManager()
+	var got []string
+	interrupts := 0
+	h.r.mu.Lock()
+	h.r.mu.Unlock()
+	th := h.create(interruptibleAgent(false, &got, &interrupts))
+	auto := agent.ModeAuto
+	h.mustDo(alice, agent.ClientCommand{Type: agent.CmdThreadSet, ThreadID: th.ID, PermMode: &auto})
+	first := h.send(th.ID, "HOLD work")
+	waitFor(t, "the person's turn running", func() bool { return h.thread(th.ID).ActiveRunID == first.RunID })
+	a1 := h.do(agentCallerOf(agent.ModeAuto), agent.ClientCommand{Type: agent.CmdMessageSend, ThreadID: th.ID, Text: "from-agent: one", Mode: agent.SendSteer})
+	a2 := h.do(agentCallerOf(agent.ModeAuto), agent.ClientCommand{Type: agent.CmdMessageSend, ThreadID: th.ID, Text: "from-agent: two", Mode: agent.SendSteer})
+	if !a1.Interrupting || !a2.Interrupting {
+		t.Fatalf("not interrupting: %+v %+v", a1, a2)
+	}
+	waitFor(t, "both messages run", func() bool {
+		r1, e1 := h.st.GetRun(bg, a1.RunID)
+		r2, e2 := h.st.GetRun(bg, a2.RunID)
+		return e1 == nil && e2 == nil && r1.Status == agent.RunCompleted && r2.Status == agent.RunCompleted
+	})
+	h.r.mu.Lock()
+	defer h.r.mu.Unlock()
+	if interrupts != 1 {
+		t.Fatalf("%d stops for one run", interrupts)
+	}
+}
+
+// The running turn ends normally before the stop takes: the message is told
+// plainly as urgent, never that the agent was interrupted.
+func TestUrgentMessageAfterANormalEndIsNeutral(t *testing.T) {
+	h := newHarness(t)
+	h.adapters = map[string]agent.Adapter{agent.KindClaude: noSteer{}}
+	h.m.Close()
+	h.m = h.newManager()
+	var got []string
+	interrupts := 0
+	th := h.create(interruptibleAgent(true, &got, &interrupts))
+	auto := agent.ModeAuto
+	h.mustDo(alice, agent.ClientCommand{Type: agent.CmdThreadSet, ThreadID: th.ID, PermMode: &auto})
+	first := h.send(th.ID, "HOLD work")
+	waitFor(t, "the person's turn running", func() bool { return h.thread(th.ID).ActiveRunID == first.RunID })
+	ack := h.do(agentCallerOf(agent.ModeAuto), agent.ClientCommand{Type: agent.CmdMessageSend, ThreadID: th.ID, Text: "from-agent: news", Mode: agent.SendSteer})
+	waitFor(t, "the message runs", func() bool {
+		r, err := h.st.GetRun(bg, ack.RunID)
+		return err == nil && r.Status == agent.RunCompleted
+	})
+	h.r.mu.Lock()
+	defer h.r.mu.Unlock()
+	for _, l := range got {
+		if strings.Contains(l, "from-agent: news") {
+			if strings.Contains(l, "interrupted") || !strings.Contains(l, "sent to you as urgent") {
+				t.Fatalf("wording: %s", l)
+			}
+			return
+		}
+	}
+	t.Fatal("the message never reached the agent")
+}
+
+// A refused steer after a reattach becomes one next run; one refused after
+// the sender's authority was withdrawn (a policy change) is never handed to
+// the agent (Sol on 0131fe5).
+func TestRefusedSteerReattachAndWithdrawal(t *testing.T) {
+	for _, withdraw := range []bool{false, true} {
+		name := "reattached"
+		if withdraw {
+			name = "authority withdrawn"
+		}
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			h.adapters = map[string]agent.Adapter{agent.KindClaude: refusingAdapter{}}
+			h.m.Close()
+			h.m = h.newManager()
+			var g *fakeDispatchGate
+			if withdraw {
+				g = withDispatchGate(h)
+				refuseStalePolicy(t, h, g)
+			}
+			echo := echoAgent()
+			held := ""
+			var steerID string
+			th := h.create(scriptFunc(func(line json.RawMessage) []json.RawMessage {
+				var m struct{ Type, UUID string }
+				_ = json.Unmarshal(line, &m)
+				switch {
+				case m.Type == "user" && strings.Contains(string(line), "HOLD"):
+					held = m.UUID
+					return []json.RawMessage{jsonLine(map[string]any{"type": "command_lifecycle", "command_uuid": m.UUID, "state": "started"})}
+				case m.Type == "user" && strings.Contains(string(line), "from-agent") && steerID == "":
+					steerID = m.UUID
+					return nil // the steer: answered later
+				}
+				return echo(line)
+			}))
+			auto := agent.ModeAuto
+			h.mustDo(alice, agent.ClientCommand{Type: agent.CmdThreadSet, ThreadID: th.ID, PermMode: &auto})
+			first := h.send(th.ID, "HOLD work")
+			waitFor(t, "the person's turn running", func() bool { return h.thread(th.ID).ActiveRunID == first.RunID })
+			ack := h.do(agentCallerOf(agent.ModeAuto), agent.ClientCommand{Type: agent.CmdMessageSend, ThreadID: th.ID, Text: "from-agent: news", Mode: agent.SendSteer})
+			if !ack.OK || ack.RunID != first.RunID {
+				t.Fatalf("not steered: %+v", ack)
+			}
+			waitFor(t, "the steer reached the agent", func() bool {
+				h.r.mu.Lock()
+				defer h.r.mu.Unlock()
+				return steerID != ""
+			})
+			if withdraw {
+				if _, err := h.mem.BumpPolicyVersion(bg); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				h.r.breakConns(th.ID)
+			}
+			h.r.mu.Lock()
+			id, uuid := steerID, held
+			h.r.mu.Unlock()
+			h.r.emit(th.ID, jsonLine(map[string]any{"type": "steer_refused", "id": id}))
+			h.r.emit(th.ID, jsonLine(map[string]any{"type": "result", "subtype": "success", "result": "ok", "user_message_uuid": uuid}))
+			defer func() {
+				if t.Failed() {
+					for _, r := range h.runs(th.ID) {
+						t.Logf("run %s origin=%s status=%s", r.ID, r.Origin, r.Status)
+					}
+				}
+			}()
+			waitFor(t, "the fallback settled", func() bool {
+				for _, r := range h.runs(th.ID) {
+					if r.Origin == agent.OriginAgent && (r.Status == agent.RunCompleted || r.Status == agent.RunCancelled) {
+						return true
+					}
+				}
+				return false
+			})
+			n, completed := 0, 0
+			for _, r := range h.runs(th.ID) {
+				if r.Origin == agent.OriginAgent {
+					n++
+					if r.Status == agent.RunCompleted {
+						completed++
+					}
+				}
+			}
+			if n != 1 {
+				t.Fatalf("%d fallback runs", n)
+			}
+			if withdraw && completed != 0 {
+				t.Fatal("a withdrawn message was handed to the agent")
+			}
+			if !withdraw && completed != 1 {
+				t.Fatal("the fallback did not run after a reattach")
+			}
+		})
+	}
+}
