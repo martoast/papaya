@@ -21,6 +21,7 @@ import (
 	"github.com/martoast/papaya/internal/store"
 	"github.com/martoast/papaya/internal/threads"
 	"github.com/martoast/papaya/internal/voice"
+	"github.com/martoast/papaya/internal/webpush"
 )
 
 // Chat is the browser-facing side of Papaya chat: the person-device and
@@ -295,6 +296,9 @@ type ChatOptions struct {
 	// per account); nil when there is no poller.
 	Usage     *usage.Store
 	UsagePoll func(ctx context.Context, forced bool)
+	// Push sends phone notifications (Web Push, chat_push.go) with the hub's
+	// VAPID key. Nil: the push routes answer 404 and Notify refuses.
+	Push *webpush.Pusher
 	// Agents are the agent kinds a thread may be created with, each of which
 	// the Manager has an adapter for. Empty: claude only.
 	Agents []string
@@ -947,6 +951,11 @@ func (s *Server) chatRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/chat/devices/{nodeId}", s.chatBrowserOnly(s.enrolDevice))
 	mux.HandleFunc("DELETE /api/chat/devices/{nodeId}", s.chatBrowserOnly(s.removeDevice))
 	mux.HandleFunc("POST /api/chat/session", s.chatBrowserOnly(s.mintSession))
+	// Phone notifications: any person on chat, for their own browsers.
+	mux.HandleFunc("GET /api/chat/push", s.getPush)
+	mux.HandleFunc("PUT /api/chat/push", s.chatBrowserOnly(s.putPush))
+	mux.HandleFunc("DELETE /api/chat/push", s.chatBrowserOnly(s.deletePush))
+	mux.HandleFunc("POST /api/chat/push/test", s.chatBrowserOnly(s.testPush))
 	mux.HandleFunc("DELETE /api/chat/session", s.chatBrowserOnly(s.endSession))
 	mux.HandleFunc("GET /api/chat/machines", s.chatAdminOnly(s.getChatMachines))
 	mux.HandleFunc("PUT /api/chat/machines", s.chatAdminOnly(s.chatBrowserOnly(s.putChatMachines)))
