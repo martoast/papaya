@@ -49,9 +49,11 @@ export function BackgroundWork({ thread, socket = null }) {
   // Each press is an attempt; a late answer to an earlier one (the same task
   // id reused) changes nothing.
   const attempts = useRef({})
+  const counter = useRef(0) // one count for the whole line: a returning task id never reuses an attempt
   const stop = (id) => {
     if (!socket || stops[id] === 'stopping') return
-    const n = (attempts.current[id] = (attempts.current[id] || 0) + 1)
+    const n = ++counter.current
+    attempts.current[id] = n
     const mine = () => attempts.current[id] === n
     setStops((s) => ({ ...s, [id]: 'stopping' }))
     socket
