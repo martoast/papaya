@@ -11,6 +11,7 @@ import (
 
 	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/agent/claude"
+	"github.com/martoast/papaya/internal/agent/codex"
 )
 
 // otherKind is Claude's adapter under another agent kind: the fake runner's
@@ -475,6 +476,31 @@ func TestSwitchClaudeAccountResumesSameSessionNoHandoff(t *testing.T) {
 	r2 := h.runs(th.ID)[1]
 	if r2.Agent != agent.KindClaude || r2.Account != "hub:acct_c2" || r2.HandoffItemID != "" {
 		t.Fatalf("expected run 2 on hub:acct_c2 with no handoff, got %+v", r2)
+	}
+}
+
+// A chat in plan mode cannot switch to an agent without plan mode (Codex): its
+// launch would refuse the mode; the switch is refused at once, the thread
+// unchanged (Sol on f05ee6d). In another mode it switches.
+func TestSwitchRefusesAModeTheDestinationCannotRun(t *testing.T) {
+	h := newHarness(t)
+	h.adapters = map[string]agent.Adapter{agent.KindClaude: claude.Adapter{}, agent.KindCodex: codex.Adapter{}}
+	h.m.Close()
+	h.m = h.newManager()
+	th, err := h.m.CreateThread(context.Background(), alice, ThreadSpec{Machine: "m1", SSHUser: "dev", Cwd: "/home/dev/p", Agent: agent.KindClaude, Name: "Conductor", Conductor: true, PermMode: agent.ModePlan})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ack := chooseAgent(h, th.ID, agent.KindCodex, ""); ack.OK || ack.Code != CodeInvalid || !strings.Contains(ack.Error, "plan mode") {
+		t.Fatalf("a plan-mode chat switched to Codex: %+v", ack)
+	}
+	if got := h.thread(th.ID); got.SwitchAgent != "" || got.Agent != agent.KindClaude {
+		t.Fatalf("the thread changed: %+v", got)
+	}
+	auto := agent.ModeAuto
+	h.mustDo(alice, agent.ClientCommand{Type: agent.CmdThreadSet, ThreadID: th.ID, PermMode: &auto})
+	if ack := chooseAgent(h, th.ID, agent.KindCodex, ""); !ack.OK {
+		t.Fatalf("an auto Conductor could not switch to Codex: %+v", ack)
 	}
 }
 

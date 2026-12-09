@@ -146,7 +146,7 @@ export function ChatThread({
         conductorCall={conductorCall}
       />
       <Timeline key={threadId} store={store} threadId={threadId} loadItem={loadItem} loadHistory={loadHistory} outbox={outbox} requestsUi={requestsUi} drafts={drafts} phase={phase} caps={caps} session={session} />
-      {thread ? <BackgroundWork thread={thread} socket={socket} /> : null}
+      {thread ? <BackgroundWork key={`bg:${threadId}`} thread={thread} socket={socket} /> : null}
       {socket ? <Composer key={`c:${threadId}`} store={store} threadId={threadId} socket={socket} outbox={outbox} drafts={drafts} requestsUi={requestsUi} announce={announce} caps={caps} session={session} onVoice={onVoice} /> : null}
     </section>
   )

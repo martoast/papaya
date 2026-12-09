@@ -20,7 +20,7 @@ import (
 // running, and a forced stop names the process that runs. Such commands wait
 // until the actor has caught up.
 func needsSession(cmd agent.ClientCommand) bool {
-	return cmd.Type == agent.CmdRequestRespond || isForceStop(cmd) ||
+	return cmd.Type == agent.CmdRequestRespond || isForceStop(cmd) || cmd.Type == agent.CmdTaskStop ||
 		(cmd.Type == agent.CmdThreadSet && (cmd.Model != nil || cmd.PermMode != nil))
 }
 
@@ -708,9 +708,7 @@ func (a *actor) decideTaskStop(c cmdMsg, b *batch) agent.Ack {
 	if !ok || a.proc == "" || a.retiredRunning() {
 		return nack(cmd, CodeInvalid, "this agent has no background task that can be stopped")
 	}
-	var list []agent.BackgroundTask
-	_ = json.Unmarshal([]byte(b.t.Background), &list)
-	if !slices.ContainsFunc(list, func(t agent.BackgroundTask) bool { return t.ID == cmd.TaskID }) {
+	if !a.liveTask(cmd.TaskID) {
 		return nack(cmd, CodeNotFound, "that background task is not running any more")
 	}
 	reqID := a.m.cfg.NewID("o")
@@ -719,6 +717,13 @@ func (a *actor) decideTaskStop(c cmdMsg, b *batch) agent.Ack {
 	}
 	b.audit = append(b.audit, auditOf(c.caller, a.thread, b.now, cmd.Type, cmd.TaskID))
 	return agent.Ack{OK: true}
+}
+
+// liveTask reports whether the live process lists background task id now
+// (its session's roster, not a stored copy).
+func (a *actor) liveTask(id string) bool {
+	br, ok := a.sess.(agent.BackgroundRoster)
+	return ok && a.proc != "" && slices.ContainsFunc(br.Background(), func(t agent.BackgroundTask) bool { return t.ID == id })
 }
 
 // raisesMode reports whether going from cur to next gives the agent more

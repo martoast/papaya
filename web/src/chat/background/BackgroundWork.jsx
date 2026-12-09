@@ -5,6 +5,9 @@
 import { useEffect, useReducer, useState } from 'preact/hooks'
 import { backgroundOf, backgroundSummary, since, taskLabel, taskVerb } from './background.js'
 
+/** How long a stop the hub accepted may take before the button comes back. */
+const STOP_WAIT_MS = 15_000
+
 function useTick(ms, on) {
   const [, bump] = useReducer((n) => n + 1, 0)
   useEffect(() => {
@@ -46,10 +49,24 @@ export function BackgroundWork({ thread, socket = null }) {
   const stop = (id) => {
     if (!socket || stops[id] === 'stopping') return
     setStops((s) => ({ ...s, [id]: 'stopping' }))
-    socket.send({ type: 'task.stop', threadId: thread.id, taskId: id }).catch((err) => {
-      setStops((s) => ({ ...s, [id]: `Could not stop: ${err?.ack?.error || err?.message || err?.code || 'unknown'}` }))
-    })
+    socket
+      .send({ type: 'task.stop', threadId: thread.id, taskId: id })
+      .then(() => {
+        // Accepted: the task leaves the list when the agent reports it
+        // ended. One the agent (or the hub's check) turned down stays: after
+        // a while the button comes back, to try again (Sol on f05ee6d).
+        setTimeout(() => setStops((s) => (s[id] === 'stopping' ? { ...s, [id]: 'It has not stopped yet. Try again.' } : s)), STOP_WAIT_MS)
+      })
+      .catch((err) => {
+        setStops((s) => ({ ...s, [id]: `Could not stop: ${err?.ack?.error || err?.message || err?.code || 'unknown'}` }))
+      })
   }
+  // A task that left the list takes its pending stop with it.
+  const ids = tasks.map((t) => t.id).join(' ')
+  useEffect(() => {
+    const listed = new Set(ids.split(' '))
+    setStops((s) => (Object.keys(s).some((id) => !listed.has(id)) ? Object.fromEntries(Object.entries(s).filter(([id]) => listed.has(id))) : s))
+  }, [ids])
   useTick(1000, tasks.length > 0)
   if (!tasks.length) return null
   const now = Date.now()

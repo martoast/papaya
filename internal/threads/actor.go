@@ -2267,6 +2267,16 @@ func (a *actor) rowLive(r store.OutboxEntry) (bool, string, error) {
 		if err != nil || it.RunID == "" || it.RunID != a.thread.ActiveRunID {
 			return false, reasonRunEnded, nil
 		}
+	case kindTaskStop:
+		// A task's stop is pointless once the task ended (or its process).
+		var l struct {
+			Request struct {
+				TaskID string `json:"task_id"`
+			} `json:"request"`
+		}
+		if json.Unmarshal(r.Line, &l) != nil || !a.liveTask(l.Request.TaskID) {
+			return false, reasonRunEnded, nil
+		}
 	case kindRespond:
 		req, err := a.store().GetRequest(a.ctx, r.RequestID)
 		if err != nil && !errors.Is(err, store.ErrNotFound) {

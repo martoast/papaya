@@ -80,6 +80,10 @@ func (a *actor) decideSwitch(c cmdMsg, b *batch) (ack agent.Ack, answered, chose
 	if !ok {
 		return nack(cmd, CodeInvalid, fmt.Sprintf("there is no %q agent on this hub", kind)), true, false
 	}
+	if b.t.PermMode == agent.ModePlan && !ad.Capabilities().Plans {
+		// Its launch would refuse the mode (Sol on f05ee6d).
+		return nack(cmd, CodeInvalid, fmt.Sprintf("plan mode is not available for %s chats; choose another permission mode first", kind)), true, false
+	}
 	if b.t.PermMode == agent.ModeFull && !ad.Capabilities().LiveModeSwitch {
 		return nack(cmd, CodeInvalid, fmt.Sprintf("full access is not available for %s chats yet; lower the permission mode first", kind)), true, false
 	}
@@ -165,6 +169,9 @@ func (a *actor) syncSwitch() {
 		b.t.Agent, b.t.Account = kind, account
 		b.t.Model, b.t.Effort = b.t.SwitchModel, b.t.SwitchEffort
 		b.t.SwitchAgent, b.t.SwitchAccount, b.t.SwitchModel, b.t.SwitchEffort = "", "", "", ""
+		// The context counters were the old agent's; the new one reports
+		// its own (Gemini reports none, so they stay empty there).
+		b.t.ContextTokens, b.t.ContextWindow = 0, 0
 	}
 	swap := &adapterSwap{adapter: a.adapter, sess: a.sess}
 	a.adapter, a.sess = ad, ad.NewSession(b.t, batchWriter{a})
