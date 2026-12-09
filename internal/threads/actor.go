@@ -365,10 +365,6 @@ type steerRef struct {
 	// it and gets agent.ModeAuto: it may run lower than its sender could,
 	// never higher.
 	senderMode string
-	// decider is the authorisation the steer was sent under, for the run it
-	// becomes if the agent refuses it (agent.SteerRefused); none for a steer
-	// found again after a restart.
-	decider agent.Decider
 }
 
 // actor is the single goroutine that owns one thread.

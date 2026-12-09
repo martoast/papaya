@@ -499,6 +499,8 @@ func (b peerBackend) deliver(ctx context.Context, caller agent.Caller, tg target
 	switch {
 	case sendMode == agent.SendSteer && wasActive && ack.RunID == t.ActiveRunID:
 		d.Delivery = "steered" // joined the running turn: the agent reads it now
+	case ack.Interrupting:
+		d.Delivery = "interrupting" // its turn was stopped: the message runs next
 	case wasActive || mode == agent.SendQueue:
 		d.Delivery = "queued"
 	}

@@ -7,6 +7,7 @@ import (
 
 	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/agent/claude"
+	"github.com/martoast/papaya/internal/runner"
 )
 
 // noSteer is Claude's adapter claiming it cannot steer (as Codex and Gemini).
@@ -172,5 +173,153 @@ func TestHoldPersonTurnOnlyWhileTheRunIsActive(t *testing.T) {
 	waitFor(t, "the run to complete", func() bool { return lastRun(h, th.ID).Status == agent.RunCompleted })
 	if _, ok := h.m.HoldPersonTurn(bg, th.ID, a.RunID); ok {
 		t.Fatal("a hold on a run that ended")
+	}
+}
+
+// refusingAdapter is Claude's adapter whose session also reads a test line,
+// {"type":"steer_refused","id":<message id>}, as the agent refusing that
+// steer (as Codex's turn/steer can).
+type refusingAdapter struct{ claude.Adapter }
+
+func (refusingAdapter) NewSession(t agent.Thread, w agent.Writer) agent.Session {
+	return &refusingSession{Session: claude.Adapter{}.NewSession(t, w)}
+}
+
+type refusingSession struct{ agent.Session }
+
+func (s *refusingSession) Apply(line runner.Line) ([]agent.Update, error) {
+	var m struct{ Type, ID string }
+	if line.Src == runner.SrcAgent && json.Unmarshal(line.Line, &m) == nil && m.Type == "steer_refused" {
+		return []agent.Update{{Steer: &agent.SteerUpdate{MessageID: m.ID, State: agent.SteerRefused}}}, nil
+	}
+	return s.Session.Apply(line)
+}
+
+// A steer the agent refuses becomes exactly one next run, started without
+// further input, with its sender's authorisation, whether the refusal comes
+// before or after the turn ends (Sol on a3d0930).
+func TestRefusedSteerBecomesTheNextRun(t *testing.T) {
+	for _, after := range []bool{false, true} {
+		name := "refused, then the turn ends"
+		if after {
+			name = "the turn ends, then refused"
+		}
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			h.adapters = map[string]agent.Adapter{agent.KindClaude: refusingAdapter{}}
+			h.m.Close()
+			h.m = h.newManager()
+			echo := echoAgent()
+			held := ""
+			th := h.create(scriptFunc(func(line json.RawMessage) []json.RawMessage {
+				var m struct{ Type, UUID string }
+				_ = json.Unmarshal(line, &m)
+				switch {
+				case m.Type == "user" && strings.Contains(string(line), "HOLD"):
+					held = m.UUID
+					return []json.RawMessage{jsonLine(map[string]any{"type": "command_lifecycle", "command_uuid": m.UUID, "state": "started"})}
+				case m.Type == "user" && strings.Contains(string(line), "from-agent") && held != "":
+					refuse := jsonLine(map[string]any{"type": "steer_refused", "id": m.UUID})
+					end := jsonLine(map[string]any{"type": "result", "subtype": "success", "result": "ok", "user_message_uuid": held})
+					held = ""
+					if after {
+						return []json.RawMessage{end, refuse}
+					}
+					return []json.RawMessage{refuse, end}
+				}
+				return echo(line)
+			}))
+			auto := agent.ModeAuto
+			h.mustDo(alice, agent.ClientCommand{Type: agent.CmdThreadSet, ThreadID: th.ID, PermMode: &auto})
+			first := h.send(th.ID, "HOLD work")
+			waitFor(t, "the person's turn running", func() bool { return h.thread(th.ID).ActiveRunID == first.RunID })
+			ack := h.do(agentCallerOf(agent.ModeAuto), agent.ClientCommand{Type: agent.CmdMessageSend, ThreadID: th.ID, Text: "from-agent: news", Mode: agent.SendSteer})
+			if !ack.OK || ack.RunID != first.RunID {
+				t.Fatalf("not steered: %+v", ack)
+			}
+			waitFor(t, "the refused steer run as the next turn and completed", func() bool {
+				n := 0
+				done := false
+				for _, r := range h.runs(th.ID) {
+					if r.Origin == agent.OriginAgent {
+						n++
+						done = r.Status == agent.RunCompleted
+					}
+				}
+				return n == 1 && done
+			})
+			n := 0
+			for _, r := range h.runs(th.ID) {
+				if r.Origin == agent.OriginAgent {
+					n++
+					if r.Decider.Authority == "" {
+						t.Fatalf("the fallback run lost its authorisation: %+v", r.Decider)
+					}
+				}
+			}
+			if n != 1 {
+				t.Fatalf("%d fallback runs", n)
+			}
+		})
+	}
+}
+
+// A kind that cannot take a message mid-turn has its running turn
+// interrupted for an agent's message, which runs next and is told to carry
+// on afterwards (Alex, 2026-12-08: Gemini).
+func TestAgentMessageInterruptsAKindThatCannotSteer(t *testing.T) {
+	h := newHarness(t)
+	h.adapters = map[string]agent.Adapter{agent.KindClaude: noSteer{}}
+	h.m.Close()
+	h.m = h.newManager()
+	echo := echoAgent()
+	held := ""
+	var got []string
+	th := h.create(scriptFunc(func(line json.RawMessage) []json.RawMessage {
+		var m struct {
+			Type      string
+			UUID      string
+			RequestID string `json:"request_id"`
+			Request   struct{ Subtype string }
+		}
+		_ = json.Unmarshal(line, &m)
+		switch {
+		case m.Type == "user" && strings.Contains(string(line), "HOLD"):
+			held = m.UUID
+			return []json.RawMessage{jsonLine(map[string]any{"type": "command_lifecycle", "command_uuid": m.UUID, "state": "started"})}
+		case m.Type == "control_request" && m.Request.Subtype == "interrupt" && held != "":
+			uuid := held
+			held = ""
+			return []json.RawMessage{
+				jsonLine(map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success", "request_id": m.RequestID, "response": map[string]any{}}}),
+				jsonLine(map[string]any{"type": "result", "subtype": "error_during_execution", "is_error": true, "result": "interrupted", "user_message_uuid": uuid}),
+			}
+		case m.Type == "user":
+			got = append(got, string(line))
+		}
+		return echo(line)
+	}))
+	auto := agent.ModeAuto
+	h.mustDo(alice, agent.ClientCommand{Type: agent.CmdThreadSet, ThreadID: th.ID, PermMode: &auto})
+	first := h.send(th.ID, "HOLD work")
+	waitFor(t, "the person's turn running", func() bool { return h.thread(th.ID).ActiveRunID == first.RunID })
+	ack := h.do(agentCallerOf(agent.ModeAuto), agent.ClientCommand{Type: agent.CmdMessageSend, ThreadID: th.ID, Text: "from-agent: news", Mode: agent.SendSteer})
+	if !ack.OK || !ack.Interrupting || ack.RunID == first.RunID {
+		t.Fatalf("not interrupting: %+v", ack)
+	}
+	waitFor(t, "the agent's message run completed", func() bool {
+		r, err := h.st.GetRun(bg, ack.RunID)
+		return err == nil && r.Status == agent.RunCompleted
+	})
+	h.r.mu.Lock()
+	defer h.r.mu.Unlock()
+	found := false
+	for _, l := range got {
+		if strings.Contains(l, "from-agent: news") {
+			found = strings.Contains(l, "interrupted so you could read this message")
+		}
+	}
+	if !found {
+		t.Fatalf("the agent was not told it was interrupted for it: %v", got)
 	}
 }

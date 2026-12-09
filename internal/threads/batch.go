@@ -573,27 +573,7 @@ func (b *batch) steerUpdate(u agent.SteerUpdate) error {
 		return fmt.Errorf("steer item %s: %w", id, err)
 	}
 	if u.State == agent.SteerRefused {
-		// The agent turned it down: it becomes the next run, as a steer the
-		// turn ended before taking, under the authorisation it was sent with.
-		var ref steerRef
-		for _, s := range b.steers {
-			if s.msgID == u.MessageID {
-				ref = s
-			}
-		}
-		sm := ref.senderMode
-		if sm == "" {
-			sm = um.SenderMode
-		}
-		um.Steer = agent.SteerRequeued
-		if it.Payload, err = marshal(um); err != nil {
-			return err
-		}
-		it.Status, it.UpdatedAt = agent.ItemCompleted, b.now
-		b.putItem(it)
-		b.steers = slices.DeleteFunc(b.steers, func(s steerRef) bool { return s.msgID == u.MessageID })
-		_, _, err := b.addRun(agent.RunQueued, 0, um.Text, um.Sender, sm, agent.IntentQueued, ref.decider)
-		return err
+		return b.steerRefused(u.MessageID, it, um)
 	}
 	um.Steer = u.State
 	if it.Payload, err = marshal(um); err != nil {
@@ -603,6 +583,42 @@ func (b *batch) steerUpdate(u agent.SteerUpdate) error {
 	b.putItem(it)
 	b.steers = slices.DeleteFunc(b.steers, func(s steerRef) bool { return s.msgID == u.MessageID })
 	return nil
+}
+
+// steerRefused makes a steer the agent turned down the next run, once: only
+// a steer still pending (one the turn's end already requeued is not added
+// again), with the ceiling stored with it and the authorisation of its own
+// outbox row (sent rows included), so a revocation since still withdraws it;
+// no row found: no authorisation (the dispatch gate refuses it). It starts
+// at once when no run is active (the turn may have ended first).
+func (b *batch) steerRefused(msgID string, it agent.Item, um agent.UserMessage) error {
+	b.steers = slices.DeleteFunc(b.steers, func(s steerRef) bool { return s.msgID == msgID })
+	if um.Steer != agent.SteerPending {
+		return nil
+	}
+	sm := um.SenderMode
+	if sm == "" {
+		sm = agent.ModeAuto // stored before ceilings were kept: only people steered then
+	}
+	dec := agent.Decider{} // no row: unknown authority, which the dispatch gate refuses (withdrawn)
+	rows, err := b.a.store().ListOutbox(b.a.ctx, b.a.id)
+	if err != nil {
+		return fmt.Errorf("read outbox: %w", err)
+	}
+	if i := slices.IndexFunc(rows, func(r store.OutboxEntry) bool { return r.ID == msgID }); i >= 0 {
+		dec = deciderOf(rows[i])
+	}
+	um.Steer = agent.SteerRequeued
+	var merr error
+	if it.Payload, merr = marshal(um); merr != nil {
+		return merr
+	}
+	it.Status, it.UpdatedAt = agent.ItemCompleted, b.now
+	b.putItem(it)
+	if _, _, err := b.addRun(agent.RunQueued, 0, um.Text, um.Sender, sm, agent.IntentQueued, dec); err != nil {
+		return err
+	}
+	return b.startNextQueued()
 }
 
 var controlWhat = map[string]string{
@@ -911,6 +927,9 @@ func (b *batch) startRun(run agent.Run) error {
 	switch um.Sender.Kind {
 	case agent.OriginAgent:
 		text = agentSenderNote(um.Sender) + "\n\n" + text
+		if um.Intent == agent.IntentUrgent {
+			text = "[Papaya: your previous turn was interrupted so you could read this message now. Deal with it, then carry on with the task you were doing.]\n" + text
+		}
 	case agent.SenderSystem:
 		text = "[Papaya: a notice from Papaya itself (watch_agent), not a message from the person.]\n\n" + text
 	default:

@@ -477,6 +477,7 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 	active := b.t.ActiveRunID
 	ack := agent.Ack{OK: true}
 	steer := cmd.Mode == agent.SendSteer
+	urgent := false
 	if sr, isSR := a.sess.(agent.SteerReady); steer && active != "" && isSR && !sr.SteerReady() {
 		steer = false // the agent cannot take one yet (Codex before its turn is announced): it queues
 	}
@@ -495,10 +496,15 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 			// this turn: the steer lowers its ceiling below.
 			running = higher(running, w.target)
 		}
-		if !ok || !a.adapter.Capabilities().Steer || a.personHolds[active] > 0 ||
-			agent.ModeRank(running) > agent.ModeRank(sm) {
+		allowed := ok && a.personHolds[active] == 0 && agent.ModeRank(running) <= agent.ModeRank(sm)
+		caps := a.adapter.Capabilities()
+		if !allowed || !caps.Steer {
 			steer = false
 		}
+		// A kind that cannot take a message mid-turn (Gemini) has its turn
+		// interrupted instead, so the message runs next (Alex, 2026-12-08),
+		// under the same conditions a steer would join.
+		urgent = allowed && !caps.Steer && caps.Interrupt && !a.retiredRunning() && len(cmd.Attachments) == 0
 	}
 	switch {
 	// A retired process gets nothing more: a steer for it becomes the next run.
@@ -526,7 +532,7 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 		if err != nil {
 			return nack(cmd, CodeInvalid, err.Error())
 		}
-		b.steers = append(b.steers, steerRef{msgID: msgID, itemID: it.ID, runID: active, senderMode: sm, decider: b.decider()})
+		b.steers = append(b.steers, steerRef{msgID: msgID, itemID: it.ID, runID: active, senderMode: sm})
 		if fromAgent {
 			// The turn carries an agent's words now: it loses the person's
 			// authority for good (taint, rebuilt from this item at load),
@@ -539,6 +545,26 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 			}
 		}
 		ack.RunID, ack.ItemID = active, it.ID
+	case active != "" && urgent:
+		// First in the queue, then the running turn is interrupted: the
+		// message runs as soon as it stops. A stop that cannot be sent
+		// leaves it queued first, as any message.
+		runID, itemID, err := b.addRun(agent.RunQueued, 0, cmd.Text, sender, sm, agent.IntentUrgent, b.decider())
+		if err != nil {
+			return nack(cmd, CodeInvalid, err.Error())
+		}
+		reqID := a.m.cfg.NewID("o")
+		if payload, err := marshal(agent.Interrupt{By: sender.Name}); err == nil {
+			b.putItem(agent.Item{
+				ID: interruptItemID(a.id, reqID), RunID: active, Pos: b.managerPos(), Type: agent.ItemInterrupt,
+				Status: agent.ItemCompleted, Payload: payload, StartedAt: b.now, CompletedAt: b.now, UpdatedAt: b.now,
+			})
+			if b.write(kindInterrupt, "", func() error { return a.sess.Interrupt(reqID) }) == nil {
+				b.t.Status = agent.ThreadStopping
+				ack.Interrupting = true
+			}
+		}
+		ack.RunID, ack.ItemID = runID, itemID
 	case active != "":
 		runID, itemID, err := b.addRun(agent.RunQueued, len(b.queued())+1, cmd.Text, sender, sm, agent.IntentQueued, b.decider())
 		if err != nil {

@@ -436,6 +436,9 @@ type Ack struct {
 	RunID    string `json:"runId,omitempty"`
 	ItemID   string `json:"itemId,omitempty"`
 	By       string `json:"by,omitempty"` // already_answered: who did
+	// Interrupting: an agent's message to a kind that cannot take one in
+	// its running turn: that turn was interrupted so the message runs next.
+	Interrupting bool `json:"interrupting,omitempty"`
 }
 
 // Node roles (docs/chat/12-review-resolutions.md T1).

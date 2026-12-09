@@ -452,6 +452,10 @@ type Sender struct {
 const (
 	IntentTurn   = "turn"
 	IntentQueued = "queued"
+	// IntentUrgent: an agent's message that interrupted the running turn of
+	// a kind that cannot take one mid-turn (Gemini); it runs next, and the
+	// agent is told to carry on afterwards (Alex, 2026-12-08).
+	IntentUrgent = "urgent"
 	IntentSteer  = "steer"
 	IntentWake   = "wake"
 )
