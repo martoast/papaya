@@ -50,6 +50,28 @@ func TestBackgroundReconciledAtLoad(t *testing.T) {
 	if err := h.m.Resume(bg); err != nil {
 		t.Fatal(err)
 	}
-	h.send(th.ID, "again") // the thread's actor reads its log
+	// Resume alone: no message, no opening of the chat.
 	waitFor(t, "the stale list replaced", func() bool { return h.thread(th.ID).Background == "" })
+}
+
+// An idle thread with no process and a stored list: Resume clears it
+// without starting anything (Sol on ff7bd37).
+func TestBackgroundClearedByResumeWithoutAProcess(t *testing.T) {
+	h := newHarness(t)
+	th := h.create(echoAgent())
+	stale := string(agent.EncodeBackground([]agent.BackgroundTask{{ID: "old", Kind: agent.BgCommand}}))
+	h.m.Close()
+	if _, err := h.mem.CommitBatch(bg, th.ID, store.Batch{ThreadPatch: &store.ThreadPatch{Background: &stale}}); err != nil {
+		t.Fatal(err)
+	}
+	if h.thread(th.ID).RunnerProc != "" {
+		t.Fatal("the thread has a process")
+	}
+	h.m = h.newManager()
+	if err := h.m.Resume(bg); err != nil {
+		t.Fatal(err)
+	}
+	if b := h.thread(th.ID).Background; b != "" {
+		t.Fatalf("still listed after Resume: %s", b)
+	}
 }

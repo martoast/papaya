@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -48,11 +49,40 @@ func TestSidebarCarriesOnlyTheKindsOfBackgroundWork(t *testing.T) {
 		require.True(t, strings.Contains(string(fr.raw), `"kind":"monitor"`), "%s", fr.raw)
 	}
 
-	// The chat's own stream (who may open it) has the details.
-	var got agent.Thread
-	got, err = f.mem.GetThread(context.Background(), th.ID)
-	require.NoError(t, err)
-	var full []agent.BackgroundTask
-	require.NoError(t, json.Unmarshal([]byte(got.Background), &full))
-	require.Equal(t, secret, full[0].Command)
+}
+
+// An update reaches the sidebar redacted too (shell.thread); the chat's own
+// stream, for its owner, carries the details.
+func TestBackgroundUpdatesRedactedInTheSidebarDetailedInTheChat(t *testing.T) {
+	echo := echoAgent()
+	f := newChatFix(t, fixOpts{script: func(line json.RawMessage) []json.RawMessage {
+		var m struct{ Type, UUID string }
+		_ = json.Unmarshal(line, &m)
+		if m.Type == "user" && strings.Contains(string(line), "BG") {
+			return []json.RawMessage{
+				jsonLine(map[string]any{"type": "command_lifecycle", "command_uuid": m.UUID, "state": "started"}),
+				jsonLine(map[string]any{"type": "system", "subtype": "background_tasks_changed", "tasks": []any{
+					map[string]any{"task_id": "b2", "task_type": "local_bash", "description": "SECRET-TWO copy", "start_time": 5}}}),
+				jsonLine(map[string]any{"type": "result", "subtype": "success", "result": "ok", "user_message_uuid": m.UUID}),
+			}
+		}
+		return echo(line)
+	}})
+	phone := f.bootstrap()
+	th := f.createThread(rootPhone, phone, map[string]string{"machine": "box", "name": "trainer"})
+	sub := subscribeShell(t, f, rootPhone)
+	w := f.dial(rootPhone, dialOpts{cookie: phone})
+	ack := w.do(map[string]any{"type": agent.CmdMessageSend, "threadId": th.ID, "text": "BG go"})
+	require.Truef(t, ack.OK, "%s", ack.raw)
+	require.Eventually(t, func() bool {
+		got, err := f.mem.GetThread(context.Background(), th.ID)
+		return err == nil && strings.Contains(string(got.Background), "SECRET-TWO")
+	}, 5*time.Second, 10*time.Millisecond)
+	fr := sub.poll(func(fr frame) bool { return isRowOf(th.ID)(fr) && strings.Contains(string(fr.raw), `"background"`) })
+	require.NotContains(t, string(fr.raw), "SECRET-TWO")
+	require.Contains(t, string(fr.raw), `"kind":"command"`)
+
+	w.send(map[string]any{"type": agent.CmdThreadSubscribe, "threadId": th.ID})
+	snap := w.until(func(fr frame) bool { return fr.Type == agent.FrameThreadSnapshot && fr.ThreadID == th.ID })
+	require.Contains(t, string(snap.raw), "SECRET-TWO copy", "the open chat has the details")
 }

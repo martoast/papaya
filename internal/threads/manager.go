@@ -393,9 +393,16 @@ func (m *Manager) Resume(ctx context.Context) error {
 			}
 			working = len(rows) > 0
 		}
+		// A stored list of background work is the live process's to say:
+		// with a process, its actor reconciles it from the log (setWarm);
+		// with none, nothing runs, and the list is cleared here (Sol on
+		// ff7bd37).
+		if !working && t.Background != "" && t.RunnerProc != "" {
+			working = true
+		}
 		if !working {
-			if t.Offline {
-				if err := m.clearOffline(ctx, t.ID); err != nil {
+			if t.Offline || t.Background != "" {
+				if err := m.clearStale(ctx, t.ID); err != nil {
 					return err
 				}
 			}
@@ -408,8 +415,9 @@ func (m *Manager) Resume(ctx context.Context) error {
 	return nil
 }
 
-// clearOffline clears the offline flag of a thread that Resume leaves without
-// an actor. Offline says the hub tried to reach the thread's machine or
+// clearStale clears, on a thread that Resume leaves without an actor, the
+// offline flag and (with no process) the list of background work. Offline
+// says the hub tried to reach the thread's machine or
 // runner and could not; a thread with nothing to reach (no work, no process
 // to follow) is not being reached by this hub, so a flag stored before the
 // restart (by an older hub, or for an outage this hub will not retry) says
@@ -418,7 +426,7 @@ func (m *Manager) Resume(ctx context.Context) error {
 // activity: the thread does not move in the sidebar (UpdatedAt stays). It
 // holds m.mu, as commitMachine does, so no actor starts for the thread until
 // the change is committed.
-func (m *Manager) clearOffline(ctx context.Context, threadID string) error {
+func (m *Manager) clearStale(ctx context.Context, threadID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
@@ -434,11 +442,14 @@ func (m *Manager) clearOffline(ctx context.Context, threadID string) error {
 	if err != nil {
 		return fmt.Errorf("threads: read thread: %w", err)
 	}
-	if !old.Offline {
+	if !old.Offline && old.Background == "" {
 		return nil
 	}
 	t := old
 	t.Offline = false
+	if t.RunnerProc == "" {
+		t.Background = "" // no process: nothing of it runs in the background
+	}
 	payload, err := marshal(t)
 	if err != nil {
 		return err
@@ -447,7 +458,7 @@ func (m *Manager) clearOffline(ctx context.Context, threadID string) error {
 		ThreadPatch: diffPatch(old, t),
 		Events:      []agent.Event{{ThreadID: threadID, Kind: agent.EventThread, Payload: payload, At: m.now()}},
 	}); err != nil {
-		return fmt.Errorf("threads: clear the offline flag of %s: %w", threadID, err)
+		return fmt.Errorf("threads: clear the stale state of %s: %w", threadID, err)
 	}
 	return nil
 }
