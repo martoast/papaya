@@ -436,7 +436,13 @@ func (h *hubEnv) enrol() {
 // value, checking the cookie's attributes.
 func (h *hubEnv) mint() string {
 	h.t.Helper()
+	// Right after a (re)start approvals are paused until the start-up pass
+	// has verified the machines: wait it out, as a person would see it lift.
 	code, body, resp := h.call(phone, "POST", "/api/chat/session", nil, "")
+	for end := time.Now().Add(10 * time.Second); code == http.StatusConflict && strings.Contains(string(body), `"paused"`) && time.Now().Before(end); {
+		time.Sleep(20 * time.Millisecond)
+		code, body, resp = h.call(phone, "POST", "/api/chat/session", nil, "")
+	}
 	require.Equalf(h.t, http.StatusOK, code, "mint: %s", body)
 	for _, c := range resp.Cookies() {
 		if c.Name == "papaya_chat_session" {
