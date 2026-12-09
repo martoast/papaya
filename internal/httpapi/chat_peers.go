@@ -36,7 +36,10 @@ func (c *Chat) HandleMCP(ctx context.Context, t agent.Thread, payload json.RawMe
 	if s == nil {
 		return (&peers.Server{B: offBackend{}, Version: version.Version}).Handle(ctx, t, payload)
 	}
-	return (&peers.Server{B: peerBackend{s: s}, Version: version.Version}).Handle(ctx, t, payload)
+	out := (&peers.Server{B: peerBackend{s: s}, Version: version.Version}).Handle(ctx, t, payload)
+	// What a Conductor did goes in its owner's activity feed (chat_activity.go).
+	c.noteConductorCall(ctx, s, t, payload, out)
+	return out
 }
 
 type offBackend struct{}

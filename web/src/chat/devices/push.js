@@ -1,7 +1,8 @@
 // Phone notifications (Web Push) for this browser: whether it can take them,
 // and turning them on and off. The hub's routes (internal/httpapi/chat_push.go):
 // GET /api/chat/push?endpoint=… → {publicKey, subscribed, count},
-// PUT /api/chat/push {endpoint, keys: {p256dh, auth}, label},
+// PUT /api/chat/push {endpoint, keys: {p256dh, auth}, label, tz} (tz: this
+// browser's IANA zone, for the morning brief),
 // DELETE /api/chat/push {endpoint}, POST /api/chat/push/test → {sent}.
 //
 // Everything that touches the browser takes `win`, so the node tests can hand
@@ -88,13 +89,23 @@ async function call(fetchImpl, method, url, body) {
   return data
 }
 
+/** This browser's IANA time zone ("Europe/Madrid"), or '' when it does not say. */
+export function browserZone(intl = globalThis.Intl) {
+  try {
+    const tz = intl?.DateTimeFormat?.().resolvedOptions?.().timeZone
+    return typeof tz === 'string' ? tz : ''
+  } catch {
+    return ''
+  }
+}
+
 /** @param {typeof fetch} [fetchImpl] */
 export function createPushApi(fetchImpl = (...a) => globalThis.fetch(...a)) {
   return {
     status: (endpoint = '') => call(fetchImpl, 'GET', endpoint ? `/api/chat/push?endpoint=${encodeURIComponent(endpoint)}` : '/api/chat/push'),
-    save: (sub, label) => {
+    save: (sub, label, tz = browserZone()) => {
       const j = typeof sub?.toJSON === 'function' ? sub.toJSON() : sub
-      return call(fetchImpl, 'PUT', '/api/chat/push', { endpoint: j.endpoint, keys: { p256dh: j.keys?.p256dh, auth: j.keys?.auth }, label })
+      return call(fetchImpl, 'PUT', '/api/chat/push', { endpoint: j.endpoint, keys: { p256dh: j.keys?.p256dh, auth: j.keys?.auth }, label, tz })
     },
     remove: (endpoint) => call(fetchImpl, 'DELETE', '/api/chat/push', { endpoint }),
     test: () => call(fetchImpl, 'POST', '/api/chat/push/test'),
@@ -138,7 +149,11 @@ export async function readPush({ win = globalThis, api = createPushApi() } = {})
     throw err
   }
   if (support === 'denied') return { state: 'denied', publicKey: data?.publicKey ?? '' }
-  return { state: sub && data?.subscribed ? 'on' : 'off', publicKey: data?.publicKey ?? '' }
+  const on = Boolean(sub && data?.subscribed)
+  // A browser subscribed before the hub kept time zones, or one that moved
+  // to another zone, tells the hub its zone again (the morning brief's hour).
+  if (on && typeof sub.toJSON === 'function') api.save(sub, defaultLabel(win.navigator?.userAgent ?? '')).catch(() => {})
+  return { state: on ? 'on' : 'off', publicKey: data?.publicKey ?? '' }
 }
 
 /**

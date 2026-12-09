@@ -192,6 +192,9 @@ type pushBody struct {
 		Auth   string `json:"auth"`
 	} `json:"keys"`
 	Label string `json:"label"`
+	// TZ is the browser's IANA time zone, for the morning brief
+	// (chat_brief.go); optional.
+	TZ string `json:"tz"`
 }
 
 func readPushBody(w http.ResponseWriter, r *http.Request) (pushBody, bool) {
@@ -225,7 +228,7 @@ func (s *Server) putPush(w http.ResponseWriter, r *http.Request) {
 	}
 	sub := store.PushSubscription{
 		Login: login, Endpoint: b.Endpoint, P256dh: b.Keys.P256dh, Auth: b.Keys.Auth,
-		Label: pushLabel(b.Label), CreatedAt: s.chat.opts.Now().UnixMilli(),
+		Label: pushLabel(b.Label), CreatedAt: s.chat.opts.Now().UnixMilli(), TZ: pushZone(b.TZ),
 	}
 	if err := s.chat.opts.Store.PutPushSubscription(r.Context(), sub); err != nil {
 		writeError(w, http.StatusInternalServerError, "could not save the subscription")
@@ -247,6 +250,19 @@ func pushLabel(s string) string {
 		s = "a browser"
 	}
 	return s
+}
+
+// pushZone is tz when it is a time zone this hub knows, else "" (the hub's
+// own zone is used then): a browser's word is not trusted further.
+func pushZone(tz string) string {
+	tz = strings.TrimSpace(tz)
+	if tz == "" || len(tz) > 64 || strings.EqualFold(tz, "local") {
+		return ""
+	}
+	if _, err := time.LoadLocation(tz); err != nil {
+		return ""
+	}
+	return tz
 }
 
 // deletePush is DELETE /api/chat/push {endpoint}: this browser no longer

@@ -329,6 +329,40 @@ type PushSubscription struct {
 	// Label says which browser it is ("Safari on iPhone"), for the person.
 	Label     string
 	CreatedAt int64
+	// TZ is the browser's IANA time zone ("Europe/Madrid"), or "": the
+	// morning brief goes out at its hour in the zone of the person's newest
+	// subscription.
+	TZ string
+}
+
+// ConductorActivity is one line of a person's Conductor activity feed:
+// something the watcher noticed, or something their Conductor did through
+// a tool. The hub records it, never from what a model wrote alone.
+type ConductorActivity struct {
+	ID    int64
+	Owner string
+	At    int64 // unix ms
+	// Kind is "noticed", "acted" or "pinged".
+	Kind string
+	// ChatID and ChatName are the chat it is about, if any.
+	ChatID, ChatName string
+	Text             string
+}
+
+// ConductorActivityKeep is how many lines a person's feed keeps; older
+// ones are pruned as new ones come.
+const ConductorActivityKeep = 500
+
+// ActivityFilter selects a person's activity lines, newest first.
+type ActivityFilter struct {
+	Owner string
+	// Before, when set, keeps only lines with a smaller id (the next page).
+	Before int64
+	// SinceAt, when set, keeps only lines after this time (unix ms).
+	SinceAt int64
+	// Limit caps the lines returned; 0, or above ConductorActivityKeep, is
+	// ConductorActivityKeep.
+	Limit int
 }
 
 // Store is the persistence contract used by internal/threads and internal/mcp.
@@ -470,6 +504,18 @@ type Store interface {
 	// DeletePushSubscription removes login's subscription at endpoint; one
 	// that is not there, or is another login's, is no error and stays.
 	DeletePushSubscription(ctx context.Context, login, endpoint string) error
+
+	// --- The Conductor's activity feed and morning brief ---
+	// AddConductorActivity records a with the next id (returned) and prunes
+	// a.Owner's feed to the newest ConductorActivityKeep lines.
+	AddConductorActivity(ctx context.Context, a ConductorActivity) (int64, error)
+	// ListConductorActivity returns the lines f selects, newest first.
+	ListConductorActivity(ctx context.Context, f ActivityFilter) ([]ConductorActivity, error)
+	// GetBriefAt is when owner's last morning brief went out (unix ms); 0
+	// when none has.
+	GetBriefAt(ctx context.Context, owner string) (int64, error)
+	// PutBriefAt records when owner's morning brief went out.
+	PutBriefAt(ctx context.Context, owner string, at int64) error
 
 	// --- Attachments ---
 	CreateAttachment(ctx context.Context, a agent.Attachment) error

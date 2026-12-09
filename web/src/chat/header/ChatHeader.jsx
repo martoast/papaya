@@ -29,6 +29,14 @@ function BackIcon() {
   )
 }
 
+function ActivityIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M3 12h4l3-7 4 14 3-7h4" />
+    </svg>
+  )
+}
+
 function TerminalIcon() {
   return (
     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -206,6 +214,7 @@ export function ChatHeader({
   terminal = null,
   menu = [],
   conductorCall = null,
+  activity = null,
 }) {
   const thread = useThreadValue(store, threadId, selectThread)
   const loaded = useThreadValue(store, threadId, selectLoaded)
@@ -228,7 +237,9 @@ export function ChatHeader({
   const subtitle = phoneSubtitle(machine, thread?.cwd)
   const visibleMenu = Array.isArray(menu) ? menu.filter((item) => item && !item.hidden) : []
   const showCall = isConductor(thread) && Boolean(conductorCall)
-  const hasActions = showCall || Boolean(terminal) || visibleMenu.length > 0
+  // The Conductor's activity (conductor/ActivityView.jsx), in place of its chat.
+  const showActivity = isConductor(thread) && Boolean(activity)
+  const hasActions = showCall || showActivity || Boolean(terminal) || visibleMenu.length > 0
 
   return (
     <header class="chat-header" data-phone={onBack ? 'true' : undefined}>
@@ -288,6 +299,19 @@ export function ChatHeader({
             >
               <PresenceIcon size={14} />
               <span>{callActive ? 'Done' : 'Talk'}</span>
+            </button>
+          ) : null}
+          {showActivity ? (
+            <button
+              type="button"
+              class="chat-head-icon-btn chat-head-activity-btn"
+              aria-label={activity.open ? 'Back to the chat' : 'Activity'}
+              aria-pressed={activity.open ? 'true' : 'false'}
+              data-active={activity.open ? 'true' : undefined}
+              data-tip={activity.open ? 'Back to the chat' : 'Activity: what the Conductor noticed and did'}
+              onClick={activity.onToggle}
+            >
+              <ActivityIcon />
             </button>
           ) : null}
           {terminal ? (

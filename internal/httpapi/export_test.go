@@ -158,3 +158,16 @@ func HoldPersonTurn(c *Chat, th agent.Thread) bool {
 
 // WatchPass makes the watcher look at everyone's chats now (chat_watcher.go).
 func WatchPass(c *Chat) { c.watchPass(context.Background(), c.srv.Load()) }
+
+// BriefPass makes the morning brief look whose brief is due now (chat_brief.go).
+func BriefPass(c *Chat) { c.briefPass(context.Background(), c.srv.Load()) }
+
+// RecordActivity is Chat.recordActivity.
+func RecordActivity(c *Chat, owner string, a Activity) {
+	c.recordActivity(context.Background(), owner, a)
+}
+
+// ConductorActivity is Chat.conductorActivity's line for a tool call.
+func ConductorActivity(name, args, result string) (Activity, bool) {
+	return conductorActivity(name, []byte(args), result)
+}
