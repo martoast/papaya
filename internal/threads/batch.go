@@ -995,7 +995,7 @@ func (b *batch) startRun(run agent.Run) error {
 			// Only a stop of that very run, confirmed by how it ended, is
 			// told as one; otherwise the message is plainly urgent.
 			if b.stopConfirmed(um.Interrupts, um.StopID) {
-				text = "[Papaya: work you were doing earlier was stopped so you could read this message now. Deal with it, then go back to that work if it is still pending.]\n" + text
+				text = "[Papaya: some earlier work was stopped. Address this urgent message, then return to that work if it is still pending.]\n" + text
 			} else {
 				text = "[Papaya: this message was sent to you as urgent.]\n" + text
 			}

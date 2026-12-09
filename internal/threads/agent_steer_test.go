@@ -317,7 +317,7 @@ func TestAgentMessageInterruptsAKindThatCannotSteer(t *testing.T) {
 	found := false
 	for _, l := range got {
 		if strings.Contains(l, "from-agent: news") {
-			found = strings.Contains(l, "stopped so you could read this message")
+			found = strings.Contains(l, "some earlier work was stopped")
 		}
 	}
 	if !found {
@@ -624,7 +624,7 @@ func TestUrgentMessageAfterACancelIsToldAsInterrupted(t *testing.T) {
 	defer h.r.mu.Unlock()
 	for _, l := range got {
 		if strings.Contains(l, "from-agent: news") {
-			if !strings.Contains(l, "stopped so you could read this message") {
+			if !strings.Contains(l, "some earlier work was stopped") {
 				t.Fatalf("wording: %s", l)
 			}
 			return
