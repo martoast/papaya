@@ -77,6 +77,15 @@ const (
 	sigLimited  = "limited"
 	sigSilent   = "silent"
 	sigOffline  = "offline"
+	sigDisk     = "disk" // the hub's own disk is nearly full
+)
+
+// The hub's disk is low below both of these (variables for tests).
+var (
+	watchDiskMinFree    = uint64(5 << 30) // 5 GiB
+	watchDiskMinPercent = 5.0
+	// diskFree reports the free and total bytes of the disk holding dir.
+	diskFree = statDisk
 )
 
 // watchSignal is one chat or tab that looks wrong.
@@ -160,6 +169,9 @@ func (c *Chat) watchPass(ctx context.Context, s *Server) {
 					sigs[i].Detail = full
 				}
 			}
+		}
+		if sg, ok := c.diskSignal(s, owner, now); ok {
+			sigs = append(sigs, sg)
 		}
 		if len(sigs) > 0 {
 			c.deliverSignals(ctx, s, owner, sigs, now)
@@ -393,6 +405,40 @@ func (c *Chat) lastAgentWords(ctx context.Context, threadID string) (string, boo
 	return text, last
 }
 
+// diskSignal reports the hub's own disk nearly full (it runs out, and
+// deploys, builds and the database fail: 2026-12-09), to admins, as one
+// episode while it lasts.
+func (c *Chat) diskSignal(s *Server, owner string, now time.Time) (watchSignal, bool) {
+	dir := c.opts.StateDir
+	if dir == "" {
+		return watchSignal{}, false
+	}
+	if sc, err := (peerBackend{s: s}).scopeOfOwner(owner); err != nil || sc.member {
+		return watchSignal{}, false
+	}
+	free, total, err := diskFree(dir)
+	if err != nil || total == 0 {
+		return watchSignal{}, false
+	}
+	low := free < watchDiskMinFree && float64(free)*100/float64(total) < watchDiskMinPercent*2 ||
+		float64(free)*100/float64(total) < watchDiskMinPercent
+	c.sentry.mu.Lock()
+	defer c.sentry.mu.Unlock()
+	if c.sentry.chats == nil {
+		c.sentry.chats = map[string]*chatWatch{}
+	}
+	state := "ok"
+	if low {
+		state = "low"
+	}
+	cw := c.sentry.track("disk:"+owner, state, 0, now)
+	if !low || !cw.due(sigDisk, cw.stateAt, now, false) {
+		return watchSignal{}, false
+	}
+	return watchSignal{ChatID: "disk:" + owner, Name: "The Papaya hub", Tab: true, Kind: sigDisk,
+		Detail: fmt.Sprintf("%.1f GB free of %.0f GB (%.0f%%)", float64(free)/1e9, float64(total)/1e9, float64(free)*100/float64(total))}, true
+}
+
 // pendingFull is what waits on the person in a chat, whole: every question
 // with its options (answer_question takes the question's exact text), or
 // the approval asked and its detail.
@@ -620,6 +666,8 @@ func signalWords(sg watchSignal) string {
 		return "has been working with nothing new for " + d
 	case sigOffline:
 		return "is on a machine that has been offline for " + d
+	case sigDisk:
+		return "is nearly out of disk space"
 	}
 	return sg.Kind
 }

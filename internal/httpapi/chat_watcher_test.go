@@ -85,3 +85,16 @@ func countLines(f *chatFix, threadID, text string) int {
 }
 
 var _ = agent.KindClaude
+
+// The hub's own disk nearly full reaches an admin once per episode.
+func TestWatcherWarnsOfALowDisk(t *testing.T) {
+	var p pushLog
+	f := newChatFix(t, fixOpts{anyDevice: true, extra: func(o *httpapi.ChatOptions) { o.WatchEvery = -1; o.PushHook = p.push }})
+	defer httpapi.SetDiskFree(func(string) (uint64, uint64, error) { return 2 << 30, 145 << 30, nil })()
+	f.createThread(rootPhone, "", map[string]string{"machine": "box", "name": "builder", "cwd": "/work/builder"})
+	httpapi.WatchPass(f.chat)
+	httpapi.WatchPass(f.chat)
+	got := p.all()
+	require.Len(t, got, 1, "%v", got)
+	require.Contains(t, got[0], "The Papaya hub is nearly out of disk space")
+}

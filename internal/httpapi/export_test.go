@@ -158,3 +158,10 @@ func HoldPersonTurn(c *Chat, th agent.Thread) bool {
 
 // WatchPass makes the watcher look at everyone's chats now (chat_watcher.go).
 func WatchPass(c *Chat) { c.watchPass(context.Background(), c.srv.Load()) }
+
+// SetDiskFree replaces how the watcher reads the hub's free disk space.
+func SetDiskFree(f func(dir string) (free, total uint64, err error)) func() {
+	old := diskFree
+	diskFree = f
+	return func() { diskFree = old }
+}
