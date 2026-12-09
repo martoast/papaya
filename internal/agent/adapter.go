@@ -260,6 +260,8 @@ type ThreadDelta struct {
 	AgentVersion *string
 	Commands     []string      // slash commands and skills, from init
 	Models       []ModelOption // models the running agent reports available
+	// Background replaces the list of background work (empty: none left).
+	Background *[]BackgroundTask
 }
 
 type SteerUpdate struct {

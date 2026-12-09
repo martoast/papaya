@@ -546,6 +546,9 @@ func (b *batch) threadDelta(d agent.ThreadDelta) {
 	if d.LimitResetAt != nil {
 		b.t.LimitResetAt = *d.LimitResetAt
 	}
+	if d.Background != nil {
+		b.t.Background = agent.EncodeBackground(*d.Background)
+	}
 	if len(d.Models) > 0 {
 		b.t.Models = agent.EncodeModels(d.Models)
 	}

@@ -10,6 +10,7 @@ import { useEffect, useRef, useState } from 'preact/hooks'
 import { Timeline, useThreadValue } from './timeline/Timeline.jsx'
 import { Composer } from './composer/Composer.jsx'
 import { ChatHeader } from './header/ChatHeader.jsx'
+import { BackgroundWork } from './background/BackgroundWork.jsx'
 import { installTooltips } from './helpers/tooltip.js'
 import { createAnnouncer } from './helpers/announce.js'
 
@@ -145,6 +146,7 @@ export function ChatThread({
         conductorCall={conductorCall}
       />
       <Timeline key={threadId} store={store} threadId={threadId} loadItem={loadItem} loadHistory={loadHistory} outbox={outbox} requestsUi={requestsUi} drafts={drafts} phase={phase} caps={caps} session={session} />
+      {thread ? <BackgroundWork thread={thread} /> : null}
       {socket ? <Composer key={`c:${threadId}`} store={store} threadId={threadId} socket={socket} outbox={outbox} drafts={drafts} requestsUi={requestsUi} announce={announce} caps={caps} session={session} onVoice={onVoice} /> : null}
     </section>
   )

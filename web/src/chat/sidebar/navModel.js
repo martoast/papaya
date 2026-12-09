@@ -19,6 +19,7 @@ const WORDS = {
   answer: 'Input',
   setup: 'Setting up',
   working: 'Working',
+  background: 'Background',
   limited: 'Limited',
   failed: 'Failed',
   unread: 'Done',
@@ -93,6 +94,13 @@ export function chatStatus(t, { connection = 'open', machineOffline = false, isU
   const queuedNote = waiting ? { note: `${waiting} queued` } : {}
   if (t.status === 'starting') return { status: 'setup', tip: `Setting up${t.phase ? `: ${t.phase}` : ''}.${queued}`, ...queuedNote }
   if (t.status === 'running' || t.status === 'stopping') return { status: 'working', tip: `${t.status === 'stopping' ? 'Stopping' : 'Working'}.${queued}`, ...queuedNote }
+  // Work the agent left running (a command, a watcher, a subagent): not
+  // Working (T3 Code keeps them apart), but shown, with what it is.
+  const bg = Array.isArray(t.background) ? t.background.filter((x) => x && x.id) : []
+  if (bg.length && t.status !== 'failed' && t.status !== 'limited') {
+    const what = bg.map((x) => x.description || x.command || x.kind).filter(Boolean).slice(0, 3).join('; ')
+    return { status: 'background', tip: `Running in the background: ${what}.`, ...(bg.length > 1 ? { note: `${bg.length}` } : {}) }
+  }
   if (t.status === 'limited') return { status: 'limited', tip: 'Usage limit reached.' }
   if (t.status === 'failed') return hasNew(t) ? { status: 'failed', tip: t.lastError || 'The last run failed.' } : { status: 'idle', tip: '' }
   if (isUnread(t) && (!t.lastRunStatus || t.lastRunStatus === 'completed')) return { status: 'unread', tip: 'A new result.' }

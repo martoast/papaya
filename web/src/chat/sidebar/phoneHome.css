@@ -727,3 +727,7 @@
 .ph-note[data-pending] {
   color: var(--color-state-warn, #d29922);
 }
+.ph-status[data-status='background'] {
+  color: var(--ph-muted);
+  font-weight: 500;
+}

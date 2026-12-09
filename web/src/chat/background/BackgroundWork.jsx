@@ -1,0 +1,81 @@
+// The line above the composer that shows what the agent has running in the
+// background (T3 Code's "Now" line): one summary with a running clock; open
+// it for each task, its command and, for a subagent, its latest step.
+
+import { useEffect, useReducer, useState } from 'preact/hooks'
+import { backgroundOf, backgroundSummary, since, taskLabel, taskVerb } from './background.js'
+
+function useTick(ms, on) {
+  const [, bump] = useReducer((n) => n + 1, 0)
+  useEffect(() => {
+    if (!on) return
+    const t = setInterval(bump, ms)
+    return () => clearInterval(t)
+  }, [ms, on])
+}
+
+const ICON = {
+  command: (
+    <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+      <rect x="1.5" y="2.5" width="13" height="11" rx="2" />
+      <path d="M4.5 6.5l2 1.5-2 1.5M8.5 10h3" />
+    </svg>
+  ),
+  monitor: (
+    <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+      <path d="M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z" />
+      <circle cx="8" cy="8" r="2" />
+    </svg>
+  ),
+  subagent: (
+    <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-dasharray="2 2" aria-hidden="true">
+      <circle cx="8" cy="8" r="6" />
+    </svg>
+  ),
+}
+
+/** @param {{thread: object}} props */
+export function BackgroundWork({ thread }) {
+  const tasks = backgroundOf(thread)
+  const [open, setOpen] = useState(false)
+  useTick(1000, tasks.length > 0)
+  if (!tasks.length) return null
+  const now = Date.now()
+  const one = tasks.length === 1 ? tasks[0] : null
+  const kind = tasks.every((t) => t.kind === tasks[0].kind) ? tasks[0].kind : 'subagent'
+  return (
+    <div class="chat-bg" data-open={open ? 'true' : undefined}>
+      <button type="button" class="chat-bg-line" aria-expanded={open ? 'true' : 'false'} onClick={() => setOpen((o) => !o)} title={open ? 'Hide' : 'Show what runs in the background'}>
+        <span class="chat-bg-icon" data-kind={kind}>
+          {ICON[kind] ?? ICON.command}
+        </span>
+        <span class="chat-bg-text">{backgroundSummary(tasks)}</span>
+        {one && one.kind === 'subagent' && one.progress ? <span class="chat-bg-step">· {one.progress}</span> : null}
+        {one ? <span class="chat-bg-time">{since(one.startedAt, now)}</span> : null}
+      </button>
+      {open ? (
+        <ul class="chat-bg-list">
+          {tasks.map((t) => (
+            <li key={t.id} class="chat-bg-task" data-kind={t.kind}>
+              <span class="chat-bg-task-head">
+                <span class="chat-bg-icon" data-kind={t.kind}>
+                  {ICON[t.kind] ?? ICON.command}
+                </span>
+                <span class="chat-bg-verb">{taskVerb(t)}</span>
+                <span class="chat-bg-task-label">{taskLabel(t)}</span>
+                <span class="chat-bg-time">{since(t.startedAt, now)}</span>
+              </span>
+              {t.command && t.command !== taskLabel(t) ? <code class="chat-bg-cmd">{t.command}</code> : null}
+              {t.kind === 'subagent' && (t.progress || t.toolUses) ? (
+                <span class="chat-bg-progress">
+                  {t.progress || ''}
+                  {t.toolUses ? ` · ${t.toolUses} tool ${t.toolUses === 1 ? 'call' : 'calls'}` : ''}
+                </span>
+              ) : null}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  )
+}

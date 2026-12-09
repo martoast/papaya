@@ -1,0 +1,90 @@
+package claude
+
+import (
+	"encoding/json"
+	"testing"
+
+	"github.com/martoast/papaya/internal/agent"
+	"github.com/martoast/papaya/internal/runner"
+)
+
+// The background roster: a backgrounded shell (its command from the Bash
+// call that launched it), the full list from background_tasks_changed, a
+// Monitor, a background subagent with its progress, and removal when each
+// ends; the process ending clears it.
+func TestBackgroundRoster(t *testing.T) {
+	s := newSession(agent.Thread{ID: "t_bg"}, nopWriter{})
+	s.proc = "p1" // the running process the lines are from
+	seq := int64(0)
+	var last *[]agent.BackgroundTask
+	feed := func(v map[string]any) {
+		t.Helper()
+		seq++
+		b, _ := json.Marshal(v)
+		ups, err := s.Apply(runner.Line{Seq: seq, Time: 1000 * seq, Src: runner.SrcAgent, Line: b, Proc: "p1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, u := range ups {
+			if u.Thread != nil && u.Thread.Background != nil {
+				l := *u.Thread.Background
+				last = &l
+			}
+		}
+	}
+	tool := func(id, name string, input map[string]any) {
+		feed(map[string]any{"type": "assistant", "message": map[string]any{"id": "msg-" + id, "role": "assistant",
+			"content": []any{map[string]any{"type": "tool_use", "id": id, "name": name, "input": input}}}})
+	}
+	tool("tu1", "Bash", map[string]any{"command": "python train.py", "run_in_background": true})
+	feed(map[string]any{"type": "system", "subtype": "task_started", "task_id": "b1", "tool_use_id": "tu1",
+		"description": "B4 training run", "is_backgrounded": true, "task_type": "local_bash"})
+	if last == nil || len(*last) != 1 || (*last)[0].Kind != agent.BgCommand || (*last)[0].Command != "python train.py" || (*last)[0].Description != "B4 training run" {
+		t.Fatalf("after a background shell: %+v", last)
+	}
+	tool("tu2", "Monitor", map[string]any{"command": "tail -f log | grep step"})
+	feed(map[string]any{"type": "system", "subtype": "task_started", "task_id": "m1", "tool_use_id": "tu2",
+		"description": "watch steps", "is_backgrounded": true, "task_type": "local_bash"})
+	feed(map[string]any{"type": "system", "subtype": "task_started", "task_id": "a1", "tool_use_id": "tu3",
+		"description": "Research", "is_backgrounded": true, "task_type": "local_agent"})
+	feed(map[string]any{"type": "system", "subtype": "task_progress", "task_id": "a1", "description": "Reading files",
+		"usage": map[string]any{"tool_uses": 3}})
+	kinds := map[string]agent.BackgroundTask{}
+	for _, b := range *last {
+		kinds[b.ID] = b
+	}
+	if kinds["m1"].Kind != agent.BgMonitor || kinds["a1"].Kind != agent.BgSubagent || kinds["a1"].Progress != "Reading files" || kinds["a1"].ToolUses != 3 {
+		t.Fatalf("roster: %+v", *last)
+	}
+	// The full list of shells, as Claude reports it: b1 gone, a new one.
+	feed(map[string]any{"type": "system", "subtype": "background_tasks_changed", "tasks": []any{
+		map[string]any{"task_id": "m1", "task_type": "local_bash", "description": "watch steps", "start_time": 2000},
+		map[string]any{"task_id": "b2", "task_type": "local_bash", "description": "copy", "start_time": 9000},
+	}})
+	if len(*last) != 3 || kinds2(*last)["b1"] || !kinds2(*last)["b2"] || !kinds2(*last)["a1"] {
+		t.Fatalf("after the full list: %+v", *last)
+	}
+	feed(map[string]any{"type": "system", "subtype": "task_notification", "task_id": "a1", "status": "completed"})
+	feed(map[string]any{"type": "system", "subtype": "task_updated", "task_id": "b2", "patch": map[string]any{"status": "killed"}})
+	if len(*last) != 1 || (*last)[0].ID != "m1" {
+		t.Fatalf("after ends: %+v", *last)
+	}
+	ups := s.applyExit(runner.Line{Seq: 99, Time: 99000}, runner.Event{Event: runner.EventExit, Reason: "exit"})
+	cleared := false
+	for _, u := range ups {
+		if u.Thread != nil && u.Thread.Background != nil && len(*u.Thread.Background) == 0 {
+			cleared = true
+		}
+	}
+	if !cleared {
+		t.Fatal("the process ended and its background work is still listed")
+	}
+}
+
+func kinds2(l []agent.BackgroundTask) map[string]bool {
+	m := map[string]bool{}
+	for _, b := range l {
+		m[b.ID] = true
+	}
+	return m
+}

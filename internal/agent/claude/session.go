@@ -1,9 +1,11 @@
 package claude
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"github.com/martoast/papaya/internal/usage"
+	"slices"
 	"sort"
 	"strings"
 
@@ -59,13 +61,14 @@ type session struct {
 	textN    map[string]int // message id -> text/thinking blocks started
 	doneN    map[string]int // message id -> text/thinking blocks finalized
 
-	tools    map[string]*agent.Item    // tool_use id -> its item
-	requests map[string]*agent.Request // agent request id -> request (this process only)
-	byID     map[string]*agent.Request // stored request id -> request
-	reqItem  map[string]*agent.Item    // agent request id -> approval/question/plan item
-	pending  map[string]string         // our control request id -> subtype
-	bg       map[string]bool           // background task ids still running
-	reqInput map[string]canUseTool     // agent request id -> what it asked, for the answer
+	tools    map[string]*agent.Item          // tool_use id -> its item
+	requests map[string]*agent.Request       // agent request id -> request (this process only)
+	byID     map[string]*agent.Request       // stored request id -> request
+	reqItem  map[string]*agent.Item          // agent request id -> approval/question/plan item
+	pending  map[string]string               // our control request id -> subtype
+	bg       map[string]bool                 // background task ids still running
+	roster   map[string]agent.BackgroundTask // what runs in the background, shown (bg's details)
+	reqInput map[string]canUseTool           // agent request id -> what it asked, for the answer
 }
 
 // intent is a hub line that is logged but not yet known to be delivered.
@@ -89,10 +92,18 @@ func newSession(t agent.Thread, w agent.Writer) *session {
 		steers: map[string]bool{}, msgBlock: map[int]*block{},
 		textN: map[string]int{}, doneN: map[string]int{},
 		tools: map[string]*agent.Item{}, requests: map[string]*agent.Request{},
-		reqItem: map[string]*agent.Item{}, pending: map[string]string{}, bg: map[string]bool{},
+		reqItem: map[string]*agent.Item{}, pending: map[string]string{}, bg: map[string]bool{}, roster: map[string]agent.BackgroundTask{},
 		reqInput: map[string]canUseTool{}, byID: map[string]*agent.Request{},
 		intents: map[string]intent{}, interruptFor: map[string]string{},
 	}
+}
+
+// wireBgTask is one entry of system/background_tasks_changed.
+type wireBgTask struct {
+	TaskID      string `json:"task_id"`
+	TaskType    string `json:"task_type"`
+	Description string `json:"description"`
+	StartTime   int64  `json:"start_time"`
 }
 
 // ---- wire shapes (only the fields we read; everything else is ignored) ----
@@ -133,9 +144,14 @@ type wireLine struct {
 	Error        string `json:"error"`
 
 	// system/task_*
-	TaskID         string `json:"task_id"`
-	ToolUseID      string `json:"tool_use_id"`
-	IsBackgrounded bool   `json:"is_backgrounded"`
+	TaskID         string          `json:"task_id"`
+	ToolUseID      string          `json:"tool_use_id"`
+	IsBackgrounded bool            `json:"is_backgrounded"`
+	TaskType       string          `json:"task_type"`
+	Description    string          `json:"description"`
+	Summary        string          `json:"summary"`
+	Patch          json.RawMessage `json:"patch"`
+	Tasks          []wireBgTask    `json:"tasks"`
 
 	// result
 	UserMessageUUID string          `json:"user_message_uuid"`
@@ -509,6 +525,10 @@ func (s *session) applyExit(line runner.Line, ev runner.Event) []agent.Update {
 	s.pending = map[string]string{}
 	s.interruptFor = map[string]string{}
 	s.bg = map[string]bool{}
+	if len(s.roster) > 0 {
+		s.roster = map[string]agent.BackgroundTask{}
+		out = append(out, s.rosterUpdate()...) // the process ended: nothing of it runs
+	}
 	s.proc = ""
 	s.retired = ""
 	return out
@@ -638,14 +658,142 @@ func (s *session) applySystem(line runner.Line, m wireLine) []agent.Update {
 	case "task_started":
 		if m.IsBackgrounded {
 			s.bg[m.TaskID] = true
+			return s.rosterAdd(line, m.TaskID, m.TaskType, m.ToolUseID, m.Description, 0)
 		}
+	case "task_updated":
+		var p struct {
+			IsBackgrounded *bool  `json:"is_backgrounded"`
+			Status         string `json:"status"`
+		}
+		_ = json.Unmarshal(m.Patch, &p)
+		switch {
+		case p.Status != "" && p.Status != "running" && p.Status != "pending":
+			return s.rosterDrop(m.TaskID)
+		case p.IsBackgrounded != nil && *p.IsBackgrounded:
+			s.bg[m.TaskID] = true
+			if _, ok := s.roster[m.TaskID]; !ok {
+				return s.rosterAdd(line, m.TaskID, "local_bash", "", "", 0)
+			}
+		}
+	case "background_tasks_changed":
+		// The whole list of background shells now (subagents are kept from
+		// their own lifecycle).
+		next := map[string]agent.BackgroundTask{}
+		for id, t := range s.roster {
+			if t.Kind == agent.BgSubagent {
+				next[id] = t
+			}
+		}
+		for _, w := range m.Tasks {
+			if w.TaskType != "local_bash" {
+				continue
+			}
+			t := s.roster[w.TaskID]
+			if t.ID == "" {
+				t = s.bgTask(line, w.TaskID, w.TaskType, "", w.Description, w.StartTime)
+			}
+			if w.Description != "" {
+				t.Description = w.Description
+			}
+			if w.StartTime != 0 {
+				t.StartedAt = w.StartTime
+			}
+			next[w.TaskID] = t
+		}
+		return s.rosterSet(next)
+	case "task_progress":
+		t, ok := s.roster[m.TaskID]
+		if !ok {
+			return nil
+		}
+		var u struct {
+			ToolUses int `json:"tool_uses"`
+		}
+		_ = json.Unmarshal(m.Usage, &u)
+		if m.Description != "" {
+			t.Progress = m.Description
+		}
+		if u.ToolUses > 0 {
+			t.ToolUses = u.ToolUses
+		}
+		s.roster[m.TaskID] = t
+		return s.rosterUpdate()
 	case "task_notification":
 		delete(s.bg, m.TaskID)
 		if !s.turnOpen {
 			s.notified = true
 		}
+		return s.rosterDrop(m.TaskID)
 	}
 	return nil
+}
+
+// bgTask builds a background task from what the agent said of it, with the
+// command and kind of the tool call that launched it when known.
+func (s *session) bgTask(line runner.Line, id, taskType, toolUseID, desc string, startedAt int64) agent.BackgroundTask {
+	t := agent.BackgroundTask{ID: id, Kind: agent.BgCommand, Description: desc, StartedAt: startedAt}
+	if startedAt == 0 {
+		t.StartedAt = line.Time
+	}
+	if taskType != "" && taskType != "local_bash" {
+		t.Kind = agent.BgSubagent
+	}
+	if it, ok := s.tools[toolUseID]; ok && it != nil {
+		switch it.Type {
+		case agent.ItemCommand:
+			var c agent.Command
+			if json.Unmarshal(it.Payload, &c) == nil {
+				t.Command = c.Input
+			}
+		case agent.ItemTool:
+			var tl agent.Tool
+			if json.Unmarshal(it.Payload, &tl) == nil && tl.Name == "Monitor" {
+				t.Kind = agent.BgMonitor
+				var in struct {
+					Command string `json:"command"`
+				}
+				_ = json.Unmarshal(tl.Input, &in)
+				t.Command = in.Command
+			}
+		}
+	}
+	return t
+}
+
+func (s *session) rosterAdd(line runner.Line, id, taskType, toolUseID, desc string, startedAt int64) []agent.Update {
+	if id == "" {
+		return nil
+	}
+	s.roster[id] = s.bgTask(line, id, taskType, toolUseID, desc, startedAt)
+	return s.rosterUpdate()
+}
+
+func (s *session) rosterDrop(id string) []agent.Update {
+	if _, ok := s.roster[id]; !ok {
+		return nil
+	}
+	delete(s.roster, id)
+	return s.rosterUpdate()
+}
+
+func (s *session) rosterSet(next map[string]agent.BackgroundTask) []agent.Update {
+	s.roster = next
+	return s.rosterUpdate()
+}
+
+// rosterUpdate reports the whole list, oldest first.
+func (s *session) rosterUpdate() []agent.Update {
+	list := make([]agent.BackgroundTask, 0, len(s.roster))
+	for _, t := range s.roster {
+		list = append(list, t)
+	}
+	slices.SortFunc(list, func(a, b agent.BackgroundTask) int {
+		if a.StartedAt != b.StartedAt {
+			return cmp.Compare(a.StartedAt, b.StartedAt)
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	return []agent.Update{{Thread: &agent.ThreadDelta{Background: &list}}}
 }
 
 // applyLifecycle reads the agent's delivery receipts. A steer is delivered when

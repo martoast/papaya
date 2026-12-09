@@ -65,6 +65,59 @@ const (
 	PhaseConnecting = "connecting" // first "requesting" status
 )
 
+// BackgroundTask is work the agent left running past its turn's own steps:
+// a background shell command, a Monitor watching something, or a subagent
+// (Claude's task_started / background_tasks_changed). Being listed means it
+// is running.
+type BackgroundTask struct {
+	ID          string `json:"id"`
+	Kind        string `json:"kind"` // BgCommand | BgMonitor | BgSubagent
+	Description string `json:"description,omitempty"`
+	Command     string `json:"command,omitempty"`   // a shell command's or Monitor's command line
+	StartedAt   int64  `json:"startedAt,omitempty"` // unix ms
+	Progress    string `json:"progress,omitempty"`  // a subagent's latest step
+	ToolUses    int    `json:"toolUses,omitempty"`  // a subagent's tool calls so far
+}
+
+// Kinds of background task.
+const (
+	BgCommand  = "command"
+	BgMonitor  = "monitor"
+	BgSubagent = "subagent"
+)
+
+// BackgroundList is a JSON-encoded []BackgroundTask kept as a string so
+// Thread stays comparable; on the wire it marshals as a JSON array.
+type BackgroundList string
+
+// EncodeBackground encodes tasks into a BackgroundList ("" for none).
+func EncodeBackground(ts []BackgroundTask) BackgroundList {
+	if len(ts) == 0 {
+		return ""
+	}
+	b, err := json.Marshal(ts)
+	if err != nil {
+		return ""
+	}
+	return BackgroundList(b)
+}
+
+func (l BackgroundList) MarshalJSON() ([]byte, error) {
+	if l == "" {
+		return []byte("null"), nil
+	}
+	return []byte(l), nil
+}
+
+func (l *BackgroundList) UnmarshalJSON(b []byte) error {
+	if string(b) == "null" || len(b) == 0 {
+		*l = ""
+		return nil
+	}
+	*l = BackgroundList(b)
+	return nil
+}
+
 // ModelOption is one model an agent reports it can run, carried on Thread.Models.
 type ModelOption struct {
 	ID       string `json:"id"`
@@ -128,13 +181,16 @@ type Thread struct {
 	WorktreePath string `json:"worktreePath,omitempty"`
 	Branch       string `json:"branch,omitempty"`
 
-	Agent    string    `json:"agent"`
-	Account  string    `json:"account,omitempty"`
-	Model    string    `json:"model,omitempty"`
-	Models   ModelList `json:"models,omitempty"`
-	Effort   string    `json:"effort,omitempty"`
-	PermMode string    `json:"permMode"`
-	Access   string    `json:"access,omitempty"` // agent-to-agent level: read | message | control
+	Agent   string    `json:"agent"`
+	Account string    `json:"account,omitempty"`
+	Model   string    `json:"model,omitempty"`
+	Models  ModelList `json:"models,omitempty"`
+	// Background is the work the agent has running in the background now
+	// (BackgroundTask), shown on the chat and in the sidebar.
+	Background BackgroundList `json:"background,omitempty"`
+	Effort     string         `json:"effort,omitempty"`
+	PermMode   string         `json:"permMode"`
+	Access     string         `json:"access,omitempty"` // agent-to-agent level: read | message | control
 
 	NativeSessionID string `json:"nativeSessionId,omitempty"`
 	NativeOpened    bool   `json:"nativeOpened"`
