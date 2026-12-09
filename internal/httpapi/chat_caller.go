@@ -237,18 +237,19 @@ func (s *Server) buildAuthority(ctx context.Context, f connFacts, token []byte) 
 	if !s.chat.opts.EnrolledApprovals {
 		// Any device the person signs in from may approve: no enrolment,
 		// no "Confirm it is you", and a machine that runs agents is no
-		// exception. Agents never get here: their callers are built with
-		// AgentOf set (chat_peers.go), which MayApprove refuses.
-		if !paused && f.node != "" {
+		// exception. Nor does a machine that is offline or not verified
+		// yet pause approvals: that pause only kept a worker from passing
+		// for a person's device, which no longer matters. Agents never get
+		// here: their callers are built with AgentOf set (chat_peers.go),
+		// which MayApprove refuses.
+		_ = paused
+		if f.node != "" {
 			c.NodeRole = agent.NodePerson
 			c.SessionExpiresAt = anyDeviceSession
 		}
 		a := authority{caller: c, sc: sc, approval: agent.ApprovalOtherDevice}
-		switch {
-		case c.MayApprove(s.chat.now().UnixMilli()):
+		if c.MayApprove(s.chat.now().UnixMilli()) {
 			a.approval = agent.ApprovalHere
-		case paused:
-			a.approval = agent.ApprovalPaused
 		}
 		return a, nil
 	}

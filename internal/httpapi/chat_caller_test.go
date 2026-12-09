@@ -351,3 +351,16 @@ func TestAnyDeviceMayApproveByDefault(t *testing.T) {
 	require.Truef(t, ack.OK, "a machine that runs agents, never enrolled: %s", ack.raw)
 	require.Equal(t, 1, countOf(f.outboxKinds(th.ID), "respond"))
 }
+
+// With the enrolled-device rule off, a machine that is offline at start
+// pauses nothing: the person still approves from any device.
+func TestAnOfflineMachineDoesNotPauseAnyDeviceApprovals(t *testing.T) {
+	f := newChatFix(t, fixOpts{anyDevice: true})
+	f.verifyAll("")
+	f.ident.setFail(spareHost, true) // offline when the hub restarts
+	f.restart()
+	f.server(rootPhone)
+	f.startupDone()
+	require.Equal(t, agent.ApprovalHere, f.approval(rootPhone, ""))
+	require.Equal(t, agent.ApprovalHere, f.approval(rootDesk, ""))
+}
