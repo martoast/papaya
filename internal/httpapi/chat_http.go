@@ -181,7 +181,7 @@ func (s *Server) listThreads(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "could not read the threads")
 			return
 		}
-		body, err := json.Marshal(ThreadList{Seq: seq, Threads: ts, Machines: machines})
+		body, err := json.Marshal(ThreadList{Seq: seq, Threads: sidebarThreads(ts), Machines: machines})
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "could not encode the threads")
 			return

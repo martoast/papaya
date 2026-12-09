@@ -67,7 +67,7 @@ type session struct {
 	reqItem  map[string]*agent.Item          // agent request id -> approval/question/plan item
 	pending  map[string]string               // our control request id -> subtype
 	bg       map[string]bool                 // background task ids still running
-	roster   map[string]agent.BackgroundTask // what runs in the background, shown (bg's details)
+	roster   map[string]agent.BackgroundTask // what runs in the background: one source for the display, idleness and watches
 	reqInput map[string]canUseTool           // agent request id -> what it asked, for the answer
 }
 
@@ -92,7 +92,7 @@ func newSession(t agent.Thread, w agent.Writer) *session {
 		steers: map[string]bool{}, msgBlock: map[int]*block{},
 		textN: map[string]int{}, doneN: map[string]int{},
 		tools: map[string]*agent.Item{}, requests: map[string]*agent.Request{},
-		reqItem: map[string]*agent.Item{}, pending: map[string]string{}, bg: map[string]bool{}, roster: map[string]agent.BackgroundTask{},
+		reqItem: map[string]*agent.Item{}, pending: map[string]string{}, roster: map[string]agent.BackgroundTask{},
 		reqInput: map[string]canUseTool{}, byID: map[string]*agent.Request{},
 		intents: map[string]intent{}, interruptFor: map[string]string{},
 	}
@@ -524,7 +524,6 @@ func (s *session) applyExit(line runner.Line, ev runner.Event) []agent.Update {
 	s.intents = map[string]intent{}
 	s.pending = map[string]string{}
 	s.interruptFor = map[string]string{}
-	s.bg = map[string]bool{}
 	if len(s.roster) > 0 {
 		s.roster = map[string]agent.BackgroundTask{}
 		out = append(out, s.rosterUpdate()...) // the process ended: nothing of it runs
@@ -657,7 +656,6 @@ func (s *session) applySystem(line runner.Line, m wireLine) []agent.Update {
 		return []agent.Update{itemUpdate(it)}
 	case "task_started":
 		if m.IsBackgrounded {
-			s.bg[m.TaskID] = true
 			return s.rosterAdd(line, m.TaskID, m.TaskType, m.ToolUseID, m.Description, 0)
 		}
 	case "task_updated":
@@ -670,7 +668,6 @@ func (s *session) applySystem(line runner.Line, m wireLine) []agent.Update {
 		case p.Status != "" && p.Status != "running" && p.Status != "pending":
 			return s.rosterDrop(m.TaskID)
 		case p.IsBackgrounded != nil && *p.IsBackgrounded:
-			s.bg[m.TaskID] = true
 			if _, ok := s.roster[m.TaskID]; !ok {
 				return s.rosterAdd(line, m.TaskID, "local_bash", "", "", 0)
 			}
@@ -719,7 +716,6 @@ func (s *session) applySystem(line runner.Line, m wireLine) []agent.Update {
 		s.roster[m.TaskID] = t
 		return s.rosterUpdate()
 	case "task_notification":
-		delete(s.bg, m.TaskID)
 		if !s.turnOpen {
 			s.notified = true
 		}
@@ -779,6 +775,11 @@ func (s *session) rosterDrop(id string) []agent.Update {
 func (s *session) rosterSet(next map[string]agent.BackgroundTask) []agent.Update {
 	s.roster = next
 	return s.rosterUpdate()
+}
+
+// Background implements agent.BackgroundRoster: the list, oldest first.
+func (s *session) Background() []agent.BackgroundTask {
+	return *s.rosterUpdate()[0].Thread.Background
 }
 
 // rosterUpdate reports the whole list, oldest first.
@@ -1544,12 +1545,12 @@ func (s *session) endTurn() {
 
 // IdleOK reports whether closing the agent now would lose nothing.
 func (s *session) IdleOK() bool {
-	return !s.turnOpen && len(s.requests) == 0 && len(s.bg) == 0
+	return !s.turnOpen && len(s.requests) == 0 && len(s.roster) == 0
 }
 
 // BackgroundTasks is how many background tasks of the live process are still
 // running (agent.BackgroundReporter).
-func (s *session) BackgroundTasks() int { return len(s.bg) }
+func (s *session) BackgroundTasks() int { return len(s.roster) }
 
 // sortUpdates orders item updates by position so output never depends on map
 // iteration order.

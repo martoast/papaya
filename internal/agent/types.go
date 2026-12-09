@@ -102,6 +102,24 @@ func EncodeBackground(ts []BackgroundTask) BackgroundList {
 	return BackgroundList(b)
 }
 
+// Summary is the list as the sidebar may carry it: each task's kind only,
+// no description or command (those go with the chat itself, to those who
+// open it).
+func (l BackgroundList) Summary() BackgroundList {
+	if l == "" {
+		return ""
+	}
+	var ts []BackgroundTask
+	if json.Unmarshal([]byte(l), &ts) != nil {
+		return ""
+	}
+	out := make([]BackgroundTask, 0, len(ts))
+	for _, t := range ts {
+		out = append(out, BackgroundTask{Kind: t.Kind})
+	}
+	return EncodeBackground(out)
+}
+
 func (l BackgroundList) MarshalJSON() ([]byte, error) {
 	if l == "" {
 		return []byte("null"), nil

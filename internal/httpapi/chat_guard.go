@@ -91,10 +91,39 @@ func (k *chatSocket) sendProtectedAll(v any, threadIDs []string, strict bool, ge
 	return true
 }
 
+// sidebarView is a sidebar frame as it may go to every open page: what runs
+// in the background only by kind (agent.BackgroundList.Summary); the details
+// go with the thread's own stream, to those who open it.
+func sidebarView(v any) any {
+	switch f := v.(type) {
+	case agent.ShellThreadFrame:
+		f.Thread = sidebarThread(f.Thread)
+		return f
+	case agent.ShellSnapshotFrame:
+		f.Threads = sidebarThreads(f.Threads)
+		return f
+	}
+	return v
+}
+
+func sidebarThread(t agent.Thread) agent.Thread {
+	t.Background = t.Background.Summary()
+	return t
+}
+
+func sidebarThreads(ts []agent.Thread) []agent.Thread {
+	out := make([]agent.Thread, len(ts))
+	for i, t := range ts {
+		out[i] = sidebarThread(t)
+	}
+	return out
+}
+
 // sendShell queues a sidebar frame authorised under gen. A snapshot lists
 // many threads, so on a policy change it is not filtered but dropped, and the
 // poller sends a new one under the current policy.
 func (k *chatSocket) sendShell(v any, gen int64) bool {
+	v = sidebarView(v)
 	threadID := ""
 	if t, ok := v.(agent.ShellThreadFrame); ok {
 		threadID = t.Thread.ID

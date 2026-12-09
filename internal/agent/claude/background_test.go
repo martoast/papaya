@@ -88,3 +88,35 @@ func kinds2(l []agent.BackgroundTask) map[string]bool {
 	}
 	return m
 }
+
+// One source: what the list shows is what keeps the process from idling and
+// what watches count (BackgroundTasks, IdleOK), whether a task came from
+// task_started, the full list alone, or went with a terminal task_updated
+// (Sol on c16f85b).
+func TestBackgroundOneLifecycleSource(t *testing.T) {
+	s := newSession(agent.Thread{ID: "t_bg2"}, nopWriter{})
+	s.proc = "p1"
+	seq := int64(0)
+	feed := func(v map[string]any) {
+		t.Helper()
+		seq++
+		b, _ := json.Marshal(v)
+		if _, err := s.Apply(runner.Line{Seq: seq, Time: 1000 * seq, Src: runner.SrcAgent, Line: b, Proc: "p1"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	feed(map[string]any{"type": "system", "subtype": "background_tasks_changed", "tasks": []any{
+		map[string]any{"task_id": "b1", "task_type": "local_bash", "description": "one"}}})
+	if s.BackgroundTasks() != 1 || len(s.Background()) != 1 || s.IdleOK() {
+		t.Fatalf("a list-only add: count %d, list %d, idle %v", s.BackgroundTasks(), len(s.Background()), s.IdleOK())
+	}
+	feed(map[string]any{"type": "system", "subtype": "background_tasks_changed", "tasks": []any{}})
+	if s.BackgroundTasks() != 0 || len(s.Background()) != 0 || !s.IdleOK() {
+		t.Fatalf("a list-only removal: count %d, list %d", s.BackgroundTasks(), len(s.Background()))
+	}
+	feed(map[string]any{"type": "system", "subtype": "task_started", "task_id": "b2", "is_backgrounded": true, "task_type": "local_bash"})
+	feed(map[string]any{"type": "system", "subtype": "task_updated", "task_id": "b2", "patch": map[string]any{"status": "failed"}})
+	if s.BackgroundTasks() != 0 || len(s.Background()) != 0 {
+		t.Fatalf("a terminal task_updated: count %d, list %d", s.BackgroundTasks(), len(s.Background()))
+	}
+}

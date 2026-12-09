@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/martoast/papaya/internal/agent"
+	"github.com/martoast/papaya/internal/store"
 )
 
 // A background shell the agent leaves running is on the thread
@@ -31,4 +32,24 @@ func TestBackgroundWorkIsOnTheThread(t *testing.T) {
 	waitFor(t, "the background work on the thread", func() bool {
 		return strings.Contains(string(h.thread(th.ID).Background), "Sleep then done")
 	})
+}
+
+// A stored list no process backs (left by a hub that did not clear it) is
+// replaced by the live process's once the log is read, at a restart.
+func TestBackgroundReconciledAtLoad(t *testing.T) {
+	h := newHarness(t)
+	th := h.create(echoAgent())
+	a := h.send(th.ID, "hello")
+	waitFor(t, "the run to complete", func() bool { return lastRun(h, th.ID).Status == agent.RunCompleted && a.RunID != "" })
+	stale := string(agent.EncodeBackground([]agent.BackgroundTask{{ID: "old", Kind: agent.BgCommand, Description: "gone"}}))
+	h.m.Close()
+	if _, err := h.mem.CommitBatch(bg, th.ID, store.Batch{ThreadPatch: &store.ThreadPatch{Background: &stale}}); err != nil {
+		t.Fatal(err)
+	}
+	h.m = h.newManager()
+	if err := h.m.Resume(bg); err != nil {
+		t.Fatal(err)
+	}
+	h.send(th.ID, "again") // the thread's actor reads its log
+	waitFor(t, "the stale list replaced", func() bool { return h.thread(th.ID).Background == "" })
 }

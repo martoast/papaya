@@ -199,6 +199,12 @@ type SteerReady interface {
 	SteerReady() bool
 }
 
+// BackgroundRoster is a Session that lists the background work of its live
+// process (agent.BackgroundTask), as it reports it in ThreadDelta.Background.
+type BackgroundRoster interface {
+	Background() []BackgroundTask
+}
+
 // BackgroundReporter is a Session that knows how many background tasks its
 // agent process still runs (tasks the agent started and left running when
 // its turn ended). Called only from the goroutine that applies the lines.

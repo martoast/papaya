@@ -1545,6 +1545,7 @@ func (a *actor) setWarm() {
 			a.fail(err)
 			return
 		}
+		a.reconcileBackground()
 		parked := a.parked
 		a.parked = nil
 		for _, c := range parked {
@@ -1552,6 +1553,27 @@ func (a *actor) setWarm() {
 		}
 	}
 	a.pump()
+}
+
+// reconcileBackground makes the stored list of background work the live
+// process's, once the log has been read to its end: a list stored by
+// another hub (an older one that did not clear it at an exit, say) or left
+// from a process that ended is replaced (Sol on c16f85b). No live process:
+// nothing runs.
+func (a *actor) reconcileBackground() {
+	want := agent.BackgroundList("")
+	if br, ok := a.sess.(agent.BackgroundRoster); ok && a.proc != "" {
+		want = agent.EncodeBackground(br.Background())
+	}
+	if a.thread.Background == want {
+		return
+	}
+	b := a.newBatch()
+	b.keepStatus = true
+	b.t.Background = want
+	if err := a.commit(b); err != nil {
+		a.fail(fmt.Errorf("store the background work: %w", err))
+	}
 }
 
 // ---- retiring a process that broke the protocol ----

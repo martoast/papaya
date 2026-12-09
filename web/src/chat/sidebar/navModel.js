@@ -96,10 +96,18 @@ export function chatStatus(t, { connection = 'open', machineOffline = false, isU
   if (t.status === 'running' || t.status === 'stopping') return { status: 'working', tip: `${t.status === 'stopping' ? 'Stopping' : 'Working'}.${queued}`, ...queuedNote }
   // Work the agent left running (a command, a watcher, a subagent): not
   // Working (T3 Code keeps them apart), but shown, with what it is.
-  const bg = Array.isArray(t.background) ? t.background.filter((x) => x && x.id) : []
+  // The sidebar gets only the kinds (the details go with the open chat).
+  const bg = Array.isArray(t.background) ? t.background.filter((x) => x && x.kind) : []
   if (bg.length && t.status !== 'failed' && t.status !== 'limited') {
-    const what = bg.map((x) => x.description || x.command || x.kind).filter(Boolean).slice(0, 3).join('; ')
-    return { status: 'background', tip: `Running in the background: ${what}.`, ...(bg.length > 1 ? { note: `${bg.length}` } : {}) }
+    const n = (k) => bg.filter((x) => x.kind === k).length
+    const parts = [
+      [n('command'), 'command'],
+      [n('monitor'), 'watcher'],
+      [n('subagent'), 'subagent'],
+    ]
+      .filter(([c]) => c)
+      .map(([c, w]) => `${c} ${w}${c === 1 ? '' : 's'}`)
+    return { status: 'background', tip: `Running in the background: ${parts.join(', ')}.`, ...(bg.length > 1 ? { note: `${bg.length}` } : {}) }
   }
   if (t.status === 'limited') return { status: 'limited', tip: 'Usage limit reached.' }
   if (t.status === 'failed') return hasNew(t) ? { status: 'failed', tip: t.lastError || 'The last run failed.' } : { status: 'idle', tip: '' }
