@@ -271,10 +271,10 @@ type ChatOptions struct {
 	// off. NewWatchTicker makes that ticker; nil uses the system clock.
 	WatchEvery     time.Duration
 	NewWatchTicker func(d time.Duration) Ticker
-	// Push sends a phone notification to every device login turned them on
-	// for, and reports how many it reached (nil: none on this hub). chatID
-	// is the chat it opens, tag collapses repeats.
-	Push func(ctx context.Context, login, title, body, chatID, tag string) (int, error)
+	// PushHook, when set, replaces Chat.Notify for the watcher and notify_person
+	// (tests): a phone notification to every device of login, and how many
+	// it reached. chatID is the chat it opens, tag collapses repeats.
+	PushHook func(ctx context.Context, login, title, body, chatID, tag string) (int, error)
 	// RetryAfter is the verifier's timer for retrying a machine that did
 	// not answer: a channel that receives once d has passed, and a stop.
 	// Nil uses the system clock.

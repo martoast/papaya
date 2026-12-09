@@ -35,7 +35,7 @@ func (p *pushLog) all() []string {
 // phone is not used while the Conductor takes it.
 func TestWatcherWakesTheConductor(t *testing.T) {
 	var p pushLog
-	f := newChatFix(t, fixOpts{script: askingAgent(), anyDevice: true, extra: func(o *httpapi.ChatOptions) { o.WatchEvery = -1; o.Push = p.push }})
+	f := newChatFix(t, fixOpts{script: askingAgent(), anyDevice: true, extra: func(o *httpapi.ChatOptions) { o.WatchEvery = -1; o.PushHook = p.push }})
 	code, m := f.createConductor("")
 	require.Equalf(t, 201, code, "%v", m)
 	condID := m["id"].(string)
@@ -62,7 +62,7 @@ func TestWatcherWakesTheConductor(t *testing.T) {
 // With no Conductor the person's phone hears it directly.
 func TestWatcherPushesWithoutAConductor(t *testing.T) {
 	var p pushLog
-	f := newChatFix(t, fixOpts{script: askingAgent(), anyDevice: true, extra: func(o *httpapi.ChatOptions) { o.WatchEvery = -1; o.Push = p.push }})
+	f := newChatFix(t, fixOpts{script: askingAgent(), anyDevice: true, extra: func(o *httpapi.ChatOptions) { o.WatchEvery = -1; o.PushHook = p.push }})
 	th := f.createThread(rootPhone, "", map[string]string{"machine": "box", "name": "builder", "cwd": "/work/builder"})
 	w := f.dial(rootPhone, dialOpts{})
 	w.pendingRequest(th.ID)

@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"sort"
@@ -343,15 +344,26 @@ type pushNote struct {
 }
 
 // pushPerson sends a phone notification to every device login turned
-// notifications on for. It reports how many devices it reached.
+// notifications on for (Chat.Notify, chat_push.go; ChatOptions.PushHook in
+// tests). It reports how many devices it reached.
 func (c *Chat) pushPerson(ctx context.Context, login string, n pushNote) int {
-	if c.opts.Push == nil {
-		log.Printf("chat: watcher: no phone notifications on this hub; would tell %s: %s", login, n.Title)
-		return 0
+	if c.opts.PushHook != nil {
+		sent, err := c.opts.PushHook(ctx, login, n.Title, n.Body, n.ChatID, n.Tag)
+		if err != nil {
+			log.Printf("chat: phone notification not sent: %v", err)
+		}
+		return sent
 	}
-	sent, err := c.opts.Push(ctx, login, n.Title, n.Body, n.ChatID, n.Tag)
-	if err != nil {
-		log.Printf("chat: phone notification not sent: %v", err)
+	u := "/"
+	if n.ChatID != "" {
+		u = ThreadURL(n.ChatID)
+	}
+	sent, err := c.Notify(ctx, login, Notification{Title: n.Title, Body: n.Body, URL: u, Tag: n.Tag})
+	switch {
+	case errors.Is(err, ErrPushOff):
+		log.Printf("chat: no phone notifications on this hub; not sent: %s", n.Title)
+	case err != nil:
+		log.Printf("chat: phone notification: %v (reached %d device(s))", err, sent)
 	}
 	return sent
 }
