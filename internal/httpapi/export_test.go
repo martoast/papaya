@@ -165,3 +165,16 @@ func SetDiskFree(f func(dir string) (free, total uint64, err error)) func() {
 	diskFree = f
 	return func() { diskFree = old }
 }
+
+// BriefPass makes the morning brief look whose brief is due now (chat_brief.go).
+func BriefPass(c *Chat) { c.briefPass(context.Background(), c.srv.Load()) }
+
+// RecordActivity is Chat.recordActivity.
+func RecordActivity(c *Chat, owner string, a Activity) {
+	c.recordActivity(context.Background(), owner, a)
+}
+
+// ConductorActivity is Chat.conductorActivity's line for a tool call.
+func ConductorActivity(name, args, result string) (Activity, bool) {
+	return conductorActivity(name, []byte(args), result)
+}

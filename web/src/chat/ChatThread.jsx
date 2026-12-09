@@ -13,6 +13,8 @@ import { ChatHeader } from './header/ChatHeader.jsx'
 import { BackgroundWork } from './background/BackgroundWork.jsx'
 import { installTooltips } from './helpers/tooltip.js'
 import { createAnnouncer } from './helpers/announce.js'
+import { isConductor } from './conductor/conductor.js'
+import { ActivityView } from './conductor/ActivityView.jsx'
 
 const selectThread = (store, threadId) => store.selectThread(threadId)
 
@@ -76,7 +78,10 @@ export function ChatThread({
   menu = [],
   onVoice = null,
   conductorCall = null,
+  openThread = null,
 }) {
+  // The Conductor's chat can show its activity in place of the conversation.
+  const [showActivity, setShowActivity] = useState(false)
   const phase = useConnectionPhase(connection)
   const caps = useCapabilities(socket)
   const stale = phase !== 'open'
@@ -144,10 +149,17 @@ export function ChatThread({
         terminal={terminal}
         menu={menu}
         conductorCall={conductorCall}
+        activity={isConductor(thread) ? { open: showActivity, onToggle: () => setShowActivity((v) => !v) } : null}
       />
-      <Timeline key={threadId} store={store} threadId={threadId} loadItem={loadItem} loadHistory={loadHistory} outbox={outbox} requestsUi={requestsUi} drafts={drafts} phase={phase} caps={caps} session={session} />
-      {thread ? <BackgroundWork key={`bg:${threadId}`} thread={thread} socket={socket} /> : null}
-      {socket ? <Composer key={`c:${threadId}`} store={store} threadId={threadId} socket={socket} outbox={outbox} drafts={drafts} requestsUi={requestsUi} announce={announce} caps={caps} session={session} onVoice={onVoice} /> : null}
+      {showActivity && isConductor(thread) ? (
+        <ActivityView openThread={openThread} />
+      ) : (
+        <>
+          <Timeline key={threadId} store={store} threadId={threadId} loadItem={loadItem} loadHistory={loadHistory} outbox={outbox} requestsUi={requestsUi} drafts={drafts} phase={phase} caps={caps} session={session} />
+          {thread ? <BackgroundWork key={`bg:${threadId}`} thread={thread} socket={socket} /> : null}
+          {socket ? <Composer key={`c:${threadId}`} store={store} threadId={threadId} socket={socket} outbox={outbox} drafts={drafts} requestsUi={requestsUi} announce={announce} caps={caps} session={session} onVoice={onVoice} /> : null}
+        </>
+      )}
     </section>
   )
 }

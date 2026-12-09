@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -775,6 +776,47 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
 CREATE INDEX IF NOT EXISTS idx_push_subscriptions_login ON push_subscriptions(login, created_at);
 `
 
+// activityTables hold the Conductor's activity feed (ConductorActivity)
+// and when each person last got their morning brief. Made outside the
+// numbered schema steps, like media, after pushTable (extraTables).
+// AUTOINCREMENT so an id is never reused once the oldest lines are pruned:
+// the page pages by id.
+const activityTables = `
+CREATE TABLE IF NOT EXISTS conductor_activity (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	owner TEXT NOT NULL,
+	at INTEGER NOT NULL,
+	kind TEXT NOT NULL DEFAULT '',
+	chat_id TEXT NOT NULL DEFAULT '',
+	chat_name TEXT NOT NULL DEFAULT '',
+	text TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_conductor_activity_owner ON conductor_activity(owner, id);
+CREATE TABLE IF NOT EXISTS conductor_briefs (
+	owner TEXT PRIMARY KEY,
+	at INTEGER NOT NULL
+);
+`
+
+// extraTables makes the tables kept outside the numbered steps that come
+// after the push table, and adds push_subscriptions.tz to a database an
+// older hub made (an older hub ignores both).
+func extraTables(tx *sql.Tx) error {
+	if _, err := tx.Exec(activityTables); err != nil {
+		return fmt.Errorf("activity tables: %w", err)
+	}
+	var n int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('push_subscriptions') WHERE name = 'tz'`).Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 {
+		if _, err := tx.Exec(`ALTER TABLE push_subscriptions ADD COLUMN tz TEXT NOT NULL DEFAULT ''`); err != nil {
+			return fmt.Errorf("add push_subscriptions.tz: %w", err)
+		}
+	}
+	return nil
+}
+
 // ensureHandoffColumns adds the handoff columns a database lacks.
 func ensureHandoffColumns(tx *sql.Tx) error {
 	have := map[string]map[string]bool{}
@@ -842,6 +884,9 @@ func migrate(db *sql.DB, attachments bool) (int, error) {
 		if _, err := tx.Exec(pushTable); err != nil {
 			return 0, fmt.Errorf("push table: %w", err)
 		}
+		if err := extraTables(tx); err != nil {
+			return 0, err
+		}
 		return version, tx.Commit()
 	}
 
@@ -896,6 +941,9 @@ func migrate(db *sql.DB, attachments bool) (int, error) {
 	}
 	if _, err := tx.Exec(pushTable); err != nil {
 		return 0, fmt.Errorf("push table: %w", err)
+	}
+	if err := extraTables(tx); err != nil {
+		return 0, err
 	}
 	return target, tx.Commit()
 }
@@ -2655,19 +2703,19 @@ func (s *SQLite) PutPushSubscription(ctx context.Context, p PushSubscription) er
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	_, err := s.writer.ExecContext(ctx, `
-		INSERT INTO push_subscriptions (endpoint, login, p256dh, auth, label, created_at) VALUES (?, ?, ?, ?, ?, ?)
+		INSERT INTO push_subscriptions (endpoint, login, p256dh, auth, label, created_at, tz) VALUES (?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(endpoint) DO UPDATE SET
-			p256dh = excluded.p256dh, auth = excluded.auth, label = excluded.label,
+			p256dh = excluded.p256dh, auth = excluded.auth, label = excluded.label, tz = excluded.tz,
 			created_at = CASE WHEN push_subscriptions.login = excluded.login THEN push_subscriptions.created_at ELSE excluded.created_at END,
 			login = excluded.login`,
-		p.Endpoint, p.Login, p.P256dh, p.Auth, p.Label, p.CreatedAt)
+		p.Endpoint, p.Login, p.P256dh, p.Auth, p.Label, p.CreatedAt, p.TZ)
 	return err
 }
 
 // ListPushSubscriptions implements Store.
 func (s *SQLite) ListPushSubscriptions(ctx context.Context, login string) ([]PushSubscription, error) {
 	rows, err := s.reader.QueryContext(ctx, `
-		SELECT endpoint, login, p256dh, auth, label, created_at FROM push_subscriptions
+		SELECT endpoint, login, p256dh, auth, label, created_at, tz FROM push_subscriptions
 		WHERE login = ? ORDER BY created_at, endpoint`, login)
 	if err != nil {
 		return nil, err
@@ -2676,7 +2724,7 @@ func (s *SQLite) ListPushSubscriptions(ctx context.Context, login string) ([]Pus
 	var out []PushSubscription
 	for rows.Next() {
 		var p PushSubscription
-		if err := rows.Scan(&p.Endpoint, &p.Login, &p.P256dh, &p.Auth, &p.Label, &p.CreatedAt); err != nil {
+		if err := rows.Scan(&p.Endpoint, &p.Login, &p.P256dh, &p.Auth, &p.Label, &p.CreatedAt, &p.TZ); err != nil {
 			return nil, err
 		}
 		out = append(out, p)
@@ -2689,6 +2737,82 @@ func (s *SQLite) DeletePushSubscription(ctx context.Context, login, endpoint str
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	_, err := s.writer.ExecContext(ctx, `DELETE FROM push_subscriptions WHERE endpoint = ? AND login = ?`, endpoint, login)
+	return err
+}
+
+// AddConductorActivity implements Store.
+func (s *SQLite) AddConductorActivity(ctx context.Context, a ConductorActivity) (int64, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	tx, err := s.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `
+		INSERT INTO conductor_activity (owner, at, kind, chat_id, chat_name, text) VALUES (?, ?, ?, ?, ?, ?)`,
+		a.Owner, a.At, a.Kind, a.ChatID, a.ChatName, a.Text)
+	if err != nil {
+		return 0, err
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM conductor_activity WHERE owner = ? AND id <= (
+			SELECT id FROM conductor_activity WHERE owner = ? ORDER BY id DESC LIMIT 1 OFFSET ?)`,
+		a.Owner, a.Owner, ConductorActivityKeep); err != nil {
+		return 0, err
+	}
+	return id, tx.Commit()
+}
+
+// ListConductorActivity implements Store.
+func (s *SQLite) ListConductorActivity(ctx context.Context, f ActivityFilter) ([]ConductorActivity, error) {
+	limit := f.Limit
+	if limit <= 0 || limit > ConductorActivityKeep {
+		limit = ConductorActivityKeep
+	}
+	before := f.Before
+	if before <= 0 {
+		before = math.MaxInt64
+	}
+	rows, err := s.reader.QueryContext(ctx, `
+		SELECT id, owner, at, kind, chat_id, chat_name, text FROM conductor_activity
+		WHERE owner = ? AND id < ? AND at > ? ORDER BY id DESC LIMIT ?`, f.Owner, before, f.SinceAt, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ConductorActivity
+	for rows.Next() {
+		var a ConductorActivity
+		if err := rows.Scan(&a.ID, &a.Owner, &a.At, &a.Kind, &a.ChatID, &a.ChatName, &a.Text); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// GetBriefAt implements Store.
+func (s *SQLite) GetBriefAt(ctx context.Context, owner string) (int64, error) {
+	var at int64
+	err := s.reader.QueryRowContext(ctx, `SELECT at FROM conductor_briefs WHERE owner = ?`, owner).Scan(&at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	return at, err
+}
+
+// PutBriefAt implements Store.
+func (s *SQLite) PutBriefAt(ctx context.Context, owner string, at int64) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err := s.writer.ExecContext(ctx, `
+		INSERT INTO conductor_briefs (owner, at) VALUES (?, ?)
+		ON CONFLICT(owner) DO UPDATE SET at = excluded.at`, owner, at)
 	return err
 }
 

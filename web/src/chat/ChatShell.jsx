@@ -141,6 +141,7 @@ export function ChatShell(props) {
               terminal={props.terminal ?? null}
               menu={props.menu ?? null}
               conductorCall={props.conductorCall ?? null}
+              openThread={props.openThread ?? null}
             />
           </div>
         ) : null}
@@ -192,6 +193,7 @@ export function ChatShell(props) {
             session={props.session}
             terminal={props.terminal}
             conductorCall={props.conductorCall ?? null}
+            openThread={(id) => (props.openThread && id !== current ? props.openThread(id) : open(id))}
             onBack={narrow ? () => setView('home') : null}
           />
         </div>

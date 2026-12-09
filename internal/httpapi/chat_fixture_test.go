@@ -593,6 +593,8 @@ func (f *chatFix) start() {
 		FetchFile:      o.fetch,
 		AttachmentsOn:  o.attachments,
 		NewSweepTicker: func(time.Duration) httpapi.Ticker { return manualTicker{f.sweepTicks} },
+		// The morning brief runs only when a test calls BriefPass.
+		NewBriefTicker: func(time.Duration) httpapi.Ticker { return manualTicker{make(chan time.Time)} },
 	}
 	if o.extra != nil {
 		o.extra(&chatOpts)

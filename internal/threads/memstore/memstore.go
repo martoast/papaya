@@ -49,6 +49,9 @@ type Store struct {
 	attachments      map[string]agent.Attachment
 	media            map[string]agent.MediaFile
 	push             map[string]store.PushSubscription // by endpoint
+	activity         []store.ConductorActivity         // ascending ID, all owners
+	activityID       int64
+	briefs           map[string]int64 // owner -> last brief, unix ms
 	messages         map[string]agent.AgentMessage
 	reads            map[string]map[string]int64 // user -> thread -> last read seq
 	// pruned is, per thread, the highest event sequence PruneEventsBefore has
@@ -1281,6 +1284,62 @@ func (s *Store) DeletePushSubscription(_ context.Context, login, endpoint string
 	if p, ok := s.push[endpoint]; ok && p.Login == login {
 		delete(s.push, endpoint)
 	}
+	return nil
+}
+
+// AddConductorActivity implements store.Store.
+func (s *Store) AddConductorActivity(_ context.Context, a store.ConductorActivity) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.activityID++
+	a.ID = s.activityID
+	s.activity = append(s.activity, a)
+	n := 0
+	for i := len(s.activity) - 1; i >= 0; i-- {
+		if s.activity[i].Owner == a.Owner {
+			n++
+			if n > store.ConductorActivityKeep {
+				s.activity = slices.Delete(s.activity, i, i+1)
+			}
+		}
+	}
+	return a.ID, nil
+}
+
+// ListConductorActivity implements store.Store.
+func (s *Store) ListConductorActivity(_ context.Context, f store.ActivityFilter) ([]store.ConductorActivity, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	limit := f.Limit
+	if limit <= 0 || limit > store.ConductorActivityKeep {
+		limit = store.ConductorActivityKeep
+	}
+	var out []store.ConductorActivity
+	for i := len(s.activity) - 1; i >= 0 && len(out) < limit; i-- {
+		a := s.activity[i]
+		if a.Owner != f.Owner || (f.Before > 0 && a.ID >= f.Before) || a.At <= f.SinceAt {
+			continue
+		}
+		out = append(out, a)
+	}
+	return out, nil
+}
+
+// GetBriefAt implements store.Store.
+func (s *Store) GetBriefAt(_ context.Context, owner string) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.briefs[owner], nil
+}
+
+// PutBriefAt implements store.Store.
+func (s *Store) PutBriefAt(_ context.Context, owner string, at int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.briefs == nil {
+		s.briefs = map[string]int64{}
+	}
+	s.briefs[owner] = at
 	return nil
 }
 

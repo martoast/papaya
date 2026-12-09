@@ -509,6 +509,8 @@ func endState(state string) string {
 // deliverSignals hands owner's signals to their Conductor, or straight to
 // their phone when they have none or the Conductor itself is the problem.
 func (c *Chat) deliverSignals(ctx context.Context, s *Server, owner string, sigs []watchSignal, now time.Time) {
+	c.noteSignals(ctx, owner, sigs) // the activity feed (chat_activity.go)
+
 	var others, self []watchSignal
 	for _, sg := range sigs {
 		if sg.Self {

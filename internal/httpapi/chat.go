@@ -275,6 +275,12 @@ type ChatOptions struct {
 	// off. NewWatchTicker makes that ticker; nil uses the system clock.
 	WatchEvery     time.Duration
 	NewWatchTicker func(d time.Duration) Ticker
+	// BriefAt is the hour, "HH:MM" in each person's own time zone, of their
+	// morning brief (chat_brief.go). Empty means "08:00"; "off" turns it
+	// off. NewBriefTicker makes the ticker it checks on (each minute); nil
+	// uses the system clock.
+	BriefAt        string
+	NewBriefTicker func(d time.Duration) Ticker
 	// PushHook, when set, replaces Chat.Notify for the watcher and notify_person
 	// (tests): a phone notification to every device of login, and how many
 	// it reached. chatID is the chat it opens, tag collapses repeats.
@@ -501,6 +507,12 @@ func NewChat(o ChatOptions) *Chat {
 	}
 	if o.NewWatchTicker == nil {
 		o.NewWatchTicker = func(d time.Duration) Ticker { return sysTicker{time.NewTicker(d)} }
+	}
+	if o.BriefAt == "" {
+		o.BriefAt = "08:00"
+	}
+	if o.NewBriefTicker == nil {
+		o.NewBriefTicker = func(d time.Duration) Ticker { return sysTicker{time.NewTicker(d)} }
 	}
 	if o.NewVerifyTicker == nil {
 		o.NewVerifyTicker = func(d time.Duration) Ticker { return sysTicker{time.NewTicker(d)} }
@@ -926,6 +938,10 @@ func (s *Server) EnableChat(c *Chat) {
 			c.bg.Add(1)
 			go c.runWatcher(s)
 		}
+		if _, _, on := parseBriefAt(c.opts.BriefAt); on && c.opts.Manager != nil && c.opts.Store != nil {
+			c.bg.Add(1)
+			go c.runBrief(s)
+		}
 	})
 }
 
@@ -982,6 +998,8 @@ func (s *Server) chatRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/chat/push", s.chatBrowserOnly(s.putPush))
 	mux.HandleFunc("DELETE /api/chat/push", s.chatBrowserOnly(s.deletePush))
 	mux.HandleFunc("POST /api/chat/push/test", s.chatBrowserOnly(s.testPush))
+	// The Conductor's activity feed: any person on chat, their own lines.
+	mux.HandleFunc("GET /api/chat/conductor/activity", s.getConductorActivity)
 	mux.HandleFunc("DELETE /api/chat/session", s.chatBrowserOnly(s.endSession))
 	mux.HandleFunc("GET /api/chat/machines", s.chatAdminOnly(s.getChatMachines))
 	mux.HandleFunc("PUT /api/chat/machines", s.chatAdminOnly(s.chatBrowserOnly(s.putChatMachines)))

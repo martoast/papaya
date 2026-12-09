@@ -415,6 +415,9 @@ function listen() {
     if (ev.type === 'theme') load({ animate: true })
     else if (ev.type === 'cue') toFrame({ papaya: 'host', type: 'event', event: { type: 'cue', name: String(ev.name || '') } })
     else if (ev.type === 'say') toFrame({ papaya: 'host', type: 'event', event: { type: 'say', from: String(ev.from || ''), to: String(ev.to || '') } })
+    // A new line in the Conductor's activity (chat/conductor/activity.js
+    // ACTIVITY_EVENT): for this page only, never the scene's frame.
+    else if (ev.type === 'conductor.activity') window.dispatchEvent(new Event('papaya:conductor-activity'))
   }
   // EventSource reconnects by itself. After a gap, catch up on a theme that
   // may have changed while it was away.

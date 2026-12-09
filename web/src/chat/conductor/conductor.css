@@ -1170,3 +1170,98 @@
   font-size: 11px;
   opacity: 0.75;
 }
+
+/* ---- The Conductor's activity, in place of its chat (ActivityView.jsx) ---- */
+.chat-activity {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  width: 100%;
+  max-width: var(--chat-lane-max, 48rem);
+  margin: 0 auto;
+  padding: 0.75rem var(--chat-lane-pad, 1rem) 1.5rem;
+  box-sizing: border-box;
+  font-size: 13px;
+  color: var(--chat-text, #f2f2f7);
+}
+.chat-activity-empty {
+  color: var(--chat-text-muted, #9a9aa6);
+}
+.chat-activity-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+}
+.chat-activity-row {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  align-items: baseline;
+  gap: 0.6rem;
+  padding: 0.4rem 0.4rem;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 8%, transparent);
+}
+.chat-activity-time {
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  color: var(--chat-text-muted, #9a9aa6);
+  white-space: nowrap;
+}
+.chat-activity-kind {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--chat-text-muted, #9a9aa6);
+}
+.chat-activity-kind svg {
+  align-self: center;
+}
+.chat-activity-row[data-kind='noticed'] .chat-activity-kind {
+  color: var(--color-state-warn, #d29922);
+}
+.chat-activity-row[data-kind='acted'] .chat-activity-kind {
+  color: var(--color-ansi-blue, #58a6ff);
+}
+.chat-activity-row[data-kind='pinged'] .chat-activity-kind {
+  color: var(--color-state-ok, #3fb950);
+}
+.chat-activity-body {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.chat-activity-chat {
+  margin-right: 0.4rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--chat-text, #f2f2f7);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.chat-activity-chat:not([data-plain]):hover,
+.chat-activity-chat:not([data-plain]):focus-visible {
+  text-decoration: underline;
+  outline: none;
+}
+.chat-activity-chat[data-plain] {
+  cursor: default;
+}
+.chat-activity-text {
+  color: var(--chat-text-muted, #9a9aa6);
+}
+.chat-activity-more {
+  display: block;
+  margin: 0.75rem auto 0;
+}
+@media (max-width: 767px) {
+  .chat-activity-row {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .chat-activity-body {
+    grid-column: 1 / -1;
+  }
+}

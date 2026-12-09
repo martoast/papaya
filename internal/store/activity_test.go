@@ -1,0 +1,78 @@
+package store_test
+
+import (
+	"fmt"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/martoast/papaya/internal/store"
+	"github.com/martoast/papaya/internal/threads/memstore"
+)
+
+// The Conductor's activity feed in every store: newest first, per owner,
+// paged by id, cut to the newest ConductorActivityKeep lines of each owner;
+// the last brief per owner; a push subscription's time zone.
+func TestConductorActivity(t *testing.T) {
+	sq, _ := openTestDB(t)
+	for name, s := range map[string]store.Store{"sqlite": sq, "memstore": memstore.New()} {
+		t.Run(name, func(t *testing.T) {
+			add := func(owner string, at int64, text string) int64 {
+				id, err := s.AddConductorActivity(ctx, store.ConductorActivity{Owner: owner, At: at, Kind: "acted", ChatID: "th-1", ChatName: "builder", Text: text})
+				require.NoError(t, err)
+				return id
+			}
+			list := func(f store.ActivityFilter) []string {
+				got, err := s.ListConductorActivity(ctx, f)
+				require.NoError(t, err)
+				var out []string
+				for _, a := range got {
+					out = append(out, a.Owner+":"+a.Text)
+				}
+				return out
+			}
+			require.Empty(t, list(store.ActivityFilter{Owner: "alice"}))
+			a1 := add("alice", 10, "one")
+			add("bob", 11, "bob's")
+			a2 := add("alice", 12, "two")
+			a3 := add("alice", 13, "three")
+			require.Less(t, a1, a2)
+			require.Equal(t, []string{"alice:three", "alice:two", "alice:one"}, list(store.ActivityFilter{Owner: "alice"}))
+			require.Equal(t, []string{"alice:two"}, list(store.ActivityFilter{Owner: "alice", Before: a3, Limit: 1}))
+			require.Equal(t, []string{"alice:three", "alice:two"}, list(store.ActivityFilter{Owner: "alice", SinceAt: 10}))
+			require.Equal(t, []string{"bob:bob's"}, list(store.ActivityFilter{Owner: "bob"}))
+
+			got, err := s.ListConductorActivity(ctx, store.ActivityFilter{Owner: "alice", Limit: 1})
+			require.NoError(t, err)
+			require.Equal(t, store.ConductorActivity{ID: a3, Owner: "alice", At: 13, Kind: "acted", ChatID: "th-1", ChatName: "builder", Text: "three"}, got[0])
+
+			// Past the cap the oldest go; Bob's line is untouched.
+			for i := range store.ConductorActivityKeep {
+				add("alice", int64(100+i), fmt.Sprint(i))
+			}
+			all := list(store.ActivityFilter{Owner: "alice"})
+			require.Len(t, all, store.ConductorActivityKeep)
+			require.Equal(t, "alice:0", all[len(all)-1])
+			require.Equal(t, []string{"bob:bob's"}, list(store.ActivityFilter{Owner: "bob"}))
+			// A new id is never one pruned.
+			require.Greater(t, add("alice", 9999, "last"), a3)
+
+			at, err := s.GetBriefAt(ctx, "alice")
+			require.NoError(t, err)
+			require.Zero(t, at)
+			require.NoError(t, s.PutBriefAt(ctx, "alice", 5))
+			require.NoError(t, s.PutBriefAt(ctx, "alice", 7))
+			at, err = s.GetBriefAt(ctx, "alice")
+			require.NoError(t, err)
+			require.EqualValues(t, 7, at)
+
+			sub := store.PushSubscription{Login: "alice", Endpoint: "https://p/tz", P256dh: "k", Auth: "a", Label: "x", CreatedAt: 1, TZ: "Europe/Madrid"}
+			require.NoError(t, s.PutPushSubscription(ctx, sub))
+			sub.TZ = "America/Mexico_City"
+			require.NoError(t, s.PutPushSubscription(ctx, sub))
+			subs, err := s.ListPushSubscriptions(ctx, "alice")
+			require.NoError(t, err)
+			require.Equal(t, "America/Mexico_City", subs[0].TZ)
+		})
+	}
+}

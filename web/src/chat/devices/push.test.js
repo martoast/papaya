@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createPushApi, isIOS, keyBytes, pushSupport, readPush, sameKey, turnOff, turnOn, SUPPORT_WORDS } from './push.js'
+import { browserZone, createPushApi, isIOS, keyBytes, pushSupport, readPush, sameKey, turnOff, turnOn, SUPPORT_WORDS } from './push.js'
 
 const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1'
 const MAC_CHROME = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36'
@@ -90,14 +90,14 @@ test('the hub routes', async () => {
   const f = fakeFetch([[200, { publicKey: KEY, subscribed: true }], [204, null], [204, null], [200, { sent: 2 }]])
   const api = createPushApi(f.fetch)
   assert.deepEqual(await api.status('https://fcm.googleapis.com/x?y'), { publicKey: KEY, subscribed: true })
-  await api.save({ toJSON: () => ({ endpoint: 'https://e', keys: { p256dh: 'P', auth: 'A' }, expirationTime: null }) }, 'Chrome on Mac')
+  await api.save({ toJSON: () => ({ endpoint: 'https://e', keys: { p256dh: 'P', auth: 'A' }, expirationTime: null }) }, 'Chrome on Mac', 'Europe/Madrid')
   await api.remove('https://e')
   assert.deepEqual(await api.test(), { sent: 2 })
   assert.deepEqual(
     f.calls.map((c) => [c.method, c.url, c.body]),
     [
       ['GET', '/api/chat/push?endpoint=https%3A%2F%2Ffcm.googleapis.com%2Fx%3Fy', undefined],
-      ['PUT', '/api/chat/push', { endpoint: 'https://e', keys: { p256dh: 'P', auth: 'A' }, label: 'Chrome on Mac' }],
+      ['PUT', '/api/chat/push', { endpoint: 'https://e', keys: { p256dh: 'P', auth: 'A' }, label: 'Chrome on Mac', tz: 'Europe/Madrid' }],
       ['DELETE', '/api/chat/push', { endpoint: 'https://e' }],
       ['POST', '/api/chat/push/test', undefined],
     ],
@@ -131,6 +131,29 @@ test('turning on asks first, subscribes with the hub key and tells the hub', asy
   assert.equal(f.calls[0].method, 'PUT')
   assert.equal(f.calls[0].body.label, 'Chrome on Mac')
   assert.equal(f.calls[0].body.endpoint, 'https://fcm.googleapis.com/fcm/send/new')
+  assert.equal(f.calls[0].body.tz, browserZone(), 'the browser says its time zone')
+})
+
+test('the browser zone, and a browser that cannot say', () => {
+  assert.equal(browserZone({ DateTimeFormat: () => ({ resolvedOptions: () => ({ timeZone: 'America/Mexico_City' }) }) }), 'America/Mexico_City')
+  assert.equal(browserZone({}), '')
+  assert.equal(
+    browserZone({
+      DateTimeFormat: () => {
+        throw new Error('no')
+      },
+    }),
+    '',
+  )
+})
+
+test('a browser already on tells the hub its zone again', async () => {
+  const sub = { endpoint: 'https://fcm.googleapis.com/fcm/send/mine', toJSON: () => ({ endpoint: 'https://fcm.googleapis.com/fcm/send/mine', keys: { p256dh: 'P', auth: 'A' } }) }
+  const f = fakeFetch([[200, { publicKey: KEY, subscribed: true }], [204, null]])
+  assert.deepEqual(await readPush({ win: fakeWin({ sub }).win, api: createPushApi(f.fetch) }), { state: 'on', publicKey: KEY })
+  await new Promise((r) => setTimeout(r, 0))
+  assert.equal(f.calls[1].method, 'PUT')
+  assert.equal(f.calls[1].body.tz, browserZone())
 })
 
 test('turning on when the person says no subscribes nothing', async () => {
