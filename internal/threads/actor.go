@@ -705,6 +705,8 @@ func (a *actor) loadSteers() error {
 	}
 	var found []steerRef
 	cursor := ""
+	var stops []string
+	defer func() { a.recoverStops(run.ID, stops) }()
 	for {
 		items, next, err := a.store().ListItems(a.ctx, a.id, 100, cursor)
 		if err != nil {
@@ -722,14 +724,10 @@ func (a *actor) loadSteers() error {
 			}
 			if it.RunID == run.ID && it.Type == agent.ItemInterrupt {
 				// A stop staged for the active run before this actor: one
-				// stop per run holds across a restart.
+				// stop per run holds across a restart, if it can still take
+				// effect (stopsLive below).
 				if stop, ok := strings.CutPrefix(it.ID, a.id+"/interrupt:"); ok && stop != "" {
-					if a.cancels == nil {
-						a.cancels = map[string]string{}
-					}
-					if a.cancels[run.ID] == "" {
-						a.cancels[run.ID] = stop
-					}
+					stops = append(stops, stop)
 				}
 			}
 			if it.RunID != run.ID || it.Type != agent.ItemUserMessage {
@@ -782,6 +780,29 @@ func (a *actor) callerMode() callerMode {
 		mode = w.target
 	}
 	return callerMode{runID: run, mode: mode}
+}
+
+// recoverStops restores the active run's outstanding stop from the stops its
+// items name, only one whose row can still take effect (pending or sent): a
+// stop the dispatch gate refused (undeliverable) is not outstanding, and a
+// fresh urgent message may stage another (Sol on acbf978).
+func (a *actor) recoverStops(runID string, stops []string) {
+	if len(stops) == 0 || a.cancels[runID] != "" {
+		return
+	}
+	rows, err := a.store().ListOutbox(a.ctx, a.id)
+	if err != nil {
+		return
+	}
+	for _, r := range rows {
+		if r.Kind == kindInterrupt && slices.Contains(stops, r.ID) && (r.State == store.OutboxPending || r.State == store.OutboxSent) {
+			if a.cancels == nil {
+				a.cancels = map[string]string{}
+			}
+			a.cancels[runID] = r.ID
+			return
+		}
+	}
 }
 
 // taint marks run as joined by another agent's message.

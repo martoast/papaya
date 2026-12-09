@@ -3,6 +3,7 @@ package threads
 import (
 	"encoding/json"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/martoast/papaya/internal/agent"
@@ -316,7 +317,7 @@ func TestAgentMessageInterruptsAKindThatCannotSteer(t *testing.T) {
 	found := false
 	for _, l := range got {
 		if strings.Contains(l, "from-agent: news") {
-			found = strings.Contains(l, "interrupted so you could read this message")
+			found = strings.Contains(l, "stopped so you could read this message")
 		}
 	}
 	if !found {
@@ -453,7 +454,7 @@ func TestUrgentMessageAfterANormalEndIsNeutral(t *testing.T) {
 	defer h.r.mu.Unlock()
 	for _, l := range got {
 		if strings.Contains(l, "from-agent: news") {
-			if strings.Contains(l, "interrupted") || !strings.Contains(l, "sent to you as urgent") {
+			if strings.Contains(l, "was stopped") || !strings.Contains(l, "sent to you as urgent") {
 				t.Fatalf("wording: %s", l)
 			}
 			return
@@ -623,11 +624,57 @@ func TestUrgentMessageAfterACancelIsToldAsInterrupted(t *testing.T) {
 	defer h.r.mu.Unlock()
 	for _, l := range got {
 		if strings.Contains(l, "from-agent: news") {
-			if !strings.Contains(l, "interrupted so you could read this message") {
+			if !strings.Contains(l, "stopped so you could read this message") {
 				t.Fatalf("wording: %s", l)
 			}
 			return
 		}
 	}
 	t.Fatal("the message never reached the agent")
+}
+
+// A stop the dispatch gate refused is not outstanding after the thread's
+// actor is made again (a hub restart): a fresh urgent message stages a new
+// stop, which reaches the agent (Sol on acbf978).
+func TestRefusedStopIsNotRecoveredAfterARestart(t *testing.T) {
+	h := newHarness(t)
+	h.adapters = map[string]agent.Adapter{agent.KindClaude: noSteer{}}
+	g := withDispatchGate(h)
+	var refusedOnce atomic.Bool
+	g.mu.Lock()
+	g.decide = func(d DispatchInfo) string {
+		if d.Kind == kindInterrupt && refusedOnce.CompareAndSwap(false, true) {
+			return "the stop was withdrawn"
+		}
+		return ""
+	}
+	g.mu.Unlock()
+	var got []string
+	interrupts := 0
+	th := h.create(interruptibleAgentHeld(false, true, &got, &interrupts))
+	auto := agent.ModeAuto
+	h.mustDo(alice, agent.ClientCommand{Type: agent.CmdThreadSet, ThreadID: th.ID, PermMode: &auto})
+	first := h.send(th.ID, "HOLD work")
+	waitFor(t, "the person's turn running", func() bool { return h.thread(th.ID).ActiveRunID == first.RunID })
+	a1 := h.do(agentCallerOf(agent.ModeAuto), agent.ClientCommand{Type: agent.CmdMessageSend, ThreadID: th.ID, Text: "from-agent: one", Mode: agent.SendSteer})
+	if !a1.Interrupting {
+		t.Fatalf("not interrupting: %+v", a1)
+	}
+	waitFor(t, "the stop refused, the thread not stopping", func() bool { return refusedOnce.Load() && h.thread(th.ID).Status != agent.ThreadStopping })
+
+	h.m.Close() // the hub restarts: the actor is made again
+	h.m = h.newManager()
+	if err := h.m.Resume(bg); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the turn still running", func() bool { return h.thread(th.ID).ActiveRunID == first.RunID })
+	a2 := h.do(agentCallerOf(agent.ModeAuto), agent.ClientCommand{Type: agent.CmdMessageSend, ThreadID: th.ID, Text: "from-agent: two", Mode: agent.SendSteer})
+	if !a2.Interrupting {
+		t.Fatalf("the second message did not stop the turn: %+v", a2)
+	}
+	waitFor(t, "a stop reached the agent", func() bool {
+		h.r.mu.Lock()
+		defer h.r.mu.Unlock()
+		return interrupts == 1
+	})
 }
