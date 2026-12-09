@@ -32,6 +32,10 @@ func (f *fakeConductor) Watch(_ context.Context, _ agent.Thread, name, runID str
 	return "watching", nil
 }
 
+func (f *fakeConductor) NotifyPerson(_ context.Context, _ agent.Thread, text, chat string) (string, error) {
+	return "sent " + text + " about " + chat, nil
+}
+
 func callAs(t *testing.T, s *Server, me agent.Thread, msg string) map[string]any {
 	t.Helper()
 	var m map[string]any

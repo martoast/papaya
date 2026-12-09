@@ -1,0 +1,87 @@
+package httpapi_test
+
+import (
+	"context"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/martoast/papaya/internal/agent"
+	"github.com/martoast/papaya/internal/httpapi"
+	"github.com/stretchr/testify/require"
+)
+
+type pushLog struct {
+	mu   sync.Mutex
+	sent []string
+}
+
+func (p *pushLog) push(_ context.Context, login, title, body, chatID, tag string) (int, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.sent = append(p.sent, login+"|"+title+"|"+chatID)
+	return 1, nil
+}
+
+func (p *pushLog) all() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]string(nil), p.sent...)
+}
+
+// A chat waiting on the person past the threshold wakes the person's
+// Conductor with a report signed as Papaya's watcher, once per episode; the
+// phone is not used while the Conductor takes it.
+func TestWatcherWakesTheConductor(t *testing.T) {
+	var p pushLog
+	f := newChatFix(t, fixOpts{script: askingAgent(), anyDevice: true, extra: func(o *httpapi.ChatOptions) { o.WatchEvery = -1; o.Push = p.push }})
+	code, m := f.createConductor("")
+	require.Equalf(t, 201, code, "%v", m)
+	condID := m["id"].(string)
+	th := f.createThread(rootPhone, "", map[string]string{"machine": "box", "name": "builder", "cwd": "/work/builder"})
+	w := f.dial(rootPhone, dialOpts{})
+	w.pendingRequest(th.ID)
+
+	httpapi.WatchPass(f.chat) // first look: the wait has just begun
+	require.False(t, f.hubWroteWithin(condID, "watcher", 200*time.Millisecond), "reported too early")
+	f.clock.advance(6 * time.Minute)
+	httpapi.WatchPass(f.chat)
+	require.True(t, f.hubWrote(condID, "has waited on you for 6 min"), "the Conductor got the report")
+	require.True(t, f.hubWrote(condID, "a report from Papaya's watcher, not from the person"), "signed as the watcher")
+	require.Empty(t, p.all(), "the Conductor took it: no phone notification")
+
+	// The same episode is not reported again soon.
+	before := countLines(f, condID, "Papaya's watcher found")
+	f.clock.advance(10 * time.Minute)
+	httpapi.WatchPass(f.chat)
+	require.False(t, f.hubWroteWithin(condID, "has waited on you for 16 min", 300*time.Millisecond))
+	require.Equal(t, before, countLines(f, condID, "Papaya's watcher found"))
+}
+
+// With no Conductor the person's phone hears it directly.
+func TestWatcherPushesWithoutAConductor(t *testing.T) {
+	var p pushLog
+	f := newChatFix(t, fixOpts{script: askingAgent(), anyDevice: true, extra: func(o *httpapi.ChatOptions) { o.WatchEvery = -1; o.Push = p.push }})
+	th := f.createThread(rootPhone, "", map[string]string{"machine": "box", "name": "builder", "cwd": "/work/builder"})
+	w := f.dial(rootPhone, dialOpts{})
+	w.pendingRequest(th.ID)
+	httpapi.WatchPass(f.chat)
+	f.clock.advance(6 * time.Minute)
+	httpapi.WatchPass(f.chat)
+	got := p.all()
+	require.Len(t, got, 1)
+	require.True(t, strings.HasPrefix(got[0], root+"|builder has waited on you for 6 min|"+th.ID), got[0])
+}
+
+func countLines(f *chatFix, threadID, text string) int {
+	n := 0
+	for _, l := range f.runners.receivedLines() {
+		if strings.Contains(string(l), text) {
+			n++
+		}
+	}
+	return n
+}
+
+var _ = agent.KindClaude

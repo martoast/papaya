@@ -513,6 +513,10 @@ type Item struct {
 // finding 3) and no new message is ever signed by Papaya.
 const SenderSystem = "system"
 
+// WatcherSender is the Sender.ThreadID (and Caller.AgentOf) of Papaya's
+// own watcher: a report from the hub, neither an agent's nor the person's.
+const WatcherSender = "papaya:watcher"
+
 type Sender struct {
 	Kind     string `json:"kind"` // human | agent | system
 	Name     string `json:"name,omitempty"`

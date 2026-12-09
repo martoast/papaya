@@ -46,6 +46,9 @@ type Chat struct {
 	Failure string
 	// Self marks the Conductor itself.
 	Self bool
+	// Seq is the chat's last event number: it moves whenever anything new
+	// happens in the chat (the watcher's "nothing new for a while").
+	Seq int64
 }
 
 // Tab is what the overview needs to know about one terminal tab.

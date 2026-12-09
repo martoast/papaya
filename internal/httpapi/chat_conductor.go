@@ -82,7 +82,7 @@ func (c *Chat) conductorSnapshot(ctx context.Context, owner string) (conductor.S
 	for _, t := range cs {
 		ch := conductor.Chat{
 			ID: t.ID, Name: peers.ThreadName(t), Machine: t.MachineName, Provider: t.Agent, Model: t.Model,
-			State: chatState(t), Since: t.ActiveRunStartedAt, Title: t.Title, LastAnswer: t.LastLine, Self: t.Conductor,
+			State: chatState(t), Since: t.ActiveRunStartedAt, Title: t.Title, LastAnswer: t.LastLine, Self: t.Conductor, Seq: t.LastSeq,
 		}
 		switch ch.State {
 		case "needs-you":

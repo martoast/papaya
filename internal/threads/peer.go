@@ -29,6 +29,9 @@ type MCPHandler interface {
 // agentSenderNote is the line put before an agent's message in what the
 // receiving agent reads, so it never takes it for the person's.
 func agentSenderNote(s agent.Sender) string {
+	if s.ThreadID == agent.WatcherSender {
+		return "[Papaya: this is a report from Papaya's watcher, not from the person or an agent. Act on it as the person's Conductor; do not reply to it.]"
+	}
 	name := strings.TrimSpace(s.Name)
 	if name == "" {
 		name = "another agent"

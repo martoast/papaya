@@ -155,3 +155,6 @@ func HoldPersonTurn(c *Chat, th agent.Thread) bool {
 	}
 	return ok
 }
+
+// WatchPass makes the watcher look at everyone's chats now (chat_watcher.go).
+func WatchPass(c *Chat) { c.watchPass(context.Background(), c.srv.Load()) }

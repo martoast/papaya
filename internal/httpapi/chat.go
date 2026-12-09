@@ -33,6 +33,9 @@ import (
 type Chat struct {
 	opts ChatOptions
 
+	// sentry is the watcher's memory (chat_watcher.go).
+	sentry watcher
+
 	// The Conductor's overview board (chat_conductor.go), made on first use.
 	boardOnce sync.Once
 	boardV    *conductor.Board
@@ -262,6 +265,15 @@ type ChatOptions struct {
 	// the system clock.
 	VerifyEvery     time.Duration
 	NewVerifyTicker func(d time.Duration) Ticker
+	// WatchEvery is how often the watcher looks at everyone's chats
+	// (chat_watcher.go). Zero means a minute; negative turns the watcher
+	// off. NewWatchTicker makes that ticker; nil uses the system clock.
+	WatchEvery     time.Duration
+	NewWatchTicker func(d time.Duration) Ticker
+	// Push sends a phone notification to every device login turned them on
+	// for, and reports how many it reached (nil: none on this hub). chatID
+	// is the chat it opens, tag collapses repeats.
+	Push func(ctx context.Context, login, title, body, chatID, tag string) (int, error)
 	// RetryAfter is the verifier's timer for retrying a machine that did
 	// not answer: a channel that receives once d has passed, and a stop.
 	// Nil uses the system clock.
@@ -475,6 +487,12 @@ func NewChat(o ChatOptions) *Chat {
 			t := time.NewTimer(d)
 			return t.C, func() { t.Stop() }
 		}
+	}
+	if o.WatchEvery == 0 {
+		o.WatchEvery = time.Minute
+	}
+	if o.NewWatchTicker == nil {
+		o.NewWatchTicker = func(d time.Duration) Ticker { return sysTicker{time.NewTicker(d)} }
 	}
 	if o.NewVerifyTicker == nil {
 		o.NewVerifyTicker = func(d time.Duration) Ticker { return sysTicker{time.NewTicker(d)} }
@@ -895,6 +913,10 @@ func (s *Server) EnableChat(c *Chat) {
 		if c.opts.Attachments != nil || c.opts.Media != nil {
 			c.bg.Add(1)
 			go c.runSweeper()
+		}
+		if c.opts.WatchEvery > 0 && c.opts.Manager != nil {
+			c.bg.Add(1)
+			go c.runWatcher(s)
 		}
 	})
 }
