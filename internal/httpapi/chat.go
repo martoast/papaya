@@ -715,7 +715,9 @@ func (c *Chat) commitAllowedLocked(ctx context.Context) bool {
 		return false
 	}
 	which := strings.Join(pending, ", ")
-	if info.Authority {
+	// With any device approving (EnrolledApprovals off), a machine not yet
+	// verified holds only the work on itself (below), not every approval.
+	if info.Authority && c.opts.EnrolledApprovals {
 		info.Refusal = fmt.Sprintf("approvals are paused until %s is verified: it has not answered since Papaya started; try again once it is online", which)
 		return false
 	}
@@ -778,7 +780,7 @@ func (c *Chat) DispatchGate(ctx context.Context, d threads.DispatchInfo) (releas
 	}
 	c.gate.RLock()
 	latched, pending := c.heldHosts()
-	if len(latched) > 0 || c.ctx.Err() != nil || (len(pending) > 0 && d.Authority != store.AuthorityNone) {
+	if len(latched) > 0 || c.ctx.Err() != nil || (len(pending) > 0 && d.Authority != store.AuthorityNone && c.opts.EnrolledApprovals) {
 		// The latch stops everything; a machine pending its start-up
 		// verification stops what carries an approver's authority, and
 		// work on itself (targetRecord, below), not plain work on another

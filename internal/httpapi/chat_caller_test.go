@@ -357,10 +357,19 @@ func TestAnyDeviceMayApproveByDefault(t *testing.T) {
 func TestAnOfflineMachineDoesNotPauseAnyDeviceApprovals(t *testing.T) {
 	f := newChatFix(t, fixOpts{anyDevice: true})
 	f.verifyAll("")
+	th := f.createThread(rootPhone, "", map[string]string{"machine": "box"})
 	f.ident.setFail(spareHost, true) // offline when the hub restarts
 	f.restart()
 	f.server(rootPhone)
 	f.startupDone()
 	require.Equal(t, agent.ApprovalHere, f.approval(rootPhone, ""))
 	require.Equal(t, agent.ApprovalHere, f.approval(rootDesk, ""))
+
+	// And an approver's command on a verified machine commits and is sent.
+	w := f.dial(rootPhone, dialOpts{})
+	ack := w.do(map[string]any{"type": agent.CmdThreadSet, "threadId": th.ID, "permMode": agent.ModeFull})
+	require.Truef(t, ack.OK, "%s", ack.raw)
+	ack = w.do(map[string]any{"type": agent.CmdMessageSend, "threadId": th.ID, "text": "full-while-spare-offline"})
+	require.Truef(t, ack.OK, "%s", ack.raw)
+	require.True(t, f.hubWrote(th.ID, "full-while-spare-offline"), "dispatched to box")
 }
