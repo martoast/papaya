@@ -143,7 +143,7 @@ func TestLedger(t *testing.T) {
 	for i := 0; i < 20; i++ {
 		big.Intents = append(big.Intents, strings.Repeat("x", 900))
 	}
-	if _, err := big.Encode(); err == nil || !strings.Contains(err.Error(), "at most 8192") {
+	if _, err := big.Encode(); err == nil || !strings.Contains(err.Error(), "at most 16384") {
 		t.Errorf("oversized ledger: %v", err)
 	}
 	if _, err := (Ledger{Aliases: map[string]string{"x": " "}}).Encode(); err == nil {

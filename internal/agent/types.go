@@ -102,6 +102,18 @@ func EncodeBackground(ts []BackgroundTask) BackgroundList {
 	return BackgroundList(b)
 }
 
+// Count is how many tasks the list holds (0 when it cannot be read).
+func (l BackgroundList) Count() int {
+	if l == "" {
+		return 0
+	}
+	var ts []json.RawMessage
+	if json.Unmarshal([]byte(l), &ts) != nil {
+		return 0
+	}
+	return len(ts)
+}
+
 // Summary is the list as the sidebar may carry it: each task's kind only,
 // no description or command (those go with the chat itself, to those who
 // open it).

@@ -46,6 +46,13 @@ type Chat struct {
 	Failure string
 	// Self marks the Conductor itself.
 	Self bool
+	// Background is how many tasks the agent left running in the
+	// background (subagents, watchers, commands).
+	Background int
+	// Offline: the chat's machine does not answer.
+	Offline bool
+	// Goal is what the Conductor set this chat to work toward (its ledger).
+	Goal string
 	// Seq is the chat's last event number: it moves whenever anything new
 	// happens in the chat (the watcher's "nothing new for a while").
 	Seq int64
@@ -253,12 +260,21 @@ func (b *Board) chatLine(c Chat) string {
 		}
 	default:
 		line += c.State
+		if c.Background > 0 {
+			line += fmt.Sprintf(", %d background task(s) running", c.Background)
+		}
 		if t := clip(c.Title, 60); t != "" {
 			line += " (" + t + ")"
 		}
 		if a := firstSentence(c.LastAnswer, 140); a != "" {
 			line += "; last said: " + a
 		}
+	}
+	if c.Offline {
+		line += "; its machine is OFFLINE"
+	}
+	if g := clip(c.Goal, 100); g != "" {
+		line += "; goal: " + g
 	}
 	return line
 }

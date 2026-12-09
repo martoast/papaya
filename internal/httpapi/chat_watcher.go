@@ -2,9 +2,11 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -16,29 +18,46 @@ import (
 )
 
 // The watcher (Alex, 2026-12-09): agents get stuck and nobody notices for
-// hours. The hub looks at every person's chats on a tick, with no model
-// involved, and when one looks wrong it wakes that person's Conductor with
-// a short report, so the Conductor can unblock it, steer it back, or ping
-// the person's phone (notify_person). A person with no Conductor gets the
-// phone notification directly, and so does a stuck Conductor.
+// hours. The hub looks at every person's chats and terminal tabs on a short
+// tick, with no model involved, and when one looks wrong it wakes that
+// person's Conductor with a report that carries what the Conductor needs to
+// act at once (the question and its options, the agent's last words), so it
+// can unblock the agent, answer for the person within their standing
+// rules, steer it back, or ping the person's phone (notify_person). A person
+// with no Conductor gets the phone notification directly, and so does a
+// stuck Conductor. It has to be fast: detection is plain code, and one
+// report carries everything one pass found.
 //
 // What looks wrong:
-//   - waiting: an approval or a question has waited on the person for
-//     watchWaitingAfter;
+//   - waiting: an approval or a question card has waited on the person for
+//     watchWaitingAfter (a chat, or a terminal tab whose agent reports
+//     needs-you);
+//   - asked: a turn ended on a question asked in plain text, or on a promise
+//     to report back with nothing left running, and nothing happened for
+//     watchAskedAfter: the chat looks finished, but it waits on someone;
 //   - failed / limited: the chat failed, or hit a usage limit;
 //   - silent: a turn has been running for watchSilentAfter with nothing new
-//     in the chat (a hung command, a password prompt, a dead connection).
+//     in the chat (a hung command, a password prompt, a dead connection);
+//   - offline: the chat's machine has not answered for watchOfflineAfter.
 //
 // Each episode (a chat entering one of these states) is reported once;
-// waiting and silent again every watchRepeatAfter while they last. A chat
-// already failed when the watcher first sees it is not reported. State lives in memory: after
-// a hub restart an episode that is still going is reported once more.
+// waiting, silent and offline again every watchRepeatAfter while they last.
+// A chat already failed when the watcher first sees it is not reported.
+// State lives in memory: after a hub restart an episode that is still going
+// is reported once more.
+//
+// Every watchReviewEvery, a person whose Conductor set goals for working
+// chats gets a progress review: those chats, their goals and what they last
+// said, for the Conductor to judge whether each is still on course.
 
 // Thresholds (variables for tests).
 var (
-	watchWaitingAfter = 5 * time.Minute
-	watchSilentAfter  = 20 * time.Minute
+	watchWaitingAfter = 3 * time.Minute
+	watchAskedAfter   = 2 * time.Minute
+	watchSilentAfter  = 15 * time.Minute
+	watchOfflineAfter = 10 * time.Minute
 	watchRepeatAfter  = 2 * time.Hour
+	watchReviewEvery  = 30 * time.Minute
 )
 
 // watcherID marks the watcher as a message sender (agent.Caller.AgentOf,
@@ -51,27 +70,34 @@ const (
 
 // Signal kinds.
 const (
-	sigWaiting = "waiting"
-	sigFailed  = "failed"
-	sigLimited = "limited"
-	sigSilent  = "silent"
+	sigWaiting  = "waiting"
+	sigQuestion = "question" // asked in plain text
+	sigPromise  = "promise"  // promised to report back, nothing running
+	sigFailed   = "failed"
+	sigLimited  = "limited"
+	sigSilent   = "silent"
+	sigOffline  = "offline"
 )
 
-// watchSignal is one chat that looks wrong.
+// watchSignal is one chat or tab that looks wrong.
 type watchSignal struct {
 	ChatID, Name, Machine string
+	Tab                   bool // a terminal tab, not a chat
 	Kind                  string
 	For                   time.Duration
 	Detail                string
 	Self                  bool // the Conductor itself
 }
 
-// chatWatch is what the watcher remembers about one chat.
+// chatWatch is what the watcher remembers about one chat or tab.
 type chatWatch struct {
 	state   string
 	stateAt time.Time
 	seq     int64
 	seqAt   time.Time
+	offAt   time.Time // when its machine went offline; zero when online
+	// endChecked is the seq whose ending (question, promise) was read.
+	endChecked int64
 	// episode and last are, per signal kind, when the episode reported
 	// began and when it was last reported.
 	episode map[string]time.Time
@@ -80,12 +106,12 @@ type chatWatch struct {
 }
 
 type watcher struct {
-	mu    sync.Mutex
-	chats map[string]*chatWatch
+	mu     sync.Mutex
+	chats  map[string]*chatWatch
+	review map[string]time.Time // owner -> last progress review
 }
 
-// runWatcher looks at every person's chats on each tick until the Chat
-// closes.
+// runWatcher looks at everyone's chats on each tick until the Chat closes.
 func (c *Chat) runWatcher(s *Server) {
 	defer c.bg.Done()
 	t := c.opts.NewWatchTicker(c.opts.WatchEvery)
@@ -100,7 +126,7 @@ func (c *Chat) runWatcher(s *Server) {
 	}
 }
 
-// watchPass is one look at everyone's chats.
+// watchPass is one look at everyone's chats and tabs.
 func (c *Chat) watchPass(ctx context.Context, s *Server) {
 	ts, err := c.opts.Store.ListThreads(ctx, store.ThreadFilter{IncludeSettled: true})
 	if err != nil {
@@ -119,40 +145,46 @@ func (c *Chat) watchPass(ctx context.Context, s *Server) {
 		if err != nil {
 			continue // removed from the team, or chat not ready: nothing to watch
 		}
-		if sigs := c.sentry.observe(snap.Chats, now); len(sigs) > 0 {
+		sigs := c.sentry.observe(snap, now)
+		for _, ch := range c.sentry.endings(snap.Chats, now) {
+			// Read only for a chat that went quiet after a turn, once per
+			// turn: the store, not the agent.
+			text, last := c.lastAgentWords(ctx, ch.ID)
+			if sg, ok := c.sentry.ending(ch, text, last, now); ok {
+				sigs = append(sigs, sg)
+			}
+		}
+		for i, sg := range sigs {
+			if sg.Kind == sigWaiting && !sg.Tab {
+				if full := c.pendingFull(ctx, sg.ChatID); full != "" {
+					sigs[i].Detail = full
+				}
+			}
+		}
+		if len(sigs) > 0 {
 			c.deliverSignals(ctx, s, owner, sigs, now)
 		}
+		c.maybeReview(ctx, s, owner, snap, now)
 	}
 	c.sentry.forgetUnseen()
 }
 
-// observe records what the chats look like now and returns what to report.
-func (w *watcher) observe(chats []conductor.Chat, now time.Time) []watchSignal {
+// observe records what the chats and tabs look like now and returns what to
+// report, except endings (endings, ending).
+func (w *watcher) observe(snap conductor.Snapshot, now time.Time) []watchSignal {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.chats == nil {
 		w.chats = map[string]*chatWatch{}
 	}
 	var out []watchSignal
-	for _, ch := range chats {
-		cw := w.chats[ch.ID]
-		if cw == nil {
-			cw = &chatWatch{state: ch.State, stateAt: now, seq: ch.Seq, seqAt: now,
-				episode: map[string]time.Time{}, last: map[string]time.Time{}}
-			w.chats[ch.ID] = cw
-			// A chat already failed when first seen (after a restart, an
-			// old chat nobody uses) is not news: only a failure seen
-			// happening is reported.
-			if k := endState(ch.State); k != "" {
-				cw.episode[k], cw.last[k] = now, now
-			}
-		}
-		cw.seen = true
-		if cw.state != ch.State {
-			cw.state, cw.stateAt = ch.State, now
-		}
-		if cw.seq != ch.Seq {
-			cw.seq, cw.seqAt = ch.Seq, now
+	for _, ch := range snap.Chats {
+		cw := w.track(ch.ID, ch.State, ch.Seq, now)
+		switch {
+		case !ch.Offline:
+			cw.offAt = time.Time{}
+		case cw.offAt.IsZero():
+			cw.offAt = now
 		}
 		kind, since, detail := "", time.Time{}, ""
 		switch ch.State {
@@ -173,17 +205,247 @@ func (w *watcher) observe(chats []conductor.Chat, now time.Time) []watchSignal {
 				kind, since, detail = sigSilent, quiet, ch.LastAnswer
 			}
 		}
-		if kind == "" {
+		if kind == "" && !cw.offAt.IsZero() && now.Sub(cw.offAt) >= watchOfflineAfter && ch.State != "idle" {
+			// An idle chat on a machine that is off (a laptop asleep) waits
+			// on nothing; one that was working or waiting is stuck.
+			kind, since, detail = sigOffline, cw.offAt, ch.Machine
+		}
+		if kind == "" || !cw.due(kind, since, now, endState(ch.State) != "") {
 			continue
 		}
-		if ep, ok := cw.episode[kind]; ok && ep.Equal(since) && (endState(ch.State) != "" || now.Sub(cw.last[kind]) < watchRepeatAfter) {
-			continue // this episode was reported (a failure once, the others not again for a while)
-		}
-		cw.episode[kind], cw.last[kind] = since, now
 		out = append(out, watchSignal{ChatID: ch.ID, Name: ch.Name, Machine: ch.Machine, Kind: kind,
 			For: now.Sub(since), Detail: detail, Self: ch.Self})
 	}
+	for _, tb := range snap.Tabs {
+		id := "tab:" + strings.ToLower(tb.Machine+"/"+tb.Name)
+		cw := w.track(id, tb.State, 0, now)
+		if tb.State != "needs-you" || now.Sub(cw.stateAt) < watchWaitingAfter || !cw.due(sigWaiting, cw.stateAt, now, false) {
+			continue
+		}
+		out = append(out, watchSignal{ChatID: id, Name: tb.Name, Machine: tb.Machine, Tab: true, Kind: sigWaiting,
+			For: now.Sub(cw.stateAt), Detail: tb.Message})
+	}
 	return out
+}
+
+// track is the memory of one chat or tab, brought up to date.
+func (w *watcher) track(id, state string, seq int64, now time.Time) *chatWatch {
+	cw := w.chats[id]
+	if cw == nil {
+		cw = &chatWatch{state: state, stateAt: now, seq: seq, seqAt: now, endChecked: seq,
+			episode: map[string]time.Time{}, last: map[string]time.Time{}}
+		w.chats[id] = cw
+		// A chat already failed when first seen (after a restart, an old
+		// chat nobody uses) is not news: only a failure seen happening is
+		// reported. Likewise an ending already there is not read again.
+		if k := endState(state); k != "" {
+			cw.episode[k], cw.last[k] = now, now
+		}
+	}
+	cw.seen = true
+	if cw.state != state {
+		cw.state, cw.stateAt = state, now
+	}
+	if cw.seq != seq {
+		cw.seq, cw.seqAt = seq, now
+	}
+	return cw
+}
+
+// due reports whether an episode of kind that began at since is to be
+// reported now, and marks it reported: a new episode at once, the same one
+// again only after watchRepeatAfter, and never again when once is set.
+func (cw *chatWatch) due(kind string, since, now time.Time, once bool) bool {
+	if ep, ok := cw.episode[kind]; ok && ep.Equal(since) && (once || now.Sub(cw.last[kind]) < watchRepeatAfter) {
+		return false
+	}
+	cw.episode[kind], cw.last[kind] = since, now
+	return true
+}
+
+// endings are the idle chats whose last turn ended watchAskedAfter ago with
+// nothing since, whose ending has not been read yet.
+func (w *watcher) endings(chats []conductor.Chat, now time.Time) []conductor.Chat {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var out []conductor.Chat
+	for _, ch := range chats {
+		cw := w.chats[ch.ID]
+		if cw == nil || ch.State != "idle" || cw.endChecked == ch.Seq {
+			continue
+		}
+		quiet := cw.seqAt
+		if cw.stateAt.After(quiet) {
+			quiet = cw.stateAt
+		}
+		if now.Sub(quiet) >= watchAskedAfter {
+			out = append(out, ch)
+		}
+	}
+	return out
+}
+
+// ending judges how the turn of ch ended, from the agent's last words (last:
+// they are the newest message in the chat), and marks the turn read.
+func (w *watcher) ending(ch conductor.Chat, text string, last bool, now time.Time) (watchSignal, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	cw := w.chats[ch.ID]
+	if cw == nil {
+		return watchSignal{}, false
+	}
+	cw.endChecked = ch.Seq
+	if !last {
+		return watchSignal{}, false
+	}
+	kind := endingKind(text, ch.Background)
+	if kind == "" {
+		return watchSignal{}, false
+	}
+	since := cw.seqAt
+	if !cw.due(kind, since, now, true) {
+		return watchSignal{}, false
+	}
+	return watchSignal{ChatID: ch.ID, Name: ch.Name, Machine: ch.Machine, Kind: kind,
+		For: now.Sub(since), Detail: tail(text, 700), Self: ch.Self}, true
+}
+
+// promiseRE finds a promise to come back later ("I'll let you know when
+// training starts", "will report back").
+var promiseRE = regexp.MustCompile(`(?i)\b(i'll|i will|will|i'm going to)\b[^.!?\n]{0,60}\b(let you know|report back|tell you|update you|ping you|check back|get back to you|keep you posted|notify you)\b`)
+
+// endingKind is what a turn's last words leave waiting: a question asked in
+// plain text, a promise to report back with nothing running in the
+// background to keep it, or nothing.
+func endingKind(text string, background int) string {
+	t := strings.TrimSpace(stripCode(text))
+	if t == "" {
+		return ""
+	}
+	end := tail(t, 400)
+	if strings.Contains(lastLines(end, 3), "?") {
+		return sigQuestion
+	}
+	if background == 0 && promiseRE.MatchString(end) {
+		return sigPromise
+	}
+	return ""
+}
+
+// stripCode drops fenced code blocks, whose question marks ask nothing.
+func stripCode(s string) string {
+	var out []string
+	in := false
+	for _, l := range strings.Split(s, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(l), "```") {
+			in = !in
+			continue
+		}
+		if !in {
+			out = append(out, l)
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+// lastLines is the last n non-empty lines of s.
+func lastLines(s string, n int) string {
+	var ls []string
+	for _, l := range strings.Split(s, "\n") {
+		if strings.TrimSpace(l) != "" {
+			ls = append(ls, l)
+		}
+	}
+	if len(ls) > n {
+		ls = ls[len(ls)-n:]
+	}
+	return strings.Join(ls, "\n")
+}
+
+// tail is the last n runes of s, marked when cut.
+func tail(s string, n int) string {
+	r := []rune(strings.TrimSpace(s))
+	if len(r) <= n {
+		return string(r)
+	}
+	return "…" + string(r[len(r)-n+1:])
+}
+
+// lastAgentWords is the newest assistant message of a chat, and whether it
+// is the newest message of all (nobody wrote after it).
+func (c *Chat) lastAgentWords(ctx context.Context, threadID string) (string, bool) {
+	snap, err := c.opts.Store.Snapshot(ctx, threadID, 40)
+	if err != nil {
+		return "", false
+	}
+	text, last := "", false
+	for _, it := range snap.Items {
+		switch it.Type {
+		case agent.ItemUserMessage:
+			last = false
+		case agent.ItemAssistantMessage:
+			var am agent.AssistantMessage
+			if json.Unmarshal(it.Payload, &am) == nil && strings.TrimSpace(am.Text) != "" {
+				text, last = am.Text, true
+			}
+		}
+	}
+	return text, last
+}
+
+// pendingFull is what waits on the person in a chat, whole: every question
+// with its options (answer_question takes the question's exact text), or
+// the approval asked and its detail.
+func (c *Chat) pendingFull(ctx context.Context, threadID string) string {
+	t, err := c.opts.Store.GetThread(ctx, threadID)
+	if err != nil || t.PendingRequestID == "" {
+		return ""
+	}
+	r, err := c.opts.Store.GetRequest(ctx, t.PendingRequestID)
+	if err != nil {
+		return ""
+	}
+	if r.Kind == agent.ReqQuestion {
+		var q agent.Question
+		if json.Unmarshal(r.Payload, &q) != nil || len(q.Questions) == 0 {
+			return "a question card"
+		}
+		var parts []string
+		for _, qs := range q.Questions {
+			p := fmt.Sprintf("question card: %q", qs.Question)
+			var opts []string
+			for _, o := range qs.Options {
+				opts = append(opts, fmt.Sprintf("%q", o.Label))
+			}
+			if len(opts) > 0 {
+				p += " options: " + strings.Join(opts, ", ")
+			}
+			if qs.MultiSelect {
+				p += " (several may be picked, comma-separated)"
+			}
+			parts = append(parts, p)
+		}
+		return strings.Join(parts, "; ")
+	}
+	var a agent.Approval
+	if json.Unmarshal(r.Payload, &a) == nil && a.Title != "" {
+		return "approval: " + a.Title + " " + oneLine(a.Detail, 300)
+	}
+	return "an approval"
+}
+
+// forgetUnseen drops chats and tabs that were not seen on the pass just made
+// (deleted, archived, closed), so the memory does not grow.
+func (w *watcher) forgetUnseen() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for id, cw := range w.chats {
+		if !cw.seen {
+			delete(w.chats, id)
+			continue
+		}
+		cw.seen = false
+	}
 }
 
 // endState is the signal of a state that stays until someone acts (failed,
@@ -198,20 +460,6 @@ func endState(state string) string {
 	return ""
 }
 
-// forgetUnseen drops chats that were not seen on the pass just made
-// (deleted, archived), so the memory does not grow.
-func (w *watcher) forgetUnseen() {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	for id, cw := range w.chats {
-		if !cw.seen {
-			delete(w.chats, id)
-			continue
-		}
-		cw.seen = false
-	}
-}
-
 // deliverSignals hands owner's signals to their Conductor, or straight to
 // their phone when they have none or the Conductor itself is the problem.
 func (c *Chat) deliverSignals(ctx context.Context, s *Server, owner string, sigs []watchSignal, now time.Time) {
@@ -224,25 +472,30 @@ func (c *Chat) deliverSignals(ctx context.Context, s *Server, owner string, sigs
 		}
 	}
 	condID, _ := s.conductorOf(ctx, owner)
-	if condID != "" && len(self) == 0 && len(others) > 0 {
-		if err := c.wakeConductor(ctx, s, owner, condID, others, now); err == nil {
-			return
+	if condID != "" && len(others) > 0 {
+		if err := c.wakeConductor(ctx, s, owner, condID, watchReport(others, now, c.loc()), agent.SendSteer); err == nil {
+			others = nil
 		} else {
 			log.Printf("chat: watcher: could not reach the Conductor: %v", err)
 		}
 	}
-	// No Conductor, a Conductor that is itself stuck, or one that could not
-	// be reached: the person hears it directly.
+	// No Conductor, one that could not be reached, or the Conductor itself
+	// (its own question to the person, or it is stuck): the person hears it
+	// directly.
 	for _, sg := range append(self, others...) {
 		title := sg.Name + " " + signalWords(sg)
-		c.pushPerson(ctx, owner, pushNote{Title: title, Body: oneLine(sg.Detail, 160), ChatID: sg.ChatID, Tag: "watch:" + sg.ChatID + ":" + sg.Kind})
+		n := pushNote{Title: title, Body: oneLine(sg.Detail, 160), Tag: "watch:" + sg.ChatID + ":" + sg.Kind}
+		if !sg.Tab {
+			n.ChatID = sg.ChatID
+		}
+		c.pushPerson(ctx, owner, n)
 	}
 }
 
-// wakeConductor sends the Conductor the watcher's report as a message from
-// Papaya (never the person's): it joins the Conductor's running turn or
+// wakeConductor sends the Conductor a message from Papaya's watcher (never
+// the person's): with SendSteer it joins the Conductor's running turn or
 // starts one.
-func (c *Chat) wakeConductor(ctx context.Context, s *Server, owner, condID string, sigs []watchSignal, now time.Time) error {
+func (c *Chat) wakeConductor(ctx context.Context, s *Server, owner, condID, text, mode string) error {
 	b := peerBackend{s: s}
 	sc, err := b.scopeOfOwner(owner)
 	if err != nil {
@@ -251,7 +504,7 @@ func (c *Chat) wakeConductor(ctx context.Context, s *Server, owner, condID strin
 	caller := agent.Caller{Login: owner, Admin: !sc.member, AgentOf: watcherID, AgentName: watcherName,
 		AgentMode: agent.ModeAuto, Policy: sc.policy}
 	ack := c.opts.Manager.Do(ctx, caller, agent.ClientCommand{
-		Type: agent.CmdMessageSend, ClientID: clientID(), ThreadID: condID, Text: watchReport(sigs, now, c.loc()), Mode: agent.SendSteer,
+		Type: agent.CmdMessageSend, ClientID: clientID(), ThreadID: condID, Text: text, Mode: mode,
 	})
 	if !ack.OK {
 		return fmt.Errorf("%s", cmpOr(ack.Error, "the report was not accepted"))
@@ -259,27 +512,94 @@ func (c *Chat) wakeConductor(ctx context.Context, s *Server, owner, condID strin
 	return nil
 }
 
-// watchReport is the Conductor's message: what looks wrong, and what to do.
+// watchReport is the Conductor's message: what looks wrong, with what it
+// needs to act, and what to do.
 func watchReport(sigs []watchSignal, now time.Time, loc *time.Location) string {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "Papaya's watcher found chats that may need help (%s):\n", now.In(loc).Format("15:04"))
 	for _, sg := range sigs {
-		fmt.Fprintf(&sb, "- %q", sg.Name)
+		what := "chat"
+		if sg.Tab {
+			what = "terminal tab"
+		}
+		fmt.Fprintf(&sb, "- %s %q", what, sg.Name)
 		if sg.Machine != "" {
 			fmt.Fprintf(&sb, " on %s", sg.Machine)
 		}
 		fmt.Fprintf(&sb, ": %s", signalWords(sg))
-		if d := oneLine(sg.Detail, 240); d != "" {
-			fmt.Fprintf(&sb, " (%s)", d)
+		switch d := strings.TrimSpace(sg.Detail); {
+		case d == "":
+		case sg.Kind == sigQuestion || sg.Kind == sigPromise:
+			fmt.Fprintf(&sb, ". Its last words:\n  > %s", strings.ReplaceAll(d, "\n", "\n  > "))
+		default:
+			fmt.Fprintf(&sb, " (%s)", oneLine(d, 400))
 		}
 		sb.WriteString("\n")
 	}
-	sb.WriteString("Look at each with read_agent and decide. If an agent is stuck, unblock it: send_message a concrete next step, " +
-		"or interrupt_agent and then send_message to restart it on the same goal. If it drifted from its goal, steer it back. " +
-		"If only the person can fix it (an approval or a question you cannot answer, a usage limit, a machine offline, " +
-		"anything outward such as emails or deploys someone else owns), call notify_person with one line: what is wrong and what you already tried. " +
-		"If nothing is actually wrong (a long build that is still printing, say), do nothing. Note what you did in your ledger.")
+	sb.WriteString("Act now, in this order, and be quick: " +
+		"(1) A question you can answer from the person's standing instructions, the goals, or plain good sense: answer it yourself " +
+		"(answer_question for a question card, send_message for a question asked in text), and say you answered for the person. " +
+		"(2) An agent stuck or idle with work left: send_message a concrete next step, or interrupt_agent and then send_message to restart it on its goal. " +
+		"A promise to report back with nothing running: tell it to set up a real watcher or do the check now. " +
+		"(3) Only the person can decide (an approval, a choice your rules do not cover, money, anything outward such as emails or deploys someone else owns, a usage limit, a machine offline): " +
+		"notify_person in one line, what is wrong and what you already tried. " +
+		"Use read_agent only when the lines above are not enough. If nothing is actually wrong, do nothing. " +
+		"Keep what you learn: a new rule from the person goes in standing, what you learned about an agent in agent notes (note_agent).")
 	return sb.String()
+}
+
+// maybeReview sends owner's Conductor a progress review when it is due: the
+// working chats it set goals for, what each last said, to judge whether each
+// is still on course.
+func (c *Chat) maybeReview(ctx context.Context, s *Server, owner string, snap conductor.Snapshot, now time.Time) {
+	var due []conductor.Chat
+	for _, ch := range snap.Chats {
+		if ch.Goal != "" && !ch.Self && (ch.State == "working" || ch.Background > 0) {
+			due = append(due, ch)
+		}
+	}
+	if len(due) == 0 {
+		return
+	}
+	c.sentry.mu.Lock()
+	if c.sentry.review == nil {
+		c.sentry.review = map[string]time.Time{}
+	}
+	last, seen := c.sentry.review[owner]
+	if !seen {
+		// The first pass after a start only sets the clock.
+		c.sentry.review[owner] = now
+	}
+	if !seen || now.Sub(last) < watchReviewEvery {
+		c.sentry.mu.Unlock()
+		return
+	}
+	c.sentry.review[owner] = now
+	c.sentry.mu.Unlock()
+	condID, _ := s.conductorOf(ctx, owner)
+	if condID == "" {
+		return
+	}
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "Papaya's watcher: progress review (%s). For each chat below, judge from its goal and its last words whether it is on course:\n", now.In(c.loc()).Format("15:04"))
+	for _, ch := range due {
+		fmt.Fprintf(&sb, "- %q on %s, goal: %s", ch.Name, ch.Machine, oneLine(ch.Goal, 300))
+		if ch.Since > 0 {
+			fmt.Fprintf(&sb, "; working for %s", roundDur(now.Sub(time.UnixMilli(ch.Since))))
+		}
+		if ch.Background > 0 {
+			fmt.Fprintf(&sb, "; %d background task(s)", ch.Background)
+		}
+		if a := oneLine(ch.LastAnswer, 200); a != "" {
+			fmt.Fprintf(&sb, "; last said: %s", a)
+		}
+		sb.WriteString("\n")
+	}
+	sb.WriteString("If one drifted (busy on something its goal does not need, looping on the same failure, waiting for nothing), read_agent it and steer it back with send_message. " +
+		"If a goal is met, tell the person in one line with notify_person and clear the goal (set_goal with an empty goal). Otherwise do nothing; do not reply to this report.")
+	if err := c.wakeConductor(ctx, s, owner, condID, sb.String(), agent.SendQueue); err != nil {
+		log.Printf("chat: watcher: review not delivered: %v", err)
+	}
 }
 
 // signalWords says what a signal is, in a few words.
@@ -288,12 +608,18 @@ func signalWords(sg watchSignal) string {
 	switch sg.Kind {
 	case sigWaiting:
 		return "has waited on you for " + d
+	case sigQuestion:
+		return "asked a question in its reply and has waited " + d
+	case sigPromise:
+		return "promised to report back, but nothing is running (" + d + " ago)"
 	case sigFailed:
 		return "failed"
 	case sigLimited:
 		return "hit a usage limit"
 	case sigSilent:
 		return "has been working with nothing new for " + d
+	case sigOffline:
+		return "is on a machine that has been offline for " + d
 	}
 	return sg.Kind
 }

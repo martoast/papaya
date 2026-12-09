@@ -61,6 +61,14 @@ func (b peerBackend) LedgerSet(ctx context.Context, me agent.Thread, raw json.Ra
 	if err := dec.Decode(&l); err != nil {
 		return "", fmt.Errorf("invalid arguments: %v", err)
 	}
+	c := b.s.chat
+	c.ledgerMu.Lock()
+	defer c.ledgerMu.Unlock()
+	old, err := c.ledger(ctx, me.Owner)
+	if err != nil {
+		return "", err
+	}
+	keepNamed(raw, &l, old)
 	body, err := l.Encode()
 	if err != nil {
 		return "", err

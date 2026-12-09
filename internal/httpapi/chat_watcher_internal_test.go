@@ -1,6 +1,8 @@
 package httpapi
 
 import (
+	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,29 +21,90 @@ func TestWatcherSignals(t *testing.T) {
 		}
 		return
 	}
-	if got := kinds(w.observe([]conductor.Chat{busy, failed}, at(0))); len(got) != 0 {
+	if got := kinds(w.observe(conductor.Snapshot{Chats: []conductor.Chat{busy, failed}}, at(0))); len(got) != 0 {
 		t.Fatalf("first look (already failed is not news): %v", got)
 	}
 	// A working chat whose events move is fine; one that goes quiet is silent.
 	busy.Seq = 2
-	if got := w.observe([]conductor.Chat{busy, failed}, at(15)); len(got) != 0 {
+	if got := w.observe(conductor.Snapshot{Chats: []conductor.Chat{busy, failed}}, at(15)); len(got) != 0 {
 		t.Fatalf("moving: %v", kinds(got))
 	}
-	if got := kinds(w.observe([]conductor.Chat{busy, failed}, at(36))); len(got) != 1 || got[0] != "a:silent" {
+	if got := kinds(w.observe(conductor.Snapshot{Chats: []conductor.Chat{busy, failed}}, at(36))); len(got) != 1 || got[0] != "a:silent" {
 		t.Fatalf("quiet for 21 min: %v", got)
 	}
 	// Reported episodes come back only after watchRepeatAfter.
-	if got := w.observe([]conductor.Chat{busy, failed}, at(60)); len(got) != 0 {
+	if got := w.observe(conductor.Snapshot{Chats: []conductor.Chat{busy, failed}}, at(60)); len(got) != 0 {
 		t.Fatalf("repeat too soon: %v", kinds(got))
 	}
-	if got := kinds(w.observe([]conductor.Chat{busy, failed}, at(160))); len(got) != 1 || got[0] != "a:silent" {
+	if got := kinds(w.observe(conductor.Snapshot{Chats: []conductor.Chat{busy, failed}}, at(160))); len(got) != 1 || got[0] != "a:silent" {
 		t.Fatalf("after two hours silent again, the failure not: %v", got)
 	}
 	// A new episode (failed again after recovering) is reported at once.
 	failed.State = "idle"
-	w.observe([]conductor.Chat{failed}, at(161))
+	w.observe(conductor.Snapshot{Chats: []conductor.Chat{failed}}, at(161))
 	failed.State = "failed"
-	if got := kinds(w.observe([]conductor.Chat{failed}, at(162))); len(got) != 1 || got[0] != "b:failed" {
+	if got := kinds(w.observe(conductor.Snapshot{Chats: []conductor.Chat{failed}}, at(162))); len(got) != 1 || got[0] != "b:failed" {
 		t.Fatalf("new episode: %v", got)
+	}
+}
+
+func TestWatcherEndingsTabsAndOffline(t *testing.T) {
+	var w watcher
+	t0 := time.UnixMilli(1_800_000_000_000)
+	at := func(m int) time.Time { return t0.Add(time.Duration(m) * time.Minute) }
+	idle := conductor.Chat{ID: "q", Name: "Q", State: "working", Seq: 1}
+	snap := func(cs ...conductor.Chat) conductor.Snapshot { return conductor.Snapshot{Chats: cs} }
+	w.observe(snap(idle), at(0))
+	// The turn ends (idle, seq moves): read only after watchAskedAfter.
+	idle.State, idle.Seq = "idle", 2
+	w.observe(snap(idle), at(1))
+	if got := w.endings([]conductor.Chat{idle}, at(2)); len(got) != 0 {
+		t.Fatalf("read too early: %v", got)
+	}
+	got := w.endings([]conductor.Chat{idle}, at(4))
+	if len(got) != 1 {
+		t.Fatalf("not read: %v", got)
+	}
+	sg, ok := w.ending(idle, "Tests pass.\n\nWant me to deploy it to main?", true, at(4))
+	if !ok || sg.Kind != sigQuestion || !strings.Contains(sg.Detail, "deploy it to main?") {
+		t.Fatalf("question: %+v %v", sg, ok)
+	}
+	// Read once per turn.
+	if got := w.endings([]conductor.Chat{idle}, at(6)); len(got) != 0 {
+		t.Fatalf("read twice: %v", got)
+	}
+
+	// Endings: a question in code is none; a promise with background work
+	// running is kept; without it, it is not.
+	for _, c := range []struct {
+		text string
+		bg   int
+		want string
+	}{
+		{"Done.\n```\nif x? then\n```", 0, ""},
+		{"I'm watching it and will tell you when training starts.", 1, ""},
+		{"I'm watching it and will tell you when training starts.", 0, sigPromise},
+		{"All 58 pass. Pushed to main.", 0, ""},
+		{"Which do you prefer, A or B?\n", 0, sigQuestion},
+	} {
+		if got := endingKind(c.text, c.bg); got != c.want {
+			t.Errorf("%q bg=%d: %q, want %q", c.text, c.bg, got, c.want)
+		}
+	}
+
+	// A tab waiting on the person past the threshold; an offline machine
+	// under a working chat (not an idle one).
+	tab := conductor.Tab{Name: "Henry", Machine: "hp", State: "needs-you", Message: "deploy?"}
+	work := conductor.Chat{ID: "o", Name: "O", Machine: "mac", State: "working", Seq: 1, Offline: true}
+	nap := conductor.Chat{ID: "n", Name: "N", Machine: "mac", State: "idle", Seq: 1, Offline: true}
+	w.observe(conductor.Snapshot{Chats: []conductor.Chat{work, nap}, Tabs: []conductor.Tab{tab}}, at(10))
+	sigs := w.observe(conductor.Snapshot{Chats: []conductor.Chat{work, nap}, Tabs: []conductor.Tab{tab}}, at(21))
+	var kinds []string
+	for _, s := range sigs {
+		kinds = append(kinds, s.ChatID+":"+s.Kind)
+	}
+	sort.Strings(kinds)
+	if strings.Join(kinds, ",") != "o:offline,tab:hp/henry:waiting" {
+		t.Fatalf("tab and offline: %v", kinds)
 	}
 }

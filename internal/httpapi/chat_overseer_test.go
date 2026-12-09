@@ -1,0 +1,177 @@
+package httpapi_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/martoast/papaya/internal/agent"
+	"github.com/martoast/papaya/internal/httpapi"
+	"github.com/stretchr/testify/require"
+)
+
+// questioningAgent asks one question card (AskUserQuestion) every turn; the
+// answer finishes the turn.
+func questioningAgent() func(json.RawMessage) []json.RawMessage {
+	var mu sync.Mutex
+	turns := 0
+	pending := map[string]string{}
+	return func(line json.RawMessage) []json.RawMessage {
+		var m struct {
+			Type      string `json:"type"`
+			UUID      string `json:"uuid"`
+			RequestID string `json:"request_id"`
+			Request   struct {
+				Subtype string `json:"subtype"`
+				Mode    string `json:"mode"`
+			} `json:"request"`
+			Response struct {
+				RequestID string `json:"request_id"`
+			} `json:"response"`
+		}
+		_ = json.Unmarshal(line, &m)
+		mu.Lock()
+		defer mu.Unlock()
+		switch m.Type {
+		case "control_request":
+			resp := map[string]any{}
+			if m.Request.Subtype == "set_permission_mode" {
+				resp["mode"] = m.Request.Mode
+			}
+			return []json.RawMessage{jsonLine(map[string]any{"type": "control_response", "response": map[string]any{
+				"subtype": "success", "request_id": m.RequestID, "response": resp}})}
+		case "control_response":
+			uuid, ok := pending[m.Response.RequestID]
+			if !ok {
+				return nil
+			}
+			delete(pending, m.Response.RequestID)
+			return []json.RawMessage{
+				jsonLine(map[string]any{"type": "assistant", "message": map[string]any{"id": "msg-" + uuid, "role": "assistant",
+					"content": []any{map[string]any{"type": "text", "text": "done"}}}}),
+				jsonLine(map[string]any{"type": "result", "subtype": "success", "result": "done", "user_message_uuid": uuid}),
+			}
+		case "user":
+			turns++
+			rid := fmt.Sprintf("q%d", turns)
+			pending[rid] = m.UUID
+			return []json.RawMessage{
+				jsonLine(map[string]any{"type": "command_lifecycle", "command_uuid": m.UUID, "state": "started"}),
+				jsonLine(map[string]any{"type": "control_request", "request_id": rid, "request": map[string]any{
+					"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "tool_use_id": "tu" + rid,
+					"input": map[string]any{"questions": []any{map[string]any{"question": "Which environment?", "header": "Env",
+						"options": []any{map[string]any{"label": "staging"}, map[string]any{"label": "prod"}}}}}}}),
+			}
+		}
+		return nil
+	}
+}
+
+// The Conductor answers a question card for the person (exact question
+// texts, never an approval), sets goals the overview shows, and keeps agent
+// notes; ledger_set without them keeps both.
+func TestConductorAnswersSetsGoalsAndKeepsNotes(t *testing.T) {
+	f := newChatFix(t, fixOpts{script: questioningAgent(), anyDevice: true, extra: func(o *httpapi.ChatOptions) { o.WatchEvery = -1 }})
+	code, m := f.createConductor("")
+	require.Equalf(t, 201, code, "%v", m)
+	cond, err := f.mem.GetThread(context.Background(), m["id"].(string))
+	require.NoError(t, err)
+	builder := f.createThread(rootPhone, "", map[string]string{"machine": "box", "name": "builder", "cwd": "/work/builder"})
+	w := f.dial(rootPhone, dialOpts{})
+	req := w.pendingRequest(builder.ID)
+	require.Equal(t, agent.ReqQuestion, req.Kind)
+
+	text, isErr := f.mcp(cond, "answer_question", map[string]any{"name": "builder", "answers": map[string]string{"which env": "staging"}})
+	require.True(t, isErr, text)
+	require.Contains(t, text, `"Which environment?"`, "the refusal gives the exact text")
+
+	text, isErr = f.mcp(cond, "answer_question", map[string]any{"name": "builder", "answers": map[string]string{"Which environment?": "staging"}})
+	require.False(t, isErr, text)
+	require.Eventually(t, func() bool {
+		for _, l := range f.runners.receivedLines() {
+			if strings.Contains(string(l), "control_response") && strings.Contains(string(l), "staging") {
+				return true
+			}
+		}
+		return false
+	}, 5*time.Second, 10*time.Millisecond, "the answer reached the agent")
+	require.Eventually(t, func() bool {
+		th, _ := f.mem.GetThread(context.Background(), builder.ID)
+		return th.PendingRequestID == ""
+	}, 5*time.Second, 10*time.Millisecond)
+
+	text, isErr = f.mcp(cond, "set_goal", map[string]any{"name": "builder", "goal": "all tests green on main"})
+	require.False(t, isErr, text)
+	text, isErr = f.mcp(cond, "note_agent", map[string]any{"name": "builder", "note": "waits for go-aheads; nudge it"})
+	require.False(t, isErr, text)
+	text, isErr = f.mcp(cond, "overview", map[string]any{})
+	require.False(t, isErr, text)
+	require.Contains(t, text, "goal: all tests green on main")
+
+	text, isErr = f.mcp(cond, "ledger_set", map[string]any{"intents": []string{"x"}, "standing": []string{"straight to main"}, "aliases": map[string]string{}})
+	require.False(t, isErr, text)
+	text, isErr = f.mcp(cond, "ledger_get", map[string]any{})
+	require.False(t, isErr, text)
+	require.Contains(t, text, "all tests green on main", "ledger_set kept the goals")
+	require.Contains(t, text, "waits for go-aheads", "and the agent notes")
+
+	_, isErr = f.mcp(cond, "set_goal", map[string]any{"name": "nobody", "goal": "x"})
+	require.True(t, isErr, "a goal for an agent that does not exist")
+	text, isErr = f.mcp(cond, "set_goal", map[string]any{"name": "builder", "goal": ""})
+	require.False(t, isErr, text)
+	text, _ = f.mcp(cond, "ledger_get", map[string]any{})
+	require.NotContains(t, text, "all tests green on main", "cleared")
+}
+
+// A turn that ends on a question asked in plain text wakes the Conductor
+// with the agent's last words.
+func TestWatcherCatchesAQuestionLeftInAReply(t *testing.T) {
+	f := newChatFix(t, fixOpts{script: replyingAgent("Tests pass.\n\nWant me to deploy it to main?"), anyDevice: true,
+		extra: func(o *httpapi.ChatOptions) { o.WatchEvery = -1 }})
+	code, m := f.createConductor("")
+	require.Equalf(t, 201, code, "%v", m)
+	condID := m["id"].(string)
+	th := f.createThread(rootPhone, "", map[string]string{"machine": "box", "name": "builder", "cwd": "/work/builder"})
+	httpapi.WatchPass(f.chat) // seen before the turn: its ending is news
+	w := f.dial(rootPhone, dialOpts{})
+	ack := w.do(map[string]any{"type": agent.CmdMessageSend, "threadId": th.ID, "text": "run the tests"})
+	require.Truef(t, ack.OK, "%s", ack.raw)
+	require.Eventually(t, func() bool {
+		x, _ := f.mem.GetThread(context.Background(), th.ID)
+		return x.ActiveRunID == "" && x.LastSeq > 0
+	}, 5*time.Second, 10*time.Millisecond)
+	httpapi.WatchPass(f.chat)
+	f.clock.advance(3 * time.Minute)
+	httpapi.WatchPass(f.chat)
+	require.True(t, f.hubWrote(condID, "asked a question in its reply"), "the Conductor was told")
+	require.True(t, f.hubWrote(condID, "deploy it to main?"), "with the agent's last words")
+}
+
+// replyingAgent finishes every turn at once with text.
+func replyingAgent(text string) func(json.RawMessage) []json.RawMessage {
+	return func(line json.RawMessage) []json.RawMessage {
+		var m struct {
+			Type      string `json:"type"`
+			UUID      string `json:"uuid"`
+			RequestID string `json:"request_id"`
+		}
+		_ = json.Unmarshal(line, &m)
+		switch m.Type {
+		case "control_request":
+			return []json.RawMessage{jsonLine(map[string]any{"type": "control_response", "response": map[string]any{
+				"subtype": "success", "request_id": m.RequestID, "response": map[string]any{}}})}
+		case "user":
+			return []json.RawMessage{
+				jsonLine(map[string]any{"type": "command_lifecycle", "command_uuid": m.UUID, "state": "started"}),
+				jsonLine(map[string]any{"type": "assistant", "message": map[string]any{"id": "msg-" + m.UUID, "role": "assistant",
+					"content": []any{map[string]any{"type": "text", "text": text}}}}),
+				jsonLine(map[string]any{"type": "result", "subtype": "success", "result": "done", "user_message_uuid": m.UUID}),
+			}
+		}
+		return nil
+	}
+}

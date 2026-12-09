@@ -34,6 +34,10 @@ import (
 type Chat struct {
 	opts ChatOptions
 
+	// ledgerMu serialises the Conductor's ledger edits (ledger_set,
+	// set_goal, note_agent), which read, change and write it back.
+	ledgerMu sync.Mutex
+
 	// sentry is the watcher's memory (chat_watcher.go).
 	sentry watcher
 
@@ -267,7 +271,7 @@ type ChatOptions struct {
 	VerifyEvery     time.Duration
 	NewVerifyTicker func(d time.Duration) Ticker
 	// WatchEvery is how often the watcher looks at everyone's chats
-	// (chat_watcher.go). Zero means a minute; negative turns the watcher
+	// (chat_watcher.go). Zero means 30 seconds; negative turns the watcher
 	// off. NewWatchTicker makes that ticker; nil uses the system clock.
 	WatchEvery     time.Duration
 	NewWatchTicker func(d time.Duration) Ticker
@@ -493,7 +497,7 @@ func NewChat(o ChatOptions) *Chat {
 		}
 	}
 	if o.WatchEvery == 0 {
-		o.WatchEvery = time.Minute
+		o.WatchEvery = 30 * time.Second
 	}
 	if o.NewWatchTicker == nil {
 		o.NewWatchTicker = func(d time.Duration) Ticker { return sysTicker{time.NewTicker(d)} }

@@ -32,6 +32,18 @@ func (f *fakeConductor) Watch(_ context.Context, _ agent.Thread, name, runID str
 	return "watching", nil
 }
 
+func (f *fakeConductor) AnswerQuestion(_ context.Context, _ agent.Thread, name string, answers map[string]string) (string, error) {
+	return "answered " + name, nil
+}
+
+func (f *fakeConductor) SetGoal(_ context.Context, _ agent.Thread, name, goal string) (string, error) {
+	return "goal " + name + ": " + goal, nil
+}
+
+func (f *fakeConductor) NoteAgent(_ context.Context, _ agent.Thread, name, note string) (string, error) {
+	return "note " + name + ": " + note, nil
+}
+
 func (f *fakeConductor) NotifyPerson(_ context.Context, _ agent.Thread, text, chat string) (string, error) {
 	return "sent " + text + " about " + chat, nil
 }

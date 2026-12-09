@@ -21,10 +21,16 @@ type Ledger struct {
 	// Aliases map a spoken or short name to an agent's exact name
 	// ("henry two" -> "Henry2").
 	Aliases map[string]string `json:"aliases"`
+	// Goals map an agent's exact name to what it is working toward; the
+	// overview shows it, and the watcher's reviews check progress against it.
+	Goals map[string]string `json:"goals"`
+	// Agents map an agent's exact name to what the Conductor learned about
+	// it: what it is for, its habits, who depends on it.
+	Agents map[string]string `json:"agents"`
 }
 
 // MaxLedgerBytes caps the stored ledger (its JSON).
-const MaxLedgerBytes = 8 << 10
+const MaxLedgerBytes = 16 << 10
 
 // ParseLedger reads a stored ledger; empty is an empty ledger.
 func ParseLedger(body string) (Ledger, error) {
@@ -48,6 +54,12 @@ func (l Ledger) norm() Ledger {
 	if l.Aliases == nil {
 		l.Aliases = map[string]string{}
 	}
+	if l.Goals == nil {
+		l.Goals = map[string]string{}
+	}
+	if l.Agents == nil {
+		l.Agents = map[string]string{}
+	}
 	return l
 }
 
@@ -56,6 +68,7 @@ func (l Ledger) norm() Ledger {
 const (
 	maxEntryRunes = 1000
 	maxAliasRunes = 100
+	maxGoalRunes  = 300
 )
 
 // Encode checks l and returns what is stored: entries trimmed, empty ones
@@ -93,6 +106,29 @@ func (l Ledger) Encode() (string, error) {
 		al[k] = v
 	}
 	l.Aliases = al
+	named := func(what string, in map[string]string, maxRunes int) (map[string]string, error) {
+		out := map[string]string{}
+		for k, v := range in {
+			k, v = strings.TrimSpace(k), strings.TrimSpace(v)
+			if k == "" || v == "" {
+				continue // an empty one clears it
+			}
+			if utf8.RuneCountInString(k) > maxAliasRunes {
+				return nil, fmt.Errorf("an agent name in %s is over %d characters", what, maxAliasRunes)
+			}
+			if utf8.RuneCountInString(v) > maxRunes {
+				return nil, fmt.Errorf("one of the %s is over %d characters: shorten it", what, maxRunes)
+			}
+			out[k] = v
+		}
+		return out, nil
+	}
+	if l.Goals, err = named("goals", l.Goals, maxGoalRunes); err != nil {
+		return "", err
+	}
+	if l.Agents, err = named("agent notes", l.Agents, maxEntryRunes); err != nil {
+		return "", err
+	}
 	b, err := json.Marshal(l.norm())
 	if err != nil {
 		return "", err
@@ -130,5 +166,21 @@ func (l Ledger) Text() string {
 	for _, k := range keys {
 		fmt.Fprintf(&sb, "  - %q means %q\n", k, l.Aliases[k])
 	}
+	byName := func(title string, m map[string]string) {
+		sb.WriteString(title + ":\n")
+		if len(m) == 0 {
+			sb.WriteString("  (none)\n")
+		}
+		ks := make([]string, 0, len(m))
+		for k := range m {
+			ks = append(ks, k)
+		}
+		sort.Strings(ks)
+		for _, k := range ks {
+			fmt.Fprintf(&sb, "  - %s: %s\n", k, m[k])
+		}
+	}
+	byName("Goals", l.Goals)
+	byName("What you know about each agent", l.Agents)
 	return strings.TrimRight(sb.String(), "\n")
 }
