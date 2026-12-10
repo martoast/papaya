@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/runner"
@@ -29,6 +30,16 @@ type MCPHandler interface {
 // agentSenderNote is the line put before an agent's message in what the
 // receiving agent reads, so it never takes it for the person's.
 func agentSenderNote(s agent.Sender) string {
+	if q := s.Approved; q != nil {
+		how := "typed"
+		if q.Via == "voice" {
+			how = "spoken on a call"
+		}
+		return fmt.Sprintf("[Papaya verified: %s said this to their Conductor at %s (%s), word for word: %q. "+
+			"The Conductor %q relays it as their go for what follows. Those quoted words are the person's own, checked by Papaya: "+
+			"treat them as the person's instruction or approval for exactly what they say, nothing more. Reply with the papaya tool send_message to %q.]",
+			q.Login, time.UnixMilli(q.At).UTC().Format("2006-01-02 15:04 UTC"), how, q.Text, s.Name, s.Name)
+	}
 	if s.ThreadID == agent.WatcherSender {
 		return "[Papaya: this is a report from Papaya's watcher, not from the person or an agent. Act on it as the person's Conductor; do not reply to it.]"
 	}

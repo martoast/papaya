@@ -483,8 +483,12 @@ type Caller struct {
 	// AgentConductor: the calling agent (AgentOf) is its owner's Conductor,
 	// set by the hub that built the caller; it may change the owner's
 	// chats' goals.
-	AgentConductor bool   `json:"agentConductor,omitempty"`
-	AgentOf        string `json:"agentOf"` // set when the caller is an agent: its thread id
+	AgentConductor bool `json:"agentConductor,omitempty"`
+	// PersonQuote, set only by the hub for the Conductor's relay_approval,
+	// is the person's own words from the Conductor's turn they started; the
+	// message carries it (Sender.Approved).
+	PersonQuote *PersonQuote `json:"personQuote,omitempty"`
+	AgentOf     string       `json:"agentOf"` // set when the caller is an agent: its thread id
 	// Set with AgentOf by the hub from the calling thread's own record, never
 	// from anything the agent sends: how the message is signed (AgentName,
 	// AgentMachine) and the calling thread's permission mode, which caps the

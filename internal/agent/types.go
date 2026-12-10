@@ -556,6 +556,19 @@ type Sender struct {
 	// Conductor: the sending agent was its owner's Conductor when it sent
 	// it (recorded then, so it holds after that chat is gone).
 	Conductor bool `json:"conductor,omitempty"`
+	// Approved: the Conductor relays the person's own words, which Papaya
+	// took from the turn the person started and checked (relay_approval).
+	Approved *PersonQuote `json:"approved,omitempty"`
+}
+
+// PersonQuote is what a person said to their Conductor in a turn they
+// started, word for word, as Papaya recorded it: never the Conductor's own
+// words.
+type PersonQuote struct {
+	Login string `json:"login"`
+	Text  string `json:"text"`
+	At    int64  `json:"at"`  // when they said it (unix ms)
+	Via   string `json:"via"` // "typed" or "voice"
 }
 
 // User message intents.

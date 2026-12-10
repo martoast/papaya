@@ -32,6 +32,10 @@ func (f *fakeConductor) Watch(_ context.Context, _ agent.Thread, name, runID str
 	return "watching", nil
 }
 
+func (f *fakeConductor) RelayApproval(_ context.Context, _ agent.Thread, to, text string) (Delivery, error) {
+	return Delivery{To: to, Kind: "chat", Delivery: "started"}, nil
+}
+
 func (f *fakeConductor) ViewShared(_ context.Context, _ agent.Thread, name string, count int) ([]ContentBlock, error) {
 	return []ContentBlock{TextBlock("shared by " + name), ImageBlock("aGk=", "image/png")}, nil
 }
