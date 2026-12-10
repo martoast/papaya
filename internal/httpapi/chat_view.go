@@ -125,6 +125,10 @@ func (b peerBackend) ViewShared(ctx context.Context, me agent.Thread, name strin
 	if err != nil {
 		return nil, err
 	}
+	// The asking Conductor too: still its owner's live Conductor.
+	if src, err := c.opts.Store.GetThread(ctx, me.ID); err != nil || !src.Conductor || src.Owner != me.Owner || src.ArchivedAt != 0 || src.DeletingAt != 0 {
+		return nil, errors.New("this chat is no longer the Conductor")
+	}
 	cs, err := b.chats(ctx, sc2)
 	if err != nil {
 		return nil, errors.New("could not check that chat; retry")

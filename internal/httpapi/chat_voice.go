@@ -820,6 +820,7 @@ func (s *Server) voiceSend(vc *voiceCall, delegation, text, said string) {
 		return
 	}
 	caller.Via = agent.OriginVoice
+	caller.Verbatim = text // the utterance itself; Text adds what was said earlier
 	voiceRememberAsk(vc.owner, text)
 	id := "vd_" + randHex(12)
 	ack := s.chat.opts.Manager.Do(ctx, caller, agent.ClientCommand{

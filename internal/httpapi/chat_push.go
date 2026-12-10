@@ -218,6 +218,7 @@ func (s *Server) getPush(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v := PushView{PublicKey: s.chat.opts.Push.PublicKey(), Count: len(subs), LastFailure: s.chat.lastPushFailure(login), Login: login}
+	w.Header().Set("Cache-Control", "private, no-store") // one person's, never cached
 	if ep := r.URL.Query().Get("endpoint"); ep != "" {
 		for _, sub := range subs {
 			if sub.Endpoint == ep {

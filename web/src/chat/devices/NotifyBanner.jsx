@@ -24,8 +24,15 @@ export function NotifyBanner({ api = defaultApi, now = defaultNow }) {
       return api.status().then(
         (s) => {
           if (!live || n !== asked.current) return
+          // Shown only for the person the hub says is signed in, and what
+          // was dismissed is theirs: another login's state never carries
+          // over (Sol, conductor-plus-0594a82).
+          if (!s || typeof s.login !== 'string' || !s.login) {
+            setStatus(null)
+            return
+          }
           setStatus(s)
-          setDismissed(readDismissed(s?.login))
+          setDismissed(readDismissed(s.login))
         },
         () => {
           // No push on this hub, offline, or not allowed any more: show

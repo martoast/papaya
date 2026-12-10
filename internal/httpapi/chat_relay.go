@@ -79,7 +79,18 @@ func (b peerBackend) personQuote(ctx context.Context, me agent.Thread) (agent.Pe
 	if json.Unmarshal(it.Payload, &um) != nil || um.Sender.Kind != agent.OriginHuman || um.Sender.Login != me.Owner {
 		return agent.PersonQuote{}, errors.New("this turn's message is not the person's own")
 	}
+	// Only the person's verbatim words are certified (Sol,
+	// conductor-plus-dce3213 1): never a message Papaya composed for them,
+	// and for a voice request only the utterance itself.
+	if um.Sender.Composed {
+		return agent.PersonQuote{}, errors.New("this turn's message was put together by Papaya (a decision answered in the waiting list), so there are no words of theirs to certify; pass it on with send_message, or ask them to say it")
+	}
 	words := strings.TrimSpace(um.Text)
+	if v := strings.TrimSpace(um.Sender.Verbatim); v != "" {
+		words = v
+	} else if r.Origin == agent.OriginVoice || um.Sender.Via == agent.OriginVoice {
+		return agent.PersonQuote{}, errors.New("this spoken request has no recorded words of theirs to certify")
+	}
 	if words == "" {
 		return agent.PersonQuote{}, errors.New("the person said nothing in this turn to relay")
 	}

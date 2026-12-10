@@ -530,6 +530,9 @@ type Store interface {
 	// owner's open decision id at at; false when it is not open or not
 	// theirs.
 	CloseDecision(ctx context.Context, owner string, id int64, answer string, at int64) (bool, error)
+	// ReopenDecision opens owner's decision id again if it is still closed
+	// with answer (an answer reserved whose delivery failed).
+	ReopenDecision(ctx context.Context, owner string, id int64, answer string) error
 
 	// --- The Conductor's timers (remind_me) ---
 	// AddConductorTimer stores t with the next id (returned).
@@ -545,8 +548,10 @@ type Store interface {
 	// claim that is never followed by DeliveredConductorTimer (a crash, a
 	// failed delivery) goes stale and the timer is due again.
 	ClaimConductorTimer(ctx context.Context, id, at, staleBefore int64) (bool, error)
-	// DeliveredConductorTimer records that timer id was delivered at at.
-	DeliveredConductorTimer(ctx context.Context, id, at int64) error
+	// DeliveredConductorTimer records that timer id was delivered at at,
+	// under the claim made at claimedAt only (a claim taken over since is
+	// not settled by the old one); false when that claim no longer holds.
+	DeliveredConductorTimer(ctx context.Context, id, claimedAt, at int64) (bool, error)
 	// CancelConductorTimer removes owner's timer id; false when there was
 	// no such timer of theirs not delivered yet.
 	CancelConductorTimer(ctx context.Context, owner string, id int64) (bool, error)
@@ -595,6 +600,10 @@ type ConductorTimer struct {
 	FiredAt   int64 // when it was last claimed for delivery; 0 never
 	// DeliveredAt is when it was delivered; 0 until then (it stays due).
 	DeliveredAt int64
+	// Message and Dest are what is sent and to which chat (the owner's
+	// Conductor when it was set), fixed then: every try sends the same.
+	Message string
+	Dest    string
 }
 
 // Decision is something the Conductor put to its person (ask_alex), with

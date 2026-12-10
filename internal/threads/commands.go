@@ -473,7 +473,7 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 		return nack(cmd, CodeForbidden, "this thread runs with full access: send from an enrolled device, or lower the thread's permission mode first")
 	}
 	sm := senderMode(c.caller, b.now)
-	sender := agent.Sender{Kind: agent.OriginHuman, Login: c.caller.Login}
+	sender := agent.Sender{Kind: agent.OriginHuman, Login: c.caller.Login, Verbatim: c.caller.Verbatim, Composed: c.caller.Composed}
 	if c.caller.Via == agent.OriginVoice && !fromAgent {
 		sender.Via = agent.OriginVoice
 	}

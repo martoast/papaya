@@ -108,6 +108,11 @@ func (b peerBackend) ListDecisions(ctx context.Context, me agent.Thread) (string
 	if err != nil {
 		return "", errors.New("could not read the queue; retry")
 	}
+	visible, err := b.visibleChats(ctx, me.Owner)
+	if err != nil {
+		return "", err
+	}
+	ds = openDecisionsSeen(ds, visible)
 	if len(ds) == 0 {
 		return "no decisions wait on the person", nil
 	}
@@ -140,6 +145,37 @@ func (b peerBackend) ResolveDecision(ctx context.Context, me agent.Thread, id in
 	}
 	b.s.events.publish(me.Owner, map[string]any{"type": "waiting"})
 	return fmt.Sprintf("decision %d removed from the person's list", id), nil
+}
+
+// openDecisionsSeen is owner's open decisions they may still see: one linked
+// to a chat they can no longer see is left out (Sol, conductor-plus-dce3213
+// 3); visible is the set of chats they see now.
+func openDecisionsSeen(ds []store.Decision, visible map[string]bool) []store.Decision {
+	out := ds[:0:0]
+	for _, d := range ds {
+		if d.ChatID == "" || visible[d.ChatID] {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// visibleChats is the set of owner's chats they see now.
+func (b peerBackend) visibleChats(ctx context.Context, owner string) (map[string]bool, error) {
+	sc, err := b.scopeOfOwner(owner)
+	if err != nil {
+		return nil, err
+	}
+	sc.ownOnly = true
+	cs, err := b.chats(ctx, sc)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]bool{}
+	for _, t := range cs {
+		out[t.ID] = true
+	}
+	return out, nil
 }
 
 // waitingFor is everything that waits on login, newest first.
@@ -183,7 +219,11 @@ func (s *Server) waitingFor(ctx context.Context, login string) ([]WaitingItem, e
 	if err != nil {
 		return nil, err
 	}
-	for _, d := range ds {
+	visible := map[string]bool{}
+	for _, t := range cs {
+		visible[t.ID] = true
+	}
+	for _, d := range openDecisionsSeen(ds, visible) {
 		it := WaitingItem{ID: "decision:" + strconv.FormatInt(d.ID, 10), Kind: "decision", ChatID: d.ChatID, Title: d.Title, Context: d.Context, At: d.CreatedAt, Options: []waitingOption{}}
 		for _, o := range d.Options {
 			it.Options = append(it.Options, waitingOption{Label: o})
@@ -214,6 +254,7 @@ func (s *Server) getWaiting(w http.ResponseWriter, r *http.Request) {
 	if items == nil {
 		items = []WaitingItem{}
 	}
+	w.Header().Set("Cache-Control", "private, no-store")
 	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
@@ -234,6 +275,12 @@ func (s *Server) decisionOf(w http.ResponseWriter, r *http.Request) (store.Decis
 	if err != nil || d.Owner != f.login || d.ClosedAt != 0 {
 		writeRefusal(w, http.StatusNotFound, codeNotFound, "no such decision")
 		return store.Decision{}, f, false
+	}
+	if d.ChatID != "" {
+		if visible, err := (peerBackend{s: s}).visibleChats(r.Context(), f.login); err != nil || !visible[d.ChatID] {
+			writeRefusal(w, http.StatusNotFound, codeNotFound, "no such decision")
+			return store.Decision{}, f, false
+		}
 	}
 	return d, f, true
 }
@@ -284,16 +331,23 @@ func (s *Server) answerWaiting(w http.ResponseWriter, r *http.Request) {
 		writeRefusal(w, http.StatusForbidden, refusalForbidden, "forbidden")
 		return
 	}
+	// The answer is reserved first, atomically against a dismissal or the
+	// Conductor resolving it (Sol, conductor-plus-dce3213 2): whoever closes
+	// it first wins, and a send follows only a reservation that won.
+	now := s.chat.now().UnixMilli()
+	if ok, err := s.chat.opts.Store.CloseDecision(r.Context(), f.login, d.ID, answer, now); err != nil || !ok {
+		writeRefusal(w, http.StatusConflict, codeNotFound, "that is no longer waiting")
+		return
+	}
+	caller.Composed = true // Papaya put the words together: not quotable as theirs
 	ack := s.chat.opts.Manager.Do(r.Context(), caller, agent.ClientCommand{
 		Type: agent.CmdMessageSend, ClientID: "decision-" + strconv.FormatInt(d.ID, 10), ThreadID: condID,
 		Text: fmt.Sprintf("My decision on %q: %s", d.Title, answer),
 	})
 	if !ack.OK {
+		// Not delivered: it waits again, so the person can answer again.
+		_ = s.chat.opts.Store.ReopenDecision(context.WithoutCancel(r.Context()), f.login, d.ID, answer)
 		writeError(w, http.StatusConflict, cmpOr(ack.Error, "the Conductor did not take it"))
-		return
-	}
-	if _, err := s.chat.opts.Store.CloseDecision(r.Context(), f.login, d.ID, answer, s.chat.now().UnixMilli()); err != nil {
-		writeError(w, http.StatusInternalServerError, "sent, but the list could not be updated")
 		return
 	}
 	s.events.publish(f.login, map[string]any{"type": "waiting"})
@@ -308,8 +362,13 @@ func (s *Server) dismissWaiting(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, err := s.chat.opts.Store.CloseDecision(r.Context(), f.login, d.ID, "", s.chat.now().UnixMilli()); err != nil {
+	ok, err := s.chat.opts.Store.CloseDecision(r.Context(), f.login, d.ID, "", s.chat.now().UnixMilli())
+	switch {
+	case err != nil:
 		writeError(w, http.StatusInternalServerError, "could not update the list")
+		return
+	case !ok:
+		writeRefusal(w, http.StatusConflict, codeNotFound, "that is no longer waiting")
 		return
 	}
 	s.events.publish(f.login, map[string]any{"type": "waiting"})

@@ -556,6 +556,9 @@ type Sender struct {
 	// Conductor: the sending agent was its owner's Conductor when it sent
 	// it (recorded then, so it holds after that chat is gone).
 	Conductor bool `json:"conductor,omitempty"`
+	// Verbatim and Composed (a person's message): see Caller.Verbatim.
+	Verbatim string `json:"verbatim,omitempty"`
+	Composed bool   `json:"composed,omitempty"`
 	// Approved: the Conductor relays the person's own words, which Papaya
 	// took from the turn the person started and checked (relay_approval).
 	Approved *PersonQuote `json:"approved,omitempty"`

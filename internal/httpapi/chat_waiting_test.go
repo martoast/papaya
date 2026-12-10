@@ -90,3 +90,48 @@ func (f *chatFix) waitRunsOf(threadID string) []agent.Run {
 	}, 5e9, 1e7)
 	return runs
 }
+
+// Sol, conductor-plus-dce3213: an answer reserved after a dismissal fails
+// and sends nothing; a decision answered in the list is composed, so the
+// Conductor cannot certify it as the person's words.
+func TestWaitingAnswerRacesAndIsNotQuotable(t *testing.T) {
+	f := newChatFix(t, fixOpts{script: holdAgent(), anyDevice: true, extra: func(o *httpapi.ChatOptions) { o.WatchEvery = -1 }})
+	code, m := f.createConductor("")
+	require.Equalf(t, 201, code, "%v", m)
+	condID := m["id"].(string)
+	cond, _ := f.mem.GetThread(context.Background(), condID)
+	f.createThread(rootPhone, "", map[string]string{"machine": "box", "name": "builder", "cwd": "/work/builder"})
+
+	text, isErr := f.mcp(cond, "ask_alex", map[string]any{"title": "Ship it?", "options": []string{"Yes", "No"}})
+	require.False(t, isErr, text)
+	var id string
+	for _, it := range f.waiting(rootPhone) {
+		if it.Kind == "decision" {
+			id = it.ID
+		}
+	}
+	require.NotEmpty(t, id)
+	code, _, _ = f.call(rootPhone, http.MethodPost, "/api/chat/waiting/"+id+"/dismiss", nil, "")
+	require.Equal(t, http.StatusNoContent, code)
+	code, _, _ = f.call(rootPhone, http.MethodPost, "/api/chat/waiting/"+id+"/answer", map[string]string{"option": "Yes"}, "")
+	require.NotEqual(t, http.StatusNoContent, code, "answered after it was dismissed")
+	code, _, _ = f.call(rootPhone, http.MethodPost, "/api/chat/waiting/"+id+"/dismiss", nil, "")
+	require.NotEqual(t, http.StatusNoContent, code, "dismissed twice")
+
+	text, _ = f.mcp(cond, "ask_alex", map[string]any{"title": "HOLD deploy?", "options": []string{"HOLD yes"}})
+	for _, it := range f.waiting(rootPhone) {
+		if it.Kind == "decision" {
+			id = it.ID
+		}
+	}
+	code, body, _ := f.call(rootPhone, http.MethodPost, "/api/chat/waiting/"+id+"/answer", map[string]string{"option": "HOLD yes"}, "")
+	require.Equalf(t, http.StatusNoContent, code, "%s %s", body, text)
+	require.Eventually(t, func() bool {
+		c, _ := f.mem.GetThread(context.Background(), condID)
+		return c.ActiveRunID != ""
+	}, 5e9, 1e7)
+	cond, _ = f.mem.GetThread(context.Background(), condID)
+	text, isErr = f.mcp(cond, "relay_approval", map[string]any{"to": "builder", "text": "go"})
+	require.True(t, isErr, "certified a message Papaya composed: %s", text)
+	require.Contains(t, text, "put together by Papaya")
+}

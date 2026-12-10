@@ -816,7 +816,9 @@ CREATE TABLE IF NOT EXISTS conductor_timers (
 	text TEXT NOT NULL DEFAULT '',
 	created_at INTEGER NOT NULL,
 	fired_at INTEGER NOT NULL DEFAULT 0,
-	delivered_at INTEGER NOT NULL DEFAULT 0
+	delivered_at INTEGER NOT NULL DEFAULT 0,
+	message TEXT NOT NULL DEFAULT '',
+	dest TEXT NOT NULL DEFAULT ''
 );
 `
 
@@ -849,6 +851,16 @@ func extraTables(tx *sql.Tx) error {
 		// are done, not due again (Sol, conductor-plus-7884b82 1).
 		if _, err := tx.Exec(`UPDATE conductor_timers SET delivered_at = fired_at WHERE fired_at > 0`); err != nil {
 			return fmt.Errorf("mark fired timers delivered: %w", err)
+		}
+	}
+	for _, col := range []string{"message", "dest"} {
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('conductor_timers') WHERE name = ?`, col).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 {
+			if _, err := tx.Exec(`ALTER TABLE conductor_timers ADD COLUMN ` + col + ` TEXT NOT NULL DEFAULT ''`); err != nil {
+				return fmt.Errorf("add conductor_timers.%s: %w", col, err)
+			}
 		}
 	}
 	// After the column exists (an older table lacks it until just above).
@@ -3129,8 +3141,8 @@ func (s *SQLite) CountPairMessagesSince(ctx context.Context, threadA, threadB st
 func (s *SQLite) AddConductorTimer(ctx context.Context, t ConductorTimer) (int64, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	res, err := s.writer.ExecContext(ctx, `INSERT INTO conductor_timers (owner, at, text, created_at) VALUES (?, ?, ?, ?)`,
-		t.Owner, t.At, t.Text, t.CreatedAt)
+	res, err := s.writer.ExecContext(ctx, `INSERT INTO conductor_timers (owner, at, text, created_at, message, dest) VALUES (?, ?, ?, ?, ?, ?)`,
+		t.Owner, t.At, t.Text, t.CreatedAt, t.Message, t.Dest)
 	if err != nil {
 		return 0, err
 	}
@@ -3146,7 +3158,7 @@ func (s *SQLite) timers(ctx context.Context, q string, args ...any) ([]Conductor
 	var out []ConductorTimer
 	for rows.Next() {
 		var t ConductorTimer
-		if err := rows.Scan(&t.ID, &t.Owner, &t.At, &t.Text, &t.CreatedAt, &t.FiredAt, &t.DeliveredAt); err != nil {
+		if err := rows.Scan(&t.ID, &t.Owner, &t.At, &t.Text, &t.CreatedAt, &t.FiredAt, &t.DeliveredAt, &t.Message, &t.Dest); err != nil {
 			return nil, err
 		}
 		out = append(out, t)
@@ -3156,13 +3168,13 @@ func (s *SQLite) timers(ctx context.Context, q string, args ...any) ([]Conductor
 
 // ListConductorTimers implements Store.
 func (s *SQLite) ListConductorTimers(ctx context.Context, owner string) ([]ConductorTimer, error) {
-	return s.timers(ctx, `SELECT id, owner, at, text, created_at, fired_at, delivered_at FROM conductor_timers
+	return s.timers(ctx, `SELECT id, owner, at, text, created_at, fired_at, delivered_at, message, dest FROM conductor_timers
 		WHERE owner = ? AND delivered_at = 0 ORDER BY at, id`, owner)
 }
 
 // DueConductorTimers implements Store.
 func (s *SQLite) DueConductorTimers(ctx context.Context, now, staleBefore int64) ([]ConductorTimer, error) {
-	return s.timers(ctx, `SELECT id, owner, at, text, created_at, fired_at, delivered_at FROM conductor_timers
+	return s.timers(ctx, `SELECT id, owner, at, text, created_at, fired_at, delivered_at, message, dest FROM conductor_timers
 		WHERE delivered_at = 0 AND at <= ? AND fired_at < ? ORDER BY at, id`, now, staleBefore)
 }
 
@@ -3180,11 +3192,16 @@ func (s *SQLite) ClaimConductorTimer(ctx context.Context, id, at, staleBefore in
 }
 
 // DeliveredConductorTimer implements Store.
-func (s *SQLite) DeliveredConductorTimer(ctx context.Context, id, at int64) error {
+func (s *SQLite) DeliveredConductorTimer(ctx context.Context, id, claimedAt, at int64) (bool, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	_, err := s.writer.ExecContext(ctx, `UPDATE conductor_timers SET delivered_at = ? WHERE id = ?`, at, id)
-	return err
+	res, err := s.writer.ExecContext(ctx, `UPDATE conductor_timers SET delivered_at = ?
+		WHERE id = ? AND fired_at = ? AND delivered_at = 0`, at, id, claimedAt)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
 }
 
 // CancelConductorTimer implements Store.
@@ -3266,4 +3283,13 @@ func (s *SQLite) CloseDecision(ctx context.Context, owner string, id int64, answ
 	}
 	n, err := res.RowsAffected()
 	return n == 1, err
+}
+
+// ReopenDecision implements Store.
+func (s *SQLite) ReopenDecision(ctx context.Context, owner string, id int64, answer string) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err := s.writer.ExecContext(ctx, `UPDATE conductor_decisions SET closed_at = 0, answer = ''
+		WHERE id = ? AND owner = ? AND closed_at != 0 AND answer = ?`, id, owner, answer)
+	return err
 }

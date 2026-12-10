@@ -1626,15 +1626,16 @@ func (s *Store) ClaimConductorTimer(_ context.Context, id, at, staleBefore int64
 }
 
 // DeliveredConductorTimer implements store.Store.
-func (s *Store) DeliveredConductorTimer(_ context.Context, id, at int64) error {
+func (s *Store) DeliveredConductorTimer(_ context.Context, id, claimedAt, at int64) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i, t := range s.timers {
-		if t.ID == id {
+		if t.ID == id && t.FiredAt == claimedAt && t.DeliveredAt == 0 {
 			s.timers[i].DeliveredAt = at
+			return true, nil
 		}
 	}
-	return nil
+	return false, nil
 }
 
 // CancelConductorTimer implements store.Store.
@@ -1697,4 +1698,16 @@ func (s *Store) CloseDecision(_ context.Context, owner string, id int64, answer 
 		}
 	}
 	return false, nil
+}
+
+// ReopenDecision implements store.Store.
+func (s *Store) ReopenDecision(_ context.Context, owner string, id int64, answer string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, d := range s.decisions {
+		if d.ID == id && d.Owner == owner && d.ClosedAt != 0 && d.Answer == answer {
+			s.decisions[i].ClosedAt, s.decisions[i].Answer = 0, ""
+		}
+	}
+	return nil
 }

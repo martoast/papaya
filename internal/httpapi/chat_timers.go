@@ -70,7 +70,12 @@ func (b peerBackend) RemindMe(ctx context.Context, me agent.Thread, inMinutes in
 	if len(pending) >= maxTimers {
 		return "", fmt.Errorf("you already have %d reminders; cancel some first", maxTimers)
 	}
-	id, err := c.opts.Store.AddConductorTimer(ctx, store.ConductorTimer{Owner: me.Owner, At: when.UnixMilli(), Text: text, CreatedAt: now.UnixMilli()})
+	// What is sent, and where, is fixed now (Sol, conductor-plus-0594a82):
+	// every try sends the same words to the same Conductor, so a retry is
+	// answered from the first one's receipt.
+	msg := fmt.Sprintf("Reminder you set for %s: %s\nAct on it now (it is what you asked to be reminded of).", when.In(loc).Format("Mon 15:04"), text)
+	id, err := c.opts.Store.AddConductorTimer(ctx, store.ConductorTimer{Owner: me.Owner, At: when.UnixMilli(), Text: text, CreatedAt: now.UnixMilli(),
+		Message: msg, Dest: me.ID})
 	if err != nil {
 		return "", errors.New("could not keep the reminder; retry")
 	}
@@ -160,45 +165,50 @@ func (c *Chat) fireTimers(ctx context.Context, s *Server, now time.Time) {
 		return
 	}
 	for _, t := range due {
-		if ok, err := c.opts.Store.ClaimConductorTimer(ctx, t.ID, now.UnixMilli(), stale); err != nil || !ok {
+		claim := now.UnixMilli()
+		if ok, err := c.opts.Store.ClaimConductorTimer(ctx, t.ID, claim, stale); err != nil || !ok {
 			continue
 		}
+		t.FiredAt = claim
 		if _, err := (peerBackend{s: s}).scopeOfOwner(t.Owner); err != nil {
-			// Its owner is no longer on the team: nothing is sent to them,
-			// not even to a phone they left subscribed (finding 2).
-			log.Printf("chat: timers: reminder %d dropped: its owner is not on the team", t.ID)
-			_ = c.opts.Store.DeliveredConductorTimer(ctx, t.ID, now.UnixMilli())
-			continue
+			if errors.Is(err, errOwnerGone) {
+				// Confirmed off the team: nothing is sent to them, not even
+				// to a phone they left subscribed; the timer is consumed.
+				log.Printf("chat: timers: reminder %d dropped: its owner is not on the team", t.ID)
+				_, _ = c.opts.Store.DeliveredConductorTimer(ctx, t.ID, claim, now.UnixMilli())
+			}
+			continue // could not tell (a read failed): the claim goes stale, tried again
 		}
-		if !c.deliverTimer(ctx, s, t, now) {
+		if !c.deliverTimer(ctx, s, t) {
 			continue // the claim goes stale: it is tried again
 		}
-		if err := c.opts.Store.DeliveredConductorTimer(ctx, t.ID, now.UnixMilli()); err != nil {
-			log.Printf("chat: timers: reminder %d sent but not recorded: %v", t.ID, err)
+		if ok, err := c.opts.Store.DeliveredConductorTimer(ctx, t.ID, claim, c.now().UnixMilli()); err != nil || !ok {
+			log.Printf("chat: timers: reminder %d sent but not recorded (it may be retried, under its receipt)", t.ID)
 		}
 	}
 }
 
-// deliverTimer sends timer t to its owner's Conductor, or their phone; true
-// when it reached one of them.
-func (c *Chat) deliverTimer(ctx context.Context, s *Server, t store.ConductorTimer, now time.Time) bool {
-	// The same words on every try, so a retry under the same client id is
-	// answered from the first one's receipt (Sol, conductor-plus-7884b82 1):
-	// nothing here depends on when it is tried, the zone aside.
-	loc := c.zoneOf(ctx, t.Owner)
-	at := time.UnixMilli(t.At)
-	text := fmt.Sprintf("Reminder you set for %s: %s", at.In(loc).Format("Mon 15:04"), t.Text)
-	if condID, _ := s.conductorOf(ctx, t.Owner); condID != "" {
-		// One client id per timer: a retry after a delivery that went out
-		// but was not recorded is answered from the first one's receipt,
-		// not queued again (Sol, conductor-plus-882fdcf 2).
-		if err := c.sendAsWatcherID(ctx, s, t.Owner, condID, text+"\nAct on it now (it is what you asked to be reminded of).", "timer-"+strconv.FormatInt(t.ID, 10)); err == nil {
-			c.recordActivity(ctx, t.Owner, Activity{Kind: activityNoticed, Text: "reminder: " + oneLine(t.Text, 200)})
-			return true
+// deliverTimer sends timer t to the Conductor it was set by, or the
+// person's phone; true when it reached one of them.
+func (c *Chat) deliverTimer(ctx context.Context, s *Server, t store.ConductorTimer) bool {
+	msg := t.Message
+	if msg == "" {
+		msg = "Reminder you set: " + t.Text // made before the message was fixed at setting
+	}
+	dest := t.Dest
+	if dest == "" {
+		dest, _ = s.conductorOf(ctx, t.Owner)
+	}
+	if dest != "" {
+		if th, err := c.opts.Store.GetThread(ctx, dest); err == nil && th.Conductor && th.Owner == t.Owner && th.ArchivedAt == 0 && th.DeletingAt == 0 {
+			if err := c.sendAsWatcherID(ctx, s, t.Owner, dest, msg, "timer-"+strconv.FormatInt(t.ID, 10)); err == nil {
+				c.recordActivity(ctx, t.Owner, Activity{Kind: activityNoticed, Text: "reminder: " + oneLine(t.Text, 200)})
+				return true
+			}
 		}
 	}
 	if _, err := (peerBackend{s: s}).scopeOfOwner(t.Owner); err != nil {
-		return false // left the team meanwhile: nothing to their phone
+		return false // left the team meanwhile, or could not tell: nothing to their phone
 	}
 	if c.pushPerson(ctx, t.Owner, pushNote{Title: "Reminder", Body: oneLine(t.Text, 200), Tag: "timer:" + strconv.FormatInt(t.ID, 10)}) > 0 {
 		c.recordActivity(ctx, t.Owner, Activity{Kind: activityPinged, Text: "reminder: " + oneLine(t.Text, 200)})

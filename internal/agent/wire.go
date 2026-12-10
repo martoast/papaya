@@ -499,6 +499,13 @@ type Caller struct {
 	// Via is "voice" when the hub delivers what the person said on a voice
 	// call (set by the hub only, never from a frame).
 	Via string `json:"via,omitempty"`
+	// Verbatim, set by the hub, is the person's own words of this message
+	// when Text holds more than them (a voice request with what they said
+	// earlier); Composed marks a message the hub put together for them (a
+	// decision answered in their waiting list), which has no verbatim words
+	// to quote (relay_approval).
+	Verbatim string `json:"verbatim,omitempty"`
+	Composed bool   `json:"composed,omitempty"`
 }
 
 // MayApprove reports whether this caller may answer authority-bearing requests
