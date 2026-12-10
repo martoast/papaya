@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { cleanHome, factsLine, greeting, heldThreads, liveRequests, visibleNeeds, movingWords, createHomeApi, NEEDS_SHOWN } from './home.js'
+import { cleanHome, factsLine, greeting, heldThreads, liveRequests, visibleNeeds, movingWords, createHomeApi, NEEDS_SHOWN, pruneHome, askMaySend } from './home.js'
 
 test('greeting follows the local hour', () => {
   const at = (h) => new Date(2026, 11, 10, h, 0)
@@ -14,7 +14,7 @@ test('cleanHome keeps the hub order and drops malformed rows', () => {
   const h = cleanHome({
     at: 5,
     conductorId: 'c1',
-    brief: { text: '  hello  ', at: 4 },
+    brief: { text: '  hello  ', at: 4, by: 'conductor' },
     needs: [
       { id: 'request:r1', kind: 'question', chatId: 't1', at: 9, options: [] },
       { id: 'decision:2', kind: 'decision', at: 1, options: [{ label: 'Yes' }] },
@@ -30,7 +30,8 @@ test('cleanHome keeps the hub order and drops malformed rows', () => {
   assert.equal(h.stuck.length, 1)
   assert.equal(h.done.length, 1)
   assert.equal(cleanHome(null).brief, null)
-  assert.deepEqual(cleanHome({ brief: { text: '   ' } }).brief, null)
+  assert.deepEqual(cleanHome({ brief: { text: '   ', by: 'conductor' } }).brief, null)
+  assert.equal(cleanHome({ brief: { text: 'x', by: 'papaya' } }).brief, null, 'only the Conductor\'s own brief')
 })
 
 test('factsLine says what needs you and what is going on', () => {
@@ -79,4 +80,31 @@ test('the api reports a refusal in words', async () => {
   const ok = createHomeApi(async () => ({ ok: true, status: 200, json: async () => ({ needs: [], moving: [] }) }))
   const h = await ok.load()
   assert.deepEqual(h.needs, [])
+})
+
+test('pruneHome drops every row about a chat the shell no longer lists', () => {
+  const h = cleanHome({
+    conductorId: 'c',
+    needs: [{ id: 'request:a', kind: 'approval', chatId: 't1', at: 1 }, { id: 'decision:1', kind: 'decision', at: 1 }],
+    moving: [{ chatId: 't1', name: 'x' }, { chatId: 't2', name: 'y' }],
+    stuck: [{ chatId: 't1', name: 'x', what: 'failed' }],
+    done: [{ kind: 'goal', title: 'g', chatId: 't1' }, { kind: 'decision', title: 'd' }],
+  })
+  const known = (id) => id !== 't1'
+  const p = pruneHome(h, known)
+  assert.deepEqual(p.needs.map((x) => x.id), ['decision:1'])
+  assert.deepEqual(p.moving.map((x) => x.chatId), ['t2'])
+  assert.equal(p.stuck.length, 0)
+  assert.deepEqual(p.done.map((x) => x.title), ['d'])
+  assert.equal(p.conductorId, 'c')
+  assert.equal(pruneHome(h, () => true), h, 'unchanged: the same object')
+  assert.equal(pruneHome(h, (id) => id !== 'c').conductorId, '')
+})
+
+test('askMaySend never resends while an earlier send is unresolved', () => {
+  assert.equal(askMaySend('', 'hi'), true)
+  assert.equal(askMaySend('sending', 'hi'), false)
+  assert.equal(askMaySend('unsure', 'hi'), false, 'its outcome is unknown: no second id')
+  assert.equal(askMaySend('failed', 'hi'), true, 'refused: it may go again')
+  assert.equal(askMaySend('', '   '), false)
 })

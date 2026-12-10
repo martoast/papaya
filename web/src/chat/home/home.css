@@ -298,3 +298,11 @@
 .nav-home[aria-current='page'] {
   background: color-mix(in srgb, currentColor 12%, transparent);
 }
+
+/* On a phone every tappable thing on Home is at least 44 px (18-mobile). */
+.home[data-variant='phone'] button {
+  min-height: 44px;
+}
+.home[data-variant='phone'] .home-ask-input {
+  min-height: 44px;
+}

@@ -19,7 +19,7 @@ import { ACTIVITY_EVENT } from '../conductor/activity.js'
 import { WAITING_EVENT } from '../waiting/waiting.js'
 import { WaitingItem } from '../waiting/WaitingView.jsx'
 import { RequestBanner } from '../requests/RequestCard.jsx'
-import { createHomeApi, factsLine, greeting, heldThreads, homeAge, liveRequests, movingWords, requestIdOf, visibleNeeds } from './home.js'
+import { askMaySend, createHomeApi, factsLine, greeting, heldThreads, homeAge, liveRequests, movingWords, pruneHome, requestIdOf, visibleNeeds } from './home.js'
 
 const defaultApi = createHomeApi()
 
@@ -66,6 +66,22 @@ function useHome(api, shown, kit, win = globalThis) {
     win.document?.addEventListener?.('visibilitychange', onVisible)
     // A new hello (who this is, what they may do): Home starts again from
     // nothing rather than keep what an earlier authority loaded.
+    // The shell dropped a chat Home names (deleted, or its machine taken
+    // away: a grant change wakes the shell): it goes from Home at once,
+    // out of front now, and Home loads again.
+    const offShell = kit?.store.subscribeShell?.(() => {
+      const shell = kit.store.selectShell()
+      if (shell.seq === null) return
+      const ids = new Set(shell.threads.map((t) => t.id))
+      setHome((h) => {
+        const next = pruneHome(h, (id) => ids.has(id))
+        if (next !== h) {
+          setHomeFront(null)
+          queueMicrotask(load)
+        }
+        return next
+      })
+    })
     const offIdentity = kit?.watchIdentity?.(() => {
       setHomeFront(null)
       asked.current++
@@ -73,6 +89,7 @@ function useHome(api, shown, kit, win = globalThis) {
       load()
     })
     return () => {
+      offShell?.()
       offIdentity?.()
       win.clearInterval?.(every)
       win.removeEventListener?.(WAITING_EVENT, load)
@@ -123,7 +140,7 @@ function RequestNeed({ item, kit, now, openThread, live }) {
         <span class="home-age">{homeAge(item.at, now)}</span>
       </div>
       {kit && live ? (
-        <RequestBanner store={kit.store} threadId={item.chatId} ui={kit.requestsUi} takeDraft={null} approval={kit.approval()} session={kit.session} />
+        <RequestBanner store={kit.store} threadId={item.chatId} requestId={requestIdOf(item)} ui={kit.requestsUi} takeDraft={null} approval={kit.approval()} session={kit.session} />
       ) : (
         <>
           <p class="home-card-title">{item.title || 'An agent needs you'}</p>
@@ -186,7 +203,7 @@ function AskConductor({ kit, conductorId, openThread }) {
   const send = (e) => {
     e.preventDefault()
     const t = text.trim()
-    if (!t || state === 'sending') return
+    if (!askMaySend(state, t)) return
     const entry = kit.outbox.send(conductorId, t)
     if (!entry) {
       setState('failed')
@@ -195,7 +212,9 @@ function AskConductor({ kit, conductorId, openThread }) {
     setState('sending')
     setSending(entry.clientId)
   }
-  const words = { sending: 'Sending…', unsure: 'Not sure it arrived: open the Conductor to check', failed: 'Not sent. Your words are still here.', sent: 'Sent. Open the Conductor' }[state]
+  // Unsure: the outbox is finding out (its receipt); it may have arrived, so
+  // nothing is sent again from here: the Conductor's chat offers what to do.
+  const words = { sending: 'Sending…', unsure: 'Not sure it arrived. Open the Conductor to see, and send again from there if it did not', failed: 'Not sent. Your words are still here.', sent: 'Sent. Open the Conductor' }[state]
   return (
     <form class="home-ask" onSubmit={send}>
       <input
@@ -204,10 +223,10 @@ function AskConductor({ kit, conductorId, openThread }) {
         placeholder="Ask the Conductor anything…"
         aria-label="Ask the Conductor"
         value={text}
-        disabled={state === 'sending'}
-        onInput={(e) => (setText(e.currentTarget.value), state !== 'sending' && setState(''))}
+        disabled={state === 'sending' || state === 'unsure'}
+        onInput={(e) => (setText(e.currentTarget.value), state !== 'sending' && state !== 'unsure' && setState(''))}
       />
-      <button type="submit" class="lg-pill-btn lg-pill-primary" disabled={!text.trim() || state === 'sending'}>
+      <button type="submit" class="lg-pill-btn lg-pill-primary" disabled={!askMaySend(state, text)}>
         Send
       </button>
       {words ? (
@@ -262,7 +281,7 @@ export function HomeView({ kit = null, openThread = null, shown = true, variant 
           <div class="home-brief">
             <p class="home-brief-text">{home.brief.text}</p>
             <p class="home-brief-by">
-              {home.brief.by === 'conductor' ? 'The Conductor' : "Papaya's summary (no Conductor wrote one)"}, {homeAge(home.brief.at, now) === 'just now' ? 'just now' : `${homeAge(home.brief.at, now)} ago`}
+              The Conductor, {homeAge(home.brief.at, now) === 'just now' ? 'just now' : `${homeAge(home.brief.at, now)} ago`}
             </p>
           </div>
         ) : null}

@@ -276,9 +276,19 @@ function QuestionSummary({ entry, request }) {
   )
 }
 
-/** The banner above the composer for the request that needs the person now. */
-export function RequestBanner({ store, threadId, ui, takeDraft, approval = null, session = null }) {
-  const select = useCallback((s, t) => s.selectPendingRequest(t), [])
+/**
+ * The banner above the composer for the request that needs the person now.
+ * requestId, when given (Home), names the one request it may show: another
+ * request pending in the thread shows nothing (Sol on home-d6c84a4, 1).
+ */
+export function RequestBanner({ store, threadId, ui, takeDraft, approval = null, session = null, requestId = '' }) {
+  const select = useCallback(
+    (s, t) => {
+      const r = s.selectPendingRequest(t)
+      return requestId && r?.id !== requestId ? null : r
+    },
+    [requestId],
+  )
   const request = useThreadValue(store, threadId, select)
   useRequestsUi(ui)
   if (!request || !ui) return null

@@ -26,9 +26,18 @@ export const HOSTS = [
   { name: 'laptop', fqdn: '', user: 'dev', online: false, known: true },
 ]
 
-export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.name, online: h.online })), hosts = HOSTS, threads = [], createAnswers = [], hello = HELLO, linkedTerminal = true, deleteAccepted = false, deleteOff = false, snapshotDelay = 0, uploadDelay = 0, uploadRefuse = {} } = {}) {
+export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.name, online: h.online })), hosts = HOSTS, threads = [], createAnswers = [], hello = HELLO, linkedTerminal = true, deleteAccepted = false, deleteOff = false, snapshotDelay = 0, uploadDelay = 0, uploadRefuse = {}, home = null } = {}) {
   const hub = { sessions: 0, helloCount: 0, threads: threads.map((t) => ({ ...t })), items: new Map(), runs: new Map(), requests: new Map(), creates: [], commands: [], sockets: new Set(), shellSeq: 1, hello }
   const json = (route, status, body) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
+  // Home (home/HomeView.jsx): what the hub's GET /api/chat/home answers; a
+  // test may change it (hub.home) or count the loads (hub.homeLoads).
+  hub.home = home
+  hub.homeLoads = 0
+  hub.silentSends = new Set() // thread ids whose message.send is never acked
+  await page.route('**/api/chat/home', (route) => {
+    hub.homeLoads++
+    return json(route, 200, hub.home ?? { at: Date.now(), conductorId: '', brief: null, needs: [], moving: [], stuck: [], done: [] })
+  })
 
   await page.route('**/api/capabilities', async (route) => {
     const u = new URL(route.request().url())
@@ -79,6 +88,13 @@ export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.nam
   const shellThread = (t) => {
     hub.shellSeq++
     toShell({ type: 'shell.thread', seq: hub.shellSeq, thread: { ...t } })
+  }
+  hub.event = event
+  // The shell drops a chat (deleted, or its machine taken away).
+  hub.dropFromShell = (id) => {
+    hub.threads = hub.threads.filter((t) => t.id !== id)
+    hub.shellSeq++
+    toShell({ type: 'shell.removed', seq: hub.shellSeq, threadId: id })
   }
 
   await page.route('**/api/hosts', (route) => json(route, 200, hosts))
@@ -310,6 +326,7 @@ export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.nam
       }
       hub.commands.push(cmd)
       if (cmd.type === 'message.send') {
+        if (hub.silentSends.has(cmd.threadId)) return // never acked: its outcome stays unknown
         // A test can queue refusals: {code, error, attachments?}, one per send.
         const no = hub.sendRefusals?.shift()
         if (no) {

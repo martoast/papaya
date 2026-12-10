@@ -42,9 +42,11 @@ type HomeView struct {
 	Done        []HomeDone    `json:"done"`
 }
 
-// HomeBrief is the latest brief: the Conductor's own words (By
-// "conductor", sent with notify_person brief), or Papaya's summary when
-// there was no Conductor to write it (By "papaya").
+// HomeBrief is the Conductor's latest brief, in its own words (By
+// "conductor": sent with notify_person brief), owner-scoped like the rest of
+// what it writes. The hub's own summary (no Conductor) is not shown: it
+// quotes watcher lines about chats the person may no longer see, and Home's
+// facts already say what it would (Sol on home-d6c84a4, 3).
 type HomeBrief struct {
 	Text string `json:"text"`
 	At   int64  `json:"at"`
@@ -209,8 +211,6 @@ func (s *Server) homeFor(ctx context.Context, login string) (HomeView, map[strin
 				}
 			case l.Kind == activityPinged && v.Brief == nil && strings.HasPrefix(l.Text, briefConductorPrefix):
 				v.Brief = &HomeBrief{Text: strings.TrimPrefix(l.Text, briefConductorPrefix), At: l.At, By: "conductor"}
-			case l.Kind == activityPinged && v.Brief == nil && strings.HasPrefix(l.Text, briefFallbackPrefix):
-				v.Brief = &HomeBrief{Text: strings.TrimPrefix(l.Text, briefFallbackPrefix), At: l.At, By: "papaya"}
 			case l.Kind == activityNoticed && l.ChatID != "" && !seen[l.ChatID] && l.At >= now.Add(-homeStuckFor).UnixMilli():
 				seen[l.ChatID] = true
 				t, ok := byID[l.ChatID]

@@ -51,8 +51,7 @@ func TestHomePage(t *testing.T) {
 	// with brief, the real path): the Conductor's is shown, as its words.
 	httpapi.RecordActivity(f.chat, root, httpapi.Activity{Kind: "pinged", Text: "morning brief: 1 chat needs you."})
 	v = f.homePage(rootPhone, "")
-	require.NotNil(t, v.Brief)
-	require.Equal(t, "papaya", v.Brief.By, "the hub's summary is not the Conductor's words")
+	require.Nil(t, v.Brief, "the hub's summary is not shown as a brief")
 	text, isErr = f.mcp(cond, "notify_person", map[string]any{"text": "Two things need you; builder is close.", "brief": true})
 	require.False(t, isErr, text)
 

@@ -27,7 +27,8 @@ export function greeting(date = new Date()) {
 /** The page kept well-formed; anything malformed dropped. */
 export function cleanHome(v) {
   const list = (a) => (Array.isArray(a) ? a : [])
-  const brief = v?.brief && str(v.brief.text).trim() ? { text: str(v.brief.text).trim(), at: num(v.brief.at), by: v.brief.by === 'conductor' ? 'conductor' : 'papaya' } : null
+  // Only the Conductor's own brief is shown (the hub sends no other).
+  const brief = v?.brief && v.brief.by === 'conductor' && str(v.brief.text).trim() ? { text: str(v.brief.text).trim(), at: num(v.brief.at) } : null
   return {
     at: num(v?.at),
     conductorId: str(v?.conductorId),
@@ -135,4 +136,30 @@ export function createHomeApi(fetchImpl = (...a) => globalThis.fetch(...a)) {
       return cleanHome(data)
     },
   }
+}
+
+/**
+ * Home without anything about a chat the person no longer has (the shell
+ * dropped it: deleted, or its machine taken away): applied at once, before
+ * the next load says the rest (Sol on home-d6c84a4, 1). known(id) says
+ * whether the shell still lists that chat.
+ */
+export function pruneHome(home, known) {
+  if (!home) return home
+  const keep = (id) => !id || known(id)
+  const out = {
+    ...home,
+    conductorId: home.conductorId && known(home.conductorId) ? home.conductorId : '',
+    needs: home.needs.filter((x) => keep(x.chatId)),
+    moving: home.moving.filter((x) => known(x.chatId)),
+    stuck: home.stuck.filter((x) => known(x.chatId)),
+    done: home.done.filter((x) => keep(x.chatId)),
+  }
+  const same = out.conductorId === home.conductorId && ['needs', 'moving', 'stuck', 'done'].every((k) => out[k].length === home[k].length)
+  return same ? home : out
+}
+
+/** Whether "Ask the Conductor" may send now: never while an earlier send's outcome is unknown. */
+export function askMaySend(state, text) {
+  return !!String(text ?? '').trim() && state !== 'sending' && state !== 'unsure'
 }
