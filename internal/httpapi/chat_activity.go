@@ -166,9 +166,6 @@ func conductorActivity(name string, raw json.RawMessage, result string) (Activit
 		}
 		_ = json.Unmarshal(raw, &t)
 		return Activity{Kind: activityAsked, ChatName: bareName(a.Chat), Text: "asked you: " + clip(t.Title)}, true
-	case name == "set_goal" && a.State == "met":
-		n := bareName(a.Name)
-		return Activity{Kind: activityGoalMet, ChatName: n, Text: n + "'s goal met"}, true
 	case name == "set_goal":
 		n := bareName(a.Name)
 		if strings.TrimSpace(a.Goal) == "" {

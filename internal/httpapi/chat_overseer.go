@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 
 	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/conductor"
 	"github.com/martoast/papaya/internal/peers"
+	"github.com/martoast/papaya/internal/store"
 )
 
 // The Conductor as overseer (Alex, 2026-12-09): it answers the questions it
@@ -71,6 +73,11 @@ func (b peerBackend) AnswerQuestion(ctx context.Context, me agent.Thread, name s
 	if !ack.OK {
 		return "", errors.New(cmpOr(ack.Error, "the answer was not accepted"))
 	}
+	// A score line per accepted request (once per request id).
+	if _, err := b.s.chat.opts.Store.AddConductorActivity(ctx, store.ConductorActivity{Owner: me.Owner, At: b.s.chat.now().UnixMilli(),
+		Kind: activityDecided, ChatID: t.ID, ChatName: peers.ThreadName(t), Text: "request " + r.ID}); err != nil {
+		log.Printf("chat: answer_question: score line not kept: %v", err)
+	}
 	return "answered " + peers.ThreadName(t) + "'s question for the person", nil
 }
 
@@ -103,11 +110,22 @@ func (b peerBackend) SetGoal(ctx context.Context, me agent.Thread, name string, 
 	if t.ID == me.ID {
 		return "", errors.New("that is your own chat")
 	}
+	before := t.Goal.Decode()
 	ack := b.s.chat.opts.Manager.Do(ctx, agentCaller(me, sc, agent.ModeAuto), agent.ClientCommand{
 		Type: agent.CmdThreadSet, ClientID: clientID(), ThreadID: t.ID, Goal: &e,
 	})
 	if !ack.OK {
 		return "", errors.New(cmpOr(ack.Error, "the goal was not changed"))
+	}
+	// A goal marked met: one score line per chat and goal revision, on the
+	// change itself (not on every call that says met).
+	if e.State != nil && *e.State == agent.GoalMet && before != nil && before.State != agent.GoalMet {
+		if after, err := b.s.chat.opts.Store.GetThread(ctx, t.ID); err == nil {
+			if g := after.Goal.Decode(); g != nil && g.State == agent.GoalMet {
+				_, _ = b.s.chat.opts.Store.AddConductorActivity(ctx, store.ConductorActivity{Owner: me.Owner, At: b.s.chat.now().UnixMilli(),
+					Kind: activityGoalMet, ChatID: t.ID, ChatName: peers.ThreadName(t), Text: fmt.Sprintf("%s rev %d", t.ID, g.Rev)})
+			}
+		}
 	}
 	switch {
 	case e.Clear:

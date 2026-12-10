@@ -354,6 +354,14 @@ type ConductorActivity struct {
 // ones are pruned as new ones come.
 const ConductorActivityKeep = 500
 
+// ScoreKinds are the activity kinds the Conductor's weekly scorecard counts:
+// they are not cut by ConductorActivityKeep (routine lines must not evict
+// them), and are kept ScoreKeep instead.
+var ScoreKinds = []string{"corrected", "repeat", "decided", "asked", "goal-met"}
+
+// ScoreKeep is how long score lines are kept, in milliseconds.
+const ScoreKeep = int64(30 * 24 * 3600 * 1000)
+
 // ActivityFilter selects a person's activity lines, newest first.
 type ActivityFilter struct {
 	Owner string
@@ -361,7 +369,8 @@ type ActivityFilter struct {
 	Before int64
 	// SinceAt, when set, keeps only lines after this time (unix ms).
 	SinceAt int64
-	// Limit caps the lines returned; 0, or above ConductorActivityKeep, is
+	// Limit caps the lines returned (at most 4 x ConductorActivityKeep, for
+	// the scorecard's two weeks of score lines); 0, or above that, is
 	// ConductorActivityKeep.
 	Limit int
 }

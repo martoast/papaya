@@ -25,15 +25,23 @@ import (
 
 // More activity kinds (chat_activity.go has noticed, acted, pinged).
 const (
-	activityCorrected = "corrected" // the person corrected the Conductor
+	activityCorrected = "corrected" // the person corrected the Conductor (from a turn they started)
 	activityRepeat    = "repeat"    // ...on something a standing rule already said
 	activityAsked     = "asked"     // the Conductor put a decision to the person
-	activityGoalMet   = "goal-met"  // a goal was marked met
+	activityGoalMet   = "goal-met"  // the Conductor marked a goal met (once per chat and revision)
+	activityDecided   = "decided"   // a question card the Conductor answered for the person, accepted
 )
 
-// LogCorrection is the Conductor's log_correction: what the person
-// corrected, and the rule it learned (added to its standing instructions
-// unless it already had it, which marks a repeated mistake).
+// learnedSuffix marks a rule the Conductor took from the person's
+// correction: proposed by it, not confirmed by them.
+const learnedSuffix = ", proposed by the Conductor from your correction)"
+
+// LogCorrection is the Conductor's log_correction (Sol, learning-6af5aaa 2):
+// it is grounded in a turn the person started (their message is the
+// correction's source, and each source counts once); the rule it takes
+// joins its standing instructions labelled as its own proposal, unless a
+// standing rule says exactly that already (a repeated mistake). The score
+// line is written first and must be kept, or nothing is.
 func (b peerBackend) LogCorrection(ctx context.Context, me agent.Thread, what, rule string) (string, error) {
 	if !me.Conductor {
 		return "", errNotConductor
@@ -46,42 +54,72 @@ func (b peerBackend) LogCorrection(ctx context.Context, me agent.Thread, what, r
 		return "", errors.New("say what the person corrected (what)")
 	}
 	c := b.s.chat
-	kind := activityCorrected
-	answer := "correction logged"
-	if rule != "" {
-		c.ledgerMu.Lock()
-		l, err := c.ledger(ctx, me.Owner)
-		if err != nil {
-			c.ledgerMu.Unlock()
-			return "", err
-		}
-		if had := sameRule(l.Standing, rule); had != "" {
-			kind = activityRepeat
-			answer = fmt.Sprintf("correction logged as a REPEATED mistake: your standing rule already said %q. Follow it; if it was unclear, rewrite it with ledger_set", had)
-		} else {
-			l.Standing = append(l.Standing, rule+" ("+c.now().In(c.zoneOf(ctx, me.Owner)).Format("2006-01-02")+", the person's correction)")
-			body, err := l.Encode()
-			if err == nil {
-				err = c.opts.Store.PutLedger(ctx, me.Owner, body, c.now().UnixMilli())
-			}
-			if err != nil {
-				c.ledgerMu.Unlock()
-				return "", fmt.Errorf("could not keep the rule: %v", err)
-			}
-			answer = "correction logged, and the rule is now one of your standing instructions"
-		}
-		c.ledgerMu.Unlock()
+	// The source: the person's own message of this turn.
+	if me.ActiveRunID == "" {
+		return "", errors.New("log a correction in the turn where the person made it")
 	}
-	c.recordActivity(ctx, me.Owner, Activity{Kind: kind, Text: "corrected: " + what})
-	return answer, nil
+	run, err := c.opts.Store.GetRun(ctx, me.ActiveRunID)
+	if err != nil {
+		return "", errors.New("could not read this turn; retry")
+	}
+	if run.Origin != agent.OriginHuman && run.Origin != agent.OriginVoice {
+		return "", errors.New("a correction comes from the person: log it in a turn they started")
+	}
+	source := run.UserItemID
+	c.ledgerMu.Lock()
+	defer c.ledgerMu.Unlock()
+	if prior, err := c.opts.Store.ListConductorActivity(ctx, store.ActivityFilter{Owner: me.Owner, SinceAt: c.now().Add(-31 * 24 * time.Hour).UnixMilli(), Limit: store.ConductorActivityKeep * 4}); err == nil {
+		for _, a := range prior {
+			if (a.Kind == activityCorrected || a.Kind == activityRepeat) && a.ChatID == source {
+				return "this correction (the person's message of this turn) is already logged", nil
+			}
+		}
+	}
+	// Still its owner's live Conductor, now.
+	if src, err := c.opts.Store.GetThread(ctx, me.ID); err != nil || !src.Conductor || src.Owner != me.Owner || src.DeletingAt != 0 {
+		return "", errNotConductor
+	}
+	l, err := c.ledger(ctx, me.Owner)
+	if err != nil {
+		return "", err
+	}
+	kind, had := activityCorrected, ""
+	if rule != "" {
+		if had = sameRule(l.Standing, rule); had != "" {
+			kind = activityRepeat
+		}
+	}
+	// The score line first: if it cannot be kept, nothing is.
+	if _, err := c.opts.Store.AddConductorActivity(ctx, store.ConductorActivity{Owner: me.Owner, At: c.now().UnixMilli(), Kind: kind,
+		ChatID: source, Text: "corrected: " + what}); err != nil {
+		return "", errors.New("could not log the correction; retry")
+	}
+	b.s.events.publish(me.Owner, map[string]any{"type": "conductor.activity"})
+	switch {
+	case rule == "":
+		return "correction logged", nil
+	case had != "":
+		return fmt.Sprintf("correction logged as a REPEATED mistake: your standing rule already said %q. Follow it; if it was unclear, rewrite it with ledger_set", had), nil
+	}
+	l.Standing = append(l.Standing, rule+" ("+c.now().In(c.zoneOf(ctx, me.Owner)).Format("2006-01-02")+learnedSuffix)
+	body, err := l.Encode()
+	if err == nil {
+		err = c.opts.Store.PutLedger(ctx, me.Owner, body, c.now().UnixMilli())
+	}
+	if err != nil {
+		return "", fmt.Errorf("the correction is logged, but the rule could not be kept: %v", err)
+	}
+	return "correction logged; the rule is in your standing instructions as your proposal (the person can confirm or change it)", nil
 }
 
-// sameRule is the standing rule that already says rule, or "".
+// sameRule is the standing rule that says exactly rule (compared without
+// case, punctuation and the date-and-source note a learned rule carries),
+// or "".
 func sameRule(standing []string, rule string) string {
 	norm := func(s string) string {
 		s = strings.ToLower(s)
-		if i := strings.LastIndex(s, " ("); i > 0 && strings.HasSuffix(s, ")") {
-			s = s[:i] // the date and source a learned rule carries
+		if i := strings.LastIndex(s, " ("); i > 0 && strings.HasSuffix(s, strings.ToLower(learnedSuffix)) {
+			s = s[:i] // only the note a learned rule carries
 		}
 		return strings.Join(strings.FieldsFunc(s, func(r rune) bool {
 			return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9')
@@ -92,7 +130,7 @@ func sameRule(standing []string, rule string) string {
 		return ""
 	}
 	for _, s := range standing {
-		if have := norm(s); have != "" && (have == want || strings.Contains(have, want) || strings.Contains(want, have)) {
+		if norm(s) == want {
 			return s
 		}
 	}
@@ -103,49 +141,73 @@ func sameRule(standing []string, rule string) string {
 type scorecard struct {
 	Corrections, Repeats int
 	DecidedAlone, Asked  int
-	Unblocked            int
-	UnblockMedian        time.Duration
-	GoalsMet             int
+	// Responded is how many flagged chats got a next action from the
+	// Conductor, ResponseMedian the median time to it (any action on that
+	// chat: it measures response, not that the chat was unblocked).
+	Responded      int
+	ResponseMedian time.Duration
+	GoalsMet       int // marked met by the Conductor, once per chat and goal revision
+	// Incomplete: the records do not reach back over the whole week (the
+	// routine feed was cut), so the response measure is partial.
+	Incomplete bool
 }
 
-// scoreOf computes a scorecard from activity lines (any order).
+// scoreOf computes a scorecard from activity lines (any order). Each score
+// line counts once by what it names (a request, a goal revision, the
+// person's message), however often it was recorded.
 func scoreOf(acts []store.ConductorActivity) scorecard {
 	var sc scorecard
 	sorted := append([]store.ConductorActivity(nil), acts...)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].At < sorted[j].At })
-	waitingSince := map[string]int64{} // chat -> when the watcher noticed it, until the Conductor acted on it
+	seen := map[string]bool{}
+	once := func(kind, key string) bool {
+		k := kind + "\x00" + key
+		if seen[k] {
+			return false
+		}
+		seen[k] = true
+		return true
+	}
+	flaggedSince := map[string]int64{}
 	var waits []time.Duration
 	for _, a := range sorted {
 		switch a.Kind {
 		case activityCorrected:
-			sc.Corrections++
+			if once("c", a.ChatID+a.Text) {
+				sc.Corrections++
+			}
 		case activityRepeat:
-			sc.Corrections++
-			sc.Repeats++
+			if once("c", a.ChatID+a.Text) {
+				sc.Corrections++
+				sc.Repeats++
+			}
 		case activityAsked, activityPinged:
 			sc.Asked++
 		case activityGoalMet:
-			sc.GoalsMet++
+			if once("g", a.Text) {
+				sc.GoalsMet++
+			}
+		case activityDecided:
+			if once("d", a.Text) {
+				sc.DecidedAlone++
+			}
 		case activityNoticed:
 			if a.ChatID != "" {
-				if _, ok := waitingSince[a.ChatID]; !ok {
-					waitingSince[a.ChatID] = a.At
+				if _, ok := flaggedSince[a.ChatID]; !ok {
+					flaggedSince[a.ChatID] = a.At
 				}
 			}
 		case activityActed:
-			if strings.HasPrefix(a.Text, "answered ") {
-				sc.DecidedAlone++
-			}
-			if since, ok := waitingSince[a.ChatID]; ok && a.ChatID != "" {
+			if since, ok := flaggedSince[a.ChatID]; ok && a.ChatID != "" {
 				waits = append(waits, time.Duration(a.At-since)*time.Millisecond)
-				delete(waitingSince, a.ChatID)
+				delete(flaggedSince, a.ChatID)
 			}
 		}
 	}
-	sc.Unblocked = len(waits)
+	sc.Responded = len(waits)
 	if len(waits) > 0 {
 		sort.Slice(waits, func(i, j int) bool { return waits[i] < waits[j] })
-		sc.UnblockMedian = waits[len(waits)/2]
+		sc.ResponseMedian = waits[len(waits)/2]
 	}
 	return sc
 }
@@ -154,9 +216,29 @@ func scoreOf(acts []store.ConductorActivity) scorecard {
 // before those.
 func (c *Chat) weekScores(ctx context.Context, owner string, now time.Time) (this, last scorecard, err error) {
 	from := now.Add(-14 * 24 * time.Hour).UnixMilli()
-	acts, err := c.opts.Store.ListConductorActivity(ctx, store.ActivityFilter{Owner: owner, SinceAt: from, Limit: store.ConductorActivityKeep})
+	limit := store.ConductorActivityKeep * 4
+	acts, err := c.opts.Store.ListConductorActivity(ctx, store.ActivityFilter{Owner: owner, SinceAt: from, Limit: limit})
 	if err != nil {
 		return scorecard{}, scorecard{}, err
+	}
+	// Score lines are kept whole for 30 days; the routine lines the response
+	// measure needs are cut to the newest few hundred, so a week they do not
+	// reach back over is marked incomplete rather than read as better.
+	oldestRoutine := int64(0)
+	for _, x := range acts {
+		if (x.Kind == activityNoticed || x.Kind == activityActed) && (oldestRoutine == 0 || x.At < oldestRoutine) {
+			oldestRoutine = x.At
+		}
+	}
+	routineCut := false
+	if all, err := c.opts.Store.ListConductorActivity(ctx, store.ActivityFilter{Owner: owner, Limit: limit}); err == nil && len(all) > 0 {
+		var routine int
+		for _, x := range all {
+			if x.Kind != activityCorrected && x.Kind != activityRepeat && x.Kind != activityAsked && x.Kind != activityGoalMet && x.Kind != activityDecided {
+				routine++
+			}
+		}
+		routineCut = routine >= store.ConductorActivityKeep
 	}
 	split := now.Add(-7 * 24 * time.Hour).UnixMilli()
 	var a, b []store.ConductorActivity
@@ -167,7 +249,14 @@ func (c *Chat) weekScores(ctx context.Context, owner string, now time.Time) (thi
 			b = append(b, x)
 		}
 	}
-	return scoreOf(a), scoreOf(b), nil
+	this, last = scoreOf(a), scoreOf(b)
+	if routineCut && oldestRoutine > split {
+		this.Incomplete = true
+	}
+	if routineCut && oldestRoutine > from {
+		last.Incomplete = true
+	}
+	return this, last, nil
 }
 
 // scorecardText says the week against the one before, with which way each
@@ -187,17 +276,20 @@ func scorecardText(this, last scorecard) string {
 	sb.WriteString("Conductor scorecard, last 7 days (from Papaya's own records):\n")
 	sb.WriteString(line("Corrections from the person", this.Corrections, last.Corrections, "down") + "\n")
 	sb.WriteString(line("Repeated mistakes (a correction a standing rule already covered)", this.Repeats, last.Repeats, "to zero") + "\n")
-	sb.WriteString(line("Questions decided alone", this.DecidedAlone, last.DecidedAlone, "up") + "\n")
+	sb.WriteString(line("Question cards answered for the person (accepted)", this.DecidedAlone, last.DecidedAlone, "up") + "\n")
 	sb.WriteString(line("Times the person was asked or pinged", this.Asked, last.Asked, "down") + "\n")
-	unblock := "no stuck chat was acted on"
-	if this.Unblocked > 0 {
-		unblock = fmt.Sprintf("%d stuck chat(s) acted on, median %s from noticed to first action", this.Unblocked, roundDur(this.UnblockMedian))
-		if last.Unblocked > 0 {
-			unblock += fmt.Sprintf(" (last week %s)", roundDur(last.UnblockMedian))
+	resp := "no flagged chat got an action"
+	if this.Responded > 0 {
+		resp = fmt.Sprintf("%d flagged chat(s), median %s from flagged to the Conductor's next action on it (any action: response time, not proof it was unblocked)", this.Responded, roundDur(this.ResponseMedian))
+		if last.Responded > 0 {
+			resp += fmt.Sprintf("; last week %s", roundDur(last.ResponseMedian))
 		}
 	}
-	sb.WriteString("- Unblocking: " + unblock + " (should get faster)\n")
-	sb.WriteString(line("Goals met", this.GoalsMet, last.GoalsMet, "up"))
+	if this.Incomplete || last.Incomplete {
+		resp += " [INCOMPLETE: the routine records do not reach back over the whole comparison]"
+	}
+	sb.WriteString("- Response to flagged chats: " + resp + " (should get faster)\n")
+	sb.WriteString(line("Goals marked met by the Conductor (once per chat and goal)", this.GoalsMet, last.GoalsMet, "up"))
 	return sb.String()
 }
 

@@ -2833,10 +2833,17 @@ func (s *SQLite) AddConductorActivity(ctx context.Context, a ConductorActivity) 
 	if err != nil {
 		return 0, err
 	}
+	// Routine lines are cut to the newest ConductorActivityKeep; score lines
+	// (ScoreKinds) are not, and go after ScoreKeep instead.
+	scoreIn := "'" + strings.Join(ScoreKinds, "','") + "'"
 	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM conductor_activity WHERE owner = ? AND id <= (
-			SELECT id FROM conductor_activity WHERE owner = ? ORDER BY id DESC LIMIT 1 OFFSET ?)`,
+		DELETE FROM conductor_activity WHERE owner = ? AND kind NOT IN (`+scoreIn+`) AND id <= (
+			SELECT id FROM conductor_activity WHERE owner = ? AND kind NOT IN (`+scoreIn+`) ORDER BY id DESC LIMIT 1 OFFSET ?)`,
 		a.Owner, a.Owner, ConductorActivityKeep); err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM conductor_activity WHERE owner = ? AND kind IN (`+scoreIn+`) AND at < ?`,
+		a.Owner, a.At-ScoreKeep); err != nil {
 		return 0, err
 	}
 	return id, tx.Commit()
@@ -2845,7 +2852,7 @@ func (s *SQLite) AddConductorActivity(ctx context.Context, a ConductorActivity) 
 // ListConductorActivity implements Store.
 func (s *SQLite) ListConductorActivity(ctx context.Context, f ActivityFilter) ([]ConductorActivity, error) {
 	limit := f.Limit
-	if limit <= 0 || limit > ConductorActivityKeep {
+	if limit <= 0 || limit > ConductorActivityKeep*4 {
 		limit = ConductorActivityKeep
 	}
 	before := f.Before

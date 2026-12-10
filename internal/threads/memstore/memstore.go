@@ -1303,13 +1303,22 @@ func (s *Store) AddConductorActivity(_ context.Context, a store.ConductorActivit
 	s.activityID++
 	a.ID = s.activityID
 	s.activity = append(s.activity, a)
+	score := func(k string) bool { return slices.Contains(store.ScoreKinds, k) }
 	n := 0
 	for i := len(s.activity) - 1; i >= 0; i-- {
-		if s.activity[i].Owner == a.Owner {
-			n++
-			if n > store.ConductorActivityKeep {
+		x := s.activity[i]
+		if x.Owner != a.Owner {
+			continue
+		}
+		if score(x.Kind) {
+			if x.At < a.At-store.ScoreKeep {
 				s.activity = slices.Delete(s.activity, i, i+1)
 			}
+			continue
+		}
+		n++
+		if n > store.ConductorActivityKeep {
+			s.activity = slices.Delete(s.activity, i, i+1)
 		}
 	}
 	return a.ID, nil
@@ -1320,7 +1329,7 @@ func (s *Store) ListConductorActivity(_ context.Context, f store.ActivityFilter)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	limit := f.Limit
-	if limit <= 0 || limit > store.ConductorActivityKeep {
+	if limit <= 0 || limit > store.ConductorActivityKeep*4 {
 		limit = store.ConductorActivityKeep
 	}
 	var out []store.ConductorActivity

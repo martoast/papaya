@@ -164,3 +164,36 @@ func TestTimersTableFromBeforeDeliveries(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, due)
 }
+
+// Score lines are not cut by the routine cap, and go after 30 days.
+func TestScoreLinesOutliveTheCap(t *testing.T) {
+	sq, _ := openTestDB(t)
+	for name, s := range map[string]store.Store{"sqlite": sq, "memstore": memstore.New()} {
+		t.Run(name, func(t *testing.T) {
+			_, err := s.AddConductorActivity(ctx, store.ConductorActivity{Owner: "alice", At: 1000, Kind: "corrected", Text: "early"})
+			require.NoError(t, err)
+			for i := 0; i < store.ConductorActivityKeep+20; i++ {
+				_, err := s.AddConductorActivity(ctx, store.ConductorActivity{Owner: "alice", At: int64(2000 + i), Kind: "acted", Text: "routine"})
+				require.NoError(t, err)
+			}
+			all, err := s.ListConductorActivity(ctx, store.ActivityFilter{Owner: "alice", Limit: store.ConductorActivityKeep * 4})
+			require.NoError(t, err)
+			routine, score := 0, 0
+			for _, a := range all {
+				if a.Kind == "corrected" {
+					score++
+				} else {
+					routine++
+				}
+			}
+			require.Equal(t, store.ConductorActivityKeep, routine, "routine lines are cut")
+			require.Equal(t, 1, score, "the score line outlived the cap")
+			_, err = s.AddConductorActivity(ctx, store.ConductorActivity{Owner: "alice", At: 1000 + store.ScoreKeep + 1, Kind: "acted", Text: "a month later"})
+			require.NoError(t, err)
+			all, _ = s.ListConductorActivity(ctx, store.ActivityFilter{Owner: "alice", Limit: store.ConductorActivityKeep * 4})
+			for _, a := range all {
+				require.NotEqual(t, "corrected", a.Kind, "a score line older than 30 days is gone")
+			}
+		})
+	}
+}
