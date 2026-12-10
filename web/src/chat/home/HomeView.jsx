@@ -4,7 +4,7 @@
 // answered right on the card (an approval or a question with the same card
 // as in its chat; a decision with its options); then what is moving, what
 // looks stuck and what the Conductor is doing about it, and what got done
-// today; and a box to ask the Conductor. Facts: home.js (the hub's).
+// today. Talking to the Conductor is its own chat. Facts: home.js (the hub's).
 //
 // An approval or question card here answers as it would in its chat: while
 // Home is in front, exactly the requests whose live cards it renders count
@@ -19,7 +19,7 @@ import { ACTIVITY_EVENT } from '../conductor/activity.js'
 import { WAITING_EVENT } from '../waiting/waiting.js'
 import { WaitingItem } from '../waiting/WaitingView.jsx'
 import { RequestBanner } from '../requests/RequestCard.jsx'
-import { askMaySend, createHomeApi, factsLine, greeting, heldThreads, homeAge, liveRequests, movingWords, pruneHome, requestIdOf, visibleNeeds } from './home.js'
+import { createHomeApi, factsLine, greeting, heldThreads, homeAge, liveRequests, movingWords, pruneHome, requestIdOf, visibleNeeds } from './home.js'
 
 const defaultApi = createHomeApi()
 
@@ -194,86 +194,6 @@ function AskedNeed({ item, now, openThread }) {
 }
 
 /**
- * The unresolved message to the Conductor in the page's shared outbox, if
- * any (sending, or its outcome unknown): Home sends nothing more while there
- * is one, whichever Home (or the Conductor's chat) sent it (Sol on
- * home-d8c0113, 2).
- */
-function unresolvedTo(kit, conductorId) {
-  if (!kit || !conductorId) return null
-  const list = kit.outbox.list(conductorId) ?? []
-  return [...list].reverse().find((e) => e.status !== 'sent') ?? null
-}
-
-/** The box at the foot: a message to the Conductor, sent like one typed in its chat (the shared outbox), its state as the outbox has it. */
-function AskConductor({ kit, conductorId, openThread }) {
-  const [text, setText] = useState('')
-  const [mine, setMine] = useState(null) // clientId this box sent, for "Sent"
-  const [note, setNote] = useState('') // '' | sent | failed
-  const [, bump] = useState(0)
-  useEffect(() => {
-    if (!kit || !conductorId) return undefined
-    return kit.outbox.subscribe(conductorId, () => bump((n) => n + 1))
-  }, [kit, conductorId])
-  const open = unresolvedTo(kit, conductorId)
-  // What became of this box's own send, as the outbox recorded it (not
-  // inferred from its entry going: a sent entry is pruned as soon as its
-  // item arrives): sent clears the words; refused or dropped keeps them.
-  useEffect(() => {
-    if (!kit || !mine || !conductorId) return
-    const how = kit.outbox.outcome?.(mine) || ((kit.outbox.list(conductorId) ?? []).find((x) => x.clientId === mine)?.status === 'sent' ? 'sent' : '')
-    if (how === 'sent') {
-      setNote('sent')
-      setText('')
-      setMine(null)
-    } else if (how) {
-      // Only a refusal is "not sent"; dropped or withdrawn may have arrived.
-      setNote(how === 'refused' ? 'failed' : 'ended')
-      setMine(null)
-    }
-  })
-  if (!kit || !conductorId) return null
-  const state = open ? (open.status === 'sending' ? 'sending' : 'unsure') : note
-  const send = (e) => {
-    e.preventDefault()
-    const t = text.trim()
-    if (!askMaySend(state, t) || unresolvedTo(kit, conductorId)) return
-    const entry = kit.outbox.send(conductorId, t)
-    if (!entry) {
-      setNote('failed')
-      return
-    }
-    setNote('')
-    setMine(entry.clientId)
-  }
-  // Unsure: the outbox is finding out (its receipt); it may have arrived, so
-  // nothing is sent again from here: the Conductor's chat offers what to do.
-  const words = { sending: 'Sending…', unsure: 'Not sure it arrived. Open the Conductor to see, and send again from there if it did not', failed: 'Not sent. Your words are still here.', ended: 'Not known whether it arrived. Open the Conductor to see', sent: 'Sent. Open the Conductor' }[state]
-  const blocked = state === 'sending' || state === 'unsure'
-  return (
-    <form class="home-ask" onSubmit={send}>
-      <input
-        type="text"
-        class="home-ask-input"
-        placeholder="Ask the Conductor anything…"
-        aria-label="Ask the Conductor"
-        value={text}
-        disabled={blocked}
-        onInput={(e) => (setText(e.currentTarget.value), setNote(''))}
-      />
-      <button type="submit" class="lg-pill-btn lg-pill-primary" disabled={!askMaySend(state, text)}>
-        Send
-      </button>
-      {words ? (
-        <button type="button" class="home-link home-ask-sent" data-state={state} onClick={() => openThread?.(conductorId)} role="status">
-          {words}
-        </button>
-      ) : null}
-    </form>
-  )
-}
-
-/**
  * @param {{kit?: object|null, openThread?: ((id: string) => void)|null, shown?: boolean, variant?: 'page'|'phone', api?: object, now?: number}} p
  */
 export function HomeView({ kit = null, openThread = null, shown = true, variant = 'page', api = defaultApi, now = Date.now() }) {
@@ -412,7 +332,6 @@ export function HomeView({ kit = null, openThread = null, shown = true, variant 
         </section>
       ) : null}
 
-      {ready ? <AskConductor kit={kit} conductorId={home.conductorId} openThread={openThread} /> : null}
     </section>
   )
 }

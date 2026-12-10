@@ -66,24 +66,6 @@ test('ok: the entry stays until the committed item arrives, then goes', async ()
   assert.deepEqual(outbox.list('t'), [])
 })
 
-// Sol on home-ed28b3a: a sent attempt whose item is already in the store is
-// pruned in the same moment as its ack; its outcome stays readable, so
-// nothing reads its going as a refusal.
-test('the outcome of an attempt is kept after its entry goes: sent, refused', async () => {
-  const { socket, store, outbox } = setup()
-  outbox.send('t', 'hello')
-  store.apply({ type: 'thread.event', threadId: 't', seq: 1, event: { kind: 'item', payload: { id: 'u1', pos: 1, type: 'user_message', payload: { text: 'hello' } } } })
-  assert.equal(outbox.outcome('c1'), '', 'not ended yet')
-  socket.sent[0].resolve({ type: 'ack', clientId: 'c1', ok: true, itemId: 'u1' })
-  await tick()
-  assert.deepEqual(outbox.list('t'), [], 'pruned at once: its item was there before the ack')
-  assert.equal(outbox.outcome('c1'), 'sent')
-  outbox.send('t', 'again')
-  socket.sent[1].resolve({ type: 'ack', clientId: 'c2', ok: false, code: 'forbidden', error: 'no' })
-  await tick()
-  assert.equal(outbox.outcome('c2'), 'refused')
-})
-
 test('an ack without an item id: the entry waits for a new committed message with its text', async () => {
   const { socket, store, outbox } = setup()
   store.apply({ type: 'thread.event', threadId: 't', seq: 1, event: { kind: 'item', payload: { id: 'old', pos: 1, type: 'user_message', payload: { text: 'hello' } } } })

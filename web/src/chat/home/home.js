@@ -158,8 +158,3 @@ export function pruneHome(home, known) {
   const same = out.conductorId === home.conductorId && ['needs', 'moving', 'stuck', 'done'].every((k) => out[k].length === home[k].length)
   return same ? home : out
 }
-
-/** Whether "Ask the Conductor" may send now: never while an earlier send's outcome is unknown. */
-export function askMaySend(state, text) {
-  return !!String(text ?? '').trim() && state !== 'sending' && state !== 'unsure'
-}

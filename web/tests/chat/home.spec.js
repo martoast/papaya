@@ -6,8 +6,7 @@ import { liveHub, threadOf } from './live-hub.js'
 // request Home shows and only while Home shows it (Sol on home-8e83be0 and
 // home-d6c84a4): a pick followed by leaving Home before the auto-advance
 // answers nothing; a request replaced under a Home row is not answerable
-// from it; a chat the shell drops leaves Home at once; an unresolved
-// message to the Conductor is never sent twice.
+// from it; a chat the shell drops leaves Home at once.
 
 const T0 = Date.now()
 const threads = () => [
@@ -106,43 +105,7 @@ test.describe('desktop', () => {
     await expect(home(page).getByText(/Which columns/)).toHaveCount(0)
   })
 
-  test('a message to the Conductor whose outcome is unknown is not sent again, even from another Home', async ({ page }) => {
-    const hub = await start(page)
-    hub.silentSends.add('t_c')
-    const box = home(page).getByRole('textbox', { name: 'Ask the Conductor' })
-    await box.fill('What is Beta doing?')
-    await box.press('Enter')
-    // The real unknown state: no ack within the socket's timeout.
-    await expect(home(page).locator('.home-ask-sent[data-state="unsure"]')).toBeVisible({ timeout: 20_000 })
-    await expect(box).toBeDisabled()
-    await expect(home(page).getByRole('button', { name: 'Send' })).toBeDisabled()
-    // Another Home (the phone's, a new instance): still blocked.
-    await page.setViewportSize({ width: 390, height: 844 })
-    const phoneHome = page.locator('.ph-pane[data-pane="chats"] section.home')
-    await expect(phoneHome).toBeVisible()
-    await expect(phoneHome.locator('.home-ask-sent[data-state="unsure"]')).toBeVisible()
-    const phoneBox = phoneHome.getByRole('textbox', { name: 'Ask the Conductor' })
-    await expect(phoneBox).toBeDisabled()
-    await phoneBox.press('Enter').catch(() => {})
-    await page.waitForTimeout(300)
-    expect(hub.commands.filter((c) => c.type === 'message.send' && c.threadId === 't_c')).toHaveLength(1)
-  })
-})
 
-test.describe('desktop, the item before its ack', () => {
-  test.use({ viewport: { width: 1280, height: 820 } })
-
-  test('a message to the Conductor whose item arrives before its ack: Home says sent and clears the words', async ({ page }) => {
-    const hub = await start(page)
-    hub.itemBeforeAck.add('t_c')
-    const box = home(page).getByRole('textbox', { name: 'Ask the Conductor' })
-    await box.fill('What is Beta doing?')
-    await box.press('Enter')
-    await expect(home(page).locator('.home-ask-sent[data-state="sent"]')).toBeVisible()
-    await expect(box).toHaveValue('')
-    await expect(home(page).getByText('Not sent')).toHaveCount(0)
-    expect(hub.commands.filter((c) => c.type === 'message.send' && c.threadId === 't_c')).toHaveLength(1)
-  })
 })
 
 test.describe('phone', () => {

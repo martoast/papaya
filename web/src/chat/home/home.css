@@ -227,42 +227,6 @@
   text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
   color: var(--color-text-lo, #a1a1aa);
 }
-.home-ask {
-  position: sticky;
-  bottom: 16px;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin-top: 36px;
-  padding: 10px;
-  border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
-  border-radius: 18px;
-  background: var(--color-bg, #0f0f12);
-  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.25);
-}
-.home[data-variant='phone'] .home-ask {
-  position: static;
-}
-.home-ask-input {
-  flex: 1 1 220px;
-  min-width: 0;
-  padding: 10px 12px;
-  border: 0;
-  border-radius: 12px;
-  background: color-mix(in srgb, currentColor 6%, transparent);
-  color: inherit;
-  font: inherit;
-  font-size: 15px;
-}
-.home-ask-input:focus {
-  outline: 2px solid color-mix(in srgb, var(--color-accent, #ff9447) 60%, transparent);
-}
-.home-ask-sent {
-  flex-basis: 100%;
-  font-size: 13px;
-  color: var(--color-text-lo, #a1a1aa);
-}
 
 /* A phone shows Home as a tab of its home screen, not over the main area. */
 @media (max-width: 767px) {
@@ -301,8 +265,5 @@
 
 /* On a phone every tappable thing on Home is at least 44 px (18-mobile). */
 .home[data-variant='phone'] button {
-  min-height: 44px;
-}
-.home[data-variant='phone'] .home-ask-input {
   min-height: 44px;
 }

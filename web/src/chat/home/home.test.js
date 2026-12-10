@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { cleanHome, factsLine, greeting, heldThreads, liveRequests, visibleNeeds, movingWords, createHomeApi, NEEDS_SHOWN, pruneHome, askMaySend } from './home.js'
+import { cleanHome, factsLine, greeting, heldThreads, liveRequests, visibleNeeds, movingWords, createHomeApi, NEEDS_SHOWN, pruneHome } from './home.js'
 
 test('greeting follows the local hour', () => {
   const at = (h) => new Date(2026, 11, 10, h, 0)
@@ -99,12 +99,4 @@ test('pruneHome drops every row about a chat the shell no longer lists', () => {
   assert.equal(p.conductorId, 'c')
   assert.equal(pruneHome(h, () => true), h, 'unchanged: the same object')
   assert.equal(pruneHome(h, (id) => id !== 'c').conductorId, '')
-})
-
-test('askMaySend never resends while an earlier send is unresolved', () => {
-  assert.equal(askMaySend('', 'hi'), true)
-  assert.equal(askMaySend('sending', 'hi'), false)
-  assert.equal(askMaySend('unsure', 'hi'), false, 'its outcome is unknown: no second id')
-  assert.equal(askMaySend('failed', 'hi'), true, 'refused: it may go again')
-  assert.equal(askMaySend('', '   '), false)
 })

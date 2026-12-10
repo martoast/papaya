@@ -122,16 +122,6 @@ export function createOutbox({ socket, store, onRefused, onAccepted = () => {}, 
     )
   }
   const remove = (threadId, clientId) => replace(threadId, list(threadId).filter((e) => e.clientId !== clientId))
-  // How each attempt ended, kept after its entry goes (a sent entry is pruned
-  // as soon as its item is in the store, which can be in the same moment):
-  // 'sent' (the hub took it), 'refused' (not applied, its words given back),
-  // 'withdrawn' (the person took it back or sent it again as a new one),
-  // 'dropped' (its thread closed). Recorded before anyone is told.
-  const outcomes = new Map()
-  const ended = (clientId, how) => {
-    outcomes.set(clientId, how)
-    while (outcomes.size > 200) outcomes.delete(outcomes.keys().next().value)
-  }
 
   // A sent entry goes once its committed item is in the store. Without an item
   // id in the ack, a committed message of the person's with the same text that
@@ -156,7 +146,6 @@ export function createOutbox({ socket, store, onRefused, onAccepted = () => {}, 
     if (!find(entry.clientId)) return // dropped meanwhile (thread closed)
     const { threadId, clientId } = entry
     if (ack.ok) {
-      ended(clientId, 'sent')
       onAccepted(threadId, entry)
       update(threadId, clientId, { status: 'sent', itemId: ack.itemId ?? null })
       watch(threadId)
@@ -165,7 +154,6 @@ export function createOutbox({ socket, store, onRefused, onAccepted = () => {}, 
     }
     // A refusal of the command itself (on time, late, or stored and found):
     // it was not applied. The words go back.
-    ended(clientId, 'refused')
     remove(threadId, clientId)
     socket.forgetCommand?.(clientId)
     refuse(threadId, entry.text, sendErrorText({ code: ack.code, ack }), giveBack(entry, ack))
@@ -232,7 +220,6 @@ export function createOutbox({ socket, store, onRefused, onAccepted = () => {}, 
           reconcile(entry)
           return
         }
-        ended(clientId, 'refused')
         remove(threadId, clientId)
         socket.forgetCommand?.(clientId)
         refuse(threadId, entry.text, sendErrorText(err), giveBack(entry, { ...err?.ack, code: err?.ack?.code ?? err?.code }))
@@ -286,7 +273,6 @@ export function createOutbox({ socket, store, onRefused, onAccepted = () => {}, 
       const entry = list(threadId).find((e) => e.clientId === clientId && e.status === 'uncertain' && e.answered)
       if (!entry || !socket.can?.('commandStatus')) return null
       socket.forgetCommand?.(clientId)
-      ended(clientId, 'withdrawn')
       remove(threadId, clientId)
       return this.send(threadId, entry.text, entry.attachments ?? [])
     },
@@ -295,7 +281,6 @@ export function createOutbox({ socket, store, onRefused, onAccepted = () => {}, 
       const entry = list(threadId).find((e) => e.clientId === clientId && e.status === 'uncertain' && e.answered)
       if (!entry || !socket.can?.('commandStatus')) return
       socket.forgetCommand?.(clientId)
-      ended(clientId, 'withdrawn')
       remove(threadId, clientId)
       refuse(threadId, entry.text, '', giveBack(entry, null))
     },
@@ -303,18 +288,12 @@ export function createOutbox({ socket, store, onRefused, onAccepted = () => {}, 
     /** The thread was closed (forbidden, not found): its attempts go, for good. */
     dropThread(threadId) {
       if (!byThread.has(threadId)) return
-      for (const e of list(threadId)) {
-        socket.forgetCommand?.(e.clientId)
-        if (e.status !== 'sent') ended(e.clientId, 'dropped')
-      }
+      for (const e of list(threadId)) socket.forgetCommand?.(e.clientId)
       replace(threadId, [])
     },
 
     /** The thread's entries; the same array until one changes. */
     list,
-
-    /** How the attempt clientId ended ('sent', 'refused', 'withdrawn', 'dropped'), or '' while it has not. */
-    outcome: (clientId) => outcomes.get(clientId) ?? '',
 
     subscribe(threadId, fn) {
       if (!listeners.has(threadId)) listeners.set(threadId, new Set())
