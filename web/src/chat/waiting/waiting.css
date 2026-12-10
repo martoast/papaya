@@ -1,0 +1,217 @@
+/* "Waiting on you": the entry in the sidebar and the phone home, and the list in its sheet (WaitingView.jsx). */
+.waiting-entry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: calc(100% - 20px);
+  margin: 6px 10px;
+  padding: 0 12px;
+  min-height: 36px;
+  border: 1px solid color-mix(in srgb, var(--color-accent, #ff9447) 45%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--color-accent, #ff9447) 12%, transparent);
+  color: var(--color-text-hi, #f2f2f7);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.waiting-entry:hover,
+.waiting-entry:focus-visible {
+  background: color-mix(in srgb, var(--color-accent, #ff9447) 20%, transparent);
+  outline: none;
+}
+.waiting-entry svg {
+  flex: none;
+  color: var(--color-accent, #ff9447);
+}
+.waiting-entry-label {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.waiting-entry-count {
+  flex: none;
+  min-width: 20px;
+  padding: 1px 7px;
+  border-radius: 99px;
+  background: var(--color-accent, #ff9447);
+  color: #1c1206;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.waiting-entry[data-variant='phone'] {
+  width: calc(100% - 32px);
+  margin: 8px 16px;
+  min-height: 44px;
+  border-radius: 12px;
+  font-size: 15px;
+}
+
+.waiting {
+  padding: 0 16px;
+  font-size: 14px;
+  color: var(--color-text-hi, #f2f2f7);
+}
+.waiting-empty {
+  margin: 1.5rem 0;
+  color: var(--color-text-lo, #9a9aa6);
+  text-align: center;
+}
+.waiting-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.waiting-item {
+  padding: 12px 0;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 10%, transparent);
+}
+.waiting-item:last-child {
+  border-bottom: 0;
+}
+.waiting-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12px;
+}
+.waiting-kind {
+  flex: none;
+  font-weight: 600;
+  color: var(--color-text-lo, #9a9aa6);
+}
+.waiting-item[data-kind='decision'] .waiting-kind {
+  color: var(--color-accent, #ff9447);
+}
+.waiting-item[data-kind='approval'] .waiting-kind {
+  color: var(--color-state-warn, #d29922);
+}
+.waiting-item[data-kind='question'] .waiting-kind {
+  color: var(--color-ansi-blue, #58a6ff);
+}
+.waiting-chat {
+  min-width: 0;
+  overflow: hidden;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-text-hi, #f2f2f7);
+  font: inherit;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.waiting-chat:not([data-plain]):hover,
+.waiting-chat:not([data-plain]):focus-visible {
+  text-decoration: underline;
+  outline: none;
+}
+.waiting-chat[data-plain] {
+  cursor: default;
+}
+.waiting-age {
+  flex: none;
+  margin-left: auto;
+  color: var(--color-text-lo, #9a9aa6);
+  font-variant-numeric: tabular-nums;
+}
+.waiting-title {
+  margin: 4px 0 0;
+  font-size: 15px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.waiting-context {
+  margin-top: 4px;
+}
+.waiting-context-text {
+  margin: 0;
+  color: var(--color-text-lo, #9a9aa6);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.waiting-more {
+  margin-top: 2px;
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-accent, #ff9447);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.waiting-answer {
+  margin-top: 10px;
+}
+.waiting-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.waiting-option,
+.waiting-open,
+.waiting-send {
+  min-height: 36px;
+  padding: 6px 14px;
+  border: 0;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.waiting-option:disabled,
+.waiting-send:disabled,
+.waiting-dismiss:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.waiting-reply {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+.waiting-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 36px;
+  padding: 6px 12px;
+  border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, currentColor 5%, transparent);
+  color: inherit;
+  font: inherit;
+  font-size: 16px; /* 16px: iOS zooms into anything smaller */
+}
+.waiting-input:focus {
+  border-color: var(--color-accent, #ff9447);
+  outline: none;
+}
+.waiting-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 8px;
+}
+.waiting-dismiss {
+  min-height: 32px;
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  color: var(--color-text-lo, #9a9aa6);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.waiting-dismiss:hover:not(:disabled),
+.waiting-dismiss:focus-visible {
+  color: var(--color-state-err, #f85149);
+  outline: none;
+}
+.waiting-error {
+  margin: 6px 0 0;
+  color: var(--color-state-err, #f85149);
+  font-size: 13px;
+}
