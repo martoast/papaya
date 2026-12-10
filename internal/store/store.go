@@ -518,6 +518,21 @@ type Store interface {
 	// PutBriefAt records when owner's morning brief went out.
 	PutBriefAt(ctx context.Context, owner string, at int64) error
 
+	// --- The Conductor's timers (remind_me) ---
+	// AddConductorTimer stores t with the next id (returned).
+	AddConductorTimer(ctx context.Context, t ConductorTimer) (int64, error)
+	// ListConductorTimers is owner's timers not fired yet, soonest first.
+	ListConductorTimers(ctx context.Context, owner string) ([]ConductorTimer, error)
+	// DueConductorTimers is every owner's timers not fired yet whose time
+	// is at or before now, soonest first.
+	DueConductorTimers(ctx context.Context, now int64) ([]ConductorTimer, error)
+	// FireConductorTimer marks timer id fired at at; false when it was
+	// already fired or is gone (someone else fired or cancelled it).
+	FireConductorTimer(ctx context.Context, id, at int64) (bool, error)
+	// CancelConductorTimer removes owner's timer id; false when there was
+	// no such timer of theirs not fired yet.
+	CancelConductorTimer(ctx context.Context, owner string, id int64) (bool, error)
+
 	// --- Attachments ---
 	CreateAttachment(ctx context.Context, a agent.Attachment) error
 	GetAttachment(ctx context.Context, id string) (agent.Attachment, error)
@@ -549,4 +564,15 @@ type Store interface {
 // callers still read from the store with their own cursor and authority checks.
 type ChangeNotifier interface {
 	WatchChanges() (ch <-chan struct{}, stop func())
+}
+
+// ConductorTimer is a reminder a Conductor set for itself (remind_me): at At
+// (unix ms) the hub wakes the owner's Conductor with Text.
+type ConductorTimer struct {
+	ID        int64
+	Owner     string
+	At        int64
+	Text      string
+	CreatedAt int64
+	FiredAt   int64 // 0 until it fired
 }

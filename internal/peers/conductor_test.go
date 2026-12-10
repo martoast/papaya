@@ -32,6 +32,18 @@ func (f *fakeConductor) Watch(_ context.Context, _ agent.Thread, name, runID str
 	return "watching", nil
 }
 
+func (f *fakeConductor) RemindMe(_ context.Context, _ agent.Thread, in int, at, text string) (string, error) {
+	return "reminder set: " + text, nil
+}
+
+func (f *fakeConductor) ListReminders(context.Context, agent.Thread) (string, error) {
+	return "no reminders set", nil
+}
+
+func (f *fakeConductor) CancelReminder(_ context.Context, _ agent.Thread, id int64) (string, error) {
+	return "cancelled", nil
+}
+
 func (f *fakeConductor) AnswerQuestion(_ context.Context, _ agent.Thread, name string, answers map[string]string) (string, error) {
 	return "answered " + name, nil
 }

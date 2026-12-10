@@ -32,6 +32,9 @@ var _ store.Store = (*Store)(nil)
 type Store struct {
 	mu sync.Mutex
 
+	timers  []store.ConductorTimer
+	timerID int64
+
 	threads  map[string]agent.Thread
 	ledgers  map[string]ledger
 	runs     map[string]agent.Run
@@ -1564,4 +1567,70 @@ func cloneMessage(m agent.AgentMessage) agent.AgentMessage {
 	m.OutputSchema = cloneRaw(m.OutputSchema)
 	m.ReplyJSON = cloneRaw(m.ReplyJSON)
 	return m
+}
+
+// AddConductorTimer implements store.Store.
+func (s *Store) AddConductorTimer(_ context.Context, t store.ConductorTimer) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.timerID++
+	t.ID = s.timerID
+	s.timers = append(s.timers, t)
+	return t.ID, nil
+}
+
+func (s *Store) timersWhere(keep func(store.ConductorTimer) bool) []store.ConductorTimer {
+	var out []store.ConductorTimer
+	for _, t := range s.timers {
+		if t.FiredAt == 0 && keep(t) {
+			out = append(out, t)
+		}
+	}
+	slices.SortFunc(out, func(a, b store.ConductorTimer) int {
+		if a.At != b.At {
+			return cmp.Compare(a.At, b.At)
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+	return out
+}
+
+// ListConductorTimers implements store.Store.
+func (s *Store) ListConductorTimers(_ context.Context, owner string) ([]store.ConductorTimer, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.timersWhere(func(t store.ConductorTimer) bool { return t.Owner == owner }), nil
+}
+
+// DueConductorTimers implements store.Store.
+func (s *Store) DueConductorTimers(_ context.Context, now int64) ([]store.ConductorTimer, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.timersWhere(func(t store.ConductorTimer) bool { return t.At <= now }), nil
+}
+
+// FireConductorTimer implements store.Store.
+func (s *Store) FireConductorTimer(_ context.Context, id, at int64) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, t := range s.timers {
+		if t.ID == id && t.FiredAt == 0 {
+			s.timers[i].FiredAt = at
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// CancelConductorTimer implements store.Store.
+func (s *Store) CancelConductorTimer(_ context.Context, owner string, id int64) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, t := range s.timers {
+		if t.ID == id && t.Owner == owner && t.FiredAt == 0 {
+			s.timers = slices.Delete(s.timers, i, i+1)
+			return true, nil
+		}
+	}
+	return false, nil
 }

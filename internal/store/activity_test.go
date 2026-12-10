@@ -76,3 +76,39 @@ func TestConductorActivity(t *testing.T) {
 		})
 	}
 }
+
+// The Conductor's timers in every store: pending ones per owner soonest
+// first, due ones across owners, fired once, cancelled only by their owner.
+func TestConductorTimers(t *testing.T) {
+	sq, _ := openTestDB(t)
+	for name, s := range map[string]store.Store{"sqlite": sq, "memstore": memstore.New()} {
+		t.Run(name, func(t *testing.T) {
+			add := func(owner string, at int64, text string) int64 {
+				id, err := s.AddConductorTimer(ctx, store.ConductorTimer{Owner: owner, At: at, Text: text, CreatedAt: 1})
+				require.NoError(t, err)
+				return id
+			}
+			late := add("alice", 300, "late")
+			early := add("alice", 100, "early")
+			bobs := add("bob", 150, "bob's")
+			mine, err := s.ListConductorTimers(ctx, "alice")
+			require.NoError(t, err)
+			require.Len(t, mine, 2)
+			require.Equal(t, "early", mine[0].Text)
+			due, err := s.DueConductorTimers(ctx, 200)
+			require.NoError(t, err)
+			require.Len(t, due, 2, "early and bob's")
+			ok, err := s.FireConductorTimer(ctx, early, 200)
+			require.NoError(t, err)
+			require.True(t, ok)
+			ok, _ = s.FireConductorTimer(ctx, early, 201)
+			require.False(t, ok, "fired twice")
+			ok, _ = s.CancelConductorTimer(ctx, "alice", bobs)
+			require.False(t, ok, "cancelled another owner's timer")
+			ok, _ = s.CancelConductorTimer(ctx, "alice", late)
+			require.True(t, ok)
+			mine, _ = s.ListConductorTimers(ctx, "alice")
+			require.Empty(t, mine, "fired and cancelled ones are not pending")
+		})
+	}
+}

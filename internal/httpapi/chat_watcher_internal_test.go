@@ -187,3 +187,24 @@ func TestWatcherClaimsAndBudget(t *testing.T) {
 		}
 	}
 }
+
+func TestParseTimerAt(t *testing.T) {
+	loc := time.FixedZone("PST", -8*3600)
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, loc)
+	got, err := parseTimerAt("12:45", now, loc)
+	if err != nil || !got.Equal(time.Date(2026, 12, 10, 12, 45, 0, 0, loc)) {
+		t.Fatalf("later today: %v %v", got, err)
+	}
+	got, err = parseTimerAt("09:00", now, loc)
+	if err != nil || !got.Equal(time.Date(2026, 12, 11, 9, 0, 0, 0, loc)) {
+		t.Fatalf("tomorrow: %v %v", got, err)
+	}
+	if _, err := parseTimerAt("2026-12-10T15:00:00-08:00", now, loc); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"noon", "24:00", "12:60", "12"} {
+		if _, err := parseTimerAt(bad, now, loc); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}

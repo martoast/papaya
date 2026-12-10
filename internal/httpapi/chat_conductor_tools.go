@@ -33,6 +33,9 @@ func (b peerBackend) Overview(ctx context.Context, me agent.Thread, since int64)
 		return "", 0, err
 	}
 	text, v := b.s.chat.Diff(ctx, me.Owner, since)
+	if r := b.s.chat.remindersText(ctx, me.Owner); r != "no reminders set" {
+		text += "\n" + r
+	}
 	if inbox := b.takeNotices(ctx, me); inbox != "" {
 		text += "\n\n" + inbox
 	}
