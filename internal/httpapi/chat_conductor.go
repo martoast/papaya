@@ -204,3 +204,19 @@ func jobsWords(ts []agent.BackgroundTask, now time.Time) string {
 	}
 	return out
 }
+
+// voiceOverview is the overview as the voice readout may carry it to the
+// voice provider: without what a turn was asked or what its background work
+// is described as (agents' and the person's words), only states, counts and
+// times (Sol, conductor-plus-7884b82 3).
+func (c *Chat) voiceOverview(ctx context.Context, owner string) string {
+	b := conductor.New(conductor.SourceFunc(func(ctx context.Context, o string) (conductor.Snapshot, error) {
+		snap, err := c.conductorSnapshot(ctx, o)
+		for i := range snap.Chats {
+			snap.Chats[i].Task, snap.Chats[i].Jobs = "", ""
+		}
+		return snap, err
+	}), c.now, nil)
+	text, _ := b.Overview(ctx, owner)
+	return text
+}

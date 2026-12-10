@@ -111,6 +111,16 @@ func (b peerBackend) ViewShared(ctx context.Context, me agent.Thread, name strin
 	// Access may have changed while the files were read (the owner removed,
 	// the chat deleted or no longer theirs): checked again before any byte
 	// is handed back (finding 4).
+	// Under the gate's read side with the policy version unchanged since
+	// the files were chosen: a removal or a change of who may see what
+	// takes the write side and raises the version, so it is either before
+	// this check (refused) or after the answer left (Sol,
+	// conductor-plus-7884b82 2).
+	c.readGate(me.Owner)
+	defer c.gate.RUnlock()
+	if v, err := c.opts.Store.PolicyVersion(ctx); err != nil || v != sc.policy {
+		return nil, errors.New("access changed while the files were read; ask again")
+	}
 	sc2, err := b.ownerScope(me)
 	if err != nil {
 		return nil, err

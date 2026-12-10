@@ -833,6 +833,11 @@ func extraTables(tx *sql.Tx) error {
 		if _, err := tx.Exec(`ALTER TABLE conductor_timers ADD COLUMN delivered_at INTEGER NOT NULL DEFAULT 0`); err != nil {
 			return fmt.Errorf("add conductor_timers.delivered_at: %w", err)
 		}
+		// Before deliveries were recorded, fired meant delivered: those
+		// are done, not due again (Sol, conductor-plus-7884b82 1).
+		if _, err := tx.Exec(`UPDATE conductor_timers SET delivered_at = fired_at WHERE fired_at > 0`); err != nil {
+			return fmt.Errorf("mark fired timers delivered: %w", err)
+		}
 	}
 	// After the column exists (an older table lacks it until just above).
 	if _, err := tx.Exec(`CREATE INDEX IF NOT EXISTS idx_conductor_timers_pending ON conductor_timers(delivered_at, at)`); err != nil {

@@ -21,10 +21,9 @@ import (
 
 // Limits.
 const (
-	maxTimers      = 50
-	maxTimerAhead  = 30 * 24 * time.Hour
-	maxTimerRunes  = 500
-	timerLateAfter = time.Hour // fired this late, it says so
+	maxTimers     = 50
+	maxTimerAhead = 30 * 24 * time.Hour
+	maxTimerRunes = 500
 )
 
 // RemindMe is the Conductor's remind_me: in minutes from now, or at a time
@@ -183,13 +182,12 @@ func (c *Chat) fireTimers(ctx context.Context, s *Server, now time.Time) {
 // deliverTimer sends timer t to its owner's Conductor, or their phone; true
 // when it reached one of them.
 func (c *Chat) deliverTimer(ctx context.Context, s *Server, t store.ConductorTimer, now time.Time) bool {
+	// The same words on every try, so a retry under the same client id is
+	// answered from the first one's receipt (Sol, conductor-plus-7884b82 1):
+	// nothing here depends on when it is tried, the zone aside.
 	loc := c.zoneOf(ctx, t.Owner)
 	at := time.UnixMilli(t.At)
-	head := fmt.Sprintf("Reminder you set for %s", at.In(loc).Format("15:04"))
-	if now.Sub(at) > timerLateAfter {
-		head += " (late: Papaya was not running then)"
-	}
-	text := head + ": " + t.Text
+	text := fmt.Sprintf("Reminder you set for %s: %s", at.In(loc).Format("Mon 15:04"), t.Text)
 	if condID, _ := s.conductorOf(ctx, t.Owner); condID != "" {
 		// One client id per timer: a retry after a delivery that went out
 		// but was not recorded is answered from the first one's receipt,

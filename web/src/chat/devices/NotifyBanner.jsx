@@ -27,7 +27,11 @@ export function NotifyBanner({ api = defaultApi, now = defaultNow }) {
           setStatus(s)
           setDismissed(readDismissed(s?.login))
         },
-        () => {}, // no push on this hub, or offline: show nothing
+        () => {
+          // No push on this hub, offline, or not allowed any more: show
+          // nothing, not the last answer (Sol, conductor-plus-7884b82 4).
+          if (live && n === asked.current) setStatus(null)
+        },
       )
     }
     load()
