@@ -16,7 +16,7 @@ import { ChatTab } from './tab.js'
 import { chatPage, prefetchThread, homeKit } from './index.js'
 import { HomeView } from './home/HomeView.jsx'
 import * as threadCache from './threadCache.js'
-import { setForeground } from './foreground.js'
+import { setForeground, setHomeFront } from './foreground.js'
 import { NewThread, LazyImportSession, fetchAccounts, fetchHosts, seedAccountsHeld, startOn } from './sidebar/NewThread.jsx'
 import { LazyErrorNotice, openThemeSheetLazy } from './lazyFallback.jsx'
 import { agentChoices } from './sidebar/newThread.js'
@@ -180,6 +180,8 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
     if (!nav) return
     const was = document.body.dataset.view
     document.body.dataset.view = v
+    // A phone leaving its home leaves Home at once: nothing on it answers.
+    if (v !== 'home' && phone?.matches) setHomeFront(null)
     document.body.dataset.main = tabs.active?.kind === 'chat' ? 'chat' : tabs.active ? 'terminal' : ''
     syncForeground()
     // The phone's Home (PhoneHome) is in front only while the home view is:
@@ -373,12 +375,23 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
   }
   function showHome(on) {
     if (!nav || homeOn === on) return
+    // Hidden: out of front now, not after its next render.
+    if (!on) setHomeFront(null)
     homeOn = on
     renderHome()
     syncForeground()
   }
-  document.addEventListener('visibilitychange', () => homeOn && renderHome())
-  phone?.addEventListener?.('change', () => homeOn && renderHome())
+  // The page hidden, or switched between phone and desktop: Home is out of
+  // front at once, then re-rendered for what is shown now.
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') setHomeFront(null)
+    if (homeOn) renderHome()
+    renderSide()
+  })
+  phone?.addEventListener?.('change', () => {
+    setHomeFront(null)
+    if (homeOn) renderHome()
+  })
 
   // A command's refusal in words, for the sidebar's notice line.
   const refused = (what) => (err) => {

@@ -27,7 +27,7 @@ export function greeting(date = new Date()) {
 /** The page kept well-formed; anything malformed dropped. */
 export function cleanHome(v) {
   const list = (a) => (Array.isArray(a) ? a : [])
-  const brief = v?.brief && str(v.brief.text).trim() ? { text: str(v.brief.text).trim(), at: num(v.brief.at) } : null
+  const brief = v?.brief && str(v.brief.text).trim() ? { text: str(v.brief.text).trim(), at: num(v.brief.at), by: v.brief.by === 'conductor' ? 'conductor' : 'papaya' } : null
   return {
     at: num(v?.at),
     conductorId: str(v?.conductorId),
@@ -65,9 +65,37 @@ export function factsLine(home) {
   return parts.join(' · ')
 }
 
-/** The chats whose request cards Home shows (answered on Home). */
-export function requestThreads(home) {
-  return home.needs.filter((it) => (it.kind === 'approval' || it.kind === 'question') && it.chatId).map((it) => it.chatId)
+/** How many cards Home shows before "Show all". */
+export const NEEDS_SHOWN = 6
+
+/** The needs Home renders now: the first NEEDS_SHOWN, or all once asked. */
+export function visibleNeeds(needs, showAll, limit = NEEDS_SHOWN) {
+  return showAll ? needs : needs.slice(0, limit)
+}
+
+const isRequest = (it) => (it.kind === 'approval' || it.kind === 'question') && !!it.chatId && it.id.startsWith('request:')
+
+/** The request id a need names ("request:<id>"), or ''. */
+export const requestIdOf = (it) => (isRequest(it) ? it.id.slice('request:'.length) : '')
+
+/** The chats to keep loaded: those of the request cards Home renders now. */
+export function heldThreads(shown) {
+  return [...new Set(shown.filter(isRequest).map((it) => it.chatId))]
+}
+
+/**
+ * The requests Home shows live (answerable on Home): of the cards it renders
+ * now, each approval or question whose chat's pending request, as the store
+ * has it, is that very request. A card further down, or a chat whose pending
+ * request is another one, is not (Sol on home-8e83be0, 1).
+ */
+export function liveRequests(shown, pendingOf) {
+  const out = []
+  for (const it of shown) {
+    const id = requestIdOf(it)
+    if (id && pendingOf(it.chatId)?.id === id && pendingOf(it.chatId)?.status === 'pending') out.push(id)
+  }
+  return out
 }
 
 /** The words for a moving chat's state. */

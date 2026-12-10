@@ -175,7 +175,12 @@ func conductorActivity(name string, raw json.RawMessage, result string) (Activit
 	case name == "notify_person":
 		chat := bareName(a.Chat)
 		words := "pinged you: "
-		if strings.HasPrefix(result, "not delivered") {
+		var b struct {
+			Brief bool `json:"brief"`
+		}
+		if json.Unmarshal(raw, &b) == nil && b.Brief {
+			words = briefConductorPrefix // its brief, shown on Home as its words
+		} else if strings.HasPrefix(result, "not delivered") {
 			words = "tried to ping you (no device has notifications on): "
 		}
 		return Activity{Kind: activityPinged, ChatName: chat, Text: words + clip(a.Text)}, true

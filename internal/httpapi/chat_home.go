@@ -42,10 +42,13 @@ type HomeView struct {
 	Done        []HomeDone    `json:"done"`
 }
 
-// HomeBrief is the Conductor's latest brief, in its own words.
+// HomeBrief is the latest brief: the Conductor's own words (By
+// "conductor", sent with notify_person brief), or Papaya's summary when
+// there was no Conductor to write it (By "papaya").
 type HomeBrief struct {
 	Text string `json:"text"`
 	At   int64  `json:"at"`
+	By   string `json:"by"`
 }
 
 // HomeChat is a chat moving toward its goal (or working).
@@ -139,7 +142,12 @@ func (s *Server) homeFor(ctx context.Context, login string) (HomeView, map[strin
 	for _, t := range cs {
 		byID[t.ID] = t
 		if t.Conductor {
-			v.ConductorID = t.ID
+			// Only a live Conductor the person may use: named, so the
+			// handoff checks it again.
+			if t.ArchivedAt == 0 && t.DeletingAt == 0 {
+				v.ConductorID = t.ID
+				named[t.ID] = true
+			}
 			continue
 		}
 		if t.ArchivedAt != 0 || t.SettledAt != 0 || t.DeletingAt != 0 {
@@ -199,8 +207,10 @@ func (s *Server) homeFor(ctx context.Context, login string) (HomeView, map[strin
 				if _, ok := doing[l.ChatID]; !ok {
 					doing[l.ChatID] = l
 				}
-			case l.Kind == activityPinged && v.Brief == nil && strings.HasPrefix(l.Text, "morning brief: "):
-				v.Brief = &HomeBrief{Text: strings.TrimPrefix(l.Text, "morning brief: "), At: l.At}
+			case l.Kind == activityPinged && v.Brief == nil && strings.HasPrefix(l.Text, briefConductorPrefix):
+				v.Brief = &HomeBrief{Text: strings.TrimPrefix(l.Text, briefConductorPrefix), At: l.At, By: "conductor"}
+			case l.Kind == activityPinged && v.Brief == nil && strings.HasPrefix(l.Text, briefFallbackPrefix):
+				v.Brief = &HomeBrief{Text: strings.TrimPrefix(l.Text, briefFallbackPrefix), At: l.At, By: "papaya"}
 			case l.Kind == activityNoticed && l.ChatID != "" && !seen[l.ChatID] && l.At >= now.Add(-homeStuckFor).UnixMilli():
 				seen[l.ChatID] = true
 				t, ok := byID[l.ChatID]
@@ -242,14 +252,19 @@ func (s *Server) homeFor(ctx context.Context, login string) (HomeView, map[strin
 	return v, named, nil
 }
 
-// runStartedAfter reports whether t has a run that started after at (it is
-// moving again since a notice).
+// runStartedAfter reports whether any run of t actually started after at
+// (it moved on since a notice, whether that run is still going or ended).
 func (c *Chat) runStartedAfter(ctx context.Context, t agent.Thread, at int64) bool {
-	if t.ActiveRunID == "" {
+	runs, err := c.opts.Store.ListRuns(ctx, t.ID)
+	if err != nil {
 		return false
 	}
-	r, err := c.opts.Store.GetRun(ctx, t.ActiveRunID)
-	return err == nil && r.RequestedAt > at
+	for _, r := range runs {
+		if r.StartedAt > at {
+			return true
+		}
+	}
+	return false
 }
 
 // getHome is GET /api/chat/home: the caller's Home, handed to the

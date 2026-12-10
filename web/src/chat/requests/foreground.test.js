@@ -109,19 +109,41 @@ test('an approval needs the authority now: none (paused, another device) sends n
   assert.equal(responses(socket).length, 2)
 })
 
-// Home (home/HomeView.jsx): a request card Home shows while it is in front
-// answers as its chat would; any other chat's does not, and once Home
-// leaves the front nothing it showed answers.
-test('Home in front answers only the cards it shows', async () => {
+// Home (home/HomeView.jsx): Home in front answers exactly the requests whose
+// live cards it shows, never another request of the same chat; a pick's
+// auto-advance stops when Home stops showing that card (Sol on home-8e83be0).
+test('Home in front answers only the exact requests it shows', async () => {
   const fg = createForegroundForTest()
   const socket = fake()
-  const ui = createRequestsUi({ socket, store: fakeStore({ t1: ['r1'], t2: ['r2'] }), isForeground: fg.isForeground, watchForeground: fg.watchForeground, newClientId: () => 'c' })
-  fg.setHomeFront(['t1'])
-  assert.equal(await Promise.race([ui.decide({ id: 'r2', threadId: 't2', kind: 'approval' }, 'allow'), tick().then(() => 'pending')]), false, 'a card Home does not show')
+  const timers = fakeTimers()
+  const ui = createRequestsUi({ socket, timers, store: fakeStore({ t1: ['r1', 'r1b'], t2: ['r2'] }), isForeground: fg.isForeground, homeShows: fg.homeShows, watchForeground: fg.watchForeground, newClientId: () => 'c' })
+  fg.setHomeFront(['r1'])
+  assert.equal(await ui.decide({ id: 'r2', threadId: 't2', kind: 'approval' }, 'allow'), false, 'a request Home does not show')
+  assert.equal(await ui.decide({ id: 'r1b', threadId: 't1', kind: 'approval' }, 'allow'), false, 'another request of the same chat')
   ui.decide({ id: 'r1', threadId: 't1', kind: 'approval' }, 'allow')
   await tick()
-  assert.equal(socket.sent.length, 1, 'the card Home shows answers')
+  assert.equal(socket.sent.length, 1, 'the request Home shows answers')
   assert.equal(socket.sent[0].c.requestId, 'r1')
   fg.setHomeFront(null)
-  assert.equal(fg.isForeground('t1'), false, 'Home left the front')
+  assert.equal(fg.homeShows('r1'), false, 'Home left the front')
+})
+
+test('a pick on Home does not advance once Home stops showing its card', async () => {
+  const fg = createForegroundForTest()
+  const socket = fake()
+  const timers = fakeTimers()
+  const q = { id: 'q1', threadId: 't1', kind: 'question', payload: { questions: [{ question: 'Which?', options: [{ label: 'A' }, { label: 'B' }] }] } }
+  const ui = createRequestsUi({ socket, timers, store: fakeStore({ t1: ['q1'] }), isForeground: fg.isForeground, homeShows: fg.homeShows, watchForeground: fg.watchForeground, newClientId: () => 'c' })
+  fg.setHomeFront(['q1'])
+  ui.pick(q, 0)
+  fg.setHomeFront(null) // the person navigated away before the advance
+  timers.run()
+  await tick()
+  assert.equal(socket.sent.length, 0, 'nothing answered after Home left')
+  fg.setHomeFront(['q1'])
+  ui.pick(q, 1)
+  fg.setHomeFront(['other']) // Home still in front, this card no longer shown
+  timers.run()
+  await tick()
+  assert.equal(socket.sent.length, 0, 'nothing answered once the card is gone')
 })

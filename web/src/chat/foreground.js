@@ -4,9 +4,10 @@
 // chat that leaves the front loses any answer still on its way.
 
 let current = null // threadId in front, or null
-// Home in front (home/HomeView.jsx, Alex 2026-12-10): the chats whose
-// request card Home shows right now; null while Home is not in front. A
-// request card on Home is one the person can see and act on, as in its chat.
+// Home in front (home/HomeView.jsx, Alex 2026-12-10): the exact requests
+// whose live card Home shows right now; null while Home is not in front. A
+// request card on Home is one the person can see and act on, as in its chat;
+// no other request of that chat is (Sol on home-8e83be0, 1).
 let home = null
 const listeners = new Set()
 const tell = () => {
@@ -22,19 +23,22 @@ export function setForeground(threadId) {
 }
 
 /**
- * Sets what Home shows while it is in front: the chats whose request cards
- * it shows (null: Home is not in front, or hidden).
+ * Sets what Home shows while it is in front: the ids of the requests whose
+ * live cards it shows (null: Home is not in front, or hidden).
  */
-export function setHomeFront(threadIds) {
-  const next = threadIds ? new Set(threadIds) : null
+export function setHomeFront(requestIds) {
+  const next = requestIds && requestIds.length ? new Set(requestIds) : null
   const same = next === home || (next && home && next.size === home.size && [...next].every((id) => home.has(id)))
   if (same) return
   home = next
   tell()
 }
 
-/** Whether this chat may answer now: the one in front, or one whose card Home shows. */
-export const isForeground = (threadId) => !!threadId && (threadId === current || !!home?.has(threadId))
+/** Whether this chat is the one in front now. */
+export const isForeground = (threadId) => !!threadId && threadId === current
+
+/** Whether Home, in front, shows this exact request's live card now. */
+export const homeShows = (requestId) => !!requestId && !!home?.has(requestId)
 
 export const foreground = () => current
 
@@ -57,11 +61,12 @@ export function createForegroundForTest() {
       for (const fn of [...fns]) fn(now)
     },
     setHomeFront(ids) {
-      home = ids ? new Set(ids) : null
+      home = ids && ids.length ? new Set(ids) : null
       for (const fn of [...fns]) fn(now)
     },
     setForegroundSilently: (id) => (now = id || null),
-    isForeground: (id) => !!id && (id === now || !!home?.has(id)),
+    isForeground: (id) => !!id && id === now,
+    homeShows: (id) => !!id && !!home?.has(id),
     watchForeground: (fn) => (fns.add(fn), () => fns.delete(fn)),
   }
 }

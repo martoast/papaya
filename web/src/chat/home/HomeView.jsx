@@ -7,18 +7,19 @@
 // today; and a box to ask the Conductor. Facts: home.js (the hub's).
 //
 // An approval or question card here answers as it would in its chat: while
-// Home is in front, the chats whose cards it shows count as in front
-// (foreground.js setHomeFront), and their threads are kept loaded so the
-// card is the live request (index.js homeKit).
+// Home is in front, exactly the requests whose live cards it renders count
+// as in front (foreground.js setHomeFront; never another request of the
+// chat, nor a card below "Show all"), and their threads are kept loaded so
+// the card is the live request (index.js homeKit).
 
 import './home.css'
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks'
+import { useEffect, useRef, useState } from 'preact/hooks'
 import { setHomeFront } from '../foreground.js'
 import { ACTIVITY_EVENT } from '../conductor/activity.js'
 import { WAITING_EVENT } from '../waiting/waiting.js'
 import { WaitingItem } from '../waiting/WaitingView.jsx'
 import { RequestBanner } from '../requests/RequestCard.jsx'
-import { createHomeApi, factsLine, greeting, homeAge, movingWords, requestThreads } from './home.js'
+import { createHomeApi, factsLine, greeting, heldThreads, homeAge, liveRequests, movingWords, requestIdOf, visibleNeeds } from './home.js'
 
 const defaultApi = createHomeApi()
 
@@ -30,7 +31,7 @@ export const HOME_REFRESH_MS = 20_000
  * Conductor's events, on coming back to the page, and every HOME_REFRESH_MS
  * while shown.
  */
-function useHome(api, shown, win = globalThis) {
+function useHome(api, shown, kit, win = globalThis) {
   const [home, setHome] = useState(null)
   const [error, setError] = useState('')
   const asked = useRef(0)
@@ -45,6 +46,11 @@ function useHome(api, shown, win = globalThis) {
       },
       (err) => {
         if (n !== asked.current) return
+        // Refused: nothing of it stays on screen, and nothing on it answers.
+        if (err?.status === 401 || err?.status === 403) {
+          setHomeFront(null)
+          setHome(null)
+        }
         setError(err?.message || 'Could not load Home.')
       },
     )
@@ -58,31 +64,44 @@ function useHome(api, shown, win = globalThis) {
     win.addEventListener?.(WAITING_EVENT, load)
     win.addEventListener?.(ACTIVITY_EVENT, load)
     win.document?.addEventListener?.('visibilitychange', onVisible)
+    // A new hello (who this is, what they may do): Home starts again from
+    // nothing rather than keep what an earlier authority loaded.
+    const offIdentity = kit?.watchIdentity?.(() => {
+      setHomeFront(null)
+      asked.current++
+      setHome(null)
+      load()
+    })
     return () => {
+      offIdentity?.()
       win.clearInterval?.(every)
       win.removeEventListener?.(WAITING_EVENT, load)
       win.removeEventListener?.(ACTIVITY_EVENT, load)
       win.document?.removeEventListener?.('visibilitychange', onVisible)
     }
-  }, [api, shown])
+  }, [api, shown, kit])
   return { home, error, reload: () => reload.current() }
 }
 
-/** Keeps threads loaded while Home shows their cards, and Home in front for them. */
-function useRequestFront(kit, ids, shown) {
-  const key = ids.join(',')
+/** Keeps the chats of the request cards Home renders loaded while it is shown. */
+function useHeld(kit, threads, shown) {
+  const key = threads.join(',')
   useEffect(() => {
-    if (!shown || !kit) {
-      setHomeFront(null)
-      return undefined
-    }
-    for (const id of ids) kit.hold(id)
-    setHomeFront(ids)
+    if (!shown || !kit) return undefined
+    for (const id of threads) kit.hold(id)
     return () => {
-      setHomeFront(null)
-      for (const id of ids) kit.release(id)
+      for (const id of threads) kit.release(id)
     }
   }, [key, shown, kit])
+}
+
+/** Home in front for exactly the live requests it renders, while it is shown. */
+function useHomeFront(liveIds, shown) {
+  const key = liveIds.join(',')
+  useEffect(() => {
+    setHomeFront(shown ? liveIds : null)
+    return () => setHomeFront(null)
+  }, [key, shown])
 }
 
 function ChatLink({ id, name, openThread }) {
@@ -94,9 +113,8 @@ function ChatLink({ id, name, openThread }) {
   )
 }
 
-/** An approval or question: the live card from its chat, or its words until it loads. */
-function RequestNeed({ item, kit, now, openThread }) {
-  const req = kit?.store.selectPendingRequest?.(item.chatId)
+/** An approval or question: the live card from its chat, or its words until that very request is loaded. */
+function RequestNeed({ item, kit, now, openThread, live }) {
   return (
     <li class="home-card" data-kind={item.kind}>
       <div class="home-card-meta">
@@ -104,7 +122,7 @@ function RequestNeed({ item, kit, now, openThread }) {
         <ChatLink id={item.chatId} name={item.chatName} openThread={openThread} />
         <span class="home-age">{homeAge(item.at, now)}</span>
       </div>
-      {kit && req ? (
+      {kit && live ? (
         <RequestBanner store={kit.store} threadId={item.chatId} ui={kit.requestsUi} takeDraft={null} approval={kit.approval()} session={kit.session} />
       ) : (
         <>
@@ -143,19 +161,41 @@ function AskedNeed({ item, now, openThread }) {
   )
 }
 
-/** The box at the foot: a message to the Conductor, sent like one typed in its chat. */
+/** The box at the foot: a message to the Conductor, sent like one typed in its chat (the outbox), its state as the outbox has it. */
 function AskConductor({ kit, conductorId, openThread }) {
   const [text, setText] = useState('')
-  const [sent, setSent] = useState(false)
+  const [sending, setSending] = useState(null) // the outbox entry's clientId
+  const [state, setState] = useState('') // '' | sending | sent | unsure | failed
+  useEffect(() => {
+    if (!kit || !sending || !conductorId) return undefined
+    const look = () => {
+      const e = kit.outbox.list(conductorId).find((x) => x.clientId === sending)
+      if (!e) {
+        setState((s) => (s === 'sent' ? s : 'failed')) // refused: the words stay in the box
+        setSending(null)
+      } else if (e.status === 'sent') {
+        setState('sent')
+        setText('')
+        setSending(null)
+      } else setState(e.status === 'sending' ? 'sending' : 'unsure')
+    }
+    look()
+    return kit.outbox.subscribe(conductorId, look)
+  }, [kit, sending, conductorId])
   if (!kit || !conductorId) return null
   const send = (e) => {
     e.preventDefault()
     const t = text.trim()
-    if (!t) return
-    kit.outbox.send(conductorId, t)
-    setText('')
-    setSent(true)
+    if (!t || state === 'sending') return
+    const entry = kit.outbox.send(conductorId, t)
+    if (!entry) {
+      setState('failed')
+      return
+    }
+    setState('sending')
+    setSending(entry.clientId)
   }
+  const words = { sending: 'Sending…', unsure: 'Not sure it arrived: open the Conductor to check', failed: 'Not sent. Your words are still here.', sent: 'Sent. Open the Conductor' }[state]
   return (
     <form class="home-ask" onSubmit={send}>
       <input
@@ -164,14 +204,15 @@ function AskConductor({ kit, conductorId, openThread }) {
         placeholder="Ask the Conductor anything…"
         aria-label="Ask the Conductor"
         value={text}
-        onInput={(e) => (setText(e.currentTarget.value), setSent(false))}
+        disabled={state === 'sending'}
+        onInput={(e) => (setText(e.currentTarget.value), state !== 'sending' && setState(''))}
       />
-      <button type="submit" class="lg-pill-btn lg-pill-primary" disabled={!text.trim()}>
+      <button type="submit" class="lg-pill-btn lg-pill-primary" disabled={!text.trim() || state === 'sending'}>
         Send
       </button>
-      {sent ? (
-        <button type="button" class="home-link home-ask-sent" onClick={() => openThread?.(conductorId)}>
-          Sent. Open the Conductor
+      {words ? (
+        <button type="button" class="home-link home-ask-sent" data-state={state} onClick={() => openThread?.(conductorId)} role="status">
+          {words}
         </button>
       ) : null}
     </form>
@@ -182,18 +223,22 @@ function AskConductor({ kit, conductorId, openThread }) {
  * @param {{kit?: object|null, openThread?: ((id: string) => void)|null, shown?: boolean, variant?: 'page'|'phone', api?: object, now?: number}} p
  */
 export function HomeView({ kit = null, openThread = null, shown = true, variant = 'page', api = defaultApi, now = Date.now() }) {
-  const { home, error, reload } = useHome(api, shown)
-  const ids = useMemo(() => (home ? requestThreads(home) : []), [home])
-  useRequestFront(kit, ids, shown)
+  const { home, error, reload } = useHome(api, shown, kit)
+  const [showAll, setShowAll] = useState(false)
+  const [dropped, setDropped] = useState(() => new Set())
+  const needs = home ? home.needs.filter((it) => !dropped.has(it.id)) : []
+  const shownNeeds = visibleNeeds(needs, showAll)
+  const threads = heldThreads(shownNeeds)
+  useHeld(kit, threads, shown)
   // Re-render when a held thread's request arrives or changes.
   const [, bump] = useState(0)
   useEffect(() => {
-    if (!kit || !ids.length) return undefined
-    const offs = ids.map((id) => kit.store.subscribe(id, () => bump((n) => n + 1)))
+    if (!kit || !threads.length) return undefined
+    const offs = threads.map((id) => kit.store.subscribe(id, () => bump((n) => n + 1)))
     return () => offs.forEach((off) => off())
-  }, [kit, ids.join(',')])
-  const [showAll, setShowAll] = useState(false)
-  const [dropped, setDropped] = useState(() => new Set())
+  }, [kit, threads.join(',')])
+  const liveIds = kit ? liveRequests(shownNeeds, (id) => kit.store.selectPendingRequest?.(id)) : []
+  useHomeFront(liveIds, shown && !!home)
 
   if (!home) {
     return (
@@ -204,8 +249,6 @@ export function HomeView({ kit = null, openThread = null, shown = true, variant 
       </section>
     )
   }
-  const needs = home.needs.filter((it) => !dropped.has(it.id))
-  const shownNeeds = showAll ? needs : needs.slice(0, 6)
   const done = (id) => {
     setDropped((s) => new Set(s).add(id))
     reload()
@@ -218,7 +261,9 @@ export function HomeView({ kit = null, openThread = null, shown = true, variant 
         {home.brief ? (
           <div class="home-brief">
             <p class="home-brief-text">{home.brief.text}</p>
-            <p class="home-brief-by">The Conductor, {homeAge(home.brief.at, now) === 'just now' ? 'just now' : `${homeAge(home.brief.at, now)} ago`}</p>
+            <p class="home-brief-by">
+              {home.brief.by === 'conductor' ? 'The Conductor' : "Papaya's summary (no Conductor wrote one)"}, {homeAge(home.brief.at, now) === 'just now' ? 'just now' : `${homeAge(home.brief.at, now)} ago`}
+            </p>
           </div>
         ) : null}
         {error ? (
@@ -236,7 +281,7 @@ export function HomeView({ kit = null, openThread = null, shown = true, variant 
           <ul class="home-cards">
             {shownNeeds.map((it) =>
               it.kind === 'approval' || it.kind === 'question' ? (
-                <RequestNeed key={it.id} item={it} kit={kit} now={now} openThread={openThread} />
+                <RequestNeed key={it.id} item={it} kit={kit} now={now} openThread={openThread} live={liveIds.includes(requestIdOf(it))} />
               ) : it.kind === 'decision' ? (
                 <WaitingItem key={it.id} item={it} now={now} openThread={openThread} onDone={done} />
               ) : (

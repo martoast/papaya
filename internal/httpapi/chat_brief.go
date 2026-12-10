@@ -170,8 +170,16 @@ func (c *Chat) sendBrief(ctx context.Context, s *Server, owner string, since int
 	}
 	body := briefSummary(acts, waiting)
 	c.pushPerson(ctx, owner, pushNote{Title: "Morning brief", Body: body, Tag: "brief"})
-	c.recordActivity(ctx, owner, Activity{Kind: activityPinged, Text: "morning brief: " + body})
+	c.recordActivity(ctx, owner, Activity{Kind: activityPinged, Text: briefFallbackPrefix + body})
 }
+
+// The activity lines a brief is recorded as: the Conductor's own
+// (notify_person with brief) and the hub's summary when there is no
+// Conductor to write it (Home shows which is which).
+const (
+	briefConductorPrefix = "brief: "
+	briefFallbackPrefix  = "morning brief: "
+)
 
 // sendAsWatcher sends threadID a message from Papaya's watcher (never the
 // person's), built like wakeConductor's: it joins a running turn or starts
@@ -218,7 +226,7 @@ func briefRequest(acts []store.ConductorActivity, since int64, now time.Time, lo
 		sb.WriteString(line)
 	}
 	sb.WriteString("Check the overview for what still waits on the person. Then write a short overnight brief: what you noticed, " +
-		"what you fixed, and what is still waiting on them, and send it with notify_person as one message of at most 200 characters. " +
+		"what you fixed, and what is still waiting on them, and send it with notify_person (brief: true) as one message of at most 200 characters. " +
 		"If nothing happened and nothing waits, send one short line saying so.")
 	return sb.String()
 }

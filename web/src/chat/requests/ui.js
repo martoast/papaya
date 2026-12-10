@@ -19,7 +19,7 @@ export const ADVANCE_AFTER_MS = 250
  *   (its pick is kept for its return); mayApprove: the current authority for
  *   an approval or plan (the hello's approval is "here"), read at the send.
  */
-export function createRequestsUi({ socket, store = null, newClientId, timers = globalThis, isForeground = () => true, watchForeground = null, mayApprove = () => true }) {
+export function createRequestsUi({ socket, store = null, newClientId, timers = globalThis, isForeground = () => true, homeShows = () => false, watchForeground = null, mayApprove = () => true }) {
   const responder = createResponder({ socket, ...(newClientId ? { newClientId } : {}) })
   const questions = new Map() // requestId -> question state
   const advance = new Map() // requestId -> timer
@@ -28,9 +28,11 @@ export function createRequestsUi({ socket, store = null, newClientId, timers = g
   // The final send boundary: the request must still be pending in a thread
   // that is still open, as the store says now (not as a timer remembered it).
   // And it must come from the chat in front, with the authority it needs now.
+  // In front: its chat is, or Home shows this exact request's card.
+  const front = (request) => isForeground(request.threadId ?? threadOf.get(request.id)) || homeShows(request.id)
   const live = (request) => {
     const threadId = request.threadId ?? threadOf.get(request.id)
-    if (!isForeground(threadId)) return false
+    if (!front(request)) return false
     if (request.kind !== 'question' && !mayApprove()) return false
     if (!store) return true
     const state = threadId ? store.selectThreadState(threadId) : null
@@ -53,10 +55,15 @@ export function createRequestsUi({ socket, store = null, newClientId, timers = g
       advance.delete(id)
     }
   }
-  let shown = null
-  watchForeground?.((now) => {
-    if (shown && shown !== now) hide(shown)
-    shown = now
+  // Any change of what is in front: every pending auto-advance whose card
+  // is no longer in front (its chat left, or Home stopped showing it)
+  // stops; the pick stays for its return.
+  watchForeground?.(() => {
+    for (const id of [...advance.keys()]) {
+      if (front({ id })) continue
+      timers.clearTimeout(advance.get(id))
+      advance.delete(id)
+    }
   })
 
   const question = (request) => {
@@ -106,7 +113,7 @@ export function createRequestsUi({ socket, store = null, newClientId, timers = g
           timers.setTimeout(() => {
             advance.delete(request.id)
             // Hidden meanwhile: no advance, no answer (the pick waits for its return).
-            if (!isForeground(request.threadId ?? threadOf.get(request.id))) return
+            if (!front(request)) return
             forward(request)
           }, ADVANCE_AFTER_MS),
         )

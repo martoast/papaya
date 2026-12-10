@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
+	"time"
 
+	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/httpapi"
 	"github.com/martoast/papaya/internal/setup"
 	"github.com/stretchr/testify/require"
@@ -45,7 +47,14 @@ func TestHomePage(t *testing.T) {
 	require.False(t, isErr, text)
 	httpapi.RecordActivity(f.chat, root, httpapi.Activity{Kind: "noticed", ChatID: builder.ID, ChatName: "builder", Text: "builder has been working with nothing new for 40 min"})
 	httpapi.RecordActivity(f.chat, root, httpapi.Activity{Kind: "acted", ChatID: builder.ID, ChatName: "builder", Text: "told builder: run the failing test alone"})
-	httpapi.RecordActivity(f.chat, root, httpapi.Activity{Kind: "pinged", Text: "morning brief: Two things need you; builder is close."})
+	// The hub's own summary first, then the Conductor's brief (notify_person
+	// with brief, the real path): the Conductor's is shown, as its words.
+	httpapi.RecordActivity(f.chat, root, httpapi.Activity{Kind: "pinged", Text: "morning brief: 1 chat needs you."})
+	v = f.homePage(rootPhone, "")
+	require.NotNil(t, v.Brief)
+	require.Equal(t, "papaya", v.Brief.By, "the hub's summary is not the Conductor's words")
+	text, isErr = f.mcp(cond, "notify_person", map[string]any{"text": "Two things need you; builder is close.", "brief": true})
+	require.False(t, isErr, text)
 
 	v = f.homePage(rootPhone, "")
 	require.Len(t, v.Needs, 2, "%+v", v.Needs)
@@ -67,6 +76,7 @@ func TestHomePage(t *testing.T) {
 	require.Equal(t, "told builder: run the failing test alone", v.Stuck[0].Doing)
 	require.NotNil(t, v.Brief)
 	require.Equal(t, "Two things need you; builder is close.", v.Brief.Text)
+	require.Equal(t, "conductor", v.Brief.By)
 
 	// Done today: the decision answered, the goal met.
 	for _, it := range v.Needs {
@@ -87,6 +97,24 @@ func TestHomePage(t *testing.T) {
 	require.Equal(t, "all tests green", kinds["goal"])
 	for _, c := range v.Moving {
 		require.NotEqual(t, builder.ID, c.ChatID, "a met goal is not moving")
+	}
+
+	// The notice goes once builder runs again after it (even a run that
+	// already ended).
+	f.clock.advance(time.Second)
+	ack := w.do(map[string]any{"type": agent.CmdMessageSend, "threadId": builder.ID, "text": "carry on"})
+	require.Truef(t, ack.OK, "%s", ack.raw)
+	require.Eventually(t, func() bool {
+		runs, _ := f.mem.ListRuns(context.Background(), builder.ID)
+		for _, r := range runs {
+			if r.StartedAt > 0 {
+				return true
+			}
+		}
+		return false
+	}, 5*time.Second, 10*time.Millisecond)
+	for _, st := range f.homePage(rootPhone, "").Stuck {
+		require.NotEqual(t, builder.ID, st.ChatID, "a notice older than the chat's last run")
 	}
 
 	// Another person's Home holds none of it.
@@ -111,4 +139,28 @@ func TestHomePageFollowsMachineAccess(t *testing.T) {
 	require.Equalf(t, http.StatusOK, code, "%s", body)
 	_, body, _ = f.call(alicePhone, http.MethodGet, "/api/chat/home", nil, aliceS)
 	require.NotContains(t, string(body), "alicework")
+}
+
+// Home built, then the person's machine taken away before it is handed over:
+// it is not handed over (the guarded handoff checks every chat it names,
+// the Conductor included).
+func TestHomePageRevokedBeforeHandoff(t *testing.T) {
+	f := newChatFix(t, fixOpts{script: echoAgent(), anyDevice: true, extra: func(o *httpapi.ChatOptions) { o.WatchEvery = -1 }})
+	code, body, _ := f.call(alicePhone, "POST", "/api/threads", map[string]any{"agent": agent.KindClaude, "cwd": "/work/c", "machine": "box", "conductor": true}, "")
+	require.Equalf(t, http.StatusCreated, code, "%s", body)
+	once := false
+	httpapi.SetServeHandoff(f.chat, func(int) {
+		if !once {
+			once = true
+			c, b, _ := f.call(rootPhone, "PUT", "/api/team", map[string]any{"members": []setup.Member{
+				{Login: alice, Machines: []string{"spare"}}, {Login: bob, Machines: []string{"bobbox"}}}}, "")
+			require.Equalf(t, http.StatusOK, c, "%s", b)
+		}
+	}, nil)
+	code, body, _ = f.call(alicePhone, http.MethodGet, "/api/chat/home", nil, "")
+	httpapi.SetServeHandoff(f.chat, nil, nil)
+	require.NotEqual(t, http.StatusOK, code, "handed over after the revocation: %s", body)
+	require.NotContains(t, string(body), "conductorId")
+	v := f.homePage(alicePhone, "")
+	require.Empty(t, v.ConductorID, "a Conductor on a machine they may no longer use")
 }

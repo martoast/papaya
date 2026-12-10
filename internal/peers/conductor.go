@@ -178,8 +178,9 @@ func conductorTools() []any {
 		map[string]any{"name": "notify_person", "_meta": always,
 			"description": "Send the person a notification on their phone (it can wake them, at any hour). Use it when something needs them: an agent stuck in a way you cannot fix, a decision only they can make, a usage limit, a machine offline. One line: what is wrong and what you already tried. Never for something you fixed or that is fine.",
 			"inputSchema": obj(map[string]any{
-				"text": map[string]any{"type": "string", "description": "One line, at most 200 characters."},
-				"chat": map[string]any{"type": "string", "description": "The exact name of the agent it is about, so tapping the notification opens that chat; omit when it is about no one chat."},
+				"text":  map[string]any{"type": "string", "description": "One line, at most 200 characters."},
+				"chat":  map[string]any{"type": "string", "description": "The exact name of the agent it is about, so tapping the notification opens that chat; omit when it is about no one chat."},
+				"brief": map[string]any{"type": "boolean", "description": "true when this is the brief Papaya asked you to write: it is also shown at the top of the person's Home as your words."},
 			}, "text")},
 		map[string]any{"name": "answer_question", "_meta": always,
 			"description": "Answer, for the person, the question card an agent's chat is waiting on (the watcher's report quotes it with its options). Only when the person's standing instructions, the chat's goal or plain good sense settle it; say in your reply that you answered for them. Never for approvals.",
@@ -331,8 +332,9 @@ func (s *Server) conductorCall(ctx context.Context, me agent.Thread, name string
 		return cb.Watch(ctx, me, a.Name, a.RunID)
 	case "notify_person":
 		var a struct {
-			Text string `json:"text"`
-			Chat string `json:"chat"`
+			Text  string `json:"text"`
+			Chat  string `json:"chat"`
+			Brief bool   `json:"brief"` // recorded as its brief (the hub's activity line)
 		}
 		if err := strictArgs(raw, &a); err != nil {
 			return "", err

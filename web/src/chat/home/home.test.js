@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { cleanHome, factsLine, greeting, requestThreads, movingWords, createHomeApi } from './home.js'
+import { cleanHome, factsLine, greeting, heldThreads, liveRequests, visibleNeeds, movingWords, createHomeApi, NEEDS_SHOWN } from './home.js'
 
 test('greeting follows the local hour', () => {
   const at = (h) => new Date(2026, 11, 10, h, 0)
@@ -41,16 +41,30 @@ test('factsLine says what needs you and what is going on', () => {
   assert.equal(factsLine(h(0, 1, 0, 0)), 'Nothing needs you · 1 chat moving')
 })
 
-test('requestThreads are the chats with an approval or question card', () => {
-  const h = cleanHome({
+test('only the request cards Home renders, with that very request pending, are live', () => {
+  const needs = cleanHome({
+    needs: [
+      ...Array.from({ length: 6 }, (_, i) => ({ id: `decision:${i}`, kind: 'decision', at: 1 })),
+      { id: 'request:r7', kind: 'approval', chatId: 't7', at: 1 }, // the seventh card
+    ],
+  }).needs
+  const pending = { t7: { id: 'r7', status: 'pending' } }
+  assert.deepEqual(heldThreads(visibleNeeds(needs, false)), [], 'a card below "Show all" is not held')
+  assert.deepEqual(liveRequests(visibleNeeds(needs, false), (t) => pending[t]), [], 'nor live')
+  assert.deepEqual(liveRequests(visibleNeeds(needs, true), (t) => pending[t]), ['r7'], 'shown once all are')
+  assert.equal(NEEDS_SHOWN, 6)
+
+  const shown = cleanHome({
     needs: [
       { id: 'request:a', kind: 'approval', chatId: 't1', at: 1 },
       { id: 'request:b', kind: 'question', chatId: 't2', at: 1 },
-      { id: 'decision:1', kind: 'decision', chatId: 't3', at: 1 },
+      { id: 'request:c', kind: 'question', chatId: 't3', at: 1 },
       { id: 'asked:t4', kind: 'asked', chatId: 't4', at: 1 },
     ],
-  })
-  assert.deepEqual(requestThreads(h), ['t1', 't2'])
+  }).needs
+  const store = { t1: { id: 'a', status: 'pending' }, t2: { id: 'other', status: 'pending' }, t3: { id: 'c', status: 'answered' } }
+  assert.deepEqual(heldThreads(shown), ['t1', 't2', 't3'])
+  assert.deepEqual(liveRequests(shown, (t) => store[t]), ['a'], 'a replaced request (t2) and an answered one (t3) are not live')
 })
 
 test('movingWords', () => {

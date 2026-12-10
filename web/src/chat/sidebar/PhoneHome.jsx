@@ -23,6 +23,7 @@ import { PresenceIcon } from '../conductor/CallBar.jsx'
 import { NotifyBanner } from '../devices/NotifyBanner.jsx'
 import { WaitingShelf } from '../waiting/WaitingView.jsx'
 import { HomeView } from '../home/HomeView.jsx'
+import { setHomeFront } from '../foreground.js'
 import { openThemeSheetLazy } from '../lazyFallback.jsx'
 
 const LONG_PRESS_MS = 500
@@ -353,6 +354,8 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
 
   const [tab, setTabState] = useState(() => readTab(storage))
   const setTab = (t) => {
+    // Leaving the Home tab leaves Home's front at once.
+    if (t !== 'home') setHomeFront(null)
     setTabState(t)
     try {
       storage?.setItem(TAB_KEY, t)
@@ -511,7 +514,7 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
 
       {home ? (
         <div class="ph-pane" data-pane="home" hidden={tab !== 'home'}>
-          <HomeView kit={home.kit} openThread={home.openThread} shown={tab === 'home' && globalThis.document?.body?.dataset.view === 'home'} variant="phone" />
+          <HomeView kit={home.kit} openThread={home.openThread} shown={tab === 'home' && globalThis.document?.body?.dataset.view === 'home' && globalThis.document?.visibilityState !== 'hidden'} variant="phone" />
         </div>
       ) : null}
       <div class="ph-pane" data-pane="chats" hidden={tab !== 'chats'} onScroll={onScroll}>

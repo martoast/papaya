@@ -11,7 +11,7 @@ import { createUnread } from './sidebar/unread.js'
 import { createStore } from './store.js'
 import { createOutbox } from './composer/outbox.js'
 import { attachmentQueue } from './composer/attachmentQueue.js'
-import { isForeground, watchForeground } from './foreground.js'
+import { isForeground, homeShows, watchForeground } from './foreground.js'
 import { createDrafts } from './composer/drafts.js'
 import { createRequestsUi } from './requests/ui.js'
 import { createConnection } from './connection.js'
@@ -93,7 +93,7 @@ function attach(socket) {
       outbox,
       drafts,
       // Only the chat in front answers, with the authority it needs now (Sol).
-      requestsUi: createRequestsUi({ socket, store, isForeground, watchForeground, mayApprove: () => (socket.capabilities?.()?.approval ?? 'here') === 'here' }),
+      requestsUi: createRequestsUi({ socket, store, isForeground, homeShows, watchForeground, mayApprove: () => (socket.capabilities?.()?.approval ?? 'here') === 'here' }),
       // One reconnect owner per socket, on the page's shared policy (connection.js).
       connection: createConnection({ socket, reachability }),
     }
@@ -143,6 +143,8 @@ export function homeKit(socket) {
     session: entry.session,
     outbox: entry.outbox,
     approval: () => socket.capabilities?.()?.approval ?? 'here',
+    // A new hello (identity, policy, approval): Home loads again from nothing.
+    watchIdentity: (fn) => socket.watchCapabilities?.(fn) ?? (() => {}),
     hold: (id) => entry.hold(id),
     release: (id) => entry.release(id),
   }
