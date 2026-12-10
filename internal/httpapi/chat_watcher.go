@@ -83,6 +83,7 @@ const (
 	sigStalled  = "stalled" // has a goal, stopped short of it
 	sigClaims   = "claims"  // says its goal is done: check before it is believed
 	sigBudget   = "budget"  // ran past its goal's budget
+	sigRepeat   = "repeat"  // re-runs the same step with nothing changed
 )
 
 // The hub's disk is low below both of these (variables for tests).
@@ -115,6 +116,8 @@ type chatWatch struct {
 	seq     int64
 	seqAt   time.Time
 	offAt   time.Time // when its machine went offline; zero when online
+	// repeatAt is when its steps were last read for repeats (chat_repeat.go).
+	repeatAt time.Time
 	// endChecked is the seq whose ending (question, promise) was read.
 	endChecked int64
 	// episode and last are, per signal kind, when the episode reported
@@ -178,6 +181,11 @@ func (c *Chat) watchPass(ctx context.Context, s *Server) {
 				if full := c.pendingFull(ctx, sg.ChatID); full != "" {
 					sigs[i].Detail = full
 				}
+			}
+		}
+		for _, ch := range snap.Chats {
+			if sg, ok := c.repeatSignal(ctx, ch, now); ok {
+				sigs = append(sigs, sg)
 			}
 		}
 		if sg, ok := c.diskSignal(s, owner, now); ok {
@@ -686,6 +694,8 @@ func watchReport(sigs []watchSignal, now time.Time, loc *time.Location) string {
 		"An agent that says it is finished: check every done criterion yourself (read_agent, or ask it for the proof) before believing it; " +
 		"unmet, send it back with exactly what is missing; all met, set_goal state met with that rev and the evidence as note, and tell the person in one line. " +
 		"Over budget: tell the person in one line how far it got and what is left, and keep it going unless it is stuck. " +
+		"Busy is not progressing: an agent re-running what already passed, or spending its time on what its goal does not need, is drifting. " +
+		"Ask it what new thing the next run will teach or deliver, and steer it to the next step the goal needs instead of repeating a success. " +
 		"(2) An agent stuck, or stopped short of its goal: send_message the concrete next step toward the goal, or interrupt_agent and then send_message to restart it; if its goal looks met, check the done criteria and mark it met (set_goal state met, rev, note = the evidence), then tell the person in one line. " +
 		"A promise to report back with nothing running: tell it to set up a real watcher or do the check now. " +
 		"(3) Only the person can decide (an approval, a choice your rules do not cover, money, anything outward such as emails or deploys someone else owns, a usage limit, a machine offline): " +
@@ -740,9 +750,15 @@ func (c *Chat) maybeReview(ctx context.Context, s *Server, owner string, snap co
 		if a := oneLine(ch.LastAnswer, 200); a != "" {
 			fmt.Fprintf(&sb, "; last said: %s", a)
 		}
+		if ws, ok := c.recentWork(ctx, ch.ID); ok {
+			if w := ws.words(); w != "" {
+				fmt.Fprintf(&sb, "\n  Recent work: %s", w)
+			}
+		}
 		sb.WriteString("\n")
 	}
-	sb.WriteString("If one drifted (busy on something its goal does not need, looping on the same failure, waiting for nothing), read_agent it and steer it back with send_message. " +
+	sb.WriteString("Busy is not progressing: compare each chat's recent work with its goal. " +
+		"If one drifted (re-running what already passed with nothing changed, busy on something its goal does not need, looping on the same failure, waiting for nothing), read_agent it and steer it back with send_message to the next step its goal needs. " +
 		"If a goal looks met, check its done criteria, then set_goal state met with its rev and the evidence as note, and tell the person in one line with notify_person. Otherwise do nothing; do not reply to this report.")
 	if err := c.wakeConductor(ctx, s, owner, condID, sb.String(), agent.SendQueue); err != nil {
 		log.Printf("chat: watcher: review not delivered: %v", err)
@@ -773,6 +789,8 @@ func signalWords(sg watchSignal) string {
 		return "stopped short of its goal and has been idle " + d
 	case sigClaims:
 		return "says it is finished (check the done criteria before believing it)"
+	case sigRepeat:
+		return "keeps re-running the same thing with nothing changed in between"
 	case sigBudget:
 		return "ran " + d + " past its goal's budget"
 	}

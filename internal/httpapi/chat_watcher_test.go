@@ -2,6 +2,8 @@ package httpapi_test
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -9,6 +11,7 @@ import (
 
 	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/httpapi"
+	"github.com/martoast/papaya/internal/store"
 	"github.com/stretchr/testify/require"
 )
 
@@ -97,4 +100,29 @@ func TestWatcherWarnsOfALowDisk(t *testing.T) {
 	got := p.all()
 	require.Len(t, got, 1, "%v", got)
 	require.Contains(t, got[0], "The Papaya hub is nearly out of disk space")
+}
+
+// A working chat that re-runs the same command with no file change in
+// between is reported once; a file change makes a new run legitimate.
+func TestWatcherCatchesRepeatedWork(t *testing.T) {
+	var p pushLog
+	f := newChatFix(t, fixOpts{anyDevice: true, extra: func(o *httpapi.ChatOptions) { o.WatchEvery = -1; o.PushHook = p.push }})
+	th := f.createThread(rootPhone, "", map[string]string{"machine": "box", "name": "colibri", "cwd": "/work/colibri"})
+	zero := 0
+	running := string(agent.ThreadRunning)
+	run := "r-busy"
+	var items []agent.Item
+	for i := 0; i < 4; i++ {
+		payload, _ := json.Marshal(agent.Command{Input: "node run.mjs --task 89", ExitCode: &zero})
+		items = append(items, agent.Item{ID: fmt.Sprintf("%s/cmd%d", th.ID, i), ThreadID: th.ID, RunID: run, Pos: int64(1000 + i),
+			Type: agent.ItemCommand, Status: agent.ItemCompleted, Payload: payload})
+	}
+	_, err := f.mem.CommitBatch(context.Background(), th.ID, store.Batch{Items: items,
+		ThreadPatch: &store.ThreadPatch{Status: &running, ActiveRunID: &run}})
+	require.NoError(t, err)
+	httpapi.WatchPass(f.chat)
+	httpapi.WatchPass(f.chat)
+	got := p.all()
+	require.Len(t, got, 1, "%v", got)
+	require.Contains(t, got[0], "colibri keeps re-running the same thing")
 }
