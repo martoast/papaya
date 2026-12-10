@@ -44,6 +44,12 @@ type ConductorBackend interface {
 	ListReminders(ctx context.Context, me agent.Thread) (string, error)
 	// CancelReminder cancels reminder id.
 	CancelReminder(ctx context.Context, me agent.Thread, id int64) (string, error)
+	// AskAlex puts a decision to the person, with options, in their queue.
+	AskAlex(ctx context.Context, me agent.Thread, title, context string, options []string, chat string) (string, error)
+	// ListDecisions lists the decisions waiting on the person.
+	ListDecisions(ctx context.Context, me agent.Thread) (string, error)
+	// ResolveDecision removes decision id from the person's queue.
+	ResolveDecision(ctx context.Context, me agent.Thread, id int64) (string, error)
 	// RelayApproval sends text to an agent with the person's own words from
 	// the Conductor's current turn, which they started, as Papaya's
 	// verified header (only for a turn the person started, no agent joined).
@@ -87,7 +93,8 @@ func (s *Server) viewShared(ctx context.Context, me agent.Thread, raw json.RawMe
 
 var conductorToolNames = map[string]bool{"overview": true, "ledger_get": true, "ledger_set": true, "watch_agent": true, "notify_person": true,
 	"answer_question": true, "set_goal": true, "note_agent": true,
-	"remind_me": true, "list_reminders": true, "cancel_reminder": true, "view_shared": true, "relay_approval": true}
+	"remind_me": true, "list_reminders": true, "cancel_reminder": true, "view_shared": true, "relay_approval": true,
+	"ask_alex": true, "list_decisions": true, "resolve_decision": true}
 
 // conductorInstructions are added to the server's instructions for a
 // conductor thread.
@@ -115,7 +122,7 @@ const conductorInstructions = " You are the person's Conductor: the one chat tha
 	"Never tell an agent to hold or wait for the person on something you can decide. Only approvals, money, anything outward and anything that cannot be undone are theirs; " +
 	"then ping them, and tell the agent to carry on with everything else toward its goal meanwhile. " +
 	"Unstick agents: a concrete next step with send_message, or interrupt_agent and restart them on their goal; steer back any that drifted. " +
-	"Ping the person with notify_person, at any hour, only when they alone can fix or decide it, in one line: what is wrong and what you already tried; never for what you fixed or what is fine. " +
+	"Put what only the person can decide in their waiting list with ask_alex (with options), and keep that list current; ping the person with notify_person, at any hour, only when they alone can fix or decide it, in one line: what is wrong and what you already tried; never for what you fixed or what is fine. " +
 	"Every working chat should have a goal with done criteria: set it with set_goal when the person says what a chat is for (\"Colibri: suite 100% on omarchy2\", done when \"58/58 pass in one run\"), or work it out from the chat when the watcher reports one without. " +
 	"When an agent says it is finished, check every done criterion yourself (read_agent, or ask it for the proof: the numbers, the test output, the link) before you tell the person; if one is unmet, send it back with exactly what is missing; if all are met, set_goal state met with the evidence as note, then tell the person in one line. " +
 	"Busy is not progressing: an agent re-running tests or tasks that already passed, with nothing changed in between, or spending its time on what its goal does not need, is drifting; ask what new thing each run will teach or deliver, and steer it to the next step the goal needs. " +
@@ -187,6 +194,20 @@ func conductorTools() []any {
 				"at":         map[string]any{"type": "string", "description": "\"HH:MM\" in the person's time (the next one to come), or a full date such as 2026-12-10T12:45:00-08:00."},
 				"text":       map[string]any{"type": "string", "description": "What to do then, in words that stand on their own; at most 500 characters."},
 			}, "text")},
+		map[string]any{"name": "ask_alex", "_meta": always,
+			"description": "Put a decision to the person in their waiting list (one place where they clear everything that waits on them), with the options you offer. Their answer comes back to you as their own message (so you can pass it on verified with relay_approval). Use it for anything only they can decide, instead of a long message; keep it current with resolve_decision.",
+			"inputSchema": obj(map[string]any{
+				"title":   map[string]any{"type": "string", "description": "The decision in a few words (\"Deploy goals to main?\")."},
+				"context": map[string]any{"type": "string", "description": "What they need to decide it, at most 2000 characters."},
+				"options": strs,
+				"chat":    map[string]any{"type": "string", "description": "The agent it is about, if any (its exact name)."},
+			}, "title")},
+		map[string]any{"name": "list_decisions", "_meta": always, "annotations": ro,
+			"description": "The decisions you put to the person that are still waiting, with their ids.",
+			"inputSchema": obj(map[string]any{})},
+		map[string]any{"name": "resolve_decision", "_meta": always,
+			"description": "Remove a decision from the person's waiting list when it is no longer needed (settled another way).",
+			"inputSchema": obj(map[string]any{"id": map[string]any{"type": "integer"}}, "id")},
 		map[string]any{"name": "relay_approval", "_meta": always,
 			"description": "Pass on the person's go or instruction from THIS turn, verified: Papaya attaches what they said to you in this turn, word for word, as a header the receiving chat can trust (it counts there as their own approval, for exactly what they said). Only in a turn the person started (typed or spoken) and no agent's message joined; never for your own decisions. To a terminal tab it goes as a plain relay, marked unverified.",
 			"inputSchema": obj(map[string]any{
@@ -292,6 +313,31 @@ func (s *Server) conductorCall(ctx context.Context, me agent.Thread, name string
 			e = agent.GoalEdit{Clear: true, Rev: a.Rev} // an empty goal clears it
 		}
 		return cb.SetGoal(ctx, me, a.Name, e)
+	case "ask_alex":
+		var a struct {
+			Title   string   `json:"title"`
+			Context string   `json:"context"`
+			Options []string `json:"options"`
+			Chat    string   `json:"chat"`
+		}
+		if err := strictArgs(raw, &a); err != nil {
+			return "", err
+		}
+		return cb.AskAlex(ctx, me, a.Title, a.Context, a.Options, a.Chat)
+	case "list_decisions":
+		var a struct{}
+		if err := strictArgs(raw, &a); err != nil {
+			return "", err
+		}
+		return cb.ListDecisions(ctx, me)
+	case "resolve_decision":
+		var a struct {
+			ID int64 `json:"id"`
+		}
+		if err := strictArgs(raw, &a); err != nil {
+			return "", err
+		}
+		return cb.ResolveDecision(ctx, me, a.ID)
 	case "relay_approval":
 		var a struct {
 			To   string `json:"to"`

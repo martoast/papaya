@@ -1005,6 +1005,10 @@ func (s *Server) chatRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/chat/push/test", s.chatBrowserOnly(s.testPush))
 	// The Conductor's activity feed: any person on chat, their own lines.
 	mux.HandleFunc("GET /api/chat/conductor/activity", s.getConductorActivity)
+	// The waiting-on-you queue (chat_waiting.go): the caller's own.
+	mux.HandleFunc("GET /api/chat/waiting", s.getWaiting)
+	mux.HandleFunc("POST /api/chat/waiting/{id}/answer", s.chatBrowserOnly(s.answerWaiting))
+	mux.HandleFunc("POST /api/chat/waiting/{id}/dismiss", s.chatBrowserOnly(s.dismissWaiting))
 	mux.HandleFunc("DELETE /api/chat/session", s.chatBrowserOnly(s.endSession))
 	mux.HandleFunc("GET /api/chat/machines", s.chatAdminOnly(s.getChatMachines))
 	mux.HandleFunc("PUT /api/chat/machines", s.chatAdminOnly(s.chatBrowserOnly(s.putChatMachines)))

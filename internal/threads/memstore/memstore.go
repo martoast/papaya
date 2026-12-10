@@ -35,6 +35,9 @@ type Store struct {
 	timers  []store.ConductorTimer
 	timerID int64
 
+	decisions  []store.Decision
+	decisionID int64
+
 	threads  map[string]agent.Thread
 	ledgers  map[string]ledger
 	runs     map[string]agent.Run
@@ -1641,6 +1644,55 @@ func (s *Store) CancelConductorTimer(_ context.Context, owner string, id int64) 
 	for i, t := range s.timers {
 		if t.ID == id && t.Owner == owner && t.DeliveredAt == 0 {
 			s.timers = slices.Delete(s.timers, i, i+1)
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// AddDecision implements store.Store.
+func (s *Store) AddDecision(_ context.Context, d store.Decision) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.decisionID++
+	d.ID = s.decisionID
+	d.Options = append([]string(nil), d.Options...)
+	s.decisions = append(s.decisions, d)
+	return d.ID, nil
+}
+
+// ListOpenDecisions implements store.Store.
+func (s *Store) ListOpenDecisions(_ context.Context, owner string) ([]store.Decision, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []store.Decision
+	for i := len(s.decisions) - 1; i >= 0; i-- {
+		if d := s.decisions[i]; d.Owner == owner && d.ClosedAt == 0 {
+			out = append(out, d)
+		}
+	}
+	return out, nil
+}
+
+// GetDecision implements store.Store.
+func (s *Store) GetDecision(_ context.Context, id int64) (store.Decision, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, d := range s.decisions {
+		if d.ID == id {
+			return d, nil
+		}
+	}
+	return store.Decision{}, store.ErrNotFound
+}
+
+// CloseDecision implements store.Store.
+func (s *Store) CloseDecision(_ context.Context, owner string, id int64, answer string, at int64) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, d := range s.decisions {
+		if d.ID == id && d.Owner == owner && d.ClosedAt == 0 {
+			s.decisions[i].ClosedAt, s.decisions[i].Answer = at, answer
 			return true, nil
 		}
 	}

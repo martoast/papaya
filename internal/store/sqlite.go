@@ -797,6 +797,18 @@ CREATE TABLE IF NOT EXISTS conductor_briefs (
 	owner TEXT PRIMARY KEY,
 	at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS conductor_decisions (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	owner TEXT NOT NULL,
+	title TEXT NOT NULL,
+	context TEXT NOT NULL DEFAULT '',
+	options TEXT NOT NULL DEFAULT '[]',
+	chat_id TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL,
+	closed_at INTEGER NOT NULL DEFAULT 0,
+	answer TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_conductor_decisions_open ON conductor_decisions(owner, closed_at);
 CREATE TABLE IF NOT EXISTS conductor_timers (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	owner TEXT NOT NULL,
@@ -3180,6 +3192,75 @@ func (s *SQLite) CancelConductorTimer(ctx context.Context, owner string, id int6
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	res, err := s.writer.ExecContext(ctx, `DELETE FROM conductor_timers WHERE id = ? AND owner = ? AND delivered_at = 0`, id, owner)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+// AddDecision implements Store.
+func (s *SQLite) AddDecision(ctx context.Context, d Decision) (int64, error) {
+	opts, err := json.Marshal(d.Options)
+	if err != nil {
+		return 0, err
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	res, err := s.writer.ExecContext(ctx, `INSERT INTO conductor_decisions (owner, title, context, options, chat_id, created_at)
+		VALUES (?, ?, ?, ?, ?, ?)`, d.Owner, d.Title, d.Context, string(opts), d.ChatID, d.CreatedAt)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+func scanDecision(r rowScanner) (Decision, error) {
+	var d Decision
+	var opts string
+	if err := r.Scan(&d.ID, &d.Owner, &d.Title, &d.Context, &opts, &d.ChatID, &d.CreatedAt, &d.ClosedAt, &d.Answer); err != nil {
+		return Decision{}, err
+	}
+	_ = json.Unmarshal([]byte(opts), &d.Options)
+	return d, nil
+}
+
+const decisionCols = `id, owner, title, context, options, chat_id, created_at, closed_at, answer`
+
+// ListOpenDecisions implements Store.
+func (s *SQLite) ListOpenDecisions(ctx context.Context, owner string) ([]Decision, error) {
+	rows, err := s.reader.QueryContext(ctx, `SELECT `+decisionCols+` FROM conductor_decisions
+		WHERE owner = ? AND closed_at = 0 ORDER BY id DESC`, owner)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Decision
+	for rows.Next() {
+		d, err := scanDecision(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// GetDecision implements Store.
+func (s *SQLite) GetDecision(ctx context.Context, id int64) (Decision, error) {
+	d, err := scanDecision(s.reader.QueryRowContext(ctx, `SELECT `+decisionCols+` FROM conductor_decisions WHERE id = ?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Decision{}, ErrNotFound
+	}
+	return d, err
+}
+
+// CloseDecision implements Store.
+func (s *SQLite) CloseDecision(ctx context.Context, owner string, id int64, answer string, at int64) (bool, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	res, err := s.writer.ExecContext(ctx, `UPDATE conductor_decisions SET closed_at = ?, answer = ?
+		WHERE id = ? AND owner = ? AND closed_at = 0`, at, answer, id, owner)
 	if err != nil {
 		return false, err
 	}

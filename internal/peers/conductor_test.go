@@ -32,6 +32,18 @@ func (f *fakeConductor) Watch(_ context.Context, _ agent.Thread, name, runID str
 	return "watching", nil
 }
 
+func (f *fakeConductor) AskAlex(_ context.Context, _ agent.Thread, title, _ string, _ []string, _ string) (string, error) {
+	return "asked: " + title, nil
+}
+
+func (f *fakeConductor) ListDecisions(context.Context, agent.Thread) (string, error) {
+	return "none", nil
+}
+
+func (f *fakeConductor) ResolveDecision(_ context.Context, _ agent.Thread, id int64) (string, error) {
+	return "resolved", nil
+}
+
 func (f *fakeConductor) RelayApproval(_ context.Context, _ agent.Thread, to, text string) (Delivery, error) {
 	return Delivery{To: to, Kind: "chat", Delivery: "started"}, nil
 }

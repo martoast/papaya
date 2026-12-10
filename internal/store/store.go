@@ -518,6 +518,19 @@ type Store interface {
 	// PutBriefAt records when owner's morning brief went out.
 	PutBriefAt(ctx context.Context, owner string, at int64) error
 
+	// --- Decisions the Conductor put to its person (ask_alex) ---
+	// AddDecision stores d with the next id (returned).
+	AddDecision(ctx context.Context, d Decision) (int64, error)
+	// ListOpenDecisions is owner's decisions neither answered nor
+	// dismissed, newest first.
+	ListOpenDecisions(ctx context.Context, owner string) ([]Decision, error)
+	// GetDecision is decision id (ErrNotFound when there is none).
+	GetDecision(ctx context.Context, id int64) (Decision, error)
+	// CloseDecision answers (answer != "") or dismisses (answer == "")
+	// owner's open decision id at at; false when it is not open or not
+	// theirs.
+	CloseDecision(ctx context.Context, owner string, id int64, answer string, at int64) (bool, error)
+
 	// --- The Conductor's timers (remind_me) ---
 	// AddConductorTimer stores t with the next id (returned).
 	AddConductorTimer(ctx context.Context, t ConductorTimer) (int64, error)
@@ -582,4 +595,19 @@ type ConductorTimer struct {
 	FiredAt   int64 // when it was last claimed for delivery; 0 never
 	// DeliveredAt is when it was delivered; 0 until then (it stays due).
 	DeliveredAt int64
+}
+
+// Decision is something the Conductor put to its person (ask_alex), with
+// the options it offers; their answer goes back to the Conductor as their
+// own message.
+type Decision struct {
+	ID        int64
+	Owner     string
+	Title     string
+	Context   string
+	Options   []string
+	ChatID    string // the chat it is about, if any
+	CreatedAt int64
+	ClosedAt  int64  // answered or dismissed; 0 while open
+	Answer    string // "" when dismissed
 }
