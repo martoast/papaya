@@ -380,8 +380,6 @@ func TestUrgentMessagesSendOneStopPerRun(t *testing.T) {
 	h.m = h.newManager()
 	var got []string
 	interrupts := 0
-	h.r.mu.Lock()
-	h.r.mu.Unlock()
 	th := h.create(interruptibleAgentHeld(false, true, &got, &interrupts))
 	auto := agent.ModeAuto
 	h.mustDo(alice, agent.ClientCommand{Type: agent.CmdThreadSet, ThreadID: th.ID, PermMode: &auto})

@@ -66,7 +66,6 @@ type session struct {
 	byID     map[string]*agent.Request       // stored request id -> request
 	reqItem  map[string]*agent.Item          // agent request id -> approval/question/plan item
 	pending  map[string]string               // our control request id -> subtype
-	bg       map[string]bool                 // background task ids still running
 	roster   map[string]agent.BackgroundTask // what runs in the background: one source for the display, idleness and watches
 	reqInput map[string]canUseTool           // agent request id -> what it asked, for the answer
 }
