@@ -199,8 +199,16 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
     // come back while the home is in front.
     const stack = document.getElementById('stack')
     if (stack) {
-      if (homeOver && stack.contains(document.activeElement)) document.activeElement.blur()
-      stack.inert = homeOver
+      // The pages under Home are inert; Home itself (inside the stack on a
+      // desktop) is not.
+      const phoneHome = !!nav && !!phone?.matches && document.body.dataset.view === 'home'
+      for (const el of stack.children) {
+        const under = el !== homeHost && homeOver
+        if (under && el.contains(document.activeElement)) document.activeElement.blur()
+        // A page not in front stays inert as it set itself (tab.js).
+        el.inert = under || el.dataset.active === 'false'
+      }
+      stack.inert = phoneHome
     }
   }
   phone?.addEventListener?.('change', syncForeground)
@@ -352,11 +360,12 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
   function renderHome() {
     if (!nav) return
     if (!homeHost) {
+      // Inside the stack, over its pages: it sits beside the sidebar as they do.
       const stack = document.getElementById('stack')
-      if (!stack?.parentElement) return
+      if (!stack) return
       homeHost = document.createElement('div')
       homeHost.className = 'home-host'
-      stack.parentElement.appendChild(homeHost)
+      stack.appendChild(homeHost)
     }
     homeHost.hidden = !homeOn
     document.body.dataset.home = homeOn ? 'on' : ''

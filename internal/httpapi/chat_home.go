@@ -22,11 +22,13 @@ import (
 
 // Limits of the page.
 const (
-	homeMoving   = 12
-	homeStuck    = 8
-	homeDone     = 12
-	homeStuckFor = 6 * time.Hour  // how long a watcher notice stays on the page
-	homeBriefFor = 20 * time.Hour // how old the Conductor's brief may be
+	homeMoving       = 12
+	homeStuck        = 8
+	homeDone         = 12
+	homeStuckFor     = 6 * time.Hour  // how long a watcher notice stays on the page
+	homeBriefFor     = 20 * time.Hour // how old the Conductor's brief may be
+	homeAskedFor     = 72 * time.Hour // how old a plain-text ask may be
+	homeAttentionFor = 24 * time.Hour // how long a chat's own condition counts as stuck
 )
 
 // HomeView is GET /api/chat/home.
@@ -110,6 +112,16 @@ func (s *Server) homeFor(ctx context.Context, login string) (HomeView, map[strin
 	if err != nil {
 		return v, nil, err
 	}
+	// A plain-text ask an agent left days ago is old news here (it stays in
+	// the waiting list); what holds an agent now always shows.
+	kept := needs[:0]
+	for _, it := range needs {
+		if it.Kind == "asked" && it.At < now.Add(-homeAskedFor).UnixMilli() {
+			continue
+		}
+		kept = append(kept, it)
+	}
+	needs = kept
 	rankNeeds(needs)
 	if needs != nil {
 		v.Needs = needs
@@ -168,8 +180,8 @@ func (s *Server) homeFor(ctx context.Context, login string) (HomeView, map[strin
 	// again since (a run started after the notice) or the person must act on
 	// its row now (a condition on the thread itself).
 	for _, t := range cs {
-		if t.Conductor || t.ArchivedAt != 0 || t.DeletingAt != 0 || t.Attention.Kind == "" {
-			continue
+		if t.Conductor || t.ArchivedAt != 0 || t.SettledAt != 0 || t.DeletingAt != 0 || t.Attention.Kind == "" || t.UpdatedAt < now.Add(-homeAttentionFor).UnixMilli() {
+			continue // a condition on a chat nobody touched for a day is not today's
 		}
 		v.Stuck = append(v.Stuck, HomeStuck{ChatID: t.ID, Name: peers.ThreadName(t), What: t.Attention.Text, At: t.UpdatedAt})
 		named[t.ID] = true
@@ -181,7 +193,7 @@ func (s *Server) homeFor(ctx context.Context, login string) (HomeView, map[strin
 			seen[st.ChatID] = true
 		}
 		doing := map[string]store.ConductorActivity{} // the newest "acted" per chat
-		for _, l := range lines {                      // newest first
+		for _, l := range lines {                     // newest first
 			switch {
 			case l.Kind == activityActed && l.ChatID != "":
 				if _, ok := doing[l.ChatID]; !ok {
