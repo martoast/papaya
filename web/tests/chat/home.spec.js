@@ -89,24 +89,42 @@ test.describe('desktop', () => {
     expect(responses(hub)).toHaveLength(0)
   })
 
-  test('a chat the shell drops leaves Home at once, before any reload', async ({ page }) => {
+  test('a chat the shell drops leaves Home at once and stays gone: through a stale reload, and after hiding and reopening Home', async ({ page }) => {
     const hub = await start(page)
     await expect(home(page).getByText('Which columns should the export include?')).toBeVisible()
-    hub.home = homeWith('q_1') // a reload would bring it back: the drop must not wait for one
+    hub.home = homeWith('q_1') // every reload still lists it (stale): the drop must hold anyway
+    const before = hub.homeLoads
     hub.dropFromShell('t_a')
     await expect(home(page).getByText(/Which columns/)).toHaveCount(0, { timeout: 1500 })
+    await expect.poll(() => hub.homeLoads).toBeGreaterThan(before) // the stale reload came back
+    await page.waitForTimeout(300)
+    await expect(home(page).getByText(/Which columns/)).toHaveCount(0)
+    await page.locator('#side .nav-card', { hasText: 'Beta' }).click()
+    await expect(page.locator('.home-host')).toBeHidden()
+    await page.getByRole('button', { name: 'Home', exact: true }).click()
+    await expect(page.locator('.home-host')).toBeVisible()
+    await expect(home(page).getByText(/Which columns/)).toHaveCount(0)
   })
 
-  test('a message to the Conductor whose outcome is unknown is not sent twice', async ({ page }) => {
+  test('a message to the Conductor whose outcome is unknown is not sent again, even from another Home', async ({ page }) => {
     const hub = await start(page)
     hub.silentSends.add('t_c')
     const box = home(page).getByRole('textbox', { name: 'Ask the Conductor' })
     await box.fill('What is Beta doing?')
     await box.press('Enter')
-    await expect(home(page).locator('.home-ask-sent')).toBeVisible()
-    await box.press('Enter').catch(() => {})
-    await page.waitForTimeout(500)
+    // The real unknown state: no ack within the socket's timeout.
+    await expect(home(page).locator('.home-ask-sent[data-state="unsure"]')).toBeVisible({ timeout: 20_000 })
+    await expect(box).toBeDisabled()
     await expect(home(page).getByRole('button', { name: 'Send' })).toBeDisabled()
+    // Another Home (the phone's, a new instance): still blocked.
+    await page.setViewportSize({ width: 390, height: 844 })
+    const phoneHome = page.locator('.ph-pane[data-pane="chats"] section.home')
+    await expect(phoneHome).toBeVisible()
+    await expect(phoneHome.locator('.home-ask-sent[data-state="unsure"]')).toBeVisible()
+    const phoneBox = phoneHome.getByRole('textbox', { name: 'Ask the Conductor' })
+    await expect(phoneBox).toBeDisabled()
+    await phoneBox.press('Enter').catch(() => {})
+    await page.waitForTimeout(300)
     expect(hub.commands.filter((c) => c.type === 'message.send' && c.threadId === 't_c')).toHaveLength(1)
   })
 })

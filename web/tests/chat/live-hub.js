@@ -34,6 +34,7 @@ export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.nam
   hub.home = home
   hub.homeLoads = 0
   hub.silentSends = new Set() // thread ids whose message.send is never acked
+  hub.silenced = new Set() // the client ids of those sends
   await page.route('**/api/chat/home', (route) => {
     hub.homeLoads++
     return json(route, 200, hub.home ?? { at: Date.now(), conductorId: '', brief: null, needs: [], moving: [], stuck: [], done: [] })
@@ -325,8 +326,16 @@ export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.nam
         return
       }
       hub.commands.push(cmd)
+      // What became of a silenced send: the hub has no receipt for it.
+      if (cmd.type === 'command.status' && hub.silenced.has(cmd.clientId)) {
+        ws.send(JSON.stringify({ type: 'command.status', clientId: cmd.clientId, state: 'none' }))
+        return
+      }
       if (cmd.type === 'message.send') {
-        if (hub.silentSends.has(cmd.threadId)) return // never acked: its outcome stays unknown
+        if (hub.silentSends.has(cmd.threadId)) {
+          hub.silenced.add(cmd.clientId) // never acked: its outcome stays unknown
+          return
+        }
         // A test can queue refusals: {code, error, attachments?}, one per send.
         const no = hub.sendRefusals?.shift()
         if (no) {

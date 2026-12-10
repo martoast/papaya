@@ -31,8 +31,16 @@ export const HOME_REFRESH_MS = 20_000
  * Conductor's events, on coming back to the page, and every HOME_REFRESH_MS
  * while shown.
  */
+/** The ids the shell lists now, or null while it is not ready. */
+function shellIds(kit) {
+  const shell = kit?.store.selectShell?.()
+  if (!shell || shell.seq === null) return null
+  return new Set(shell.threads.map((t) => t.id))
+}
+
 function useHome(api, shown, kit, win = globalThis) {
   const [home, setHome] = useState(null)
+  const [, setShellSeq] = useState(0)
   const [error, setError] = useState('')
   const asked = useRef(0)
   const reload = useRef(null)
@@ -69,18 +77,19 @@ function useHome(api, shown, kit, win = globalThis) {
     // The shell dropped a chat Home names (deleted, or its machine taken
     // away: a grant change wakes the shell): it goes from Home at once,
     // out of front now, and Home loads again.
+    let listed = shellIds(kit)
     const offShell = kit?.store.subscribeShell?.(() => {
-      const shell = kit.store.selectShell()
-      if (shell.seq === null) return
-      const ids = new Set(shell.threads.map((t) => t.id))
-      setHome((h) => {
-        const next = pruneHome(h, (id) => ids.has(id))
-        if (next !== h) {
-          setHomeFront(null)
-          queueMicrotask(load)
-        }
-        return next
-      })
+      const now = shellIds(kit)
+      const dropped = listed && now && [...listed].some((id) => !now.has(id))
+      listed = now
+      setShellSeq((n) => n + 1) // re-render: what is shown is pruned by the shell now
+      if (dropped) {
+        // A chat went: out of front now; any answer already on its way is
+        // stale (asked moves on) and Home loads again.
+        setHomeFront(null)
+        asked.current++
+        queueMicrotask(load)
+      }
     })
     const offIdentity = kit?.watchIdentity?.(() => {
       setHomeFront(null)
@@ -97,7 +106,13 @@ function useHome(api, shown, kit, win = globalThis) {
       win.document?.removeEventListener?.('visibilitychange', onVisible)
     }
   }, [api, shown, kit])
-  return { home, error, reload: () => reload.current() }
+  // Every payload, fresh or kept, is shown only as the shell allows now: a
+  // late answer, or one kept while Home was hidden, cannot bring back a chat
+  // the shell dropped (Sol on home-d8c0113, 1). Before the shell is ready
+  // nothing on Home answers (ready: false).
+  const ids = shellIds(kit)
+  const view = kit && ids ? pruneHome(home, (id) => ids.has(id)) : home
+  return { home: view, ready: !kit || !!ids, error, reload: () => reload.current() }
 }
 
 /** Keeps the chats of the request cards Home renders loaded while it is shown. */
@@ -178,43 +193,60 @@ function AskedNeed({ item, now, openThread }) {
   )
 }
 
-/** The box at the foot: a message to the Conductor, sent like one typed in its chat (the outbox), its state as the outbox has it. */
+/**
+ * The unresolved message to the Conductor in the page's shared outbox, if
+ * any (sending, or its outcome unknown): Home sends nothing more while there
+ * is one, whichever Home (or the Conductor's chat) sent it (Sol on
+ * home-d8c0113, 2).
+ */
+function unresolvedTo(kit, conductorId) {
+  if (!kit || !conductorId) return null
+  const list = kit.outbox.list(conductorId) ?? []
+  return [...list].reverse().find((e) => e.status !== 'sent') ?? null
+}
+
+/** The box at the foot: a message to the Conductor, sent like one typed in its chat (the shared outbox), its state as the outbox has it. */
 function AskConductor({ kit, conductorId, openThread }) {
   const [text, setText] = useState('')
-  const [sending, setSending] = useState(null) // the outbox entry's clientId
-  const [state, setState] = useState('') // '' | sending | sent | unsure | failed
+  const [mine, setMine] = useState(null) // clientId this box sent, for "Sent"
+  const [note, setNote] = useState('') // '' | sent | failed
+  const [, bump] = useState(0)
   useEffect(() => {
-    if (!kit || !sending || !conductorId) return undefined
-    const look = () => {
-      const e = kit.outbox.list(conductorId).find((x) => x.clientId === sending)
-      if (!e) {
-        setState((s) => (s === 'sent' ? s : 'failed')) // refused: the words stay in the box
-        setSending(null)
-      } else if (e.status === 'sent') {
-        setState('sent')
-        setText('')
-        setSending(null)
-      } else setState(e.status === 'sending' ? 'sending' : 'unsure')
+    if (!kit || !conductorId) return undefined
+    return kit.outbox.subscribe(conductorId, () => bump((n) => n + 1))
+  }, [kit, conductorId])
+  const open = unresolvedTo(kit, conductorId)
+  // What became of this box's own send: sent clears the words; gone (refused) keeps them.
+  useEffect(() => {
+    if (!kit || !mine || !conductorId) return
+    const e = (kit.outbox.list(conductorId) ?? []).find((x) => x.clientId === mine)
+    if (e?.status === 'sent') {
+      setNote('sent')
+      setText('')
+      setMine(null)
+    } else if (!e) {
+      setNote('failed')
+      setMine(null)
     }
-    look()
-    return kit.outbox.subscribe(conductorId, look)
-  }, [kit, sending, conductorId])
+  })
   if (!kit || !conductorId) return null
+  const state = open ? (open.status === 'sending' ? 'sending' : 'unsure') : note
   const send = (e) => {
     e.preventDefault()
     const t = text.trim()
-    if (!askMaySend(state, t)) return
+    if (!askMaySend(state, t) || unresolvedTo(kit, conductorId)) return
     const entry = kit.outbox.send(conductorId, t)
     if (!entry) {
-      setState('failed')
+      setNote('failed')
       return
     }
-    setState('sending')
-    setSending(entry.clientId)
+    setNote('')
+    setMine(entry.clientId)
   }
   // Unsure: the outbox is finding out (its receipt); it may have arrived, so
   // nothing is sent again from here: the Conductor's chat offers what to do.
   const words = { sending: 'Sending…', unsure: 'Not sure it arrived. Open the Conductor to see, and send again from there if it did not', failed: 'Not sent. Your words are still here.', sent: 'Sent. Open the Conductor' }[state]
+  const blocked = state === 'sending' || state === 'unsure'
   return (
     <form class="home-ask" onSubmit={send}>
       <input
@@ -223,8 +255,8 @@ function AskConductor({ kit, conductorId, openThread }) {
         placeholder="Ask the Conductor anything…"
         aria-label="Ask the Conductor"
         value={text}
-        disabled={state === 'sending' || state === 'unsure'}
-        onInput={(e) => (setText(e.currentTarget.value), state !== 'sending' && state !== 'unsure' && setState(''))}
+        disabled={blocked}
+        onInput={(e) => (setText(e.currentTarget.value), setNote(''))}
       />
       <button type="submit" class="lg-pill-btn lg-pill-primary" disabled={!askMaySend(state, text)}>
         Send
@@ -242,7 +274,7 @@ function AskConductor({ kit, conductorId, openThread }) {
  * @param {{kit?: object|null, openThread?: ((id: string) => void)|null, shown?: boolean, variant?: 'page'|'phone', api?: object, now?: number}} p
  */
 export function HomeView({ kit = null, openThread = null, shown = true, variant = 'page', api = defaultApi, now = Date.now() }) {
-  const { home, error, reload } = useHome(api, shown, kit)
+  const { home, ready, error, reload } = useHome(api, shown, kit)
   const [showAll, setShowAll] = useState(false)
   const [dropped, setDropped] = useState(() => new Set())
   const needs = home ? home.needs.filter((it) => !dropped.has(it.id)) : []
@@ -256,7 +288,7 @@ export function HomeView({ kit = null, openThread = null, shown = true, variant 
     const offs = threads.map((id) => kit.store.subscribe(id, () => bump((n) => n + 1)))
     return () => offs.forEach((off) => off())
   }, [kit, threads.join(',')])
-  const liveIds = kit ? liveRequests(shownNeeds, (id) => kit.store.selectPendingRequest?.(id)) : []
+  const liveIds = kit && ready ? liveRequests(shownNeeds, (id) => kit.store.selectPendingRequest?.(id)) : []
   useHomeFront(liveIds, shown && !!home)
 
   if (!home) {
