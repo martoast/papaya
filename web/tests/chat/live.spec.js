@@ -13,7 +13,7 @@ const TWO = [
   { name: 'box', fqdn: '', user: 'dev', online: true, known: true },
   { name: 'laptop', fqdn: '', user: 'dev', online: false, known: true },
 ]
-const BODY = { sshUser: '', cwd: '', agent: 'claude', name: '', model: 'default', permMode: 'auto' }
+const BODY = { sshUser: '', cwd: '', agent: 'claude', name: '', model: 'default', permMode: '' }
 const side = (page) => page.locator('#side')
 const newChat = (page) => side(page).getByRole('button', { name: 'New chat', exact: true })
 const row = (page, text) => side(page).locator('.nav-card', { hasText: text })

@@ -24,13 +24,15 @@ test('desktop 1280x800: header, overflow menu, composer, and timeline', async ({
   await page.waitForTimeout(500)
   await shot(page, 'desktop-01-plain-answer')
 
-  // Overflow menu holds Voice, Full screen, Settings, Devices; Esc returns focus.
+  // Overflow menu: "Set a goal" comes first (the fixture has no shell, so it
+  // adds no items of its own); Esc closes it and returns focus.
   const more = page.getByRole('button', { name: 'More options' })
-  if (await more.count()) {
+  await expect(more).toBeVisible()
+  {
     await more.click()
     const menu = page.getByRole('menu', { name: 'Chat options' })
     await expect(menu).toBeVisible()
-    await expect(menu.getByRole('menuitem')).toHaveText(['Voice', 'Full screen', 'Settings', 'Devices'])
+    await expect(menu.getByRole('menuitem')).toHaveText(['Set a goal'])
     await page.keyboard.press('Escape')
     await expect(menu).toHaveCount(0)
     await expect(more).toBeFocused()
