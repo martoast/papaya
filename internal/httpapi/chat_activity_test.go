@@ -173,7 +173,7 @@ func TestMorningBriefWithoutAConductor(t *testing.T) {
 	require.NoError(t, f.mem.PutPushSubscription(context.Background(), store.PushSubscription{Login: root, Endpoint: "https://p/1", P256dh: "k", Auth: "a", CreatedAt: 1, TZ: "UTC"}))
 	f.clock.advance(24 * time.Hour)
 	httpapi.BriefPass(f.chat)
-	require.Equal(t, []string{root + "|Morning brief|"}, p.all())
+	require.Equal(t, []string{root + "|Morning brief||Overnight Papaya noticed 1 thing(s): builder failed."}, p.all())
 	httpapi.BriefPass(f.chat)
 	require.Len(t, p.all(), 1, "once a day")
 	got := f.activity(rootPhone, "").Entries
