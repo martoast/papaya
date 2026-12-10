@@ -136,6 +136,7 @@ func conductorActivity(name string, raw json.RawMessage, result string) (Activit
 		Task    string            `json:"task"`
 		Machine string            `json:"machine"`
 		Goal    string            `json:"goal"`
+		State   string            `json:"state"`
 		Answers map[string]string `json:"answers"`
 	}
 	_ = json.Unmarshal(raw, &a)
@@ -159,6 +160,15 @@ func conductorActivity(name string, raw json.RawMessage, result string) (Activit
 			words += " on " + m
 		}
 		return Activity{Kind: activityActed, ChatName: n, Text: words + ": " + clip(a.Task)}, true
+	case name == "ask_alex":
+		var t struct {
+			Title string `json:"title"`
+		}
+		_ = json.Unmarshal(raw, &t)
+		return Activity{Kind: activityAsked, ChatName: bareName(a.Chat), Text: "asked you: " + clip(t.Title)}, true
+	case name == "set_goal" && a.State == "met":
+		n := bareName(a.Name)
+		return Activity{Kind: activityGoalMet, ChatName: n, Text: n + "'s goal met"}, true
 	case name == "set_goal":
 		n := bareName(a.Name)
 		if strings.TrimSpace(a.Goal) == "" {

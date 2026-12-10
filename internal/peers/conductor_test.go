@@ -32,6 +32,14 @@ func (f *fakeConductor) Watch(_ context.Context, _ agent.Thread, name, runID str
 	return "watching", nil
 }
 
+func (f *fakeConductor) LogCorrection(_ context.Context, _ agent.Thread, what, rule string) (string, error) {
+	return "logged " + what, nil
+}
+
+func (f *fakeConductor) Scorecard(context.Context, agent.Thread) (string, error) {
+	return "scorecard", nil
+}
+
 func (f *fakeConductor) AskAlex(_ context.Context, _ agent.Thread, title, _ string, _ []string, _ string) (string, error) {
 	return "asked: " + title, nil
 }

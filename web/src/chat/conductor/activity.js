@@ -17,6 +17,10 @@ const KINDS = {
   noticed: { word: 'Noticed', tone: 'noticed' },
   acted: { word: 'Acted', tone: 'acted' },
   pinged: { word: 'Pinged you', tone: 'pinged' },
+  corrected: { word: 'Corrected', tone: 'noticed' },
+  repeat: { word: 'Repeated mistake', tone: 'pinged' },
+  asked: { word: 'Asked you', tone: 'pinged' },
+  'goal-met': { word: 'Goal met', tone: 'acted' },
 }
 
 /** The word and tone of a line's kind; an unknown kind shows as itself. */

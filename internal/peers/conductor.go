@@ -44,6 +44,11 @@ type ConductorBackend interface {
 	ListReminders(ctx context.Context, me agent.Thread) (string, error)
 	// CancelReminder cancels reminder id.
 	CancelReminder(ctx context.Context, me agent.Thread, id int64) (string, error)
+	// LogCorrection records a correction from the person and the rule
+	// learned from it.
+	LogCorrection(ctx context.Context, me agent.Thread, what, rule string) (string, error)
+	// Scorecard is the Conductor's weekly scorecard.
+	Scorecard(ctx context.Context, me agent.Thread) (string, error)
 	// AskAlex puts a decision to the person, with options, in their queue.
 	AskAlex(ctx context.Context, me agent.Thread, title, context string, options []string, chat string) (string, error)
 	// ListDecisions lists the decisions waiting on the person.
@@ -94,7 +99,8 @@ func (s *Server) viewShared(ctx context.Context, me agent.Thread, raw json.RawMe
 var conductorToolNames = map[string]bool{"overview": true, "ledger_get": true, "ledger_set": true, "watch_agent": true, "notify_person": true,
 	"answer_question": true, "set_goal": true, "note_agent": true,
 	"remind_me": true, "list_reminders": true, "cancel_reminder": true, "view_shared": true, "relay_approval": true,
-	"ask_alex": true, "list_decisions": true, "resolve_decision": true}
+	"ask_alex": true, "list_decisions": true, "resolve_decision": true,
+	"log_correction": true, "scorecard": true}
 
 // conductorInstructions are added to the server's instructions for a
 // conductor thread.
@@ -129,7 +135,7 @@ const conductorInstructions = " You are the person's Conductor: the one chat tha
 	"To judge visual work (a page, a video, a design), look at it: ask the agent to share screenshots or frames with share_file, then view_shared. " +
 	"For anything due later, set a reminder with remind_me instead of promising to remember: you have no clock between turns. " +
 	"Keep your intents current: drop one the moment it is no longer true, so a stale note never keeps an agent waiting. " +
-	"Learn how the person works: when they correct you or decide something, add it to standing in your ledger; what you learn about an agent (what it is for, its habits, who it depends on) goes in note_agent. Follow both next time."
+	"Learn how the person works: every time they correct you, call log_correction (it adds the rule to your standing instructions and flags a mistake you were already told about); when they decide something new, add it to standing; what you learn about an agent (what it is for, its habits, who it depends on) goes in note_agent. Follow both next time."
 
 func conductorTools() []any {
 	always := map[string]any{"anthropic/alwaysLoad": true}
@@ -194,6 +200,15 @@ func conductorTools() []any {
 				"at":         map[string]any{"type": "string", "description": "\"HH:MM\" in the person's time (the next one to come), or a full date such as 2026-12-10T12:45:00-08:00."},
 				"text":       map[string]any{"type": "string", "description": "What to do then, in words that stand on their own; at most 500 characters."},
 			}, "text")},
+		map[string]any{"name": "log_correction", "_meta": always,
+			"description": "Every time the person corrects you (a wrong call, a wrong agent, something they had to tell you twice), log it: what they corrected, and the rule you take from it. The rule joins your standing instructions; if a standing rule already said it, it is logged as a repeated mistake. Papaya's weekly scorecard counts these.",
+			"inputSchema": obj(map[string]any{
+				"what": map[string]any{"type": "string", "description": "What they corrected, one line."},
+				"rule": map[string]any{"type": "string", "description": "The rule you take from it, in their terms (\"Deploys of Papaya go straight to main once Sol signs off\"); omit when there is none."},
+			}, "what")},
+		map[string]any{"name": "scorecard", "_meta": always, "annotations": ro,
+			"description": "Your weekly scorecard from Papaya's own records: corrections and repeated mistakes, questions you decided alone against times you asked the person, how fast stuck chats got your first action, goals met. Use it to see where you are getting better and where not.",
+			"inputSchema": obj(map[string]any{})},
 		map[string]any{"name": "ask_alex", "_meta": always,
 			"description": "Put a decision to the person in their waiting list (one place where they clear everything that waits on them), with the options you offer. Their answer comes back to you as their own message (so you can pass it on verified with relay_approval). Use it for anything only they can decide, instead of a long message; keep it current with resolve_decision.",
 			"inputSchema": obj(map[string]any{
@@ -313,6 +328,21 @@ func (s *Server) conductorCall(ctx context.Context, me agent.Thread, name string
 			e = agent.GoalEdit{Clear: true, Rev: a.Rev} // an empty goal clears it
 		}
 		return cb.SetGoal(ctx, me, a.Name, e)
+	case "log_correction":
+		var a struct {
+			What string `json:"what"`
+			Rule string `json:"rule"`
+		}
+		if err := strictArgs(raw, &a); err != nil {
+			return "", err
+		}
+		return cb.LogCorrection(ctx, me, a.What, a.Rule)
+	case "scorecard":
+		var a struct{}
+		if err := strictArgs(raw, &a); err != nil {
+			return "", err
+		}
+		return cb.Scorecard(ctx, me)
 	case "ask_alex":
 		var a struct {
 			Title   string   `json:"title"`

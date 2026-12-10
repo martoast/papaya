@@ -144,7 +144,14 @@ func (c *Chat) sendBrief(ctx context.Context, s *Server, owner string, since int
 		acts[i], acts[j] = acts[j], acts[i]
 	}
 	if condID, _ := s.conductorOf(ctx, owner); condID != "" {
-		err := c.sendAsWatcher(ctx, s, owner, condID, briefRequest(acts, since, now, loc))
+		req := briefRequest(acts, since, now, loc)
+		if now.In(loc).Weekday() == time.Monday {
+			// Monday's brief carries the week's scorecard (chat_scorecard.go).
+			if this, last, err := c.weekScores(ctx, owner, now); err == nil {
+				req += "\n\nIt is Monday: include this week's scorecard in one or two lines (what improved, what did not):\n" + scorecardText(this, last)
+			}
+		}
+		err := c.sendAsWatcher(ctx, s, owner, condID, req)
 		if err == nil {
 			return
 		}
