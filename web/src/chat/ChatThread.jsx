@@ -15,6 +15,8 @@ import { installTooltips } from './helpers/tooltip.js'
 import { createAnnouncer } from './helpers/announce.js'
 import { isConductor } from './conductor/conductor.js'
 import { ActivityView } from './conductor/ActivityView.jsx'
+import { GoalBar } from './goal/GoalBar.jsx'
+import { goalMenuLabel, goalOf } from './goal/goal.js'
 
 const selectThread = (store, threadId) => store.selectThread(threadId)
 
@@ -133,6 +135,15 @@ export function ChatThread({
     if (words) announce(words, 'status')
   }, [thread?.status])
 
+  // The chat's goal: the bar above the composer, and the header menu's entry
+  // that opens its editor (goal/GoalBar.jsx).
+  const [goalEditing, setGoalEditing] = useState(false)
+  useEffect(() => setGoalEditing(false), [threadId])
+  const goal = goalOf(thread)
+  const canGoal = Boolean(socket && thread && !isConductor(thread))
+  const goalMenu = canGoal ? [{ id: 'goal', label: goalMenuLabel(goal), onSelect: () => setGoalEditing(true) }] : []
+  const headerMenu = [...goalMenu, ...(Array.isArray(menu) ? menu : [])]
+
   return (
     <section class="chat" data-thread-id={threadId} ref={root} data-stale={stale ? 'true' : undefined}>
       <div class="chat-sr" aria-live="polite" ref={regionA} />
@@ -147,7 +158,7 @@ export function ChatThread({
         session={session}
         socket={socket}
         terminal={terminal}
-        menu={menu}
+        menu={headerMenu}
         conductorCall={conductorCall}
         activity={isConductor(thread) ? { open: showActivity, onToggle: () => setShowActivity((v) => !v) } : null}
       />
@@ -156,6 +167,9 @@ export function ChatThread({
       ) : (
         <>
           <Timeline key={threadId} store={store} threadId={threadId} loadItem={loadItem} loadHistory={loadHistory} outbox={outbox} requestsUi={requestsUi} drafts={drafts} phase={phase} caps={caps} session={session} />
+          {canGoal || goal ? (
+            <GoalBar key={`goal:${threadId}`} thread={thread} socket={canGoal ? socket : null} editing={goalEditing} onEditing={setGoalEditing} phone={Boolean(onBack)} />
+          ) : null}
           {thread ? <BackgroundWork key={`bg:${threadId}`} thread={thread} socket={socket} /> : null}
           {socket ? <Composer key={`c:${threadId}`} store={store} threadId={threadId} socket={socket} outbox={outbox} drafts={drafts} requestsUi={requestsUi} announce={announce} caps={caps} session={session} onVoice={onVoice} /> : null}
         </>

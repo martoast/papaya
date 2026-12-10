@@ -41,7 +41,7 @@ export function commandMatches(expected, actual) {
 }
 
 // The fake hub and the WebSocket class that connects to it.
-function createFixtureHub({ fixture, realtime, clock, hello = null }) {
+function createFixtureHub({ fixture, realtime, clock, hello = null, respond = null }) {
   let helloFrame = hello
   const frames = Array.isArray(fixture?.frames) ? fixture.frames : []
   const mismatches = []
@@ -165,6 +165,14 @@ function createFixtureHub({ fixture, realtime, clock, hello = null }) {
       accept()
       return
     }
+    // A dev hook (devFixture.js): the page answers some commands itself, as
+    // the hub would, with the frames that follow (a fixture cannot record them).
+    const answered = isMutating(command) && respond ? respond(command, { lastSeq: (id) => lastSeq.get(id) ?? 0 }) : null
+    if (Array.isArray(answered)) {
+      answer(command, { type: 'ack', clientId: command.clientId, ok: true })
+      for (const frame of answered) deliver(frame)
+      return
+    }
     if (isMutating(command)) {
       mismatches.push({ expected: waiting ? waiting.frame.command : null, received: command, index })
       deliver({
@@ -286,6 +294,9 @@ function createFixtureHub({ fixture, realtime, clock, hello = null }) {
  * @param {boolean} [options.realtime]  Honour each frame's `at`.
  * @param {import('./helpers/clock.js').Clock} [options.clock]
  * @param {number} [options.ackTimeoutMs]
+ * @param {(command: object, hub: {lastSeq: (threadId: string) => number}) => object[]|null} [options.respond]
+ *   Dev only: answers a state-changing command the fixture does not expect
+ *   (acked ok, then these frames), or null to treat it as usual.
  * @param {() => string} [options.newClientId]
  * @returns {import('./socket.js').ChatSocket & {
  *   mismatches: object[], received: object[], waitingFor: object|null,
@@ -294,8 +305,8 @@ function createFixtureHub({ fixture, realtime, clock, hello = null }) {
  *   refuseNext: (ack: object) => void, loseNextAck: (o?: {applied?: boolean}) => void,
  * }}
  */
-export function createMockSocket({ fixture, onFrame, onState, realtime = false, clock = systemClock, ackTimeoutMs, newClientId, hello = null }) {
-  const hub = createFixtureHub({ fixture, realtime, clock, hello })
+export function createMockSocket({ fixture, onFrame, onState, realtime = false, clock = systemClock, ackTimeoutMs, newClientId, hello = null, respond = null }) {
+  const hub = createFixtureHub({ fixture, realtime, clock, hello, respond })
   const socket = createSocket({
     url: 'mock://fixture',
     onFrame,

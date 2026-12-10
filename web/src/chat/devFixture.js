@@ -10,12 +10,15 @@
 // synthetic thread of about 2,000 rows (at most 5,000), `&chat-history=<turns>`
 // keeps only the newest turns in its snapshot, and window.papayaChatDev has
 // remount() and itemDelayMs for the lifecycle and loading tests.
+// `&chat-goal=active|paused|met|over|none` gives the thread a goal and lets
+// the fake hub answer the page's goal changes (goal/devGoal.js).
 
 import { createMockSocket } from './mockSocket.js'
 import { ChatTab } from './tab.js'
 import { markdownStats } from './markdown/Markdown.jsx'
 import { bigThread } from './devBigThread.js'
 import { createWakeListener } from './conductor/wakeListener.js'
+import { withGoal } from './goal/devGoal.js'
 
 const MAX_BIG_ROWS = 5000
 
@@ -55,12 +58,14 @@ export async function openFixtureTab(tabs, params, { start } = {}) {
   const synthetic = big ? bigThread(Number(big[1]), { snapshotTurns: Number.isFinite(history) ? Math.min(history, MAX_BIG_ROWS) : 0 }) : null
   const load = synthetic ? async () => synthetic.fixture : /^[a-z0-9-]+$/.test(name) ? fixtures[`./fixtures/${name}.json`] : undefined
   if (!load) throw new Error(`no chat fixture named "${name}"`)
-  const fixture = await load()
+  const loaded = await load()
+  const goalPreview = params.has('chat-goal') ? withGoal(loaded, params.get('chat-goal')) : null
+  const fixture = goalPreview ? goalPreview.fixture : loaded
   window.papayaChatStats = markdownStats
 
   // The fake hub's hello: the pilot's by default (on an enrolled device);
   // &chat-caps=none sends none (everything off); &chat-caps=a,b grants only those.
-  const socket = createMockSocket({ fixture, realtime: params.get('chat-realtime') !== '0', hello: helloFor(params.get('chat-caps')) })
+  const socket = createMockSocket({ fixture, realtime: params.get('chat-realtime') !== '0', hello: helloFor(params.get('chat-caps')), respond: goalPreview?.respond ?? null })
   window.papayaChatMock = socket
   // Test hooks: re-create the view, and slow the body loader down.
   const dev = {
