@@ -160,9 +160,7 @@ func (s *Store) Recall(ctx context.Context, query string, k int, history bool) (
 		if t == "" || stop[t] || nameToks[t] || len(t) < 2 {
 			continue
 		}
-		for _, p := range strings.Fields(t) {
-			terms = append(terms, p)
-		}
+		terms = append(terms, strings.Fields(t)...)
 	}
 	live := " AND f.superseded_by IS NULL"
 	if history {
