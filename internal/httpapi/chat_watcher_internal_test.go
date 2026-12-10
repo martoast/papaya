@@ -108,3 +108,36 @@ func TestWatcherEndingsTabsAndOffline(t *testing.T) {
 		t.Fatalf("tab and offline: %v", kinds)
 	}
 }
+
+// A chat with a goal that stops short of it, asking nothing, is stalled
+// after watchStalledAfter; without a goal it is not.
+func TestWatcherStalledShortOfAGoal(t *testing.T) {
+	var w watcher
+	t0 := time.UnixMilli(1_800_000_000_000)
+	at := func(m int) time.Time { return t0.Add(time.Duration(m) * time.Minute) }
+	ch := conductor.Chat{ID: "c", Name: "Colibri", State: "working", Seq: 1, Goal: "58/58 on omarchy2"}
+	plain := conductor.Chat{ID: "p", Name: "P", State: "working", Seq: 1}
+	snap := func() conductor.Snapshot { return conductor.Snapshot{Chats: []conductor.Chat{ch, plain}} }
+	w.observe(snap(), at(0))
+	ch.State, ch.Seq, plain.State, plain.Seq = "idle", 2, "idle", 2
+	w.observe(snap(), at(1))
+	words := "Task 124 passed. Tier G is 4 of 4 so far."
+	check := func(m int) []string {
+		var out []string
+		for _, c := range w.endings(snap().Chats, at(m)) {
+			if sg, ok := w.ending(c, words, true, at(m)); ok {
+				out = append(out, sg.ChatID+":"+sg.Kind)
+			}
+		}
+		return out
+	}
+	if got := check(4); len(got) != 0 {
+		t.Fatalf("hurried an agent between steps: %v", got)
+	}
+	if got := check(7); len(got) != 1 || got[0] != "c:stalled" {
+		t.Fatalf("stalled: %v", got)
+	}
+	if got := check(9); len(got) != 0 {
+		t.Fatalf("reported twice: %v", got)
+	}
+}

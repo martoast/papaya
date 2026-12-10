@@ -28,7 +28,8 @@ import (
 // stuck Conductor. It has to be fast: detection is plain code, and one
 // report carries everything one pass found.
 //
-// What looks wrong:
+// What looks wrong (and "stalled": a chat with a goal that stopped short of
+// it, asking nothing, idle with nothing running for watchStalledAfter):
 //   - waiting: an approval or a question card has waited on the person for
 //     watchWaitingAfter (a chat, or a terminal tab whose agent reports
 //     needs-you);
@@ -58,6 +59,7 @@ var (
 	watchOfflineAfter = 10 * time.Minute
 	watchRepeatAfter  = 2 * time.Hour
 	watchReviewEvery  = 30 * time.Minute
+	watchStalledAfter = 5 * time.Minute
 )
 
 // watcherID marks the watcher as a message sender (agent.Caller.AgentOf,
@@ -77,7 +79,8 @@ const (
 	sigLimited  = "limited"
 	sigSilent   = "silent"
 	sigOffline  = "offline"
-	sigDisk     = "disk" // the hub's own disk is nearly full
+	sigDisk     = "disk"    // the hub's own disk is nearly full
+	sigStalled  = "stalled" // has a goal, stopped short of it
 )
 
 // The hub's disk is low below both of these (variables for tests).
@@ -95,7 +98,8 @@ type watchSignal struct {
 	Kind                  string
 	For                   time.Duration
 	Detail                string
-	Self                  bool // the Conductor itself
+	Goal                  string // what the Conductor set it to work toward
+	Self                  bool   // the Conductor itself
 }
 
 // chatWatch is what the watcher remembers about one chat or tab.
@@ -226,7 +230,7 @@ func (w *watcher) observe(snap conductor.Snapshot, now time.Time) []watchSignal 
 			continue
 		}
 		out = append(out, watchSignal{ChatID: ch.ID, Name: ch.Name, Machine: ch.Machine, Kind: kind,
-			For: now.Sub(since), Detail: detail, Self: ch.Self})
+			For: now.Sub(since), Detail: detail, Goal: ch.Goal, Self: ch.Self})
 	}
 	for _, tb := range snap.Tabs {
 		id := "tab:" + strings.ToLower(tb.Machine+"/"+tb.Name)
@@ -311,6 +315,20 @@ func (w *watcher) ending(ch conductor.Chat, text string, last bool, now time.Tim
 		return watchSignal{}, false
 	}
 	kind := endingKind(text, ch.Background)
+	if kind == "" && ch.Goal != "" && ch.Background == 0 {
+		// Stopped short of its goal, asking nothing: the Conductor drives
+		// it on (or clears a goal that is met). Only after a longer quiet
+		// than a question, so an agent between steps is not hurried.
+		quiet := cw.seqAt
+		if cw.stateAt.After(quiet) {
+			quiet = cw.stateAt
+		}
+		if now.Sub(quiet) < watchStalledAfter {
+			cw.endChecked = 0 // look again on a later pass
+			return watchSignal{}, false
+		}
+		kind = sigStalled
+	}
 	if kind == "" {
 		return watchSignal{}, false
 	}
@@ -319,7 +337,7 @@ func (w *watcher) ending(ch conductor.Chat, text string, last bool, now time.Tim
 		return watchSignal{}, false
 	}
 	return watchSignal{ChatID: ch.ID, Name: ch.Name, Machine: ch.Machine, Kind: kind,
-		For: now.Sub(since), Detail: tail(text, 700), Self: ch.Self}, true
+		For: now.Sub(since), Detail: tail(text, 700), Goal: ch.Goal, Self: ch.Self}, true
 }
 
 // promiseRE finds a promise to come back later ("I'll let you know when
@@ -577,20 +595,28 @@ func watchReport(sigs []watchSignal, now time.Time, loc *time.Location) string {
 		fmt.Fprintf(&sb, ": %s", signalWords(sg))
 		switch d := strings.TrimSpace(sg.Detail); {
 		case d == "":
-		case sg.Kind == sigQuestion || sg.Kind == sigPromise:
+		case sg.Kind == sigQuestion || sg.Kind == sigPromise || sg.Kind == sigStalled:
 			fmt.Fprintf(&sb, ". Its last words:\n  > %s", strings.ReplaceAll(d, "\n", "\n  > "))
 		default:
 			fmt.Fprintf(&sb, " (%s)", oneLine(d, 400))
 		}
 		sb.WriteString("\n")
+		switch {
+		case sg.Tab:
+		case sg.Goal != "":
+			fmt.Fprintf(&sb, "  Its goal: %s\n", oneLine(sg.Goal, 300))
+		default:
+			sb.WriteString("  No goal set: work out from the chat what it is driving at (read_agent) and set_goal it.\n")
+		}
 	}
-	sb.WriteString("Act now, in this order, and be quick: " +
-		"(1) A question you can answer from the person's standing instructions, the goals, or plain good sense: answer it yourself " +
-		"(answer_question for a question card, send_message for a question asked in text), and say you answered for the person. " +
-		"(2) An agent stuck or idle with work left: send_message a concrete next step, or interrupt_agent and then send_message to restart it on its goal. " +
+	sb.WriteString("Keep every agent moving toward its goal; an idle agent is wasted time. Act now, in this order, and be quick: " +
+		"(1) A question or a choice between ways forward: decide it yourself, picking what best serves the goal, whenever it can be undone " +
+		"(answer_question for a question card, send_message for a question asked in text), and say it was your call. " +
+		"Never tell an agent to hold or wait for the person on something you can decide. " +
+		"(2) An agent stuck, or stopped short of its goal: send_message the concrete next step toward the goal, or interrupt_agent and then send_message to restart it; if its goal is met, tell the person in one line and clear it (set_goal with an empty goal). " +
 		"A promise to report back with nothing running: tell it to set up a real watcher or do the check now. " +
 		"(3) Only the person can decide (an approval, a choice your rules do not cover, money, anything outward such as emails or deploys someone else owns, a usage limit, a machine offline): " +
-		"notify_person in one line, what is wrong and what you already tried. " +
+		"notify_person in one line, what is wrong and what you already tried, and tell the agent to carry on with everything else toward its goal meanwhile, never to sit idle. " +
 		"Use read_agent only when the lines above are not enough. If nothing is actually wrong, do nothing. " +
 		"Keep what you learn: a new rule from the person goes in standing, what you learned about an agent in agent notes (note_agent).")
 	return sb.String()
@@ -670,6 +696,8 @@ func signalWords(sg watchSignal) string {
 		return "is on a machine that has been offline for " + d
 	case sigDisk:
 		return "is nearly out of disk space"
+	case sigStalled:
+		return "stopped short of its goal and has been idle " + d
 	}
 	return sg.Kind
 }
