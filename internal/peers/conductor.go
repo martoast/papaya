@@ -114,7 +114,7 @@ func conductorTools() []any {
 			}, "name", "answers")},
 		map[string]any{"name": "set_goal", "_meta": always,
 			"description": "Set or change what an agent's chat works toward. The goal shows on that chat (the person can edit or pause it there); the watcher drives the chat on toward it and asks you to check the done criteria when the agent says it is finished. " +
-				"A new goal: give goal (and done, budgetMinutes). Mark it met only after you checked every done criterion: state \"met\", rev = the revision you checked, note = the evidence. Pause or resume with state; a goal the person paused is theirs to resume. clear removes it.",
+				"A new goal: give goal (and done, budgetMinutes). Mark it met only after you checked every done criterion: state \"met\", rev = the revision you checked, note = the evidence. Pause or resume with state; a goal the person paused is theirs to resume. clear, with rev, removes it.",
 			"inputSchema": obj(map[string]any{
 				"name":          map[string]any{"type": "string", "description": "The agent's exact name."},
 				"goal":          map[string]any{"type": "string", "description": "One line, at most 300 characters (\"Colibri suite 100% on omarchy2\")."},

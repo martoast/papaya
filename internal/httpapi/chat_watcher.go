@@ -686,7 +686,7 @@ func watchReport(sigs []watchSignal, now time.Time, loc *time.Location) string {
 		"An agent that says it is finished: check every done criterion yourself (read_agent, or ask it for the proof) before believing it; " +
 		"unmet, send it back with exactly what is missing; all met, set_goal state met with that rev and the evidence as note, and tell the person in one line. " +
 		"Over budget: tell the person in one line how far it got and what is left, and keep it going unless it is stuck. " +
-		"(2) An agent stuck, or stopped short of its goal: send_message the concrete next step toward the goal, or interrupt_agent and then send_message to restart it; if its goal is met, tell the person in one line and clear it (set_goal with an empty goal). " +
+		"(2) An agent stuck, or stopped short of its goal: send_message the concrete next step toward the goal, or interrupt_agent and then send_message to restart it; if its goal looks met, check the done criteria and mark it met (set_goal state met, rev, note = the evidence), then tell the person in one line. " +
 		"A promise to report back with nothing running: tell it to set up a real watcher or do the check now. " +
 		"(3) Only the person can decide (an approval, a choice your rules do not cover, money, anything outward such as emails or deploys someone else owns, a usage limit, a machine offline): " +
 		"notify_person in one line, what is wrong and what you already tried, and tell the agent to carry on with everything else toward its goal meanwhile, never to sit idle. " +
@@ -743,7 +743,7 @@ func (c *Chat) maybeReview(ctx context.Context, s *Server, owner string, snap co
 		sb.WriteString("\n")
 	}
 	sb.WriteString("If one drifted (busy on something its goal does not need, looping on the same failure, waiting for nothing), read_agent it and steer it back with send_message. " +
-		"If a goal is met, tell the person in one line with notify_person and clear the goal (set_goal with an empty goal). Otherwise do nothing; do not reply to this report.")
+		"If a goal looks met, check its done criteria, then set_goal state met with its rev and the evidence as note, and tell the person in one line with notify_person. Otherwise do nothing; do not reply to this report.")
 	if err := c.wakeConductor(ctx, s, owner, condID, sb.String(), agent.SendQueue); err != nil {
 		log.Printf("chat: watcher: review not delivered: %v", err)
 	}

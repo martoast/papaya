@@ -859,7 +859,9 @@ func (a *actor) decideSet(c cmdMsg, b *batch) agent.Ack {
 		// (Sol, goals-9aad0e9 finding 1): not an admin for a teammate, not
 		// any other agent.
 		watcher := c.caller.AgentOf == agent.WatcherSender
-		if cmd.Goal.BudgetNoticed != watcher {
+		others := cmd.Model != nil || cmd.Effort != nil || cmd.PermMode != nil || cmd.Title != nil || cmd.Name != nil ||
+			cmd.Pinned != nil || cmd.Agent != nil || cmd.Account != nil
+		if cmd.Goal.BudgetNoticed != watcher || (watcher && others) {
 			// The budget mark is the watcher's alone, and the watcher sets
 			// nothing else (Sol, goals-d047e21 1).
 			return nack(cmd, CodeForbidden, "only Papaya's watcher records a budget notice, and nothing else")
@@ -1108,7 +1110,11 @@ func applyGoal(cur agent.GoalJSON, e agent.GoalEdit, caller agent.Caller, now in
 		g.Since = now
 		if g.State == agent.GoalMet {
 			// Met was for the old criteria: the new ones are not checked
-			// yet (Sol, goals-d047e21 2).
+			// yet (Sol, goals-d047e21 2). The time it stood met is not
+			// charged to the budget (goals-bb72dc3d 1).
+			if g.MetAt > 0 {
+				g.SetAt += now - g.MetAt
+			}
 			g.State, g.MetAt, g.Note = agent.GoalActive, 0, ""
 		}
 	}

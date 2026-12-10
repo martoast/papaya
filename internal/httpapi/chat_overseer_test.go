@@ -416,3 +416,22 @@ func TestBudgetMarkAndCriteriaAfterMet(t *testing.T) {
 	require.Empty(t, g.Note, "the old evidence went with the old criteria")
 	require.Greater(t, g.Rev, rev)
 }
+
+// Sol, goals-bb72dc3d: reopening a met goal by new criteria does not charge
+// the time it stood met.
+func TestReopenedGoalKeepsItsClock(t *testing.T) {
+	f := newChatFix(t, fixOpts{script: echoAgent(), anyDevice: true, extra: func(o *httpapi.ChatOptions) { o.WatchEvery = -1 }})
+	th := f.createThread(rootPhone, "", map[string]string{"machine": "box", "name": "builder", "cwd": "/work/builder"})
+	mine := f.dial(rootPhone, dialOpts{})
+	ack := mine.do(map[string]any{"type": agent.CmdThreadSet, "threadId": th.ID, "goal": map[string]any{"text": "ship it", "budgetMin": 60}})
+	require.Truef(t, ack.OK, "%s", ack.raw)
+	x, _ := f.mem.GetThread(context.Background(), th.ID)
+	setAt := x.Goal.Decode().SetAt
+	ack = mine.do(map[string]any{"type": agent.CmdThreadSet, "threadId": th.ID, "goal": map[string]any{"state": "met"}})
+	require.Truef(t, ack.OK, "%s", ack.raw)
+	f.clock.advance(20 * time.Minute)
+	ack = mine.do(map[string]any{"type": agent.CmdThreadSet, "threadId": th.ID, "goal": map[string]any{"done": "and announced"}})
+	require.Truef(t, ack.OK, "%s", ack.raw)
+	x, _ = f.mem.GetThread(context.Background(), th.ID)
+	require.Equal(t, setAt+(20*time.Minute).Milliseconds(), x.Goal.Decode().SetAt)
+}
