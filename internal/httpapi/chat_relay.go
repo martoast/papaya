@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
+	"time"
 
 	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/peers"
@@ -21,8 +23,14 @@ import (
 // maxQuoteRunes caps the person's words a relay quotes.
 const maxQuoteRunes = 1000
 
-// RelayApproval is the Conductor's relay_approval.
-func (b peerBackend) RelayApproval(ctx context.Context, me agent.Thread, to, text string) (peers.Delivery, error) {
+// decisionGrantFor is how long after the person answered a decision its
+// pick may be relayed.
+const decisionGrantFor = 24 * time.Hour
+
+// RelayApproval is the Conductor's relay_approval. With decision (> 0) it
+// relays the option the person picked in their waiting list for that
+// decision instead of words from this turn (relayDecision).
+func (b peerBackend) RelayApproval(ctx context.Context, me agent.Thread, to, text string, decision int64) (peers.Delivery, error) {
 	if !me.Conductor {
 		return peers.Delivery{}, errNotConductor
 	}
@@ -33,6 +41,9 @@ func (b peerBackend) RelayApproval(ctx context.Context, me agent.Thread, to, tex
 	tg, err := b.resolve(ctx, sc, to)
 	if err != nil {
 		return peers.Delivery{}, err
+	}
+	if decision > 0 {
+		return b.relayDecision(ctx, me, sc, tg, text, decision)
 	}
 	// The person's authority of this exact turn, held until the message is
 	// handed over: an agent's message joining it meanwhile ends it.
@@ -102,4 +113,37 @@ func (b peerBackend) personQuote(ctx context.Context, me agent.Thread) (agent.Pe
 		via = "voice"
 	}
 	return agent.PersonQuote{Login: me.Owner, Text: words, At: r.RequestedAt, Via: via}, nil
+}
+
+// relayDecision relays, verified, the option the person picked in their
+// waiting list for decision id (Conductor's ask, 2026-12-10: "only the
+// option he picked, only to the named chat, single use"): the decision must
+// be theirs, answered by that option alone within decisionGrantFor, and
+// about the chat it goes to; it is claimed in the store first, so it is
+// relayed once, and released if the chat did not take it. The quote is
+// built from the stored decision, never from what the Conductor writes.
+func (b peerBackend) relayDecision(ctx context.Context, me agent.Thread, sc scope, tg target, text string, id int64) (peers.Delivery, error) {
+	if tg.chat == nil {
+		return peers.Delivery{}, errors.New("a decision is relayed only to the chat it is about, and a terminal tab is not a chat")
+	}
+	st, c := b.s.chat.opts.Store, b.s.chat
+	now := c.now()
+	attempt := randHex(8)
+	d, ok, err := st.ClaimDecisionGrant(ctx, me.Owner, id, tg.chat.ID, attempt, now.Add(-decisionGrantFor).UnixMilli(), now.UnixMilli())
+	if err != nil {
+		return peers.Delivery{}, errors.New("could not read the decision; retry")
+	}
+	if !ok {
+		return peers.Delivery{}, fmt.Errorf("decision %d cannot be relayed to %s: it is relayed only once, only to the chat it is about, only within %s of the person's answer, and only when they picked one of its options with nothing added; otherwise pass it on with send_message, or ask them to say it",
+			id, peers.ThreadName(*tg.chat), decisionGrantFor)
+	}
+	q := agent.PersonQuote{Login: me.Owner, Text: d.Chosen, At: d.ClosedAt, Via: "decision", Question: d.Title,
+		ToID: tg.chat.ID, ToName: peers.ThreadName(*tg.chat)}
+	caller := agentCaller(me, sc, b.sourceMode(ctx, me))
+	caller.PersonQuote = &q
+	del, err := b.deliver(ctx, caller, tg, text, agent.SendAuto)
+	if err != nil {
+		_ = st.ReleaseDecisionGrant(context.WithoutCancel(ctx), me.Owner, id, attempt)
+	}
+	return del, err
 }

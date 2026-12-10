@@ -72,7 +72,7 @@ func (f *fakeConductor) ResolveDecision(_ context.Context, _ agent.Thread, id in
 	return "resolved", nil
 }
 
-func (f *fakeConductor) RelayApproval(_ context.Context, _ agent.Thread, to, text string) (Delivery, error) {
+func (f *fakeConductor) RelayApproval(_ context.Context, _ agent.Thread, to, text string, _ int64) (Delivery, error) {
 	return Delivery{To: to, Kind: "chat", Delivery: "started"}, nil
 }
 

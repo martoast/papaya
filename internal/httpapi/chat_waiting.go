@@ -21,9 +21,10 @@ import (
 // waits on the person across their chats, cleared in one place: approval and
 // question cards (answered in their chat), questions an agent left in its
 // reply, and decisions the Conductor put to them (ask_alex) with options,
-// answered right in the list: the answer goes to the Conductor as the
-// person's own message (a turn they started, so the Conductor can pass it on
-// verified with relay_approval).
+// answered right in the list: the answer goes to the Conductor as a message
+// Papaya composed from their pick (not quotable as their words); an option
+// picked alone on a decision about a chat may be relayed to that chat once,
+// verified (relay_approval with decision).
 
 // Limits.
 const (
@@ -379,6 +380,14 @@ func (s *Server) answerWaiting(w http.ResponseWriter, r *http.Request) {
 	// pending; a crash or an unknown outcome is retried by the watcher with
 	// the same receipt key (Sol, conductor-plus-97e9617 1).
 	caller.Composed = true // Papaya put the words together: not quotable as theirs
+	// An option picked alone, on a decision about a chat, is kept for one
+	// verified relay to that chat (relay_approval decision); an answer with
+	// words of their own added is not: relaying the option alone would drop
+	// them.
+	chosen := ""
+	if body.Option != "" && body.Text == "" && d.ChatID != "" {
+		chosen = body.Option
+	}
 	cj, err := json.Marshal(caller)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not keep the answer")
@@ -389,7 +398,7 @@ func (s *Server) answerWaiting(w http.ResponseWriter, r *http.Request) {
 	// attempt's late outcome never settles or releases it (Sol,
 	// conductor-plus-745aa3b 1).
 	attempt := randHex(8)
-	if ok, err := s.chat.opts.Store.ReserveDecision(r.Context(), f.login, d.ID, answer, condID, string(cj), attempt, s.chat.now().UnixMilli()); err != nil || !ok {
+	if ok, err := s.chat.opts.Store.ReserveDecision(r.Context(), f.login, d.ID, answer, chosen, condID, string(cj), attempt, s.chat.now().UnixMilli()); err != nil || !ok {
 		writeRefusal(w, http.StatusConflict, codeNotFound, "that is no longer waiting")
 		return
 	}

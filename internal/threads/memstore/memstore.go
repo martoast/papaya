@@ -1706,13 +1706,14 @@ func (s *Store) CloseDecision(_ context.Context, owner string, id int64, answer 
 }
 
 // ReserveDecision implements store.Store.
-func (s *Store) ReserveDecision(_ context.Context, owner string, id int64, answer, dest, caller, attempt string, at int64) (bool, error) {
+func (s *Store) ReserveDecision(_ context.Context, owner string, id int64, answer, chosen, dest, caller, attempt string, at int64) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i, d := range s.decisions {
 		if d.ID == id && d.Owner == owner && d.ClosedAt == 0 && d.PendingAt == 0 {
 			s.decisions[i].PendingAt, s.decisions[i].Answer, s.decisions[i].PendingDest, s.decisions[i].PendingCaller = at, answer, dest, caller
-			s.decisions[i].PendingAttempt = attempt
+			s.decisions[i].PendingAttempt, s.decisions[i].Chosen = attempt, chosen
+			s.decisions[i].GrantUsedAt, s.decisions[i].GrantAttempt = 0, ""
 			return true, nil
 		}
 	}
@@ -1738,7 +1739,35 @@ func (s *Store) ReleaseDecision(_ context.Context, owner string, id int64, attem
 	for i, d := range s.decisions {
 		if d.ID == id && d.Owner == owner && d.ClosedAt == 0 && d.PendingAt != 0 && d.PendingAttempt == attempt {
 			s.decisions[i].PendingAt, s.decisions[i].Answer, s.decisions[i].PendingDest, s.decisions[i].PendingCaller = 0, "", "", ""
-			s.decisions[i].PendingAttempt = ""
+			s.decisions[i].PendingAttempt, s.decisions[i].Chosen = "", ""
+		}
+	}
+	return nil
+}
+
+// ClaimDecisionGrant implements store.Store.
+func (s *Store) ClaimDecisionGrant(_ context.Context, owner string, id int64, chatID, attempt string, notBefore, at int64) (store.Decision, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if chatID == "" || attempt == "" {
+		return store.Decision{}, false, nil
+	}
+	for i, d := range s.decisions {
+		if d.ID == id && d.Owner == owner && d.ClosedAt != 0 && d.ClosedAt >= notBefore && d.PendingAt == 0 && d.Chosen != "" && d.ChatID == chatID && d.GrantUsedAt == 0 {
+			s.decisions[i].GrantUsedAt, s.decisions[i].GrantAttempt = at, attempt
+			return s.decisions[i], true, nil
+		}
+	}
+	return store.Decision{}, false, nil
+}
+
+// ReleaseDecisionGrant implements store.Store.
+func (s *Store) ReleaseDecisionGrant(_ context.Context, owner string, id int64, attempt string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, d := range s.decisions {
+		if d.ID == id && d.Owner == owner && d.GrantUsedAt != 0 && d.GrantAttempt == attempt {
+			s.decisions[i].GrantUsedAt, s.decisions[i].GrantAttempt = 0, ""
 		}
 	}
 	return nil

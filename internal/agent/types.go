@@ -571,7 +571,10 @@ type PersonQuote struct {
 	Login string `json:"login"`
 	Text  string `json:"text"`
 	At    int64  `json:"at"`  // when they said it (unix ms)
-	Via   string `json:"via"` // "typed" or "voice"
+	Via   string `json:"via"` // "typed", "voice", or "decision" (an option picked in the waiting list)
+	// Question is, for Via "decision", the question as the Conductor wrote
+	// it and the person saw it when they picked Text, one of its options.
+	Question string `json:"question,omitempty"`
 	// To is the chat it was relayed to (its id and name): the quote is for
 	// that recipient, and says so.
 	ToID   string `json:"toId"`

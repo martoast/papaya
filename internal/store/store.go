@@ -541,7 +541,10 @@ type Store interface {
 	// dismissed, resolved, or already pending).
 	// attempt names this reservation: its send's receipt key, and what
 	// SettleDecision and ReleaseDecision must name.
-	ReserveDecision(ctx context.Context, owner string, id int64, answer, dest, caller, attempt string, at int64) (bool, error)
+	// chosen is the option the person picked when that alone is their
+	// answer ("" otherwise): kept once it is answered, for one relay of it
+	// to the chat it is about (ClaimDecisionGrant).
+	ReserveDecision(ctx context.Context, owner string, id int64, answer, chosen, dest, caller, attempt string, at int64) (bool, error)
 	// SettleDecision closes a pending decision as answered; ReleaseDecision
 	// makes it open again (its answer was refused). Both act only on the
 	// pending reservation attempt names, never a newer one.
@@ -550,6 +553,13 @@ type Store interface {
 	// ListPendingDecisions is every owner's decisions pending since before
 	// before (their answers to retry).
 	ListPendingDecisions(ctx context.Context, before int64) ([]Decision, error)
+	// ClaimDecisionGrant takes the one relay of owner's answered decision
+	// id: it must have a chosen option, be about chatID, have been answered
+	// at or after notBefore, and not be claimed yet. attempt names the
+	// claim, for ReleaseDecisionGrant (a relay that was refused). False
+	// when it cannot be claimed.
+	ClaimDecisionGrant(ctx context.Context, owner string, id int64, chatID, attempt string, notBefore, at int64) (Decision, bool, error)
+	ReleaseDecisionGrant(ctx context.Context, owner string, id int64, attempt string) error
 
 	// --- The Conductor's scorecard (each event counted once, ever) ---
 	// AddScore records one score event of owner, keyed so it counts once:
@@ -654,6 +664,12 @@ type Decision struct {
 	PendingDest    string
 	PendingCaller  string
 	PendingAttempt string // names this reservation (its send's receipt key)
+	// Chosen is the option the person picked when that alone was their
+	// answer; GrantUsedAt is when its one relay was claimed (0: not yet),
+	// GrantAttempt names that claim.
+	Chosen       string
+	GrantUsedAt  int64
+	GrantAttempt string
 }
 
 // Score is one event of the Conductor's scorecard (conductor_scores).
