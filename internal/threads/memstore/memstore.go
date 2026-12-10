@@ -1582,7 +1582,7 @@ func (s *Store) AddConductorTimer(_ context.Context, t store.ConductorTimer) (in
 func (s *Store) timersWhere(keep func(store.ConductorTimer) bool) []store.ConductorTimer {
 	var out []store.ConductorTimer
 	for _, t := range s.timers {
-		if t.FiredAt == 0 && keep(t) {
+		if t.DeliveredAt == 0 && keep(t) {
 			out = append(out, t)
 		}
 	}
@@ -1603,18 +1603,18 @@ func (s *Store) ListConductorTimers(_ context.Context, owner string) ([]store.Co
 }
 
 // DueConductorTimers implements store.Store.
-func (s *Store) DueConductorTimers(_ context.Context, now int64) ([]store.ConductorTimer, error) {
+func (s *Store) DueConductorTimers(_ context.Context, now, staleBefore int64) ([]store.ConductorTimer, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.timersWhere(func(t store.ConductorTimer) bool { return t.At <= now }), nil
+	return s.timersWhere(func(t store.ConductorTimer) bool { return t.At <= now && t.FiredAt < staleBefore }), nil
 }
 
-// FireConductorTimer implements store.Store.
-func (s *Store) FireConductorTimer(_ context.Context, id, at int64) (bool, error) {
+// ClaimConductorTimer implements store.Store.
+func (s *Store) ClaimConductorTimer(_ context.Context, id, at, staleBefore int64) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i, t := range s.timers {
-		if t.ID == id && t.FiredAt == 0 {
+		if t.ID == id && t.DeliveredAt == 0 && t.FiredAt < staleBefore {
 			s.timers[i].FiredAt = at
 			return true, nil
 		}
@@ -1622,12 +1622,24 @@ func (s *Store) FireConductorTimer(_ context.Context, id, at int64) (bool, error
 	return false, nil
 }
 
+// DeliveredConductorTimer implements store.Store.
+func (s *Store) DeliveredConductorTimer(_ context.Context, id, at int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, t := range s.timers {
+		if t.ID == id {
+			s.timers[i].DeliveredAt = at
+		}
+	}
+	return nil
+}
+
 // CancelConductorTimer implements store.Store.
 func (s *Store) CancelConductorTimer(_ context.Context, owner string, id int64) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i, t := range s.timers {
-		if t.ID == id && t.Owner == owner && t.FiredAt == 0 {
+		if t.ID == id && t.Owner == owner && t.DeliveredAt == 0 {
 			s.timers = slices.Delete(s.timers, i, i+1)
 			return true, nil
 		}

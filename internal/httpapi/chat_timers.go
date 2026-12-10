@@ -144,31 +144,61 @@ func (b peerBackend) CancelReminder(ctx context.Context, me agent.Thread, id int
 	return fmt.Sprintf("reminder %d cancelled", id), nil
 }
 
-// fireTimers fires every timer that is due: each is claimed first (so a
-// timer fires once even if two passes overlap), then delivered.
+// timerLease is how long a claim holds before a timer whose delivery never
+// completed (a crash, a failed send) is due again (Sol,
+// conductor-plus-fce0d00 1): at least once, never silently lost.
+const timerLease = 2 * time.Minute
+
+// fireTimers delivers every timer that is due: each is claimed first (so
+// overlapping passes do not both send it), delivered, then recorded as
+// delivered; a delivery that fails leaves the claim to go stale, and the
+// timer is tried again.
 func (c *Chat) fireTimers(ctx context.Context, s *Server, now time.Time) {
-	due, err := c.opts.Store.DueConductorTimers(ctx, now.UnixMilli())
+	stale := now.Add(-timerLease).UnixMilli()
+	due, err := c.opts.Store.DueConductorTimers(ctx, now.UnixMilli(), stale)
 	if err != nil {
 		log.Printf("chat: timers: %v", err)
 		return
 	}
 	for _, t := range due {
-		if ok, err := c.opts.Store.FireConductorTimer(ctx, t.ID, now.UnixMilli()); err != nil || !ok {
+		if ok, err := c.opts.Store.ClaimConductorTimer(ctx, t.ID, now.UnixMilli(), stale); err != nil || !ok {
 			continue
 		}
-		loc := c.zoneOf(ctx, t.Owner)
-		at := time.UnixMilli(t.At)
-		head := fmt.Sprintf("Reminder you set for %s", at.In(loc).Format("15:04"))
-		if now.Sub(at) > timerLateAfter {
-			head += " (late: Papaya was not running then)"
+		if _, err := (peerBackend{s: s}).scopeOfOwner(t.Owner); err != nil {
+			// Its owner is no longer on the team: nothing is sent to them,
+			// not even to a phone they left subscribed (finding 2).
+			log.Printf("chat: timers: reminder %d dropped: its owner is not on the team", t.ID)
+			_ = c.opts.Store.DeliveredConductorTimer(ctx, t.ID, now.UnixMilli())
+			continue
 		}
-		text := head + ": " + t.Text
-		c.recordActivity(ctx, t.Owner, Activity{Kind: activityNoticed, Text: "reminder: " + oneLine(t.Text, 200)})
-		if condID, _ := s.conductorOf(ctx, t.Owner); condID != "" {
-			if err := c.sendAsWatcher(ctx, s, t.Owner, condID, text+"\nAct on it now (it is what you asked to be reminded of)."); err == nil {
-				continue
-			}
+		if !c.deliverTimer(ctx, s, t, now) {
+			continue // the claim goes stale: it is tried again
 		}
-		c.pushPerson(ctx, t.Owner, pushNote{Title: "Reminder", Body: oneLine(t.Text, 200), Tag: "timer:" + strconv.FormatInt(t.ID, 10)})
+		if err := c.opts.Store.DeliveredConductorTimer(ctx, t.ID, now.UnixMilli()); err != nil {
+			log.Printf("chat: timers: reminder %d sent but not recorded: %v", t.ID, err)
+		}
 	}
+}
+
+// deliverTimer sends timer t to its owner's Conductor, or their phone; true
+// when it reached one of them.
+func (c *Chat) deliverTimer(ctx context.Context, s *Server, t store.ConductorTimer, now time.Time) bool {
+	loc := c.zoneOf(ctx, t.Owner)
+	at := time.UnixMilli(t.At)
+	head := fmt.Sprintf("Reminder you set for %s", at.In(loc).Format("15:04"))
+	if now.Sub(at) > timerLateAfter {
+		head += " (late: Papaya was not running then)"
+	}
+	text := head + ": " + t.Text
+	if condID, _ := s.conductorOf(ctx, t.Owner); condID != "" {
+		if err := c.sendAsWatcher(ctx, s, t.Owner, condID, text+"\nAct on it now (it is what you asked to be reminded of)."); err == nil {
+			c.recordActivity(ctx, t.Owner, Activity{Kind: activityNoticed, Text: "reminder: " + oneLine(t.Text, 200)})
+			return true
+		}
+	}
+	if c.pushPerson(ctx, t.Owner, pushNote{Title: "Reminder", Body: oneLine(t.Text, 200), Tag: "timer:" + strconv.FormatInt(t.ID, 10)}) > 0 {
+		c.recordActivity(ctx, t.Owner, Activity{Kind: activityPinged, Text: "reminder: " + oneLine(t.Text, 200)})
+		return true
+	}
+	return false
 }

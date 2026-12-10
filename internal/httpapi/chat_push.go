@@ -200,6 +200,9 @@ type PushView struct {
 	Count int `json:"count"`
 	// LastFailure is the last notification that reached none of them.
 	LastFailure *pushFailure `json:"lastFailure,omitempty"`
+	// Login is whose devices these are: the page keeps what was dismissed
+	// per person, so people sharing a browser do not share it.
+	Login string `json:"login"`
 }
 
 // getPush is GET /api/chat/push[?endpoint=...]: the key a browser
@@ -214,7 +217,7 @@ func (s *Server) getPush(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not read the subscriptions")
 		return
 	}
-	v := PushView{PublicKey: s.chat.opts.Push.PublicKey(), Count: len(subs), LastFailure: s.chat.lastPushFailure(login)}
+	v := PushView{PublicKey: s.chat.opts.Push.PublicKey(), Count: len(subs), LastFailure: s.chat.lastPushFailure(login), Login: login}
 	if ep := r.URL.Query().Get("endpoint"); ep != "" {
 		for _, sub := range subs {
 			if sub.Endpoint == ep {

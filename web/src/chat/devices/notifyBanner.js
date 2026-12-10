@@ -27,17 +27,22 @@ export function dismissal(b, now, prev = {}) {
   return b.kind === 'failure' ? { ...prev, failureAt: b.at } : { ...prev, remindAt: now }
 }
 
-export function readDismissed(storage = globalThis.localStorage) {
+/** The storage key of login's dismissals: per person (Sol, conductor-plus-fce0d00 3). */
+export function dismissKey(login) {
+  return `${KEY}:${login || ''}`
+}
+
+export function readDismissed(login, storage = globalThis.localStorage) {
   try {
-    return JSON.parse(storage?.getItem(KEY) || '{}') || {}
+    return JSON.parse(storage?.getItem(dismissKey(login)) || '{}') || {}
   } catch {
     return {}
   }
 }
 
-export function saveDismissed(d, storage = globalThis.localStorage) {
+export function saveDismissed(login, d, storage = globalThis.localStorage) {
   try {
-    storage?.setItem(KEY, JSON.stringify(d))
+    storage?.setItem(dismissKey(login), JSON.stringify(d))
   } catch {
     // private mode: it shows again next time, which is fine
   }

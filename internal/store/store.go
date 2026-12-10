@@ -521,16 +521,21 @@ type Store interface {
 	// --- The Conductor's timers (remind_me) ---
 	// AddConductorTimer stores t with the next id (returned).
 	AddConductorTimer(ctx context.Context, t ConductorTimer) (int64, error)
-	// ListConductorTimers is owner's timers not fired yet, soonest first.
+	// ListConductorTimers is owner's timers not delivered yet, soonest first.
 	ListConductorTimers(ctx context.Context, owner string) ([]ConductorTimer, error)
-	// DueConductorTimers is every owner's timers not fired yet whose time
-	// is at or before now, soonest first.
-	DueConductorTimers(ctx context.Context, now int64) ([]ConductorTimer, error)
-	// FireConductorTimer marks timer id fired at at; false when it was
-	// already fired or is gone (someone else fired or cancelled it).
-	FireConductorTimer(ctx context.Context, id, at int64) (bool, error)
+	// DueConductorTimers is every owner's timers not delivered yet whose
+	// time is at or before now and that nobody holds a claim on newer than
+	// staleBefore, soonest first.
+	DueConductorTimers(ctx context.Context, now, staleBefore int64) ([]ConductorTimer, error)
+	// ClaimConductorTimer claims timer id at at for delivery: false when it
+	// is delivered, gone, or claimed after staleBefore by someone else. A
+	// claim that is never followed by DeliveredConductorTimer (a crash, a
+	// failed delivery) goes stale and the timer is due again.
+	ClaimConductorTimer(ctx context.Context, id, at, staleBefore int64) (bool, error)
+	// DeliveredConductorTimer records that timer id was delivered at at.
+	DeliveredConductorTimer(ctx context.Context, id, at int64) error
 	// CancelConductorTimer removes owner's timer id; false when there was
-	// no such timer of theirs not fired yet.
+	// no such timer of theirs not delivered yet.
 	CancelConductorTimer(ctx context.Context, owner string, id int64) (bool, error)
 
 	// --- Attachments ---
@@ -574,5 +579,7 @@ type ConductorTimer struct {
 	At        int64
 	Text      string
 	CreatedAt int64
-	FiredAt   int64 // 0 until it fired
+	FiredAt   int64 // when it was last claimed for delivery; 0 never
+	// DeliveredAt is when it was delivered; 0 until then (it stays due).
+	DeliveredAt int64
 }

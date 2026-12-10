@@ -803,9 +803,10 @@ CREATE TABLE IF NOT EXISTS conductor_timers (
 	at INTEGER NOT NULL,
 	text TEXT NOT NULL DEFAULT '',
 	created_at INTEGER NOT NULL,
-	fired_at INTEGER NOT NULL DEFAULT 0
+	fired_at INTEGER NOT NULL DEFAULT 0,
+	delivered_at INTEGER NOT NULL DEFAULT 0
 );
-CREATE INDEX IF NOT EXISTS idx_conductor_timers_due ON conductor_timers(fired_at, at);
+CREATE INDEX IF NOT EXISTS idx_conductor_timers_due ON conductor_timers(delivered_at, at);
 `
 
 // extraTables makes the tables kept outside the numbered steps that come
@@ -3115,7 +3116,7 @@ func (s *SQLite) timers(ctx context.Context, q string, args ...any) ([]Conductor
 	var out []ConductorTimer
 	for rows.Next() {
 		var t ConductorTimer
-		if err := rows.Scan(&t.ID, &t.Owner, &t.At, &t.Text, &t.CreatedAt, &t.FiredAt); err != nil {
+		if err := rows.Scan(&t.ID, &t.Owner, &t.At, &t.Text, &t.CreatedAt, &t.FiredAt, &t.DeliveredAt); err != nil {
 			return nil, err
 		}
 		out = append(out, t)
@@ -3125,21 +3126,22 @@ func (s *SQLite) timers(ctx context.Context, q string, args ...any) ([]Conductor
 
 // ListConductorTimers implements Store.
 func (s *SQLite) ListConductorTimers(ctx context.Context, owner string) ([]ConductorTimer, error) {
-	return s.timers(ctx, `SELECT id, owner, at, text, created_at, fired_at FROM conductor_timers
-		WHERE owner = ? AND fired_at = 0 ORDER BY at, id`, owner)
+	return s.timers(ctx, `SELECT id, owner, at, text, created_at, fired_at, delivered_at FROM conductor_timers
+		WHERE owner = ? AND delivered_at = 0 ORDER BY at, id`, owner)
 }
 
 // DueConductorTimers implements Store.
-func (s *SQLite) DueConductorTimers(ctx context.Context, now int64) ([]ConductorTimer, error) {
-	return s.timers(ctx, `SELECT id, owner, at, text, created_at, fired_at FROM conductor_timers
-		WHERE fired_at = 0 AND at <= ? ORDER BY at, id`, now)
+func (s *SQLite) DueConductorTimers(ctx context.Context, now, staleBefore int64) ([]ConductorTimer, error) {
+	return s.timers(ctx, `SELECT id, owner, at, text, created_at, fired_at, delivered_at FROM conductor_timers
+		WHERE delivered_at = 0 AND at <= ? AND fired_at < ? ORDER BY at, id`, now, staleBefore)
 }
 
-// FireConductorTimer implements Store.
-func (s *SQLite) FireConductorTimer(ctx context.Context, id, at int64) (bool, error) {
+// ClaimConductorTimer implements Store.
+func (s *SQLite) ClaimConductorTimer(ctx context.Context, id, at, staleBefore int64) (bool, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	res, err := s.writer.ExecContext(ctx, `UPDATE conductor_timers SET fired_at = ? WHERE id = ? AND fired_at = 0`, at, id)
+	res, err := s.writer.ExecContext(ctx, `UPDATE conductor_timers SET fired_at = ?
+		WHERE id = ? AND delivered_at = 0 AND fired_at < ?`, at, id, staleBefore)
 	if err != nil {
 		return false, err
 	}
@@ -3147,11 +3149,19 @@ func (s *SQLite) FireConductorTimer(ctx context.Context, id, at int64) (bool, er
 	return n == 1, err
 }
 
+// DeliveredConductorTimer implements Store.
+func (s *SQLite) DeliveredConductorTimer(ctx context.Context, id, at int64) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err := s.writer.ExecContext(ctx, `UPDATE conductor_timers SET delivered_at = ? WHERE id = ?`, at, id)
+	return err
+}
+
 // CancelConductorTimer implements Store.
 func (s *SQLite) CancelConductorTimer(ctx context.Context, owner string, id int64) (bool, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	res, err := s.writer.ExecContext(ctx, `DELETE FROM conductor_timers WHERE id = ? AND owner = ? AND fired_at = 0`, id, owner)
+	res, err := s.writer.ExecContext(ctx, `DELETE FROM conductor_timers WHERE id = ? AND owner = ? AND delivered_at = 0`, id, owner)
 	if err != nil {
 		return false, err
 	}

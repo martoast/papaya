@@ -5,14 +5,24 @@ import { useEffect, useState } from 'preact/hooks'
 import { createPushApi } from './push.js'
 import { bannerFor, dismissal, readDismissed, saveDismissed } from './notifyBanner.js'
 
-export function NotifyBanner({ api = createPushApi(), now = () => Date.now() }) {
+// One api for every banner: a new one per render would restart the effect
+// below on every render, and it would fetch without end (Sol,
+// conductor-plus-fce0d00 3).
+const defaultApi = createPushApi()
+const defaultNow = () => Date.now()
+
+export function NotifyBanner({ api = defaultApi, now = defaultNow }) {
   const [status, setStatus] = useState(null)
-  const [dismissed, setDismissed] = useState(readDismissed)
+  const [dismissed, setDismissed] = useState({})
   useEffect(() => {
     let live = true
     const load = () =>
       api.status().then(
-        (s) => live && setStatus(s),
+        (s) => {
+          if (!live) return
+          setStatus(s)
+          setDismissed(readDismissed(s?.login))
+        },
         () => {}, // no push on this hub, or offline: show nothing
       )
     load()
@@ -29,7 +39,7 @@ export function NotifyBanner({ api = createPushApi(), now = () => Date.now() }) 
   if (!b) return null
   const dismiss = () => {
     const d = dismissal(b, now(), dismissed)
-    saveDismissed(d)
+    saveDismissed(status?.login, d)
     setDismissed(d)
   }
   return (

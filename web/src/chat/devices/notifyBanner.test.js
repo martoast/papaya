@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { bannerFor, dismissal, REMIND_EVERY } from './notifyBanner.js'
+import { bannerFor, dismissal, REMIND_EVERY, dismissKey, readDismissed, saveDismissed } from './notifyBanner.js'
 
 const NOW = 1764655200000
 
@@ -26,4 +26,13 @@ test('notifications on and nothing failed, or no status: nothing', () => {
   assert.equal(bannerFor({ count: 2 }, NOW), null)
   assert.equal(bannerFor(null, NOW), null)
   assert.equal(bannerFor({ error: 'push_off' }, NOW), null)
+})
+
+test('dismissals are kept per person', () => {
+  const mem = new Map()
+  const storage = { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, v) }
+  saveDismissed('alex@example.com', { remindAt: NOW }, storage)
+  assert.deepEqual(readDismissed('alex@example.com', storage), { remindAt: NOW })
+  assert.deepEqual(readDismissed('vel@example.com', storage), {}, 'another person on the same browser')
+  assert.notEqual(dismissKey('a'), dismissKey('b'))
 })
