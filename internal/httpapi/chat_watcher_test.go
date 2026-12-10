@@ -102,6 +102,33 @@ func TestWatcherWarnsOfALowDisk(t *testing.T) {
 	require.Contains(t, got[0], "The Papaya hub is nearly out of disk space")
 }
 
+// A reviewer re-reading (the same git show, grep, sed -n many times, no file
+// change) is not repeated work: nothing is reported (the Conductor,
+// 2026-12-10: Sol's reviews were flagged).
+func TestWatcherLetsReadingRepeat(t *testing.T) {
+	var p pushLog
+	f := newChatFix(t, fixOpts{anyDevice: true, extra: func(o *httpapi.ChatOptions) { o.WatchEvery = -1; o.PushHook = p.push }})
+	th := f.createThread(rootPhone, "", map[string]string{"machine": "box", "name": "reviewer", "cwd": "/work/r"})
+	zero := 0
+	running := string(agent.ThreadRunning)
+	run := "r-review"
+	var items []agent.Item
+	for i := 0; i < 9; i++ {
+		in := []string{"bash -lc 'git show 63e0513'", "rg -n homeShows web/src", "sed -n 1,80p internal/httpapi/chat_home.go"}[i%3]
+		payload, _ := json.Marshal(agent.Command{Input: in, ExitCode: &zero})
+		items = append(items, agent.Item{ID: fmt.Sprintf("%s/read%d", th.ID, i), ThreadID: th.ID, RunID: run, Pos: int64(1000 + i),
+			Type: agent.ItemCommand, Status: agent.ItemCompleted, Payload: payload})
+	}
+	_, err := f.mem.CommitBatch(context.Background(), th.ID, store.Batch{Items: items,
+		ThreadPatch: &store.ThreadPatch{Status: &running, ActiveRunID: &run}})
+	require.NoError(t, err)
+	httpapi.WatchPass(f.chat)
+	httpapi.WatchPass(f.chat)
+	for _, n := range p.all() {
+		require.NotContains(t, n, "keeps re-running", "reading flagged as repeated work")
+	}
+}
+
 // A working chat that re-runs the same command with no file change in
 // between is reported once; a file change makes a new run legitimate.
 func TestWatcherCatchesRepeatedWork(t *testing.T) {

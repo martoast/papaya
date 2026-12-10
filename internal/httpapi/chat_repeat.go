@@ -69,6 +69,12 @@ func (c *Chat) recentWork(ctx context.Context, threadID string) (workSummary, bo
 				continue // only finished attempts count
 			}
 			ws.Steps++
+			if readOnlyStep(it) {
+				// Reading (a review's git show and grep) changes no file by
+				// design: running it again is not drifting (the Conductor,
+				// 2026-12-10, after Sol's reviews were flagged).
+				continue
+			}
 			r := since[key]
 			if r == nil {
 				r = &repeatedStep{Label: label, key: key}
@@ -181,4 +187,96 @@ func (c *Chat) repeatSignal(ctx context.Context, ch conductor.Chat, now time.Tim
 	}
 	detail := fmt.Sprintf("%q %d times %s, %d of them passed", top.Label, top.Times, since, top.Passed)
 	return withGoal(watchSignal{ChatID: ch.ID, Name: ch.Name, Machine: ch.Machine, Kind: sigRepeat, Detail: detail, Self: ch.Self}, ch), true
+}
+
+// readOnlyStep reports whether a finished step is a shell command that only
+// reads: every part of it (split on && || ; |) a known reading command
+// (git show, diff, log, status...; grep, rg, cat, sed -n, ls...), with no
+// redirection to a file and no in-place edit. Anything not recognised
+// counts, so a doubtful command is still watched.
+func readOnlyStep(it agent.Item) bool {
+	if it.Type != agent.ItemCommand {
+		return false
+	}
+	var cm agent.Command
+	if json.Unmarshal(it.Payload, &cm) != nil {
+		return false
+	}
+	return readOnlyCommand(cm.Input)
+}
+
+// readOnlyGit are the git subcommands that only read.
+var readOnlyGit = map[string]bool{"show": true, "diff": true, "log": true, "status": true, "blame": true, "ls-files": true,
+	"rev-parse": true, "grep": true, "cat-file": true, "shortlog": true, "describe": true, "merge-base": true, "rev-list": true, "ls-tree": true}
+
+// readOnlyTools are the commands that only read (given no redirection and,
+// for sed, no -i).
+var readOnlyTools = map[string]bool{"grep": true, "rg": true, "cat": true, "head": true, "tail": true, "sed": true, "ls": true,
+	"wc": true, "nl": true, "file": true, "stat": true, "tree": true, "jq": true, "echo": true, "pwd": true, "which": true,
+	"cut": true, "sort": true, "uniq": true, "diff": true, "find": true, "awk": true, "less": true, "true": true, "cd": true}
+
+func readOnlyCommand(in string) bool {
+	in = strings.TrimSpace(in)
+	// A shell wrapper (Codex runs commands as bash -lc '...').
+	for _, w := range []string{"bash -lc ", "bash -c ", "sh -c ", "/bin/bash -lc ", "/bin/bash -c ", "/bin/sh -c ", "zsh -lc ", "zsh -c "} {
+		if strings.HasPrefix(in, w) {
+			in = strings.Trim(strings.TrimSpace(strings.TrimPrefix(in, w)), `'"`)
+			break
+		}
+	}
+	if in == "" || strings.ContainsAny(in, ">`") || strings.Contains(in, "$(") {
+		return false // a redirection to a file, or a command inside one: not plainly reading
+	}
+	parts := strings.FieldsFunc(strings.NewReplacer("&&", ";", "||", ";", "|", ";", "\n", ";").Replace(in), func(r rune) bool { return r == ';' || r == '\n' })
+	if len(parts) == 0 {
+		return false
+	}
+	for _, p := range parts {
+		f := strings.Fields(p)
+		if len(f) == 0 {
+			continue
+		}
+		// Leading VAR=value assignments.
+		for len(f) > 0 && strings.Contains(f[0], "=") && !strings.HasPrefix(f[0], "-") {
+			f = f[1:]
+		}
+		if len(f) == 0 {
+			return false
+		}
+		switch cmd := f[0]; {
+		case cmd == "git":
+			sub := ""
+			for i := 1; i < len(f); i++ {
+				a := f[i]
+				if a == "-C" || a == "-c" {
+					i++ // git -C dir, git -c key=value
+					continue
+				}
+				if strings.HasPrefix(a, "-") {
+					continue // --no-pager
+				}
+				sub = a
+				break
+			}
+			if !readOnlyGit[sub] {
+				return false
+			}
+		case cmd == "sed":
+			for _, a := range f[1:] {
+				if a == "-i" || strings.HasPrefix(a, "-i") || a == "--in-place" {
+					return false
+				}
+			}
+		case cmd == "find":
+			for _, a := range f[1:] {
+				if a == "-delete" || a == "-exec" || a == "-execdir" || a == "-ok" {
+					return false
+				}
+			}
+		case readOnlyTools[cmd]:
+		default:
+			return false
+		}
+	}
+	return true
 }
