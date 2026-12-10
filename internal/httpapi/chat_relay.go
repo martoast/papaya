@@ -125,7 +125,9 @@ func (b peerBackend) personQuote(ctx context.Context, me agent.Thread) (agent.Pe
 // the store first and sent under a receipt key fixed by that claim
 // ("decision-relay-<id>-<attempt>"): a send whose outcome is unknown keeps
 // the claim, and calling again sends under the same key, so the chat gets
-// it at most once; only an outright refusal frees the claim. The quote is
+// it at most once. The key is the pick's own (its reservation attempt) and
+// a claim is never released: concurrent or later calls, refused or not,
+// share it. The quote is
 // built from the stored decision, never from what the Conductor writes, and
 // stops being verified at its expiry, however late the chat reads it.
 func (b peerBackend) relayDecision(ctx context.Context, me agent.Thread, sc scope, tg target, text string, id int64) (peers.Delivery, error) {
@@ -146,9 +148,15 @@ func (b peerBackend) relayDecision(ctx context.Context, me agent.Thread, sc scop
 		Expires: d.ChosenAt + decisionGrantFor.Milliseconds(), ToID: tg.chat.ID, ToName: peers.ThreadName(*tg.chat)}
 	caller := agentCaller(me, sc, b.sourceMode(ctx, me))
 	caller.PersonQuote = &q
-	cid := "decision-relay-" + strconv.FormatInt(id, 10) + "-" + d.GrantAttempt
+	// One receipt key for the pick's whole life (its reservation's attempt,
+	// fixed when they picked it): however many calls, refused or not, run
+	// at once or later, at most one send under it commits.
+	cid := "decision-relay-" + strconv.FormatInt(id, 10) + "-" + d.PendingAttempt
 	// The text fixed by the first claim: a retry is the same command, so
 	// its receipt answers it.
+	if h := c.relayBeforeSend.Load(); h != nil {
+		(*h)()
+	}
 	del, code, err := b.deliverID(ctx, caller, tg, d.GrantText, agent.SendAuto, cid)
 	settle := context.WithoutCancel(ctx)
 	if err == nil && c.relayCrashAfterSend.Load() {
@@ -159,11 +167,12 @@ func (b peerBackend) relayDecision(ctx context.Context, me agent.Thread, sc scop
 		_ = st.SettleDecisionGrant(settle, me.Owner, id, d.GrantAttempt, c.now().UnixMilli())
 		return del, nil
 	case code == threads.CodeBusy || code == threads.CodeConflict || ctx.Err() != nil:
-		// Unknown outcome: it may have been taken. The claim stays; the
-		// same call again sends under the same receipt key.
+		// Unknown outcome: it may have been taken. The same call again
+		// sends under the same receipt key.
 		return peers.Delivery{}, fmt.Errorf("it is not known whether %s took it (%v): call relay_approval again with the same decision to finish it; it will not be sent twice, and the message is the one you gave first", peers.ThreadName(*tg.chat), err)
 	default:
-		_ = st.ReleaseDecisionGrant(settle, me.Owner, id, d.GrantAttempt)
-		return peers.Delivery{}, err
+		// Refused. The claim and its receipt key stay: a later call (once
+		// what refused it is fixed) is still the same one send.
+		return peers.Delivery{}, fmt.Errorf("%s did not take it (%v); you may call relay_approval again with the same decision once that is fixed (the same message, sent at most once), or pass it on with send_message", peers.ThreadName(*tg.chat), err)
 	}
 }

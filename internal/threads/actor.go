@@ -539,6 +539,7 @@ func (w batchWriter) Write(id string, line json.RawMessage, redact []string) err
 		Line: bytes.Clone(line), Redact: slices.Clone(redact),
 		State: store.OutboxPending, Proc: proc, CreatedAt: b.now,
 		Authority: d.Authority, Policy: d.Policy, Login: d.Login, Node: d.Node, NotAfter: d.NotAfter,
+		QuoteExpires: b.quoteExpires,
 	})
 	return nil
 }
@@ -1395,6 +1396,16 @@ func (a *actor) dispatch(ctx context.Context, l *link, job sendJob) (res sendRes
 		if ctx.Err() != nil {
 			return res, false
 		}
+	}
+	if exp := job.row.QuoteExpires; exp != 0 && a.m.now() > exp {
+		// The last check before the write: a verified selection past its
+		// expiry is never written with its header, however late the row
+		// reaches the runner (offline, queued, retried).
+		if after != nil {
+			after(job.row.ID, false)
+		}
+		res.refused = ReasonQuoteExpired
+		return res, true
 	}
 	// The reservation (top of this file): a row of a fenced process, or a
 	// cancelled row, is withheld and never written.

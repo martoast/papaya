@@ -169,7 +169,7 @@ func TestWaitingPendingRecoveryAndRace(t *testing.T) {
 	require.NoError(t, err)
 	caller := agent.Caller{Login: root, Admin: true, Node: rootPhone.node, NodeRole: agent.NodePerson, SessionExpiresAt: 1 << 62, Policy: policy, Composed: true}
 	cj, _ := json.Marshal(caller)
-	ok, err := f.mem.ReserveDecision(context.Background(), root, n, "Yes", "", condID, string(cj), "a1", f.clock.Now().UnixMilli())
+	ok, err := f.mem.ReserveDecision(context.Background(), root, n, "Yes", "", 0, condID, string(cj), "a1", f.clock.Now().UnixMilli())
 	require.NoError(t, err)
 	require.True(t, ok)
 	for _, it := range f.waiting(rootPhone) {
@@ -295,7 +295,7 @@ func TestWaitingAttemptsAreTheirOwn(t *testing.T) {
 	policy, _ := f.mem.PolicyVersion(context.Background())
 	stale := agent.Caller{Login: root, Admin: true, Node: "nWorker", NodeRole: agent.NodeWorker, Policy: policy, Composed: true}
 	cj, _ := json.Marshal(stale)
-	ok, err := f.mem.ReserveDecision(context.Background(), root, n, "Yes", "", condID, string(cj), "a1", f.clock.Now().UnixMilli())
+	ok, err := f.mem.ReserveDecision(context.Background(), root, n, "Yes", "", 0, condID, string(cj), "a1", f.clock.Now().UnixMilli())
 	require.NoError(t, err)
 	require.True(t, ok)
 	f.clock.advance(time.Minute)
@@ -320,7 +320,7 @@ func TestWaitingAttemptsAreTheirOwn(t *testing.T) {
 		}
 	}
 	require.NotZero(t, n2, text)
-	ok, _ = f.mem.ReserveDecision(context.Background(), root, n2, "Yes", "", condID, string(cj), "new", f.clock.Now().UnixMilli())
+	ok, _ = f.mem.ReserveDecision(context.Background(), root, n2, "Yes", "", 0, condID, string(cj), "new", f.clock.Now().UnixMilli())
 	require.True(t, ok)
 	require.NoError(t, f.mem.ReleaseDecision(context.Background(), root, n2, "old"))
 	require.NoError(t, f.mem.SettleDecision(context.Background(), root, n2, "old", 1))

@@ -106,6 +106,8 @@ type Chat struct {
 	// relayCrashAfterSend makes relayDecision stop right after its send
 	// committed, before it records it (a crash; a test seam).
 	relayCrashAfterSend atomic.Bool
+	// relayBeforeSend runs in relayDecision just before its send (tests).
+	relayBeforeSend atomic.Pointer[func()]
 	// commitGateWait runs in the thread manager's commit, after the decision
 	// and just before the commit gate takes the read side (CommitGate);
 	// beforeIDSave in a verification after its remote lookup, just before it

@@ -824,7 +824,8 @@ CREATE TABLE IF NOT EXISTS conductor_decisions (
 	grant_attempt TEXT NOT NULL DEFAULT '',
 	chosen_at INTEGER NOT NULL DEFAULT 0,
 	grant_sent_at INTEGER NOT NULL DEFAULT 0,
-	grant_text TEXT NOT NULL DEFAULT ''
+	grant_text TEXT NOT NULL DEFAULT '',
+	chosen_until INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_conductor_decisions_open ON conductor_decisions(owner, closed_at);
 CREATE TABLE IF NOT EXISTS conductor_timers (
@@ -871,12 +872,21 @@ func extraTables(tx *sql.Tx) error {
 			return fmt.Errorf("mark fired timers delivered: %w", err)
 		}
 	}
+	// A verified selection's expiry on the outbox row that carries it.
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('outbox') WHERE name = 'quote_expires'`).Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 {
+		if _, err := tx.Exec(`ALTER TABLE outbox ADD COLUMN quote_expires INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return fmt.Errorf("add outbox.quote_expires: %w", err)
+		}
+	}
 	for _, col := range []struct{ name, ddl string }{
 		{"pending_at", "INTEGER NOT NULL DEFAULT 0"}, {"pending_dest", "TEXT NOT NULL DEFAULT ''"}, {"pending_caller", "TEXT NOT NULL DEFAULT ''"},
 		{"pending_attempt", "TEXT NOT NULL DEFAULT ''"},
 		{"chosen", "TEXT NOT NULL DEFAULT ''"}, {"grant_used_at", "INTEGER NOT NULL DEFAULT 0"}, {"grant_attempt", "TEXT NOT NULL DEFAULT ''"},
 		{"chosen_at", "INTEGER NOT NULL DEFAULT 0"}, {"grant_sent_at", "INTEGER NOT NULL DEFAULT 0"},
-		{"grant_text", "TEXT NOT NULL DEFAULT ''"},
+		{"grant_text", "TEXT NOT NULL DEFAULT ''"}, {"chosen_until", "INTEGER NOT NULL DEFAULT 0"},
 	} {
 		if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('conductor_decisions') WHERE name = ?`, col.name).Scan(&n); err != nil {
 			return err
@@ -1655,11 +1665,11 @@ func (s *SQLite) CommitBatch(ctx context.Context, threadID string, b Batch) ([]a
 			INSERT INTO outbox (
 				id, thread_id, kind, request_id, line_json, redact_json,
 				state, reason, sent_seq, proc, created_at,
-				authority, policy, login, node, not_after
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				authority, policy, login, node, not_after, quote_expires
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			ob.ID, ob.ThreadID, ob.Kind, ob.RequestID, ob.Line, redactJSON,
 			ob.State, ob.Reason, ob.SentSeq, ob.Proc, ob.CreatedAt,
-			ob.Authority, ob.Policy, ob.Login, ob.Node, ob.NotAfter,
+			ob.Authority, ob.Policy, ob.Login, ob.Node, ob.NotAfter, ob.QuoteExpires,
 		)
 		if isConstraintErr(err) {
 			return nil, ErrConflict
@@ -2448,7 +2458,7 @@ func (s *SQLite) PruneEventsBefore(ctx context.Context, cutoffMs int64) (int64, 
 func (s *SQLite) PendingOutbox(ctx context.Context, threadID string) ([]OutboxEntry, error) {
 	return s.queryOutbox(ctx, `
 		SELECT id, thread_id, kind, request_id, line_json, redact_json, state, reason, sent_seq, proc, created_at,
-			authority, policy, login, node, not_after
+			authority, policy, login, node, not_after, quote_expires
 		FROM outbox WHERE thread_id = ? AND state = ? ORDER BY seq ASC`,
 		threadID, OutboxPending,
 	)
@@ -2457,7 +2467,7 @@ func (s *SQLite) PendingOutbox(ctx context.Context, threadID string) ([]OutboxEn
 func (s *SQLite) ListOutbox(ctx context.Context, threadID string) ([]OutboxEntry, error) {
 	return s.queryOutbox(ctx, `
 		SELECT id, thread_id, kind, request_id, line_json, redact_json, state, reason, sent_seq, proc, created_at,
-			authority, policy, login, node, not_after
+			authority, policy, login, node, not_after, quote_expires
 		FROM outbox WHERE thread_id = ? ORDER BY seq ASC`,
 		threadID,
 	)
@@ -2475,7 +2485,7 @@ func (s *SQLite) queryOutbox(ctx context.Context, query string, args ...any) ([]
 		var e OutboxEntry
 		var line, redactJSON []byte
 		if err := rows.Scan(&e.ID, &e.ThreadID, &e.Kind, &e.RequestID, &line, &redactJSON, &e.State, &e.Reason, &e.SentSeq, &e.Proc, &e.CreatedAt,
-			&e.Authority, &e.Policy, &e.Login, &e.Node, &e.NotAfter); err != nil {
+			&e.Authority, &e.Policy, &e.Login, &e.Node, &e.NotAfter, &e.QuoteExpires); err != nil {
 			return nil, err
 		}
 		e.Line = copyBytes(line)
@@ -3278,14 +3288,14 @@ func scanDecision(r rowScanner) (Decision, error) {
 	var d Decision
 	var opts string
 	if err := r.Scan(&d.ID, &d.Owner, &d.Title, &d.Context, &opts, &d.ChatID, &d.CreatedAt, &d.ClosedAt, &d.Answer, &d.PendingAt, &d.PendingDest, &d.PendingCaller, &d.PendingAttempt,
-		&d.Chosen, &d.GrantUsedAt, &d.GrantAttempt, &d.ChosenAt, &d.GrantSentAt, &d.GrantText); err != nil {
+		&d.Chosen, &d.GrantUsedAt, &d.GrantAttempt, &d.ChosenAt, &d.GrantSentAt, &d.GrantText, &d.ChosenUntil); err != nil {
 		return Decision{}, err
 	}
 	_ = json.Unmarshal([]byte(opts), &d.Options)
 	return d, nil
 }
 
-const decisionCols = `id, owner, title, context, options, chat_id, created_at, closed_at, answer, pending_at, pending_dest, pending_caller, pending_attempt, chosen, grant_used_at, grant_attempt, chosen_at, grant_sent_at, grant_text`
+const decisionCols = `id, owner, title, context, options, chat_id, created_at, closed_at, answer, pending_at, pending_dest, pending_caller, pending_attempt, chosen, grant_used_at, grant_attempt, chosen_at, grant_sent_at, grant_text, chosen_until`
 
 // ListOpenDecisions implements Store.
 func (s *SQLite) ListOpenDecisions(ctx context.Context, owner string) ([]Decision, error) {
@@ -3329,16 +3339,16 @@ func (s *SQLite) CloseDecision(ctx context.Context, owner string, id int64, answ
 }
 
 // ReserveDecision implements Store.
-func (s *SQLite) ReserveDecision(ctx context.Context, owner string, id int64, answer, chosen, dest, caller, attempt string, at int64) (bool, error) {
+func (s *SQLite) ReserveDecision(ctx context.Context, owner string, id int64, answer, chosen string, chosenUntil int64, dest, caller, attempt string, at int64) (bool, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	chosenAt := int64(0)
 	if chosen != "" {
 		chosenAt = at
 	}
-	res, err := s.writer.ExecContext(ctx, `UPDATE conductor_decisions SET pending_at = ?, answer = ?, chosen = ?, chosen_at = ?, pending_dest = ?, pending_caller = ?, pending_attempt = ?,
-		grant_used_at = 0, grant_attempt = '', grant_sent_at = 0
-		WHERE id = ? AND owner = ? AND closed_at = 0 AND pending_at = 0`, at, answer, chosen, chosenAt, dest, caller, attempt, id, owner)
+	res, err := s.writer.ExecContext(ctx, `UPDATE conductor_decisions SET pending_at = ?, answer = ?, chosen = ?, chosen_at = ?, chosen_until = ?, pending_dest = ?, pending_caller = ?, pending_attempt = ?,
+		grant_used_at = 0, grant_attempt = '', grant_sent_at = 0, grant_text = ''
+		WHERE id = ? AND owner = ? AND closed_at = 0 AND pending_at = 0`, at, answer, chosen, chosenAt, chosenUntil, dest, caller, attempt, id, owner)
 	if err != nil {
 		return false, err
 	}
@@ -3350,8 +3360,9 @@ func (s *SQLite) ReserveDecision(ctx context.Context, owner string, id int64, an
 func (s *SQLite) SettleDecision(ctx context.Context, owner string, id int64, attempt string, at int64) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	_, err := s.writer.ExecContext(ctx, `UPDATE conductor_decisions SET closed_at = ?, pending_at = 0
-		WHERE id = ? AND owner = ? AND closed_at = 0 AND pending_at != 0 AND pending_attempt = ?`, at, id, owner, attempt)
+	_, err := s.writer.ExecContext(ctx, `UPDATE conductor_decisions SET closed_at = ?, pending_at = 0,
+		chosen = CASE WHEN chosen_until >= ? THEN chosen ELSE '' END
+		WHERE id = ? AND owner = ? AND closed_at = 0 AND pending_at != 0 AND pending_attempt = ?`, at, at, id, owner, attempt)
 	return err
 }
 
@@ -3394,15 +3405,6 @@ func (s *SQLite) SettleDecisionGrant(ctx context.Context, owner string, id int64
 	defer s.writeMu.Unlock()
 	_, err := s.writer.ExecContext(ctx, `UPDATE conductor_decisions SET grant_sent_at = ?
 		WHERE id = ? AND owner = ? AND grant_used_at != 0 AND grant_sent_at = 0 AND grant_attempt = ?`, at, id, owner, attempt)
-	return err
-}
-
-// ReleaseDecisionGrant implements Store.
-func (s *SQLite) ReleaseDecisionGrant(ctx context.Context, owner string, id int64, attempt string) error {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	_, err := s.writer.ExecContext(ctx, `UPDATE conductor_decisions SET grant_used_at = 0, grant_attempt = '', grant_text = ''
-		WHERE id = ? AND owner = ? AND grant_used_at != 0 AND grant_sent_at = 0 AND grant_attempt = ?`, id, owner, attempt)
 	return err
 }
 

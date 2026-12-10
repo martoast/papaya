@@ -10,16 +10,17 @@ import (
 )
 
 // A decision's pick is kept with its answer and claimed once: only once it
-// is answered, for the chat it is about, within its window; a release frees
-// only its own claim; releasing the reservation drops the pick. A database
-// from before the columns existed gains them.
+// is answered, for the chat it is about, within its window; a claim is
+// returned as it is until settled, never released; releasing the
+// reservation, or settling after the picking session ended, drops the
+// pick. A database from before the columns existed gains them.
 func TestDecisionGrantSQLite(t *testing.T) {
 	s, path := openTestDB(t)
 	// The table as it was before chosen/grant_*: reopened, it gains them.
 	require.NoError(t, s.Close())
 	raw, err := sql.Open("sqlite", path)
 	require.NoError(t, err)
-	for _, c := range []string{"chosen", "grant_used_at", "grant_attempt", "chosen_at", "grant_sent_at", "grant_text"} {
+	for _, c := range []string{"chosen", "grant_used_at", "grant_attempt", "chosen_at", "grant_sent_at", "grant_text", "chosen_until"} {
 		_, err := raw.Exec(`ALTER TABLE conductor_decisions DROP COLUMN ` + c)
 		require.NoError(t, err)
 	}
@@ -35,7 +36,7 @@ func TestDecisionGrantSQLite(t *testing.T) {
 	require.False(t, ok, "claimed before it was answered")
 
 	// Reserved then released: the pick goes with the reservation.
-	ok, err = s.ReserveDecision(ctx, "alice", id, "Deploy", "Deploy", "cond", "{}", "r1", 10)
+	ok, err = s.ReserveDecision(ctx, "alice", id, "Deploy", "Deploy", 1000, "cond", "{}", "r1", 10)
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.NoError(t, s.ReleaseDecision(ctx, "alice", id, "r1"))
@@ -43,7 +44,7 @@ func TestDecisionGrantSQLite(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, d.Chosen)
 
-	ok, _ = s.ReserveDecision(ctx, "alice", id, "Deploy", "Deploy", "cond", "{}", "r2", 20)
+	ok, _ = s.ReserveDecision(ctx, "alice", id, "Deploy", "Deploy", 1000, "cond", "{}", "r2", 20)
 	require.True(t, ok)
 	_, ok, _ = s.ClaimDecisionGrant(ctx, "alice", id, "chat-1", "c1", "t", 0, 25)
 	require.False(t, ok, "claimed while its answer was still on its way")
@@ -67,23 +68,26 @@ func TestDecisionGrantSQLite(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "c2", d.GrantAttempt, "an unsettled claim is returned as it is")
 	require.Equal(t, "first", d.GrantText)
-	require.NoError(t, s.ReleaseDecisionGrant(ctx, "alice", id, "c3"))
-	d, _, _ = s.ClaimDecisionGrant(ctx, "alice", id, "chat-1", "c4", "", 0, 42)
-	require.Equal(t, "c2", d.GrantAttempt, "another claim's release freed it")
-	require.NoError(t, s.ReleaseDecisionGrant(ctx, "alice", id, "c2"))
-	d, ok, _ = s.ClaimDecisionGrant(ctx, "alice", id, "chat-1", "c5", "fifth", 0, 43)
-	require.True(t, ok)
-	require.Equal(t, "c5", d.GrantAttempt, "its own release did not free it")
-	require.NoError(t, s.SettleDecisionGrant(ctx, "alice", id, "c5", 44))
-	_, ok, _ = s.ClaimDecisionGrant(ctx, "alice", id, "chat-1", "c6", "", 0, 45)
+	require.Equal(t, "r2", d.PendingAttempt, "the pick's receipt key stays")
+	require.NoError(t, s.SettleDecisionGrant(ctx, "alice", id, "c9", 44))
+	_, ok, _ = s.ClaimDecisionGrant(ctx, "alice", id, "chat-1", "c4", "", 0, 45)
+	require.True(t, ok, "another attempt settled it")
+	require.NoError(t, s.SettleDecisionGrant(ctx, "alice", id, "c2", 46))
+	_, ok, _ = s.ClaimDecisionGrant(ctx, "alice", id, "chat-1", "c6", "", 0, 47)
 	require.False(t, ok, "claimed after it settled")
-	require.NoError(t, s.ReleaseDecisionGrant(ctx, "alice", id, "c5"))
-	_, ok, _ = s.ClaimDecisionGrant(ctx, "alice", id, "chat-1", "c7", "", 0, 46)
-	require.False(t, ok, "a settled relay was released")
+
+	// A pick whose answer settles after the picking session ended is dropped.
+	id3, _ := s.AddDecision(ctx, store.Decision{Owner: "alice", Title: "Late?", Options: []string{"Yes"}, ChatID: "chat-1", CreatedAt: 1})
+	ok, _ = s.ReserveDecision(ctx, "alice", id3, "Yes", "Yes", 60, "cond", "{}", "r", 55)
+	require.True(t, ok)
+	require.NoError(t, s.SettleDecision(ctx, "alice", id3, "r", 61))
+	d, _ = s.GetDecision(ctx, id3)
+	require.Empty(t, d.Chosen, "a pick outlived its session")
+	require.Equal(t, "Yes", d.Answer, "the answer itself is kept")
 
 	// An answer with words added keeps no pick.
 	id2, _ := s.AddDecision(ctx, store.Decision{Owner: "alice", Title: "Restart?", Options: []string{"Yes"}, ChatID: "chat-1", CreatedAt: 1})
-	ok, _ = s.ReserveDecision(ctx, "alice", id2, "Yes. after 5pm", "", "cond", "{}", "r", 50)
+	ok, _ = s.ReserveDecision(ctx, "alice", id2, "Yes. after 5pm", "", 1000, "cond", "{}", "r", 50)
 	require.True(t, ok)
 	require.NoError(t, s.SettleDecision(ctx, "alice", id2, "r", 51))
 	_, ok, _ = s.ClaimDecisionGrant(ctx, "alice", id2, "chat-1", "c", "t", 0, 52)

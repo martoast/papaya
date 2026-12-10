@@ -544,9 +544,11 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 			// The agent reads who sent it, as for a turn of its own.
 			text = agentSenderNote(sender, b.now) + "\n\n" + text
 		}
+		b.quoteExpires = quoteDeadline(sender, text)
 		err = b.write(kindSteer, "", func() error {
 			return a.sess.Steer(agent.TurnInput{RunID: active, MessageID: msgID, Text: text})
 		})
+		b.quoteExpires = 0
 		if err != nil {
 			return nack(cmd, CodeInvalid, err.Error())
 		}

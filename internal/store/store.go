@@ -276,6 +276,12 @@ type OutboxEntry struct {
 	Login     string
 	Node      string
 	NotAfter  int64
+
+	// QuoteExpires, when set, is when the verified selection the line
+	// carries (a decision's pick relayed by the Conductor) stops being
+	// verified: a row not handed to the runner by then is refused, never
+	// written with that header (unix ms; 0: none).
+	QuoteExpires int64
 }
 
 // Outbox authority (OutboxEntry.Authority).
@@ -544,8 +550,11 @@ type Store interface {
 	// chosen is the option the person picked when that alone is their
 	// answer ("" otherwise): kept once it is answered, for one relay of it
 	// to the chat it is about (ClaimDecisionGrant).
-	ReserveDecision(ctx context.Context, owner string, id int64, answer, chosen, dest, caller, attempt string, at int64) (bool, error)
-	// SettleDecision closes a pending decision as answered; ReleaseDecision
+	// chosenUntil is the end of the picking session (unix ms): a pick whose
+	// answer settles after it is dropped (SettleDecision).
+	ReserveDecision(ctx context.Context, owner string, id int64, answer, chosen string, chosenUntil int64, dest, caller, attempt string, at int64) (bool, error)
+	// SettleDecision closes a pending decision as answered (keeping its pick
+	// only when at is no later than its chosenUntil); ReleaseDecision
 	// makes it open again (its answer was refused). Both act only on the
 	// pending reservation attempt names, never a newer one.
 	SettleDecision(ctx context.Context, owner string, id int64, attempt string, at int64) error
@@ -556,16 +565,14 @@ type Store interface {
 	// ClaimDecisionGrant takes the one relay of owner's answered decision
 	// id: it must have a chosen option picked at or after notBefore, be
 	// about chatID, and not be relayed yet. A first claim is named attempt;
-	// a claim already taken but not settled (its outcome unknown, or a
-	// crash) is returned as it is, with its own attempt, so the relay is
-	// retried under the same receipt key with the same text (GrantText,
-	// fixed by the first claim). False when it cannot be claimed.
+	// a claim already taken but not settled (refused, its outcome unknown,
+	// or a crash) is returned as it is, so the relay is retried with the
+	// same text (GrantText, fixed by the first claim) under the receipt key
+	// the pick fixed (its PendingAttempt). False when it cannot be claimed.
+	// A claim is never released: one pick, one receipt key, one send.
 	ClaimDecisionGrant(ctx context.Context, owner string, id int64, chatID, attempt, text string, notBefore, at int64) (Decision, bool, error)
-	// SettleDecisionGrant records the claimed relay as taken by the chat;
-	// ReleaseDecisionGrant frees a claim the chat refused outright. Both act
-	// only on the claim attempt names.
+	// SettleDecisionGrant records the claimed relay as taken by the chat.
 	SettleDecisionGrant(ctx context.Context, owner string, id int64, attempt string, at int64) error
-	ReleaseDecisionGrant(ctx context.Context, owner string, id int64, attempt string) error
 
 	// --- The Conductor's scorecard (each event counted once, ever) ---
 	// AddScore records one score event of owner, keyed so it counts once:
@@ -680,6 +687,7 @@ type Decision struct {
 	GrantAttempt string
 	GrantSentAt  int64
 	GrantText    string // the Conductor's message the relay carries
+	ChosenUntil  int64  // the end of the session that picked it
 }
 
 // Score is one event of the Conductor's scorecard (conductor_scores).

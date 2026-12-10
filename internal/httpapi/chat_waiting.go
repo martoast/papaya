@@ -391,6 +391,8 @@ func (s *Server) answerWaiting(w http.ResponseWriter, r *http.Request) {
 	if body.Option != "" && body.Text == "" && d.ChatID != "" && caller.MayApprove(s.chat.now().UnixMilli()) {
 		chosen = body.Option
 	}
+	// The pick is kept only if its answer settles while the session that
+	// picked it is still valid (SettleDecision drops it otherwise).
 	cj, err := json.Marshal(caller)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not keep the answer")
@@ -401,7 +403,7 @@ func (s *Server) answerWaiting(w http.ResponseWriter, r *http.Request) {
 	// attempt's late outcome never settles or releases it (Sol,
 	// conductor-plus-745aa3b 1).
 	attempt := randHex(8)
-	if ok, err := s.chat.opts.Store.ReserveDecision(r.Context(), f.login, d.ID, answer, chosen, condID, string(cj), attempt, s.chat.now().UnixMilli()); err != nil || !ok {
+	if ok, err := s.chat.opts.Store.ReserveDecision(r.Context(), f.login, d.ID, answer, chosen, caller.SessionExpiresAt, condID, string(cj), attempt, s.chat.now().UnixMilli()); err != nil || !ok {
 		writeRefusal(w, http.StatusConflict, codeNotFound, "that is no longer waiting")
 		return
 	}

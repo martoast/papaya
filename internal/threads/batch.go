@@ -80,6 +80,9 @@ type entity struct{ kind, id string }
 type batch struct {
 	a   *actor
 	now int64
+	// quoteExpires goes on the rows written while it is set: the expiry of
+	// the verified selection their line carries (quoteDeadline).
+	quoteExpires int64
 
 	// A switch of agent made in this batch (switch.go): the session left,
 	// and for a resumed session the last run it had seen.
@@ -1038,6 +1041,7 @@ func (b *batch) startRun(run agent.Run) error {
 	// started by the manager when the run before it ends).
 	dec := run.Decider
 	b.rowAuth = &dec
+	b.quoteExpires = quoteDeadline(um.Sender, text)
 	err = b.write(kindTurn, "", func() error {
 		msgID := msgOfItem(b.a.id, run.UserItemID)
 		atts, err := b.a.sentAttachments(msgID, um.Attachments)
@@ -1046,7 +1050,7 @@ func (b *batch) startRun(run agent.Run) error {
 		}
 		return b.a.sess.StartTurn(agent.TurnInput{RunID: run.ID, MessageID: msgID, Text: text, Attachments: atts, Model: b.t.Model, Effort: b.t.Effort})
 	})
-	b.rowAuth = nil
+	b.rowAuth, b.quoteExpires = nil, 0
 	if err != nil {
 		run.Status, run.CompletedAt = agent.RunFailed, b.now
 		run.Failure = &agent.Failure{Class: agent.FailStartup, Message: err.Error()}

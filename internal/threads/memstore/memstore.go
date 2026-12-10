@@ -1706,7 +1706,7 @@ func (s *Store) CloseDecision(_ context.Context, owner string, id int64, answer 
 }
 
 // ReserveDecision implements store.Store.
-func (s *Store) ReserveDecision(_ context.Context, owner string, id int64, answer, chosen, dest, caller, attempt string, at int64) (bool, error) {
+func (s *Store) ReserveDecision(_ context.Context, owner string, id int64, answer, chosen string, chosenUntil int64, dest, caller, attempt string, at int64) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i, d := range s.decisions {
@@ -1714,6 +1714,7 @@ func (s *Store) ReserveDecision(_ context.Context, owner string, id int64, answe
 			s.decisions[i].PendingAt, s.decisions[i].Answer, s.decisions[i].PendingDest, s.decisions[i].PendingCaller = at, answer, dest, caller
 			s.decisions[i].PendingAttempt, s.decisions[i].Chosen = attempt, chosen
 			s.decisions[i].GrantUsedAt, s.decisions[i].GrantAttempt, s.decisions[i].GrantSentAt, s.decisions[i].ChosenAt = 0, "", 0, 0
+			s.decisions[i].GrantText, s.decisions[i].ChosenUntil = "", chosenUntil
 			if chosen != "" {
 				s.decisions[i].ChosenAt = at
 			}
@@ -1730,6 +1731,9 @@ func (s *Store) SettleDecision(_ context.Context, owner string, id int64, attemp
 	for i, d := range s.decisions {
 		if d.ID == id && d.Owner == owner && d.ClosedAt == 0 && d.PendingAt != 0 && d.PendingAttempt == attempt {
 			s.decisions[i].ClosedAt, s.decisions[i].PendingAt = at, 0
+			if d.ChosenUntil < at {
+				s.decisions[i].Chosen = ""
+			}
 		}
 	}
 	return nil
@@ -1773,18 +1777,6 @@ func (s *Store) SettleDecisionGrant(_ context.Context, owner string, id int64, a
 	for i, d := range s.decisions {
 		if d.ID == id && d.Owner == owner && d.GrantUsedAt != 0 && d.GrantSentAt == 0 && d.GrantAttempt == attempt {
 			s.decisions[i].GrantSentAt = at
-		}
-	}
-	return nil
-}
-
-// ReleaseDecisionGrant implements store.Store.
-func (s *Store) ReleaseDecisionGrant(_ context.Context, owner string, id int64, attempt string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for i, d := range s.decisions {
-		if d.ID == id && d.Owner == owner && d.GrantUsedAt != 0 && d.GrantSentAt == 0 && d.GrantAttempt == attempt {
-			s.decisions[i].GrantUsedAt, s.decisions[i].GrantAttempt, s.decisions[i].GrantText = 0, "", ""
 		}
 	}
 	return nil

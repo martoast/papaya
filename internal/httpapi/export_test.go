@@ -185,3 +185,13 @@ func SetLedgerReadErr(c *Chat, on bool) { c.ledgerReadErr.Store(on) }
 // SetRelayCrashAfterSend makes relay_approval with decision stop right
 // after its send committed, before recording it.
 func SetRelayCrashAfterSend(c *Chat, on bool) { c.relayCrashAfterSend.Store(on) }
+
+// SetRelayBeforeSend runs h in relay_approval with decision just before
+// its send (nil: nothing).
+func SetRelayBeforeSend(c *Chat, h func()) {
+	if h == nil {
+		c.relayBeforeSend.Store(nil)
+		return
+	}
+	c.relayBeforeSend.Store(&h)
+}

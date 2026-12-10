@@ -31,6 +31,17 @@ type MCPHandler interface {
 // receiving agent reads, so it never takes it for the person's.
 // now (unix ms) is when the receiving agent reads it: a decision's pick
 // past its expiry reads as the Conductor's plain message.
+//
+// quoteDeadline is the expiry of the verified selection a line built with
+// agentSenderNote carries (0 when it carries none): the row is refused at
+// dispatch past it (actor.dispatch).
+func quoteDeadline(s agent.Sender, text string) int64 {
+	if q := s.Approved; q != nil && q.Via == "decision" && strings.Contains(text, "[Papaya verified selection") {
+		return q.Expires
+	}
+	return 0
+}
+
 func agentSenderNote(s agent.Sender, now int64) string {
 	if q := s.Approved; q != nil && q.Via == "decision" && (q.Expires == 0 || now > q.Expires) {
 		s.Approved = nil
