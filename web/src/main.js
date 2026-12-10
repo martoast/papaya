@@ -624,7 +624,7 @@ el('recording-cancel').addEventListener('click', (e) => {
 // Click toggles; holding the hotkey is push-to-talk.
 micBtn.addEventListener('click', () => {
   if (!voiceEnabled) {
-    if (micBtn.dataset.setup === 'true') showVoiceSetup({ onEnabled: initVoice })
+    if (micBtn.dataset.setup === 'true') showVoiceSetup({ onEnabled: () => initVoice({ fresh: true }) })
     return
   }
   // isBusy, not isRecording: a press during the acquire window must stop rather
@@ -661,10 +661,12 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && (voice.isBusy || transcribing)) cancelVoice()
 })
 
-async function initVoice() {
+// fresh: ask the server again rather than reuse the boot answer, for after the
+// key was just set (the boot answer still says voice is off).
+async function initVoice({ fresh = false } = {}) {
   let caps
   try {
-    caps = await bootCapabilities()
+    caps = await bootCapabilities(fresh)
   } catch {
     return // older server, or not reachable; leave the button hidden
   }
@@ -877,7 +879,13 @@ window.__papaya_test_bell = (id) => {
 
 // Test hook: hand a test the tab object for a session id, so it can watch what
 // the key pad writes to the socket. Same-origin access, nothing new exposed.
-window.__papaya_tab_for = (id) => tabs.get(id)
+// It is the loaded TerminalTab that owns the socket, not its lazy wrapper
+// (lazyTerminal.js): the wrapper only forwards, so a spy on it misses what the
+// terminal writes or receives on its own.
+window.__papaya_tab_for = (id) => {
+  const tab = tabs.get(id)
+  return tab?._real ?? tab
+}
 
 // --- boot ---
 
@@ -1034,7 +1042,9 @@ window.addEventListener('beforeunload', () => {
 // initRole) instead of firing three identical requests on cold load.
 // Adopts the request pre-started in <head> by public/boot.js when present.
 let _bootCaps = null
-function bootCapabilities() {
+// fresh drops the shared answer and asks again (something changed since boot).
+function bootCapabilities(fresh = false) {
+  if (fresh) _bootCaps = api.capabilities()
   if (!_bootCaps) {
     const early = globalThis.__papayaEarlyCaps
     if (early) {
