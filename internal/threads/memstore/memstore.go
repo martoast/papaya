@@ -1731,7 +1731,7 @@ func (s *Store) SettleDecision(_ context.Context, owner string, id int64, attemp
 	for i, d := range s.decisions {
 		if d.ID == id && d.Owner == owner && d.ClosedAt == 0 && d.PendingAt != 0 && d.PendingAttempt == attempt {
 			s.decisions[i].ClosedAt, s.decisions[i].PendingAt = at, 0
-			if d.ChosenUntil < at {
+			if d.ChosenUntil <= at { // as MayApprove: valid while SessionExpiresAt > now
 				s.decisions[i].Chosen = ""
 			}
 		}

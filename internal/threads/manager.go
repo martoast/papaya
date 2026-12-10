@@ -244,7 +244,7 @@ const (
 	ReasonApprovalWithdrawn = "the approval was withdrawn before it was sent"
 	// ReasonQuoteExpired: a message carrying a verified selection (a
 	// decision's pick the Conductor relayed) not sent before it expired.
-	ReasonQuoteExpired = "the verified selection it carried expired before it was sent; ask the person again"
+	ReasonQuoteExpired = "the verified selection it carried expired before it was sent; ask the person to pick again in their waiting list"
 	// ReasonMessageWithdrawn: a message (a turn, a steer, or the
 	// permission change made for its run) whose sender's authority ended or
 	// changed before it was sent.

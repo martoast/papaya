@@ -554,7 +554,7 @@ type Store interface {
 	// answer settles after it is dropped (SettleDecision).
 	ReserveDecision(ctx context.Context, owner string, id int64, answer, chosen string, chosenUntil int64, dest, caller, attempt string, at int64) (bool, error)
 	// SettleDecision closes a pending decision as answered (keeping its pick
-	// only when at is no later than its chosenUntil); ReleaseDecision
+	// only when at is before its chosenUntil, as MayApprove); ReleaseDecision
 	// makes it open again (its answer was refused). Both act only on the
 	// pending reservation attempt names, never a newer one.
 	SettleDecision(ctx context.Context, owner string, id int64, attempt string, at int64) error

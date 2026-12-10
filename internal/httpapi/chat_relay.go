@@ -173,6 +173,8 @@ func (b peerBackend) relayDecision(ctx context.Context, me agent.Thread, sc scop
 	default:
 		// Refused. The claim and its receipt key stay: a later call (once
 		// what refused it is fixed) is still the same one send.
-		return peers.Delivery{}, fmt.Errorf("%s did not take it (%v); you may call relay_approval again with the same decision once that is fixed (the same message, sent at most once), or pass it on with send_message", peers.ThreadName(*tg.chat), err)
+		// A refusal the manager kept in the receipt answers every later call
+		// the same way; one it did not (the policy moved) can pass later.
+		return peers.Delivery{}, fmt.Errorf("%s did not take it (%v). If that was a passing condition (access just changed), call relay_approval again with the same decision (the same message, sent at most once); if the same refusal comes back, this pick cannot be relayed: ask the person to pick again, or pass it on with send_message", peers.ThreadName(*tg.chat), err)
 	}
 }

@@ -83,6 +83,13 @@ func TestDecisionGrantSQLite(t *testing.T) {
 	require.NoError(t, s.SettleDecision(ctx, "alice", id3, "r", 61))
 	d, _ = s.GetDecision(ctx, id3)
 	require.Empty(t, d.Chosen, "a pick outlived its session")
+	// At the session's last millisecond it has already ended (as MayApprove).
+	id4, _ := s.AddDecision(ctx, store.Decision{Owner: "alice", Title: "Edge?", Options: []string{"Yes"}, ChatID: "chat-1", CreatedAt: 1})
+	ok, _ = s.ReserveDecision(ctx, "alice", id4, "Yes", "Yes", 70, "cond", "{}", "r", 65)
+	require.True(t, ok)
+	require.NoError(t, s.SettleDecision(ctx, "alice", id4, "r", 70))
+	d, _ = s.GetDecision(ctx, id4)
+	require.Empty(t, d.Chosen, "kept at the exact end of its session")
 	require.Equal(t, "Yes", d.Answer, "the answer itself is kept")
 
 	// An answer with words added keeps no pick.

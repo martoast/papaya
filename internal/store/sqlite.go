@@ -3361,7 +3361,7 @@ func (s *SQLite) SettleDecision(ctx context.Context, owner string, id int64, att
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	_, err := s.writer.ExecContext(ctx, `UPDATE conductor_decisions SET closed_at = ?, pending_at = 0,
-		chosen = CASE WHEN chosen_until >= ? THEN chosen ELSE '' END
+		chosen = CASE WHEN chosen_until > ? THEN chosen ELSE '' END
 		WHERE id = ? AND owner = ? AND closed_at = 0 AND pending_at != 0 AND pending_attempt = ?`, at, at, id, owner, attempt)
 	return err
 }

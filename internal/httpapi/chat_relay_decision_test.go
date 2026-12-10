@@ -233,12 +233,13 @@ func TestRelayDecisionRefusedThenAccepted(t *testing.T) {
 	require.False(t, isErr, text)
 	text, isErr = f.mcp(cond, "relay_approval", map[string]any{"to": "builder", "text": "third", "decision": n})
 	require.True(t, isErr, "relayed after it settled: %s", text)
+	require.True(t, f.hubWrote(builder.ID, "SENT once"), "the accepted send reached the chat")
+	require.False(t, f.hubWrote(builder.ID, "other words"), "a retry sent other words")
 	sent := 0
 	for _, l := range f.runners.receivedLines() {
 		sent += strings.Count(string(l), "SENT once")
 	}
 	require.Equal(t, 1, sent, "the chat got it %d times", sent)
-	require.False(t, f.hubWrote(builder.ID, "other words"), "a retry sent other words")
 }
 
 // A pick whose answer settles after the session that picked it ended keeps
