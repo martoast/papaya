@@ -569,6 +569,10 @@ type PersonQuote struct {
 	Text  string `json:"text"`
 	At    int64  `json:"at"`  // when they said it (unix ms)
 	Via   string `json:"via"` // "typed" or "voice"
+	// To is the chat it was relayed to (its id and name): the quote is for
+	// that recipient, and says so.
+	ToID   string `json:"toId"`
+	ToName string `json:"toName"`
 }
 
 // User message intents.

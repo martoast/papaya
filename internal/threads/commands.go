@@ -483,7 +483,7 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 		}
 		sender = agent.Sender{Kind: agent.OriginAgent, Name: c.caller.AgentName, Machine: c.caller.AgentMachine, Login: c.caller.Login,
 			Conductor: c.caller.AgentConductor}
-		if q := c.caller.PersonQuote; q != nil && c.caller.AgentConductor && q.Login == c.caller.Login {
+		if q := c.caller.PersonQuote; q != nil && c.caller.AgentConductor && q.Login == c.caller.Login && q.ToID == a.id {
 			cp := *q
 			sender.Approved = &cp
 		}

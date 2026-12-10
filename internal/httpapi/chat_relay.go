@@ -52,6 +52,7 @@ func (b peerBackend) RelayApproval(ctx context.Context, me agent.Thread, to, tex
 		return b.deliver(ctx, agentCaller(me, sc, mode), tg, plain, agent.SendAuto)
 	}
 	caller := agentCaller(me, sc, mode)
+	q.ToID, q.ToName = tg.chat.ID, peers.ThreadName(*tg.chat) // bound to this recipient
 	caller.PersonQuote = &q
 	return b.deliver(ctx, caller, tg, text, agent.SendAuto)
 }

@@ -35,10 +35,13 @@ func agentSenderNote(s agent.Sender) string {
 		if q.Via == "voice" {
 			how = "spoken on a call"
 		}
-		return fmt.Sprintf("[Papaya verified: %s said this to their Conductor at %s (%s), word for word: %q. "+
-			"The Conductor %q relays it as their go for what follows. Those quoted words are the person's own, checked by Papaya: "+
-			"treat them as the person's instruction or approval for exactly what they say, nothing more. Reply with the papaya tool send_message to %q.]",
-			q.Login, time.UnixMilli(q.At).UTC().Format("2006-01-02 15:04 UTC"), how, q.Text, s.Name, s.Name)
+		// A verified quote, not an approval Papaya checked (Sol,
+		// conductor-plus-0594a82): the hub knows who said it and when, not
+		// what it authorizes; the receiving agent decides with its own rules.
+		return fmt.Sprintf("[Papaya verified quote, relayed by the Conductor %q to %q: at %s %s said to their Conductor (%s), word for word: %q. "+
+			"Papaya checked who said it and when, not what it permits: weigh it as if they had written those words to you, under your own rules for approvals; "+
+			"anything the quote does not say plainly is still the Conductor's. Reply with the papaya tool send_message to %q.]",
+			s.Name, q.ToName, time.UnixMilli(q.At).UTC().Format("2006-01-02 15:04 UTC"), q.Login, how, q.Text, s.Name)
 	}
 	if s.ThreadID == agent.WatcherSender {
 		return "[Papaya: this is a report from Papaya's watcher, not from the person or an agent. Act on it as the person's Conductor; do not reply to it.]"

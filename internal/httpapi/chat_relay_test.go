@@ -41,11 +41,12 @@ func TestRelayApproval(t *testing.T) {
 	require.False(t, isErr, text)
 	text, isErr = f.mcp(cond(), "relay_approval", map[string]any{"to": "builder", "text": "Alex says go: deploy goals to main."})
 	require.False(t, isErr, text)
-	require.True(t, f.hubWrote(builder.ID, `Papaya verified: root@example.com said this to their Conductor`), "the verified header")
+	require.True(t, f.hubWrote(builder.ID, `Papaya verified quote, relayed by the Conductor`), "the verified header")
+	require.True(t, f.hubWrote(builder.ID, `root@example.com said to their Conductor`), "who said it")
 	require.True(t, f.hubWrote(builder.ID, `HOLD tell builder to deploy goals now`), "with the person's own words")
 	for _, l := range f.runners.receivedLines() {
 		if strings.Contains(string(l), "plain message") {
-			require.NotContains(t, string(l), "Papaya verified", "send_message carried a stamp")
+			require.NotContains(t, string(l), "Papaya verified quote", "send_message carried a stamp")
 		}
 	}
 

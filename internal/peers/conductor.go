@@ -209,7 +209,7 @@ func conductorTools() []any {
 			"description": "Remove a decision from the person's waiting list when it is no longer needed (settled another way).",
 			"inputSchema": obj(map[string]any{"id": map[string]any{"type": "integer"}}, "id")},
 		map[string]any{"name": "relay_approval", "_meta": always,
-			"description": "Pass on the person's go or instruction from THIS turn, verified: Papaya attaches what they said to you in this turn, word for word, as a header the receiving chat can trust (it counts there as their own approval, for exactly what they said). Only in a turn the person started (typed or spoken) and no agent's message joined; never for your own decisions. To a terminal tab it goes as a plain relay, marked unverified.",
+			"description": "Pass on the person's go or instruction from THIS turn as a verified quote: Papaya attaches what they said to you in this turn, word for word, as a header the receiving chat can trust came from them (it weighs it as if they had written it there, under its own approval rules). Only in a turn the person started (typed or spoken) and no agent's message joined; never for your own decisions. To a terminal tab it goes as a plain relay, marked unverified.",
 			"inputSchema": obj(map[string]any{
 				"to":   map[string]any{"type": "string", "description": "The agent's exact name."},
 				"text": map[string]any{"type": "string", "description": "Your message with it (what to do), in words that stand on their own."},
