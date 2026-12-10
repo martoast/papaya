@@ -32,6 +32,26 @@ func (f *fakeConductor) Watch(_ context.Context, _ agent.Thread, name, runID str
 	return "watching", nil
 }
 
+func (f *fakeConductor) MemoryRecall(_ context.Context, _ agent.Thread, q string, _ bool) (string, error) {
+	return "recall " + q, nil
+}
+
+func (f *fakeConductor) MemoryResolve(_ context.Context, _ agent.Thread, n string) (string, error) {
+	return "resolve " + n, nil
+}
+
+func (f *fakeConductor) MemoryTimeline(_ context.Context, _ agent.Thread, n string) (string, error) {
+	return "timeline " + n, nil
+}
+
+func (f *fakeConductor) MemoryRelated(_ context.Context, _ agent.Thread, n, rel string, _ bool) (string, error) {
+	return "related " + n, nil
+}
+
+func (f *fakeConductor) MemoryRemember(_ context.Context, _ agent.Thread, r RememberRequest) (string, error) {
+	return "remembered " + r.Name, nil
+}
+
 func (f *fakeConductor) LogCorrection(_ context.Context, _ agent.Thread, what, rule string) (string, error) {
 	return "logged " + what, nil
 }

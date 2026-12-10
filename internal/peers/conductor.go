@@ -44,6 +44,16 @@ type ConductorBackend interface {
 	ListReminders(ctx context.Context, me agent.Thread) (string, error)
 	// CancelReminder cancels reminder id.
 	CancelReminder(ctx context.Context, me agent.Thread, id int64) (string, error)
+	// MemoryRecall is what the Conductor's memory holds for a question.
+	MemoryRecall(ctx context.Context, me agent.Thread, query string, history bool) (string, error)
+	// MemoryResolve is which entities a name means.
+	MemoryResolve(ctx context.Context, me agent.Thread, name string) (string, error)
+	// MemoryTimeline is an entity's newest facts.
+	MemoryTimeline(ctx context.Context, me agent.Thread, name string) (string, error)
+	// MemoryRelated is who or what is related to an entity.
+	MemoryRelated(ctx context.Context, me agent.Thread, name, rel string, in bool) (string, error)
+	// MemoryRemember keeps a fact.
+	MemoryRemember(ctx context.Context, me agent.Thread, r RememberRequest) (string, error)
 	// LogCorrection records a correction from the person and the rule
 	// learned from it.
 	LogCorrection(ctx context.Context, me agent.Thread, what, rule string) (string, error)
@@ -100,7 +110,8 @@ var conductorToolNames = map[string]bool{"overview": true, "ledger_get": true, "
 	"answer_question": true, "set_goal": true, "note_agent": true,
 	"remind_me": true, "list_reminders": true, "cancel_reminder": true, "view_shared": true, "relay_approval": true,
 	"ask_alex": true, "list_decisions": true, "resolve_decision": true,
-	"log_correction": true, "scorecard": true}
+	"log_correction": true, "scorecard": true,
+	"memory_recall": true, "memory_resolve": true, "memory_timeline": true, "memory_related": true, "memory_remember": true}
 
 // conductorInstructions are added to the server's instructions for a
 // conductor thread.
@@ -134,6 +145,7 @@ const conductorInstructions = " You are the person's Conductor: the one chat tha
 	"Busy is not progressing: an agent re-running tests or tasks that already passed, with nothing changed in between, or spending its time on what its goal does not need, is drifting; ask what new thing each run will teach or deliver, and steer it to the next step the goal needs. " +
 	"To judge visual work (a page, a video, a design), look at it: ask the agent to share screenshots or frames with share_file, then view_shared. " +
 	"For anything due later, set a reminder with remind_me instead of promising to remember: you have no clock between turns. " +
+	"Your long-term memory (memory_*) is how you get better and never forget: recall before you answer or act on a person, project or agent, and remember (memory_remember) a decision, preference, outcome or lesson the moment you learn it, with a key when it replaces an earlier value. Keep the ledger for what is active now. " +
 	"Keep your intents current: drop one the moment it is no longer true, so a stale note never keeps an agent waiting. " +
 	"Learn how the person works: every time they correct you, call log_correction in that turn (it keeps the rule you take from it as your proposal and flags a mistake you were already told about). " +
 	"A proposal is not their instruction: move it into standing (ledger_set) only when they explicitly confirm it; until then, ask before relying on it. When they decide something new themselves, add it to standing; what you learn about an agent (what it is for, its habits, who it depends on) goes in note_agent. Follow both next time."
@@ -201,6 +213,38 @@ func conductorTools() []any {
 				"at":         map[string]any{"type": "string", "description": "\"HH:MM\" in the person's time (the next one to come), or a full date such as 2026-12-10T12:45:00-08:00."},
 				"text":       map[string]any{"type": "string", "description": "What to do then, in words that stand on their own; at most 500 characters."},
 			}, "text")},
+		map[string]any{"name": "memory_recall", "_meta": always, "annotations": ro,
+			"description": "Your long-term memory: what you know about a person, project, agent, decision or preference, answered in a few lines (at most ~300 tokens: the named entities' current state, then the best facts). Recall at the start of a task that names someone or something, before you answer or route; dates and 'replaced since' tell you how fresh a fact is: check before acting on an old one.",
+			"inputSchema": obj(map[string]any{
+				"query":   map[string]any{"type": "string", "description": "A question or keywords (\"Casa Lux deadline\", \"who works on Colibri\")."},
+				"history": map[string]any{"type": "boolean", "description": "Include facts replaced since (default: current ones only)."},
+			}, "query")},
+		map[string]any{"name": "memory_resolve", "_meta": always, "annotations": ro,
+			"description": "Which people, projects or agents in your memory a name means (exact, alias, or a close spelling), best first.",
+			"inputSchema": obj(map[string]any{"name": map[string]any{"type": "string"}}, "name")},
+		map[string]any{"name": "memory_timeline", "_meta": always, "annotations": ro,
+			"description": "One entity's newest facts in your memory, replaced ones marked.",
+			"inputSchema": obj(map[string]any{"name": map[string]any{"type": "string"}}, "name")},
+		map[string]any{"name": "memory_related", "_meta": always, "annotations": ro,
+			"description": "Who or what is related to an entity in your memory (rel such as works_on, works_at, depends_on, owns): direction out (it -rel-> x) or in (x -rel-> it).",
+			"inputSchema": obj(map[string]any{
+				"name":      map[string]any{"type": "string"},
+				"rel":       map[string]any{"type": "string"},
+				"direction": map[string]any{"type": "string", "enum": []string{"out", "in"}},
+			}, "name", "rel")},
+		map[string]any{"name": "memory_remember", "_meta": always,
+			"description": "Keep a fact in your long-term memory the moment you learn it (do not wait: what is only in this chat is lost to compaction): a decision and why, a preference, an outcome, who someone is, how an agent behaves. Give key when the fact replaces an earlier value (deadline, status, role, owner, price): the newest wins. Never secrets or customer data: a pointer to where they live instead. Name an existing entity the way it is known so it is updated, not duplicated.",
+			"inputSchema": obj(map[string]any{
+				"name":      map[string]any{"type": "string", "description": "Who or what it is about."},
+				"type":      map[string]any{"type": "string", "description": "person, project, agent, company, place, ..."},
+				"aliases":   strs,
+				"fact":      map[string]any{"type": "string", "description": "One fact, a sentence that stands on its own (at most 1000 characters)."},
+				"key":       map[string]any{"type": "string", "description": "The value it replaces, when it does (deadline, status, role, ...)."},
+				"kind":      map[string]any{"type": "string", "description": "decision, preference, outcome, note, timeline, ..."},
+				"date":      map[string]any{"type": "string", "description": "YYYY-MM-DD when it happened (default today)."},
+				"source":    map[string]any{"type": "string", "description": "Where it came from (\"Alex in this chat\", \"Colibri's report\")."},
+				"relations": map[string]any{"type": "array", "items": obj(map[string]any{"rel": map[string]any{"type": "string"}, "name": map[string]any{"type": "string"}, "type": map[string]any{"type": "string"}}, "rel", "name")},
+			}, "name", "fact")},
 		map[string]any{"name": "log_correction", "_meta": always,
 			"description": "Every time the person corrects you (a wrong call, a wrong agent, something they had to tell you twice), log it in that turn: what they corrected, and the rule you take from it. The rule is kept as your PROPOSAL, apart from their standing instructions, until they confirm it; if a standing rule already said it, it is a repeated mistake; if one of your proposals said it, ask them to confirm it. Papaya's weekly scorecard counts these.",
 			"inputSchema": obj(map[string]any{
@@ -329,6 +373,51 @@ func (s *Server) conductorCall(ctx context.Context, me agent.Thread, name string
 			e = agent.GoalEdit{Clear: true, Rev: a.Rev} // an empty goal clears it
 		}
 		return cb.SetGoal(ctx, me, a.Name, e)
+	case "memory_recall":
+		var a struct {
+			Query   string `json:"query"`
+			History bool   `json:"history"`
+		}
+		if err := strictArgs(raw, &a); err != nil {
+			return "", err
+		}
+		if strings.TrimSpace(a.Query) == "" {
+			return "", errors.New("query is required")
+		}
+		return cb.MemoryRecall(ctx, me, a.Query, a.History)
+	case "memory_resolve", "memory_timeline":
+		var a struct {
+			Name string `json:"name"`
+		}
+		if err := strictArgs(raw, &a); err != nil {
+			return "", err
+		}
+		if strings.TrimSpace(a.Name) == "" {
+			return "", errors.New("name is required")
+		}
+		if name == "memory_resolve" {
+			return cb.MemoryResolve(ctx, me, a.Name)
+		}
+		return cb.MemoryTimeline(ctx, me, a.Name)
+	case "memory_related":
+		var a struct {
+			Name      string `json:"name"`
+			Rel       string `json:"rel"`
+			Direction string `json:"direction"`
+		}
+		if err := strictArgs(raw, &a); err != nil {
+			return "", err
+		}
+		if strings.TrimSpace(a.Name) == "" || strings.TrimSpace(a.Rel) == "" {
+			return "", errors.New("name and rel are required")
+		}
+		return cb.MemoryRelated(ctx, me, a.Name, a.Rel, a.Direction == "in")
+	case "memory_remember":
+		var a RememberRequest
+		if err := strictArgs(raw, &a); err != nil {
+			return "", err
+		}
+		return cb.MemoryRemember(ctx, me, a)
 	case "log_correction":
 		var a struct {
 			What string `json:"what"`
@@ -426,4 +515,24 @@ func (s *Server) conductorCall(ctx context.Context, me agent.Thread, name string
 		return cb.NoteAgent(ctx, me, a.Name, a.Note)
 	}
 	return "", errUnknownTool
+}
+
+// RememberRequest is memory_remember's arguments.
+type RememberRequest struct {
+	Name      string           `json:"name"`
+	Type      string           `json:"type"`
+	Aliases   []string         `json:"aliases"`
+	Fact      string           `json:"fact"`
+	Key       string           `json:"key"`
+	Kind      string           `json:"kind"`
+	Date      string           `json:"date"`
+	Source    string           `json:"source"`
+	Relations []RememberRelate `json:"relations"`
+}
+
+// RememberRelate is a relation memory_remember records with its fact.
+type RememberRelate struct {
+	Rel  string `json:"rel"`
+	Name string `json:"name"`
+	Type string `json:"type"`
 }

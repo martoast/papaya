@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/martoast/papaya/internal/memory"
 	"github.com/martoast/papaya/internal/usage"
 	"io"
 	"log"
@@ -725,9 +726,12 @@ func chatOptions(o Options, chatDir string, st store.Store, m *threads.Manager, 
 		Store: st, Manager: m, Now: o.Now, Identify: o.Identify,
 		StateDir: chatDir, NewVerifyTicker: o.NewVerifyTicker, ChatMachines: o.ChatMachines,
 		LinkedTerminal: o.LinkedTerminal,
-		DeleteThread:   o.DeleteThread,
-		AttachmentsOn:  o.AttachmentsOn,
-		Voice:          o.Voice,
+		// PAPAYA_EMBED_URL: the papaya-embed sidecar (deploy/embed), for
+		// the Conductor's memory's meaning search; unset, keyword only.
+		Embedder:      embedderFromEnv(),
+		DeleteThread:  o.DeleteThread,
+		AttachmentsOn: o.AttachmentsOn,
+		Voice:         o.Voice,
 
 		EnrolledApprovals: o.EnrolledApprovals,
 	}
@@ -944,4 +948,14 @@ func (b mcpBridge) HandleMCPGuarded(ctx context.Context, t agent.Thread, payload
 		return nil, nil
 	}
 	return c.HandleMCPGuarded(ctx, t, payload)
+}
+
+// embedderFromEnv is the memory's embedder from PAPAYA_EMBED_URL (and
+// PAPAYA_EMBED_MODEL), nil when unset.
+func embedderFromEnv() memory.Embedder {
+	u := strings.TrimSpace(os.Getenv("PAPAYA_EMBED_URL"))
+	if u == "" {
+		return nil
+	}
+	return memory.NewHTTPEmbedder(u, strings.TrimSpace(os.Getenv("PAPAYA_EMBED_MODEL")))
 }

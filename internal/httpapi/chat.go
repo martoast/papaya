@@ -15,6 +15,7 @@ import (
 	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/attach"
 	"github.com/martoast/papaya/internal/conductor"
+	"github.com/martoast/papaya/internal/memory"
 	"github.com/martoast/papaya/internal/providers"
 	"github.com/martoast/papaya/internal/runner"
 	"github.com/martoast/papaya/internal/setup"
@@ -42,6 +43,9 @@ type Chat struct {
 	// ledgerMu serialises the Conductor's ledger edits (ledger_set,
 	// set_goal, note_agent), which read, change and write it back.
 	ledgerMu sync.Mutex
+
+	// mem holds each person's long-term memory store (chat_memory.go).
+	mem memories
 
 	// sentry is the watcher's memory (chat_watcher.go).
 	sentry watcher
@@ -354,6 +358,10 @@ type ChatOptions struct {
 	// (chat_media.go), named by agent.MediaID. It is on whether or not
 	// attachments are. Nil: no media are kept or served.
 	Media *attach.Dir
+	// Embedder, when set, embeds the Conductor's memory's facts and
+	// queries (the papaya-embed sidecar: internal/memory); without it the
+	// memory searches by keyword and name.
+	Embedder memory.Embedder
 	// FetchFile reads a file of at most max bytes on thread t's machine, as
 	// its account (runner.SSHClient.FetchFile), for share_file
 	// (chat_peers_share.go). Nil: agents cannot share files.
@@ -572,6 +580,7 @@ func (c *Chat) Close() error {
 	c.cancel()
 	c.sockets.Wait()
 	c.bg.Wait()
+	c.closeMemories()
 	return nil
 }
 
