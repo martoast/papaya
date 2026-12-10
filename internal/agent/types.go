@@ -7,7 +7,10 @@
 // agreement, on the chat branch.
 package agent
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"strconv"
+)
 
 // Agent kinds.
 const (
@@ -1074,9 +1077,30 @@ func (j GoalJSON) Decode() *Goal {
 	return &g
 }
 
+// LastRev is the newest revision the chat's goals reached, kept after a
+// goal is cleared (a cleared goal is stored as its revision alone), so a
+// new goal never reuses one.
+func (j GoalJSON) LastRev() int64 {
+	var g struct {
+		Rev int64 `json:"rev"`
+	}
+	if j == "" || json.Unmarshal([]byte(j), &g) != nil {
+		return 0
+	}
+	return g.Rev
+}
+
+// ClearedGoal is what a cleared goal leaves: no goal, its last revision.
+func ClearedGoal(rev int64) GoalJSON {
+	if rev == 0 {
+		return ""
+	}
+	return GoalJSON(`{"text":"","state":"","setAt":0,"rev":` + strconv.FormatInt(rev, 10) + `,"since":0}`)
+}
+
 func (j GoalJSON) MarshalJSON() ([]byte, error) {
-	if j == "" {
-		return []byte("null"), nil
+	if j.Decode() == nil {
+		return []byte("null"), nil // none, or a cleared goal's revision
 	}
 	return []byte(j), nil
 }

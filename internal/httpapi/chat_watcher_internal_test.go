@@ -175,15 +175,11 @@ func TestWatcherClaimsAndBudget(t *testing.T) {
 	if sigs := w.observe(conductor.Snapshot{Chats: []conductor.Chat{ch}}, at(45)); len(sigs) != 0 {
 		t.Fatalf("budget twice: %+v", sigs)
 	}
-	// Paused and resumed (the deadline moves): still the same revision, no
-	// second notice; a watcher that first sees it over budget says nothing.
-	ch.GoalSetAt = at(20).UnixMilli()
+	// Paused and resumed (the deadline moves), or the budget edited: still
+	// the same revision, no second notice.
+	ch.GoalSetAt, ch.GoalBudgetMin = at(20).UnixMilli(), 25
 	if sigs := w.observe(conductor.Snapshot{Chats: []conductor.Chat{ch}}, at(60)); len(sigs) != 0 {
 		t.Fatalf("budget again after a pause: %+v", sigs)
-	}
-	var fresh watcher
-	if sigs := fresh.observe(conductor.Snapshot{Chats: []conductor.Chat{ch}}, at(90)); len(sigs) != 0 {
-		t.Fatalf("budget at first sight: %+v", sigs)
 	}
 	for _, s := range []string{"Task 124 passed. Tier G is 4 of 4 so far.", "Running the next batch now."} {
 		if doneRE.MatchString(s) {

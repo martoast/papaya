@@ -104,7 +104,8 @@ type watchSignal struct {
 	GoalDone              string // how to tell it is met
 	GoalText, GoalState   string // the goal whatever its state (Goal is set only while it is active)
 	GoalRev               int64
-	Self                  bool // the Conductor itself
+	GoalSince             int64 // when the goal's revision began (ms)
+	Self                  bool  // the Conductor itself
 }
 
 // chatWatch is what the watcher remembers about one chat or tab.
@@ -172,6 +173,7 @@ func (c *Chat) watchPass(ctx context.Context, s *Server) {
 				sigs = append(sigs, sg)
 			}
 		}
+		sigs = c.dropNoticedBudgets(ctx, owner, sigs)
 		for i, sg := range sigs {
 			if sg.Kind == sigWaiting && !sg.Tab {
 				if full := c.pendingFull(ctx, sg.ChatID); full != "" {
@@ -200,7 +202,6 @@ func (w *watcher) observe(snap conductor.Snapshot, now time.Time) []watchSignal 
 	}
 	var out []watchSignal
 	for _, ch := range snap.Chats {
-		fresh := w.chats[ch.ID] == nil
 		cw := w.track(ch.ID, ch.State, ch.Seq, now)
 		switch {
 		case !ch.Offline:
@@ -234,13 +235,10 @@ func (w *watcher) observe(snap conductor.Snapshot, now time.Time) []watchSignal 
 		}
 		if ch.Goal != "" && ch.GoalBudgetMin > 0 {
 			end := time.UnixMilli(ch.GoalSetAt).Add(time.Duration(ch.GoalBudgetMin) * time.Minute)
-			// One notice per goal revision and budget, not per deadline
-			// (pausing moves the deadline); one already over when first
-			// seen (after a restart) is not news (Sol, goals-9aad0e9 4).
-			key := time.Unix(ch.GoalRev, int64(ch.GoalBudgetMin))
-			if fresh && now.After(end) {
-				cw.episode[sigBudget], cw.last[sigBudget] = key, now
-			}
+			// One notice per goal revision, whatever the deadline or budget
+			// does after (Sol, goals-d09a899 3); whether it was given before
+			// a restart is read from the activity feed (budgetNoticed).
+			key := time.UnixMilli(ch.GoalRev)
 			if now.After(end) && cw.due(sigBudget, key, now, true) {
 				out = append(out, withGoal(watchSignal{ChatID: ch.ID, Name: ch.Name, Machine: ch.Machine, Kind: sigBudget,
 					For: now.Sub(end), Detail: ch.LastAnswer, Self: ch.Self}, ch))
@@ -267,6 +265,7 @@ func (w *watcher) observe(snap conductor.Snapshot, now time.Time) []watchSignal 
 // withGoal is sg with ch's goal, whatever its state.
 func withGoal(sg watchSignal, ch conductor.Chat) watchSignal {
 	sg.Goal, sg.GoalDone, sg.GoalText, sg.GoalState, sg.GoalRev = ch.Goal, ch.GoalDone, ch.GoalText, ch.GoalState, ch.GoalRev
+	sg.GoalSince = ch.GoalSince
 	return sg
 }
 
@@ -494,6 +493,33 @@ func (c *Chat) diskSignal(s *Server, owner string, now time.Time) (watchSignal, 
 	return watchSignal{ChatID: "disk:" + owner, Name: "The Papaya hub", Tab: true, Kind: sigDisk,
 		Detail: fmt.Sprintf("%.1f GB free of %.0f GB (%.0f%%)", float64(free)/1e9, float64(total)/1e9, float64(free)*100/float64(total))}, true
 }
+
+// dropNoticedBudgets drops budget signals already given for the same goal
+// revision, before a restart too: the activity feed keeps every notice, so
+// it is the durable record (Sol, goals-d09a899 3).
+func (c *Chat) dropNoticedBudgets(ctx context.Context, owner string, sigs []watchSignal) []watchSignal {
+	out := sigs[:0]
+	for _, sg := range sigs {
+		if sg.Kind == sigBudget && sg.GoalSince > 0 {
+			lines, err := c.opts.Store.ListConductorActivity(ctx, store.ActivityFilter{Owner: owner, SinceAt: sg.GoalSince - 1, Limit: 200})
+			seen := false
+			for _, l := range lines {
+				if l.ChatID == sg.ChatID && strings.Contains(l.Text, budgetWords) {
+					seen = true
+				}
+			}
+			if err == nil && seen {
+				continue
+			}
+		}
+		out = append(out, sg)
+	}
+	return out
+}
+
+// budgetWords is in every budget notice (signalWords), so the feed can be
+// searched for it.
+const budgetWords = "past its goal's budget"
 
 // pendingFull is what waits on the person in a chat, whole: every question
 // with its options (answer_question takes the question's exact text), or
@@ -751,7 +777,7 @@ func signalWords(sg watchSignal) string {
 	case sigClaims:
 		return "says it is finished (check the done criteria before believing it)"
 	case sigBudget:
-		return "ran " + d + " past its goal's budget"
+		return "ran " + d + " " + budgetWords
 	}
 	return sg.Kind
 }

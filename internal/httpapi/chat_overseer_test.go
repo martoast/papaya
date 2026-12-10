@@ -118,7 +118,7 @@ func TestConductorAnswersSetsGoalsAndKeepsNotes(t *testing.T) {
 	require.False(t, isErr, text)
 	text, isErr = f.mcp(cond, "overview", map[string]any{})
 	require.False(t, isErr, text)
-	require.Contains(t, text, "goal (rev 1): all tests green on main; done when: go test ./... passes")
+	require.Contains(t, text, fmt.Sprintf("goal (rev %d): all tests green on main; done when: go test ./... passes", g.Rev))
 
 	text, isErr = f.mcp(cond, "ledger_set", map[string]any{"intents": []string{"x"}, "standing": []string{"straight to main"}, "aliases": map[string]string{}})
 	require.False(t, isErr, text)
@@ -129,9 +129,9 @@ func TestConductorAnswersSetsGoalsAndKeepsNotes(t *testing.T) {
 	// Met needs the revision checked; a stale one is refused.
 	text, isErr = f.mcp(cond, "set_goal", map[string]any{"name": "builder", "state": "met", "note": "412 tests pass (run 19:02)"})
 	require.True(t, isErr, "met without a revision: %s", text)
-	text, isErr = f.mcp(cond, "set_goal", map[string]any{"name": "builder", "state": "met", "rev": 7, "note": "x"})
+	text, isErr = f.mcp(cond, "set_goal", map[string]any{"name": "builder", "state": "met", "rev": g.Rev + 7, "note": "x"})
 	require.True(t, isErr, "met for another revision: %s", text)
-	text, isErr = f.mcp(cond, "set_goal", map[string]any{"name": "builder", "state": "met", "rev": 1, "note": "412 tests pass (run 19:02)"})
+	text, isErr = f.mcp(cond, "set_goal", map[string]any{"name": "builder", "state": "met", "rev": g.Rev, "note": "412 tests pass (run 19:02)"})
 	require.False(t, isErr, text)
 	th, _ = f.mem.GetThread(context.Background(), builder.ID)
 	g = th.Goal.Decode()
@@ -276,11 +276,89 @@ func TestGoalAuthorityStopsAndClock(t *testing.T) {
 	x, _ = f.mem.GetThread(context.Background(), th.ID)
 	g = x.Goal.Decode()
 	require.Equal(t, setAt+(15*time.Minute).Milliseconds(), g.SetAt, "15 inactive minutes moved the start on")
-	require.Equal(t, int64(1), g.Rev)
+	rev := g.Rev
+
+	// New done criteria make a new revision; so does clearing and setting
+	// the same words again: a check of the old one never marks it met.
+	ack = mine.do(map[string]any{"type": agent.CmdThreadSet, "threadId": th.ID, "goal": map[string]any{"done": "live on main"}})
+	require.Truef(t, ack.OK, "%s", ack.raw)
+	x, _ = f.mem.GetThread(context.Background(), th.ID)
+	require.Greater(t, x.Goal.Decode().Rev, rev, "done criteria changed: new revision")
+	rev = x.Goal.Decode().Rev
+	ack = mine.do(map[string]any{"type": agent.CmdThreadSet, "threadId": th.ID, "goal": map[string]any{"clear": true}})
+	require.Truef(t, ack.OK, "%s", ack.raw)
+	ack = mine.do(map[string]any{"type": agent.CmdThreadSet, "threadId": th.ID, "goal": map[string]any{"text": "ship it"}})
+	require.Truef(t, ack.OK, "%s", ack.raw)
+	x, _ = f.mem.GetThread(context.Background(), th.ID)
+	require.Greater(t, x.Goal.Decode().Rev, rev, "cleared and set again: a revision never used")
+	text, isErr = f.mcp(cond, "set_goal", map[string]any{"name": "builder", "state": "met", "rev": rev})
+	require.True(t, isErr, "an old revision marked the new goal met: %s", text)
 
 	// A stop with nothing running pauses it too.
 	ack = mine.do(map[string]any{"type": agent.CmdRunInterrupt, "threadId": th.ID})
 	require.Truef(t, ack.OK, "%s", ack.raw)
 	x, _ = f.mem.GetThread(context.Background(), th.ID)
 	require.Equal(t, agent.GoalPaused, x.Goal.Decode().State)
+}
+
+// Sol, goals-d09a899 2: the Conductor's messages do not restart a chat whose
+// goal its owner paused; another person stopping it does not pause the
+// owner's goal.
+func TestOwnerPauseFencesTheConductor(t *testing.T) {
+	f := newChatFix(t, fixOpts{script: echoAgent(), anyDevice: true, extra: func(o *httpapi.ChatOptions) { o.WatchEvery = -1 }})
+	code, m := f.createConductor("")
+	require.Equalf(t, 201, code, "%v", m)
+	cond, _ := f.mem.GetThread(context.Background(), m["id"].(string))
+	th := f.createThread(rootPhone, "", map[string]string{"machine": "box", "name": "builder", "cwd": "/work/builder"})
+	mine := f.dial(rootPhone, dialOpts{})
+	ack := mine.do(map[string]any{"type": agent.CmdThreadSet, "threadId": th.ID, "goal": map[string]any{"text": "ship it"}})
+	require.Truef(t, ack.OK, "%s", ack.raw)
+	text, isErr := f.mcp(cond, "send_message", map[string]any{"to": "builder", "text": "keep going"})
+	require.False(t, isErr, "an active goal takes the Conductor's messages: %s", text)
+	ack = mine.do(map[string]any{"type": agent.CmdThreadSet, "threadId": th.ID, "goal": map[string]any{"state": "paused"}})
+	require.Truef(t, ack.OK, "%s", ack.raw)
+	text, isErr = f.mcp(cond, "send_message", map[string]any{"to": "builder", "text": "keep going", "mode": "queue"})
+	require.True(t, isErr, "the Conductor restarted a chat its owner paused: %s", text)
+
+	// Alice's chat, stopped by root (an admin): her goal stays active.
+	ali := f.createThread(alicePhone, "", map[string]string{"machine": "spare", "name": "alis", "cwd": "/work/alis"})
+	hers := f.dial(alicePhone, dialOpts{})
+	ack = hers.do(map[string]any{"type": agent.CmdThreadSet, "threadId": ali.ID, "goal": map[string]any{"text": "her goal"}})
+	require.Truef(t, ack.OK, "%s", ack.raw)
+	ack = mine.do(map[string]any{"type": agent.CmdRunInterrupt, "threadId": ali.ID})
+	require.Truef(t, ack.OK, "%s", ack.raw)
+	x, _ := f.mem.GetThread(context.Background(), ali.ID)
+	require.Equal(t, agent.GoalActive, x.Goal.Decode().State, "another person's stop paused her goal")
+}
+
+// Sol, goals-d09a899 3: the budget notice is given once per goal revision,
+// across a restart and a budget edit.
+func TestBudgetNoticeOncePerRevision(t *testing.T) {
+	var p pushLog
+	f := newChatFix(t, fixOpts{script: echoAgent(), anyDevice: true, extra: func(o *httpapi.ChatOptions) { o.WatchEvery = -1; o.PushHook = p.push }})
+	th := f.createThread(rootPhone, "", map[string]string{"machine": "box", "name": "builder", "cwd": "/work/builder"})
+	mine := f.dial(rootPhone, dialOpts{})
+	ack := mine.do(map[string]any{"type": agent.CmdThreadSet, "threadId": th.ID, "goal": map[string]any{"text": "ship it", "budgetMin": 30}})
+	require.Truef(t, ack.OK, "%s", ack.raw)
+	httpapi.WatchPass(f.chat)
+	f.clock.advance(31 * time.Minute)
+	httpapi.WatchPass(f.chat)
+	count := func() int {
+		n := 0
+		for _, s := range p.all() {
+			if strings.Contains(s, "past its goal's budget") {
+				n++
+			}
+		}
+		return n
+	}
+	require.Equal(t, 1, count(), "%v", p.all())
+	ack = mine.do(map[string]any{"type": agent.CmdThreadSet, "threadId": th.ID, "goal": map[string]any{"budgetMin": 20}})
+	require.Truef(t, ack.OK, "%s", ack.raw)
+	httpapi.WatchPass(f.chat)
+	f.restart()
+	f.server(rootPhone)
+	f.startupDone()
+	httpapi.WatchPass(f.chat)
+	require.Equal(t, 1, count(), "repeated after a budget edit or a restart: %v", p.all())
 }
