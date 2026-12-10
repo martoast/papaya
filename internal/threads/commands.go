@@ -679,6 +679,7 @@ func (a *actor) withAttachments(c cmdMsg, b *batch, itemID string) *agent.Ack {
 // A forced stop never comes here: execute hands it to forceStop.
 func (a *actor) decideInterrupt(c cmdMsg, b *batch) agent.Ack {
 	cmd := c.cmd
+	pauseGoalOnStop(b, c.caller)
 	active := b.t.ActiveRunID
 	if active == "" {
 		return agent.Ack{OK: true}
@@ -697,12 +698,6 @@ func (a *actor) decideInterrupt(c cmdMsg, b *batch) agent.Ack {
 		return nack(cmd, CodeInvalid, err.Error())
 	}
 	b.t.Status = agent.ThreadStopping
-	if g := b.t.Goal.Decode(); g != nil && g.State == agent.GoalActive && c.caller.AgentOf == "" {
-		// The person stopped it: nobody drives it on toward its goal until
-		// they resume it (Alex, 2026-12-09).
-		g.State, g.PausedAt, g.Note = agent.GoalPaused, b.now, "paused when you stopped it"
-		b.t.Goal = agent.EncodeGoal(g)
-	}
 	b.audit = append(b.audit, auditOf(c.caller, a.thread, b.now, cmd.Type, active))
 	return agent.Ack{OK: true, RunID: active, ItemID: it.ID}
 }
@@ -852,7 +847,17 @@ func (a *actor) decideSet(c cmdMsg, b *batch) agent.Ack {
 		b.t.Name = *cmd.Name
 	}
 	if cmd.Goal != nil {
-		b.t.Goal = applyGoal(b.t.Goal, *cmd.Goal, c.caller, b.now)
+		// Only the chat's owner, or their own Conductor, sets its goal
+		// (Sol, goals-9aad0e9 finding 1): not an admin for a teammate, not
+		// any other agent.
+		if c.caller.Login != b.t.Owner || (c.caller.AgentOf != "" && !c.caller.AgentConductor) {
+			return nack(cmd, CodeForbidden, "only the chat's owner or their Conductor may change its goal")
+		}
+		g, msg := applyGoal(b.t.Goal, *cmd.Goal, c.caller, b.now)
+		if msg != "" {
+			return nack(cmd, CodeConflict, msg)
+		}
+		b.t.Goal = g
 	}
 	if cmd.Pinned != nil {
 		switch {
@@ -1015,28 +1020,49 @@ func (a *actor) publishStreams(streams []agent.StreamUpdate) {
 	}
 }
 
-// applyGoal is the goal after edit e by caller at now (agent.GoalEdit).
-func applyGoal(cur agent.GoalJSON, e agent.GoalEdit, caller agent.Caller, now int64) agent.GoalJSON {
-	if e.Clear {
-		return ""
-	}
+// applyGoal is the goal after edit e by caller at now (agent.GoalEdit), or
+// why it is refused.
+//
+// The budget counts only active time: every move out of active stamps when
+// it stopped (PausedAt, MetAt), every move back to active moves SetAt on by
+// the time it was not active, and a pause turned straight into met first
+// takes the pause off (Sol, goals-9aad0e9 finding 4).
+func applyGoal(cur agent.GoalJSON, e agent.GoalEdit, caller agent.Caller, now int64) (agent.GoalJSON, string) {
+	byAgent := caller.AgentOf != ""
 	by := "you"
-	if caller.AgentOf != "" {
+	if byAgent {
 		by = "Conductor"
 	}
-	g := cur.Decode()
-	if e.Text != nil {
-		// New words: a new goal, from now.
-		g = &agent.Goal{Text: strings.TrimSpace(*e.Text), State: agent.GoalActive, SetAt: now, SetBy: by}
-		if old := cur.Decode(); old != nil && e.Done == nil {
-			g.Done = old.Done
-		}
-		if old := cur.Decode(); old != nil && e.BudgetMin == nil {
-			g.BudgetMin = old.BudgetMin
-		}
+	old := cur.Decode()
+	if old != nil && byAgent && old.State == agent.GoalPaused && old.PausedBy == "you" {
+		// The person paused it: no unattended action changes it until they
+		// resume it (finding 2).
+		return cur, "the person paused this goal; only they can resume or change it"
 	}
-	if g == nil {
-		return cur // nothing to change: no goal, and none given
+	if e.Rev != nil && (old == nil || old.Rev != *e.Rev) {
+		return cur, "the goal changed since you read it; read the current one first"
+	}
+	if e.Clear {
+		return "", ""
+	}
+	if e.Text == nil && old == nil {
+		return cur, "this chat has no goal to change; give its words to set one"
+	}
+	if byAgent && e.State != nil && *e.State == agent.GoalMet && e.Rev == nil {
+		// Met is about one goal: the one whose criteria were checked
+		// (finding 3).
+		return cur, "marking a goal met needs the revision you checked (rev, from the report or the overview)"
+	}
+	var g agent.Goal
+	if e.Text != nil {
+		// New words: a new goal, from now, with the next revision.
+		g = agent.Goal{Text: strings.TrimSpace(*e.Text), State: agent.GoalActive, SetAt: now, Since: now, SetBy: by, Rev: 1}
+		if old != nil {
+			g.Rev = old.Rev + 1
+			g.Done, g.BudgetMin = old.Done, old.BudgetMin
+		}
+	} else {
+		g = *old
 	}
 	if e.Done != nil {
 		g.Done = strings.TrimSpace(*e.Done)
@@ -1045,14 +1071,21 @@ func applyGoal(cur agent.GoalJSON, e agent.GoalEdit, caller agent.Caller, now in
 		g.BudgetMin = *e.BudgetMin
 	}
 	if e.State != nil && *e.State != g.State {
+		// Take whatever stopped the clock off first.
+		switch g.State {
+		case agent.GoalPaused:
+			if g.PausedAt > 0 {
+				g.SetAt += now - g.PausedAt
+			}
+		case agent.GoalMet:
+			if g.MetAt > 0 {
+				g.SetAt += now - g.MetAt
+			}
+		}
+		g.PausedAt, g.MetAt, g.PausedBy = 0, 0, ""
 		switch *e.State {
 		case agent.GoalPaused:
-			g.PausedAt = now
-		case agent.GoalActive:
-			if g.State == agent.GoalPaused && g.PausedAt > 0 {
-				g.SetAt += now - g.PausedAt // the budget does not run while paused
-			}
-			g.PausedAt, g.MetAt = 0, 0
+			g.PausedAt, g.PausedBy = now, by
 		case agent.GoalMet:
 			g.MetAt = now
 		}
@@ -1064,5 +1097,18 @@ func applyGoal(cur agent.GoalJSON, e agent.GoalEdit, caller agent.Caller, now in
 	if e.Note != nil {
 		g.Note = strings.TrimSpace(*e.Note)
 	}
-	return agent.EncodeGoal(g)
+	return agent.EncodeGoal(&g), ""
+}
+
+// pauseGoalOnStop pauses an active goal when the person stops the chat
+// (any stop: normal, forced, or with nothing running): nobody drives it on
+// until they resume it.
+func pauseGoalOnStop(b *batch, caller agent.Caller) {
+	if caller.AgentOf != "" {
+		return
+	}
+	if g := b.t.Goal.Decode(); g != nil && g.State == agent.GoalActive {
+		g.State, g.PausedAt, g.PausedBy, g.Note = agent.GoalPaused, b.now, "you", "paused when you stopped it"
+		b.t.Goal = agent.EncodeGoal(g)
+	}
 }

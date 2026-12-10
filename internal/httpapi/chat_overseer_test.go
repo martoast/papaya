@@ -118,7 +118,7 @@ func TestConductorAnswersSetsGoalsAndKeepsNotes(t *testing.T) {
 	require.False(t, isErr, text)
 	text, isErr = f.mcp(cond, "overview", map[string]any{})
 	require.False(t, isErr, text)
-	require.Contains(t, text, "goal: all tests green on main; done when: go test ./... passes")
+	require.Contains(t, text, "goal (rev 1): all tests green on main; done when: go test ./... passes")
 
 	text, isErr = f.mcp(cond, "ledger_set", map[string]any{"intents": []string{"x"}, "standing": []string{"straight to main"}, "aliases": map[string]string{}})
 	require.False(t, isErr, text)
@@ -126,8 +126,12 @@ func TestConductorAnswersSetsGoalsAndKeepsNotes(t *testing.T) {
 	require.False(t, isErr, text)
 	require.Contains(t, text, "waits for go-aheads", "ledger_set kept the agent notes")
 
-	// Met, with the evidence; then cleared.
+	// Met needs the revision checked; a stale one is refused.
 	text, isErr = f.mcp(cond, "set_goal", map[string]any{"name": "builder", "state": "met", "note": "412 tests pass (run 19:02)"})
+	require.True(t, isErr, "met without a revision: %s", text)
+	text, isErr = f.mcp(cond, "set_goal", map[string]any{"name": "builder", "state": "met", "rev": 7, "note": "x"})
+	require.True(t, isErr, "met for another revision: %s", text)
+	text, isErr = f.mcp(cond, "set_goal", map[string]any{"name": "builder", "state": "met", "rev": 1, "note": "412 tests pass (run 19:02)"})
 	require.False(t, isErr, text)
 	th, _ = f.mem.GetThread(context.Background(), builder.ID)
 	g = th.Goal.Decode()
@@ -223,4 +227,60 @@ func replyingAgent(text string) func(json.RawMessage) []json.RawMessage {
 		}
 		return nil
 	}
+}
+
+// Sol, goals-9aad0e9: only the owner or their Conductor sets a goal; any
+// stop pauses it; the Conductor cannot override a pause the person made;
+// a change to a goal that does not exist is refused; inactive time never
+// counts against the budget.
+func TestGoalAuthorityStopsAndClock(t *testing.T) {
+	f := newChatFix(t, fixOpts{script: askingAgent(), anyDevice: true, extra: func(o *httpapi.ChatOptions) { o.WatchEvery = -1 }})
+	code, m := f.createConductor("")
+	require.Equalf(t, 201, code, "%v", m)
+	cond, _ := f.mem.GetThread(context.Background(), m["id"].(string))
+	th := f.createThread(rootPhone, "", map[string]string{"machine": "box", "name": "builder", "cwd": "/work/builder"})
+	mine := f.dial(rootPhone, dialOpts{})
+
+	// A goal change with no goal is refused, not acknowledged.
+	ack := mine.do(map[string]any{"type": agent.CmdThreadSet, "threadId": th.ID, "goal": map[string]any{"state": "met"}})
+	require.False(t, ack.OK, "%s", ack.raw)
+
+	// Another person (an admin too) cannot set the owner's goal.
+	ali := f.createThread(alicePhone, "", map[string]string{"machine": "spare", "name": "alis", "cwd": "/work/alis"})
+	ack = mine.do(map[string]any{"type": agent.CmdThreadSet, "threadId": ali.ID, "goal": map[string]any{"text": "mine now"}})
+	require.False(t, ack.OK, "an admin set a teammate's goal: %s", ack.raw)
+
+	// A forced stop pauses the goal, by the person; the Conductor cannot resume it.
+	ack = mine.do(map[string]any{"type": agent.CmdThreadSet, "threadId": th.ID, "goal": map[string]any{"text": "ship it", "budgetMin": 60}})
+	require.Truef(t, ack.OK, "%s", ack.raw)
+	mine.pendingRequest(th.ID)
+	ack = mine.do(map[string]any{"type": agent.CmdRunInterrupt, "threadId": th.ID, "force": true})
+	require.Truef(t, ack.OK, "%s", ack.raw)
+	x, _ := f.mem.GetThread(context.Background(), th.ID)
+	g := x.Goal.Decode()
+	require.Equal(t, agent.GoalPaused, g.State, "a forced stop pauses the goal")
+	require.Equal(t, "you", g.PausedBy)
+	text, isErr := f.mcp(cond, "set_goal", map[string]any{"name": "builder", "state": "active"})
+	require.True(t, isErr, "the Conductor resumed a goal the person paused: %s", text)
+	require.Contains(t, text, "the person paused")
+
+	// Paused then met: the pause does not count; met then active: nor does
+	// the time it was met.
+	setAt := g.SetAt
+	f.clock.advance(10 * time.Minute)
+	ack = mine.do(map[string]any{"type": agent.CmdThreadSet, "threadId": th.ID, "goal": map[string]any{"state": "met"}})
+	require.Truef(t, ack.OK, "%s", ack.raw)
+	f.clock.advance(5 * time.Minute)
+	ack = mine.do(map[string]any{"type": agent.CmdThreadSet, "threadId": th.ID, "goal": map[string]any{"state": "active"}})
+	require.Truef(t, ack.OK, "%s", ack.raw)
+	x, _ = f.mem.GetThread(context.Background(), th.ID)
+	g = x.Goal.Decode()
+	require.Equal(t, setAt+(15*time.Minute).Milliseconds(), g.SetAt, "15 inactive minutes moved the start on")
+	require.Equal(t, int64(1), g.Rev)
+
+	// A stop with nothing running pauses it too.
+	ack = mine.do(map[string]any{"type": agent.CmdRunInterrupt, "threadId": th.ID})
+	require.Truef(t, ack.OK, "%s", ack.raw)
+	x, _ = f.mem.GetThread(context.Background(), th.ID)
+	require.Equal(t, agent.GoalPaused, x.Goal.Decode().State)
 }

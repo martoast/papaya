@@ -102,7 +102,9 @@ type watchSignal struct {
 	Detail                string
 	Goal                  string // what the Conductor set it to work toward
 	GoalDone              string // how to tell it is met
-	Self                  bool   // the Conductor itself
+	GoalText, GoalState   string // the goal whatever its state (Goal is set only while it is active)
+	GoalRev               int64
+	Self                  bool // the Conductor itself
 }
 
 // chatWatch is what the watcher remembers about one chat or tab.
@@ -165,8 +167,8 @@ func (c *Chat) watchPass(ctx context.Context, s *Server) {
 		for _, ch := range c.sentry.endings(snap.Chats, now) {
 			// Read only for a chat that went quiet after a turn, once per
 			// turn: the store, not the agent.
-			text, last := c.lastAgentWords(ctx, ch.ID)
-			if sg, ok := c.sentry.ending(ch, text, last, now); ok {
+			text, last, at := c.lastAgentWords(ctx, ch.ID)
+			if sg, ok := c.sentry.endingAt(ch, text, last, at, now); ok {
 				sigs = append(sigs, sg)
 			}
 		}
@@ -198,6 +200,7 @@ func (w *watcher) observe(snap conductor.Snapshot, now time.Time) []watchSignal 
 	}
 	var out []watchSignal
 	for _, ch := range snap.Chats {
+		fresh := w.chats[ch.ID] == nil
 		cw := w.track(ch.ID, ch.State, ch.Seq, now)
 		switch {
 		case !ch.Offline:
@@ -231,16 +234,23 @@ func (w *watcher) observe(snap conductor.Snapshot, now time.Time) []watchSignal 
 		}
 		if ch.Goal != "" && ch.GoalBudgetMin > 0 {
 			end := time.UnixMilli(ch.GoalSetAt).Add(time.Duration(ch.GoalBudgetMin) * time.Minute)
-			if now.After(end) && cw.due(sigBudget, end, now, true) {
-				out = append(out, watchSignal{ChatID: ch.ID, Name: ch.Name, Machine: ch.Machine, Kind: sigBudget,
-					For: now.Sub(end), Detail: ch.LastAnswer, Goal: ch.Goal, GoalDone: ch.GoalDone, Self: ch.Self})
+			// One notice per goal revision and budget, not per deadline
+			// (pausing moves the deadline); one already over when first
+			// seen (after a restart) is not news (Sol, goals-9aad0e9 4).
+			key := time.Unix(ch.GoalRev, int64(ch.GoalBudgetMin))
+			if fresh && now.After(end) {
+				cw.episode[sigBudget], cw.last[sigBudget] = key, now
+			}
+			if now.After(end) && cw.due(sigBudget, key, now, true) {
+				out = append(out, withGoal(watchSignal{ChatID: ch.ID, Name: ch.Name, Machine: ch.Machine, Kind: sigBudget,
+					For: now.Sub(end), Detail: ch.LastAnswer, Self: ch.Self}, ch))
 			}
 		}
 		if kind == "" || !cw.due(kind, since, now, endState(ch.State) != "") {
 			continue
 		}
-		out = append(out, watchSignal{ChatID: ch.ID, Name: ch.Name, Machine: ch.Machine, Kind: kind,
-			For: now.Sub(since), Detail: detail, Goal: ch.Goal, GoalDone: ch.GoalDone, Self: ch.Self})
+		out = append(out, withGoal(watchSignal{ChatID: ch.ID, Name: ch.Name, Machine: ch.Machine, Kind: kind,
+			For: now.Sub(since), Detail: detail, Self: ch.Self}, ch))
 	}
 	for _, tb := range snap.Tabs {
 		id := "tab:" + strings.ToLower(tb.Machine+"/"+tb.Name)
@@ -252,6 +262,12 @@ func (w *watcher) observe(snap conductor.Snapshot, now time.Time) []watchSignal 
 			For: now.Sub(cw.stateAt), Detail: tb.Message})
 	}
 	return out
+}
+
+// withGoal is sg with ch's goal, whatever its state.
+func withGoal(sg watchSignal, ch conductor.Chat) watchSignal {
+	sg.Goal, sg.GoalDone, sg.GoalText, sg.GoalState, sg.GoalRev = ch.Goal, ch.GoalDone, ch.GoalText, ch.GoalState, ch.GoalRev
+	return sg
 }
 
 // track is the memory of one chat or tab, brought up to date.
@@ -314,6 +330,12 @@ func (w *watcher) endings(chats []conductor.Chat, now time.Time) []conductor.Cha
 // ending judges how the turn of ch ended, from the agent's last words (last:
 // they are the newest message in the chat), and marks the turn read.
 func (w *watcher) ending(ch conductor.Chat, text string, last bool, now time.Time) (watchSignal, bool) {
+	return w.endingAt(ch, text, last, 0, now)
+}
+
+// endingAt is ending for words written at at (ms; 0: unknown): words older
+// than the chat's current goal never claim it is done (Sol, goals-9aad0e9 3).
+func (w *watcher) endingAt(ch conductor.Chat, text string, last bool, at int64, now time.Time) (watchSignal, bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	cw := w.chats[ch.ID]
@@ -325,7 +347,7 @@ func (w *watcher) ending(ch conductor.Chat, text string, last bool, now time.Tim
 		return watchSignal{}, false
 	}
 	kind := endingKind(text, ch.Background)
-	if kind == "" && ch.Goal != "" && doneRE.MatchString(tail(stripCode(text), 600)) {
+	if kind == "" && ch.Goal != "" && at >= ch.GoalSince && doneRE.MatchString(tail(stripCode(text), 600)) {
 		kind = sigClaims // it says it is finished: the Conductor checks first
 	}
 	if kind == "" && ch.Goal != "" && ch.Background == 0 {
@@ -349,8 +371,8 @@ func (w *watcher) ending(ch conductor.Chat, text string, last bool, now time.Tim
 	if !cw.due(kind, since, now, true) {
 		return watchSignal{}, false
 	}
-	return watchSignal{ChatID: ch.ID, Name: ch.Name, Machine: ch.Machine, Kind: kind,
-		For: now.Sub(since), Detail: tail(text, 700), Goal: ch.Goal, GoalDone: ch.GoalDone, Self: ch.Self}, true
+	return withGoal(watchSignal{ChatID: ch.ID, Name: ch.Name, Machine: ch.Machine, Kind: kind,
+		For: now.Sub(since), Detail: tail(text, 700), Self: ch.Self}, ch), true
 }
 
 // promiseRE finds a promise to come back later ("I'll let you know when
@@ -417,14 +439,14 @@ func tail(s string, n int) string {
 	return "…" + string(r[len(r)-n+1:])
 }
 
-// lastAgentWords is the newest assistant message of a chat, and whether it
-// is the newest message of all (nobody wrote after it).
-func (c *Chat) lastAgentWords(ctx context.Context, threadID string) (string, bool) {
+// lastAgentWords is the newest assistant message of a chat, whether it is
+// the newest message of all (nobody wrote after it), and when it was written.
+func (c *Chat) lastAgentWords(ctx context.Context, threadID string) (string, bool, int64) {
 	snap, err := c.opts.Store.Snapshot(ctx, threadID, 40)
 	if err != nil {
-		return "", false
+		return "", false, 0
 	}
-	text, last := "", false
+	text, last, at := "", false, int64(0)
 	for _, it := range snap.Items {
 		switch it.Type {
 		case agent.ItemUserMessage:
@@ -432,11 +454,11 @@ func (c *Chat) lastAgentWords(ctx context.Context, threadID string) (string, boo
 		case agent.ItemAssistantMessage:
 			var am agent.AssistantMessage
 			if json.Unmarshal(it.Payload, &am) == nil && strings.TrimSpace(am.Text) != "" {
-				text, last = am.Text, true
+				text, last, at = am.Text, true, max(it.CompletedAt, it.StartedAt, it.UpdatedAt)
 			}
 		}
 	}
-	return text, last
+	return text, last, at
 }
 
 // diskSignal reports the hub's own disk nearly full (it runs out, and
@@ -619,8 +641,12 @@ func watchReport(sigs []watchSignal, now time.Time, loc *time.Location) string {
 		sb.WriteString("\n")
 		switch {
 		case sg.Tab:
+		case sg.GoalState == agent.GoalPaused:
+			fmt.Fprintf(&sb, "  Its goal is PAUSED (%s): do not drive it on or change the goal; help only with what is asked.\n", oneLine(sg.GoalText, 200))
+		case sg.GoalState == agent.GoalMet:
+			fmt.Fprintf(&sb, "  Its goal is MET (%s): no more work toward it unless the person asks.\n", oneLine(sg.GoalText, 200))
 		case sg.Goal != "":
-			fmt.Fprintf(&sb, "  Its goal: %s\n", oneLine(sg.Goal, 300))
+			fmt.Fprintf(&sb, "  Its goal (rev %d): %s\n", sg.GoalRev, oneLine(sg.Goal, 300))
 			if sg.GoalDone != "" {
 				fmt.Fprintf(&sb, "  Done when: %s\n", oneLine(sg.GoalDone, 500))
 			} else {
@@ -635,7 +661,7 @@ func watchReport(sigs []watchSignal, now time.Time, loc *time.Location) string {
 		"(answer_question for a question card, send_message for a question asked in text), and say it was your call. " +
 		"Never tell an agent to hold or wait for the person on something you can decide. " +
 		"An agent that says it is finished: check every done criterion yourself (read_agent, or ask it for the proof) before believing it; " +
-		"unmet, send it back with exactly what is missing; all met, set_goal state met with the evidence as note and tell the person in one line. " +
+		"unmet, send it back with exactly what is missing; all met, set_goal state met with that rev and the evidence as note, and tell the person in one line. " +
 		"Over budget: tell the person in one line how far it got and what is left, and keep it going unless it is stuck. " +
 		"(2) An agent stuck, or stopped short of its goal: send_message the concrete next step toward the goal, or interrupt_agent and then send_message to restart it; if its goal is met, tell the person in one line and clear it (set_goal with an empty goal). " +
 		"A promise to report back with nothing running: tell it to set up a real watcher or do the check now. " +

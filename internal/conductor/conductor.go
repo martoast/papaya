@@ -61,6 +61,8 @@ type Chat struct {
 	GoalDone      string
 	GoalSetAt     int64
 	GoalBudgetMin int
+	GoalRev       int64 // the goal's revision (agent.Goal.Rev)
+	GoalSince     int64 // when this revision began (ms)
 	// Seq is the chat's last event number: it moves whenever anything new
 	// happens in the chat (the watcher's "nothing new for a while").
 	Seq int64
@@ -284,9 +286,9 @@ func (b *Board) chatLine(c Chat) string {
 	if g := clip(c.GoalText, 100); g != "" {
 		line += "; goal"
 		if c.GoalState != "" && c.GoalState != "active" {
-			line += " (" + c.GoalState + ")"
+			line += " " + strings.ToUpper(c.GoalState)
 		}
-		line += ": " + g
+		line += fmt.Sprintf(" (rev %d): %s", c.GoalRev, g)
 		if d := clip(c.GoalDone, 100); d != "" {
 			line += "; done when: " + d
 		}

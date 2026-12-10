@@ -478,9 +478,13 @@ type Caller struct {
 	NodeRole string `json:"nodeRole"` // NodePerson only for an enrolled device; anything else is a worker
 	// SessionExpiresAt is when this caller's person session ends, in unix
 	// milliseconds; 0 when there is none.
-	SessionExpiresAt int64  `json:"sessionExpiresAt"`
-	Policy           int64  `json:"policy"`  // policy version the caller was checked against
-	AgentOf          string `json:"agentOf"` // set when the caller is an agent: its thread id
+	SessionExpiresAt int64 `json:"sessionExpiresAt"`
+	Policy           int64 `json:"policy"` // policy version the caller was checked against
+	// AgentConductor: the calling agent (AgentOf) is its owner's Conductor,
+	// set by the hub that built the caller; it may change the owner's
+	// chats' goals.
+	AgentConductor bool   `json:"agentConductor,omitempty"`
+	AgentOf        string `json:"agentOf"` // set when the caller is an agent: its thread id
 	// Set with AgentOf by the hub from the calling thread's own record, never
 	// from anything the agent sends: how the message is signed (AgentName,
 	// AgentMachine) and the calling thread's permission mode, which caps the
@@ -645,11 +649,14 @@ type GoalEdit struct {
 	State     *string `json:"state,omitempty"`
 	Note      *string `json:"note,omitempty"`
 	Clear     bool    `json:"clear,omitempty"`
+	// Rev, when given, must be the goal's current revision (Goal.Rev): the
+	// change is refused if the goal was replaced meanwhile.
+	Rev *int64 `json:"rev,omitempty"`
 }
 
 func (e GoalEdit) validate() error {
 	if e.Clear {
-		if e.Text != nil || e.Done != nil || e.BudgetMin != nil || e.State != nil || e.Note != nil {
+		if e.Text != nil || e.Done != nil || e.BudgetMin != nil || e.State != nil || e.Note != nil || e.Rev != nil {
 			return invalid("a goal is cleared alone")
 		}
 		return nil

@@ -114,7 +114,7 @@ func conductorTools() []any {
 			}, "name", "answers")},
 		map[string]any{"name": "set_goal", "_meta": always,
 			"description": "Set or change what an agent's chat works toward. The goal shows on that chat (the person can edit or pause it there); the watcher drives the chat on toward it and asks you to check the done criteria when the agent says it is finished. " +
-				"A new goal: give goal (and done, budgetMinutes). Mark it met only after you checked every done criterion: state \"met\" with note = the evidence. Pause or resume with state. clear removes it.",
+				"A new goal: give goal (and done, budgetMinutes). Mark it met only after you checked every done criterion: state \"met\", rev = the revision you checked, note = the evidence. Pause or resume with state; a goal the person paused is theirs to resume. clear removes it.",
 			"inputSchema": obj(map[string]any{
 				"name":          map[string]any{"type": "string", "description": "The agent's exact name."},
 				"goal":          map[string]any{"type": "string", "description": "One line, at most 300 characters (\"Colibri suite 100% on omarchy2\")."},
@@ -123,6 +123,7 @@ func conductorTools() []any {
 				"state":         map[string]any{"type": "string", "enum": []string{"active", "paused", "met"}},
 				"note":          map[string]any{"type": "string", "description": "Why it is paused, or the evidence it is met."},
 				"clear":         map[string]any{"type": "boolean"},
+				"rev":           map[string]any{"type": "integer", "description": "The goal's revision you checked (from the report or the overview); required to mark it met."},
 			}, "name")},
 		map[string]any{"name": "note_agent", "_meta": always,
 			"description": "Keep what you learned about an agent: what it is for, its habits, who depends on it. Shown to you in every fresh session. An empty note drops it.",
@@ -204,6 +205,7 @@ func (s *Server) conductorCall(ctx context.Context, me agent.Thread, name string
 			State         *string `json:"state"`
 			Note          *string `json:"note"`
 			Clear         bool    `json:"clear"`
+			Rev           *int64  `json:"rev"`
 		}
 		if err := strictArgs(raw, &a); err != nil {
 			return "", err
@@ -211,7 +213,7 @@ func (s *Server) conductorCall(ctx context.Context, me agent.Thread, name string
 		if strings.TrimSpace(a.Name) == "" {
 			return "", errors.New("name is required")
 		}
-		e := agent.GoalEdit{Text: a.Goal, Done: a.Done, BudgetMin: a.BudgetMinutes, State: a.State, Note: a.Note, Clear: a.Clear}
+		e := agent.GoalEdit{Text: a.Goal, Done: a.Done, BudgetMin: a.BudgetMinutes, State: a.State, Note: a.Note, Clear: a.Clear, Rev: a.Rev}
 		if a.Goal != nil && strings.TrimSpace(*a.Goal) == "" && a.Done == nil && a.State == nil {
 			e = agent.GoalEdit{Clear: true} // an empty goal clears it
 		}

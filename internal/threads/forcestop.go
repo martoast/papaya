@@ -180,6 +180,7 @@ func (a *actor) forcedOf(proc string) *forcedStop {
 
 // forceStop carries out a forced stop command (the top of this file).
 func (a *actor) forceStop(c cmdMsg, b *batch, hash string) agent.Ack {
+	pauseGoalOnStop(b, c.caller)
 	active := b.t.ActiveRunID
 	switch f := a.forcedOf(a.proc); {
 	case active == "":

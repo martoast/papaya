@@ -149,13 +149,19 @@ func TestWatcherClaimsAndBudget(t *testing.T) {
 	t0 := time.UnixMilli(1_800_000_000_000)
 	at := func(m int) time.Time { return t0.Add(time.Duration(m) * time.Minute) }
 	ch := conductor.Chat{ID: "c", Name: "Colibri", State: "working", Seq: 1, Goal: "suite 100%", GoalDone: "58/58 pass",
-		GoalSetAt: t0.UnixMilli(), GoalBudgetMin: 30}
+		GoalSetAt: t0.UnixMilli(), GoalBudgetMin: 30, GoalRev: 1, GoalSince: t0.UnixMilli()}
 	w.observe(conductor.Snapshot{Chats: []conductor.Chat{ch}}, at(0))
 	ch.State, ch.Seq = "idle", 2
 	w.observe(conductor.Snapshot{Chats: []conductor.Chat{ch}}, at(1))
 	var got []string
 	for _, c := range w.endings([]conductor.Chat{ch}, at(4)) {
-		if sg, ok := w.ending(c, "All 58 tasks passed in one run. Results synced.", true, at(4)); ok {
+		// Words older than the goal never claim it.
+		if _, ok := w.endingAt(c, "All 58 tasks passed in one run.", true, t0.UnixMilli()-1, at(4)); ok {
+			t.Fatal("an answer older than the goal claimed it")
+		}
+		c := c
+		w.chats[c.ID].endChecked = 0
+		if sg, ok := w.endingAt(c, "All 58 tasks passed in one run. Results synced.", true, at(1).UnixMilli(), at(4)); ok {
 			got = append(got, sg.Kind+"|"+sg.GoalDone)
 		}
 	}
@@ -168,6 +174,16 @@ func TestWatcherClaimsAndBudget(t *testing.T) {
 	}
 	if sigs := w.observe(conductor.Snapshot{Chats: []conductor.Chat{ch}}, at(45)); len(sigs) != 0 {
 		t.Fatalf("budget twice: %+v", sigs)
+	}
+	// Paused and resumed (the deadline moves): still the same revision, no
+	// second notice; a watcher that first sees it over budget says nothing.
+	ch.GoalSetAt = at(20).UnixMilli()
+	if sigs := w.observe(conductor.Snapshot{Chats: []conductor.Chat{ch}}, at(60)); len(sigs) != 0 {
+		t.Fatalf("budget again after a pause: %+v", sigs)
+	}
+	var fresh watcher
+	if sigs := fresh.observe(conductor.Snapshot{Chats: []conductor.Chat{ch}}, at(90)); len(sigs) != 0 {
+		t.Fatalf("budget at first sight: %+v", sigs)
 	}
 	for _, s := range []string{"Task 124 passed. Tier G is 4 of 4 so far.", "Running the next batch now."} {
 		if doneRE.MatchString(s) {

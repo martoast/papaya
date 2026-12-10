@@ -114,6 +114,7 @@ func agentCaller(me agent.Thread, sc scope, mode string) agent.Caller {
 	return agent.Caller{
 		Login: me.Owner, Admin: !sc.member, AgentOf: me.ID, Policy: sc.policy,
 		AgentName: peers.ThreadName(me), AgentMachine: me.MachineName, AgentMode: mode,
+		AgentConductor: me.Conductor,
 	}
 }
 

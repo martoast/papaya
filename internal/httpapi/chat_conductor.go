@@ -87,6 +87,7 @@ func (c *Chat) conductorSnapshot(ctx context.Context, owner string) (conductor.S
 		}
 		if g := t.Goal.Decode(); g != nil {
 			ch.GoalText, ch.GoalState, ch.GoalDone, ch.GoalSetAt, ch.GoalBudgetMin = g.Text, g.State, g.Done, g.SetAt, g.BudgetMin
+			ch.GoalRev, ch.GoalSince = g.Rev, g.Since
 			if g.State == agent.GoalActive {
 				ch.Goal = g.Text
 			}

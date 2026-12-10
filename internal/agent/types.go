@@ -1022,6 +1022,13 @@ type Goal struct {
 	MetAt     int64  `json:"metAt,omitempty"`
 	PausedAt  int64  `json:"pausedAt,omitempty"`
 	Note      string `json:"note,omitempty"` // why it is paused, or the evidence it is met
+	// Rev numbers the goal: a new goal (new words) takes the next number,
+	// and marking it met must name the revision that was checked.
+	Rev int64 `json:"rev"`
+	// Since is when this revision began; SetAt moves on by inactive time,
+	// Since does not (an answer older than the goal is not about it).
+	Since    int64  `json:"since"`
+	PausedBy string `json:"pausedBy,omitempty"` // "you" or "Conductor"
 }
 
 // Goal states.
