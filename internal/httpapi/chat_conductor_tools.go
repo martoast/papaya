@@ -84,6 +84,9 @@ func (b peerBackend) LedgerSet(ctx context.Context, me agent.Thread, raw json.Ra
 
 // ledger is owner's ledger; an empty one when there is none yet.
 func (c *Chat) ledger(ctx context.Context, owner string) (conductor.Ledger, error) {
+	if c.ledgerReadErr.Load() {
+		return conductor.Ledger{}, errors.New("could not read the ledger")
+	}
 	body, _, err := c.opts.Store.GetLedger(ctx, owner)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return conductor.Ledger{}, errors.New("could not read the ledger")

@@ -957,5 +957,10 @@ func embedderFromEnv() memory.Embedder {
 	if u == "" {
 		return nil
 	}
-	return memory.NewHTTPEmbedder(u, strings.TrimSpace(os.Getenv("PAPAYA_EMBED_MODEL")))
+	e, err := memory.NewHTTPEmbedder(u, strings.TrimSpace(os.Getenv("PAPAYA_EMBED_MODEL")))
+	if err != nil {
+		log.Printf("chat: PAPAYA_EMBED_URL: %v; the Conductor's memory searches by keyword only", err)
+		return nil
+	}
+	return e
 }

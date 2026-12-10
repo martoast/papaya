@@ -1,0 +1,293 @@
+package memory
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func openTest(t *testing.T) *Store {
+	t.Helper()
+	s, err := Open(filepath.Join(t.TempDir(), "m.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+func remember(t *testing.T, s *Store, name, kind, text, key, date string) RememberResult {
+	t.Helper()
+	r, err := s.Remember(context.Background(), RememberOp{Name: name, Type: kind, Fact: Fact{Text: text, Attr: key, Date: date, Kind: "note", Origin: OriginConductor}})
+	if err != nil {
+		t.Fatalf("remember %q: %v", text, err)
+	}
+	return r
+}
+
+func live(t *testing.T, s *Store, name, key string) []string {
+	t.Helper()
+	e := s.Resolve(context.Background(), name, 1)
+	if len(e) == 0 {
+		t.Fatalf("no %s", name)
+	}
+	rows, err := s.db.Query(`SELECT text FROM facts WHERE entity_id = ? AND attr = ? AND superseded_by IS NULL`, e[0].ID, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var x string
+		_ = rows.Scan(&x)
+		out = append(out, x)
+	}
+	return out
+}
+
+// One live fact per entity and key: the newest by date (the later write on
+// a tie); an older one written later is kept as replaced; going back to a
+// former value is a write; the same text under two keys is two facts.
+func TestKeyedFacts(t *testing.T) {
+	s := openTest(t)
+	remember(t, s, "Casa Lux", "project", "Deadline March 3.", "deadline", "2026-12-01")
+	remember(t, s, "Casa Lux", "project", "Deadline March 20.", "deadline", "2026-12-10")
+	r := remember(t, s, "Casa Lux", "project", "Deadline Feb 1.", "deadline", "2026-11-01")
+	if !r.Historical {
+		t.Fatal("an older fact was not kept as replaced")
+	}
+	if got := live(t, s, "Casa Lux", "deadline"); len(got) != 1 || got[0] != "Deadline March 20." {
+		t.Fatalf("newer->older: live %v", got)
+	}
+	// A -> B -> A.
+	remember(t, s, "Ana", "person", "Lives in Tijuana.", "city", "2026-12-01")
+	remember(t, s, "Ana", "person", "Lives in Ensenada.", "city", "2026-12-02")
+	r = remember(t, s, "Ana", "person", "Lives in Tijuana.", "city", "2026-12-03")
+	if !r.Wrote {
+		t.Fatal("going back to a former value was taken for a duplicate")
+	}
+	if got := live(t, s, "Ana", "city"); len(got) != 1 || got[0] != "Lives in Tijuana." {
+		t.Fatalf("A->B->A: live %v", got)
+	}
+	// The same text under two keys.
+	remember(t, s, "Bo", "person", "Acme.", "company", "2026-12-01")
+	if r := remember(t, s, "Bo", "person", "Acme.", "owner", "2026-12-01"); !r.Wrote {
+		t.Fatal("the same text under another key was taken for a duplicate")
+	}
+	// The same live text again is no write.
+	if r := remember(t, s, "Bo", "person", "Acme.", "owner", "2026-12-02"); r.Wrote {
+		t.Fatal("a duplicate was written")
+	}
+	rec, _ := s.Recall(context.Background(), "Casa Lux deadline", 5, false)
+	if !strings.Contains(rec.Text, "March 20") || strings.Contains(rec.Text, "Feb 1") || strings.Contains(rec.Text, "March 3.") {
+		t.Fatalf("recall: %s", rec.Text)
+	}
+}
+
+// A name two entities have is refused for a write unless the type picks
+// one; a known name keeps its entity's name; a new spelling joins aliases.
+func TestRememberIdentity(t *testing.T) {
+	s := openTest(t)
+	a := remember(t, s, "Neon", "agent", "Builds pages.", "", "2026-12-01")
+	b := remember(t, s, "Neon", "company", "Sign maker.", "", "2026-12-01")
+	if a.Entity.Slug == b.Entity.Slug {
+		t.Fatal("two types share a slug")
+	}
+	_, err := s.Remember(context.Background(), RememberOp{Name: "neon", Fact: Fact{Text: "x", Date: "2026-12-01"}})
+	var amb *AmbiguousError
+	if !errors.As(err, &amb) || len(amb.Candidates) != 2 {
+		t.Fatalf("ambiguous write: %v", err)
+	}
+	r := remember(t, s, "NEON", "agent", "Finished the hero.", "", "2026-12-02")
+	if r.Entity.Name != "Neon" || r.Created {
+		t.Fatalf("the known entity was renamed or duplicated: %+v", r.Entity)
+	}
+	if SlugFor("project", "Café  Lux") != SlugFor("project", "cafe lux") {
+		t.Fatal("one folded name gave two slugs")
+	}
+	if SlugFor("project", "N.E.O.N.") == SlugFor("project", "Neon") || SlugFor("project", "東京") == SlugFor("project", "大阪") {
+		t.Fatal("distinct names share a slug")
+	}
+	// A relation to an ambiguous name fails the whole write.
+	_, err = s.Remember(context.Background(), RememberOp{Name: "Casa", Type: "project", Fact: Fact{Text: "y", Date: "2026-12-01"}, Relations: []RelateOp{{Rel: "built_by", Name: "Neon"}}})
+	if !errors.As(err, &amb) {
+		t.Fatalf("relation to an ambiguous name: %v", err)
+	}
+	if len(s.Resolve(context.Background(), "Casa", 1)) != 0 {
+		t.Fatal("a refused write left its entity behind")
+	}
+}
+
+func TestRememberRefusesBadInput(t *testing.T) {
+	s := openTest(t)
+	for name, op := range map[string]RememberOp{
+		"date":     {Name: "x", Fact: Fact{Text: "y", Date: "tomorrow"}},
+		"long":     {Name: "x", Fact: Fact{Text: strings.Repeat("y", MaxFactRunes+1), Date: "2026-12-01"}},
+		"name":     {Name: strings.Repeat("n", MaxNameRunes+1), Fact: Fact{Text: "y", Date: "2026-12-01"}},
+		"aliases":  {Name: "x", Aliases: make([]string, MaxAliases+1), Fact: Fact{Text: "y", Date: "2026-12-01"}},
+		"relates":  {Name: "x", Fact: Fact{Text: "y", Date: "2026-12-01"}, Relations: make([]RelateOp, MaxRelatesPerWrite+1)},
+		"relation": {Name: "x", Fact: Fact{Text: "y", Date: "2026-12-01"}, Relations: []RelateOp{{Rel: strings.Repeat("r", MaxRelRunes+1), Name: "z"}}},
+	} {
+		if _, err := s.Remember(context.Background(), op); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// A seed's marker is committed with it, or neither is.
+func TestLoadMarked(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	bad := []LoadFact{{ID: "f1", Entity: "nobody", Date: "2026-12-01", Text: "x"}}
+	if err := s.LoadMarked(ctx, "seeded", nil, bad, nil); err == nil {
+		t.Fatal("a fact on an unknown entity was loaded")
+	}
+	if v, _ := s.Meta(ctx, "seeded"); v != "" {
+		t.Fatal("a failed seed was marked")
+	}
+	es := []Entity{{Slug: "person/a", Type: "person", Name: "A"}}
+	ok := []LoadFact{{ID: "f1", Entity: "person/a", Date: "2026-12-01", Text: "x", Origin: OriginStanding}}
+	if err := s.LoadMarked(ctx, "seeded", es, ok, nil); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := s.Meta(ctx, "seeded"); v != "1" {
+		t.Fatal("a kept seed was not marked")
+	}
+}
+
+func TestBind(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "m.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := s.Bind(ctx, "alex"); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	s, _ = Open(path)
+	defer s.Close()
+	if err := s.Bind(ctx, "alex"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Bind(ctx, "alice"); !errors.Is(err, ErrOwner) {
+		t.Fatalf("someone else's store opened: %v", err)
+	}
+}
+
+// Every recalled line says whose words it is, first.
+func TestRecallProvenance(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	es := []Entity{{Slug: "person/me", Type: "person", Name: "Alex"}}
+	fs := []LoadFact{
+		{ID: "s1", Entity: "person/me", Date: "2026-12-01", Text: "Deploy Papaya once tests pass.", Origin: OriginStanding},
+		{ID: "p1", Entity: "person/me", Date: "2026-12-01", Text: "Deploy Papaya on Fridays only.", Origin: OriginProposal},
+	}
+	if err := s.Load(ctx, es, fs, nil); err != nil {
+		t.Fatal(err)
+	}
+	rec, _ := s.Recall(ctx, "deploy Papaya", 5, false)
+	for _, l := range strings.Split(rec.Text, "\n") {
+		if strings.Contains(l, "Fridays") && !strings.HasPrefix(l, "- [Alex] (ledger snapshot: your UNCONFIRMED proposal") {
+			t.Fatalf("a proposal without its tag first: %q", l)
+		}
+		if strings.Contains(l, "tests pass") && !strings.HasPrefix(l, "- [Alex] (ledger snapshot: a standing instruction") {
+			t.Fatalf("a standing rule without its tag first: %q", l)
+		}
+	}
+}
+
+// Writes from many goroutines all land, each name once.
+func TestConcurrentRemember(t *testing.T) {
+	s := openTest(t)
+	var wg sync.WaitGroup
+	for i := range 16 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := s.Remember(context.Background(), RememberOp{Name: "Shared", Type: "project", Fact: Fact{Text: "fact " + string(rune('a'+i)), Date: "2026-12-01"}}); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	if n := len(s.Resolve(context.Background(), "Shared", 5)); n != 1 {
+		t.Fatalf("%d entities named Shared", n)
+	}
+	var facts int
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM facts`).Scan(&facts)
+	if facts != 16 {
+		t.Fatalf("%d facts", facts)
+	}
+}
+
+// The embedder connects only to private addresses, never follows a
+// redirect and refuses a bad answer.
+func TestEmbedderBounds(t *testing.T) {
+	if _, err := NewHTTPEmbedder("http://user:pw@127.0.0.1:1/v1/embeddings", ""); err == nil {
+		t.Fatal("credentials in the URL accepted")
+	}
+	if _, err := NewHTTPEmbedder("file:///etc/passwd", ""); err == nil {
+		t.Fatal("a file URL accepted")
+	}
+	pub, _ := NewHTTPEmbedder("http://1.1.1.1:9/v1/embeddings", "")
+	if _, err := pub.Embed(context.Background(), []string{"secret"}); err == nil || !strings.Contains(err.Error(), "private address") {
+		t.Fatalf("a public address was dialed: %v", err)
+	}
+	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://1.1.1.1/steal", http.StatusTemporaryRedirect)
+	}))
+	defer redirect.Close()
+	e, _ := NewHTTPEmbedder(redirect.URL, "")
+	if _, err := e.Embed(context.Background(), []string{"x"}); err == nil {
+		t.Fatal("a redirect was followed")
+	}
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"data":[{"index":0,"embedding":[1,2]},{"index":0,"embedding":[1,2]}]}`))
+	}))
+	defer bad.Close()
+	e, _ = NewHTTPEmbedder(bad.URL, "")
+	if _, err := e.Embed(context.Background(), []string{"a", "b"}); err == nil {
+		t.Fatal("a repeated index was accepted")
+	}
+	good := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"data":[{"index":0,"embedding":[3,4]}]}`))
+	}))
+	defer good.Close()
+	e, _ = NewHTTPEmbedder(good.URL, "")
+	v, err := e.Embed(context.Background(), []string{"a"})
+	if err != nil || len(v) != 1 || v[0][0] != 0.6 {
+		t.Fatalf("a good answer: %v %v", v, err)
+	}
+}
+
+// A write's embedding runs in the background and lands; Close stops it.
+func TestBackgroundEmbedding(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"data":[{"index":0,"embedding":[1,0]}]}`))
+	}))
+	defer srv.Close()
+	s := openTest(t)
+	e, _ := NewHTTPEmbedder(srv.URL, "")
+	s.SetEmbedder(e)
+	remember(t, s, "X", "thing", "one", "", "2026-12-01")
+	for range 200 {
+		var n int
+		_ = s.db.QueryRow(`SELECT COUNT(*) FROM vectors`).Scan(&n)
+		if n == 1 {
+			return
+		}
+		waitABit()
+	}
+	t.Fatal("the fact was never embedded")
+}
+
+func waitABit() { time.Sleep(10 * time.Millisecond) }

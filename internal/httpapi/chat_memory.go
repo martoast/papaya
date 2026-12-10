@@ -7,295 +7,329 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 
 	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/memory"
 	"github.com/martoast/papaya/internal/peers"
-	"github.com/martoast/papaya/internal/store"
 )
 
 // The Conductor's long-term memory, the hub's end (internal/memory; Alex,
-// 2026-12-10: "build it as recommended"). Each person has their own store
-// file (memory-<hash of their login>.db under the chat state directory), so
-// one person's Conductor never finds another's memory. Their Conductor
-// reaches it through its memory_* tools: recall before it answers about a
-// person, project or agent; remember what it learns, with a key when the
-// fact replaces an earlier value. The first time a person's store opens it
-// is seeded from what Papaya already keeps for their Conductor: its
-// standing rules and proposals, its agent notes, its chats' goals and the
-// decisions put to the person.
+// 2026-12-10: "build it as recommended").
+//
+// Each person has their own store file (memory-<sha256 of their login>.db
+// under the chat state directory, bound to that login inside the file), so
+// one person's Conductor never finds another's memory. It holds the
+// person's Conductor's own words only: what it chose to remember, and a
+// dated snapshot of its ledger taken the first time the store opened. No
+// chat's data is copied in by Papaya.
+//
+// Only the person's live Conductor reaches it, on a machine the person may
+// use now: every call checks that against the store, a write is made under
+// the gate's read side after checking again, and every answer's handoff is
+// checked once more (HandleMCPGuarded), so a Conductor whose machine was
+// taken away reads and writes nothing.
 
 // memories opens and keeps each person's memory store.
 type memories struct {
-	mu   sync.Mutex
-	open map[string]*memory.Store
+	// use: every call holds its read side; closing takes its write side,
+	// after closed is set, so it waits for the calls in flight and no new
+	// call opens a store.
+	use    sync.RWMutex
+	mu     sync.Mutex
+	closed bool
+	open   map[string]*memEntry
 }
 
-// memoryOf is login's memory store, opened (and seeded) on first use; nil
-// when the hub keeps no memory (no state directory).
-func (c *Chat) memoryOf(ctx context.Context, login string) (*memory.Store, error) {
+type memEntry struct {
+	s *memory.Store
+	// seedMu serializes seeding; seeded is set once the seed's marker is
+	// committed (memory.LoadMarked).
+	seedMu sync.Mutex
+	seeded bool
+}
+
+// memorySeeded is the store's meta key a committed seed sets.
+const memorySeeded = "seeded"
+
+var errMemoryClosed = errors.New("your memory is closed: Papaya is shutting down")
+
+// withMemory runs fn with login's memory store, opening and seeding it on
+// first use. A failed seed is retried on the next call.
+func (c *Chat) withMemory(ctx context.Context, login string, fn func(*memory.Store) (string, error)) (string, error) {
 	if c.opts.StateDir == "" {
-		return nil, errors.New("this hub keeps no long-term memory")
+		return "", errors.New("this hub keeps no long-term memory")
 	}
+	c.mem.use.RLock()
+	defer c.mem.use.RUnlock()
 	c.mem.mu.Lock()
-	defer c.mem.mu.Unlock()
-	if s := c.mem.open[login]; s != nil {
-		return s, nil
+	if c.mem.closed {
+		c.mem.mu.Unlock()
+		return "", errMemoryClosed
 	}
-	sum := sha256.Sum256([]byte(login))
-	path := filepath.Join(c.opts.StateDir, "memory-"+hex.EncodeToString(sum[:8])+".db")
-	_, statErr := os.Stat(path)
-	s, err := memory.Open(path)
-	if err != nil {
-		return nil, fmt.Errorf("memory: %w", err)
-	}
-	if c.opts.Embedder != nil {
-		s.SetEmbedder(c.opts.Embedder)
-	}
-	if c.mem.open == nil {
-		c.mem.open = map[string]*memory.Store{}
-	}
-	c.mem.open[login] = s
-	if os.IsNotExist(statErr) {
-		if err := c.seedMemory(ctx, login, s); err != nil {
-			log.Printf("chat: memory: seeding %s: %v", login, err)
+	e := c.mem.open[login]
+	if e == nil {
+		sum := sha256.Sum256([]byte(login))
+		s, err := memory.Open(filepath.Join(c.opts.StateDir, "memory-"+hex.EncodeToString(sum[:])+".db"))
+		if err == nil {
+			if err = s.Bind(ctx, login); err != nil {
+				s.Close()
+			}
 		}
+		if err != nil {
+			c.mem.mu.Unlock()
+			log.Printf("chat: memory: opening a store: %v", err)
+			return "", errors.New("could not open your memory; retry")
+		}
+		if c.opts.Embedder != nil {
+			s.SetEmbedder(c.opts.Embedder)
+		}
+		e = &memEntry{s: s}
+		if c.mem.open == nil {
+			c.mem.open = map[string]*memEntry{}
+		}
+		c.mem.open[login] = e
 	}
-	return s, nil
+	c.mem.mu.Unlock()
+	c.seedOnce(ctx, login, e)
+	return fn(e.s)
 }
 
-// closeMemories closes every open store (the Chat closing).
+// seedOnce seeds e's store if no seed was committed yet.
+func (c *Chat) seedOnce(ctx context.Context, login string, e *memEntry) {
+	e.seedMu.Lock()
+	defer e.seedMu.Unlock()
+	if e.seeded {
+		return
+	}
+	if v, err := e.s.Meta(ctx, memorySeeded); err == nil && v != "" {
+		e.seeded = true
+		return
+	}
+	if err := c.seedMemory(ctx, login, e.s); err != nil {
+		log.Printf("chat: memory: seeding: %v (retried on the next call)", err)
+		return
+	}
+	e.seeded = true
+}
+
+// closeMemories stops new calls, waits for the ones in flight and closes
+// every store (the Chat closing).
 func (c *Chat) closeMemories() {
 	c.mem.mu.Lock()
-	defer c.mem.mu.Unlock()
-	for _, s := range c.mem.open {
-		_ = s.Close()
+	c.mem.closed = true
+	c.mem.mu.Unlock()
+	c.mem.use.Lock()
+	defer c.mem.use.Unlock()
+	for _, e := range c.mem.open {
+		_ = e.s.Close()
 	}
 	c.mem.open = nil
 }
 
-var slugRE = regexp.MustCompile(`[^a-z0-9]+`)
-
-// slugFor is a stable slug for an entity of kind named name.
-func slugFor(kind, name string) string {
-	k := slugRE.ReplaceAllString(strings.ToLower(strings.TrimSpace(kind)), "-")
-	if k == "" {
-		k = "thing"
-	}
-	return k + "/" + strings.Trim(slugRE.ReplaceAllString(strings.ToLower(name), "-"), "-")
-}
-
-// seedMemory fills a new store from what Papaya already keeps for login's
-// Conductor. Every fact names where it came from.
+// seedMemory fills a new store with a dated snapshot of login's
+// Conductor's ledger, each fact tagged with its origin (a standing
+// instruction, an unconfirmed proposal, an agent note), and commits the
+// seed's marker with it. A ledger that cannot be read is an error: nothing
+// is kept and the seed is retried.
 func (c *Chat) seedMemory(ctx context.Context, login string, s *memory.Store) error {
+	body, err := c.ledger(ctx, login)
+	if err != nil {
+		return err
+	}
 	today := c.now().In(c.zoneOf(ctx, login)).Format("2006-01-02")
-	me := memory.Entity{Slug: "person/me", Type: "person", Name: login, Aliases: []string{"the person", "me"}}
+	me := memory.Entity{Slug: memory.SlugFor("person", login), Type: "person", Name: login, Aliases: []string{"the person"}}
 	es := []memory.Entity{me}
 	var fs []memory.LoadFact
-	n := 0
-	add := func(slug, kind, attr, text, source string) {
-		n++
-		fs = append(fs, memory.LoadFact{ID: fmt.Sprintf("seed%d", n), Entity: slug, Date: today, Kind: kind, Attr: attr, Text: text, Source: source})
+	add := func(slug, origin, kind, text string) {
+		if r := []rune(strings.TrimSpace(text)); len(r) > 0 {
+			if len(r) > memory.MaxFactRunes {
+				text = string(r[:memory.MaxFactRunes-1]) + "…"
+			}
+			fs = append(fs, memory.LoadFact{ID: fmt.Sprintf("seed%d", len(fs)+1), Entity: slug, Date: today, Kind: kind, Text: text, Source: "the ledger", Origin: origin})
+		}
 	}
-	l, _ := c.ledger(ctx, login)
-	for _, r := range l.Standing {
-		add(me.Slug, "preference", "", r, "the Conductor's standing instructions")
+	for _, r := range body.Standing {
+		add(me.Slug, memory.OriginStanding, "preference", r)
 	}
-	for _, r := range l.Proposals {
-		add(me.Slug, "proposal", "", r+" [not confirmed by the person]", "the Conductor's proposals")
+	for _, r := range body.Proposals {
+		add(me.Slug, memory.OriginProposal, "proposal", r)
 	}
-	for name, note := range l.Agents {
-		slug := slugFor("agent", name)
+	for name, note := range body.Agents {
+		name = strings.TrimSpace(name)
+		if name == "" || len([]rune(name)) > memory.MaxNameRunes {
+			continue
+		}
+		slug := memory.SlugFor("agent", name)
 		es = append(es, memory.Entity{Slug: slug, Type: "agent", Name: name})
-		add(slug, "note", "", note, "the Conductor's agent notes")
+		add(slug, memory.OriginLedger, "note", note)
 	}
-	if ts, err := c.opts.Store.ListThreads(ctx, store.ThreadFilter{Owners: []string{login}}); err == nil {
-		for _, t := range ts {
-			if t.Owner != login || t.DeletingAt != 0 {
-				continue
-			}
-			name := peers.ThreadName(t)
-			slug := slugFor("agent", name)
-			es = append(es, memory.Entity{Slug: slug, Type: "agent", Name: name})
-			add(slug, "timeline", "machine", fmt.Sprintf("Runs %s on %s in %s.", t.Agent, t.MachineName, t.Cwd), "the chat's settings")
-			if g := t.Goal.Decode(); g != nil {
-				text := "Goal: " + g.Text
-				if g.Done != "" {
-					text += " (done when: " + g.Done + ")"
-				}
-				if g.State != agent.GoalActive {
-					text += " [" + g.State + "]"
-				}
-				add(slug, "goal", "goal", text, "the chat's goal")
-			}
-		}
-	}
-	if ds, err := c.opts.Store.ListOpenDecisions(ctx, login); err == nil {
-		for _, d := range ds {
-			add(me.Slug, "decision", "", "Waiting on the person: "+d.Title, "the waiting list")
-		}
-	}
-	return s.Load(ctx, dedupEntities(es), fs, nil)
-}
-
-func dedupEntities(es []memory.Entity) []memory.Entity {
-	seen := map[string]bool{}
-	out := es[:0]
-	for _, e := range es {
-		if !seen[e.Slug] {
-			seen[e.Slug] = true
-			out = append(out, e)
-		}
-	}
-	return out
+	return s.LoadMarked(ctx, memorySeeded, es, fs, nil)
 }
 
 // ---- the Conductor's memory tools ----
 
-func (b peerBackend) conductorMemory(ctx context.Context, me agent.Thread) (*memory.Store, error) {
+var errMemoryOff = errors.New("your memory is not available to this chat now (it is not your live Conductor on a machine you may use)")
+
+// memCall runs fn on the calling Conductor's memory once it is checked
+// against the store: the caller is its owner's live Conductor, on a
+// machine they may use now. A write runs under the gate's read side,
+// checked again there. The answer's handoff is checked once more
+// (HandleMCPGuarded).
+func (b peerBackend) memCall(ctx context.Context, me agent.Thread, write bool, fn func(*memory.Store) (string, error)) (string, error) {
 	if !me.Conductor {
-		return nil, errNotConductor
+		return "", errNotConductor
 	}
-	if _, err := b.ownerScope(me); err != nil {
-		return nil, err
+	sc, err := b.ownerScope(me)
+	if err != nil {
+		return "", err
 	}
-	return b.s.chat.memoryOf(ctx, me.Owner)
+	c := b.s.chat
+	src, err := c.opts.Store.GetThread(ctx, me.ID)
+	if err != nil || !src.Conductor || src.Owner != me.Owner || src.ArchivedAt != 0 || src.DeletingAt != 0 || !b.s.chatSees(sc, src) {
+		return "", errMemoryOff
+	}
+	info, ok := ctx.Value(mcpGuardKey{}).(*mcpGuardInfo)
+	if !ok {
+		return "", errors.New("this can only be answered through a guarded answer")
+	}
+	*info = mcpGuardInfo{set: true, owner: me.Owner, policy: sc.policy, source: me.ID, target: me.ID}
+	if write {
+		c.readGate(me.Owner)
+		defer c.gate.RUnlock()
+		if !c.handoffAllowed(ctx, b.s, info) {
+			return "", errMemoryOff
+		}
+	}
+	return c.withMemory(ctx, me.Owner, fn)
 }
 
 // MemoryRecall is memory_recall: what the Conductor's memory holds for a
 // question, within 300 tokens.
 func (b peerBackend) MemoryRecall(ctx context.Context, me agent.Thread, query string, history bool) (string, error) {
-	s, err := b.conductorMemory(ctx, me)
-	if err != nil {
-		return "", err
+	if len([]rune(query)) > 500 {
+		return "", errors.New("a query is at most 500 characters")
 	}
-	r, err := s.Recall(ctx, query, 5, history)
-	if err != nil {
-		return "", errors.New("could not read your memory; retry")
+	return b.memCall(ctx, me, false, func(s *memory.Store) (string, error) {
+		r, err := s.Recall(ctx, query, 5, history)
+		if err != nil {
+			return "", errors.New("could not read your memory; retry")
+		}
+		return r.Text, nil
+	})
+}
+
+const noSuchEntity = "no one and nothing by that name in your memory"
+
+func checkName(name string) error {
+	if strings.TrimSpace(name) == "" || len([]rune(name)) > memory.MaxNameRunes {
+		return fmt.Errorf("a name is 1 to %d characters", memory.MaxNameRunes)
 	}
-	return r.Text, nil
+	return nil
 }
 
 // MemoryResolve is memory_resolve: which entities a name means.
 func (b peerBackend) MemoryResolve(ctx context.Context, me agent.Thread, name string) (string, error) {
-	s, err := b.conductorMemory(ctx, me)
-	if err != nil {
+	if err := checkName(name); err != nil {
 		return "", err
 	}
-	got := s.Resolve(ctx, name, 5)
-	if len(got) == 0 {
-		return "no one and nothing by that name in your memory", nil
-	}
-	var lines []string
-	for _, e := range got {
-		lines = append(lines, memory.Card(e))
-	}
-	return strings.Join(lines, "\n"), nil
+	return b.memCall(ctx, me, false, func(s *memory.Store) (string, error) {
+		got := s.Resolve(ctx, name, 5)
+		if len(got) == 0 {
+			return noSuchEntity, nil
+		}
+		var lines []string
+		for _, e := range got {
+			lines = append(lines, memory.Card(e))
+		}
+		return strings.Join(lines, "\n"), nil
+	})
 }
 
 // MemoryTimeline is memory_timeline: an entity's newest facts.
 func (b peerBackend) MemoryTimeline(ctx context.Context, me agent.Thread, name string) (string, error) {
-	s, err := b.conductorMemory(ctx, me)
-	if err != nil {
+	if err := checkName(name); err != nil {
 		return "", err
 	}
-	text, err := s.Timeline(ctx, name, 10)
-	if errors.Is(err, memory.ErrNoEntity) {
-		return "no one and nothing by that name in your memory", nil
-	}
-	return text, err
+	return b.memCall(ctx, me, false, func(s *memory.Store) (string, error) {
+		text, err := s.Timeline(ctx, name, 10)
+		if errors.Is(err, memory.ErrNoEntity) {
+			return noSuchEntity, nil
+		}
+		return text, err
+	})
 }
 
 // MemoryRelated is memory_related: who or what is related to an entity.
 func (b peerBackend) MemoryRelated(ctx context.Context, me agent.Thread, name, rel string, in bool) (string, error) {
-	s, err := b.conductorMemory(ctx, me)
-	if err != nil {
+	if err := checkName(name); err != nil {
 		return "", err
 	}
-	text, _, err := s.Related(ctx, name, rel, in)
-	if errors.Is(err, memory.ErrNoEntity) {
-		return "no one and nothing by that name in your memory", nil
+	if len([]rune(rel)) > memory.MaxRelRunes {
+		return "", fmt.Errorf("a relation is at most %d characters", memory.MaxRelRunes)
 	}
-	return text, err
+	return b.memCall(ctx, me, false, func(s *memory.Store) (string, error) {
+		text, _, err := s.Related(ctx, name, rel, in)
+		if errors.Is(err, memory.ErrNoEntity) {
+			return noSuchEntity, nil
+		}
+		return text, err
+	})
 }
 
-// MemoryRemember is memory_remember: a fact about an entity (made if new:
-// a name that resolves exactly to one known entity is that one, so
-// spellings become one entity), replacing the live fact with the same key.
+// rememberKinds are the kinds memory_remember accepts.
+var rememberKinds = map[string]bool{"note": true, "decision": true, "preference": true, "outcome": true, "lesson": true, "status": true, "timeline": true, "fact": true}
+
+// MemoryRemember is memory_remember: one fact about an entity (made if new;
+// a name one known entity has is that one, the spelling joining its
+// aliases; a name several have is refused), kept as the Conductor's own
+// note, with its relations, all or nothing.
 func (b peerBackend) MemoryRemember(ctx context.Context, me agent.Thread, r peers.RememberRequest) (string, error) {
-	s, err := b.conductorMemory(ctx, me)
-	if err != nil {
-		return "", err
+	kind := strings.ToLower(strings.TrimSpace(r.Kind))
+	if kind == "" {
+		kind = "note"
 	}
-	name, kind := strings.TrimSpace(r.Name), strings.TrimSpace(r.Type)
-	text := strings.TrimSpace(r.Fact)
-	if name == "" || text == "" {
+	if !rememberKinds[kind] {
+		return "", errors.New("kind is one of note, decision, preference, outcome, lesson, status, timeline, fact")
+	}
+	if strings.TrimSpace(r.Name) == "" || strings.TrimSpace(r.Fact) == "" {
 		return "", errors.New("name and fact are required")
 	}
-	if len([]rune(text)) > 1000 {
-		return "", errors.New("one fact is at most 1000 characters: split it")
+	op := memory.RememberOp{Name: r.Name, Type: r.Type, Aliases: r.Aliases, Fact: memory.Fact{
+		Date: strings.TrimSpace(r.Date), Kind: kind, Attr: strings.ToLower(strings.TrimSpace(r.Key)), Text: r.Fact,
+		Source: strings.TrimSpace(r.Source), Origin: memory.OriginConductor,
+	}}
+	for _, x := range r.Relations {
+		op.Relations = append(op.Relations, memory.RelateOp{Rel: x.Rel, Name: x.Name, Type: x.Type})
 	}
-	if kind == "" {
-		kind = "thing"
+	if op.Fact.Date == "" {
+		op.Fact.Date = b.s.chat.now().In(b.s.chat.zoneOf(ctx, me.Owner)).Format("2006-01-02")
 	}
-	ent := memory.Entity{Slug: slugFor(kind, name), Type: kind, Name: name, Aliases: r.Aliases}
-	for _, e := range s.Resolve(ctx, name, 2) {
-		if strings.EqualFold(e.Name, name) || containsFold(e.Aliases, name) {
-			// A known entity keeps its name and type; this spelling and
-			// the new aliases join its aliases.
-			ent = memory.Entity{Slug: e.Slug, Type: e.Type, Name: e.Name, Aliases: append([]string{name}, r.Aliases...)}
-			break
+	return b.memCall(ctx, me, true, func(s *memory.Store) (string, error) {
+		res, err := s.Remember(ctx, op)
+		var amb *memory.AmbiguousError
+		switch {
+		case errors.As(err, &amb):
+			return "", errors.New(strings.TrimPrefix(amb.Error(), "memory: "))
+		case errors.Is(err, memory.ErrFull):
+			return "", fmt.Errorf("your memory is full (%v): tell the person", strings.TrimPrefix(err.Error(), "memory: full: "))
+		case err != nil:
+			return "", errors.New(strings.TrimPrefix(err.Error(), "memory: "))
 		}
-	}
-	slug := ent.Slug
-	if _, err := s.UpsertEntity(ctx, ent); err != nil {
-		return "", fmt.Errorf("could not keep %s: %v", name, err)
-	}
-	date := strings.TrimSpace(r.Date)
-	if date == "" {
-		date = b.s.chat.now().In(b.s.chat.zoneOf(ctx, me.Owner)).Format("2006-01-02")
-	}
-	src := strings.TrimSpace(r.Source)
-	if src == "" {
-		src = "the Conductor"
-	}
-	id, wrote, err := s.WriteFact(ctx, slug, memory.Fact{Date: date, Kind: cmpOr(strings.TrimSpace(r.Kind), "note"), Attr: strings.TrimSpace(r.Key), Text: text, Source: src})
-	if err != nil {
-		return "", fmt.Errorf("could not keep it: %v", err)
-	}
-	for _, rel := range r.Relations {
-		other := slugFor(cmpOr(rel.Type, "thing"), rel.Name)
-		for _, e := range s.Resolve(ctx, rel.Name, 1) {
-			if strings.EqualFold(e.Name, rel.Name) || containsFold(e.Aliases, rel.Name) {
-				other = e.Slug
-			}
+		who := res.Entity.Name
+		if res.Created {
+			who += " (new)"
 		}
-		if _, ok := s.Entity(other); !ok {
-			if _, err := s.UpsertEntity(ctx, memory.Entity{Slug: other, Type: cmpOr(rel.Type, "thing"), Name: rel.Name}); err != nil {
-				continue
-			}
+		switch {
+		case !res.Wrote:
+			return "already remembered about " + who + " (" + res.FactID + ")", nil
+		case res.Historical:
+			return fmt.Sprintf("remembered about %s (%s) as an earlier value: a newer %q is still current", who, res.FactID, op.Fact.Attr), nil
+		case res.Replaced > 0:
+			return fmt.Sprintf("remembered about %s (%s); it replaces the earlier %q", who, res.FactID, op.Fact.Attr), nil
 		}
-		_ = s.AddRelation(ctx, slug, rel.Rel, other)
-	}
-	if !wrote {
-		return "already remembered (" + id + ")", nil
-	}
-	if r.Key != "" {
-		return fmt.Sprintf("remembered (%s); it replaces any earlier %q of %s", id, r.Key, name), nil
-	}
-	return "remembered (" + id + ")", nil
-}
-
-func containsFold(xs []string, s string) bool {
-	for _, x := range xs {
-		if strings.EqualFold(strings.TrimSpace(x), strings.TrimSpace(s)) {
-			return true
-		}
-	}
-	return false
+		return "remembered about " + who + " (" + res.FactID + ")", nil
+	})
 }

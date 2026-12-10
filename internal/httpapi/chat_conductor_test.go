@@ -21,8 +21,17 @@ func (f *chatFix) mcp(th agent.Thread, tool string, args any) (string, bool) {
 	th, err := f.mem.GetThread(context.Background(), th.ID)
 	require.NoError(f.t, err)
 	a, _ := json.Marshal(args)
-	raw := f.chat.HandleMCP(context.Background(), th, json.RawMessage(fmt.Sprintf(
+	// Through the guarded path the runner uses (threads.MCPGuardedHandler):
+	// an answer whose handoff is refused reads as withheld.
+	raw, guard := f.chat.HandleMCPGuarded(context.Background(), th, json.RawMessage(fmt.Sprintf(
 		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":%q,"arguments":%s}}`, tool, a)))
+	if guard != nil {
+		release, ok := guard()
+		if !ok {
+			return "withheld at handoff", true
+		}
+		release()
+	}
 	var m struct {
 		Result *struct {
 			Content []struct{ Text string } `json:"content"`

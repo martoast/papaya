@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -11,8 +12,8 @@ import (
 // an import, the benchmark). Facts arrive already resolved: Superseded names
 // the fact that replaced each one, if any. Entities are keyed by slug.
 type LoadFact struct {
-	ID, Entity, Date, Kind, Attr, Text, Source string
-	Superseded                                 string // id of the fact that replaced it, "" when live
+	ID, Entity, Date, Kind, Attr, Text, Source, Origin string
+	Superseded                                         string // id of the fact that replaced it, "" when live
 }
 
 // Relation is src -rel-> dst, by slug.
@@ -21,6 +22,25 @@ type Relation struct{ Src, Rel, Dst string }
 // Load writes es, fs and rs in one transaction; vectors are added later by
 // EmbedMissing.
 func (s *Store) Load(ctx context.Context, es []Entity, fs []LoadFact, rs []Relation) error {
+	return s.LoadMarked(ctx, "", es, fs, rs)
+}
+
+// LoadMarked is Load that also sets meta key mark to "1" in the same
+// transaction (a seed's completion: it is set if and only if the seed was
+// kept).
+func (s *Store) LoadMarked(ctx context.Context, mark string, es []Entity, fs []LoadFact, rs []Relation) error {
+	for _, e := range es {
+		if err := checkEntity(e); err != nil {
+			return err
+		}
+	}
+	for _, f := range fs {
+		if strings.TrimSpace(f.Text) == "" || runesOver(f.Text, MaxFactRunes) {
+			return fmt.Errorf("memory: fact %s: empty or over %d characters", f.ID, MaxFactRunes)
+		}
+	}
+	s.wmu.Lock()
+	defer s.wmu.Unlock()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -69,8 +89,8 @@ func (s *Store) Load(ctx context.Context, es []Entity, fs []LoadFact, rs []Relat
 		if !ok {
 			return fmt.Errorf("memory: fact %s names unknown entity %q", f.ID, f.Entity)
 		}
-		res, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO facts(id, entity_id, date, kind, attr, text, superseded_by, text_fold, source) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			f.ID, id, f.Date, f.Kind, nullIf(f.Attr), f.Text, nullIf(f.Superseded), fold(f.Text), f.Source)
+		res, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO facts(id, entity_id, date, kind, attr, text, superseded_by, text_fold, source, origin) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			f.ID, id, f.Date, f.Kind, nullIf(f.Attr), f.Text, nullIf(f.Superseded), fold(f.Text), f.Source, f.Origin)
 		if err != nil {
 			return err
 		}
@@ -96,13 +116,26 @@ func (s *Store) Load(ctx context.Context, es []Entity, fs []LoadFact, rs []Relat
 		}
 	}
 	for id := range touched {
-		if err := s.refreshSummary(ctx, tx, id); err != nil {
+		if err := refreshSummary(ctx, tx, id); err != nil {
+			return err
+		}
+	}
+	var ne, nf, nr int
+	if err := tx.QueryRowContext(ctx, `SELECT (SELECT COUNT(*) FROM entities), (SELECT COUNT(*) FROM facts), (SELECT COUNT(*) FROM relations)`).Scan(&ne, &nf, &nr); err != nil {
+		return err
+	}
+	if ne > MaxEntities || nf > MaxFacts || nr > MaxRelations {
+		return fmt.Errorf("%w: %d entities, %d facts, %d relations (at most %d, %d, %d)", ErrFull, ne, nf, nr, MaxEntities, MaxFacts, MaxRelations)
+	}
+	if mark != "" {
+		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO meta(k, v) VALUES(?, '1')`, mark); err != nil {
 			return err
 		}
 	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	s.embedSoon()
 	return s.loadNames(ctx)
 }
 
@@ -122,14 +155,9 @@ func (s *Store) EmbedMissing(ctx context.Context, batch int) (int, error) {
 		if err != nil {
 			return total, err
 		}
-		type item struct {
-			rid, ent int64
-			live     bool
-			text     string
-		}
-		var items []item
+		var items []embItem
 		for rows.Next() {
-			var it item
+			var it embItem
 			var name string
 			if err := rows.Scan(&it.rid, &it.ent, &it.text, &it.live, &name); err == nil {
 				it.text = name + ": " + it.text
@@ -148,22 +176,48 @@ func (s *Store) EmbedMissing(ctx context.Context, batch int) (int, error) {
 		if err != nil {
 			return total, err
 		}
-		tx, err := s.db.BeginTx(ctx, nil)
-		if err != nil {
+		if len(vecs) != len(items) {
+			return total, errors.New("memory: embedder answered the wrong number of vectors")
+		}
+		if err := s.storeVectors(ctx, items, vecs); err != nil {
 			return total, err
-		}
-		for i, it := range items {
-			if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO vectors(rid, entity_id, live, v) VALUES(?, ?, ?, ?)`, it.rid, it.ent, it.live, packVec(vecs[i])); err != nil {
-				tx.Rollback()
-				return total, err
-			}
-		}
-		if err := tx.Commit(); err != nil {
-			return total, err
-		}
-		for i, it := range items {
-			s.vecs.put(it.rid, it.ent, it.live, vecs[i])
 		}
 		total += len(items)
 	}
+}
+
+type embItem struct {
+	rid, ent int64
+	live     bool
+	text     string
+}
+
+// storeVectors keeps items' vectors, under wmu: a fact replaced since it
+// was read keeps the live flag its row has now.
+func (s *Store) storeVectors(ctx context.Context, items []embItem, vecs [][]float32) error {
+	s.wmu.Lock()
+	defer s.wmu.Unlock()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	live := make([]bool, len(items))
+	for i, it := range items {
+		var l bool
+		if err := tx.QueryRowContext(ctx, `SELECT superseded_by IS NULL FROM facts WHERE rid = ?`, it.rid).Scan(&l); err != nil {
+			continue // gone
+		}
+		live[i] = l
+		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO vectors(rid, entity_id, live, v) VALUES(?, ?, ?, ?)`, it.rid, it.ent, l, packVec(vecs[i])); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	for i, it := range items {
+		s.vecs.put(it.rid, it.ent, live[i], vecs[i])
+	}
+	return nil
 }

@@ -7,10 +7,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
+	"net"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"sort"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -24,21 +29,67 @@ type Embedder interface {
 // SetEmbedder sets the store's embedder (nil: none).
 func (s *Store) SetEmbedder(e Embedder) { s.emb = e }
 
-// embedHTTP calls an OpenAI-compatible /v1/embeddings endpoint (the
-// papaya-embed sidecar, on the hub's own machine).
+// embedHTTP calls an OpenAI-compatible /v1/embeddings endpoint: the
+// papaya-embed sidecar on the hub's own machine or private network. The
+// texts it sends are the person's memory, so it only ever connects to a
+// loopback, private (RFC 1918, fc00::/7) or tailnet (100.64.0.0/10)
+// address, checked on every connection after DNS; it never follows a
+// redirect, reads at most maxEmbedResponse bytes, accepts vectors of at
+// most maxEmbedDims, and runs at most embedConcurrency requests at once.
 type embedHTTP struct {
 	url    string
 	model  string
 	client *http.Client
+	sem    chan struct{}
 }
 
-// NewHTTPEmbedder is an Embedder for the endpoint at baseURL
-// (".../v1/embeddings").
-func NewHTTPEmbedder(baseURL, model string) Embedder {
-	return &embedHTTP{url: baseURL, model: model, client: &http.Client{Timeout: 30 * time.Second}}
+const (
+	maxEmbedResponse = 16 << 20
+	maxEmbedDims     = 4096
+	maxEmbedBatch    = 256
+	embedConcurrency = 2
+)
+
+var tailnet = netip.MustParsePrefix("100.64.0.0/10")
+
+// privateAddr reports whether ip is one the embedder may connect to.
+func privateAddr(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	return ip.IsLoopback() || ip.IsPrivate() || tailnet.Contains(ip)
+}
+
+// NewHTTPEmbedder is an Embedder for the endpoint at rawURL
+// ("http://papaya-embed:8099/v1/embeddings"). It refuses a URL that is not
+// http(s) or carries credentials; the address is checked at each dial.
+func NewHTTPEmbedder(rawURL, model string) (Embedder, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+		return nil, errors.New("memory: the embedder URL must be http(s)://host[:port]/path without credentials")
+	}
+	dialer := &net.Dialer{Timeout: 5 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
+		ap, err := netip.ParseAddrPort(address)
+		if err != nil || !privateAddr(ap.Addr()) {
+			return fmt.Errorf("memory: the embedder may only be on a private address, not %s", address)
+		}
+		return nil
+	}}
+	tr := &http.Transport{DialContext: dialer.DialContext, Proxy: nil, MaxIdleConns: embedConcurrency, IdleConnTimeout: time.Minute}
+	return &embedHTTP{url: u.String(), model: model, sem: make(chan struct{}, embedConcurrency), client: &http.Client{
+		Timeout: 30 * time.Second, Transport: tr,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}, nil
 }
 
 func (e *embedHTTP) Embed(ctx context.Context, texts []string) ([][]float32, error) {
+	if len(texts) == 0 || len(texts) > maxEmbedBatch {
+		return nil, fmt.Errorf("memory: 1 to %d texts at once", maxEmbedBatch)
+	}
+	select {
+	case e.sem <- struct{}{}:
+		defer func() { <-e.sem }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 	body, _ := json.Marshal(map[string]any{"model": e.model, "input": texts})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.url, bytes.NewReader(body))
 	if err != nil {
@@ -59,19 +110,57 @@ func (e *embedHTTP) Embed(ctx context.Context, texts []string) ([][]float32, err
 			Embedding []float32 `json:"embedding"`
 		} `json:"data"`
 	}
-	if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
+	if err := json.NewDecoder(io.LimitReader(res.Body, maxEmbedResponse)).Decode(&out); err != nil {
 		return nil, err
 	}
 	if len(out.Data) != len(texts) {
 		return nil, errors.New("memory: embedder answered the wrong number of vectors")
 	}
 	vecs := make([][]float32, len(texts))
+	dims := -1
 	for _, d := range out.Data {
-		if d.Index >= 0 && d.Index < len(vecs) {
-			vecs[d.Index] = normalize(d.Embedding)
+		if d.Index < 0 || d.Index >= len(vecs) || vecs[d.Index] != nil {
+			return nil, errors.New("memory: embedder answered a bad index")
 		}
+		if n := len(d.Embedding); n == 0 || n > maxEmbedDims || (dims >= 0 && n != dims) {
+			return nil, errors.New("memory: embedder answered vectors of a bad size")
+		}
+		dims = len(d.Embedding)
+		vecs[d.Index] = normalize(d.Embedding)
 	}
 	return vecs, nil
+}
+
+// embedSoon embeds the facts that have no vector yet, in the background
+// (one runner at a time, again while new facts arrive), stopped by Close.
+func (s *Store) embedSoon() {
+	if s.emb == nil {
+		return
+	}
+	s.embMu.Lock()
+	defer s.embMu.Unlock()
+	s.embDirty = true
+	if s.embBusy || s.bg.Err() != nil {
+		return
+	}
+	s.embBusy = true
+	s.bgWG.Add(1)
+	go func() {
+		defer s.bgWG.Done()
+		for {
+			s.embMu.Lock()
+			if !s.embDirty || s.bg.Err() != nil {
+				s.embBusy = false
+				s.embMu.Unlock()
+				return
+			}
+			s.embDirty = false
+			s.embMu.Unlock()
+			ctx, cancel := context.WithTimeout(s.bg, 5*time.Minute)
+			_, _ = s.EmbedMissing(ctx, 32)
+			cancel()
+		}
+	}()
 }
 
 func normalize(v []float32) []float32 {
@@ -150,11 +239,8 @@ func (x *vectorIndex) put(rid, ent int64, live bool, v []float32) {
 	x.rid, x.ent, x.live, x.vec = append(x.rid, rid), append(x.ent, ent), append(x.live, live), append(x.vec, v)
 }
 
-// add records a new fact's vector (if any) and marks the replaced ones.
-func (x *vectorIndex) add(rid, ent int64, v []float32, replaced []int64) {
-	if v != nil {
-		x.put(rid, ent, true, v)
-	}
+// markReplaced marks replaced facts' vectors not live.
+func (x *vectorIndex) markReplaced(replaced []int64) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	for _, r := range replaced {
@@ -165,8 +251,9 @@ func (x *vectorIndex) add(rid, ent int64, v []float32, replaced []int64) {
 }
 
 // nearest is the k facts closest to q, among ents' facts when ents is not
-// empty, live ones only when liveOnly.
-func (x *vectorIndex) nearest(q []float32, ents []int64, k int, liveOnly bool) []int64 {
+// empty, live ones only when liveOnly; nil once ctx is done (the scan stops
+// at the recall's deadline).
+func (x *vectorIndex) nearest(ctx context.Context, q []float32, ents []int64, k int, liveOnly bool) []int64 {
 	x.mu.RLock()
 	defer x.mu.RUnlock()
 	want := map[int64]bool{}
@@ -179,6 +266,9 @@ func (x *vectorIndex) nearest(q []float32, ents []int64, k int, liveOnly bool) [
 	}
 	var hits []hit
 	for i, v := range x.vec {
+		if i%1024 == 1023 && ctx.Err() != nil {
+			return nil
+		}
 		if (liveOnly && !x.live[i]) || (len(want) > 0 && !want[x.ent[i]]) || len(v) != len(q) {
 			continue
 		}

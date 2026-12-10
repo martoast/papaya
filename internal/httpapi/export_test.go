@@ -178,3 +178,6 @@ func RecordActivity(c *Chat, owner string, a Activity) {
 func ConductorActivity(name, args, result string) (Activity, bool) {
 	return conductorActivity(name, []byte(args), result)
 }
+
+// SetLedgerReadErr makes c's ledger reads fail (on) or work (off).
+func SetLedgerReadErr(c *Chat, on bool) { c.ledgerReadErr.Store(on) }

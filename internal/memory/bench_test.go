@@ -35,8 +35,11 @@ func TestBenchmark50k(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
+	var emb Embedder
 	if u := os.Getenv("MEMORY_EMBED_URL"); u != "" {
-		s.SetEmbedder(NewHTTPEmbedder(u, "bge-small-en-v1.5"))
+		if emb, err = NewHTTPEmbedder(u, "bge-small-en-v1.5"); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if len(s.ents) == 0 {
 		start := time.Now()
@@ -72,6 +75,9 @@ func TestBenchmark50k(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Logf("loaded %d entities, %d facts, %d relations in %s", len(es), len(fs), len(rs), time.Since(start).Round(time.Millisecond))
+		// Set after the load, so the load starts no background embedder:
+		// the benchmark embeds in the foreground and times it.
+		s.SetEmbedder(emb)
 		if s.emb != nil {
 			start = time.Now()
 			n, err := s.EmbedMissing(ctx, 64)
@@ -81,6 +87,7 @@ func TestBenchmark50k(t *testing.T) {
 			t.Logf("embedded %d facts in %s", n, time.Since(start).Round(time.Second))
 		}
 	}
+	s.SetEmbedder(emb)
 	var qs []struct {
 		ID, Type, NL, KW, Tool string
 		GoldEntity             string   `json:"gold_entity"`

@@ -115,7 +115,8 @@ func (s *Store) Recall(ctx context.Context, query string, k int, history bool) (
 				semCh <- semResult{}
 				return
 			}
-			semCh <- semResult{s.vecs.nearest(v[0], ents, k*3, !history), true}
+			ids := s.vecs.nearest(sctx, v[0], ents, k*3, !history)
+			semCh <- semResult{ids, sctx.Err() == nil}
 		}()
 	}
 	nameToks := map[string]bool{}
@@ -224,16 +225,46 @@ func (r Recall) render() string {
 		lines = append(lines, Card(e))
 	}
 	for _, h := range r.Hits {
-		l := fmt.Sprintf("- [%s] %s", h.Entity.Name, strings.TrimSpace(h.Fact.Date+" "+h.Fact.Text))
-		if !h.Fact.Live {
-			l += " (replaced since)"
-		}
-		lines = append(lines, l)
+		lines = append(lines, fmt.Sprintf("- [%s] %s", h.Entity.Name, factLine(h.Fact)))
 	}
 	if len(lines) == 0 {
 		return "Nothing remembered for that."
 	}
 	return pack(lines, Budget)
+}
+
+// factLine is a fact as recalled: its origin first (so cutting the line to
+// the budget never drops it), then its date, text and whether it was
+// replaced since.
+func factLine(f Fact) string {
+	l := strings.TrimSpace(Provenance(f) + " " + f.Date + " " + f.Text)
+	if !f.Live {
+		l += " (replaced since)"
+	}
+	return l
+}
+
+// Provenance is the tag a fact's origin shows: whose words it is.
+func Provenance(f Fact) string {
+	switch f.Origin {
+	case OriginConductor:
+		if f.Source != "" {
+			return "(your note, citing " + f.Source + ")"
+		}
+		return "(your note)"
+	case OriginStanding:
+		return "(ledger snapshot: a standing instruction; the ledger is current)"
+	case OriginProposal:
+		return "(ledger snapshot: your UNCONFIRMED proposal, not the person's instruction)"
+	case OriginLedger:
+		return "(ledger snapshot: your agent note)"
+	case OriginImport:
+		if f.Source != "" {
+			return "(imported from " + f.Source + ")"
+		}
+		return "(imported)"
+	}
+	return ""
 }
 
 // Card is an entity's one-line state card.
@@ -243,7 +274,7 @@ func Card(e Entity) string {
 		l += " aka " + strings.Join(e.Aliases, ", ")
 	}
 	if e.Summary != "" {
-		l += ": " + e.Summary
+		l += ": now (from its newest keyed facts): " + e.Summary
 	}
 	return l
 }
@@ -309,7 +340,7 @@ func (s *Store) factsByRID(ctx context.Context, rids []int64) ([]Fact, error) {
 	if len(rids) == 0 {
 		return nil, nil
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT rid, id, entity_id, date, kind, COALESCE(attr, ''), text, superseded_by IS NULL, source FROM facts WHERE rid IN (`+placeholders(len(rids))+`)`, idsAny(rids)...)
+	rows, err := s.db.QueryContext(ctx, `SELECT rid, id, entity_id, date, kind, COALESCE(attr, ''), text, superseded_by IS NULL, source, origin FROM facts WHERE rid IN (`+placeholders(len(rids))+`)`, idsAny(rids)...)
 	if err != nil {
 		return nil, err
 	}
@@ -317,7 +348,7 @@ func (s *Store) factsByRID(ctx context.Context, rids []int64) ([]Fact, error) {
 	by := map[int64]Fact{}
 	for rows.Next() {
 		var f Fact
-		if err := rows.Scan(&f.RID, &f.ID, &f.EntityID, &f.Date, &f.Kind, &f.Attr, &f.Text, &f.Live, &f.Source); err != nil {
+		if err := rows.Scan(&f.RID, &f.ID, &f.EntityID, &f.Date, &f.Kind, &f.Attr, &f.Text, &f.Live, &f.Source, &f.Origin); err != nil {
 			return nil, err
 		}
 		by[f.RID] = f
@@ -339,12 +370,12 @@ func (s *Store) Related(ctx context.Context, name, rel string, in bool) (string,
 		return "", nil, ErrNoEntity
 	}
 	e := got[0]
-	q := `SELECT dst FROM relations WHERE src = ? AND rel = ?`
+	q := `SELECT dst FROM relations WHERE src = ? AND rel = ? LIMIT ?`
 	dir := "out"
 	if in {
-		q, dir = `SELECT src FROM relations WHERE dst = ? AND rel = ?`, "in"
+		q, dir = `SELECT src FROM relations WHERE dst = ? AND rel = ? LIMIT ?`, "in"
 	}
-	ids, err := s.rids(ctx, q, e.ID, rel)
+	ids, err := s.rids(ctx, q, e.ID, strings.TrimSpace(rel), relatedLimit)
 	if err != nil {
 		return "", nil, err
 	}
@@ -381,11 +412,7 @@ func (s *Store) Timeline(ctx context.Context, name string, k int) (string, error
 	}
 	lines := []string{Card(e)}
 	for _, f := range facts {
-		l := fmt.Sprintf("- %s %s: %s", f.Date, f.Kind, f.Text)
-		if !f.Live {
-			l += " (replaced since)"
-		}
-		lines = append(lines, l)
+		lines = append(lines, "- "+factLine(f))
 	}
 	return pack(lines, Budget), nil
 }
