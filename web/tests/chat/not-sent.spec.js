@@ -8,7 +8,7 @@ const MSG_NOT_SENT = 'this message was not sent because the session that sent it
 const ANS_WITHDRAWN = 'the approval was withdrawn before it was sent'
 
 const mock = (page, fn) => page.evaluate(fn)
-const waitingFor = (page) => mock(page, () => window.papayaChatMock.waitingFor?.type ?? null)
+const waitingFor = (page) => mock(page, () => window.papayaChatMock?.waitingFor?.type ?? null)
 const input = (page) => page.locator('.chat-input')
 const card = (page, id) => page.locator(`.chat-row[data-item-id="${id}"] .chat-card`)
 const userRow = (page, text) => page.locator('.chat-row[data-type="user_message"]', { hasText: text })

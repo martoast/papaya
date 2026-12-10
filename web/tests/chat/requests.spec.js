@@ -6,7 +6,7 @@ import { test, expect } from '@playwright/test'
 
 const open = (page, name = '10-requests') => page.goto(`/?chat-fixture=${name}&chat-realtime=0`)
 const mock = (page, fn, arg) => page.evaluate(fn, arg)
-const waitingId = (page) => mock(page, () => window.papayaChatMock.waitingFor?.requestId ?? null)
+const waitingId = (page) => mock(page, () => window.papayaChatMock?.waitingFor?.requestId ?? null)
 const input = (page) => page.locator('.chat-input')
 const banner = (page) => page.locator('.chat-banner-request')
 const card = (page, id) => page.locator(`.chat-row[data-item-id="${id}"] .chat-card`)

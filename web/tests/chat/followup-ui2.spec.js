@@ -8,7 +8,7 @@ const mock = (page, fn, arg) => page.evaluate(fn, arg)
 const input = (page) => page.locator('.chat-input')
 const banner = (page) => page.locator('.chat-banner-request')
 const responds = (page) => mock(page, () => window.papayaChatMock.received.filter((c) => c.type === 'request.respond'))
-const waitingId = (page) => mock(page, () => window.papayaChatMock.waitingFor?.requestId ?? null)
+const waitingId = (page) => mock(page, () => window.papayaChatMock?.waitingFor?.requestId ?? null)
 const HERE = { commandStatus: true, planMode: false, steer: false, queueEdit: false, attachments: false, approveHere: true, approval: 'here', models: ['opus', 'sonnet', 'haiku'] }
 
 test('a typed decline whose outcome is unknown: different words are not sent; the same words go with the same id', async ({ page }) => {

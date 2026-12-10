@@ -7,7 +7,7 @@ import { test, expect } from '@playwright/test'
 test('handoff: dividers, the pending switch and a mark on each answer', async ({ page }) => {
   await page.clock.install()
   await page.goto('/?chat-fixture=16-handoff')
-  await expect.poll(() => page.evaluate(() => window.papayaChatMock.waitingFor?.type ?? null)).toBe('message.send')
+  await expect.poll(() => page.evaluate(() => window.papayaChatMock?.waitingFor?.type ?? null)).toBe('message.send')
 
   // Before: one handoff, Claude's and GPT's answers marked, the switch waiting.
   const handoffs = page.locator('.chat-row[data-type="handoff"]')

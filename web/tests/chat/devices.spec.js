@@ -115,7 +115,7 @@ test('from the approval card: Enrol this device → enrolled → Confirm it is y
   await expect(page.locator('.chat-banner-request').getByRole('button', { name: 'Deny' })).toBeEnabled()
   await page.locator('.chat-input').fill('Use npm ci instead.')
   await page.locator('.chat-input').press('Enter')
-  await expect.poll(() => page.evaluate(() => window.papayaChatMock.waitingFor?.requestId ?? null)).toBe('a_3')
+  await expect.poll(() => page.evaluate(() => window.papayaChatMock?.waitingFor?.requestId ?? null)).toBe('a_3')
   expect(await page.evaluate(() => window.papayaChatMock.mismatches)).toEqual([])
 })
 

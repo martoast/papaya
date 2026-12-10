@@ -5,7 +5,7 @@ import { test, expect } from '@playwright/test'
 // else and records it in mismatches).
 
 const mock = (page, fn) => page.evaluate(fn)
-const waitingFor = (page) => mock(page, () => window.papayaChatMock.waitingFor ?? null)
+const waitingFor = (page) => mock(page, () => window.papayaChatMock?.waitingFor ?? null)
 const input = (page) => page.locator('.chat-input')
 const queue = (page) => page.locator('.chat-queue-item')
 const field = (page) => page.locator('.chat-queue-field')

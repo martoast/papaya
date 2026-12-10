@@ -12,11 +12,11 @@ const pending = (page) => page.locator('.chat-pending')
 const banner = (page) => page.locator('.chat-banner-request')
 const sends = (page) => mock(page, () => window.papayaChatMock.received.filter((c) => c.type === 'message.send'))
 const responds = (page) => mock(page, () => window.papayaChatMock.received.filter((c) => c.type === 'request.respond'))
-const waitingId = (page) => mock(page, () => window.papayaChatMock.waitingFor?.requestId ?? null)
+const waitingId = (page) => mock(page, () => window.papayaChatMock?.waitingFor?.requestId ?? null)
 const HERE = { commandStatus: true, planMode: false, steer: false, queueEdit: false, attachments: false, approveHere: true, approval: 'here', models: ['opus', 'sonnet', 'haiku'] }
 
 async function sendLost(page, opts) {
-  await expect.poll(() => mock(page, () => window.papayaChatMock.waitingFor?.type ?? null)).toBe('message.send')
+  await expect.poll(() => mock(page, () => window.papayaChatMock?.waitingFor?.type ?? null)).toBe('message.send')
   await mock(page, (o) => window.papayaChatMock.loseNextAck(o), opts)
   await input(page).fill('Run the linter and tell me what it finds.')
   await input(page).press('Enter')

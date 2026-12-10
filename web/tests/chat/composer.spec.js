@@ -8,7 +8,7 @@ import { test, expect } from '@playwright/test'
 const open = (page, name = '08-composer') => page.goto(`/?chat-fixture=${name}&chat-realtime=0`)
 const mock = (page, expr) => page.evaluate(expr)
 const input = (page) => page.locator('.chat-input')
-const waitingFor = (page) => mock(page, () => window.papayaChatMock.waitingFor?.type ?? null)
+const waitingFor = (page) => mock(page, () => window.papayaChatMock?.waitingFor?.type ?? null)
 const noMismatches = async (page) => expect(await mock(page, () => window.papayaChatMock.mismatches)).toEqual([])
 
 // Types text and presses Enter in one task, then reports what the next frame shows.
@@ -72,7 +72,7 @@ test('the whole composer flow sends exactly the fixture commands', async ({ page
   // Pickers.
   await expect.poll(() => waitingFor(page)).toBe('thread.set')
   await page.locator('.chat-pick-mode').selectOption('accept-edits')
-  await expect.poll(() => mock(page, () => window.papayaChatMock.waitingFor?.model ?? null)).toBe('sonnet')
+  await expect.poll(() => mock(page, () => window.papayaChatMock?.waitingFor?.model ?? null)).toBe('sonnet')
   await expect(page.locator('.chat-pick-mode')).toHaveValue('accept-edits')
   await page.locator('.chat-pick-model').click()
   await page.locator('.chat-mp-popover').getByRole('option', { name: 'Sonnet', exact: true }).click()

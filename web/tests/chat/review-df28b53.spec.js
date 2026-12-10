@@ -11,7 +11,7 @@ const sends = (page) => mock(page, () => window.papayaChatMock.received.filter((
 const pending = (page) => page.locator('.chat-pending')
 
 async function sendUnknown(page, opts) {
-  await expect.poll(() => mock(page, () => window.papayaChatMock.waitingFor?.type ?? null)).toBe('message.send')
+  await expect.poll(() => mock(page, () => window.papayaChatMock?.waitingFor?.type ?? null)).toBe('message.send')
   await mock(page, (o) => window.papayaChatMock.loseNextAck(o), opts)
   await input(page).fill('Run the linter and tell me what it finds.')
   await input(page).press('Enter')
@@ -150,7 +150,7 @@ test('plan mode is offered only when the hub serves it', async ({ page }) => {
 
 test('waiting states emit what the composer says: Decline sends request.respond, never message.send', async ({ page }) => {
   await open(page, '10-requests')
-  await expect.poll(() => mock(page, () => window.papayaChatMock.waitingFor?.requestId ?? null)).toBe('a_1')
+  await expect.poll(() => mock(page, () => window.papayaChatMock?.waitingFor?.requestId ?? null)).toBe('a_1')
   await input(page).fill('Use npm ci instead.')
   await expect(page.locator('.chat-composer-actions .chat-btn-primary')).toHaveText('Decline')
   await input(page).press('Enter')
@@ -161,10 +161,10 @@ test('waiting states emit what the composer says: Decline sends request.respond,
 test('the jump control names queued messages below', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 400 })
   await open(page, '08-composer')
-  await expect.poll(() => mock(page, () => window.papayaChatMock.waitingFor?.type ?? null)).toBe('message.send')
+  await expect.poll(() => mock(page, () => window.papayaChatMock?.waitingFor?.type ?? null)).toBe('message.send')
   await input(page).fill('Run the linter and tell me what it finds.')
   await input(page).press('Enter')
-  await expect.poll(() => mock(page, () => window.papayaChatMock.waitingFor?.type ?? null)).toBe('message.send')
+  await expect.poll(() => mock(page, () => window.papayaChatMock?.waitingFor?.type ?? null)).toBe('message.send')
   await input(page).fill('Then fix what it finds.')
   await input(page).press('Enter')
   await expect(page.locator('.chat-queue-item')).toHaveCount(1)
@@ -196,11 +196,11 @@ test('screen readers hear sends, stops and the connection', async ({ page }) => 
     for (const r of document.querySelectorAll('.chat [aria-live="polite"]')) obs.observe(r, { childList: true, characterData: true, subtree: true })
   })
   const heard = () => page.evaluate(() => window.heard.join('|'))
-  await expect.poll(() => mock(page, () => window.papayaChatMock.waitingFor?.type ?? null)).toBe('message.send')
+  await expect.poll(() => mock(page, () => window.papayaChatMock?.waitingFor?.type ?? null)).toBe('message.send')
   await input(page).fill('Run the linter and tell me what it finds.')
   await input(page).press('Enter')
   await expect.poll(heard).toMatch(/Sending|Sent/)
-  await expect.poll(() => mock(page, () => window.papayaChatMock.waitingFor?.type ?? null)).toBe('message.send')
+  await expect.poll(() => mock(page, () => window.papayaChatMock?.waitingFor?.type ?? null)).toBe('message.send')
   await input(page).fill('Then fix what it finds.')
   await input(page).press('Enter')
   await expect.poll(heard).toMatch(/Queued|Sent/)

@@ -10,7 +10,7 @@ const UNCONFIRMED =
   "Papaya asked the machine to stop the agent's process and got no confirmation that it ended. Nothing more is sent to that process."
 
 const mock = (page, fn) => page.evaluate(fn)
-const waitingFor = (page) => mock(page, () => (window.papayaChatMock.waitingFor ? JSON.stringify({ type: window.papayaChatMock.waitingFor.type, force: window.papayaChatMock.waitingFor.force === true }) : null))
+const waitingFor = (page) => mock(page, () => (window.papayaChatMock?.waitingFor ? JSON.stringify({ type: window.papayaChatMock?.waitingFor.type, force: window.papayaChatMock?.waitingFor.force === true }) : null))
 const input = (page) => page.locator('.chat-input')
 const stopButton = (page) => page.getByRole('button', { name: 'Stop', exact: true })
 const forceButton = (page) => page.getByRole('button', { name: 'Force stop' })

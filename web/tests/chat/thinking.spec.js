@@ -7,7 +7,7 @@ import { test, expect } from '@playwright/test'
 test('undisclosed thinking: a quiet status while live, nothing left after the answer', async ({ page }) => {
   await page.clock.install()
   await page.goto('/?chat-fixture=14-undisclosed-thinking')
-  await expect.poll(() => page.evaluate(() => window.papayaChatMock.waitingFor?.type ?? null)).toBe('message.send')
+  await expect.poll(() => page.evaluate(() => window.papayaChatMock?.waitingFor?.type ?? null)).toBe('message.send')
   await page.locator('.chat-input').fill('say hello')
   await page.locator('.chat-input').press('Enter')
   // While it thinks: the words, no disclosure arrow.

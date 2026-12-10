@@ -32,7 +32,7 @@ test('the pilot hello: models listed, no plan mode', async ({ page }) => {
 
 test('without approveHere: approval buttons disabled with the words; typing is an ordinary message; keys do nothing', async ({ page }) => {
   await open(page, '10-requests', '&chat-caps=commandStatus')
-  await expect.poll(() => mock(page, () => window.papayaChatMock.waitingFor?.requestId ?? null)).toBe('a_1')
+  await expect.poll(() => mock(page, () => window.papayaChatMock?.waitingFor?.requestId ?? null)).toBe('a_1')
   await expect(banner(page).getByRole('button', { name: 'Allow' })).toBeDisabled()
   await expect(banner(page).getByRole('button', { name: 'Deny' })).toBeDisabled()
   await expect(banner(page)).toContainText(ELSEWHERE)
@@ -47,7 +47,7 @@ test('without approveHere: approval buttons disabled with the words; typing is a
 
 test('a new hello on the same connection enables approving at once', async ({ page }) => {
   await open(page, '10-requests', '&chat-caps=commandStatus')
-  await expect.poll(() => mock(page, () => window.papayaChatMock.waitingFor?.requestId ?? null)).toBe('a_1')
+  await expect.poll(() => mock(page, () => window.papayaChatMock?.waitingFor?.requestId ?? null)).toBe('a_1')
   await expect(banner(page).getByRole('button', { name: 'Allow' })).toBeDisabled()
   await mock(page, (caps) => window.papayaChatMock.setHello(caps), PILOT)
   await expect(banner(page).getByRole('button', { name: 'Allow' })).toBeEnabled()
@@ -56,7 +56,7 @@ test('a new hello on the same connection enables approving at once', async ({ pa
 
 test('after "confirm it is you": the socket is closed and reopened, and the new hello is read', async ({ page }) => {
   await open(page, '10-requests', '&chat-caps=commandStatus')
-  await expect.poll(() => mock(page, () => window.papayaChatMock.waitingFor?.requestId ?? null)).toBe('a_1')
+  await expect.poll(() => mock(page, () => window.papayaChatMock?.waitingFor?.requestId ?? null)).toBe('a_1')
   // The hub will grant approving on the next connection only.
   await mock(page, (caps) => window.papayaChatMock.setHello(caps, { now: false }), PILOT)
   await expect(banner(page).getByRole('button', { name: 'Allow' })).toBeDisabled()
