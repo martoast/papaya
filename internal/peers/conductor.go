@@ -44,11 +44,46 @@ type ConductorBackend interface {
 	ListReminders(ctx context.Context, me agent.Thread) (string, error)
 	// CancelReminder cancels reminder id.
 	CancelReminder(ctx context.Context, me agent.Thread, id int64) (string, error)
+	// ViewShared is the newest count files name shared in its chat, as
+	// content blocks (pictures as images).
+	ViewShared(ctx context.Context, me agent.Thread, name string, count int) ([]ContentBlock, error)
+}
+
+// ContentBlock is one block of a tool's answer (text, or an image).
+type ContentBlock map[string]any
+
+// TextBlock is a text block.
+func TextBlock(text string) ContentBlock { return ContentBlock{"type": "text", "text": text} }
+
+// ImageBlock is an image block: base64 data of mime type.
+func ImageBlock(data, mime string) ContentBlock {
+	return ContentBlock{"type": "image", "data": data, "mimeType": mime}
+}
+
+func (s *Server) viewShared(ctx context.Context, me agent.Thread, raw json.RawMessage) ([]ContentBlock, error) {
+	cb, ok := s.B.(ConductorBackend)
+	if !ok {
+		return nil, errors.New("the Conductor's tools are not available on this hub")
+	}
+	if len(raw) == 0 || string(raw) == "null" {
+		raw = json.RawMessage("{}")
+	}
+	var a struct {
+		Name  string `json:"name"`
+		Count int    `json:"count"`
+	}
+	if err := strictArgs(raw, &a); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(a.Name) == "" {
+		return nil, errors.New("name is required")
+	}
+	return cb.ViewShared(ctx, me, a.Name, a.Count)
 }
 
 var conductorToolNames = map[string]bool{"overview": true, "ledger_get": true, "ledger_set": true, "watch_agent": true, "notify_person": true,
 	"answer_question": true, "set_goal": true, "note_agent": true,
-	"remind_me": true, "list_reminders": true, "cancel_reminder": true}
+	"remind_me": true, "list_reminders": true, "cancel_reminder": true, "view_shared": true}
 
 // conductorInstructions are added to the server's instructions for a
 // conductor thread.
@@ -80,6 +115,7 @@ const conductorInstructions = " You are the person's Conductor: the one chat tha
 	"Every working chat should have a goal with done criteria: set it with set_goal when the person says what a chat is for (\"Colibri: suite 100% on omarchy2\", done when \"58/58 pass in one run\"), or work it out from the chat when the watcher reports one without. " +
 	"When an agent says it is finished, check every done criterion yourself (read_agent, or ask it for the proof: the numbers, the test output, the link) before you tell the person; if one is unmet, send it back with exactly what is missing; if all are met, set_goal state met with the evidence as note, then tell the person in one line. " +
 	"Busy is not progressing: an agent re-running tests or tasks that already passed, with nothing changed in between, or spending its time on what its goal does not need, is drifting; ask what new thing each run will teach or deliver, and steer it to the next step the goal needs. " +
+	"To judge visual work (a page, a video, a design), look at it: ask the agent to share screenshots or frames with share_file, then view_shared. " +
 	"For anything due later, set a reminder with remind_me instead of promising to remember: you have no clock between turns. " +
 	"Keep your intents current: drop one the moment it is no longer true, so a stale note never keeps an agent waiting. " +
 	"Learn how the person works: when they correct you or decide something, add it to standing in your ledger; what you learn about an agent (what it is for, its habits, who it depends on) goes in note_agent. Follow both next time."
@@ -147,6 +183,12 @@ func conductorTools() []any {
 				"at":         map[string]any{"type": "string", "description": "\"HH:MM\" in the person's time (the next one to come), or a full date such as 2026-12-10T12:45:00-08:00."},
 				"text":       map[string]any{"type": "string", "description": "What to do then, in words that stand on their own; at most 500 characters."},
 			}, "text")},
+		map[string]any{"name": "view_shared", "_meta": always, "annotations": ro,
+			"description": "See what an agent shared in its chat (share_file: screenshots, frames, recordings), newest first: pictures come back as images you can look at; a video is described (ask the agent to share frames as pictures). Use it to judge work yourself (a page, a video edit against its reference) instead of taking the agent's word for it.",
+			"inputSchema": obj(map[string]any{
+				"name":  map[string]any{"type": "string", "description": "The agent's exact name."},
+				"count": map[string]any{"type": "integer", "description": "How many of its newest files, 1 to 4 (default 1)."},
+			}, "name")},
 		map[string]any{"name": "list_reminders", "_meta": always, "annotations": ro,
 			"description": "Your reminders not fired yet, with their ids.",
 			"inputSchema": obj(map[string]any{})},

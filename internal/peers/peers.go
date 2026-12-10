@@ -155,6 +155,14 @@ func (s *Server) Handle(ctx context.Context, me agent.Thread, payload json.RawMe
 		if err := json.Unmarshal(req.Params, &p); err != nil {
 			return reply(req.ID, nil, &rpcErr{-32602, "invalid params"})
 		}
+		if p.Name == "view_shared" && me.Conductor {
+			// The one tool that answers with pictures (conductor.go).
+			blocks, err := s.viewShared(ctx, me, p.Arguments)
+			if err != nil {
+				return reply(req.ID, toolResult(err.Error(), true), nil)
+			}
+			return reply(req.ID, map[string]any{"content": blocks, "isError": false}, nil)
+		}
 		text, err := s.call(ctx, me, p.Name, p.Arguments)
 		if errors.Is(err, errUnknownTool) {
 			return reply(req.ID, nil, &rpcErr{-32602, "unknown tool " + p.Name})
