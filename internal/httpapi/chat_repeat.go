@@ -171,6 +171,10 @@ func (c *Chat) repeatSignal(ctx context.Context, ch conductor.Chat, now time.Tim
 		cw.repeatEdit = ws.LastEdit
 	}
 	c.sentry.mu.Unlock()
-	detail := fmt.Sprintf("%q %d times since its last file change, %d of them passed", top.Label, top.Times, top.Passed)
+	since := "since its last file change"
+	if ws.Edits == 0 {
+		since = "with no recorded file change"
+	}
+	detail := fmt.Sprintf("%q %d times %s, %d of them passed", top.Label, top.Times, since, top.Passed)
 	return withGoal(watchSignal{ChatID: ch.ID, Name: ch.Name, Machine: ch.Machine, Kind: sigRepeat, Detail: detail, Self: ch.Self}, ch), true
 }

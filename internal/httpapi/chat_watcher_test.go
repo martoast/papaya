@@ -23,7 +23,7 @@ type pushLog struct {
 func (p *pushLog) push(_ context.Context, login, title, body, chatID, tag string) (int, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.sent = append(p.sent, login+"|"+title+"|"+chatID)
+	p.sent = append(p.sent, login+"|"+title+"|"+chatID+"|"+body)
 	return 1, nil
 }
 
@@ -113,7 +113,7 @@ func TestWatcherCatchesRepeatedWork(t *testing.T) {
 	run := "r-busy"
 	var items []agent.Item
 	for i := 0; i < 4; i++ {
-		payload, _ := json.Marshal(agent.Command{Input: "TOKEN=s3cret node run.mjs --task 89", Description: "Run task 89", ExitCode: &zero})
+		payload, _ := json.Marshal(agent.Command{Input: "TOKEN=s3cret node run.mjs --task 89", Description: "Run task 89 with key s3cret-desc", ExitCode: &zero})
 		items = append(items, agent.Item{ID: fmt.Sprintf("%s/cmd%d", th.ID, i), ThreadID: th.ID, RunID: run, Pos: int64(1000 + i),
 			Type: agent.ItemCommand, Status: agent.ItemCompleted, Payload: payload})
 	}
@@ -125,7 +125,7 @@ func TestWatcherCatchesRepeatedWork(t *testing.T) {
 	got := p.all()
 	require.Len(t, got, 1, "%v", got)
 	require.Contains(t, got[0], "colibri keeps re-running the same thing")
-	require.NotContains(t, got[0], "s3cret", "a raw command reached a notification")
+	require.NotContains(t, got[0], "s3cret", "a raw command or its description reached a notification")
 	// Another step taking the lead, with no new file change: still once.
 	var more []agent.Item
 	for i := 0; i < 6; i++ {
