@@ -23,6 +23,12 @@ import (
 // Embedder turns texts into vectors (a small local model, served by a
 // capped sidecar: embedHTTP). Optional: without one the store searches by
 // keyword and name only.
+//
+// Cancellation is part of the contract: Embed must stop sending and return
+// promptly once ctx is done. Recall cancels its request on every way out
+// and waits for it (at most semanticJoin) so that no query leaves after the
+// caller's authority ends; an implementation that ignores ctx breaks that
+// guarantee.
 type Embedder interface {
 	Embed(ctx context.Context, texts []string) ([][]float32, error)
 }
