@@ -797,7 +797,7 @@ func signalWords(sg watchSignal) string {
 	case sigClaims:
 		return "says it is finished (check the done criteria before believing it)"
 	case sigRepeat:
-		return "keeps re-running the same thing with nothing changed in between"
+		return "keeps re-running the same thing with no recorded file change in between"
 	case sigBudget:
 		return "ran " + d + " past its goal's budget"
 	}
