@@ -74,7 +74,7 @@ export function useWaiting(api = defaultApi, win = globalThis) {
   }
 }
 
-function WaitingItem({ item, now, api, openThread, onDone }) {
+export function WaitingItem({ item, now, api = defaultApi, openThread, onDone }) {
   const k = waitingKind(item.kind)
   const long = isLong(item.context)
   const [open, setOpen] = useState(false)

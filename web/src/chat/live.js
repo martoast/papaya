@@ -13,7 +13,8 @@
 import { h, render } from 'preact'
 import { createSocket } from './socket.js'
 import { ChatTab } from './tab.js'
-import { chatPage, prefetchThread } from './index.js'
+import { chatPage, prefetchThread, homeKit } from './index.js'
+import { HomeView } from './home/HomeView.jsx'
 import * as threadCache from './threadCache.js'
 import { setForeground } from './foreground.js'
 import { NewThread, LazyImportSession, fetchAccounts, fetchHosts, seedAccountsHeld, startOn } from './sidebar/NewThread.jsx'
@@ -64,6 +65,10 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
   const side = frame?.side ?? null
   const nav = !!side
   const menu = headerMenu
+  // Home's state (renderHome below), declared before anything can read it.
+  let homeOn = nav
+  let homeHost = null
+  const kit = homeKit(socket)
   const threadById = (id) => page.store.selectShell().threads.find((t) => t.id === id) ?? null
   // A thread chosen in a chat window's own list opens in its own tab.
   const openById = (id) => {
@@ -173,16 +178,21 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
   // Phone: the sidebar is the home screen; a chat or terminal opens over it.
   const setView = (v) => {
     if (!nav) return
+    const was = document.body.dataset.view
     document.body.dataset.view = v
     document.body.dataset.main = tabs.active?.kind === 'chat' ? 'chat' : tabs.active ? 'terminal' : ''
     syncForeground()
+    // The phone's Home (PhoneHome) is in front only while the home view is:
+    // it hears the change (after this turn, once the page is built).
+    if (was !== v) queueMicrotask(() => renderSide())
   }
   // The chat in front (foreground.js): the active chat page, unless a phone
   // shows its home over it. Only it may answer a request (Sol).
   const phone = globalThis.matchMedia?.('(max-width: 767px)')
   function syncForeground() {
     const front = [...(tabs.tabs?.values?.() ?? [])].map((e) => e.tab).find((t) => t?.kind === 'chat' && t.active)
-    const homeOver = !!nav && !!phone?.matches && document.body.dataset.view === 'home'
+    // Home over the main area (desktop) also hides the chat behind it.
+    const homeOver = (!!nav && !!phone?.matches && document.body.dataset.view === 'home') || deskHomeShown()
     setForeground(front && !homeOver ? front.session.threadId : null)
     // The pages under the phone's home are inert, not only hidden: focus left
     // in one (some browsers keep it on a hidden element) goes, and none can
@@ -317,6 +327,7 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
     }
     if (activate && nav) {
       rememberSelected(thread.id, storage)
+      showHome(false)
       setView('main')
       renderSide()
     }
@@ -326,9 +337,39 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
 
   function openTerminal(id) {
     tabs.activate(id)
+    showHome(false)
     setView('main')
     renderSide()
   }
+
+  // Home (home/HomeView.jsx; Alex, 2026-12-10): on a desktop with the page's
+  // sidebar, a page over the main area, shown when the page opens and from
+  // the sidebar's Home row; opening a chat or a terminal hides it. A phone
+  // shows Home as the first tab of its home screen (PhoneHome) instead.
+  function deskHomeShown() {
+    return homeOn && !!homeHost && !phone?.matches && document.visibilityState !== 'hidden'
+  }
+  function renderHome() {
+    if (!nav) return
+    if (!homeHost) {
+      const stack = document.getElementById('stack')
+      if (!stack?.parentElement) return
+      homeHost = document.createElement('div')
+      homeHost.className = 'home-host'
+      stack.parentElement.appendChild(homeHost)
+    }
+    homeHost.hidden = !homeOn
+    document.body.dataset.home = homeOn ? 'on' : ''
+    render(h(HomeView, { kit, openThread: openById, shown: deskHomeShown(), variant: 'page' }), homeHost)
+  }
+  function showHome(on) {
+    if (!nav || homeOn === on) return
+    homeOn = on
+    renderHome()
+    syncForeground()
+  }
+  document.addEventListener('visibilitychange', () => homeOn && renderHome())
+  phone?.addEventListener?.('change', () => homeOn && renderHome())
 
   // A command's refusal in words, for the sidebar's notice line.
   const refused = (what) => (err) => {
@@ -511,6 +552,7 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
       connection: page.connection,
       actions,
       approval: () => socket.capabilities?.()?.approval ?? 'here',
+      home: { active: homeOn, onOpen: () => (showHome(true), setView('main'), renderSide()), kit, openThread: openById },
       conductor: {
         active: voice.getState().active,
         voiceState: voice.getState().state,
@@ -544,6 +586,8 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
     document.body.dataset.nav = 'side'
     setView('home')
     renderSide()
+    renderHome()
+    syncForeground()
   }
 
   // After a reload: with the page's sidebar, the chat that was shown; else
@@ -559,8 +603,10 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
     restored = true
     offShell()
     if (nav) {
+      // The chat that was shown opens behind Home: the page lands on Home.
       const t = wasSelected && threadById(wasSelected)
       if (t && !deleting(t)) openThread(t, { focus: false })
+      showHome(true)
       return
     }
     for (const e of remembered) {

@@ -108,3 +108,20 @@ test('an approval needs the authority now: none (paused, another device) sends n
   await tick()
   assert.equal(responses(socket).length, 2)
 })
+
+// Home (home/HomeView.jsx): a request card Home shows while it is in front
+// answers as its chat would; any other chat's does not, and once Home
+// leaves the front nothing it showed answers.
+test('Home in front answers only the cards it shows', async () => {
+  const fg = createForegroundForTest()
+  const socket = fake()
+  const ui = createRequestsUi({ socket, store: fakeStore({ t1: ['r1'], t2: ['r2'] }), isForeground: fg.isForeground, watchForeground: fg.watchForeground, newClientId: () => 'c' })
+  fg.setHomeFront(['t1'])
+  assert.equal(await Promise.race([ui.decide({ id: 'r2', threadId: 't2', kind: 'approval' }, 'allow'), tick().then(() => 'pending')]), false, 'a card Home does not show')
+  ui.decide({ id: 'r1', threadId: 't1', kind: 'approval' }, 'allow')
+  await tick()
+  assert.equal(socket.sent.length, 1, 'the card Home shows answers')
+  assert.equal(socket.sent[0].c.requestId, 'r1')
+  fg.setHomeFront(null)
+  assert.equal(fg.isForeground('t1'), false, 'Home left the front')
+})

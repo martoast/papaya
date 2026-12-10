@@ -1,0 +1,300 @@
+/* Home (HomeView.jsx): the first page. Quiet, readable, the person's words large. */
+.home {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 880px;
+  margin: 0 auto;
+  padding: 56px 32px 120px;
+  color: var(--color-text-hi, #f2f2f7);
+}
+.home[data-variant='phone'] {
+  padding: 16px 16px 24px;
+}
+.home-host {
+  position: absolute;
+  inset: 0;
+  overflow-y: auto;
+  z-index: 5;
+  background: var(--color-bg, #0f0f12);
+}
+.home-head {
+  margin-bottom: 28px;
+}
+.home-greeting {
+  margin: 0 0 10px;
+  font-size: 44px;
+  line-height: 1.1;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+.home[data-variant='phone'] .home-greeting {
+  font-size: 30px;
+}
+.home-facts {
+  margin: 0;
+  font-size: 16px;
+  color: var(--color-text-lo, #a1a1aa);
+}
+.home-brief {
+  margin-top: 16px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: color-mix(in srgb, currentColor 6%, transparent);
+}
+.home-brief-text {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+.home-brief-by {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--color-text-lo, #a1a1aa);
+}
+.home-error {
+  margin: 10px 0 0;
+  color: var(--color-state-err, #ff6b6b);
+  font-size: 13px;
+}
+.home-quiet {
+  padding: 40px 0;
+  color: var(--color-text-lo, #a1a1aa);
+}
+.home-section {
+  margin-top: 28px;
+}
+.home-h2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 10px;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--color-text-lo, #a1a1aa);
+}
+.home-count {
+  padding: 1px 8px;
+  border-radius: 99px;
+  background: var(--color-accent, #ff9447);
+  color: #1c1206;
+  font-size: 12px;
+  text-transform: none;
+}
+.home-cards,
+.home-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.home-cards {
+  display: grid;
+  gap: 12px;
+}
+/* A card: the request's own card from its chat, a decision, or an ask. */
+.home-cards > li {
+  padding: 14px 16px;
+  border: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+  border-radius: 14px;
+  background: color-mix(in srgb, currentColor 4%, transparent);
+}
+.home-cards .chat-banner {
+  margin: 8px 0 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+}
+.home-card-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--color-text-lo, #a1a1aa);
+}
+.home-kind {
+  font-weight: 600;
+  color: var(--color-accent, #ff9447);
+}
+.home-age {
+  margin-left: auto;
+  flex: none;
+  font-size: 12px;
+  color: var(--color-text-lo, #a1a1aa);
+}
+.home-card-title {
+  margin: 8px 0 4px;
+  font-size: 15px;
+  font-weight: 600;
+}
+.home-card-text {
+  margin: 6px 0 0;
+  font-size: 14px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  color: var(--color-text-hi, #f2f2f7);
+}
+.home-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+.home-chat {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  color: var(--color-text-hi, #f2f2f7);
+}
+.home-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+.home-link:hover,
+.home-link:focus-visible {
+  text-decoration: underline;
+  outline: none;
+}
+.home-more {
+  margin-top: 10px;
+  padding: 6px 14px;
+  border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+  border-radius: 99px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.home-row {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  padding: 9px 0;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 8%, transparent);
+  font-size: 14px;
+}
+.home-row:last-child {
+  border-bottom: 0;
+}
+.home-row .home-chat {
+  flex: none;
+  max-width: 40%;
+}
+.home-row-text {
+  flex: 1 1 200px;
+  min-width: 0;
+  color: var(--color-text-hi, #f2f2f7);
+}
+.home-row-doing {
+  flex-basis: 100%;
+  font-size: 13px;
+  color: var(--color-text-lo, #a1a1aa);
+}
+.home-row[data-kind='stuck'] .home-row-text {
+  color: var(--color-state-warn, #f5c451);
+}
+.home-dot {
+  flex: none;
+  align-self: center;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: color-mix(in srgb, currentColor 30%, transparent);
+}
+.home-dot[data-state='working'] {
+  background: var(--color-state-ok, #4ade80);
+}
+.home-dot[data-state='needs-you'] {
+  background: var(--color-accent, #ff9447);
+}
+.home-check {
+  flex: none;
+  color: var(--color-state-ok, #4ade80);
+}
+.home-done-text {
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
+  color: var(--color-text-lo, #a1a1aa);
+}
+.home-ask {
+  position: sticky;
+  bottom: 16px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 36px;
+  padding: 10px;
+  border: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+  border-radius: 18px;
+  background: var(--color-bg, #0f0f12);
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.25);
+}
+.home[data-variant='phone'] .home-ask {
+  position: static;
+}
+.home-ask-input {
+  flex: 1 1 220px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 12px;
+  background: color-mix(in srgb, currentColor 6%, transparent);
+  color: inherit;
+  font: inherit;
+  font-size: 15px;
+}
+.home-ask-input:focus {
+  outline: 2px solid color-mix(in srgb, var(--color-accent, #ff9447) 60%, transparent);
+}
+.home-ask-sent {
+  flex-basis: 100%;
+  font-size: 13px;
+  color: var(--color-text-lo, #a1a1aa);
+}
+
+/* A phone shows Home as a tab of its home screen, not over the main area. */
+@media (max-width: 767px) {
+  .home-host {
+    display: none !important;
+  }
+}
+
+/* The sidebar's Home row (PageSidebar). */
+.nav-home {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: calc(100% - 12px);
+  height: 36px;
+  margin: 2px 6px 6px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 8px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+}
+.nav-home:hover,
+.nav-home:focus-visible {
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  outline: none;
+}
+.nav-home[aria-current='page'] {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}

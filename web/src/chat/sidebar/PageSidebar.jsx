@@ -105,6 +105,11 @@ export function useConnectionPhase(connection) {
 }
 
 const Icon = {
+  home: (
+    <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true">
+      <path d="M2.5 7 8 2.5 13.5 7v6a.5.5 0 0 1-.5.5H9.5V10h-3v3.5H3a.5.5 0 0 1-.5-.5z" />
+    </svg>
+  ),
   toggle: (
     <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
       <rect x="2" y="2.5" width="12" height="11" rx="2" />
@@ -328,7 +333,7 @@ function Shelf({ id, label, count, open, onToggle, children }) {
  *   onToggle?: () => void, actions?: object}} props  actions: rename, settle, unsettle, markUnread, del,
  *   terminal (open a chat's terminal), renameTerminal, newTerminal; each async, rejecting with words
  */
-export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, terminals, onOpenTerminal, onCloseTerminal, machineName, menu, onToggle, connection = null, approval = () => 'here', actions = {}, conductor = null }) {
+export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, terminals, onOpenTerminal, onCloseTerminal, machineName, menu, onToggle, connection = null, approval = () => 'here', actions = {}, conductor = null, home = null }) {
   const shell = useShell(store)
   useUnread(unread)
   const phase = useConnectionPhase(connection)
@@ -337,7 +342,8 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
     if (shell.seq !== null) unread?.adopt(shell.threads)
   }, [shell])
   useTick(1000) // the terminals' states and the ages
-  const selected = getSelected()
+  // On Home no chat is shown, so none looks selected.
+  const selected = home?.active ? null : getSelected()
   // The chat shown has its attention seen.
   useEffect(() => {
     const t = shell.threads.find((x) => x.id === selected)
@@ -412,6 +418,12 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
         </button>
       </div>
       <div class="nav-scroll">
+        {home ? (
+          <button type="button" class="nav-home" aria-current={home.active ? 'page' : undefined} onClick={home.onOpen}>
+            {Icon.home}
+            <span>Home</span>
+          </button>
+        ) : null}
         {shell.seq === null && !regularRows.length ? <p class="nav-empty">Loading…</p> : null}
         {empty ? <p class="nav-empty">{query ? 'Nothing matches.' : 'No chats yet. Start one with the pen above.'}</p> : null}
         <ul class="nav-list">

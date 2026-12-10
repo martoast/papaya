@@ -130,6 +130,25 @@ export function chatPage(socket) {
 }
 
 /**
+ * What Home (home/HomeView.jsx) needs from the page's chat on a socket: the
+ * shared store, request answering, session confirm and outbox, and a way to
+ * keep a thread loaded while its request card is shown.
+ * @param {import('./socket.js').ChatSocket} socket
+ */
+export function homeKit(socket) {
+  const entry = holdings(chatPage(socket), socket)
+  return {
+    store: entry.store,
+    requestsUi: entry.requestsUi,
+    session: entry.session,
+    outbox: entry.outbox,
+    approval: () => socket.capabilities?.()?.approval ?? 'here',
+    hold: (id) => entry.hold(id),
+    release: (id) => entry.release(id),
+  }
+}
+
+/**
  * A view of the store for one chat page that can be paused: while its page is
  * hidden, change notifications are held (the state itself keeps updating) and
  * delivered once when it is shown, so a hidden page does no rendering.
