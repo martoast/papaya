@@ -118,6 +118,10 @@ type chatWatch struct {
 	offAt   time.Time // when its machine went offline; zero when online
 	// repeatAt is when its steps were last read for repeats (chat_repeat.go).
 	repeatAt time.Time
+	// repeatSent: a repeat was reported since the file change repeatEdit
+	// (its item id) was seen; another needs a newer change.
+	repeatSent bool
+	repeatEdit string
 	// endChecked is the seq whose ending (question, promise) was read.
 	endChecked int64
 	// episode and last are, per signal kind, when the episode reported

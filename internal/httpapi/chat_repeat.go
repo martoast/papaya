@@ -38,12 +38,12 @@ type workSummary struct {
 	LastEdit     string
 }
 
-// repeatedStep names a step by what it is for (a command's description, a
-// tool's name), never by its raw input, which may hold secrets and goes in
-// reports and phone notifications (Sol, goals-d206828).
+// repeatedStep names a step by its kind (a command, or a tool by its name),
+// never by its input or description, which may hold secrets and go in
+// reports and phone notifications (Sol, goals-d206828, goals-dbfbf9e).
 type repeatedStep struct {
 	Label  string
-	key    string // a hash of the whole input
+	key    string // a hash of the whole input (kept to tell steps apart)
 	Times  int
 	Passed int // how many of them succeeded (a command's exit 0)
 }
@@ -102,10 +102,10 @@ func stepOf(it agent.Item) (key, label string, ok, done bool) {
 			return "", "", false, false
 		}
 		h.Write([]byte("cmd\x00" + cm.Input))
-		label = oneLine(cm.Description, 80)
-		if label == "" {
-			label = "a command"
-		}
+		// Not its input, nor its description (the agent writes that, and it
+		// can quote a secret too): only that it is a command (Sol,
+		// goals-dbfbf9e). The Conductor reads the chat for which.
+		label = "the same command"
 		return fmt.Sprintf("%x", h.Sum64()), label, it.Status == agent.ItemCompleted && (cm.ExitCode == nil || *cm.ExitCode == 0), done
 	case agent.ItemTool:
 		var tl agent.Tool
@@ -157,18 +157,20 @@ func (c *Chat) repeatSignal(ctx context.Context, ch conductor.Chat, now time.Tim
 		return watchSignal{}, false
 	}
 	top := ws.Repeats[0]
-	// One report per step and per latest file change (its id, which does
-	// not move as old steps leave the window): a change in between makes
-	// a new run of the same step legitimate again.
-	h := fnv.New64a()
-	h.Write([]byte(top.key + "\x00" + ws.LastEdit))
-	key := time.Unix(int64(h.Sum64()>>2), 0)
+	// One report until a new file change is seen, whichever step leads
+	// and whatever leaves the window (Sol, goals-dbfbf9e): an edit that
+	// aged out of the window is not a new one.
 	c.sentry.mu.Lock()
-	due := cw.due(sigRepeat, key, now, true)
-	c.sentry.mu.Unlock()
-	if !due {
+	newEdit := ws.LastEdit != "" && ws.LastEdit != cw.repeatEdit
+	if cw.repeatSent && !newEdit {
+		c.sentry.mu.Unlock()
 		return watchSignal{}, false
 	}
+	cw.repeatSent = true
+	if ws.LastEdit != "" {
+		cw.repeatEdit = ws.LastEdit
+	}
+	c.sentry.mu.Unlock()
 	detail := fmt.Sprintf("%q %d times since its last file change, %d of them passed", top.Label, top.Times, top.Passed)
 	return withGoal(watchSignal{ChatID: ch.ID, Name: ch.Name, Machine: ch.Machine, Kind: sigRepeat, Detail: detail, Self: ch.Self}, ch), true
 }

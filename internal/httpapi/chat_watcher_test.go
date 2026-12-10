@@ -126,4 +126,16 @@ func TestWatcherCatchesRepeatedWork(t *testing.T) {
 	require.Len(t, got, 1, "%v", got)
 	require.Contains(t, got[0], "colibri keeps re-running the same thing")
 	require.NotContains(t, got[0], "s3cret", "a raw command reached a notification")
+	// Another step taking the lead, with no new file change: still once.
+	var more []agent.Item
+	for i := 0; i < 6; i++ {
+		payload, _ := json.Marshal(agent.Command{Input: "node run.mjs --task 90", ExitCode: &zero})
+		more = append(more, agent.Item{ID: fmt.Sprintf("%s/cmdb%d", th.ID, i), ThreadID: th.ID, RunID: run, Pos: int64(2000 + i),
+			Type: agent.ItemCommand, Status: agent.ItemCompleted, Payload: payload})
+	}
+	_, err = f.mem.CommitBatch(context.Background(), th.ID, store.Batch{Items: more})
+	require.NoError(t, err)
+	f.clock.advance(6 * time.Minute)
+	httpapi.WatchPass(f.chat)
+	require.Len(t, p.all(), 1, "%v", p.all())
 }
