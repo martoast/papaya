@@ -3316,6 +3316,25 @@ func (s *SQLite) ListOpenDecisions(ctx context.Context, owner string) ([]Decisio
 	return out, rows.Err()
 }
 
+// ListAnsweredDecisions implements Store.
+func (s *SQLite) ListAnsweredDecisions(ctx context.Context, owner string, since int64) ([]Decision, error) {
+	rows, err := s.reader.QueryContext(ctx, `SELECT `+decisionCols+` FROM conductor_decisions
+		WHERE owner = ? AND closed_at >= ? AND closed_at != 0 AND answer != '' ORDER BY closed_at DESC LIMIT 50`, owner, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Decision
+	for rows.Next() {
+		d, err := scanDecision(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
 // GetDecision implements Store.
 func (s *SQLite) GetDecision(ctx context.Context, id int64) (Decision, error) {
 	d, err := scanDecision(s.reader.QueryRowContext(ctx, `SELECT `+decisionCols+` FROM conductor_decisions WHERE id = ?`, id))

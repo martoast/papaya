@@ -1680,6 +1680,23 @@ func (s *Store) ListOpenDecisions(_ context.Context, owner string) ([]store.Deci
 	return out, nil
 }
 
+// ListAnsweredDecisions implements store.Store.
+func (s *Store) ListAnsweredDecisions(_ context.Context, owner string, since int64) ([]store.Decision, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []store.Decision
+	for _, d := range s.decisions {
+		if d.Owner == owner && d.ClosedAt != 0 && d.ClosedAt >= since && d.Answer != "" {
+			out = append(out, d)
+		}
+	}
+	slices.SortStableFunc(out, func(a, b store.Decision) int { return cmp.Compare(b.ClosedAt, a.ClosedAt) })
+	if len(out) > 50 {
+		out = out[:50]
+	}
+	return out, nil
+}
+
 // GetDecision implements store.Store.
 func (s *Store) GetDecision(_ context.Context, id int64) (store.Decision, error) {
 	s.mu.Lock()

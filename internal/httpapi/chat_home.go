@@ -1,0 +1,286 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/martoast/papaya/internal/agent"
+	"github.com/martoast/papaya/internal/peers"
+	"github.com/martoast/papaya/internal/store"
+)
+
+// Home (Alex, 2026-12-10, after a friend's Glasshouse): the first page the
+// person lands on, so they never lose track of what is going on. The hub
+// computes every fact on it from what it records (what waits on them, what
+// is moving, what looks stuck, what got done today), so the page is right
+// and instant even when the Conductor is busy; the Conductor's words (its
+// latest brief) are shown as its own, with when they were written.
+
+// Limits of the page.
+const (
+	homeMoving   = 12
+	homeStuck    = 8
+	homeDone     = 12
+	homeStuckFor = 6 * time.Hour  // how long a watcher notice stays on the page
+	homeBriefFor = 20 * time.Hour // how old the Conductor's brief may be
+)
+
+// HomeView is GET /api/chat/home.
+type HomeView struct {
+	At          int64         `json:"at"`
+	ConductorID string        `json:"conductorId,omitempty"`
+	Brief       *HomeBrief    `json:"brief"`
+	Needs       []WaitingItem `json:"needs"`
+	Moving      []HomeChat    `json:"moving"`
+	Stuck       []HomeStuck   `json:"stuck"`
+	Done        []HomeDone    `json:"done"`
+}
+
+// HomeBrief is the Conductor's latest brief, in its own words.
+type HomeBrief struct {
+	Text string `json:"text"`
+	At   int64  `json:"at"`
+}
+
+// HomeChat is a chat moving toward its goal (or working).
+type HomeChat struct {
+	ChatID string `json:"chatId"`
+	Name   string `json:"name"`
+	State  string `json:"state"` // working | idle | needs-you
+	Goal   string `json:"goal,omitempty"`
+	Done   string `json:"done,omitempty"` // how its goal is judged met
+	At     int64  `json:"at"`             // its last change
+}
+
+// HomeStuck is a chat the watcher flagged, and what the Conductor did.
+type HomeStuck struct {
+	ChatID string `json:"chatId"`
+	Name   string `json:"name"`
+	What   string `json:"what"`
+	Doing  string `json:"doing,omitempty"`
+	At     int64  `json:"at"`
+}
+
+// HomeDone is something finished today.
+type HomeDone struct {
+	Kind     string `json:"kind"` // goal | decision
+	Title    string `json:"title"`
+	ChatID   string `json:"chatId,omitempty"`
+	ChatName string `json:"chatName,omitempty"`
+	At       int64  `json:"at"`
+}
+
+// needRank orders what needs the person: what blocks an agent now first.
+var needRank = map[string]int{"approval": 0, "question": 1, "decision": 2, "asked": 3}
+
+// rankNeeds sorts what waits on the person: by kind (an approval or a
+// question holds an agent mid-turn), then the longest waiting first.
+func rankNeeds(items []WaitingItem) {
+	sort.SliceStable(items, func(i, j int) bool {
+		a, b := needRank[items[i].Kind], needRank[items[j].Kind]
+		if a != b {
+			return a < b
+		}
+		return items[i].At < items[j].At
+	})
+}
+
+// homeFor builds login's Home. It names the chats it shows (named), for
+// the handoff check.
+func (s *Server) homeFor(ctx context.Context, login string) (HomeView, map[string]bool, error) {
+	c := s.chat
+	now := c.now()
+	v := HomeView{At: now.UnixMilli(), Needs: []WaitingItem{}, Moving: []HomeChat{}, Stuck: []HomeStuck{}, Done: []HomeDone{}}
+	named := map[string]bool{}
+	b := peerBackend{s: s}
+	sc, err := b.scopeOfOwner(login)
+	if err != nil {
+		return v, nil, err
+	}
+	sc.ownOnly = true
+	cs, err := b.chats(ctx, sc)
+	if err != nil {
+		return v, nil, err
+	}
+	needs, err := s.waitingFor(ctx, login)
+	if err != nil {
+		return v, nil, err
+	}
+	rankNeeds(needs)
+	if needs != nil {
+		v.Needs = needs
+	}
+	for _, it := range needs {
+		if it.ChatID != "" {
+			named[it.ChatID] = true
+		}
+	}
+
+	byID := map[string]agent.Thread{}
+	zone := c.zoneOf(ctx, login)
+	y, m, d := now.In(zone).Date()
+	midnight := time.Date(y, m, d, 0, 0, 0, 0, zone).UnixMilli()
+	for _, t := range cs {
+		byID[t.ID] = t
+		if t.Conductor {
+			v.ConductorID = t.ID
+			continue
+		}
+		if t.ArchivedAt != 0 || t.SettledAt != 0 || t.DeletingAt != 0 {
+			continue
+		}
+		g := t.Goal.Decode()
+		if g != nil && g.State == agent.GoalMet && g.MetAt >= midnight {
+			v.Done = append(v.Done, HomeDone{Kind: "goal", Title: g.Text, ChatID: t.ID, ChatName: peers.ThreadName(t), At: g.MetAt})
+			named[t.ID] = true
+		}
+		state := chatState(t)
+		active := g != nil && g.State == agent.GoalActive
+		if state != "working" && !active {
+			continue
+		}
+		hc := HomeChat{ChatID: t.ID, Name: peers.ThreadName(t), State: state, At: t.UpdatedAt}
+		if active {
+			hc.Goal, hc.Done = g.Text, g.Done
+		}
+		v.Moving = append(v.Moving, hc)
+	}
+	// Working first, then what changed most recently.
+	sort.SliceStable(v.Moving, func(i, j int) bool {
+		wi, wj := v.Moving[i].State == "working", v.Moving[j].State == "working"
+		if wi != wj {
+			return wi
+		}
+		return v.Moving[i].At > v.Moving[j].At
+	})
+	if len(v.Moving) > homeMoving {
+		v.Moving = v.Moving[:homeMoving]
+	}
+	for _, hc := range v.Moving {
+		named[hc.ChatID] = true
+	}
+
+	// What the watcher flagged lately, per chat, unless the chat is moving
+	// again since (a run started after the notice) or the person must act on
+	// its row now (a condition on the thread itself).
+	for _, t := range cs {
+		if t.Conductor || t.ArchivedAt != 0 || t.DeletingAt != 0 || t.Attention.Kind == "" {
+			continue
+		}
+		v.Stuck = append(v.Stuck, HomeStuck{ChatID: t.ID, Name: peers.ThreadName(t), What: t.Attention.Text, At: t.UpdatedAt})
+		named[t.ID] = true
+	}
+	lines, err := c.opts.Store.ListConductorActivity(ctx, store.ActivityFilter{Owner: login, SinceAt: now.Add(-homeBriefFor).UnixMilli(), Limit: 400})
+	if err == nil {
+		seen := map[string]bool{}
+		for _, st := range v.Stuck {
+			seen[st.ChatID] = true
+		}
+		doing := map[string]store.ConductorActivity{} // the newest "acted" per chat
+		for _, l := range lines {                      // newest first
+			switch {
+			case l.Kind == activityActed && l.ChatID != "":
+				if _, ok := doing[l.ChatID]; !ok {
+					doing[l.ChatID] = l
+				}
+			case l.Kind == activityPinged && v.Brief == nil && strings.HasPrefix(l.Text, "morning brief: "):
+				v.Brief = &HomeBrief{Text: strings.TrimPrefix(l.Text, "morning brief: "), At: l.At}
+			case l.Kind == activityNoticed && l.ChatID != "" && !seen[l.ChatID] && l.At >= now.Add(-homeStuckFor).UnixMilli():
+				seen[l.ChatID] = true
+				t, ok := byID[l.ChatID]
+				if !ok || t.ArchivedAt != 0 || t.SettledAt != 0 || t.DeletingAt != 0 || c.runStartedAfter(ctx, t, l.At) {
+					continue
+				}
+				st := HomeStuck{ChatID: l.ChatID, Name: peers.ThreadName(t), What: l.Text, At: l.At}
+				if a, ok := doing[l.ChatID]; ok && a.At >= l.At {
+					st.Doing = a.Text
+				}
+				v.Stuck = append(v.Stuck, st)
+				named[l.ChatID] = true
+			}
+		}
+	}
+	if len(v.Stuck) > homeStuck {
+		v.Stuck = v.Stuck[:homeStuck]
+	}
+
+	// Decisions the person answered today.
+	if ds, err := c.opts.Store.ListAnsweredDecisions(ctx, login, midnight); err == nil {
+		for _, dd := range ds {
+			if dd.ChatID != "" {
+				t, ok := byID[dd.ChatID]
+				if !ok {
+					continue // a chat they may no longer see
+				}
+				named[dd.ChatID] = true
+				v.Done = append(v.Done, HomeDone{Kind: "decision", Title: dd.Title + ": " + dd.Answer, ChatID: dd.ChatID, ChatName: peers.ThreadName(t), At: dd.ClosedAt})
+				continue
+			}
+			v.Done = append(v.Done, HomeDone{Kind: "decision", Title: dd.Title + ": " + dd.Answer, At: dd.ClosedAt})
+		}
+	}
+	sort.SliceStable(v.Done, func(i, j int) bool { return v.Done[i].At > v.Done[j].At })
+	if len(v.Done) > homeDone {
+		v.Done = v.Done[:homeDone]
+	}
+	return v, named, nil
+}
+
+// runStartedAfter reports whether t has a run that started after at (it is
+// moving again since a notice).
+func (c *Chat) runStartedAfter(ctx context.Context, t agent.Thread, at int64) bool {
+	if t.ActiveRunID == "" {
+		return false
+	}
+	r, err := c.opts.Store.GetRun(ctx, t.ActiveRunID)
+	return err == nil && r.RequestedAt > at
+}
+
+// getHome is GET /api/chat/home: the caller's Home, handed to the
+// connection through the protected bounded handoff (guardedWriter): every
+// chat it names is checked again under the gate as it is written, as for
+// the waiting list.
+func (s *Server) getHome(w http.ResponseWriter, r *http.Request) {
+	f, ok := factsOf(r)
+	if s.chat == nil || !ok || f.login == "" {
+		writeRefusal(w, http.StatusForbidden, refusalForbidden, "forbidden")
+		return
+	}
+	c := s.chat
+	gen, at := c.gen.Load(), c.now()
+	v, named, err := s.homeFor(r.Context(), f.login)
+	if err != nil {
+		writeRefusal(w, http.StatusForbidden, refusalForbidden, "forbidden")
+		return
+	}
+	body, err := json.Marshal(v)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not build the page")
+		return
+	}
+	check := s.serveCheck(r, f, gen, at, func(ctx context.Context, sc scope) (bool, error) {
+		if sc.user != f.login {
+			return false, nil
+		}
+		for id := range named {
+			t, err := c.opts.Store.GetThread(ctx, id)
+			if err != nil || !s.chatSees(sc, t) {
+				return false, err
+			}
+		}
+		return true, nil
+	})
+	timeout := c.opts.SocketWriteTimeout
+	if timeout <= 0 {
+		timeout = defaultHandoffTimeout
+	}
+	gw := &guardedWriter{w: w, rc: http.NewResponseController(w), timeout: timeout, check: check, c: c}
+	h := gw.Header()
+	h.Set("Content-Type", "application/json")
+	h.Set("Cache-Control", "private, no-store")
+	_, _ = gw.Write(body)
+}

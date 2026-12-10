@@ -1,0 +1,114 @@
+package httpapi_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"testing"
+
+	"github.com/martoast/papaya/internal/httpapi"
+	"github.com/martoast/papaya/internal/setup"
+	"github.com/stretchr/testify/require"
+)
+
+func (f *chatFix) homePage(id ident, cookie string) httpapi.HomeView {
+	f.t.Helper()
+	code, body, _ := f.call(id, http.MethodGet, "/api/chat/home", nil, cookie)
+	require.Equalf(f.t, http.StatusOK, code, "%s", body)
+	var v httpapi.HomeView
+	require.NoError(f.t, json.Unmarshal(body, &v))
+	return v
+}
+
+// Home: what needs the person (an agent's question first, then a decision),
+// the chats moving toward a goal, what the watcher flagged and what the
+// Conductor did about it, what got done today, and the Conductor's brief;
+// nobody else's.
+func TestHomePage(t *testing.T) {
+	f := newChatFix(t, fixOpts{script: questioningAgent(), anyDevice: true, extra: func(o *httpapi.ChatOptions) { o.WatchEvery = -1 }})
+	code, m := f.createConductor("")
+	require.Equalf(t, 201, code, "%v", m)
+	cond, _ := f.mem.GetThread(context.Background(), m["id"].(string))
+	builder := f.createThread(rootPhone, "", map[string]string{"machine": "box", "name": "builder", "cwd": "/work/builder"})
+	tester := f.createThread(rootPhone, "", map[string]string{"machine": "box", "name": "tester", "cwd": "/work/tester"})
+	w := f.dial(rootPhone, dialOpts{})
+
+	v := f.homePage(rootPhone, "")
+	require.Equal(t, cond.ID, v.ConductorID)
+	require.Empty(t, v.Needs)
+	require.Nil(t, v.Brief)
+
+	text, isErr := f.mcp(cond, "ask_alex", map[string]any{"title": "Deploy goals?", "options": []string{"Deploy", "Wait"}, "chat": "builder"})
+	require.False(t, isErr, text)
+	w.pendingRequest(tester.ID) // tester asks a question mid-turn
+	text, isErr = f.mcp(cond, "set_goal", map[string]any{"name": "builder", "goal": "all tests green", "done": "go test ./... passes"})
+	require.False(t, isErr, text)
+	httpapi.RecordActivity(f.chat, root, httpapi.Activity{Kind: "noticed", ChatID: builder.ID, ChatName: "builder", Text: "builder has been working with nothing new for 40 min"})
+	httpapi.RecordActivity(f.chat, root, httpapi.Activity{Kind: "acted", ChatID: builder.ID, ChatName: "builder", Text: "told builder: run the failing test alone"})
+	httpapi.RecordActivity(f.chat, root, httpapi.Activity{Kind: "pinged", Text: "morning brief: Two things need you; builder is close."})
+
+	v = f.homePage(rootPhone, "")
+	require.Len(t, v.Needs, 2, "%+v", v.Needs)
+	require.Equal(t, "question", v.Needs[0].Kind, "what holds an agent mid-turn comes first")
+	require.Equal(t, tester.ID, v.Needs[0].ChatID)
+	require.Equal(t, "decision", v.Needs[1].Kind)
+	var moving []string
+	for _, c := range v.Moving {
+		moving = append(moving, c.Name)
+		if c.ChatID == builder.ID {
+			require.Equal(t, "all tests green", c.Goal)
+			require.Equal(t, "go test ./... passes", c.Done)
+		}
+	}
+	require.Contains(t, moving, "builder")
+	require.Len(t, v.Stuck, 1, "%+v", v.Stuck)
+	require.Equal(t, builder.ID, v.Stuck[0].ChatID)
+	require.Contains(t, v.Stuck[0].What, "nothing new for 40 min")
+	require.Equal(t, "told builder: run the failing test alone", v.Stuck[0].Doing)
+	require.NotNil(t, v.Brief)
+	require.Equal(t, "Two things need you; builder is close.", v.Brief.Text)
+
+	// Done today: the decision answered, the goal met.
+	for _, it := range v.Needs {
+		if it.Kind == "decision" {
+			c, b, _ := f.call(rootPhone, http.MethodPost, "/api/chat/waiting/"+it.ID+"/answer", map[string]string{"option": "Deploy"}, "")
+			require.Equalf(t, http.StatusNoContent, c, "%s", b)
+		}
+	}
+	th, _ := f.mem.GetThread(context.Background(), builder.ID)
+	text, isErr = f.mcp(cond, "set_goal", map[string]any{"name": "builder", "state": "met", "rev": th.Goal.Decode().Rev, "note": "412 pass"})
+	require.False(t, isErr, text)
+	v = f.homePage(rootPhone, "")
+	kinds := map[string]string{}
+	for _, d := range v.Done {
+		kinds[d.Kind] = d.Title
+	}
+	require.Equal(t, "Deploy goals?: Deploy", kinds["decision"])
+	require.Equal(t, "all tests green", kinds["goal"])
+	for _, c := range v.Moving {
+		require.NotEqual(t, builder.ID, c.ChatID, "a met goal is not moving")
+	}
+
+	// Another person's Home holds none of it.
+	a := f.homePage(alicePhone, "")
+	require.Empty(t, a.Needs)
+	require.Empty(t, a.Moving)
+	require.Empty(t, a.Stuck)
+	require.Empty(t, a.Done)
+	require.Nil(t, a.Brief)
+}
+
+// A chat whose machine is taken away leaves the person's Home.
+func TestHomePageFollowsMachineAccess(t *testing.T) {
+	f := newChatFix(t, fixOpts{script: holdAgent()})
+	rootS := f.bootstrap()
+	aliceS := f.person(alicePhone)
+	work := f.createThread(alicePhone, aliceS, map[string]string{"machine": "spare", "name": "alicework", "cwd": "/work/w"})
+	httpapi.RecordActivity(f.chat, alice, httpapi.Activity{Kind: "noticed", ChatID: work.ID, ChatName: "alicework", Text: "alicework failed"})
+	require.Contains(t, f.homePage(alicePhone, aliceS).Stuck[0].What, "alicework failed")
+	code, body, _ := f.call(rootPhone, "PUT", "/api/team", map[string]any{"members": []setup.Member{
+		{Login: alice, Machines: []string{"box"}}, {Login: bob, Machines: []string{"bobbox"}}}}, rootS)
+	require.Equalf(t, http.StatusOK, code, "%s", body)
+	_, body, _ = f.call(alicePhone, http.MethodGet, "/api/chat/home", nil, aliceS)
+	require.NotContains(t, string(body), "alicework")
+}

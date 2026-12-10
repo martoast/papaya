@@ -1023,6 +1023,7 @@ func (s *Server) chatRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/chat/conductor/activity", s.getConductorActivity)
 	// The waiting-on-you queue (chat_waiting.go): the caller's own.
 	mux.HandleFunc("GET /api/chat/waiting", s.getWaiting)
+	mux.HandleFunc("GET /api/chat/home", s.getHome)
 	mux.HandleFunc("POST /api/chat/waiting/{id}/answer", s.chatBrowserOnly(s.answerWaiting))
 	mux.HandleFunc("POST /api/chat/waiting/{id}/dismiss", s.chatBrowserOnly(s.dismissWaiting))
 	mux.HandleFunc("DELETE /api/chat/session", s.chatBrowserOnly(s.endSession))

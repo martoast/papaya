@@ -534,6 +534,9 @@ type Store interface {
 	// ListOpenDecisions is owner's decisions neither answered, dismissed nor
 	// pending, newest first.
 	ListOpenDecisions(ctx context.Context, owner string) ([]Decision, error)
+	// ListAnsweredDecisions is owner's decisions answered at or after since,
+	// newest first (at most 50).
+	ListAnsweredDecisions(ctx context.Context, owner string, since int64) ([]Decision, error)
 	// GetDecision is decision id (ErrNotFound when there is none).
 	GetDecision(ctx context.Context, id int64) (Decision, error)
 	// CloseDecision answers (answer != "") or dismisses (answer == "")
