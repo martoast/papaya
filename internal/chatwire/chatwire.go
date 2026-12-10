@@ -951,13 +951,15 @@ func (b mcpBridge) HandleMCPGuarded(ctx context.Context, t agent.Thread, payload
 }
 
 // embedderFromEnv is the memory's embedder from PAPAYA_EMBED_URL (and
-// PAPAYA_EMBED_MODEL), nil when unset.
+// PAPAYA_EMBED_MODEL; PAPAYA_EMBED_TRUST names the URL's host when it is on
+// a private network, the operator's approval: memory.NewHTTPEmbedder), nil
+// when unset.
 func embedderFromEnv() memory.Embedder {
 	u := strings.TrimSpace(os.Getenv("PAPAYA_EMBED_URL"))
 	if u == "" {
 		return nil
 	}
-	e, err := memory.NewHTTPEmbedder(u, strings.TrimSpace(os.Getenv("PAPAYA_EMBED_MODEL")))
+	e, err := memory.NewHTTPEmbedder(u, strings.TrimSpace(os.Getenv("PAPAYA_EMBED_MODEL")), strings.TrimSpace(os.Getenv("PAPAYA_EMBED_TRUST")))
 	if err != nil {
 		log.Printf("chat: PAPAYA_EMBED_URL: %v; the Conductor's memory searches by keyword only", err)
 		return nil

@@ -27,10 +27,12 @@ import (
 // chat's data is copied in by Papaya.
 //
 // Only the person's live Conductor reaches it, on a machine the person may
-// use now: every call checks that against the store, a write is made under
-// the gate's read side after checking again, and every answer's handoff is
-// checked once more (HandleMCPGuarded), so a Conductor whose machine was
-// taken away reads and writes nothing.
+// use now: every call checks that against the store, then again under the
+// gate's read side held for the whole call (so no query reaches the
+// embedder and no write commits after access is taken away), and every
+// answer's handoff is checked once more (HandleMCPGuarded). Facts are
+// embedded in the background only once an authorized call committed them,
+// and only to the operator's approved embedder (memory.NewHTTPEmbedder).
 
 // memories opens and keeps each person's memory store.
 type memories struct {
@@ -175,10 +177,10 @@ var errMemoryOff = errors.New("your memory is not available to this chat now (it
 
 // memCall runs fn on the calling Conductor's memory once it is checked
 // against the store: the caller is its owner's live Conductor, on a
-// machine they may use now. A write runs under the gate's read side,
-// checked again there. The answer's handoff is checked once more
-// (HandleMCPGuarded).
-func (b peerBackend) memCall(ctx context.Context, me agent.Thread, write bool, fn func(*memory.Store) (string, error)) (string, error) {
+// machine they may use now. Every call (a read sends its query to the
+// embedder) runs under the gate's read side, checked again there; the
+// answer's handoff is checked once more (HandleMCPGuarded).
+func (b peerBackend) memCall(ctx context.Context, me agent.Thread, _ bool, fn func(*memory.Store) (string, error)) (string, error) {
 	if !me.Conductor {
 		return "", errNotConductor
 	}
@@ -196,12 +198,13 @@ func (b peerBackend) memCall(ctx context.Context, me agent.Thread, write bool, f
 		return "", errors.New("this can only be answered through a guarded answer")
 	}
 	*info = mcpGuardInfo{set: true, owner: me.Owner, policy: sc.policy, source: me.ID, target: me.ID}
-	if write {
-		c.readGate(me.Owner)
-		defer c.gate.RUnlock()
-		if !c.handoffAllowed(ctx, b.s, info) {
-			return "", errMemoryOff
-		}
+	// Checked again under the gate's read side, held for the whole call: a
+	// read's query reaches the embedder, and a write commits, only while
+	// the caller may still use this memory (a policy change waits).
+	c.readGate(me.Owner)
+	defer c.gate.RUnlock()
+	if !c.handoffAllowed(ctx, b.s, info) {
+		return "", errMemoryOff
 	}
 	return c.withMemory(ctx, me.Owner, fn)
 }

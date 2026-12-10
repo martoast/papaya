@@ -37,7 +37,7 @@ func TestBenchmark50k(t *testing.T) {
 	defer s.Close()
 	var emb Embedder
 	if u := os.Getenv("MEMORY_EMBED_URL"); u != "" {
-		if emb, err = NewHTTPEmbedder(u, "bge-small-en-v1.5"); err != nil {
+		if emb, err = NewHTTPEmbedder(u, "bge-small-en-v1.5", os.Getenv("MEMORY_EMBED_TRUST")); err != nil {
 			t.Fatal(err)
 		}
 	}

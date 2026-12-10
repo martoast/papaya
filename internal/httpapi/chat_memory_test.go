@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/martoast/papaya/internal/agent"
@@ -108,7 +109,8 @@ func TestConductorMemory(t *testing.T) {
 func TestConductorMemoryFollowsMachineAccess(t *testing.T) {
 	for _, seededFirst := range []bool{false, true} {
 		t.Run(map[bool]string{false: "never opened", true: "opened"}[seededFirst], func(t *testing.T) {
-			f := newChatFix(t, fixOpts{script: holdAgent()})
+			emb := &countingEmbedder{}
+			f := newChatFix(t, fixOpts{script: holdAgent(), extra: func(o *httpapi.ChatOptions) { o.Embedder = emb }})
 			rootS := f.bootstrap()
 			aliceS := f.person(alicePhone)
 			code, body, _ := f.call(alicePhone, "POST", "/api/threads", map[string]any{"machine": "box", "agent": agent.KindClaude, "cwd": "/work/c", "conductor": true}, aliceS)
@@ -118,12 +120,17 @@ func TestConductorMemoryFollowsMachineAccess(t *testing.T) {
 			if seededFirst {
 				text, isErr := f.mcp(cond, "memory_remember", map[string]any{"name": "Casa Lux", "fact": "Casa Lux ships in March."})
 				require.False(t, isErr, text)
+				text, isErr = f.mcp(cond, "memory_recall", map[string]any{"query": "Casa Lux"})
+				require.False(t, isErr, text)
+				require.Positive(t, emb.queries.Load(), "the counter sees an allowed query")
 			}
 			code, body, _ = f.call(rootPhone, "PUT", "/api/team", map[string]any{"members": []setup.Member{
 				{Login: alice, Machines: []string{"spare"}}, {Login: bob, Machines: []string{"bobbox"}}}}, rootS)
 			require.Equalf(t, http.StatusOK, code, "%s", body)
+			emb.queries.Store(0)
 			text, isErr := f.mcp(cond, "memory_recall", map[string]any{"query": "Casa Lux"})
 			require.True(t, isErr, text)
+			require.Zero(t, emb.queries.Load(), "a revoked Conductor's query reached the embedder")
 			require.NotContains(t, text, "March")
 			text, isErr = f.mcp(cond, "memory_remember", map[string]any{"name": "Casa Lux", "fact": "Casa Lux ships in April."})
 			require.True(t, isErr, text)
@@ -158,4 +165,18 @@ func TestConductorMemorySeedRetriesAndBinding(t *testing.T) {
 	require.NoError(t, f.chat.Close())
 	text, isErr = f.mcp(cond, "memory_recall", map[string]any{"query": "replies short"})
 	require.True(t, isErr, text)
+}
+
+// countingEmbedder counts the queries (single texts) it is asked to embed.
+type countingEmbedder struct{ queries atomic.Int64 }
+
+func (e *countingEmbedder) Embed(_ context.Context, texts []string) ([][]float32, error) {
+	out := make([][]float32, len(texts))
+	for i, t := range texts {
+		if !strings.Contains(t, ": ") { // facts are sent as "Name: text"
+			e.queries.Add(1)
+		}
+		out[i] = []float32{1, 0}
+	}
+	return out, nil
 }

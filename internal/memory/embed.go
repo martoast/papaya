@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"net/url"
 	"sort"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -30,10 +31,13 @@ type Embedder interface {
 func (s *Store) SetEmbedder(e Embedder) { s.emb = e }
 
 // embedHTTP calls an OpenAI-compatible /v1/embeddings endpoint: the
-// papaya-embed sidecar on the hub's own machine or private network. The
-// texts it sends are the person's memory, so it only ever connects to a
-// loopback, private (RFC 1918, fc00::/7) or tailnet (100.64.0.0/10)
-// address, checked on every connection after DNS; it never follows a
+// papaya-embed sidecar. The texts it sends are the person's memory (their
+// Conductor's queries, and its facts, embedded in the background once
+// written), so the endpoint is part of the hub's trust boundary, like its
+// database: it connects to a loopback address, or to a private (RFC 1918,
+// fc00::/7) or tailnet (100.64.0.0/10) address only when the operator
+// approved that host by name (PAPAYA_EMBED_TRUST: the compose sidecar's
+// service name), checked on every connection after DNS. It never follows a
 // redirect, reads at most maxEmbedResponse bytes, accepts vectors of at
 // most maxEmbedDims, and runs at most embedConcurrency requests at once.
 type embedHTTP struct {
@@ -59,19 +63,30 @@ func privateAddr(ip netip.Addr) bool {
 }
 
 // NewHTTPEmbedder is an Embedder for the endpoint at rawURL
-// ("http://papaya-embed:8099/v1/embeddings"). It refuses a URL that is not
-// http(s) or carries credentials; the address is checked at each dial.
-func NewHTTPEmbedder(rawURL, model string) (Embedder, error) {
+// ("http://papaya-embed:8099/v1/embeddings"); approved is the host the
+// operator approved for a private (not loopback) address, "" for loopback
+// only. It refuses a URL that is not http(s) or carries credentials, or a
+// private host other than the approved one; the address is checked at each
+// dial.
+func NewHTTPEmbedder(rawURL, model, approved string) (Embedder, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
 		return nil, errors.New("memory: the embedder URL must be http(s)://host[:port]/path without credentials")
 	}
+	trusted := approved != "" && strings.EqualFold(u.Hostname(), strings.TrimSpace(approved))
 	dialer := &net.Dialer{Timeout: 5 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
 		ap, err := netip.ParseAddrPort(address)
-		if err != nil || !privateAddr(ap.Addr()) {
-			return fmt.Errorf("memory: the embedder may only be on a private address, not %s", address)
+		switch {
+		case err != nil:
+			return fmt.Errorf("memory: the embedder's address %s is unreadable", address)
+		case ap.Addr().Unmap().IsLoopback():
+			return nil
+		case trusted && privateAddr(ap.Addr()):
+			return nil
+		case privateAddr(ap.Addr()):
+			return fmt.Errorf("memory: the embedder at %s is on a private address the operator has not approved (PAPAYA_EMBED_TRUST=%s)", address, u.Hostname())
 		}
-		return nil
+		return fmt.Errorf("memory: the embedder may only be on a loopback or approved private address, not %s", address)
 	}}
 	tr := &http.Transport{DialContext: dialer.DialContext, Proxy: nil, MaxIdleConns: embedConcurrency, IdleConnTimeout: time.Minute}
 	return &embedHTTP{url: u.String(), model: model, sem: make(chan struct{}, embedConcurrency), client: &http.Client{

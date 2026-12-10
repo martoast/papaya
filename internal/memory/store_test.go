@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -232,21 +233,25 @@ func TestConcurrentRemember(t *testing.T) {
 // The embedder connects only to private addresses, never follows a
 // redirect and refuses a bad answer.
 func TestEmbedderBounds(t *testing.T) {
-	if _, err := NewHTTPEmbedder("http://user:pw@127.0.0.1:1/v1/embeddings", ""); err == nil {
+	if _, err := NewHTTPEmbedder("http://user:pw@127.0.0.1:1/v1/embeddings", "", ""); err == nil {
 		t.Fatal("credentials in the URL accepted")
 	}
-	if _, err := NewHTTPEmbedder("file:///etc/passwd", ""); err == nil {
+	if _, err := NewHTTPEmbedder("file:///etc/passwd", "", ""); err == nil {
 		t.Fatal("a file URL accepted")
 	}
-	pub, _ := NewHTTPEmbedder("http://1.1.1.1:9/v1/embeddings", "")
-	if _, err := pub.Embed(context.Background(), []string{"secret"}); err == nil || !strings.Contains(err.Error(), "private address") {
+	pub, _ := NewHTTPEmbedder("http://1.1.1.1:9/v1/embeddings", "", "1.1.1.1")
+	if _, err := pub.Embed(context.Background(), []string{"secret"}); err == nil || !strings.Contains(err.Error(), "loopback or approved private") {
 		t.Fatalf("a public address was dialed: %v", err)
+	}
+	lan, _ := NewHTTPEmbedder("http://10.9.9.9:9/v1/embeddings", "", "")
+	if _, err := lan.Embed(context.Background(), []string{"secret"}); err == nil || !strings.Contains(err.Error(), "not approved") {
+		t.Fatalf("an unapproved private address was dialed: %v", err)
 	}
 	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "http://1.1.1.1/steal", http.StatusTemporaryRedirect)
 	}))
 	defer redirect.Close()
-	e, _ := NewHTTPEmbedder(redirect.URL, "")
+	e, _ := NewHTTPEmbedder(redirect.URL, "", "")
 	if _, err := e.Embed(context.Background(), []string{"x"}); err == nil {
 		t.Fatal("a redirect was followed")
 	}
@@ -254,7 +259,7 @@ func TestEmbedderBounds(t *testing.T) {
 		_, _ = w.Write([]byte(`{"data":[{"index":0,"embedding":[1,2]},{"index":0,"embedding":[1,2]}]}`))
 	}))
 	defer bad.Close()
-	e, _ = NewHTTPEmbedder(bad.URL, "")
+	e, _ = NewHTTPEmbedder(bad.URL, "", "")
 	if _, err := e.Embed(context.Background(), []string{"a", "b"}); err == nil {
 		t.Fatal("a repeated index was accepted")
 	}
@@ -262,7 +267,7 @@ func TestEmbedderBounds(t *testing.T) {
 		_, _ = w.Write([]byte(`{"data":[{"index":0,"embedding":[3,4]}]}`))
 	}))
 	defer good.Close()
-	e, _ = NewHTTPEmbedder(good.URL, "")
+	e, _ = NewHTTPEmbedder(good.URL, "", "")
 	v, err := e.Embed(context.Background(), []string{"a"})
 	if err != nil || len(v) != 1 || v[0][0] != 0.6 {
 		t.Fatalf("a good answer: %v %v", v, err)
@@ -276,7 +281,7 @@ func TestBackgroundEmbedding(t *testing.T) {
 	}))
 	defer srv.Close()
 	s := openTest(t)
-	e, _ := NewHTTPEmbedder(srv.URL, "")
+	e, _ := NewHTTPEmbedder(srv.URL, "", "")
 	s.SetEmbedder(e)
 	remember(t, s, "X", "thing", "one", "", "2026-12-01")
 	for range 200 {
@@ -291,3 +296,60 @@ func TestBackgroundEmbedding(t *testing.T) {
 }
 
 func waitABit() { time.Sleep(10 * time.Millisecond) }
+
+// Key order compares instants: times in other offsets, and a value seen
+// again later stays current over an older value written after it.
+func TestKeyOrderByInstant(t *testing.T) {
+	s := openTest(t)
+	// 23:00 at -08:00 is 07:00Z the next day: later than 05:00Z.
+	remember(t, s, "P", "project", "Status red.", "status", "2026-12-02T23:00:00-08:00")
+	r := remember(t, s, "P", "project", "Status green.", "status", "2026-12-03T05:00:00Z")
+	if !r.Historical {
+		t.Fatal("an earlier instant became current")
+	}
+	if got := live(t, s, "P", "status"); len(got) != 1 || got[0] != "Status red." {
+		t.Fatalf("offsets: live %v", got)
+	}
+	// A on day 1, A again on day 3, B backfilled on day 2: A stays.
+	remember(t, s, "Q", "project", "Owner Ana.", "owner", "2026-12-01")
+	remember(t, s, "Q", "project", "Owner Ana.", "owner", "2026-12-03")
+	if r := remember(t, s, "Q", "project", "Owner Bo.", "owner", "2026-12-02"); !r.Historical {
+		t.Fatal("a backfill overtook a value seen again later")
+	}
+	if got := live(t, s, "Q", "owner"); len(got) != 1 || got[0] != "Owner Ana." {
+		t.Fatalf("repeat: live %v", got)
+	}
+}
+
+// A typed write finds its entity however many other types share the name.
+func TestPickExactTypedBeyondCommonAlias(t *testing.T) {
+	s := openTest(t)
+	for i := range 25 {
+		remember(t, s, "Atlas", fmt.Sprintf("kind%02d", i), "one of many", "", "2026-12-01")
+	}
+	a := remember(t, s, "Atlas", "agent", "the agent", "", "2026-12-01")
+	b := remember(t, s, "Atlas", "agent", "the agent again", "", "2026-12-02")
+	if !a.Created || b.Created || a.Entity.Slug != b.Entity.Slug {
+		t.Fatalf("the typed match was missed: %+v %+v", a.Entity, b.Entity)
+	}
+}
+
+// A commit is served even when the caller's context ends before its
+// publication.
+func TestPublishSurvivesCancel(t *testing.T) {
+	s := openTest(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	s.testAfterCommit = cancel
+	if _, err := s.Remember(ctx, RememberOp{Name: "Late", Type: "project", Fact: Fact{Text: "kept", Date: "2026-12-01"}}); err != nil {
+		t.Fatal(err)
+	}
+	s.testAfterCommit = nil
+	if len(s.Resolve(context.Background(), "Late", 1)) != 1 {
+		t.Fatal("a committed entity is not served")
+	}
+	// A failed rebuild marks the cache stale; the next read rebuilds it.
+	s.stale.Store(true)
+	if len(s.Resolve(context.Background(), "Late", 1)) != 1 || s.stale.Load() {
+		t.Fatal("a stale cache was not rebuilt before a read")
+	}
+}

@@ -89,6 +89,9 @@ func (s *Store) LoadMarked(ctx context.Context, mark string, es []Entity, fs []L
 		if !ok {
 			return fmt.Errorf("memory: fact %s names unknown entity %q", f.ID, f.Entity)
 		}
+		if d, ok := canonDate(f.Date); ok {
+			f.Date = d
+		}
 		res, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO facts(id, entity_id, date, kind, attr, text, superseded_by, text_fold, source, origin) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			f.ID, id, f.Date, f.Kind, nullIf(f.Attr), f.Text, nullIf(f.Superseded), fold(f.Text), f.Source, f.Origin)
 		if err != nil {
@@ -136,7 +139,8 @@ func (s *Store) LoadMarked(ctx context.Context, mark string, es []Entity, fs []L
 		return err
 	}
 	s.embedSoon()
-	return s.loadNames(ctx)
+	s.publish(ctx)
+	return nil
 }
 
 // EmbedMissing adds vectors for facts that have none, batch by batch, and

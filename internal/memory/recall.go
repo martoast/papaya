@@ -98,6 +98,9 @@ func (s *Store) Recall(ctx context.Context, query string, k int, history bool) (
 	if k <= 0 {
 		k = 5
 	}
+	if err := s.fresh(ctx); err != nil {
+		return Recall{}, err
+	}
 	// The meaning arm starts at once, beside the keyword arm, and is
 	// waited for no longer than semanticWait.
 	type semResult struct {

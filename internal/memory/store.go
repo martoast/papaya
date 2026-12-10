@@ -32,6 +32,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -159,6 +160,11 @@ type Store struct {
 	embMu    sync.Mutex
 	embDirty bool
 	embBusy  bool
+
+	// stale: a commit's cache rebuild failed (publish).
+	stale atomic.Bool
+	// testAfterCommit runs between a commit and its publication (tests).
+	testAfterCommit func()
 }
 
 // Open opens (or creates) the store at path.
@@ -312,6 +318,37 @@ func (s *Store) loadNames(ctx context.Context) error {
 	return nil
 }
 
+// publish rebuilds the name cache after a commit (wmu held), whatever
+// becomes of the caller's context: what is committed is served. Should the
+// rebuild fail, the cache is marked stale and every read rebuilds it
+// before it answers (fresh).
+func (s *Store) publish(ctx context.Context) {
+	if h := s.testAfterCommit; h != nil {
+		h()
+	}
+	if err := s.loadNames(context.WithoutCancel(ctx)); err != nil {
+		s.stale.Store(true)
+	}
+}
+
+// fresh makes sure the name cache holds every commit: a stale one is
+// rebuilt first, or the read fails.
+func (s *Store) fresh(ctx context.Context) error {
+	if !s.stale.Load() {
+		return nil
+	}
+	s.wmu.Lock()
+	defer s.wmu.Unlock()
+	if !s.stale.Load() {
+		return nil
+	}
+	if err := s.loadNames(context.WithoutCancel(ctx)); err != nil {
+		return fmt.Errorf("memory: names: %w", err)
+	}
+	s.stale.Store(false)
+	return nil
+}
+
 // Entity is the entity with slug, if any.
 func (s *Store) Entity(slug string) (Entity, bool) {
 	s.mu.RLock()
@@ -367,7 +404,8 @@ func (s *Store) UpsertEntity(ctx context.Context, e Entity) (int64, error) {
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
-	return id, s.loadNames(ctx)
+	s.publish(ctx)
+	return id, nil
 }
 
 func upsertTx(ctx context.Context, tx *sql.Tx, e Entity) (int64, error) {
@@ -467,13 +505,19 @@ func refreshSummary(ctx context.Context, tx *sql.Tx, id int64) error {
 	return err
 }
 
-// validDate reports whether d is YYYY-MM-DD or an RFC 3339 time.
-func validDate(d string) bool {
-	if _, err := time.Parse("2006-01-02", d); err == nil {
-		return true
+// canonDate is d in the one form facts are ordered by: a day as
+// YYYY-MM-DD (day precision: the start of that day, UTC), a time as UTC
+// YYYY-MM-DDTHH:MM:SSZ (second precision), so comparing the strings
+// compares the instants ("2026-12-02" sorts before any time that day).
+func canonDate(d string) (string, bool) {
+	d = strings.TrimSpace(d)
+	if t, err := time.Parse("2006-01-02", d); err == nil {
+		return t.Format("2006-01-02"), true
 	}
-	_, err := time.Parse(time.RFC3339, d)
-	return err == nil
+	if t, err := time.Parse(time.RFC3339, d); err == nil {
+		return t.UTC().Format("2006-01-02T15:04:05Z"), true
+	}
+	return "", false
 }
 
 // checkFact validates a fact before any write.
@@ -483,8 +527,8 @@ func checkFact(f Fact) error {
 		return errors.New("memory: a fact needs text")
 	case runesOver(f.Text, MaxFactRunes):
 		return fmt.Errorf("memory: a fact is at most %d characters", MaxFactRunes)
-	case !validDate(f.Date):
-		return fmt.Errorf("memory: date %q is not YYYY-MM-DD", f.Date)
+	case !func() bool { _, ok := canonDate(f.Date); return ok }():
+		return fmt.Errorf("memory: date %q is not YYYY-MM-DD (or an RFC 3339 time)", f.Date)
 	case runesOver(f.Source, MaxSourceRunes):
 		return fmt.Errorf("memory: a source is at most %d characters", MaxSourceRunes)
 	case runesOver(f.Attr, MaxRelRunes) || runesOver(f.Kind, MaxRelRunes):
@@ -518,7 +562,8 @@ func (s *Store) WriteFact(ctx context.Context, slug string, f Fact) (string, boo
 		return "", false, err
 	}
 	s.afterWrite(ctx, w)
-	return w.id, w.wrote, s.loadNames(ctx)
+	s.publish(ctx)
+	return w.id, w.wrote, nil
 }
 
 // written is what writeFactTx did.
@@ -535,10 +580,20 @@ type written struct {
 // older than the live one is kept as already replaced by it.
 func writeFactTx(ctx context.Context, tx *sql.Tx, ent int64, f Fact) (written, error) {
 	f.Text = strings.TrimSpace(f.Text)
+	if d, ok := canonDate(f.Date); ok {
+		f.Date = d
+	}
 	tf := fold(f.Text)
-	var dup string
-	if err := tx.QueryRowContext(ctx, `SELECT id FROM facts WHERE entity_id = ? AND text_fold = ? AND superseded_by IS NULL AND attr IS ?`,
-		ent, tf, nullIf(f.Attr)).Scan(&dup); err == nil {
+	var dup, dupDate string
+	if err := tx.QueryRowContext(ctx, `SELECT id, date FROM facts WHERE entity_id = ? AND text_fold = ? AND superseded_by IS NULL AND attr IS ?`,
+		ent, tf, nullIf(f.Attr)).Scan(&dup, &dupDate); err == nil {
+		// Seen again: a later observation moves the live fact's date
+		// forward, so an older value written after it stays older.
+		if f.Date > dupDate {
+			if _, err := tx.ExecContext(ctx, `UPDATE facts SET date = ? WHERE id = ?`, f.Date, dup); err != nil {
+				return written{}, err
+			}
+		}
 		return written{id: dup}, nil
 	}
 	var n int
@@ -680,11 +735,18 @@ type RememberResult struct {
 // the one entity with that exact name or alias (of that kind, when kind is
 // given); 0 when none; an AmbiguousError when more than one.
 func pickExact(ctx context.Context, tx *sql.Tx, name, kind string) (Entity, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT e.id, e.slug, e.type, e.name, e.aliases FROM names n JOIN entities e ON e.id = n.entity_id WHERE n.name_fold = ? LIMIT 20`, fold(name))
+	k := fold(kind)
+	if k == "thing" {
+		k = ""
+	}
+	// Filtered by type before the limit: two matches are enough to know a
+	// name is ambiguous.
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT e.id, e.slug, e.type, e.name, e.aliases FROM names n JOIN entities e ON e.id = n.entity_id
+		WHERE n.name_fold = ? AND (? = '' OR e.type = ?) ORDER BY e.id LIMIT 2`, fold(name), k, k)
 	if err != nil {
 		return Entity{}, err
 	}
-	var all []Entity
+	var cands []Entity
 	for rows.Next() {
 		var e Entity
 		var al string
@@ -693,18 +755,9 @@ func pickExact(ctx context.Context, tx *sql.Tx, name, kind string) (Entity, erro
 			return Entity{}, err
 		}
 		_ = json.Unmarshal([]byte(al), &e.Aliases)
-		all = append(all, e)
+		cands = append(cands, e)
 	}
 	rows.Close()
-	cands := all
-	if k := fold(kind); k != "" && k != "thing" {
-		cands = nil
-		for _, e := range all {
-			if fold(e.Type) == k {
-				cands = append(cands, e)
-			}
-		}
-	}
 	switch len(cands) {
 	case 0:
 		return Entity{}, nil
@@ -727,10 +780,19 @@ func entityTx(ctx context.Context, tx *sql.Tx, name, kind string, aliases []stri
 	}
 	created := e.ID == 0
 	if created {
-		if kind == "" {
+		// Types are kept folded, so a type filter matches exactly.
+		if kind = fold(kind); kind == "" {
 			kind = "thing"
 		}
 		e = Entity{Slug: SlugFor(kind, name), Type: kind, Name: strings.TrimSpace(name)}
+		// A slug already taken (a renamed entity) is never overwritten.
+		var taken int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM entities WHERE slug = ?`, e.Slug).Scan(&taken); err != nil {
+			return Entity{}, false, err
+		}
+		if taken > 0 {
+			return Entity{}, false, fmt.Errorf("memory: %q collides with an entity renamed since; name that one exactly", name)
+		}
 	} else if !strings.EqualFold(strings.TrimSpace(e.Name), strings.TrimSpace(name)) {
 		aliases = append([]string{name}, aliases...)
 	}
@@ -793,10 +855,11 @@ func (s *Store) Remember(ctx context.Context, op RememberOp) (RememberResult, er
 		return RememberResult{}, err
 	}
 	s.afterWrite(ctx, w)
-	if err := s.loadNames(ctx); err != nil {
-		return RememberResult{}, err
-	}
+	s.publish(ctx)
 	got, _ := s.Entity(e.Slug)
+	if got.ID == 0 {
+		got = e
+	}
 	return RememberResult{Entity: got, FactID: w.id, Wrote: w.wrote, Historical: w.historical, Replaced: len(w.replaced), Created: created}, nil
 }
 
@@ -804,6 +867,9 @@ func (s *Store) Remember(ctx context.Context, op RememberOp) (RememberResult, er
 // name or alias (accent-exact first), then close spellings (trigrams scored
 // by similarity).
 func (s *Store) Resolve(ctx context.Context, name string, k int) []Entity {
+	if s.fresh(ctx) != nil {
+		return nil
+	}
 	nf := strings.TrimSpace(fold(name))
 	s.mu.RLock()
 	var out []int64
