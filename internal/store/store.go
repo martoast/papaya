@@ -74,6 +74,7 @@ type ThreadPatch struct {
 	SwitchModel      *string
 	SwitchEffort     *string
 	Background       *string // agent.BackgroundList
+	Goal             *string // agent.GoalJSON
 	Status           *string
 	ActiveRunID      *string // pointer to "" clears the column
 	PendingRequestID *string

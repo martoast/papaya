@@ -141,3 +141,37 @@ func TestWatcherStalledShortOfAGoal(t *testing.T) {
 		t.Fatalf("reported twice: %v", got)
 	}
 }
+
+// An agent with a goal that says it is finished is reported for checking;
+// one that runs past its budget is reported once.
+func TestWatcherClaimsAndBudget(t *testing.T) {
+	var w watcher
+	t0 := time.UnixMilli(1_800_000_000_000)
+	at := func(m int) time.Time { return t0.Add(time.Duration(m) * time.Minute) }
+	ch := conductor.Chat{ID: "c", Name: "Colibri", State: "working", Seq: 1, Goal: "suite 100%", GoalDone: "58/58 pass",
+		GoalSetAt: t0.UnixMilli(), GoalBudgetMin: 30}
+	w.observe(conductor.Snapshot{Chats: []conductor.Chat{ch}}, at(0))
+	ch.State, ch.Seq = "idle", 2
+	w.observe(conductor.Snapshot{Chats: []conductor.Chat{ch}}, at(1))
+	var got []string
+	for _, c := range w.endings([]conductor.Chat{ch}, at(4)) {
+		if sg, ok := w.ending(c, "All 58 tasks passed in one run. Results synced.", true, at(4)); ok {
+			got = append(got, sg.Kind+"|"+sg.GoalDone)
+		}
+	}
+	if len(got) != 1 || got[0] != "claims|58/58 pass" {
+		t.Fatalf("claims: %v", got)
+	}
+	sigs := w.observe(conductor.Snapshot{Chats: []conductor.Chat{ch}}, at(31))
+	if len(sigs) != 1 || sigs[0].Kind != sigBudget {
+		t.Fatalf("budget: %+v", sigs)
+	}
+	if sigs := w.observe(conductor.Snapshot{Chats: []conductor.Chat{ch}}, at(45)); len(sigs) != 0 {
+		t.Fatalf("budget twice: %+v", sigs)
+	}
+	for _, s := range []string{"Task 124 passed. Tier G is 4 of 4 so far.", "Running the next batch now."} {
+		if doneRE.MatchString(s) {
+			t.Errorf("not a claim: %q", s)
+		}
+	}
+}

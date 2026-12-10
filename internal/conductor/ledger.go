@@ -21,9 +21,6 @@ type Ledger struct {
 	// Aliases map a spoken or short name to an agent's exact name
 	// ("henry two" -> "Henry2").
 	Aliases map[string]string `json:"aliases"`
-	// Goals map an agent's exact name to what it is working toward; the
-	// overview shows it, and the watcher's reviews check progress against it.
-	Goals map[string]string `json:"goals"`
 	// Agents map an agent's exact name to what the Conductor learned about
 	// it: what it is for, its habits, who depends on it.
 	Agents map[string]string `json:"agents"`
@@ -54,9 +51,6 @@ func (l Ledger) norm() Ledger {
 	if l.Aliases == nil {
 		l.Aliases = map[string]string{}
 	}
-	if l.Goals == nil {
-		l.Goals = map[string]string{}
-	}
 	if l.Agents == nil {
 		l.Agents = map[string]string{}
 	}
@@ -68,7 +62,6 @@ func (l Ledger) norm() Ledger {
 const (
 	maxEntryRunes = 1000
 	maxAliasRunes = 100
-	maxGoalRunes  = 300
 )
 
 // Encode checks l and returns what is stored: entries trimmed, empty ones
@@ -122,9 +115,6 @@ func (l Ledger) Encode() (string, error) {
 			out[k] = v
 		}
 		return out, nil
-	}
-	if l.Goals, err = named("goals", l.Goals, maxGoalRunes); err != nil {
-		return "", err
 	}
 	if l.Agents, err = named("agent notes", l.Agents, maxEntryRunes); err != nil {
 		return "", err
@@ -180,7 +170,6 @@ func (l Ledger) Text() string {
 			fmt.Fprintf(&sb, "  - %s: %s\n", k, m[k])
 		}
 	}
-	byName("Goals", l.Goals)
 	byName("What you know about each agent", l.Agents)
 	return strings.TrimRight(sb.String(), "\n")
 }

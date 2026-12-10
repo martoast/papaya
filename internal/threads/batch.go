@@ -1370,6 +1370,7 @@ func diffPatch(old, cur agent.Thread) *store.ThreadPatch {
 	str(&p.SwitchModel, old.SwitchModel, cur.SwitchModel)
 	str(&p.SwitchEffort, old.SwitchEffort, cur.SwitchEffort)
 	str(&p.Background, string(old.Background), string(cur.Background))
+	str(&p.Goal, string(old.Goal), string(cur.Goal))
 	str(&p.Status, string(old.Status), string(cur.Status))
 	str(&p.ActiveRunID, old.ActiveRunID, cur.ActiveRunID)
 	str(&p.PendingRequestID, old.PendingRequestID, cur.PendingRequestID)

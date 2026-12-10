@@ -82,9 +82,40 @@ func quoteAll(xs []string) string {
 	return strings.Join(out, ", ")
 }
 
-// SetGoal is the Conductor's set_goal.
-func (b peerBackend) SetGoal(ctx context.Context, me agent.Thread, name, goal string) (string, error) {
-	return b.editNamed(ctx, me, name, goal, func(l *conductor.Ledger) map[string]string { return l.Goals }, "goal")
+// SetGoal is the Conductor's set_goal: it changes the chat's own goal
+// (agent.Goal, through thread.set), which the person sees on the chat.
+func (b peerBackend) SetGoal(ctx context.Context, me agent.Thread, name string, e agent.GoalEdit) (string, error) {
+	if !me.Conductor {
+		return "", errNotConductor
+	}
+	sc, err := b.ownerScope(me)
+	if err != nil {
+		return "", err
+	}
+	tg, err := b.resolve(ctx, sc, "chat:"+strings.TrimPrefix(strings.TrimSpace(name), "chat:"))
+	if err != nil {
+		return "", err
+	}
+	if tg.chat == nil {
+		return "", errors.New("goals are for chats, not terminal tabs")
+	}
+	t := *tg.chat
+	if t.ID == me.ID {
+		return "", errors.New("that is your own chat")
+	}
+	ack := b.s.chat.opts.Manager.Do(ctx, agentCaller(me, sc, agent.ModeAuto), agent.ClientCommand{
+		Type: agent.CmdThreadSet, ClientID: clientID(), ThreadID: t.ID, Goal: &e,
+	})
+	if !ack.OK {
+		return "", errors.New(cmpOr(ack.Error, "the goal was not changed"))
+	}
+	switch {
+	case e.Clear:
+		return "goal of " + peers.ThreadName(t) + " cleared", nil
+	case e.State != nil && *e.State == agent.GoalMet:
+		return peers.ThreadName(t) + "'s goal marked met", nil
+	}
+	return "goal of " + peers.ThreadName(t) + " kept; it shows on the chat", nil
 }
 
 // NoteAgent is the Conductor's note_agent.
@@ -140,15 +171,12 @@ func (b peerBackend) editNamed(ctx context.Context, me agent.Thread, name, value
 	return what + " for " + exact + " kept", nil
 }
 
-// keepNamed carries the goals and agent notes of old into l when the
-// Conductor's ledger_set left them out (they have tools of their own).
+// keepNamed carries the agent notes of old into l when the Conductor's
+// ledger_set left them out (they have a tool of their own).
 func keepNamed(raw json.RawMessage, l *conductor.Ledger, old conductor.Ledger) {
 	var keys map[string]json.RawMessage
 	if json.Unmarshal(raw, &keys) != nil {
 		return
-	}
-	if _, ok := keys["goals"]; !ok {
-		l.Goals = old.Goals
 	}
 	if _, ok := keys["agents"]; !ok {
 		l.Agents = old.Agents

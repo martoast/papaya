@@ -51,8 +51,16 @@ type Chat struct {
 	Background int
 	// Offline: the chat's machine does not answer.
 	Offline bool
-	// Goal is what the Conductor set this chat to work toward (its ledger).
-	Goal string
+	// Goal is what the chat works toward while that goal is active (its
+	// goal, agent.Goal); GoalState is its state whatever it is, GoalDone how
+	// to tell it is met, GoalSetAt when it began (ms) and GoalBudgetMin the
+	// minutes it may take (0: no budget).
+	Goal          string
+	GoalText      string
+	GoalState     string
+	GoalDone      string
+	GoalSetAt     int64
+	GoalBudgetMin int
 	// Seq is the chat's last event number: it moves whenever anything new
 	// happens in the chat (the watcher's "nothing new for a while").
 	Seq int64
@@ -273,8 +281,15 @@ func (b *Board) chatLine(c Chat) string {
 	if c.Offline {
 		line += "; its machine is OFFLINE"
 	}
-	if g := clip(c.Goal, 100); g != "" {
-		line += "; goal: " + g
+	if g := clip(c.GoalText, 100); g != "" {
+		line += "; goal"
+		if c.GoalState != "" && c.GoalState != "active" {
+			line += " (" + c.GoalState + ")"
+		}
+		line += ": " + g
+		if d := clip(c.GoalDone, 100); d != "" {
+			line += "; done when: " + d
+		}
 	}
 	return line
 }

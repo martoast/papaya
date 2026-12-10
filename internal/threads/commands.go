@@ -697,6 +697,12 @@ func (a *actor) decideInterrupt(c cmdMsg, b *batch) agent.Ack {
 		return nack(cmd, CodeInvalid, err.Error())
 	}
 	b.t.Status = agent.ThreadStopping
+	if g := b.t.Goal.Decode(); g != nil && g.State == agent.GoalActive && c.caller.AgentOf == "" {
+		// The person stopped it: nobody drives it on toward its goal until
+		// they resume it (Alex, 2026-12-09).
+		g.State, g.PausedAt, g.Note = agent.GoalPaused, b.now, "paused when you stopped it"
+		b.t.Goal = agent.EncodeGoal(g)
+	}
 	b.audit = append(b.audit, auditOf(c.caller, a.thread, b.now, cmd.Type, active))
 	return agent.Ack{OK: true, RunID: active, ItemID: it.ID}
 }
@@ -844,6 +850,9 @@ func (a *actor) decideSet(c cmdMsg, b *batch) agent.Ack {
 			}
 		}
 		b.t.Name = *cmd.Name
+	}
+	if cmd.Goal != nil {
+		b.t.Goal = applyGoal(b.t.Goal, *cmd.Goal, c.caller, b.now)
 	}
 	if cmd.Pinned != nil {
 		switch {
@@ -1004,4 +1013,56 @@ func (a *actor) publishStreams(streams []agent.StreamUpdate) {
 			}
 		}
 	}
+}
+
+// applyGoal is the goal after edit e by caller at now (agent.GoalEdit).
+func applyGoal(cur agent.GoalJSON, e agent.GoalEdit, caller agent.Caller, now int64) agent.GoalJSON {
+	if e.Clear {
+		return ""
+	}
+	by := "you"
+	if caller.AgentOf != "" {
+		by = "Conductor"
+	}
+	g := cur.Decode()
+	if e.Text != nil {
+		// New words: a new goal, from now.
+		g = &agent.Goal{Text: strings.TrimSpace(*e.Text), State: agent.GoalActive, SetAt: now, SetBy: by}
+		if old := cur.Decode(); old != nil && e.Done == nil {
+			g.Done = old.Done
+		}
+		if old := cur.Decode(); old != nil && e.BudgetMin == nil {
+			g.BudgetMin = old.BudgetMin
+		}
+	}
+	if g == nil {
+		return cur // nothing to change: no goal, and none given
+	}
+	if e.Done != nil {
+		g.Done = strings.TrimSpace(*e.Done)
+	}
+	if e.BudgetMin != nil {
+		g.BudgetMin = *e.BudgetMin
+	}
+	if e.State != nil && *e.State != g.State {
+		switch *e.State {
+		case agent.GoalPaused:
+			g.PausedAt = now
+		case agent.GoalActive:
+			if g.State == agent.GoalPaused && g.PausedAt > 0 {
+				g.SetAt += now - g.PausedAt // the budget does not run while paused
+			}
+			g.PausedAt, g.MetAt = 0, 0
+		case agent.GoalMet:
+			g.MetAt = now
+		}
+		g.State = *e.State
+		if e.Note == nil {
+			g.Note = ""
+		}
+	}
+	if e.Note != nil {
+		g.Note = strings.TrimSpace(*e.Note)
+	}
+	return agent.EncodeGoal(g)
 }

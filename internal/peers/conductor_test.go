@@ -36,8 +36,11 @@ func (f *fakeConductor) AnswerQuestion(_ context.Context, _ agent.Thread, name s
 	return "answered " + name, nil
 }
 
-func (f *fakeConductor) SetGoal(_ context.Context, _ agent.Thread, name, goal string) (string, error) {
-	return "goal " + name + ": " + goal, nil
+func (f *fakeConductor) SetGoal(_ context.Context, _ agent.Thread, name string, e agent.GoalEdit) (string, error) {
+	if e.Text != nil {
+		return "goal " + name + ": " + *e.Text, nil
+	}
+	return "goal " + name, nil
 }
 
 func (f *fakeConductor) NoteAgent(_ context.Context, _ agent.Thread, name, note string) (string, error) {

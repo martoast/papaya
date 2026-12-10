@@ -727,6 +727,7 @@ var handoffColumns = []struct{ table, column, ddl string }{
 	{"threads", "conductor", "INTEGER NOT NULL DEFAULT 0"},
 	{"threads", "config_dir", "TEXT NOT NULL DEFAULT ''"},
 	{"threads", "background", "TEXT NOT NULL DEFAULT ''"},
+	{"threads", "goal", "TEXT NOT NULL DEFAULT ''"},
 }
 
 // conductorSchema: at most one live Conductor per person, and the
@@ -1004,7 +1005,7 @@ func (s *SQLite) CreateThread(ctx context.Context, t agent.Thread) error {
 			pinned_at, settled_at, archived_at, created_at, updated_at,
 			machine_name, runner_proc, active_run_started_at, last_run_status, last_run_ended_at,
 			attention_kind, attention_text, deleting_at,
-			natives, switch_agent, switch_account, switch_model, switch_effort, conductor, config_dir, background
+			natives, switch_agent, switch_account, switch_model, switch_effort, conductor, config_dir, background, goal
 		) VALUES (
 			?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?, ?, ?, ?, ?,
@@ -1015,7 +1016,7 @@ func (s *SQLite) CreateThread(ctx context.Context, t agent.Thread) error {
 			?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?,
-			?, ?, ?, ?, ?, ?
+			?, ?, ?, ?, ?, ?, ?
 		)`,
 		t.ID, t.Owner, t.Name, t.Title, t.Machine, t.SSHUser, t.Cwd, t.WorktreePath, t.Branch,
 		t.Agent, t.Account, t.Model, t.Effort, t.PermMode, t.Access,
@@ -1027,7 +1028,7 @@ func (s *SQLite) CreateThread(ctx context.Context, t agent.Thread) error {
 		t.MachineName, t.RunnerProc, t.ActiveRunStartedAt, string(t.LastRunStatus), t.LastRunEndedAt,
 		t.Attention.Kind, t.Attention.Text, t.DeletingAt,
 		string(t.Natives), t.SwitchAgent, t.SwitchAccount, t.SwitchModel, t.SwitchEffort, boolToInt(t.Conductor), t.ConfigDir,
-		string(t.Background),
+		string(t.Background), string(t.Goal),
 	)
 	if isConstraintErr(err) {
 		return ErrConflict
@@ -1048,7 +1049,7 @@ const threadCols = `
 	pinned_at, settled_at, archived_at, created_at, updated_at,
 	machine_name, runner_proc, active_run_started_at, last_run_status, last_run_ended_at,
 	attention_kind, attention_text, deleting_at,
-	natives, switch_agent, switch_account, switch_model, switch_effort, conductor, config_dir, background`
+	natives, switch_agent, switch_account, switch_model, switch_effort, conductor, config_dir, background, goal`
 
 type rowScanner interface {
 	Scan(dest ...any) error
@@ -1057,7 +1058,7 @@ type rowScanner interface {
 func scanThread(r rowScanner) (agent.Thread, error) {
 	var t agent.Thread
 	var nativeOpened, offline, conductor int
-	var status, lastRunStatus, natives, background string
+	var status, lastRunStatus, natives, background, goal string
 	err := r.Scan(
 		&t.ID, &t.Owner, &t.Name, &t.Title, &t.Machine, &t.SSHUser, &t.Cwd, &t.WorktreePath, &t.Branch,
 		&t.Agent, &t.Account, &t.Model, &t.Effort, &t.PermMode, &t.Access,
@@ -1069,13 +1070,14 @@ func scanThread(r rowScanner) (agent.Thread, error) {
 		&t.MachineName, &t.RunnerProc, &t.ActiveRunStartedAt, &lastRunStatus, &t.LastRunEndedAt,
 		&t.Attention.Kind, &t.Attention.Text, &t.DeletingAt,
 		&natives, &t.SwitchAgent, &t.SwitchAccount, &t.SwitchModel, &t.SwitchEffort, &conductor, &t.ConfigDir,
-		&background,
+		&background, &goal,
 	)
 	if err != nil {
 		return agent.Thread{}, err
 	}
 	t.Natives = agent.NativeList(natives)
 	t.Background = agent.BackgroundList(background)
+	t.Goal = agent.GoalJSON(goal)
 	t.LastRunStatus = agent.RunStatus(lastRunStatus)
 	t.NativeOpened = nativeOpened != 0
 	t.Offline = offline != 0
@@ -1697,7 +1699,7 @@ func (s *SQLite) CommitBatch(ctx context.Context, threadID string, b Batch) ([]a
 				attention_kind = ?, attention_text = ?, deleting_at = ?,
 				agent = ?, account = ?, natives = ?,
 				switch_agent = ?, switch_account = ?, switch_model = ?, switch_effort = ?,
-				background = ?
+				background = ?, goal = ?
 			WHERE id = ?`,
 			th.Name, th.Title, th.Model, th.Effort, th.PermMode,
 			th.NativeSessionID, boolToInt(th.NativeOpened), string(th.Status), th.Phase,
@@ -1712,7 +1714,7 @@ func (s *SQLite) CommitBatch(ctx context.Context, threadID string, b Batch) ([]a
 			th.Attention.Kind, th.Attention.Text, th.DeletingAt,
 			th.Agent, th.Account, string(th.Natives),
 			th.SwitchAgent, th.SwitchAccount, th.SwitchModel, th.SwitchEffort,
-			string(th.Background), th.ID,
+			string(th.Background), string(th.Goal), th.ID,
 		)
 		if isConstraintErr(err) {
 			return nil, ErrConflict
@@ -1794,6 +1796,9 @@ func applyThreadPatch(t *agent.Thread, p ThreadPatch) {
 	}
 	if p.SwitchModel != nil {
 		t.SwitchModel = *p.SwitchModel
+	}
+	if p.Goal != nil {
+		t.Goal = agent.GoalJSON(*p.Goal)
 	}
 	if p.Background != nil {
 		t.Background = agent.BackgroundList(*p.Background)

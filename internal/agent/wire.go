@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
+	"unicode/utf8"
 )
 
 // The browser socket (/ws/chat). docs/chat/02-protocols.md section 2.3 as
@@ -86,6 +88,9 @@ type ClientCommand struct {
 	Title    *string `json:"title,omitempty"`
 	Name     *string `json:"name,omitempty"`
 	Pinned   *bool   `json:"pinned,omitempty"`
+	// Goal changes the chat's goal (thread.set): a new text starts a new
+	// goal; State alone pauses, resumes or marks it met; Clear removes it.
+	Goal *GoalEdit `json:"goal,omitempty"`
 
 	// queue.edit
 	RunID   string `json:"runId,omitempty"`
@@ -243,8 +248,13 @@ func (c ClientCommand) Validate() error {
 			return err
 		}
 		if c.Model == nil && c.Effort == nil && c.PermMode == nil && c.Title == nil && c.Name == nil && c.Pinned == nil &&
-			c.Agent == nil && c.Account == nil {
+			c.Agent == nil && c.Account == nil && c.Goal == nil {
 			return invalid("thread.set changes nothing")
+		}
+		if c.Goal != nil {
+			if err := c.Goal.validate(); err != nil {
+				return err
+			}
 		}
 		if c.PermMode != nil {
 			switch *c.PermMode {
@@ -625,4 +635,52 @@ type CommandStatusFrame struct {
 	State    string `json:"state"`           // StatusFound | StatusNone | StatusError
 	Ack      *Ack   `json:"ack,omitempty"`   // set exactly when State is StatusFound
 	Error    string `json:"error,omitempty"` // set when State is StatusError
+}
+
+// GoalEdit is a change to a chat's goal (ClientCommand.Goal).
+type GoalEdit struct {
+	Text      *string `json:"text,omitempty"`
+	Done      *string `json:"done,omitempty"`
+	BudgetMin *int    `json:"budgetMin,omitempty"`
+	State     *string `json:"state,omitempty"`
+	Note      *string `json:"note,omitempty"`
+	Clear     bool    `json:"clear,omitempty"`
+}
+
+func (e GoalEdit) validate() error {
+	if e.Clear {
+		if e.Text != nil || e.Done != nil || e.BudgetMin != nil || e.State != nil || e.Note != nil {
+			return invalid("a goal is cleared alone")
+		}
+		return nil
+	}
+	if e.Text == nil && e.Done == nil && e.BudgetMin == nil && e.State == nil && e.Note == nil {
+		return invalid("the goal change changes nothing")
+	}
+	runes := func(s *string) int {
+		if s == nil {
+			return 0
+		}
+		return utf8.RuneCountInString(*s)
+	}
+	switch {
+	case e.Text != nil && strings.TrimSpace(*e.Text) == "":
+		return invalid("a goal needs words; clear it to remove it")
+	case runes(e.Text) > MaxGoalText:
+		return invalid("the goal is over %d characters", MaxGoalText)
+	case runes(e.Done) > MaxGoalDone:
+		return invalid("the done criteria are over %d characters", MaxGoalDone)
+	case runes(e.Note) > MaxGoalNote:
+		return invalid("the note is over %d characters", MaxGoalNote)
+	case e.BudgetMin != nil && (*e.BudgetMin < 0 || *e.BudgetMin > MaxGoalMin):
+		return invalid("the budget is 0 to %d minutes", MaxGoalMin)
+	}
+	if e.State != nil {
+		switch *e.State {
+		case GoalActive, GoalPaused, GoalMet:
+		default:
+			return invalid("unknown goal state %q", *e.State)
+		}
+	}
+	return nil
 }

@@ -104,27 +104,76 @@ func TestConductorAnswersSetsGoalsAndKeepsNotes(t *testing.T) {
 		return th.PendingRequestID == ""
 	}, 5*time.Second, 10*time.Millisecond)
 
-	text, isErr = f.mcp(cond, "set_goal", map[string]any{"name": "builder", "goal": "all tests green on main"})
+	text, isErr = f.mcp(cond, "set_goal", map[string]any{"name": "builder", "goal": "all tests green on main", "done": "go test ./... passes", "budgetMinutes": 120})
 	require.False(t, isErr, text)
+	th, _ := f.mem.GetThread(context.Background(), builder.ID)
+	g := th.Goal.Decode()
+	require.NotNil(t, g, "the goal is on the chat")
+	require.Equal(t, "all tests green on main", g.Text)
+	require.Equal(t, "go test ./... passes", g.Done)
+	require.Equal(t, 120, g.BudgetMin)
+	require.Equal(t, agent.GoalActive, g.State)
+	require.Equal(t, "Conductor", g.SetBy)
 	text, isErr = f.mcp(cond, "note_agent", map[string]any{"name": "builder", "note": "waits for go-aheads; nudge it"})
 	require.False(t, isErr, text)
 	text, isErr = f.mcp(cond, "overview", map[string]any{})
 	require.False(t, isErr, text)
-	require.Contains(t, text, "goal: all tests green on main")
+	require.Contains(t, text, "goal: all tests green on main; done when: go test ./... passes")
 
 	text, isErr = f.mcp(cond, "ledger_set", map[string]any{"intents": []string{"x"}, "standing": []string{"straight to main"}, "aliases": map[string]string{}})
 	require.False(t, isErr, text)
 	text, isErr = f.mcp(cond, "ledger_get", map[string]any{})
 	require.False(t, isErr, text)
-	require.Contains(t, text, "all tests green on main", "ledger_set kept the goals")
-	require.Contains(t, text, "waits for go-aheads", "and the agent notes")
+	require.Contains(t, text, "waits for go-aheads", "ledger_set kept the agent notes")
+
+	// Met, with the evidence; then cleared.
+	text, isErr = f.mcp(cond, "set_goal", map[string]any{"name": "builder", "state": "met", "note": "412 tests pass (run 19:02)"})
+	require.False(t, isErr, text)
+	th, _ = f.mem.GetThread(context.Background(), builder.ID)
+	g = th.Goal.Decode()
+	require.Equal(t, agent.GoalMet, g.State)
+	require.Equal(t, "412 tests pass (run 19:02)", g.Note)
+	require.NotZero(t, g.MetAt)
 
 	_, isErr = f.mcp(cond, "set_goal", map[string]any{"name": "nobody", "goal": "x"})
 	require.True(t, isErr, "a goal for an agent that does not exist")
 	text, isErr = f.mcp(cond, "set_goal", map[string]any{"name": "builder", "goal": ""})
 	require.False(t, isErr, text)
-	text, _ = f.mcp(cond, "ledger_get", map[string]any{})
-	require.NotContains(t, text, "all tests green on main", "cleared")
+	th, _ = f.mem.GetThread(context.Background(), builder.ID)
+	require.Nil(t, th.Goal.Decode(), "cleared")
+}
+
+// The person sets a goal from the page; pressing Stop pauses it; resuming
+// moves its start on by the paused time.
+func TestGoalFromThePageAndStopPausesIt(t *testing.T) {
+	f := newChatFix(t, fixOpts{script: askingAgent(), anyDevice: true, extra: func(o *httpapi.ChatOptions) { o.WatchEvery = -1 }})
+	th := f.createThread(rootPhone, "", map[string]string{"machine": "box", "name": "builder", "cwd": "/work/builder"})
+	w := f.dial(rootPhone, dialOpts{})
+	ack := w.do(map[string]any{"type": agent.CmdThreadSet, "threadId": th.ID, "goal": map[string]any{"text": "ship the page", "done": "live on main", "budgetMin": 60}})
+	require.Truef(t, ack.OK, "%s", ack.raw)
+	ack = w.do(map[string]any{"type": agent.CmdThreadSet, "threadId": th.ID, "goal": map[string]any{"text": ""}})
+	require.False(t, ack.OK, "an empty goal text is refused (clear removes it)")
+	w.pendingRequest(th.ID) // a turn is running
+	ack = w.do(map[string]any{"type": agent.CmdRunInterrupt, "threadId": th.ID})
+	require.Truef(t, ack.OK, "%s", ack.raw)
+	x, _ := f.mem.GetThread(context.Background(), th.ID)
+	g := x.Goal.Decode()
+	require.NotNil(t, g)
+	require.Equal(t, agent.GoalPaused, g.State)
+	require.Equal(t, "you", g.SetBy)
+	require.Contains(t, g.Note, "stopped")
+	setAt := g.SetAt
+	f.clock.advance(10 * time.Minute)
+	ack = w.do(map[string]any{"type": agent.CmdThreadSet, "threadId": th.ID, "goal": map[string]any{"state": "active"}})
+	require.Truef(t, ack.OK, "%s", ack.raw)
+	x, _ = f.mem.GetThread(context.Background(), th.ID)
+	g = x.Goal.Decode()
+	require.Equal(t, agent.GoalActive, g.State)
+	require.Equal(t, setAt+(10*time.Minute).Milliseconds(), g.SetAt, "the budget did not run while paused")
+	ack = w.do(map[string]any{"type": agent.CmdThreadSet, "threadId": th.ID, "goal": map[string]any{"clear": true}})
+	require.Truef(t, ack.OK, "%s", ack.raw)
+	x, _ = f.mem.GetThread(context.Background(), th.ID)
+	require.Nil(t, x.Goal.Decode())
 }
 
 // A turn that ends on a question asked in plain text wakes the Conductor

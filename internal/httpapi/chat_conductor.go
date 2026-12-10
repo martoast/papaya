@@ -79,12 +79,17 @@ func (c *Chat) conductorSnapshot(ctx context.Context, owner string) (conductor.S
 		return conductor.Snapshot{}, err
 	}
 	var snap conductor.Snapshot
-	l, _ := c.ledger(ctx, owner)
 	for _, t := range cs {
 		ch := conductor.Chat{
 			ID: t.ID, Name: peers.ThreadName(t), Machine: t.MachineName, Provider: t.Agent, Model: t.Model,
 			State: chatState(t), Since: t.ActiveRunStartedAt, Title: t.Title, LastAnswer: t.LastLine, Self: t.Conductor, Seq: t.LastSeq,
-			Background: t.Background.Count(), Offline: t.Offline, Goal: l.Goals[peers.ThreadName(t)],
+			Background: t.Background.Count(), Offline: t.Offline,
+		}
+		if g := t.Goal.Decode(); g != nil {
+			ch.GoalText, ch.GoalState, ch.GoalDone, ch.GoalSetAt, ch.GoalBudgetMin = g.Text, g.State, g.Done, g.SetAt, g.BudgetMin
+			if g.State == agent.GoalActive {
+				ch.Goal = g.Text
+			}
 		}
 		switch ch.State {
 		case "needs-you":

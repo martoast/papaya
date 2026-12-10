@@ -245,6 +245,9 @@ func applyPatch(t agent.Thread, p store.ThreadPatch) agent.Thread {
 	set(&t.SwitchAccount, p.SwitchAccount)
 	set(&t.SwitchModel, p.SwitchModel)
 	set(&t.SwitchEffort, p.SwitchEffort)
+	if p.Goal != nil {
+		t.Goal = agent.GoalJSON(*p.Goal)
+	}
 	if p.Background != nil {
 		t.Background = agent.BackgroundList(*p.Background)
 	}

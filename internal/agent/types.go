@@ -218,9 +218,11 @@ type Thread struct {
 	// Background is the work the agent has running in the background now
 	// (BackgroundTask), shown on the chat and in the sidebar.
 	Background BackgroundList `json:"background,omitempty"`
-	Effort     string         `json:"effort,omitempty"`
-	PermMode   string         `json:"permMode"`
-	Access     string         `json:"access,omitempty"` // agent-to-agent level: read | message | control
+	// Goal is what the chat works toward, if anything (Goal).
+	Goal     GoalJSON `json:"goal,omitempty"`
+	Effort   string   `json:"effort,omitempty"`
+	PermMode string   `json:"permMode"`
+	Access   string   `json:"access,omitempty"` // agent-to-agent level: read | message | control
 
 	NativeSessionID string `json:"nativeSessionId,omitempty"`
 	NativeOpened    bool   `json:"nativeOpened"`
@@ -1004,4 +1006,79 @@ type Event struct {
 	Kind     string          `json:"kind"`
 	Payload  json.RawMessage `json:"payload"`
 	At       int64           `json:"at"`
+}
+
+// Goal is what a chat works toward (Alex, 2026-12-09): set by the person or
+// their Conductor, shown on the chat, and what the watcher drives the chat
+// on toward until it is met. Done is how to tell it is met; the Conductor
+// checks it before it reports the goal met.
+type Goal struct {
+	Text      string `json:"text"`
+	Done      string `json:"done,omitempty"`
+	BudgetMin int    `json:"budgetMin,omitempty"` // minutes it may take; 0: no budget
+	State     string `json:"state"`               // GoalActive | GoalPaused | GoalMet
+	SetAt     int64  `json:"setAt"`               // when it began (moved on by paused time)
+	SetBy     string `json:"setBy,omitempty"`     // "you" or "Conductor"
+	MetAt     int64  `json:"metAt,omitempty"`
+	PausedAt  int64  `json:"pausedAt,omitempty"`
+	Note      string `json:"note,omitempty"` // why it is paused, or the evidence it is met
+}
+
+// Goal states.
+const (
+	GoalActive = "active"
+	GoalPaused = "paused"
+	GoalMet    = "met"
+)
+
+// Goal limits, in characters.
+const (
+	MaxGoalText = 300
+	MaxGoalDone = 500
+	MaxGoalNote = 500
+	MaxGoalMin  = 7 * 24 * 60
+)
+
+// GoalJSON is an encoded Goal kept as a string ("" for none), so the
+// thread stays comparable; it is the goal object (or null) on the wire.
+type GoalJSON string
+
+// EncodeGoal encodes g ("" for nil).
+func EncodeGoal(g *Goal) GoalJSON {
+	if g == nil {
+		return ""
+	}
+	b, err := json.Marshal(g)
+	if err != nil {
+		return ""
+	}
+	return GoalJSON(b)
+}
+
+// Decode is the goal, or nil when there is none (or it cannot be read).
+func (j GoalJSON) Decode() *Goal {
+	if j == "" {
+		return nil
+	}
+	var g Goal
+	if json.Unmarshal([]byte(j), &g) != nil || g.Text == "" {
+		return nil
+	}
+	return &g
+}
+
+func (j GoalJSON) MarshalJSON() ([]byte, error) {
+	if j == "" {
+		return []byte("null"), nil
+	}
+	return []byte(j), nil
+}
+
+func (j *GoalJSON) UnmarshalJSON(b []byte) error {
+	if string(b) == "null" || len(b) == 0 {
+		*j = ""
+		return nil
+	}
+	*j = GoalJSON(b)
+	return nil
 }

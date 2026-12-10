@@ -33,8 +33,9 @@ type ConductorBackend interface {
 	// AnswerQuestion answers the question card name's chat waits on, for
 	// the person: answers maps each question's exact text to the answer.
 	AnswerQuestion(ctx context.Context, me agent.Thread, name string, answers map[string]string) (string, error)
-	// SetGoal sets (or with "" clears) what name works toward.
-	SetGoal(ctx context.Context, me agent.Thread, name, goal string) (string, error)
+	// SetGoal changes name's goal (agent.GoalEdit: a new goal, its done
+	// criteria or budget, its state, or cleared).
+	SetGoal(ctx context.Context, me agent.Thread, name string, e agent.GoalEdit) (string, error)
 	// NoteAgent keeps (or with "" drops) what the Conductor learned about name.
 	NoteAgent(ctx context.Context, me agent.Thread, name, note string) (string, error)
 }
@@ -69,7 +70,8 @@ const conductorInstructions = " You are the person's Conductor: the one chat tha
 	"then ping them, and tell the agent to carry on with everything else toward its goal meanwhile. " +
 	"Unstick agents: a concrete next step with send_message, or interrupt_agent and restart them on their goal; steer back any that drifted. " +
 	"Ping the person with notify_person, at any hour, only when they alone can fix or decide it, in one line: what is wrong and what you already tried; never for what you fixed or what is fine. " +
-	"Every working chat should have a goal: set it with set_goal when the person says what a chat is for (\"Colibri: 58/58 on omarchy2 by morning\"), or work it out from the chat when the watcher reports one without; clear a goal when it is met. " +
+	"Every working chat should have a goal with done criteria: set it with set_goal when the person says what a chat is for (\"Colibri: suite 100% on omarchy2\", done when \"58/58 pass in one run\"), or work it out from the chat when the watcher reports one without. " +
+	"When an agent says it is finished, check every done criterion yourself (read_agent, or ask it for the proof: the numbers, the test output, the link) before you tell the person; if one is unmet, send it back with exactly what is missing; if all are met, set_goal state met with the evidence as note, then tell the person in one line. " +
 	"Keep your intents current: drop one the moment it is no longer true, so a stale note never keeps an agent waiting. " +
 	"Learn how the person works: when they correct you or decide something, add it to standing in your ledger; what you learn about an agent (what it is for, its habits, who it depends on) goes in note_agent. Follow both next time."
 
@@ -111,11 +113,17 @@ func conductorTools() []any {
 				"answers": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}, "description": "Each question's exact text -> the answer (an option's label, or your own words; several labels comma-separated for a multi-select)."},
 			}, "name", "answers")},
 		map[string]any{"name": "set_goal", "_meta": always,
-			"description": "Set what an agent's chat is working toward, so the overview shows it and progress reviews check it. An empty goal clears it (when it is met).",
+			"description": "Set or change what an agent's chat works toward. The goal shows on that chat (the person can edit or pause it there); the watcher drives the chat on toward it and asks you to check the done criteria when the agent says it is finished. " +
+				"A new goal: give goal (and done, budgetMinutes). Mark it met only after you checked every done criterion: state \"met\" with note = the evidence. Pause or resume with state. clear removes it.",
 			"inputSchema": obj(map[string]any{
-				"name": map[string]any{"type": "string", "description": "The agent's exact name."},
-				"goal": map[string]any{"type": "string", "description": "One line, at most 300 characters, ideally checkable (\"58/58 tasks pass on omarchy2\")."},
-			}, "name", "goal")},
+				"name":          map[string]any{"type": "string", "description": "The agent's exact name."},
+				"goal":          map[string]any{"type": "string", "description": "One line, at most 300 characters (\"Colibri suite 100% on omarchy2\")."},
+				"done":          map[string]any{"type": "string", "description": "How to tell it is met, checkable, at most 500 characters (\"58/58 tasks pass in one run; results synced to the Mac mini\")."},
+				"budgetMinutes": map[string]any{"type": "integer", "description": "How long it may take, in minutes (0: no budget). The watcher tells you when it runs over."},
+				"state":         map[string]any{"type": "string", "enum": []string{"active", "paused", "met"}},
+				"note":          map[string]any{"type": "string", "description": "Why it is paused, or the evidence it is met."},
+				"clear":         map[string]any{"type": "boolean"},
+			}, "name")},
 		map[string]any{"name": "note_agent", "_meta": always,
 			"description": "Keep what you learned about an agent: what it is for, its habits, who depends on it. Shown to you in every fresh session. An empty note drops it.",
 			"inputSchema": obj(map[string]any{
@@ -187,11 +195,15 @@ func (s *Server) conductorCall(ctx context.Context, me agent.Thread, name string
 			return "", errors.New("name and answers are required")
 		}
 		return cb.AnswerQuestion(ctx, me, a.Name, a.Answers)
-	case "set_goal", "note_agent":
+	case "set_goal":
 		var a struct {
-			Name string `json:"name"`
-			Goal string `json:"goal"`
-			Note string `json:"note"`
+			Name          string  `json:"name"`
+			Goal          *string `json:"goal"`
+			Done          *string `json:"done"`
+			BudgetMinutes *int    `json:"budgetMinutes"`
+			State         *string `json:"state"`
+			Note          *string `json:"note"`
+			Clear         bool    `json:"clear"`
 		}
 		if err := strictArgs(raw, &a); err != nil {
 			return "", err
@@ -199,8 +211,21 @@ func (s *Server) conductorCall(ctx context.Context, me agent.Thread, name string
 		if strings.TrimSpace(a.Name) == "" {
 			return "", errors.New("name is required")
 		}
-		if name == "set_goal" {
-			return cb.SetGoal(ctx, me, a.Name, a.Goal)
+		e := agent.GoalEdit{Text: a.Goal, Done: a.Done, BudgetMin: a.BudgetMinutes, State: a.State, Note: a.Note, Clear: a.Clear}
+		if a.Goal != nil && strings.TrimSpace(*a.Goal) == "" && a.Done == nil && a.State == nil {
+			e = agent.GoalEdit{Clear: true} // an empty goal clears it
+		}
+		return cb.SetGoal(ctx, me, a.Name, e)
+	case "note_agent":
+		var a struct {
+			Name string `json:"name"`
+			Note string `json:"note"`
+		}
+		if err := strictArgs(raw, &a); err != nil {
+			return "", err
+		}
+		if strings.TrimSpace(a.Name) == "" {
+			return "", errors.New("name is required")
 		}
 		return cb.NoteAgent(ctx, me, a.Name, a.Note)
 	}

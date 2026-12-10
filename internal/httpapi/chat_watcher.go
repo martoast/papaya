@@ -81,6 +81,8 @@ const (
 	sigOffline  = "offline"
 	sigDisk     = "disk"    // the hub's own disk is nearly full
 	sigStalled  = "stalled" // has a goal, stopped short of it
+	sigClaims   = "claims"  // says its goal is done: check before it is believed
+	sigBudget   = "budget"  // ran past its goal's budget
 )
 
 // The hub's disk is low below both of these (variables for tests).
@@ -99,6 +101,7 @@ type watchSignal struct {
 	For                   time.Duration
 	Detail                string
 	Goal                  string // what the Conductor set it to work toward
+	GoalDone              string // how to tell it is met
 	Self                  bool   // the Conductor itself
 }
 
@@ -226,11 +229,18 @@ func (w *watcher) observe(snap conductor.Snapshot, now time.Time) []watchSignal 
 			// on nothing; one that was working or waiting is stuck.
 			kind, since, detail = sigOffline, cw.offAt, ch.Machine
 		}
+		if ch.Goal != "" && ch.GoalBudgetMin > 0 {
+			end := time.UnixMilli(ch.GoalSetAt).Add(time.Duration(ch.GoalBudgetMin) * time.Minute)
+			if now.After(end) && cw.due(sigBudget, end, now, true) {
+				out = append(out, watchSignal{ChatID: ch.ID, Name: ch.Name, Machine: ch.Machine, Kind: sigBudget,
+					For: now.Sub(end), Detail: ch.LastAnswer, Goal: ch.Goal, GoalDone: ch.GoalDone, Self: ch.Self})
+			}
+		}
 		if kind == "" || !cw.due(kind, since, now, endState(ch.State) != "") {
 			continue
 		}
 		out = append(out, watchSignal{ChatID: ch.ID, Name: ch.Name, Machine: ch.Machine, Kind: kind,
-			For: now.Sub(since), Detail: detail, Goal: ch.Goal, Self: ch.Self})
+			For: now.Sub(since), Detail: detail, Goal: ch.Goal, GoalDone: ch.GoalDone, Self: ch.Self})
 	}
 	for _, tb := range snap.Tabs {
 		id := "tab:" + strings.ToLower(tb.Machine+"/"+tb.Name)
@@ -315,6 +325,9 @@ func (w *watcher) ending(ch conductor.Chat, text string, last bool, now time.Tim
 		return watchSignal{}, false
 	}
 	kind := endingKind(text, ch.Background)
+	if kind == "" && ch.Goal != "" && doneRE.MatchString(tail(stripCode(text), 600)) {
+		kind = sigClaims // it says it is finished: the Conductor checks first
+	}
 	if kind == "" && ch.Goal != "" && ch.Background == 0 {
 		// Stopped short of its goal, asking nothing: the Conductor drives
 		// it on (or clears a goal that is met). Only after a longer quiet
@@ -337,12 +350,15 @@ func (w *watcher) ending(ch conductor.Chat, text string, last bool, now time.Tim
 		return watchSignal{}, false
 	}
 	return watchSignal{ChatID: ch.ID, Name: ch.Name, Machine: ch.Machine, Kind: kind,
-		For: now.Sub(since), Detail: tail(text, 700), Goal: ch.Goal, Self: ch.Self}, true
+		For: now.Sub(since), Detail: tail(text, 700), Goal: ch.Goal, GoalDone: ch.GoalDone, Self: ch.Self}, true
 }
 
 // promiseRE finds a promise to come back later ("I'll let you know when
 // training starts", "will report back").
 var promiseRE = regexp.MustCompile(`(?i)\b(i'll|i will|will|i'm going to)\b[^.!?\n]{0,60}\b(let you know|report back|tell you|update you|ping you|check back|get back to you|keep you posted|notify you)\b`)
+
+// doneRE finds an agent saying its work is finished.
+var doneRE = regexp.MustCompile(`(?i)\b(all done|it'?s done|done\.|finished|completed?|all (\d+ )?(of (the )?)?(tasks|tests|checks)? ?(pass|passed|green)|\d+/\d+ (pass|passed)|100 ?%|goal (is )?met|wrapped up|shipped|ready for (you|review))\b`)
 
 // endingKind is what a turn's last words leave waiting: a question asked in
 // plain text, a promise to report back with nothing running in the
@@ -595,7 +611,7 @@ func watchReport(sigs []watchSignal, now time.Time, loc *time.Location) string {
 		fmt.Fprintf(&sb, ": %s", signalWords(sg))
 		switch d := strings.TrimSpace(sg.Detail); {
 		case d == "":
-		case sg.Kind == sigQuestion || sg.Kind == sigPromise || sg.Kind == sigStalled:
+		case sg.Kind == sigQuestion || sg.Kind == sigPromise || sg.Kind == sigStalled || sg.Kind == sigClaims:
 			fmt.Fprintf(&sb, ". Its last words:\n  > %s", strings.ReplaceAll(d, "\n", "\n  > "))
 		default:
 			fmt.Fprintf(&sb, " (%s)", oneLine(d, 400))
@@ -605,6 +621,11 @@ func watchReport(sigs []watchSignal, now time.Time, loc *time.Location) string {
 		case sg.Tab:
 		case sg.Goal != "":
 			fmt.Fprintf(&sb, "  Its goal: %s\n", oneLine(sg.Goal, 300))
+			if sg.GoalDone != "" {
+				fmt.Fprintf(&sb, "  Done when: %s\n", oneLine(sg.GoalDone, 500))
+			} else {
+				sb.WriteString("  No done criteria: add them (set_goal done) so \"finished\" can be checked.\n")
+			}
 		default:
 			sb.WriteString("  No goal set: work out from the chat what it is driving at (read_agent) and set_goal it.\n")
 		}
@@ -613,6 +634,9 @@ func watchReport(sigs []watchSignal, now time.Time, loc *time.Location) string {
 		"(1) A question or a choice between ways forward: decide it yourself, picking what best serves the goal, whenever it can be undone " +
 		"(answer_question for a question card, send_message for a question asked in text), and say it was your call. " +
 		"Never tell an agent to hold or wait for the person on something you can decide. " +
+		"An agent that says it is finished: check every done criterion yourself (read_agent, or ask it for the proof) before believing it; " +
+		"unmet, send it back with exactly what is missing; all met, set_goal state met with the evidence as note and tell the person in one line. " +
+		"Over budget: tell the person in one line how far it got and what is left, and keep it going unless it is stuck. " +
 		"(2) An agent stuck, or stopped short of its goal: send_message the concrete next step toward the goal, or interrupt_agent and then send_message to restart it; if its goal is met, tell the person in one line and clear it (set_goal with an empty goal). " +
 		"A promise to report back with nothing running: tell it to set up a real watcher or do the check now. " +
 		"(3) Only the person can decide (an approval, a choice your rules do not cover, money, anything outward such as emails or deploys someone else owns, a usage limit, a machine offline): " +
@@ -698,6 +722,10 @@ func signalWords(sg watchSignal) string {
 		return "is nearly out of disk space"
 	case sigStalled:
 		return "stopped short of its goal and has been idle " + d
+	case sigClaims:
+		return "says it is finished (check the done criteria before believing it)"
+	case sigBudget:
+		return "ran " + d + " past its goal's budget"
 	}
 	return sg.Kind
 }
