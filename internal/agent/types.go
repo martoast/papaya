@@ -1032,6 +1032,9 @@ type Goal struct {
 	// Since does not (an answer older than the goal is not about it).
 	Since    int64  `json:"since"`
 	PausedBy string `json:"pausedBy,omitempty"` // "you" or "Conductor"
+	// BudgetNoticed is the revision whose over-budget notice was given, so
+	// it is given once, across restarts and budget edits.
+	BudgetNoticed int64 `json:"budgetNoticed,omitempty"`
 }
 
 // Goal states.

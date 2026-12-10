@@ -215,7 +215,7 @@ func (s *Server) conductorCall(ctx context.Context, me agent.Thread, name string
 		}
 		e := agent.GoalEdit{Text: a.Goal, Done: a.Done, BudgetMin: a.BudgetMinutes, State: a.State, Note: a.Note, Clear: a.Clear, Rev: a.Rev}
 		if a.Goal != nil && strings.TrimSpace(*a.Goal) == "" && a.Done == nil && a.State == nil {
-			e = agent.GoalEdit{Clear: true} // an empty goal clears it
+			e = agent.GoalEdit{Clear: true, Rev: a.Rev} // an empty goal clears it
 		}
 		return cb.SetGoal(ctx, me, a.Name, e)
 	case "note_agent":

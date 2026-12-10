@@ -141,7 +141,7 @@ func TestConductorAnswersSetsGoalsAndKeepsNotes(t *testing.T) {
 
 	_, isErr = f.mcp(cond, "set_goal", map[string]any{"name": "nobody", "goal": "x"})
 	require.True(t, isErr, "a goal for an agent that does not exist")
-	text, isErr = f.mcp(cond, "set_goal", map[string]any{"name": "builder", "goal": ""})
+	text, isErr = f.mcp(cond, "set_goal", map[string]any{"name": "builder", "clear": true, "rev": g.Rev})
 	require.False(t, isErr, text)
 	th, _ = f.mem.GetThread(context.Background(), builder.ID)
 	require.Nil(t, th.Goal.Decode(), "cleared")
@@ -361,4 +361,35 @@ func TestBudgetNoticeOncePerRevision(t *testing.T) {
 	f.startupDone()
 	httpapi.WatchPass(f.chat)
 	require.Equal(t, 1, count(), "repeated after a budget edit or a restart: %v", p.all())
+}
+
+// Sol, goals-4a0987a: an unattended met never rides on a new goal or new
+// criteria in the same edit, an unattended clear names the revision, and a
+// Conductor message queued before the owner paused the goal never starts.
+func TestGoalMetClearAndQueuedAfterPause(t *testing.T) {
+	f := newChatFix(t, fixOpts{script: askingAgent(), anyDevice: true, extra: func(o *httpapi.ChatOptions) { o.WatchEvery = -1 }})
+	code, m := f.createConductor("")
+	require.Equalf(t, 201, code, "%v", m)
+	cond, _ := f.mem.GetThread(context.Background(), m["id"].(string))
+	th := f.createThread(rootPhone, "", map[string]string{"machine": "box", "name": "builder", "cwd": "/work/builder"})
+	mine := f.dial(rootPhone, dialOpts{})
+	ack := mine.do(map[string]any{"type": agent.CmdThreadSet, "threadId": th.ID, "goal": map[string]any{"text": "ship it"}})
+	require.Truef(t, ack.OK, "%s", ack.raw)
+	x, _ := f.mem.GetThread(context.Background(), th.ID)
+	rev := x.Goal.Decode().Rev
+	text, isErr := f.mcp(cond, "set_goal", map[string]any{"name": "builder", "goal": "something else", "state": "met", "rev": rev})
+	require.True(t, isErr, "met rode on a new goal: %s", text)
+	text, isErr = f.mcp(cond, "set_goal", map[string]any{"name": "builder", "clear": true})
+	require.True(t, isErr, "an unattended clear without a revision: %s", text)
+
+	// A turn runs; the Conductor queues a message; the owner pauses; the
+	// turn ends: the queued message is dropped, not started.
+	mine.pendingRequest(th.ID)
+	text, isErr = f.mcp(cond, "send_message", map[string]any{"to": "builder", "text": "QUEUED-NEXT-STEP", "mode": "queue"})
+	require.False(t, isErr, text)
+	ack = mine.do(map[string]any{"type": agent.CmdThreadSet, "threadId": th.ID, "goal": map[string]any{"state": "paused"}})
+	require.Truef(t, ack.OK, "%s", ack.raw)
+	ack = mine.do(map[string]any{"type": agent.CmdRunInterrupt, "threadId": th.ID})
+	require.Truef(t, ack.OK, "%s", ack.raw)
+	require.False(t, f.hubWroteWithin(th.ID, "QUEUED-NEXT-STEP", 500*time.Millisecond), "the queued message started after the pause")
 }

@@ -946,6 +946,14 @@ func (b *batch) startNextQueued() error {
 	for b.t.ActiveRunID == "" && len(q) > 0 {
 		next := q[0]
 		q = q[1:]
+		if b.unattendedAfterOwnerPause(next) {
+			// Queued by the Conductor or the watcher before the owner paused
+			// the goal: it never starts (Sol, goals-4a0987a 2).
+			if err := b.dropQueued(next, "dropped: the person paused this chat's goal"); err != nil {
+				return err
+			}
+			continue
+		}
 		if err := b.startRun(next); errors.Is(err, errSwitchHeld) {
 			// The queue waits for the switch of agent (switch.go).
 			q = append([]agent.Run{next}, q...)
@@ -1416,4 +1424,54 @@ func diffPatch(old, cur agent.Thread) *store.ThreadPatch {
 		return nil
 	}
 	return p
+}
+
+// unattendedAfterOwnerPause reports whether run, queued, was sent by the
+// person's Conductor or Papaya's watcher while the chat's goal is paused by
+// its owner.
+func (b *batch) unattendedAfterOwnerPause(run agent.Run) bool {
+	g := b.t.Goal.Decode()
+	if g == nil || g.State != agent.GoalPaused || g.PausedBy != "you" || run.Origin != agent.OriginAgent {
+		return false
+	}
+	it, err := b.getItem(run.UserItemID)
+	if err != nil {
+		return false
+	}
+	var um agent.UserMessage
+	if json.Unmarshal(it.Payload, &um) != nil {
+		return false
+	}
+	from := um.Sender.ThreadID
+	if from == agent.WatcherSender {
+		return true
+	}
+	if from == "" {
+		return false
+	}
+	t, err := b.a.m.cfg.Store.GetThread(b.a.ctx, from)
+	return err == nil && t.Conductor
+}
+
+// dropQueued cancels a queued run and removes its message from the queue,
+// as the person removing it would, with why in the message.
+func (b *batch) dropQueued(run agent.Run, why string) error {
+	it, err := b.getItem(run.UserItemID)
+	if err != nil {
+		return err
+	}
+	var um agent.UserMessage
+	if err := json.Unmarshal(it.Payload, &um); err != nil {
+		return err
+	}
+	um.Removed = true
+	if it.Payload, err = marshal(um); err != nil {
+		return err
+	}
+	it.Status, it.CompletedAt, it.UpdatedAt = agent.ItemCancelled, b.now, b.now
+	b.putItem(it)
+	run.Status, run.QueuePos, run.CompletedAt = agent.RunCancelled, 0, b.now
+	b.putRun(run)
+	b.putItem(b.notice(noticeID(b.a.id, "dropped", run.ID), b.managerPos(), "info", why))
+	return nil
 }

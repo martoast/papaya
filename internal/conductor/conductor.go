@@ -63,6 +63,8 @@ type Chat struct {
 	GoalBudgetMin int
 	GoalRev       int64 // the goal's revision (agent.Goal.Rev)
 	GoalSince     int64 // when this revision began (ms)
+	// GoalBudgetNoticed is the revision whose over-budget notice was given.
+	GoalBudgetNoticed int64
 	// Seq is the chat's last event number: it moves whenever anything new
 	// happens in the chat (the watcher's "nothing new for a while").
 	Seq int64

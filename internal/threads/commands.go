@@ -857,7 +857,8 @@ func (a *actor) decideSet(c cmdMsg, b *batch) agent.Ack {
 		// Only the chat's owner, or their own Conductor, sets its goal
 		// (Sol, goals-9aad0e9 finding 1): not an admin for a teammate, not
 		// any other agent.
-		if c.caller.Login != b.t.Owner || (c.caller.AgentOf != "" && !c.caller.AgentConductor) {
+		watcherMark := c.caller.AgentOf == agent.WatcherSender && cmd.Goal.BudgetNoticed
+		if c.caller.Login != b.t.Owner || (c.caller.AgentOf != "" && !c.caller.AgentConductor && !watcherMark) {
 			return nack(cmd, CodeForbidden, "only the chat's owner or their Conductor may change its goal")
 		}
 		g, msg := applyGoal(b.t.Goal, *cmd.Goal, c.caller, b.now)
@@ -1048,6 +1049,23 @@ func applyGoal(cur agent.GoalJSON, e agent.GoalEdit, caller agent.Caller, now in
 	}
 	if e.Rev != nil && (old == nil || old.Rev != *e.Rev) {
 		return cur, "the goal changed since you read it; read the current one first"
+	}
+	if e.BudgetNoticed {
+		if old == nil {
+			return cur, ""
+		}
+		g := *old
+		g.BudgetNoticed = g.Rev
+		return agent.EncodeGoal(&g), ""
+	}
+	if byAgent && e.Clear && e.Rev == nil && old != nil {
+		// An unattended clear is about the goal it read (Sol, goals-4a0987a 1).
+		return cur, "clearing a goal needs the revision you read (rev)"
+	}
+	if byAgent && e.State != nil && *e.State == agent.GoalMet && (e.Text != nil || e.Done != nil) {
+		// Met is for the goal that was checked, never one this same edit
+		// makes (Sol, goals-4a0987a 1).
+		return cur, "mark a goal met on its own, with the revision you checked; set a new goal or new criteria separately"
 	}
 	if e.Clear {
 		return agent.ClearedGoal(cur.LastRev()), ""

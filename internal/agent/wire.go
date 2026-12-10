@@ -652,16 +652,22 @@ type GoalEdit struct {
 	// Rev, when given, must be the goal's current revision (Goal.Rev): the
 	// change is refused if the goal was replaced meanwhile.
 	Rev *int64 `json:"rev,omitempty"`
+	// BudgetNoticed records that the over-budget notice of the current
+	// revision was given (Papaya's watcher; alone).
+	BudgetNoticed bool `json:"budgetNoticed,omitempty"`
 }
 
 func (e GoalEdit) validate() error {
 	if e.Clear {
-		if e.Text != nil || e.Done != nil || e.BudgetMin != nil || e.State != nil || e.Note != nil || e.Rev != nil {
-			return invalid("a goal is cleared alone")
+		if e.Text != nil || e.Done != nil || e.BudgetMin != nil || e.State != nil || e.Note != nil || e.BudgetNoticed {
+			return invalid("a goal is cleared alone (with its revision, rev, at most)")
 		}
 		return nil
 	}
-	if e.Text == nil && e.Done == nil && e.BudgetMin == nil && e.State == nil && e.Note == nil {
+	if e.BudgetNoticed && (e.Text != nil || e.Done != nil || e.BudgetMin != nil || e.State != nil || e.Note != nil) {
+		return invalid("budgetNoticed goes alone")
+	}
+	if e.Text == nil && e.Done == nil && e.BudgetMin == nil && e.State == nil && e.Note == nil && !e.BudgetNoticed {
 		return invalid("the goal change changes nothing")
 	}
 	runes := func(s *string) int {

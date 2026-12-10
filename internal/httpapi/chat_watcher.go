@@ -173,7 +173,6 @@ func (c *Chat) watchPass(ctx context.Context, s *Server) {
 				sigs = append(sigs, sg)
 			}
 		}
-		sigs = c.dropNoticedBudgets(ctx, owner, sigs)
 		for i, sg := range sigs {
 			if sg.Kind == sigWaiting && !sg.Tab {
 				if full := c.pendingFull(ctx, sg.ChatID); full != "" {
@@ -186,6 +185,7 @@ func (c *Chat) watchPass(ctx context.Context, s *Server) {
 		}
 		if len(sigs) > 0 {
 			c.deliverSignals(ctx, s, owner, sigs, now)
+			c.markBudgetsNoticed(ctx, s, owner, sigs)
 		}
 		c.maybeReview(ctx, s, owner, snap, now)
 	}
@@ -236,10 +236,10 @@ func (w *watcher) observe(snap conductor.Snapshot, now time.Time) []watchSignal 
 		if ch.Goal != "" && ch.GoalBudgetMin > 0 {
 			end := time.UnixMilli(ch.GoalSetAt).Add(time.Duration(ch.GoalBudgetMin) * time.Minute)
 			// One notice per goal revision, whatever the deadline or budget
-			// does after (Sol, goals-d09a899 3); whether it was given before
-			// a restart is read from the activity feed (budgetNoticed).
+			// does after (Sol, goals-d09a899 3), recorded on the goal once
+			// given (markBudgetsNoticed), so a restart does not repeat it.
 			key := time.UnixMilli(ch.GoalRev)
-			if now.After(end) && cw.due(sigBudget, key, now, true) {
+			if now.After(end) && ch.GoalBudgetNoticed != ch.GoalRev && cw.due(sigBudget, key, now, true) {
 				out = append(out, withGoal(watchSignal{ChatID: ch.ID, Name: ch.Name, Machine: ch.Machine, Kind: sigBudget,
 					For: now.Sub(end), Detail: ch.LastAnswer, Self: ch.Self}, ch))
 			}
@@ -494,32 +494,28 @@ func (c *Chat) diskSignal(s *Server, owner string, now time.Time) (watchSignal, 
 		Detail: fmt.Sprintf("%.1f GB free of %.0f GB (%.0f%%)", float64(free)/1e9, float64(total)/1e9, float64(free)*100/float64(total))}, true
 }
 
-// dropNoticedBudgets drops budget signals already given for the same goal
-// revision, before a restart too: the activity feed keeps every notice, so
-// it is the durable record (Sol, goals-d09a899 3).
-func (c *Chat) dropNoticedBudgets(ctx context.Context, owner string, sigs []watchSignal) []watchSignal {
-	out := sigs[:0]
+// markBudgetsNoticed records on each goal whose over-budget notice is in
+// sigs that it was given (agent.Goal.BudgetNoticed), so the notice is given
+// once per revision, across restarts and budget edits (Sol, goals-4a0987a
+// 3). The watcher may change nothing else about a goal.
+func (c *Chat) markBudgetsNoticed(ctx context.Context, s *Server, owner string, sigs []watchSignal) {
 	for _, sg := range sigs {
-		if sg.Kind == sigBudget && sg.GoalSince > 0 {
-			lines, err := c.opts.Store.ListConductorActivity(ctx, store.ActivityFilter{Owner: owner, SinceAt: sg.GoalSince - 1, Limit: 200})
-			seen := false
-			for _, l := range lines {
-				if l.ChatID == sg.ChatID && strings.Contains(l.Text, budgetWords) {
-					seen = true
-				}
-			}
-			if err == nil && seen {
-				continue
-			}
+		if sg.Kind != sigBudget {
+			continue
 		}
-		out = append(out, sg)
+		sc, err := (peerBackend{s: s}).scopeOfOwner(owner)
+		if err != nil {
+			return
+		}
+		caller := agent.Caller{Login: owner, Admin: !sc.member, AgentOf: watcherID, AgentName: watcherName, AgentMode: agent.ModeAuto, Policy: sc.policy}
+		ack := c.opts.Manager.Do(ctx, caller, agent.ClientCommand{
+			Type: agent.CmdThreadSet, ClientID: clientID(), ThreadID: sg.ChatID, Goal: &agent.GoalEdit{BudgetNoticed: true},
+		})
+		if !ack.OK {
+			log.Printf("chat: watcher: budget notice not recorded: %s", ack.Error)
+		}
 	}
-	return out
 }
-
-// budgetWords is in every budget notice (signalWords), so the feed can be
-// searched for it.
-const budgetWords = "past its goal's budget"
 
 // pendingFull is what waits on the person in a chat, whole: every question
 // with its options (answer_question takes the question's exact text), or
@@ -777,7 +773,7 @@ func signalWords(sg watchSignal) string {
 	case sigClaims:
 		return "says it is finished (check the done criteria before believing it)"
 	case sigBudget:
-		return "ran " + d + " " + budgetWords
+		return "ran " + d + " past its goal's budget"
 	}
 	return sg.Kind
 }
