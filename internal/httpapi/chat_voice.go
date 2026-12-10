@@ -955,6 +955,12 @@ func (s *Server) voiceMayCall(ctx context.Context, login string, f connFacts) bo
 	if f.node == "" {
 		return false
 	}
+	if !s.chat.opts.EnrolledApprovals {
+		// Any device the person signs in from may call, as it may approve
+		// (chat_caller.go), whatever machine is offline or unverified
+		// (Alex, 2026-12-09: his phone was refused while two laptops slept).
+		return true
+	}
 	incomplete, worker := s.machineStanding(ctx, f, true)
 	if !worker && !incomplete {
 		return true

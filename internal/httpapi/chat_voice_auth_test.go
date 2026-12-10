@@ -372,3 +372,18 @@ func TestCallsNeedNoSetupOffMachinesAndTheOperatorTurnsMachinesOn(t *testing.T) 
 	code, _ = f.startCall(rootBox, "", cond.ID)
 	require.Equal(t, http.StatusOK, code)
 }
+
+// With any device approving (the default), the person calls the Conductor
+// from a device with no session while another machine is offline.
+func TestVoiceCallFromAnyDeviceWhileAMachineIsOffline(t *testing.T) {
+	fv := &fakeVoice{}
+	f := newChatFix(t, fixOpts{script: echoAgent(), voice: fv, anyDevice: true})
+	f.verifyAll("")
+	cond := createConductor(t, f, "")
+	f.ident.setFail(spareHost, true) // offline when the hub restarts
+	f.restart()
+	f.server(rootPhone)
+	f.startupDone()
+	code, _ := f.startCall(rootPhone, "", cond.ID)
+	require.Equal(t, http.StatusOK, code)
+}
