@@ -276,11 +276,12 @@ func TestDecisionPickDroppedWhenSessionEndsFirst(t *testing.T) {
 // never written with its header.
 func TestRelayDecisionExpiresBeforeTheWrite(t *testing.T) {
 	var f *chatFix
-	var builderID string
+	var builderID atomic.Value // read by the dispatch gate on the sender goroutine
+	builderID.Store("")
 	var crossed atomic.Bool
 	f = newChatFix(t, fixOpts{script: holdAgent(), anyDevice: true, extra: func(o *httpapi.ChatOptions) { o.WatchEvery = -1 },
 		gate: func(_ context.Context, d threads.DispatchInfo) (func(), bool, string) {
-			if d.ThreadID == builderID && builderID != "" && crossed.CompareAndSwap(false, true) {
+			if id := builderID.Load().(string); id != "" && d.ThreadID == id && crossed.CompareAndSwap(false, true) {
 				f.clock.advance(25 * time.Hour) // the row waited past the expiry
 			}
 			return func() {}, true, ""
@@ -292,7 +293,7 @@ func TestRelayDecisionExpiresBeforeTheWrite(t *testing.T) {
 	id, n := f.askAndID(cond, map[string]any{"title": "Go?", "options": []string{"Go"}, "chat": "builder"})
 	code, body, _ := f.call(rootPhone, http.MethodPost, "/api/chat/waiting/"+id+"/answer", map[string]string{"option": "Go"}, "")
 	require.Equalf(t, http.StatusNoContent, code, "%s", body)
-	builderID = builder.ID
+	builderID.Store(builder.ID)
 	_, _ = f.mcp(cond, "relay_approval", map[string]any{"to": "builder", "text": "EXPIRING relay", "decision": n})
 	require.Eventually(t, crossed.Load, 5*time.Second, 10*time.Millisecond, "the row never reached its dispatch")
 	time.Sleep(200 * time.Millisecond)
