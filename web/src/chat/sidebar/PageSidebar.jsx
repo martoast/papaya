@@ -417,13 +417,13 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
           {Icon.pen}
         </button>
       </div>
+      {home ? (
+        <button type="button" class="nav-home" aria-current={home.active ? 'page' : undefined} onClick={home.onOpen}>
+          {Icon.home}
+          <span>Home</span>
+        </button>
+      ) : null}
       <div class="nav-scroll">
-        {home ? (
-          <button type="button" class="nav-home" aria-current={home.active ? 'page' : undefined} onClick={home.onOpen}>
-            {Icon.home}
-            <span>Home</span>
-          </button>
-        ) : null}
         {shell.seq === null && !regularRows.length ? <p class="nav-empty">Loading…</p> : null}
         {empty ? <p class="nav-empty">{query ? 'Nothing matches.' : 'No chats yet. Start one with the pen above.'}</p> : null}
         <ul class="nav-list">
