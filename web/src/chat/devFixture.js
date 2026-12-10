@@ -12,6 +12,9 @@
 // remount() and itemDelayMs for the lifecycle and loading tests.
 // `&chat-goal=active|paused|met|over|none` gives the thread a goal and lets
 // the fake hub answer the page's goal changes (goal/devGoal.js).
+// `&chat-waiting=mixed|decisions|empty` shows "Waiting on you" (its entry,
+// and its sheet opened) over the fixture, on an in-memory hub
+// (waiting/devWaiting.js); `&chat-waiting-open=0` leaves the sheet closed.
 
 import { createMockSocket } from './mockSocket.js'
 import { ChatTab } from './tab.js'
@@ -94,6 +97,7 @@ export async function openFixtureTab(tabs, params, { start } = {}) {
   // shows the shell is package U6).
   const first = fixture.frames.find((f) => f.frame?.threadId)?.frame
   if (!first) socket.subscribeShell()
+  if (params.has('chat-waiting')) showWaitingPreview(params)
   tabs.add({
     id: `chat-fixture-${name}`,
     kind: 'chat',
@@ -102,4 +106,24 @@ export async function openFixtureTab(tabs, params, { start } = {}) {
     host: 'fixture',
     user: 'fixture',
   })
+}
+
+// "Waiting on you" over the fixture, on an in-memory hub; a chat it opens is
+// only named in the page's title (the fixture has one chat).
+async function showWaitingPreview(params) {
+  const [{ h, render }, { WaitingShelf }, { waitingPreset, createFakeWaitingApi }] = await Promise.all([
+    import('preact'),
+    import('./waiting/WaitingView.jsx'),
+    import('./waiting/devWaiting.js'),
+  ])
+  const api = createFakeWaitingApi(waitingPreset(params.get('chat-waiting')), { win: window })
+  window.papayaWaitingFake = api
+  const host = document.createElement('div')
+  host.className = 'waiting-preview'
+  host.style.cssText = 'position:fixed;top:8px;right:8px;z-index:50;width:280px'
+  document.body.append(host)
+  const onOpen = (id) => {
+    document.title = `opened ${id}`
+  }
+  render(h(WaitingShelf, { onOpen, variant: 'nav', api, startOpen: params.get('chat-waiting-open') !== '0' }), host)
 }

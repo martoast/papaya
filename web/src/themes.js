@@ -418,6 +418,9 @@ function listen() {
     // A new line in the Conductor's activity (chat/conductor/activity.js
     // ACTIVITY_EVENT): for this page only, never the scene's frame.
     else if (ev.type === 'conductor.activity') window.dispatchEvent(new Event('papaya:conductor-activity'))
+    // The "Waiting on you" list may have changed (chat/waiting/waiting.js
+    // WAITING_EVENT): for this page only, as the activity.
+    else if (ev.type === 'waiting') window.dispatchEvent(new Event('papaya:waiting'))
   }
   // EventSource reconnects by itself. After a gap, catch up on a theme that
   // may have changed while it was away.

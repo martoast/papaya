@@ -21,6 +21,7 @@ import { useShell, useTick, useUnread, useConnectionPhase, STATUS_ICON, KIND, BA
 import { dragState, release, ACTION_W } from './swipeModel.js'
 import { PresenceIcon } from '../conductor/CallBar.jsx'
 import { NotifyBanner } from '../devices/NotifyBanner.jsx'
+import { WaitingShelf } from '../waiting/WaitingView.jsx'
 import { openThemeSheetLazy } from '../lazyFallback.jsx'
 
 const LONG_PRESS_MS = 500
@@ -527,6 +528,7 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
             <PhoneRow {...rowProps(r)} />
           ))}
         </ul>
+        <WaitingShelf onOpen={onOpen} variant="phone" />
         <NotifyBanner />
         {workingRows.length ? (
           <Shelf id="working" label="Working" count={workingRows.length} open={workingOpen} onToggle={() => setWorkingOpen((o) => !o)}>
