@@ -227,7 +227,8 @@ function AskConductor({ kit, conductorId, openThread }) {
       setText('')
       setMine(null)
     } else if (how) {
-      setNote('failed')
+      // Only a refusal is "not sent"; dropped or withdrawn may have arrived.
+      setNote(how === 'refused' ? 'failed' : 'ended')
       setMine(null)
     }
   })
@@ -247,7 +248,7 @@ function AskConductor({ kit, conductorId, openThread }) {
   }
   // Unsure: the outbox is finding out (its receipt); it may have arrived, so
   // nothing is sent again from here: the Conductor's chat offers what to do.
-  const words = { sending: 'Sending…', unsure: 'Not sure it arrived. Open the Conductor to see, and send again from there if it did not', failed: 'Not sent. Your words are still here.', sent: 'Sent. Open the Conductor' }[state]
+  const words = { sending: 'Sending…', unsure: 'Not sure it arrived. Open the Conductor to see, and send again from there if it did not', failed: 'Not sent. Your words are still here.', ended: 'Not known whether it arrived. Open the Conductor to see', sent: 'Sent. Open the Conductor' }[state]
   const blocked = state === 'sending' || state === 'unsure'
   return (
     <form class="home-ask" onSubmit={send}>
