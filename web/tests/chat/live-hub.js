@@ -35,6 +35,7 @@ export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.nam
   hub.homeLoads = 0
   hub.silentSends = new Set() // thread ids whose message.send is never acked
   hub.silenced = new Set() // the client ids of those sends
+  hub.itemBeforeAck = new Set() // thread ids whose committed message arrives before the ack
   await page.route('**/api/chat/home', (route) => {
     hub.homeLoads++
     return json(route, 200, hub.home ?? { at: Date.now(), conductorId: '', brief: null, needs: [], moving: [], stuck: [], done: [] })
@@ -343,6 +344,13 @@ export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.nam
           return
         }
         const r = await run(cmd.threadId, cmd)
+        if (hub.itemBeforeAck?.has(cmd.threadId)) {
+          // The committed message reaches the page before its ack (it can,
+          // on a real hub): play's first events go out synchronously.
+          r.play()
+          ws.send(JSON.stringify(r.ack))
+          return
+        }
         ws.send(JSON.stringify(r.ack))
         r.play()
         return

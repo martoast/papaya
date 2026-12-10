@@ -216,15 +216,17 @@ function AskConductor({ kit, conductorId, openThread }) {
     return kit.outbox.subscribe(conductorId, () => bump((n) => n + 1))
   }, [kit, conductorId])
   const open = unresolvedTo(kit, conductorId)
-  // What became of this box's own send: sent clears the words; gone (refused) keeps them.
+  // What became of this box's own send, as the outbox recorded it (not
+  // inferred from its entry going: a sent entry is pruned as soon as its
+  // item arrives): sent clears the words; refused or dropped keeps them.
   useEffect(() => {
     if (!kit || !mine || !conductorId) return
-    const e = (kit.outbox.list(conductorId) ?? []).find((x) => x.clientId === mine)
-    if (e?.status === 'sent') {
+    const how = kit.outbox.outcome?.(mine) || ((kit.outbox.list(conductorId) ?? []).find((x) => x.clientId === mine)?.status === 'sent' ? 'sent' : '')
+    if (how === 'sent') {
       setNote('sent')
       setText('')
       setMine(null)
-    } else if (!e) {
+    } else if (how) {
       setNote('failed')
       setMine(null)
     }
@@ -324,7 +326,11 @@ export function HomeView({ kit = null, openThread = null, shown = true, variant 
         ) : null}
       </header>
 
-      {needs.length ? (
+      {!ready ? (
+        <p class="home-quiet" role="status">
+          Connecting…
+        </p>
+      ) : needs.length ? (
         <section class="home-section" aria-labelledby="home-needs">
           <h2 class="home-h2" id="home-needs">
             Needs you <span class="home-count">{needs.length}</span>
@@ -405,7 +411,7 @@ export function HomeView({ kit = null, openThread = null, shown = true, variant 
         </section>
       ) : null}
 
-      <AskConductor kit={kit} conductorId={home.conductorId} openThread={openThread} />
+      {ready ? <AskConductor kit={kit} conductorId={home.conductorId} openThread={openThread} /> : null}
     </section>
   )
 }

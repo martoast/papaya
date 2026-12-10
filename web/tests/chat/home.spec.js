@@ -129,6 +129,22 @@ test.describe('desktop', () => {
   })
 })
 
+test.describe('desktop, the item before its ack', () => {
+  test.use({ viewport: { width: 1280, height: 820 } })
+
+  test('a message to the Conductor whose item arrives before its ack: Home says sent and clears the words', async ({ page }) => {
+    const hub = await start(page)
+    hub.itemBeforeAck.add('t_c')
+    const box = home(page).getByRole('textbox', { name: 'Ask the Conductor' })
+    await box.fill('What is Beta doing?')
+    await box.press('Enter')
+    await expect(home(page).locator('.home-ask-sent[data-state="sent"]')).toBeVisible()
+    await expect(box).toHaveValue('')
+    await expect(home(page).getByText('Not sent')).toHaveCount(0)
+    expect(hub.commands.filter((c) => c.type === 'message.send' && c.threadId === 't_c')).toHaveLength(1)
+  })
+})
+
 test.describe('phone', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
 
