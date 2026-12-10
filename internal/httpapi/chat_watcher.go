@@ -503,13 +503,14 @@ func (c *Chat) markBudgetsNoticed(ctx context.Context, s *Server, owner string, 
 		if sg.Kind != sigBudget {
 			continue
 		}
+		rev := sg.GoalRev // the revision the notice was about
 		sc, err := (peerBackend{s: s}).scopeOfOwner(owner)
 		if err != nil {
 			return
 		}
 		caller := agent.Caller{Login: owner, Admin: !sc.member, AgentOf: watcherID, AgentName: watcherName, AgentMode: agent.ModeAuto, Policy: sc.policy}
 		ack := c.opts.Manager.Do(ctx, caller, agent.ClientCommand{
-			Type: agent.CmdThreadSet, ClientID: clientID(), ThreadID: sg.ChatID, Goal: &agent.GoalEdit{BudgetNoticed: true},
+			Type: agent.CmdThreadSet, ClientID: clientID(), ThreadID: sg.ChatID, Goal: &agent.GoalEdit{BudgetNoticed: true, Rev: &rev},
 		})
 		if !ack.OK {
 			log.Printf("chat: watcher: budget notice not recorded: %s", ack.Error)

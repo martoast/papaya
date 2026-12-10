@@ -1442,15 +1442,9 @@ func (b *batch) unattendedAfterOwnerPause(run agent.Run) bool {
 	if json.Unmarshal(it.Payload, &um) != nil {
 		return false
 	}
-	from := um.Sender.ThreadID
-	if from == agent.WatcherSender {
-		return true
-	}
-	if from == "" {
-		return false
-	}
-	t, err := b.a.m.cfg.Store.GetThread(b.a.ctx, from)
-	return err == nil && t.Conductor
+	// Who sent it is what the message recorded then: a Conductor deleted
+	// since still counts (Sol, goals-d047e21 3).
+	return um.Sender.ThreadID == agent.WatcherSender || um.Sender.Conductor
 }
 
 // dropQueued cancels a queued run and removes its message from the queue,

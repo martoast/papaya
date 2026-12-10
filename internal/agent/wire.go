@@ -664,8 +664,8 @@ func (e GoalEdit) validate() error {
 		}
 		return nil
 	}
-	if e.BudgetNoticed && (e.Text != nil || e.Done != nil || e.BudgetMin != nil || e.State != nil || e.Note != nil) {
-		return invalid("budgetNoticed goes alone")
+	if e.BudgetNoticed && (e.Text != nil || e.Done != nil || e.BudgetMin != nil || e.State != nil || e.Note != nil || e.Rev == nil) {
+		return invalid("budgetNoticed goes alone, with the revision it is about")
 	}
 	if e.Text == nil && e.Done == nil && e.BudgetMin == nil && e.State == nil && e.Note == nil && !e.BudgetNoticed {
 		return invalid("the goal change changes nothing")

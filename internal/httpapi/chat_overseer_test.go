@@ -393,3 +393,26 @@ func TestGoalMetClearAndQueuedAfterPause(t *testing.T) {
 	require.Truef(t, ack.OK, "%s", ack.raw)
 	require.False(t, f.hubWroteWithin(th.ID, "QUEUED-NEXT-STEP", 500*time.Millisecond), "the queued message started after the pause")
 }
+
+// Sol, goals-d047e21: the budget mark is the watcher's alone; new done
+// criteria take a met goal back to active.
+func TestBudgetMarkAndCriteriaAfterMet(t *testing.T) {
+	f := newChatFix(t, fixOpts{script: echoAgent(), anyDevice: true, extra: func(o *httpapi.ChatOptions) { o.WatchEvery = -1 }})
+	th := f.createThread(rootPhone, "", map[string]string{"machine": "box", "name": "builder", "cwd": "/work/builder"})
+	mine := f.dial(rootPhone, dialOpts{})
+	ack := mine.do(map[string]any{"type": agent.CmdThreadSet, "threadId": th.ID, "goal": map[string]any{"text": "ship it", "done": "on main"}})
+	require.Truef(t, ack.OK, "%s", ack.raw)
+	x, _ := f.mem.GetThread(context.Background(), th.ID)
+	rev := x.Goal.Decode().Rev
+	ack = mine.do(map[string]any{"type": agent.CmdThreadSet, "threadId": th.ID, "goal": map[string]any{"budgetNoticed": true, "rev": rev}})
+	require.False(t, ack.OK, "a person set the watcher's budget mark: %s", ack.raw)
+	ack = mine.do(map[string]any{"type": agent.CmdThreadSet, "threadId": th.ID, "goal": map[string]any{"state": "met", "note": "it is on main"}})
+	require.Truef(t, ack.OK, "%s", ack.raw)
+	ack = mine.do(map[string]any{"type": agent.CmdThreadSet, "threadId": th.ID, "goal": map[string]any{"done": "on main and announced"}})
+	require.Truef(t, ack.OK, "%s", ack.raw)
+	x, _ = f.mem.GetThread(context.Background(), th.ID)
+	g := x.Goal.Decode()
+	require.Equal(t, agent.GoalActive, g.State, "new criteria are not checked yet")
+	require.Empty(t, g.Note, "the old evidence went with the old criteria")
+	require.Greater(t, g.Rev, rev)
+}

@@ -481,7 +481,8 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 		if c.caller.AgentOf == a.id {
 			return nack(cmd, CodeInvalid, "a chat cannot send a message to itself")
 		}
-		sender = agent.Sender{Kind: agent.OriginAgent, Name: c.caller.AgentName, Machine: c.caller.AgentMachine, Login: c.caller.Login}
+		sender = agent.Sender{Kind: agent.OriginAgent, Name: c.caller.AgentName, Machine: c.caller.AgentMachine, Login: c.caller.Login,
+			Conductor: c.caller.AgentConductor}
 		if !strings.HasPrefix(c.caller.AgentOf, "tab:") {
 			sender.ThreadID = c.caller.AgentOf
 		}
@@ -857,8 +858,13 @@ func (a *actor) decideSet(c cmdMsg, b *batch) agent.Ack {
 		// Only the chat's owner, or their own Conductor, sets its goal
 		// (Sol, goals-9aad0e9 finding 1): not an admin for a teammate, not
 		// any other agent.
-		watcherMark := c.caller.AgentOf == agent.WatcherSender && cmd.Goal.BudgetNoticed
-		if c.caller.Login != b.t.Owner || (c.caller.AgentOf != "" && !c.caller.AgentConductor && !watcherMark) {
+		watcher := c.caller.AgentOf == agent.WatcherSender
+		if cmd.Goal.BudgetNoticed != watcher {
+			// The budget mark is the watcher's alone, and the watcher sets
+			// nothing else (Sol, goals-d047e21 1).
+			return nack(cmd, CodeForbidden, "only Papaya's watcher records a budget notice, and nothing else")
+		}
+		if c.caller.Login != b.t.Owner || (c.caller.AgentOf != "" && !c.caller.AgentConductor && !watcher) {
 			return nack(cmd, CodeForbidden, "only the chat's owner or their Conductor may change its goal")
 		}
 		g, msg := applyGoal(b.t.Goal, *cmd.Goal, c.caller, b.now)
@@ -1051,8 +1057,8 @@ func applyGoal(cur agent.GoalJSON, e agent.GoalEdit, caller agent.Caller, now in
 		return cur, "the goal changed since you read it; read the current one first"
 	}
 	if e.BudgetNoticed {
-		if old == nil {
-			return cur, ""
+		if old == nil || e.Rev == nil || *e.Rev != old.Rev {
+			return cur, "" // about a goal that is gone: nothing to record
 		}
 		g := *old
 		g.BudgetNoticed = g.Rev
@@ -1100,6 +1106,11 @@ func applyGoal(cur agent.GoalJSON, e agent.GoalEdit, caller agent.Caller, now in
 			g.Rev = last + 1
 		}
 		g.Since = now
+		if g.State == agent.GoalMet {
+			// Met was for the old criteria: the new ones are not checked
+			// yet (Sol, goals-d047e21 2).
+			g.State, g.MetAt, g.Note = agent.GoalActive, 0, ""
+		}
 	}
 	if e.BudgetMin != nil {
 		g.BudgetMin = *e.BudgetMin

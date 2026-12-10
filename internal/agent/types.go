@@ -541,6 +541,9 @@ type Sender struct {
 	Machine  string `json:"machine,omitempty"`
 	Login    string `json:"login,omitempty"` // tailnet login for a human
 	Via      string `json:"via,omitempty"`   // "voice" when a human spoke it on a call
+	// Conductor: the sending agent was its owner's Conductor when it sent
+	// it (recorded then, so it holds after that chat is gone).
+	Conductor bool `json:"conductor,omitempty"`
 }
 
 // User message intents.
