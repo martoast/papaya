@@ -19,7 +19,7 @@ func TestDecisionGrantSQLite(t *testing.T) {
 	require.NoError(t, s.Close())
 	raw, err := sql.Open("sqlite", path)
 	require.NoError(t, err)
-	for _, c := range []string{"chosen", "grant_used_at", "grant_attempt"} {
+	for _, c := range []string{"chosen", "grant_used_at", "grant_attempt", "chosen_at", "grant_sent_at", "grant_text"} {
 		_, err := raw.Exec(`ALTER TABLE conductor_decisions DROP COLUMN ` + c)
 		require.NoError(t, err)
 	}
@@ -30,7 +30,7 @@ func TestDecisionGrantSQLite(t *testing.T) {
 
 	id, err := s.AddDecision(ctx, store.Decision{Owner: "alice", Title: "Deploy?", Options: []string{"Deploy", "Wait"}, ChatID: "chat-1", CreatedAt: 1})
 	require.NoError(t, err)
-	_, ok, err := s.ClaimDecisionGrant(ctx, "alice", id, "chat-1", "c0", 0, 5)
+	_, ok, err := s.ClaimDecisionGrant(ctx, "alice", id, "chat-1", "c0", "t", 0, 5)
 	require.NoError(t, err)
 	require.False(t, ok, "claimed before it was answered")
 
@@ -45,37 +45,47 @@ func TestDecisionGrantSQLite(t *testing.T) {
 
 	ok, _ = s.ReserveDecision(ctx, "alice", id, "Deploy", "Deploy", "cond", "{}", "r2", 20)
 	require.True(t, ok)
-	_, ok, _ = s.ClaimDecisionGrant(ctx, "alice", id, "chat-1", "c1", 0, 25)
+	_, ok, _ = s.ClaimDecisionGrant(ctx, "alice", id, "chat-1", "c1", "t", 0, 25)
 	require.False(t, ok, "claimed while its answer was still on its way")
 	require.NoError(t, s.SettleDecision(ctx, "alice", id, "r2", 30))
 
 	for name, try := range map[string]func() bool{
-		"another chat":    func() bool { _, ok, _ := s.ClaimDecisionGrant(ctx, "alice", id, "chat-2", "x", 0, 40); return ok },
-		"another owner":   func() bool { _, ok, _ := s.ClaimDecisionGrant(ctx, "bob", id, "chat-1", "x", 0, 40); return ok },
-		"past its window": func() bool { _, ok, _ := s.ClaimDecisionGrant(ctx, "alice", id, "chat-1", "x", 31, 40); return ok },
-		"no attempt":      func() bool { _, ok, _ := s.ClaimDecisionGrant(ctx, "alice", id, "chat-1", "", 0, 40); return ok },
+		"another chat":    func() bool { _, ok, _ := s.ClaimDecisionGrant(ctx, "alice", id, "chat-2", "x", "t", 0, 40); return ok },
+		"another owner":   func() bool { _, ok, _ := s.ClaimDecisionGrant(ctx, "bob", id, "chat-1", "x", "t", 0, 40); return ok },
+		"past its window": func() bool { _, ok, _ := s.ClaimDecisionGrant(ctx, "alice", id, "chat-1", "x", "t", 21, 40); return ok },
+		"no attempt":      func() bool { _, ok, _ := s.ClaimDecisionGrant(ctx, "alice", id, "chat-1", "", "t", 0, 40); return ok },
 	} {
 		require.Falsef(t, try(), "claimed for %s", name)
 	}
-	d, ok, err = s.ClaimDecisionGrant(ctx, "alice", id, "chat-1", "c2", 30, 40)
+	d, ok, err = s.ClaimDecisionGrant(ctx, "alice", id, "chat-1", "c2", "first", 20, 40)
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.Equal(t, "Deploy", d.Chosen)
+	require.Equal(t, int64(20), d.ChosenAt, "the pick's time is the click, not the settlement")
 	require.Equal(t, "Deploy?", d.Title)
-	_, ok, _ = s.ClaimDecisionGrant(ctx, "alice", id, "chat-1", "c3", 0, 41)
-	require.False(t, ok, "claimed twice")
+	d, ok, _ = s.ClaimDecisionGrant(ctx, "alice", id, "chat-1", "c3", "second", 0, 41)
+	require.True(t, ok)
+	require.Equal(t, "c2", d.GrantAttempt, "an unsettled claim is returned as it is")
+	require.Equal(t, "first", d.GrantText)
 	require.NoError(t, s.ReleaseDecisionGrant(ctx, "alice", id, "c3"))
-	_, ok, _ = s.ClaimDecisionGrant(ctx, "alice", id, "chat-1", "c4", 0, 42)
-	require.False(t, ok, "another claim's release freed it")
+	d, _, _ = s.ClaimDecisionGrant(ctx, "alice", id, "chat-1", "c4", "", 0, 42)
+	require.Equal(t, "c2", d.GrantAttempt, "another claim's release freed it")
 	require.NoError(t, s.ReleaseDecisionGrant(ctx, "alice", id, "c2"))
-	_, ok, _ = s.ClaimDecisionGrant(ctx, "alice", id, "chat-1", "c5", 0, 43)
-	require.True(t, ok, "its own release did not free it")
+	d, ok, _ = s.ClaimDecisionGrant(ctx, "alice", id, "chat-1", "c5", "fifth", 0, 43)
+	require.True(t, ok)
+	require.Equal(t, "c5", d.GrantAttempt, "its own release did not free it")
+	require.NoError(t, s.SettleDecisionGrant(ctx, "alice", id, "c5", 44))
+	_, ok, _ = s.ClaimDecisionGrant(ctx, "alice", id, "chat-1", "c6", "", 0, 45)
+	require.False(t, ok, "claimed after it settled")
+	require.NoError(t, s.ReleaseDecisionGrant(ctx, "alice", id, "c5"))
+	_, ok, _ = s.ClaimDecisionGrant(ctx, "alice", id, "chat-1", "c7", "", 0, 46)
+	require.False(t, ok, "a settled relay was released")
 
 	// An answer with words added keeps no pick.
 	id2, _ := s.AddDecision(ctx, store.Decision{Owner: "alice", Title: "Restart?", Options: []string{"Yes"}, ChatID: "chat-1", CreatedAt: 1})
 	ok, _ = s.ReserveDecision(ctx, "alice", id2, "Yes. after 5pm", "", "cond", "{}", "r", 50)
 	require.True(t, ok)
 	require.NoError(t, s.SettleDecision(ctx, "alice", id2, "r", 51))
-	_, ok, _ = s.ClaimDecisionGrant(ctx, "alice", id2, "chat-1", "c", 0, 52)
+	_, ok, _ = s.ClaimDecisionGrant(ctx, "alice", id2, "chat-1", "c", "t", 0, 52)
 	require.False(t, ok)
 }

@@ -380,12 +380,15 @@ func (s *Server) answerWaiting(w http.ResponseWriter, r *http.Request) {
 	// pending; a crash or an unknown outcome is retried by the watcher with
 	// the same receipt key (Sol, conductor-plus-97e9617 1).
 	caller.Composed = true // Papaya put the words together: not quotable as theirs
-	// An option picked alone, on a decision about a chat, is kept for one
-	// verified relay to that chat (relay_approval decision); an answer with
-	// words of their own added is not: relaying the option alone would drop
-	// them.
+	// An option picked alone, on a decision about a chat, by a caller who
+	// may approve (a person's device, as for an approval card), is kept for
+	// one verified relay to that chat (relay_approval decision). It is kept
+	// with the reservation and settled by the same fenced commit as the
+	// answer (a policy change refuses that commit, and releasing the
+	// reservation drops the pick). An answer with words of their own added
+	// keeps none: relaying the option alone would drop them.
 	chosen := ""
-	if body.Option != "" && body.Text == "" && d.ChatID != "" {
+	if body.Option != "" && body.Text == "" && d.ChatID != "" && caller.MayApprove(s.chat.now().UnixMilli()) {
 		chosen = body.Option
 	}
 	cj, err := json.Marshal(caller)

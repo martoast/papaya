@@ -181,3 +181,7 @@ func ConductorActivity(name, args, result string) (Activity, bool) {
 
 // SetLedgerReadErr makes c's ledger reads fail (on) or work (off).
 func SetLedgerReadErr(c *Chat, on bool) { c.ledgerReadErr.Store(on) }
+
+// SetRelayCrashAfterSend makes relay_approval with decision stop right
+// after its send committed, before recording it.
+func SetRelayCrashAfterSend(c *Chat, on bool) { c.relayCrashAfterSend.Store(on) }

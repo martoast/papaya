@@ -103,6 +103,9 @@ type Chat struct {
 	saveIDErr     atomic.Pointer[func(setup.MachineID) error]
 	// ledgerReadErr makes ledger reads fail (a test seam like saveIDErr).
 	ledgerReadErr atomic.Bool
+	// relayCrashAfterSend makes relayDecision stop right after its send
+	// committed, before it records it (a crash; a test seam).
+	relayCrashAfterSend atomic.Bool
 	// commitGateWait runs in the thread manager's commit, after the decision
 	// and just before the commit gate takes the read side (CommitGate);
 	// beforeIDSave in a verification after its remote lookup, just before it

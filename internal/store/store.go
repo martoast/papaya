@@ -554,11 +554,17 @@ type Store interface {
 	// before (their answers to retry).
 	ListPendingDecisions(ctx context.Context, before int64) ([]Decision, error)
 	// ClaimDecisionGrant takes the one relay of owner's answered decision
-	// id: it must have a chosen option, be about chatID, have been answered
-	// at or after notBefore, and not be claimed yet. attempt names the
-	// claim, for ReleaseDecisionGrant (a relay that was refused). False
-	// when it cannot be claimed.
-	ClaimDecisionGrant(ctx context.Context, owner string, id int64, chatID, attempt string, notBefore, at int64) (Decision, bool, error)
+	// id: it must have a chosen option picked at or after notBefore, be
+	// about chatID, and not be relayed yet. A first claim is named attempt;
+	// a claim already taken but not settled (its outcome unknown, or a
+	// crash) is returned as it is, with its own attempt, so the relay is
+	// retried under the same receipt key with the same text (GrantText,
+	// fixed by the first claim). False when it cannot be claimed.
+	ClaimDecisionGrant(ctx context.Context, owner string, id int64, chatID, attempt, text string, notBefore, at int64) (Decision, bool, error)
+	// SettleDecisionGrant records the claimed relay as taken by the chat;
+	// ReleaseDecisionGrant frees a claim the chat refused outright. Both act
+	// only on the claim attempt names.
+	SettleDecisionGrant(ctx context.Context, owner string, id int64, attempt string, at int64) error
 	ReleaseDecisionGrant(ctx context.Context, owner string, id int64, attempt string) error
 
 	// --- The Conductor's scorecard (each event counted once, ever) ---
@@ -665,11 +671,15 @@ type Decision struct {
 	PendingCaller  string
 	PendingAttempt string // names this reservation (its send's receipt key)
 	// Chosen is the option the person picked when that alone was their
-	// answer; GrantUsedAt is when its one relay was claimed (0: not yet),
-	// GrantAttempt names that claim.
+	// answer, on a device that may approve; ChosenAt is when they picked it.
+	// GrantUsedAt is when its one relay was claimed (0: not yet),
+	// GrantAttempt names that claim, GrantSentAt is when the chat took it.
 	Chosen       string
+	ChosenAt     int64
 	GrantUsedAt  int64
 	GrantAttempt string
+	GrantSentAt  int64
+	GrantText    string // the Conductor's message the relay carries
 }
 
 // Score is one event of the Conductor's scorecard (conductor_scores).

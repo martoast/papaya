@@ -520,21 +520,29 @@ func tabTypingBlockedFor(me agent.Thread, getRun func(id string) (agent.Run, err
 
 // deliver sends text to tg as caller (an agent caller).
 func (b peerBackend) deliver(ctx context.Context, caller agent.Caller, tg target, text, mode string) (peers.Delivery, error) {
+	d, _, err := b.deliverID(ctx, caller, tg, text, mode, clientID())
+	return d, err
+}
+
+// deliverID is deliver with the send's client id (its receipt key) given,
+// also answering the manager's refusal code ("" when accepted or when it
+// went to a tab).
+func (b peerBackend) deliverID(ctx context.Context, caller agent.Caller, tg target, text, mode, cid string) (peers.Delivery, string, error) {
 	if tg.tab != nil {
 		v := tg.tab.View()
 		signed := caller.AgentName + " here: " + text
 		if err := tg.tab.Say(ctx, signed, true, false); err != nil {
 			if errors.Is(err, hub.ErrNoWorkspace) || errors.Is(err, hub.ErrDraftPending) {
-				return peers.Delivery{}, err
+				return peers.Delivery{}, "", err
 			}
-			return peers.Delivery{}, errors.New("could not reach that tab's machine")
+			return peers.Delivery{}, "", errors.New("could not reach that tab's machine")
 		}
 		b.s.events.publish(caller.Login, map[string]any{"type": "say", "from": caller.AgentName, "to": v.Name})
-		return peers.Delivery{To: v.Name, Kind: "tab", Delivery: "pasted"}, nil
+		return peers.Delivery{To: v.Name, Kind: "tab", Delivery: "pasted"}, "", nil
 	}
 	t := *tg.chat
 	if t.ID == caller.AgentOf {
-		return peers.Delivery{}, errors.New("that is this chat itself")
+		return peers.Delivery{}, "", errors.New("that is this chat itself")
 	}
 	// A message to a working agent joins its running turn (auto, the
 	// default), so the agent reads it now rather than after it finished
@@ -549,14 +557,14 @@ func (b peerBackend) deliver(ctx context.Context, caller agent.Caller, tg target
 		sendMode = agent.SendSteer
 	}
 	ack := b.s.chat.opts.Manager.Do(ctx, caller, agent.ClientCommand{
-		Type: agent.CmdMessageSend, ClientID: clientID(), ThreadID: t.ID, Text: text, Mode: sendMode,
+		Type: agent.CmdMessageSend, ClientID: cid, ThreadID: t.ID, Text: text, Mode: sendMode,
 	})
 	if !ack.OK {
 		msg := "the message was not accepted"
 		if ack.Error != "" {
 			msg = ack.Error
 		}
-		return peers.Delivery{}, errors.New(msg)
+		return peers.Delivery{}, ack.Code, errors.New(msg)
 	}
 	d := peers.Delivery{To: peers.ThreadName(t), Kind: "chat", RunID: ack.RunID, Delivery: "started"}
 	switch {
@@ -567,7 +575,7 @@ func (b peerBackend) deliver(ctx context.Context, caller agent.Caller, tg target
 	case wasActive || mode == agent.SendQueue:
 		d.Delivery = "queued"
 	}
-	return d, nil
+	return d, "", nil
 }
 
 func runEnded(st agent.RunStatus) bool {

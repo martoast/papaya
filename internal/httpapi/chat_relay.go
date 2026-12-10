@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/peers"
+	"github.com/martoast/papaya/internal/threads"
 )
 
 // relay_approval (Alex, 2026-12-10: agents bounced his go three times
@@ -118,32 +120,50 @@ func (b peerBackend) personQuote(ctx context.Context, me agent.Thread) (agent.Pe
 // relayDecision relays, verified, the option the person picked in their
 // waiting list for decision id (Conductor's ask, 2026-12-10: "only the
 // option he picked, only to the named chat, single use"): the decision must
-// be theirs, answered by that option alone within decisionGrantFor, and
-// about the chat it goes to; it is claimed in the store first, so it is
-// relayed once, and released if the chat did not take it. The quote is
-// built from the stored decision, never from what the Conductor writes.
+// be theirs, its option picked alone on a device that may approve within
+// decisionGrantFor, and about the chat it goes to. The relay is claimed in
+// the store first and sent under a receipt key fixed by that claim
+// ("decision-relay-<id>-<attempt>"): a send whose outcome is unknown keeps
+// the claim, and calling again sends under the same key, so the chat gets
+// it at most once; only an outright refusal frees the claim. The quote is
+// built from the stored decision, never from what the Conductor writes, and
+// stops being verified at its expiry, however late the chat reads it.
 func (b peerBackend) relayDecision(ctx context.Context, me agent.Thread, sc scope, tg target, text string, id int64) (peers.Delivery, error) {
 	if tg.chat == nil {
 		return peers.Delivery{}, errors.New("a decision is relayed only to the chat it is about, and a terminal tab is not a chat")
 	}
 	st, c := b.s.chat.opts.Store, b.s.chat
 	now := c.now()
-	attempt := randHex(8)
-	d, ok, err := st.ClaimDecisionGrant(ctx, me.Owner, id, tg.chat.ID, attempt, now.Add(-decisionGrantFor).UnixMilli(), now.UnixMilli())
+	d, ok, err := st.ClaimDecisionGrant(ctx, me.Owner, id, tg.chat.ID, randHex(8), text, now.Add(-decisionGrantFor).UnixMilli(), now.UnixMilli())
 	if err != nil {
 		return peers.Delivery{}, errors.New("could not read the decision; retry")
 	}
 	if !ok {
-		return peers.Delivery{}, fmt.Errorf("decision %d cannot be relayed to %s: it is relayed only once, only to the chat it is about, only within %s of the person's answer, and only when they picked one of its options with nothing added; otherwise pass it on with send_message, or ask them to say it",
+		return peers.Delivery{}, fmt.Errorf("decision %d cannot be relayed to %s: it is relayed only once, only to the chat it is about, only within %s of the person's pick, and only when they picked one of its options with nothing added on a device that may approve; otherwise pass it on with send_message, or ask them to say it",
 			id, peers.ThreadName(*tg.chat), decisionGrantFor)
 	}
-	q := agent.PersonQuote{Login: me.Owner, Text: d.Chosen, At: d.ClosedAt, Via: "decision", Question: d.Title,
-		ToID: tg.chat.ID, ToName: peers.ThreadName(*tg.chat)}
+	q := agent.PersonQuote{Login: me.Owner, Text: d.Chosen, At: d.ChosenAt, Via: "decision", Question: d.Title, Details: d.Context,
+		Expires: d.ChosenAt + decisionGrantFor.Milliseconds(), ToID: tg.chat.ID, ToName: peers.ThreadName(*tg.chat)}
 	caller := agentCaller(me, sc, b.sourceMode(ctx, me))
 	caller.PersonQuote = &q
-	del, err := b.deliver(ctx, caller, tg, text, agent.SendAuto)
-	if err != nil {
-		_ = st.ReleaseDecisionGrant(context.WithoutCancel(ctx), me.Owner, id, attempt)
+	cid := "decision-relay-" + strconv.FormatInt(id, 10) + "-" + d.GrantAttempt
+	// The text fixed by the first claim: a retry is the same command, so
+	// its receipt answers it.
+	del, code, err := b.deliverID(ctx, caller, tg, d.GrantText, agent.SendAuto, cid)
+	settle := context.WithoutCancel(ctx)
+	if err == nil && c.relayCrashAfterSend.Load() {
+		return peers.Delivery{}, errors.New("stopped after the send (test)")
 	}
-	return del, err
+	switch {
+	case err == nil:
+		_ = st.SettleDecisionGrant(settle, me.Owner, id, d.GrantAttempt, c.now().UnixMilli())
+		return del, nil
+	case code == threads.CodeBusy || code == threads.CodeConflict || ctx.Err() != nil:
+		// Unknown outcome: it may have been taken. The claim stays; the
+		// same call again sends under the same receipt key.
+		return peers.Delivery{}, fmt.Errorf("it is not known whether %s took it (%v): call relay_approval again with the same decision to finish it; it will not be sent twice, and the message is the one you gave first", peers.ThreadName(*tg.chat), err)
+	default:
+		_ = st.ReleaseDecisionGrant(settle, me.Owner, id, d.GrantAttempt)
+		return peers.Delivery{}, err
+	}
 }

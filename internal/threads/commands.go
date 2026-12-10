@@ -483,7 +483,8 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 		}
 		sender = agent.Sender{Kind: agent.OriginAgent, Name: c.caller.AgentName, Machine: c.caller.AgentMachine, Login: c.caller.Login,
 			Conductor: c.caller.AgentConductor}
-		if q := c.caller.PersonQuote; q != nil && c.caller.AgentConductor && q.Login == c.caller.Login && q.ToID == a.id {
+		if q := c.caller.PersonQuote; q != nil && c.caller.AgentConductor && q.Login == c.caller.Login && q.ToID == a.id &&
+			(q.Via != "decision" || (q.Expires != 0 && b.now <= q.Expires)) {
 			cp := *q
 			sender.Approved = &cp
 		}
@@ -541,7 +542,7 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 		text := cmd.Text
 		if fromAgent {
 			// The agent reads who sent it, as for a turn of its own.
-			text = agentSenderNote(sender) + "\n\n" + text
+			text = agentSenderNote(sender, b.now) + "\n\n" + text
 		}
 		err = b.write(kindSteer, "", func() error {
 			return a.sess.Steer(agent.TurnInput{RunID: active, MessageID: msgID, Text: text})

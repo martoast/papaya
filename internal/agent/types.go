@@ -572,9 +572,12 @@ type PersonQuote struct {
 	Text  string `json:"text"`
 	At    int64  `json:"at"`  // when they said it (unix ms)
 	Via   string `json:"via"` // "typed", "voice", or "decision" (an option picked in the waiting list)
-	// Question is, for Via "decision", the question as the Conductor wrote
-	// it and the person saw it when they picked Text, one of its options.
+	// For Via "decision": the card as the Conductor wrote it and the person
+	// saw it when they picked Text, one of its options (its question and
+	// details), and when the pick stops being relayed as verified (unix ms).
 	Question string `json:"question,omitempty"`
+	Details  string `json:"details,omitempty"`
+	Expires  int64  `json:"expires,omitempty"`
 	// To is the chat it was relayed to (its id and name): the quote is for
 	// that recipient, and says so.
 	ToID   string `json:"toId"`

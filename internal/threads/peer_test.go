@@ -88,7 +88,7 @@ func TestAgentMessagesHaveNoChainLimit(t *testing.T) {
 }
 
 func TestTabSenderHasNoThread(t *testing.T) {
-	note := agentSenderNote(agent.Sender{Kind: agent.OriginAgent, Name: "Henry", Machine: "hp"})
+	note := agentSenderNote(agent.Sender{Kind: agent.OriginAgent, Name: "Henry", Machine: "hp"}, 0)
 	if !strings.Contains(note, "terminal tab on hp") || !strings.Contains(note, `send_message to "Henry"`) {
 		t.Fatal(note)
 	}
@@ -161,5 +161,26 @@ func TestAgentMessageToAFullAccessThreadRunsFull(t *testing.T) {
 	r := h.runs(th.ID)[0]
 	if r.ID != ack.RunID || r.SenderMode != agent.ModeFull || effectiveMode(h.thread(th.ID).PermMode, r) != agent.ModeFull {
 		t.Fatalf("run %+v on %s", r, h.thread(th.ID).PermMode)
+	}
+}
+
+// A decision's pick reads as a verified selection, with the card's words
+// marked as the Conductor's, until its expiry; after it, as the Conductor's
+// plain message.
+func TestAgentSenderNoteDecisionExpires(t *testing.T) {
+	q := &agent.PersonQuote{Login: "alex", Text: "Deploy", At: 1000, Via: "decision", Question: "Deploy goals?", Details: "after 5pm", Expires: 5000, ToName: "builder"}
+	s := agent.Sender{Kind: agent.OriginAgent, Name: "Conductor", Conductor: true, Approved: q}
+	note := agentSenderNote(s, 4000)
+	for _, want := range []string{"Papaya verified selection", `"Deploy goals?"`, `"after 5pm"`, `with nothing added: "Deploy"`, "Decide under your own rules for approvals"} {
+		if !strings.Contains(note, want) {
+			t.Fatalf("missing %q in %s", want, note)
+		}
+	}
+	late := agentSenderNote(s, 6000)
+	if strings.Contains(late, "verified") || !strings.Contains(late, "sent this message, not the person") {
+		t.Fatalf("an expired pick still reads as verified: %s", late)
+	}
+	if n := agentSenderNote(agent.Sender{Kind: agent.OriginAgent, Name: "Conductor", Approved: &agent.PersonQuote{Via: "decision", Text: "x"}}, 1); strings.Contains(n, "verified") {
+		t.Fatalf("a pick with no expiry reads as verified: %s", n)
 	}
 }

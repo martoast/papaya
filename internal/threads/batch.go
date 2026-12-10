@@ -1000,7 +1000,7 @@ func (b *batch) startRun(run agent.Run) error {
 	text := um.Text
 	switch um.Sender.Kind {
 	case agent.OriginAgent:
-		text = agentSenderNote(um.Sender) + "\n\n" + text
+		text = agentSenderNote(um.Sender, b.now) + "\n\n" + text
 		if um.Intent == agent.IntentUrgent {
 			// Only a stop of that very run, confirmed by how it ended, is
 			// told as one; otherwise the message is plainly urgent.
