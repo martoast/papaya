@@ -36,11 +36,12 @@ export function NotifyBanner({ api = defaultApi, now = defaultNow }) {
     }
     load()
     // The Conductor's activity (a ping among it) and coming back to the page.
-    document.addEventListener('papaya:conductor-activity', load)
+    // themes.js raises it on window (not document).
+    window.addEventListener('papaya:conductor-activity', load)
     document.addEventListener('visibilitychange', load)
     return () => {
       live = false
-      document.removeEventListener('papaya:conductor-activity', load)
+      window.removeEventListener('papaya:conductor-activity', load)
       document.removeEventListener('visibilitychange', load)
     }
   }, [api])
