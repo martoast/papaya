@@ -149,6 +149,25 @@ export class LazyTerminalTab {
     this._run((r) => r.reconnectNow())
   }
 
+  // Looking at the session (the grid's panel focus) dismisses its badge. Before
+  // the terminal loads there is only the session's flag to drop.
+  clearAttention() {
+    if (this._real) this._real.clearAttention()
+    else if (this._attention) {
+      this._attention = false
+      this._callbacks?.onAttention?.(this, false)
+      fetch(`/api/sessions/${this.id}/seen`, { method: 'POST' }).catch(() => {})
+    }
+  }
+
+  focusIfDesktop() {
+    this._run((r) => r.focusIfDesktop())
+  }
+
+  pasteFromClipboard() {
+    this._run((r) => r.pasteFromClipboard())
+  }
+
   handleEvent(raw) {
     this._run((r) => r.handleEvent(raw))
   }
