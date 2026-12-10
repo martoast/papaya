@@ -35,8 +35,8 @@ func (s *Store) LoadMarked(ctx context.Context, mark string, es []Entity, fs []L
 		}
 	}
 	for _, f := range fs {
-		if strings.TrimSpace(f.Text) == "" || runesOver(f.Text, MaxFactRunes) {
-			return fmt.Errorf("memory: fact %s: empty or over %d characters", f.ID, MaxFactRunes)
+		if err := checkFact(Fact{Text: f.Text, Date: f.Date, Source: f.Source, Attr: f.Attr, Kind: f.Kind}); err != nil {
+			return fmt.Errorf("fact %s: %w", f.ID, err)
 		}
 	}
 	s.wmu.Lock()
@@ -64,7 +64,7 @@ func (s *Store) LoadMarked(ctx context.Context, mark string, es []Entity, fs []L
 			continue
 		}
 		al, _ := json.Marshal(e.Aliases)
-		res, err := tx.ExecContext(ctx, `INSERT INTO entities(slug, type, name, aliases) VALUES(?, ?, ?, ?)`, e.Slug, e.Type, e.Name, string(al))
+		res, err := tx.ExecContext(ctx, `INSERT INTO entities(slug, type, name, aliases) VALUES(?, ?, ?, ?)`, e.Slug, normType(e.Type), e.Name, string(al))
 		if err != nil {
 			return err
 		}
@@ -89,11 +89,9 @@ func (s *Store) LoadMarked(ctx context.Context, mark string, es []Entity, fs []L
 		if !ok {
 			return fmt.Errorf("memory: fact %s names unknown entity %q", f.ID, f.Entity)
 		}
-		if d, ok := canonDate(f.Date); ok {
-			f.Date = d
-		}
-		res, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO facts(id, entity_id, date, kind, attr, text, superseded_by, text_fold, source, origin) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			f.ID, id, f.Date, f.Kind, nullIf(f.Attr), f.Text, nullIf(f.Superseded), fold(f.Text), f.Source, f.Origin)
+		display, ord, _ := canonDate(f.Date) // checked above
+		res, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO facts(id, entity_id, date, kind, attr, text, superseded_by, text_fold, source, origin, ord) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			f.ID, id, display, f.Kind, nullIf(f.Attr), f.Text, nullIf(f.Superseded), fold(f.Text), f.Source, f.Origin, ord)
 		if err != nil {
 			return err
 		}

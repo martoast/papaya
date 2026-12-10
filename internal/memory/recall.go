@@ -91,6 +91,11 @@ func (s *Store) detectEntities(query string) []int64 {
 // (the HP's CPU embeds a query in about 26 ms, 49 ms at p95).
 var semanticWait = 35 * time.Millisecond
 
+// semanticJoin bounds how long a recall waits, once it is done, for its
+// cancelled meaning request to return (an embedder honours cancellation at
+// once; this only guards against one that does not).
+var semanticJoin = 2 * time.Second
+
 // Recall finds what the store knows for query: k facts at most (live ones
 // only unless history), the named entities' state cards first, packed into
 // Budget tokens.
@@ -109,11 +114,30 @@ func (s *Store) Recall(ctx context.Context, query string, k int, history bool) (
 	}
 	semCh := make(chan semResult, 1)
 	ents := s.detectEntities(query)
-	if s.emb != nil {
+	emb := s.emb
+	var semDone <-chan struct{}
+	if emb != nil {
+		// The deadline is set before the request starts, and every way out
+		// of Recall cancels it and waits for it to return (boundedly): no
+		// query leaves after Recall returned, so none after its caller's
+		// authority (the hub's gate) is released.
+		sctx, cancel := context.WithTimeout(ctx, semanticWait)
+		semDone = sctx.Done()
+		done := make(chan struct{})
+		defer func() {
+			cancel()
+			select {
+			case <-done:
+			case <-time.After(semanticJoin):
+			}
+		}()
 		go func() {
-			sctx, cancel := context.WithTimeout(ctx, semanticWait)
-			defer cancel()
-			v, err := s.emb.Embed(sctx, []string{query})
+			defer close(done)
+			if sctx.Err() != nil {
+				semCh <- semResult{}
+				return
+			}
+			v, err := emb.Embed(sctx, []string{query})
 			if err != nil || len(v) != 1 {
 				semCh <- semResult{}
 				return
@@ -154,7 +178,7 @@ func (s *Store) Recall(ctx context.Context, query string, k int, history bool) (
 		var rows []int64
 		var err error
 		if len(ents) > 0 {
-			rows, err = s.rids(ctx, `SELECT f.rid FROM facts_fts JOIN facts f ON f.rid = facts_fts.rowid WHERE facts_fts MATCH ? AND f.entity_id IN (`+placeholders(len(ents))+`)`+live+` ORDER BY bm25(facts_fts), f.date DESC LIMIT ?`,
+			rows, err = s.rids(ctx, `SELECT f.rid FROM facts_fts JOIN facts f ON f.rid = facts_fts.rowid WHERE facts_fts MATCH ? AND f.entity_id IN (`+placeholders(len(ents))+`)`+live+` ORDER BY bm25(facts_fts), f.ord DESC LIMIT ?`,
 				append(append([]any{match}, idsAny(ents)...), k*3)...)
 		} else {
 			rows, err = s.rids(ctx, `SELECT f.rid FROM facts_fts JOIN facts f ON f.rid = facts_fts.rowid WHERE facts_fts MATCH ?`+live+` ORDER BY bm25(facts_fts) LIMIT ?`, match, k*3)
@@ -165,20 +189,20 @@ func (s *Store) Recall(ctx context.Context, query string, k int, history bool) (
 		lists = append(lists, rows)
 	}
 	var rec Recall
-	if s.emb != nil {
+	if emb != nil {
 		select {
 		case r := <-semCh:
 			if r.ok {
 				lists = append(lists, r.ids)
 				rec.Semantic = true
 			}
-		case <-time.After(semanticWait):
+		case <-semDone:
 		}
 	}
 	if len(ents) > 0 && allEmpty(lists) {
 		// Nothing matched inside the named entities: their newest facts,
 		// keyed state first.
-		rows, err := s.rids(ctx, `SELECT f.rid FROM facts f WHERE f.entity_id IN (`+placeholders(len(ents))+`)`+live+` ORDER BY (f.attr IS NULL), f.date DESC LIMIT ?`,
+		rows, err := s.rids(ctx, `SELECT f.rid FROM facts f WHERE f.entity_id IN (`+placeholders(len(ents))+`)`+live+` ORDER BY (f.attr IS NULL), f.ord DESC LIMIT ?`,
 			append(idsAny(ents), k)...)
 		if err != nil {
 			return Recall{}, err
@@ -405,7 +429,7 @@ func (s *Store) Timeline(ctx context.Context, name string, k int) (string, error
 	if k <= 0 {
 		k = 10
 	}
-	ids, err := s.rids(ctx, `SELECT rid FROM facts WHERE entity_id = ? ORDER BY date DESC, rid DESC LIMIT ?`, e.ID, k)
+	ids, err := s.rids(ctx, `SELECT rid FROM facts WHERE entity_id = ? ORDER BY ord DESC, rid DESC LIMIT ?`, e.ID, k)
 	if err != nil {
 		return "", err
 	}

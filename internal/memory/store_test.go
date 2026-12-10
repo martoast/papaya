@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -351,5 +352,84 @@ func TestPublishSurvivesCancel(t *testing.T) {
 	s.stale.Store(true)
 	if len(s.Resolve(context.Background(), "Late", 1)) != 1 || s.stale.Load() {
 		t.Fatal("a stale cache was not rebuilt before a read")
+	}
+}
+
+// Midnight as a day and as a time is one instant: the later write wins the
+// tie. Loaded types are kept folded and found by a typed write; a loaded
+// fact with a bad date is refused.
+func TestMidnightTieAndLoadedTypes(t *testing.T) {
+	s := openTest(t)
+	remember(t, s, "M", "project", "Phase one.", "status", "2026-12-02T00:00:00Z")
+	if r := remember(t, s, "M", "project", "Phase two.", "status", "2026-12-02"); r.Historical {
+		t.Fatal("the later write lost a tie at the same instant")
+	}
+	if got := live(t, s, "M", "status"); len(got) != 1 || got[0] != "Phase two." {
+		t.Fatalf("tie: live %v", got)
+	}
+	ctx := context.Background()
+	if err := s.Load(ctx, []Entity{{Slug: "x/atlas", Type: "Agent", Name: "Atlas"}}, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if r := remember(t, s, "Atlas", "AGENT", "found it", "", "2026-12-01"); r.Created || r.Entity.Slug != "x/atlas" || r.Entity.Type != "agent" {
+		t.Fatalf("a loaded mixed-case type was missed: %+v", r)
+	}
+	if err := s.Load(ctx, nil, []LoadFact{{ID: "b1", Entity: "x/atlas", Date: "soon", Text: "x"}}, nil); err == nil {
+		t.Fatal("a loaded bad date was kept")
+	}
+}
+
+// pausedEmbedder holds each request until its context ends, counting the
+// requests in flight and the ones that started after their context ended.
+type pausedEmbedder struct {
+	inFlight, late atomic.Int64
+	entered        chan struct{}
+}
+
+func (e *pausedEmbedder) Embed(ctx context.Context, texts []string) ([][]float32, error) {
+	if ctx.Err() != nil {
+		e.late.Add(1)
+	}
+	e.inFlight.Add(1)
+	defer e.inFlight.Add(-1)
+	select {
+	case e.entered <- struct{}{}:
+	default:
+	}
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// A recall's meaning request has returned by the time Recall does, on
+// every way out: the deadline, and an early exit (the keyword arm
+// failing); none starts after its context ended.
+func TestRecallJoinsItsEmbedRequest(t *testing.T) {
+	s := openTest(t)
+	remember(t, s, "Casa Lux", "project", "Deadline March 20.", "deadline", "2026-12-10")
+	e := &pausedEmbedder{entered: make(chan struct{}, 1)}
+	s.SetEmbedder(e)
+	time.Sleep(50 * time.Millisecond) // let the background fact embed give up
+	if _, err := s.Recall(context.Background(), "Casa Lux deadline", 5, false); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.inFlight.Load(); n != 0 {
+		t.Fatalf("%d meaning requests outlived the recall", n)
+	}
+	// An early exit: the keyword arm fails (the database is closed) while
+	// the meaning request may be in flight.
+	s2 := openTest(t)
+	remember(t, s2, "Casa Lux", "project", "Deadline March 20.", "deadline", "2026-12-10")
+	e2 := &pausedEmbedder{entered: make(chan struct{}, 1)}
+	s2.SetEmbedder(e2)
+	time.Sleep(50 * time.Millisecond)
+	s2.db.Close() // the keyword arm fails at once, the meaning request launched
+	if _, err := s2.Recall(context.Background(), "Casa Lux deadline", 5, false); err == nil {
+		t.Fatal("the keyword arm did not fail: the early exit was not exercised")
+	}
+	if n := e2.inFlight.Load(); n != 0 {
+		t.Fatalf("%d meaning requests outlived an early exit", n)
+	}
+	if e.late.Load()+e2.late.Load() != 0 {
+		t.Fatal("a meaning request started after its context ended")
 	}
 }

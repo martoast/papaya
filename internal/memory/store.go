@@ -96,8 +96,8 @@ CREATE TABLE IF NOT EXISTS names(entity_id INTEGER, name TEXT, name_fold TEXT, k
 CREATE INDEX IF NOT EXISTS names_fold ON names(name_fold);
 CREATE VIRTUAL TABLE IF NOT EXISTS names_tri USING fts5(name_fold, entity_id UNINDEXED, tokenize='trigram');
 CREATE TABLE IF NOT EXISTS facts(rid INTEGER PRIMARY KEY, id TEXT UNIQUE, entity_id INTEGER, date TEXT, kind TEXT, attr TEXT,
-  text TEXT, superseded_by TEXT, text_fold TEXT, source TEXT NOT NULL DEFAULT '', origin TEXT NOT NULL DEFAULT '');
-CREATE INDEX IF NOT EXISTS facts_ent ON facts(entity_id, superseded_by, date);
+  text TEXT, superseded_by TEXT, text_fold TEXT, source TEXT NOT NULL DEFAULT '', origin TEXT NOT NULL DEFAULT '', ord TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS facts_ent ON facts(entity_id, superseded_by, ord);
 CREATE INDEX IF NOT EXISTS facts_attr ON facts(entity_id, attr) WHERE superseded_by IS NULL;
 CREATE INDEX IF NOT EXISTS facts_dedup ON facts(entity_id, text_fold);
 CREATE VIRTUAL TABLE IF NOT EXISTS facts_fts USING fts5(text, tokenize='porter unicode61 remove_diacritics 2');
@@ -122,7 +122,7 @@ type Fact struct {
 	RID      int64
 	ID       string
 	EntityID int64
-	Date     string // YYYY-MM-DD (or an RFC 3339 time)
+	Date     string // YYYY-MM-DD (or an RFC 3339 time), as given: its display precision
 	Kind     string // timeline | decision | preference | outcome | note | ...
 	Attr     string // its key: the newest live fact with a key is its only live one; "" for none
 	Text     string
@@ -409,6 +409,7 @@ func (s *Store) UpsertEntity(ctx context.Context, e Entity) (int64, error) {
 }
 
 func upsertTx(ctx context.Context, tx *sql.Tx, e Entity) (int64, error) {
+	e.Type = normType(e.Type)
 	var id int64
 	var oldAl string
 	err := tx.QueryRowContext(ctx, `SELECT id, aliases FROM entities WHERE slug = ?`, e.Slug).Scan(&id, &oldAl)
@@ -476,13 +477,22 @@ func upsertTx(ctx context.Context, tx *sql.Tx, e Entity) (int64, error) {
 	return id, nil
 }
 
+// normType is a type as kept: folded, "thing" for none, so a typed lookup
+// matches it exactly.
+func normType(t string) string {
+	if t = fold(t); t == "" {
+		return "thing"
+	}
+	return t
+}
+
 // summaryAttrs are the keys whose live facts make an entity's one-line state.
 var summaryAttrs = []string{"role", "city", "company", "status", "deadline", "plan", "goal", "owner", "machine"}
 
 // refreshSummary rebuilds an entity's state line from its live keyed facts;
 // an unconfirmed proposal is never part of it.
 func refreshSummary(ctx context.Context, tx *sql.Tx, id int64) error {
-	q := `SELECT text FROM facts WHERE entity_id = ? AND superseded_by IS NULL AND origin <> '` + OriginProposal + `' AND attr IN ('` + strings.Join(summaryAttrs, "','") + `') ORDER BY date`
+	q := `SELECT text FROM facts WHERE entity_id = ? AND superseded_by IS NULL AND origin <> '` + OriginProposal + `' AND attr IN ('` + strings.Join(summaryAttrs, "','") + `') ORDER BY ord`
 	rows, err := tx.QueryContext(ctx, q, id)
 	if err != nil {
 		return err
@@ -505,20 +515,24 @@ func refreshSummary(ctx context.Context, tx *sql.Tx, id int64) error {
 	return err
 }
 
-// canonDate is d in the one form facts are ordered by: a day as
-// YYYY-MM-DD (day precision: the start of that day, UTC), a time as UTC
-// YYYY-MM-DDTHH:MM:SSZ (second precision), so comparing the strings
-// compares the instants ("2026-12-02" sorts before any time that day).
-func canonDate(d string) (string, bool) {
+// canonDate is d as kept (display: a day stays a day, a time is kept in
+// UTC) and its order key: the instant it means, at second precision, in
+// one fixed-width UTC form, so comparing keys compares instants. A day
+// means the start of that day, UTC: "2026-12-02" and
+// "2026-12-02T00:00:00Z" have one key.
+func canonDate(d string) (display, ord string, ok bool) {
 	d = strings.TrimSpace(d)
 	if t, err := time.Parse("2006-01-02", d); err == nil {
-		return t.Format("2006-01-02"), true
+		return t.Format("2006-01-02"), t.UTC().Format(ordLayout), true
 	}
 	if t, err := time.Parse(time.RFC3339, d); err == nil {
-		return t.UTC().Format("2006-01-02T15:04:05Z"), true
+		u := t.UTC()
+		return u.Format("2006-01-02T15:04:05Z"), u.Format(ordLayout), true
 	}
-	return "", false
+	return "", "", false
 }
+
+const ordLayout = "2006-01-02T15:04:05Z"
 
 // checkFact validates a fact before any write.
 func checkFact(f Fact) error {
@@ -527,7 +541,7 @@ func checkFact(f Fact) error {
 		return errors.New("memory: a fact needs text")
 	case runesOver(f.Text, MaxFactRunes):
 		return fmt.Errorf("memory: a fact is at most %d characters", MaxFactRunes)
-	case !func() bool { _, ok := canonDate(f.Date); return ok }():
+	case !func() bool { _, _, ok := canonDate(f.Date); return ok }():
 		return fmt.Errorf("memory: date %q is not YYYY-MM-DD (or an RFC 3339 time)", f.Date)
 	case runesOver(f.Source, MaxSourceRunes):
 		return fmt.Errorf("memory: a source is at most %d characters", MaxSourceRunes)
@@ -580,17 +594,19 @@ type written struct {
 // older than the live one is kept as already replaced by it.
 func writeFactTx(ctx context.Context, tx *sql.Tx, ent int64, f Fact) (written, error) {
 	f.Text = strings.TrimSpace(f.Text)
-	if d, ok := canonDate(f.Date); ok {
-		f.Date = d
+	display, ord, ok := canonDate(f.Date)
+	if !ok {
+		return written{}, fmt.Errorf("memory: date %q is not YYYY-MM-DD (or an RFC 3339 time)", f.Date)
 	}
+	f.Date = display
 	tf := fold(f.Text)
-	var dup, dupDate string
-	if err := tx.QueryRowContext(ctx, `SELECT id, date FROM facts WHERE entity_id = ? AND text_fold = ? AND superseded_by IS NULL AND attr IS ?`,
-		ent, tf, nullIf(f.Attr)).Scan(&dup, &dupDate); err == nil {
+	var dup, dupOrd string
+	if err := tx.QueryRowContext(ctx, `SELECT id, ord FROM facts WHERE entity_id = ? AND text_fold = ? AND superseded_by IS NULL AND attr IS ?`,
+		ent, tf, nullIf(f.Attr)).Scan(&dup, &dupOrd); err == nil {
 		// Seen again: a later observation moves the live fact's date
 		// forward, so an older value written after it stays older.
-		if f.Date > dupDate {
-			if _, err := tx.ExecContext(ctx, `UPDATE facts SET date = ? WHERE id = ?`, f.Date, dup); err != nil {
+		if ord > dupOrd {
+			if _, err := tx.ExecContext(ctx, `UPDATE facts SET date = ?, ord = ? WHERE id = ?`, f.Date, ord, dup); err != nil {
 				return written{}, err
 			}
 		}
@@ -606,10 +622,11 @@ func writeFactTx(ctx context.Context, tx *sql.Tx, ent int64, f Fact) (written, e
 	var w written
 	var newer string // the live fact with this key dated after f
 	if f.Attr != "" {
-		var liveID, liveDate string
-		err := tx.QueryRowContext(ctx, `SELECT id, date FROM facts WHERE entity_id = ? AND attr = ? AND superseded_by IS NULL ORDER BY date DESC, rid DESC LIMIT 1`,
-			ent, f.Attr).Scan(&liveID, &liveDate)
-		if err == nil && liveDate > f.Date {
+		// The same instant is a tie, which the later write wins.
+		var liveID, liveOrd string
+		err := tx.QueryRowContext(ctx, `SELECT id, ord FROM facts WHERE entity_id = ? AND attr = ? AND superseded_by IS NULL ORDER BY ord DESC, rid DESC LIMIT 1`,
+			ent, f.Attr).Scan(&liveID, &liveOrd)
+		if err == nil && liveOrd > ord {
 			newer = liveID
 		}
 	}
@@ -618,8 +635,8 @@ func writeFactTx(ctx context.Context, tx *sql.Tx, ent int64, f Fact) (written, e
 		_ = tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(rid), 0) + 1 FROM facts`).Scan(&next)
 		f.ID = fmt.Sprintf("m%d", next)
 	}
-	res, err := tx.ExecContext(ctx, `INSERT INTO facts(id, entity_id, date, kind, attr, text, superseded_by, text_fold, source, origin) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		f.ID, ent, f.Date, f.Kind, nullIf(f.Attr), f.Text, nullIf(newer), tf, f.Source, f.Origin)
+	res, err := tx.ExecContext(ctx, `INSERT INTO facts(id, entity_id, date, kind, attr, text, superseded_by, text_fold, source, origin, ord) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		f.ID, ent, f.Date, f.Kind, nullIf(f.Attr), f.Text, nullIf(newer), tf, f.Source, f.Origin, ord)
 	if err != nil {
 		return written{}, err
 	}
