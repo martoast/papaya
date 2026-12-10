@@ -43,6 +43,9 @@ type fakeWrite struct {
 }
 
 type fakeThread struct {
+	// inject holds frames the next Next returns before following the log
+	// (an mcp_call, injectMCP).
+	inject     []runner.RunnerFrame
 	log        []runner.Line
 	logID      string // the log's identity, as hello reports it
 	proc       string
@@ -95,6 +98,10 @@ type writeHook struct {
 
 type fakeRunner struct {
 	mu sync.Mutex
+	// mcpResults records every MCPResult; onMCPResult, when set, is called
+	// with it (outside the lock) and its error returned.
+	mcpResults  []fakeMCPResult
+	onMCPResult func(id string, payload json.RawMessage) error
 	// holdable: the runner offers Hold (runner.SSHClient.Hold); events
 	// records "hold", "attach" and "release" in order.
 	holdable bool
@@ -684,6 +691,12 @@ func (c *fakeConn) Next(ctx context.Context) (runner.RunnerFrame, error) {
 			c.r.mu.Unlock()
 			return runner.RunnerFrame{Kind: "synced", Seq: c.pos}, nil
 		}
+		if len(t.inject) > 0 {
+			fr := t.inject[0]
+			t.inject = t.inject[1:]
+			c.r.mu.Unlock()
+			return fr, nil
+		}
 		if c.r.endOnExit && t.proc == "" {
 			c.broken = true
 			c.r.mu.Unlock()
@@ -794,7 +807,37 @@ func (c *fakeConn) Tail(context.Context, string, string, int64) error { return n
 
 func (c *fakeConn) Untail(context.Context, string) error { return nil }
 
-func (c *fakeConn) MCPResult(context.Context, string, json.RawMessage) error { return nil }
+func (c *fakeConn) MCPResult(_ context.Context, id string, payload json.RawMessage) error {
+	c.r.mu.Lock()
+	c.r.mcpResults = append(c.r.mcpResults, fakeMCPResult{id: id, payload: append(json.RawMessage(nil), payload...)})
+	hook := c.r.onMCPResult
+	c.r.mu.Unlock()
+	if hook != nil {
+		return hook(id, payload)
+	}
+	return nil
+}
+
+type fakeMCPResult struct {
+	id      string
+	payload json.RawMessage
+}
+
+// injectMCP makes thread id's attached connection deliver an mcp_call.
+func (r *fakeRunner) injectMCP(threadID, callID string, payload json.RawMessage) {
+	r.mu.Lock()
+	t := r.thread(threadID)
+	t.inject = append(t.inject, runner.RunnerFrame{Kind: "mcp_call", ID: callID, Payload: payload})
+	close(t.changed)
+	t.changed = make(chan struct{})
+	r.mu.Unlock()
+}
+
+func (r *fakeRunner) results() []fakeMCPResult {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]fakeMCPResult(nil), r.mcpResults...)
+}
 
 // Stop records the process it names, waits for the stop gate if there is
 // one, and then, as the real runner does, refuses a stop that names a process
@@ -1049,6 +1092,8 @@ type harness struct {
 	switchCheck func(context.Context, agent.Caller, agent.Thread, string, string) string
 	// rotationSeed is the manager's Config.RotationSeed (nil: none).
 	rotationSeed func(context.Context, agent.Thread) string
+	// mcp answers the agents' Papaya tool calls (Config.MCP).
+	mcp MCPHandler
 }
 
 func newHarness(t *testing.T) *harness {
@@ -1081,6 +1126,7 @@ func (h *harness) newManager() *Manager {
 		Machine:        h.machine,
 		Credentials:    h.creds,
 		RotationSeed:   h.rotationSeed,
+		MCP:            h.mcp,
 	})
 	h.t.Cleanup(m.Close)
 	return m

@@ -46,6 +46,15 @@ func (b peerBackend) ViewShared(ctx context.Context, me agent.Thread, name strin
 	if tg.chat == nil {
 		return nil, errors.New("only chats share files; a terminal tab does not")
 	}
+	// From here every answer says something of that chat (its name, what
+	// it shared, even that it shared nothing): its handoff is checked again
+	// under the gate (HandleMCPGuarded), against this policy version (Sol,
+	// conductor-plus-745aa3b 2).
+	info, ok := ctx.Value(mcpGuardKey{}).(*mcpGuardInfo)
+	if !ok {
+		return nil, errors.New("this can only be answered through a guarded answer")
+	}
+	*info = mcpGuardInfo{set: true, owner: me.Owner, policy: sc.policy, source: me.ID, target: tg.chat.ID}
 	if count <= 0 || count > viewMaxItems {
 		count = min(max(count, 1), viewMaxItems)
 	}
@@ -107,14 +116,6 @@ func (b peerBackend) ViewShared(ctx context.Context, me agent.Thread, name strin
 		}
 		total += len(data)
 		out = append(out, peers.TextBlock(label), peers.ImageBlock(base64.StdEncoding.EncodeToString(data), mf.Mime))
-	}
-	// The answer holds that chat's pictures: its handoff to the runner is
-	// checked again, under the gate (HandleMCPGuarded), against the policy
-	// version they were read under.
-	if info, ok := ctx.Value(mcpGuardKey{}).(*mcpGuardInfo); ok {
-		*info = mcpGuardInfo{set: true, owner: me.Owner, policy: sc.policy, source: me.ID, target: tg.chat.ID}
-	} else {
-		return nil, errors.New("pictures can only be handed over through a guarded answer")
 	}
 	return out, nil
 }

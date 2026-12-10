@@ -535,12 +535,14 @@ type Store interface {
 	// as (JSON) are fixed, so a retry after a crash or an unknown outcome
 	// sends exactly the same. False when it is not open (answered,
 	// dismissed, resolved, or already pending).
-	ReserveDecision(ctx context.Context, owner string, id int64, answer, dest, caller string, at int64) (bool, error)
+	// attempt names this reservation: its send's receipt key, and what
+	// SettleDecision and ReleaseDecision must name.
+	ReserveDecision(ctx context.Context, owner string, id int64, answer, dest, caller, attempt string, at int64) (bool, error)
 	// SettleDecision closes a pending decision as answered; ReleaseDecision
-	// makes it open again (its answer was refused). Both act only on a
-	// pending one.
-	SettleDecision(ctx context.Context, owner string, id int64, at int64) error
-	ReleaseDecision(ctx context.Context, owner string, id int64) error
+	// makes it open again (its answer was refused). Both act only on the
+	// pending reservation attempt names, never a newer one.
+	SettleDecision(ctx context.Context, owner string, id int64, attempt string, at int64) error
+	ReleaseDecision(ctx context.Context, owner string, id int64, attempt string) error
 	// ListPendingDecisions is every owner's decisions pending since before
 	// before (their answers to retry).
 	ListPendingDecisions(ctx context.Context, before int64) ([]Decision, error)
@@ -632,7 +634,8 @@ type Decision struct {
 	Answer    string // "" when dismissed
 	// While an answer is on its way (pending): when it was reserved, the
 	// chat it goes to and the caller it is sent as (JSON).
-	PendingAt     int64
-	PendingDest   string
-	PendingCaller string
+	PendingAt      int64
+	PendingDest    string
+	PendingCaller  string
+	PendingAttempt string // names this reservation (its send's receipt key)
 }

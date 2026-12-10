@@ -809,7 +809,8 @@ CREATE TABLE IF NOT EXISTS conductor_decisions (
 	answer TEXT NOT NULL DEFAULT '',
 	pending_at INTEGER NOT NULL DEFAULT 0,
 	pending_dest TEXT NOT NULL DEFAULT '',
-	pending_caller TEXT NOT NULL DEFAULT ''
+	pending_caller TEXT NOT NULL DEFAULT '',
+	pending_attempt TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_conductor_decisions_open ON conductor_decisions(owner, closed_at);
 CREATE TABLE IF NOT EXISTS conductor_timers (
@@ -858,6 +859,7 @@ func extraTables(tx *sql.Tx) error {
 	}
 	for _, col := range []struct{ name, ddl string }{
 		{"pending_at", "INTEGER NOT NULL DEFAULT 0"}, {"pending_dest", "TEXT NOT NULL DEFAULT ''"}, {"pending_caller", "TEXT NOT NULL DEFAULT ''"},
+		{"pending_attempt", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('conductor_decisions') WHERE name = ?`, col.name).Scan(&n); err != nil {
 			return err
@@ -3250,14 +3252,14 @@ func (s *SQLite) AddDecision(ctx context.Context, d Decision) (int64, error) {
 func scanDecision(r rowScanner) (Decision, error) {
 	var d Decision
 	var opts string
-	if err := r.Scan(&d.ID, &d.Owner, &d.Title, &d.Context, &opts, &d.ChatID, &d.CreatedAt, &d.ClosedAt, &d.Answer, &d.PendingAt, &d.PendingDest, &d.PendingCaller); err != nil {
+	if err := r.Scan(&d.ID, &d.Owner, &d.Title, &d.Context, &opts, &d.ChatID, &d.CreatedAt, &d.ClosedAt, &d.Answer, &d.PendingAt, &d.PendingDest, &d.PendingCaller, &d.PendingAttempt); err != nil {
 		return Decision{}, err
 	}
 	_ = json.Unmarshal([]byte(opts), &d.Options)
 	return d, nil
 }
 
-const decisionCols = `id, owner, title, context, options, chat_id, created_at, closed_at, answer, pending_at, pending_dest, pending_caller`
+const decisionCols = `id, owner, title, context, options, chat_id, created_at, closed_at, answer, pending_at, pending_dest, pending_caller, pending_attempt`
 
 // ListOpenDecisions implements Store.
 func (s *SQLite) ListOpenDecisions(ctx context.Context, owner string) ([]Decision, error) {
@@ -3301,11 +3303,11 @@ func (s *SQLite) CloseDecision(ctx context.Context, owner string, id int64, answ
 }
 
 // ReserveDecision implements Store.
-func (s *SQLite) ReserveDecision(ctx context.Context, owner string, id int64, answer, dest, caller string, at int64) (bool, error) {
+func (s *SQLite) ReserveDecision(ctx context.Context, owner string, id int64, answer, dest, caller, attempt string, at int64) (bool, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	res, err := s.writer.ExecContext(ctx, `UPDATE conductor_decisions SET pending_at = ?, answer = ?, pending_dest = ?, pending_caller = ?
-		WHERE id = ? AND owner = ? AND closed_at = 0 AND pending_at = 0`, at, answer, dest, caller, id, owner)
+	res, err := s.writer.ExecContext(ctx, `UPDATE conductor_decisions SET pending_at = ?, answer = ?, pending_dest = ?, pending_caller = ?, pending_attempt = ?
+		WHERE id = ? AND owner = ? AND closed_at = 0 AND pending_at = 0`, at, answer, dest, caller, attempt, id, owner)
 	if err != nil {
 		return false, err
 	}
@@ -3314,20 +3316,20 @@ func (s *SQLite) ReserveDecision(ctx context.Context, owner string, id int64, an
 }
 
 // SettleDecision implements Store.
-func (s *SQLite) SettleDecision(ctx context.Context, owner string, id int64, at int64) error {
+func (s *SQLite) SettleDecision(ctx context.Context, owner string, id int64, attempt string, at int64) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	_, err := s.writer.ExecContext(ctx, `UPDATE conductor_decisions SET closed_at = ?, pending_at = 0
-		WHERE id = ? AND owner = ? AND closed_at = 0 AND pending_at != 0`, at, id, owner)
+		WHERE id = ? AND owner = ? AND closed_at = 0 AND pending_at != 0 AND pending_attempt = ?`, at, id, owner, attempt)
 	return err
 }
 
 // ReleaseDecision implements Store.
-func (s *SQLite) ReleaseDecision(ctx context.Context, owner string, id int64) error {
+func (s *SQLite) ReleaseDecision(ctx context.Context, owner string, id int64, attempt string) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	_, err := s.writer.ExecContext(ctx, `UPDATE conductor_decisions SET pending_at = 0, answer = '', pending_dest = '', pending_caller = ''
-		WHERE id = ? AND owner = ? AND closed_at = 0 AND pending_at != 0`, id, owner)
+	_, err := s.writer.ExecContext(ctx, `UPDATE conductor_decisions SET pending_at = 0, answer = '', pending_dest = '', pending_caller = '', pending_attempt = ''
+		WHERE id = ? AND owner = ? AND closed_at = 0 AND pending_at != 0 AND pending_attempt = ?`, id, owner, attempt)
 	return err
 }
 

@@ -383,11 +383,16 @@ func (s *Server) answerWaiting(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not keep the answer")
 		return
 	}
-	if ok, err := s.chat.opts.Store.ReserveDecision(r.Context(), f.login, d.ID, answer, condID, string(cj), s.chat.now().UnixMilli()); err != nil || !ok {
+	// A fresh attempt id per reservation: its receipt key, so a refusal
+	// recorded for an earlier attempt never answers this one, and an earlier
+	// attempt's late outcome never settles or releases it (Sol,
+	// conductor-plus-745aa3b 1).
+	attempt := randHex(8)
+	if ok, err := s.chat.opts.Store.ReserveDecision(r.Context(), f.login, d.ID, answer, condID, string(cj), attempt, s.chat.now().UnixMilli()); err != nil || !ok {
 		writeRefusal(w, http.StatusConflict, codeNotFound, "that is no longer waiting")
 		return
 	}
-	d.Answer, d.PendingDest, d.PendingCaller = answer, condID, string(cj)
+	d.Answer, d.PendingDest, d.PendingCaller, d.PendingAttempt = answer, condID, string(cj), attempt
 	switch s.chat.sendDecision(r.Context(), d) {
 	case decisionSent:
 		s.events.publish(f.login, map[string]any{"type": "waiting"})
@@ -415,23 +420,23 @@ const (
 // was committed is answered from its receipt.
 func (c *Chat) sendDecision(ctx context.Context, d store.Decision) int {
 	var caller agent.Caller
-	if json.Unmarshal([]byte(d.PendingCaller), &caller) != nil || caller.Login != d.Owner || caller.AgentOf != "" {
-		_ = c.opts.Store.ReleaseDecision(context.WithoutCancel(ctx), d.Owner, d.ID)
+	if json.Unmarshal([]byte(d.PendingCaller), &caller) != nil || caller.Login != d.Owner || caller.AgentOf != "" || d.PendingAttempt == "" {
+		_ = c.opts.Store.ReleaseDecision(context.WithoutCancel(ctx), d.Owner, d.ID, d.PendingAttempt)
 		return decisionRefused
 	}
 	ack := c.opts.Manager.Do(ctx, caller, agent.ClientCommand{
-		Type: agent.CmdMessageSend, ClientID: "decision-" + strconv.FormatInt(d.ID, 10), ThreadID: d.PendingDest,
+		Type: agent.CmdMessageSend, ClientID: "decision-" + strconv.FormatInt(d.ID, 10) + "-" + d.PendingAttempt, ThreadID: d.PendingDest,
 		Text: fmt.Sprintf("My decision on %q: %s", d.Title, d.Answer),
 	})
 	settle := context.WithoutCancel(ctx)
 	switch {
 	case ack.OK:
-		_ = c.opts.Store.SettleDecision(settle, d.Owner, d.ID, c.now().UnixMilli())
+		_ = c.opts.Store.SettleDecision(settle, d.Owner, d.ID, d.PendingAttempt, c.now().UnixMilli())
 		return decisionSent
 	case ack.Code == threads.CodeBusy:
 		return decisionPending
 	default:
-		_ = c.opts.Store.ReleaseDecision(settle, d.Owner, d.ID)
+		_ = c.opts.Store.ReleaseDecision(settle, d.Owner, d.ID, d.PendingAttempt)
 		return decisionRefused
 	}
 }

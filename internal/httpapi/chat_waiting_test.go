@@ -169,7 +169,7 @@ func TestWaitingPendingRecoveryAndRace(t *testing.T) {
 	require.NoError(t, err)
 	caller := agent.Caller{Login: root, Admin: true, Node: rootPhone.node, NodeRole: agent.NodePerson, SessionExpiresAt: 1 << 62, Policy: policy, Composed: true}
 	cj, _ := json.Marshal(caller)
-	ok, err := f.mem.ReserveDecision(context.Background(), root, n, "Yes", condID, string(cj), f.clock.Now().UnixMilli())
+	ok, err := f.mem.ReserveDecision(context.Background(), root, n, "Yes", condID, string(cj), "a1", f.clock.Now().UnixMilli())
 	require.NoError(t, err)
 	require.True(t, ok)
 	for _, it := range f.waiting(rootPhone) {
@@ -265,4 +265,67 @@ func TestWaitingLinkedDecisionAfterRevocation(t *testing.T) {
 	require.Equal(t, http.StatusNotFound, code)
 	text, _ = f.mcp(cond, "list_decisions", map[string]any{})
 	require.Equal(t, "no decisions wait on the person", text)
+}
+
+// Sol, conductor-plus-745aa3b: an earlier attempt refused (its receipt
+// recorded) does not answer a new attempt; an earlier attempt's late
+// outcome does not settle or release a newer reservation.
+func TestWaitingAttemptsAreTheirOwn(t *testing.T) {
+	f := newChatFix(t, fixOpts{script: echoAgent(), anyDevice: true, extra: func(o *httpapi.ChatOptions) { o.WatchEvery = -1 }})
+	code, m := f.createConductor("")
+	require.Equalf(t, 201, code, "%v", m)
+	condID := m["id"].(string)
+	cond, _ := f.mem.GetThread(context.Background(), condID)
+	text, isErr := f.mcp(cond, "ask_alex", map[string]any{"title": "Retry me?", "options": []string{"Yes"}})
+	require.False(t, isErr, text)
+	var id string
+	var n int64
+	for _, it := range f.waiting(rootPhone) {
+		if it.Kind == "decision" {
+			id = it.ID
+			_, _ = fmt.Sscanf(it.ID, "decision:%d", &n)
+		}
+	}
+	// The Conductor runs with full access; attempt a1 is made as a caller
+	// that may not use it: the manager refuses it for good (its receipt in
+	// the Conductor is that refusal), and the watcher releases it.
+	w := f.dial(rootPhone, dialOpts{})
+	ack := w.do(map[string]any{"type": agent.CmdThreadSet, "threadId": condID, "permMode": agent.ModeFull})
+	require.Truef(t, ack.OK, "%s", ack.raw)
+	policy, _ := f.mem.PolicyVersion(context.Background())
+	stale := agent.Caller{Login: root, Admin: true, Node: "nWorker", NodeRole: agent.NodeWorker, Policy: policy, Composed: true}
+	cj, _ := json.Marshal(stale)
+	ok, err := f.mem.ReserveDecision(context.Background(), root, n, "Yes", condID, string(cj), "a1", f.clock.Now().UnixMilli())
+	require.NoError(t, err)
+	require.True(t, ok)
+	f.clock.advance(time.Minute)
+	httpapi.WatchPass(f.chat)
+	d, err := f.mem.GetDecision(context.Background(), n)
+	require.NoError(t, err)
+	require.Zero(t, d.PendingAt, "the refused attempt was released")
+	require.False(t, f.hubWroteWithin(condID, `My decision on \"Retry me?\"`, 200*time.Millisecond))
+
+	// A new answer from the page: its own attempt, not answered by a1's
+	// recorded refusal.
+	code, body, _ := f.call(rootPhone, http.MethodPost, "/api/chat/waiting/"+id+"/answer", map[string]string{"option": "Yes"}, "")
+	require.Equalf(t, http.StatusNoContent, code, "%s", body)
+	require.True(t, f.hubWrote(condID, `My decision on \"Retry me?\": Yes`))
+
+	// A late outcome of an older attempt changes nothing of a newer one.
+	text, _ = f.mcp(cond, "ask_alex", map[string]any{"title": "Late?", "options": []string{"Yes"}})
+	var n2 int64
+	for _, it := range f.waiting(rootPhone) {
+		if it.Title == "Late?" {
+			_, _ = fmt.Sscanf(it.ID, "decision:%d", &n2)
+		}
+	}
+	require.NotZero(t, n2, text)
+	ok, _ = f.mem.ReserveDecision(context.Background(), root, n2, "Yes", condID, string(cj), "new", f.clock.Now().UnixMilli())
+	require.True(t, ok)
+	require.NoError(t, f.mem.ReleaseDecision(context.Background(), root, n2, "old"))
+	require.NoError(t, f.mem.SettleDecision(context.Background(), root, n2, "old", 1))
+	d, _ = f.mem.GetDecision(context.Background(), n2)
+	require.NotZero(t, d.PendingAt, "still the newer attempt's")
+	require.Zero(t, d.ClosedAt)
+	require.Equal(t, "new", d.PendingAttempt)
 }

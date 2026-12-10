@@ -1701,12 +1701,13 @@ func (s *Store) CloseDecision(_ context.Context, owner string, id int64, answer 
 }
 
 // ReserveDecision implements store.Store.
-func (s *Store) ReserveDecision(_ context.Context, owner string, id int64, answer, dest, caller string, at int64) (bool, error) {
+func (s *Store) ReserveDecision(_ context.Context, owner string, id int64, answer, dest, caller, attempt string, at int64) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i, d := range s.decisions {
 		if d.ID == id && d.Owner == owner && d.ClosedAt == 0 && d.PendingAt == 0 {
 			s.decisions[i].PendingAt, s.decisions[i].Answer, s.decisions[i].PendingDest, s.decisions[i].PendingCaller = at, answer, dest, caller
+			s.decisions[i].PendingAttempt = attempt
 			return true, nil
 		}
 	}
@@ -1714,11 +1715,11 @@ func (s *Store) ReserveDecision(_ context.Context, owner string, id int64, answe
 }
 
 // SettleDecision implements store.Store.
-func (s *Store) SettleDecision(_ context.Context, owner string, id int64, at int64) error {
+func (s *Store) SettleDecision(_ context.Context, owner string, id int64, attempt string, at int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i, d := range s.decisions {
-		if d.ID == id && d.Owner == owner && d.ClosedAt == 0 && d.PendingAt != 0 {
+		if d.ID == id && d.Owner == owner && d.ClosedAt == 0 && d.PendingAt != 0 && d.PendingAttempt == attempt {
 			s.decisions[i].ClosedAt, s.decisions[i].PendingAt = at, 0
 		}
 	}
@@ -1726,12 +1727,13 @@ func (s *Store) SettleDecision(_ context.Context, owner string, id int64, at int
 }
 
 // ReleaseDecision implements store.Store.
-func (s *Store) ReleaseDecision(_ context.Context, owner string, id int64) error {
+func (s *Store) ReleaseDecision(_ context.Context, owner string, id int64, attempt string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i, d := range s.decisions {
-		if d.ID == id && d.Owner == owner && d.ClosedAt == 0 && d.PendingAt != 0 {
+		if d.ID == id && d.Owner == owner && d.ClosedAt == 0 && d.PendingAt != 0 && d.PendingAttempt == attempt {
 			s.decisions[i].PendingAt, s.decisions[i].Answer, s.decisions[i].PendingDest, s.decisions[i].PendingCaller = 0, "", "", ""
+			s.decisions[i].PendingAttempt = ""
 		}
 	}
 	return nil
