@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -209,74 +210,115 @@ func readOnlyStep(it agent.Item) bool {
 var readOnlyGit = map[string]bool{"show": true, "diff": true, "log": true, "status": true, "blame": true, "ls-files": true,
 	"rev-parse": true, "grep": true, "cat-file": true, "shortlog": true, "describe": true, "merge-base": true, "rev-list": true, "ls-tree": true}
 
-// readOnlyTools are the commands that only read (given no redirection and,
-// for sed, no -i).
-var readOnlyTools = map[string]bool{"grep": true, "rg": true, "cat": true, "head": true, "tail": true, "sed": true, "ls": true,
-	"wc": true, "nl": true, "file": true, "stat": true, "tree": true, "jq": true, "echo": true, "pwd": true, "which": true,
-	"cut": true, "sort": true, "uniq": true, "diff": true, "find": true, "awk": true, "less": true, "true": true, "cd": true}
+// readers are the commands that only read with any of their common options,
+// except those listed against them (which write a file or run a helper).
+var readers = map[string][]string{
+	"grep": nil, "cat": nil, "head": nil, "tail": nil, "ls": nil, "wc": nil, "nl": nil, "stat": nil, "jq": nil,
+	"echo": nil, "pwd": nil, "which": nil, "cut": nil, "diff": nil, "true": nil, "cd": nil,
+	"rg":   {"--pre", "--pre-glob", "-z", "--search-zip"},
+	"sort": {"-o", "--output", "--compress-program"},
+	"tree": {"-o"},
+	"find": {"-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"},
+	"git":  {"--output", "--ext-diff", "--textconv", "-o"},
+}
 
+var (
+	assignRE   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
+	sedPrintRE = regexp.MustCompile(`^['"]?[0-9$]+(,[0-9$]+)?p['"]?$`)
+)
+
+// readOnlyCommand reports whether a shell command only reads. It accepts a
+// small subset of shell (a -c wrapper; parts joined by && || ; | or new
+// lines; leading NAME=value assignments) and refuses anything else (a lone
+// &, redirection, substitution, subshells, grouping), and in it only the
+// common reading forms of known commands; anything unrecognised counts.
 func readOnlyCommand(in string) bool {
 	in = strings.TrimSpace(in)
-	// A shell wrapper (Codex runs commands as bash -lc '...').
 	for _, w := range []string{"bash -lc ", "bash -c ", "sh -c ", "/bin/bash -lc ", "/bin/bash -c ", "/bin/sh -c ", "zsh -lc ", "zsh -c "} {
 		if strings.HasPrefix(in, w) {
-			in = strings.Trim(strings.TrimSpace(strings.TrimPrefix(in, w)), `'"`)
+			in = strings.TrimSpace(strings.TrimPrefix(in, w))
+			if len(in) >= 2 && (in[0] == '\'' || in[0] == '"') && in[len(in)-1] == in[0] {
+				in = in[1 : len(in)-1]
+			}
 			break
 		}
 	}
-	if in == "" || strings.ContainsAny(in, ">`") || strings.Contains(in, "$(") {
-		return false // a redirection to a file, or a command inside one: not plainly reading
+	if in == "" || strings.ContainsAny(in, "><`(){}") || strings.Contains(in, "$(") {
+		return false // redirection, substitution, subshell or grouping: not this subset
 	}
-	parts := strings.FieldsFunc(strings.NewReplacer("&&", ";", "||", ";", "|", ";", "\n", ";").Replace(in), func(r rune) bool { return r == ';' || r == '\n' })
-	if len(parts) == 0 {
-		return false
+	joined := strings.NewReplacer("&&", "\x00", "||", "\x00", "|", "\x00", ";", "\x00", "\n", "\x00").Replace(in)
+	if strings.Contains(joined, "&") {
+		return false // a lone &: in the background, not this subset
 	}
-	for _, p := range parts {
+	for _, p := range strings.Split(joined, "\x00") {
 		f := strings.Fields(p)
-		if len(f) == 0 {
-			continue
-		}
-		// Leading VAR=value assignments.
-		for len(f) > 0 && strings.Contains(f[0], "=") && !strings.HasPrefix(f[0], "-") {
+		for len(f) > 0 && assignRE.MatchString(f[0]) {
 			f = f[1:]
 		}
 		if len(f) == 0 {
+			if strings.TrimSpace(p) == "" {
+				continue
+			}
 			return false
 		}
-		switch cmd := f[0]; {
-		case cmd == "git":
-			sub := ""
-			for i := 1; i < len(f); i++ {
-				a := f[i]
-				if a == "-C" || a == "-c" {
-					i++ // git -C dir, git -c key=value
-					continue
-				}
-				if strings.HasPrefix(a, "-") {
-					continue // --no-pager
-				}
-				sub = a
-				break
-			}
-			if !readOnlyGit[sub] {
+		if !readerPart(f) {
+			return false
+		}
+	}
+	return true
+}
+
+// readerPart reports whether one simple command (its words) only reads.
+func readerPart(f []string) bool {
+	cmd, args := f[0], f[1:]
+	if cmd == "sed" {
+		// Only the printed-range form: sed -n 'N,Mp' files.
+		if len(args) < 2 || args[0] != "-n" || !sedPrintRE.MatchString(args[1]) {
+			return false
+		}
+		for _, a := range args[2:] {
+			if strings.HasPrefix(a, "-") {
 				return false
 			}
-		case cmd == "sed":
-			for _, a := range f[1:] {
-				if a == "-i" || strings.HasPrefix(a, "-i") || a == "--in-place" {
-					return false
-				}
-			}
-		case cmd == "find":
-			for _, a := range f[1:] {
-				if a == "-delete" || a == "-exec" || a == "-execdir" || a == "-ok" {
-					return false
-				}
-			}
-		case readOnlyTools[cmd]:
-		default:
-			return false
 		}
+		return true
+	}
+	if cmd == "uniq" {
+		// uniq IN OUT writes OUT: at most one file.
+		files := 0
+		for _, a := range args {
+			if !strings.HasPrefix(a, "-") {
+				files++
+			}
+		}
+		return files <= 1
+	}
+	refused, ok := readers[cmd]
+	if !ok {
+		return false
+	}
+	for _, a := range args {
+		for _, r := range refused {
+			if a == r || strings.HasPrefix(a, r+"=") || (len(r) == 2 && r[0] == '-' && r[1] != '-' && strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.Contains(a[1:], r[1:])) {
+				return false // also a clustered short option (sort -uo out)
+			}
+		}
+	}
+	if cmd == "git" {
+		sub := ""
+		for i := 0; i < len(args); i++ {
+			a := args[i]
+			if a == "-C" || a == "-c" {
+				i++
+				continue
+			}
+			if strings.HasPrefix(a, "-") {
+				continue
+			}
+			sub = a
+			break
+		}
+		return readOnlyGit[sub]
 	}
 	return true
 }
