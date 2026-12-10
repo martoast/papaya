@@ -806,7 +806,6 @@ CREATE TABLE IF NOT EXISTS conductor_timers (
 	fired_at INTEGER NOT NULL DEFAULT 0,
 	delivered_at INTEGER NOT NULL DEFAULT 0
 );
-CREATE INDEX IF NOT EXISTS idx_conductor_timers_due ON conductor_timers(delivered_at, at);
 `
 
 // extraTables makes the tables kept outside the numbered steps that come
@@ -824,6 +823,20 @@ func extraTables(tx *sql.Tx) error {
 		if _, err := tx.Exec(`ALTER TABLE push_subscriptions ADD COLUMN tz TEXT NOT NULL DEFAULT ''`); err != nil {
 			return fmt.Errorf("add push_subscriptions.tz: %w", err)
 		}
+	}
+	// A timer table made before deliveries were recorded (Sol,
+	// conductor-plus-882fdcf 1).
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('conductor_timers') WHERE name = 'delivered_at'`).Scan(&n); err != nil {
+		return err
+	}
+	if n == 0 {
+		if _, err := tx.Exec(`ALTER TABLE conductor_timers ADD COLUMN delivered_at INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return fmt.Errorf("add conductor_timers.delivered_at: %w", err)
+		}
+	}
+	// After the column exists (an older table lacks it until just above).
+	if _, err := tx.Exec(`CREATE INDEX IF NOT EXISTS idx_conductor_timers_pending ON conductor_timers(delivered_at, at)`); err != nil {
+		return fmt.Errorf("timers index: %w", err)
 	}
 	return nil
 }

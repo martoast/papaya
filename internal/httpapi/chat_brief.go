@@ -170,6 +170,12 @@ func (c *Chat) sendBrief(ctx context.Context, s *Server, owner string, since int
 // person's), built like wakeConductor's: it joins a running turn or starts
 // one.
 func (c *Chat) sendAsWatcher(ctx context.Context, s *Server, owner, threadID, text string) error {
+	return c.sendAsWatcherID(ctx, s, owner, threadID, text, clientID())
+}
+
+// sendAsWatcherID is sendAsWatcher with the client id given: the same id
+// again is answered from the first send's receipt (sent once).
+func (c *Chat) sendAsWatcherID(ctx context.Context, s *Server, owner, threadID, text, cid string) error {
 	b := peerBackend{s: s}
 	sc, err := b.scopeOfOwner(owner)
 	if err != nil {
@@ -178,7 +184,7 @@ func (c *Chat) sendAsWatcher(ctx context.Context, s *Server, owner, threadID, te
 	caller := agent.Caller{Login: owner, Admin: !sc.member, AgentOf: watcherID, AgentName: watcherName,
 		AgentMode: agent.ModeAuto, Policy: sc.policy}
 	ack := c.opts.Manager.Do(ctx, caller, agent.ClientCommand{
-		Type: agent.CmdMessageSend, ClientID: clientID(), ThreadID: threadID, Text: text, Mode: agent.SendSteer,
+		Type: agent.CmdMessageSend, ClientID: cid, ThreadID: threadID, Text: text, Mode: agent.SendSteer,
 	})
 	if !ack.OK {
 		return fmt.Errorf("%s", cmpOr(ack.Error, "the message was not accepted"))

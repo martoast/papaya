@@ -84,7 +84,7 @@ func (b peerBackend) ViewShared(ctx context.Context, me agent.Thread, name strin
 			out = append(out, peers.TextBlock(fmt.Sprintf("%s (a %s video of %d KB: you cannot watch it; ask %s to share a few frames as pictures)", label, mf.Mime, mf.Size/1024, who)))
 			continue
 		}
-		if mf.Size > viewMaxImageBytes || total+int(mf.Size) > viewMaxTotalBytes {
+		if mf.Size > viewMaxImageBytes {
 			out = append(out, peers.TextBlock(label+" (too large to show here; ask for a smaller picture)"))
 			continue
 		}
@@ -99,8 +99,34 @@ func (b peerBackend) ViewShared(ctx context.Context, me agent.Thread, name strin
 			out = append(out, peers.TextBlock(label+" (could not be read)"))
 			continue
 		}
+		if total+len(data) > viewMaxTotalBytes {
+			// The bytes actually read count, not the recorded size (Sol,
+			// conductor-plus-882fdcf 4).
+			out = append(out, peers.TextBlock(label+" (over this look's size limit; ask for fewer or smaller pictures)"))
+			continue
+		}
 		total += len(data)
 		out = append(out, peers.TextBlock(label), peers.ImageBlock(base64.StdEncoding.EncodeToString(data), mf.Mime))
+	}
+	// Access may have changed while the files were read (the owner removed,
+	// the chat deleted or no longer theirs): checked again before any byte
+	// is handed back (finding 4).
+	sc2, err := b.ownerScope(me)
+	if err != nil {
+		return nil, err
+	}
+	cs, err := b.chats(ctx, sc2)
+	if err != nil {
+		return nil, errors.New("could not check that chat; retry")
+	}
+	still := false
+	for _, t := range cs {
+		if t.ID == tg.chat.ID {
+			still = true
+		}
+	}
+	if !still {
+		return nil, errors.New("that chat is no longer yours to see")
 	}
 	return out, nil
 }

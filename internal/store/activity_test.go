@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"database/sql"
 	"fmt"
 	"testing"
 
@@ -121,4 +122,30 @@ func TestConductorTimers(t *testing.T) {
 			require.Empty(t, mine, "fired and cancelled ones are not pending")
 		})
 	}
+}
+
+// A timer table made before deliveries were recorded gets delivered_at at
+// open, and its timers work.
+func TestTimersTableFromBeforeDeliveries(t *testing.T) {
+	s, path := openTestDB(t)
+	require.NoError(t, s.Close())
+	db, err := sql.Open("sqlite", "file:"+path)
+	require.NoError(t, err)
+	_, err = db.Exec(`DROP INDEX IF EXISTS idx_conductor_timers_pending`)
+	require.NoError(t, err)
+	_, err = db.Exec(`ALTER TABLE conductor_timers DROP COLUMN delivered_at`)
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+	s2, err := openTrusted(path)
+	require.NoError(t, err)
+	t.Cleanup(func() { s2.Close() })
+	id, err := s2.AddConductorTimer(ctx, store.ConductorTimer{Owner: "alice", At: 10, Text: "x", CreatedAt: 1})
+	require.NoError(t, err)
+	ok, err := s2.ClaimConductorTimer(ctx, id, 20, 20)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.NoError(t, s2.DeliveredConductorTimer(ctx, id, 21))
+	due, err := s2.DueConductorTimers(ctx, 1000, 1000)
+	require.NoError(t, err)
+	require.Empty(t, due)
 }

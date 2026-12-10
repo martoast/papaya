@@ -1,7 +1,7 @@
 // A one-line banner above the chat list when phone notifications are off, or
 // one the Conductor sent reached no device. Logic: notifyBanner.js.
 
-import { useEffect, useState } from 'preact/hooks'
+import { useEffect, useRef, useState } from 'preact/hooks'
 import { createPushApi } from './push.js'
 import { bannerFor, dismissal, readDismissed, saveDismissed } from './notifyBanner.js'
 
@@ -14,17 +14,22 @@ const defaultNow = () => Date.now()
 export function NotifyBanner({ api = defaultApi, now = defaultNow }) {
   const [status, setStatus] = useState(null)
   const [dismissed, setDismissed] = useState({})
+  // Only the newest answer counts: one that comes back after a later ask
+  // (another login, say) is dropped (Sol, conductor-plus-882fdcf 3).
+  const asked = useRef(0)
   useEffect(() => {
     let live = true
-    const load = () =>
-      api.status().then(
+    const load = () => {
+      const n = ++asked.current
+      return api.status().then(
         (s) => {
-          if (!live) return
+          if (!live || n !== asked.current) return
           setStatus(s)
           setDismissed(readDismissed(s?.login))
         },
         () => {}, // no push on this hub, or offline: show nothing
       )
+    }
     load()
     // The Conductor's activity (a ping among it) and coming back to the page.
     document.addEventListener('papaya:conductor-activity', load)

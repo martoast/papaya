@@ -191,10 +191,16 @@ func (c *Chat) deliverTimer(ctx context.Context, s *Server, t store.ConductorTim
 	}
 	text := head + ": " + t.Text
 	if condID, _ := s.conductorOf(ctx, t.Owner); condID != "" {
-		if err := c.sendAsWatcher(ctx, s, t.Owner, condID, text+"\nAct on it now (it is what you asked to be reminded of)."); err == nil {
+		// One client id per timer: a retry after a delivery that went out
+		// but was not recorded is answered from the first one's receipt,
+		// not queued again (Sol, conductor-plus-882fdcf 2).
+		if err := c.sendAsWatcherID(ctx, s, t.Owner, condID, text+"\nAct on it now (it is what you asked to be reminded of).", "timer-"+strconv.FormatInt(t.ID, 10)); err == nil {
 			c.recordActivity(ctx, t.Owner, Activity{Kind: activityNoticed, Text: "reminder: " + oneLine(t.Text, 200)})
 			return true
 		}
+	}
+	if _, err := (peerBackend{s: s}).scopeOfOwner(t.Owner); err != nil {
+		return false // left the team meanwhile: nothing to their phone
 	}
 	if c.pushPerson(ctx, t.Owner, pushNote{Title: "Reminder", Body: oneLine(t.Text, 200), Tag: "timer:" + strconv.FormatInt(t.ID, 10)}) > 0 {
 		c.recordActivity(ctx, t.Owner, Activity{Kind: activityPinged, Text: "reminder: " + oneLine(t.Text, 200)})
