@@ -113,7 +113,7 @@ func TestWatcherCatchesRepeatedWork(t *testing.T) {
 	run := "r-busy"
 	var items []agent.Item
 	for i := 0; i < 4; i++ {
-		payload, _ := json.Marshal(agent.Command{Input: "node run.mjs --task 89", ExitCode: &zero})
+		payload, _ := json.Marshal(agent.Command{Input: "TOKEN=s3cret node run.mjs --task 89", Description: "Run task 89", ExitCode: &zero})
 		items = append(items, agent.Item{ID: fmt.Sprintf("%s/cmd%d", th.ID, i), ThreadID: th.ID, RunID: run, Pos: int64(1000 + i),
 			Type: agent.ItemCommand, Status: agent.ItemCompleted, Payload: payload})
 	}
@@ -125,4 +125,5 @@ func TestWatcherCatchesRepeatedWork(t *testing.T) {
 	got := p.all()
 	require.Len(t, got, 1, "%v", got)
 	require.Contains(t, got[0], "colibri keeps re-running the same thing")
+	require.NotContains(t, got[0], "s3cret", "a raw command reached a notification")
 }

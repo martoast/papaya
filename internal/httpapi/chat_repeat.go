@@ -29,16 +29,21 @@ var (
 
 // workSummary is what a chat did lately, from its stored steps.
 type workSummary struct {
-	// Repeats are the steps run more than once since the last file change,
-	// most first.
+	// Repeats are the steps finished more than once since the last file
+	// change, most first.
 	Repeats []repeatedStep
 	// Edits is how many file changes the window holds; Steps how many
-	// commands and tool calls.
+	// finished commands and tool calls; LastEdit the newest change's id.
 	Edits, Steps int
+	LastEdit     string
 }
 
+// repeatedStep names a step by what it is for (a command's description, a
+// tool's name), never by its raw input, which may hold secrets and goes in
+// reports and phone notifications (Sol, goals-d206828).
 type repeatedStep struct {
-	Step   string // the command, or the tool and its input, on one line
+	Label  string
+	key    string // a hash of the whole input
 	Times  int
 	Passed int // how many of them succeeded (a command's exit 0)
 }
@@ -50,59 +55,67 @@ func (c *Chat) recentWork(ctx context.Context, threadID string) (workSummary, bo
 		return workSummary{}, false
 	}
 	var ws workSummary
-	type tally struct{ n, ok int }
-	since := map[string]*tally{} // since the last file change
+	since := map[string]*repeatedStep{} // since the last file change
 	var order []string
 	for _, it := range snap.Items {
 		switch it.Type {
 		case agent.ItemFileChange:
 			ws.Edits++
-			since, order = map[string]*tally{}, nil
+			ws.LastEdit = it.ID
+			since, order = map[string]*repeatedStep{}, nil
 		case agent.ItemCommand, agent.ItemTool:
-			step, ok := stepOf(it)
-			if step == "" {
-				continue
+			key, label, ok, done := stepOf(it)
+			if key == "" || !done {
+				continue // only finished attempts count
 			}
 			ws.Steps++
-			t := since[step]
-			if t == nil {
-				t = &tally{}
-				since[step] = t
-				order = append(order, step)
+			r := since[key]
+			if r == nil {
+				r = &repeatedStep{Label: label, key: key}
+				since[key] = r
+				order = append(order, key)
 			}
-			t.n++
+			r.Times++
 			if ok {
-				t.ok++
+				r.Passed++
 			}
 		}
 	}
-	for _, s := range order {
-		if t := since[s]; t.n > 1 {
-			ws.Repeats = append(ws.Repeats, repeatedStep{Step: s, Times: t.n, Passed: t.ok})
+	for _, k := range order {
+		if r := since[k]; r.Times > 1 {
+			ws.Repeats = append(ws.Repeats, *r)
 		}
 	}
 	sort.SliceStable(ws.Repeats, func(i, j int) bool { return ws.Repeats[i].Times > ws.Repeats[j].Times })
 	return ws, true
 }
 
-// stepOf is one step on one line, and whether it succeeded.
-func stepOf(it agent.Item) (string, bool) {
+// stepOf is a step's key (a hash of its whole input), its label, whether it
+// succeeded and whether it finished.
+func stepOf(it agent.Item) (key, label string, ok, done bool) {
+	done = it.Status == agent.ItemCompleted || it.Status == agent.ItemFailed
+	h := fnv.New64a()
 	switch it.Type {
 	case agent.ItemCommand:
 		var cm agent.Command
-		if json.Unmarshal(it.Payload, &cm) != nil {
-			return "", false
+		if json.Unmarshal(it.Payload, &cm) != nil || strings.TrimSpace(cm.Input) == "" {
+			return "", "", false, false
 		}
-		ok := it.Status == agent.ItemCompleted && (cm.ExitCode == nil || *cm.ExitCode == 0)
-		return oneLine(cm.Input, 160), ok
+		h.Write([]byte("cmd\x00" + cm.Input))
+		label = oneLine(cm.Description, 80)
+		if label == "" {
+			label = "a command"
+		}
+		return fmt.Sprintf("%x", h.Sum64()), label, it.Status == agent.ItemCompleted && (cm.ExitCode == nil || *cm.ExitCode == 0), done
 	case agent.ItemTool:
 		var tl agent.Tool
 		if json.Unmarshal(it.Payload, &tl) != nil || tl.Name == "" {
-			return "", false
+			return "", "", false, false
 		}
-		return oneLine(tl.Name+" "+string(tl.Input), 160), it.Status == agent.ItemCompleted
+		h.Write([]byte("tool\x00" + tl.Server + "\x00" + tl.Name + "\x00" + string(tl.Input)))
+		return fmt.Sprintf("%x", h.Sum64()), "the tool " + oneLine(tl.Name, 60), it.Status == agent.ItemCompleted, done
 	}
-	return "", false
+	return "", "", false, false
 }
 
 // words says what a chat did lately, in one line, for a progress review.
@@ -110,13 +123,13 @@ func (ws workSummary) words() string {
 	if ws.Steps == 0 {
 		return ""
 	}
-	out := fmt.Sprintf("%d step(s) and %d file change(s) lately", ws.Steps, ws.Edits)
+	out := fmt.Sprintf("%d finished step(s) and %d file change(s) lately", ws.Steps, ws.Edits)
 	var rep []string
 	for i, r := range ws.Repeats {
 		if i == 3 {
 			break
 		}
-		rep = append(rep, fmt.Sprintf("`%s` %d× (%d passed)", oneLine(r.Step, 80), r.Times, r.Passed))
+		rep = append(rep, fmt.Sprintf("%q %d× (%d passed)", r.Label, r.Times, r.Passed))
 	}
 	if len(rep) > 0 {
 		out += "; repeated since the last change: " + strings.Join(rep, ", ")
@@ -126,7 +139,7 @@ func (ws workSummary) words() string {
 
 // repeatSignal reads a working chat's steps (at most every watchRepeatLook)
 // and reports the step it keeps re-running with nothing changed in between,
-// once per step until a file changes.
+// once per step and per latest file change.
 func (c *Chat) repeatSignal(ctx context.Context, ch conductor.Chat, now time.Time) (watchSignal, bool) {
 	if ch.Self || (ch.State != "working" && ch.Background == 0) {
 		return watchSignal{}, false
@@ -144,17 +157,18 @@ func (c *Chat) repeatSignal(ctx context.Context, ch conductor.Chat, now time.Tim
 		return watchSignal{}, false
 	}
 	top := ws.Repeats[0]
+	// One report per step and per latest file change (its id, which does
+	// not move as old steps leave the window): a change in between makes
+	// a new run of the same step legitimate again.
 	h := fnv.New64a()
-	h.Write([]byte(top.Step))
-	// One report per step and per file-change count: a change in between
-	// makes a new run of the same step legitimate again.
-	key := time.Unix(int64(h.Sum64()>>2), int64(ws.Edits))
+	h.Write([]byte(top.key + "\x00" + ws.LastEdit))
+	key := time.Unix(int64(h.Sum64()>>2), 0)
 	c.sentry.mu.Lock()
 	due := cw.due(sigRepeat, key, now, true)
 	c.sentry.mu.Unlock()
 	if !due {
 		return watchSignal{}, false
 	}
-	detail := fmt.Sprintf("`%s` %d times since its last file change, %d of them passed", top.Step, top.Times, top.Passed)
+	detail := fmt.Sprintf("%q %d times since its last file change, %d of them passed", top.Label, top.Times, top.Passed)
 	return withGoal(watchSignal{ChatID: ch.ID, Name: ch.Name, Machine: ch.Machine, Kind: sigRepeat, Detail: detail, Self: ch.Self}, ch), true
 }
