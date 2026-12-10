@@ -170,6 +170,7 @@ func (c *Chat) watchPass(ctx context.Context, s *Server) {
 	}
 	now := c.now()
 	c.fireTimers(ctx, s, now)
+	c.retryDecisions(ctx, s, now)
 	for _, owner := range sortedSet(owners) {
 		snap, err := c.conductorSnapshot(ctx, owner)
 		if err != nil {

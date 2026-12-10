@@ -60,6 +60,19 @@ func agentSenderNote(s agent.Sender) string {
 	return fmt.Sprintf("[Papaya: the agent %q (%s) sent this message, not the person. Reply with the papaya tool send_message to %q.]", name, where, name)
 }
 
+// MCPGuardedHandler is an MCPHandler that may attach to an answer a check
+// made at its handoff (Sol, conductor-plus-97e9617 3): guard is called just
+// before the answer is written to the runner and, when it admits it, holds
+// what it took (the hub's gate) until release, called once the bounded write
+// returned. Refused, the answer is replaced by a refusal; nothing of it is
+// written.
+type MCPGuardedHandler interface {
+	HandleMCPGuarded(ctx context.Context, t agent.Thread, payload json.RawMessage) (resp json.RawMessage, guard func() (release func(), ok bool))
+}
+
+// mcpHandoffTimeout bounds a guarded answer's write.
+const mcpHandoffTimeout = 10 * time.Second
+
 // answerMCP hands an agent's tool call to Config.MCP off the actor (a call
 // may wait minutes) and sends the answer back on the same connection. The
 // thread is copied as it is now: the handler signs and scopes with it.
@@ -73,15 +86,44 @@ func (a *actor) answerMCP(f runner.RunnerFrame) {
 	payload := append(json.RawMessage(nil), f.Payload...)
 	go func() {
 		var resp json.RawMessage
-		if h == nil {
+		var guard func() (func(), bool)
+		switch gh, ok := h.(MCPGuardedHandler); {
+		case h == nil:
 			resp = mcpUnavailable(payload)
-		} else {
+		case ok:
+			resp, guard = gh.HandleMCPGuarded(l.ctx, t, payload)
+		default:
 			resp = h.HandleMCP(l.ctx, t, payload)
+		}
+		if guard != nil {
+			release, ok := guard()
+			if !ok {
+				_ = l.conn.MCPResult(l.ctx, f.ID, mcpWithheld(payload))
+				return
+			}
+			wctx, cancel := context.WithTimeout(l.ctx, mcpHandoffTimeout)
+			_ = l.conn.MCPResult(wctx, f.ID, resp)
+			cancel()
+			release()
+			return
 		}
 		// nil (a notification) is still answered, empty: the runner then
 		// writes nothing and releases its waiter, if it kept one.
 		_ = l.conn.MCPResult(l.ctx, f.ID, resp)
 	}()
+}
+
+// mcpWithheld answers a request whose answer its guard refused at handoff.
+func mcpWithheld(req json.RawMessage) json.RawMessage {
+	var m struct {
+		ID json.RawMessage `json:"id"`
+	}
+	if json.Unmarshal(req, &m) != nil || len(m.ID) == 0 {
+		return nil
+	}
+	b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": m.ID, "result": map[string]any{
+		"content": []any{map[string]any{"type": "text", "text": "access changed before this answer could be handed over; nothing was sent; ask again"}}, "isError": true}})
+	return b
 }
 
 // mcpUnavailable answers a request when no handler is configured.

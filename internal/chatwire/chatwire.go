@@ -478,12 +478,9 @@ func Open(o Options) (*Chat, error) {
 			}
 			return c.ConductorSeed(ctx, t)
 		},
-		MCP: mcpFunc(func(ctx context.Context, t agent.Thread, payload json.RawMessage) json.RawMessage {
-			if c == nil {
-				return nil
-			}
-			return c.HandleMCP(ctx, t, payload)
-		}),
+		// The hub's handler, its guarded answers included (view_shared's
+		// handoff check: threads.MCPGuardedHandler).
+		MCP: mcpBridge{get: func() *httpapi.Chat { return c }},
 	})
 	if acct != nil {
 		// The owner taking an account away stops the processes holding it;
@@ -929,9 +926,22 @@ func (h hubCreds) Release(t agent.Thread, proc string) {
 	}
 }
 
-// mcpFunc adapts a function to threads.MCPHandler.
-type mcpFunc func(ctx context.Context, t agent.Thread, payload json.RawMessage) json.RawMessage
+// mcpBridge hands the thread manager's MCP calls to the Chat, made after
+// the manager; its guarded answers too.
+type mcpBridge struct{ get func() *httpapi.Chat }
 
-func (f mcpFunc) HandleMCP(ctx context.Context, t agent.Thread, payload json.RawMessage) json.RawMessage {
-	return f(ctx, t, payload)
+func (b mcpBridge) HandleMCP(ctx context.Context, t agent.Thread, payload json.RawMessage) json.RawMessage {
+	c := b.get()
+	if c == nil {
+		return nil
+	}
+	return c.HandleMCP(ctx, t, payload)
+}
+
+func (b mcpBridge) HandleMCPGuarded(ctx context.Context, t agent.Thread, payload json.RawMessage) (json.RawMessage, func() (func(), bool)) {
+	c := b.get()
+	if c == nil {
+		return nil, nil
+	}
+	return c.HandleMCPGuarded(ctx, t, payload)
 }

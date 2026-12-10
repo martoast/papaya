@@ -3,11 +3,15 @@ package httpapi_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/httpapi"
+	"github.com/martoast/papaya/internal/setup"
 	"github.com/stretchr/testify/require"
 )
 
@@ -134,4 +138,131 @@ func TestWaitingAnswerRacesAndIsNotQuotable(t *testing.T) {
 	text, isErr = f.mcp(cond, "relay_approval", map[string]any{"to": "builder", "text": "go"})
 	require.True(t, isErr, "certified a message Papaya composed: %s", text)
 	require.Contains(t, text, "put together by Papaya")
+}
+
+// An answer reserved but never sent (a crash right after the reservation)
+// is sent by the watcher, once, as reserved; and answering races a
+// dismissal: exactly one wins, and an answer is sent only when it won.
+func TestWaitingPendingRecoveryAndRace(t *testing.T) {
+	f := newChatFix(t, fixOpts{script: echoAgent(), anyDevice: true, extra: func(o *httpapi.ChatOptions) { o.WatchEvery = -1 }})
+	code, m := f.createConductor("")
+	require.Equalf(t, 201, code, "%v", m)
+	condID := m["id"].(string)
+	cond, _ := f.mem.GetThread(context.Background(), condID)
+	ask := func(title string) (string, int64) {
+		text, isErr := f.mcp(cond, "ask_alex", map[string]any{"title": title, "options": []string{"Yes", "No"}})
+		require.False(t, isErr, text)
+		for _, it := range f.waiting(rootPhone) {
+			if it.Kind == "decision" && it.Title == title {
+				var n int64
+				_, _ = fmt.Sscanf(it.ID, "decision:%d", &n)
+				return it.ID, n
+			}
+		}
+		t.Fatalf("decision %q not listed", title)
+		return "", 0
+	}
+
+	// A crash between the reservation and the send.
+	_, n := ask("Crash test?")
+	policy, err := f.mem.PolicyVersion(context.Background())
+	require.NoError(t, err)
+	caller := agent.Caller{Login: root, Admin: true, Node: rootPhone.node, NodeRole: agent.NodePerson, SessionExpiresAt: 1 << 62, Policy: policy, Composed: true}
+	cj, _ := json.Marshal(caller)
+	ok, err := f.mem.ReserveDecision(context.Background(), root, n, "Yes", condID, string(cj), f.clock.Now().UnixMilli())
+	require.NoError(t, err)
+	require.True(t, ok)
+	for _, it := range f.waiting(rootPhone) {
+		require.NotEqual(t, "Crash test?", it.Title, "a pending answer is not waiting on the person")
+	}
+	f.clock.advance(time.Minute)
+	httpapi.WatchPass(f.chat)
+	httpapi.WatchPass(f.chat)
+	require.True(t, f.hubWrote(condID, `My decision on \"Crash test?\": Yes`))
+	require.Equal(t, 1, countLines(f, condID, `My decision on \"Crash test?\"`), "sent once")
+	text, _ := f.mcp(cond, "list_decisions", map[string]any{})
+	require.Equal(t, "no decisions wait on the person", text)
+
+	// Answer and dismiss at the same time, several times over.
+	for i := 0; i < 6; i++ {
+		id, _ := ask(fmt.Sprintf("Race %d?", i))
+		var wg sync.WaitGroup
+		var answered, dismissed int
+		var mu sync.Mutex
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			c, _, _ := f.call(rootPhone, http.MethodPost, "/api/chat/waiting/"+id+"/answer", map[string]string{"option": "Yes"}, "")
+			mu.Lock()
+			defer mu.Unlock()
+			if c == http.StatusNoContent || c == http.StatusAccepted {
+				answered++
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			c, _, _ := f.call(rootPhone, http.MethodPost, "/api/chat/waiting/"+id+"/dismiss", nil, "")
+			mu.Lock()
+			defer mu.Unlock()
+			if c == http.StatusNoContent {
+				dismissed++
+			}
+		}()
+		wg.Wait()
+		require.Equal(t, 1, answered+dismissed, "exactly one wins (round %d)", i)
+		sent := f.hubWroteWithin(condID, fmt.Sprintf(`My decision on \"Race %d?\"`, i), 300*time.Millisecond)
+		require.Equal(t, answered == 1, sent, "an answer is sent exactly when it won (round %d)", i)
+	}
+}
+
+// A team member's decision linked to a chat on a machine they lose: gone
+// from their list and not answerable; and a revocation that lands while the
+// list is being handed over withholds it.
+func TestWaitingLinkedDecisionAfterRevocation(t *testing.T) {
+	f := newChatFix(t, fixOpts{script: echoAgent(), anyDevice: true, extra: func(o *httpapi.ChatOptions) { o.WatchEvery = -1 }})
+	code, body, _ := f.call(alicePhone, "POST", "/api/threads", map[string]any{
+		"agent": agent.KindClaude, "cwd": "/work/project", "machine": "box", "conductor": true}, "")
+	require.Equalf(t, http.StatusCreated, code, "%s", body)
+	var m map[string]any
+	require.NoError(t, json.Unmarshal(body, &m))
+	cond, _ := f.mem.GetThread(context.Background(), m["id"].(string))
+	f.createThread(alicePhone, "", map[string]string{"machine": "spare", "name": "spare-work", "cwd": "/work/spare"})
+	text, isErr := f.mcp(cond, "ask_alex", map[string]any{"title": "Ship spare?", "options": []string{"Yes"}, "chat": "spare-work"})
+	require.False(t, isErr, text)
+	var id string
+	for _, it := range f.waiting(alicePhone) {
+		if it.Kind == "decision" {
+			id = it.ID
+		}
+	}
+	require.NotEmpty(t, id)
+
+	revoke := func() {
+		c, b, _ := f.call(rootPhone, "PUT", "/api/team", map[string]any{"members": []setup.Member{
+			{Login: alice, Machines: []string{"box"}}, {Login: bob, Machines: []string{"bobbox"}}}}, "")
+		require.Equalf(t, http.StatusOK, c, "%s", b)
+	}
+
+	// Mid-flight: the list is built, then the machine is taken away before
+	// it is handed over.
+	once := false
+	httpapi.SetServeHandoff(f.chat, func(n int) {
+		if !once {
+			once = true
+			revoke()
+		}
+	}, nil)
+	code, body, _ = f.call(alicePhone, http.MethodGet, "/api/chat/waiting", nil, "")
+	httpapi.SetServeHandoff(f.chat, nil, nil)
+	require.NotEqual(t, http.StatusOK, code, "handed over after the revocation: %s", body)
+	require.NotContains(t, string(body), "Ship spare?")
+
+	// After: not listed, not answerable, not in the Conductor's list.
+	for _, it := range f.waiting(alicePhone) {
+		require.NotEqual(t, "Ship spare?", it.Title)
+	}
+	code, _, _ = f.call(alicePhone, http.MethodPost, "/api/chat/waiting/"+id+"/answer", map[string]string{"option": "Yes"}, "")
+	require.Equal(t, http.StatusNotFound, code)
+	text, _ = f.mcp(cond, "list_decisions", map[string]any{})
+	require.Equal(t, "no decisions wait on the person", text)
 }

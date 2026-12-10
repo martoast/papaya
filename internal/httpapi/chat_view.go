@@ -108,39 +108,13 @@ func (b peerBackend) ViewShared(ctx context.Context, me agent.Thread, name strin
 		total += len(data)
 		out = append(out, peers.TextBlock(label), peers.ImageBlock(base64.StdEncoding.EncodeToString(data), mf.Mime))
 	}
-	// Access may have changed while the files were read (the owner removed,
-	// the chat deleted or no longer theirs): checked again before any byte
-	// is handed back (finding 4).
-	// Under the gate's read side with the policy version unchanged since
-	// the files were chosen: a removal or a change of who may see what
-	// takes the write side and raises the version, so it is either before
-	// this check (refused) or after the answer left (Sol,
-	// conductor-plus-7884b82 2).
-	c.readGate(me.Owner)
-	defer c.gate.RUnlock()
-	if v, err := c.opts.Store.PolicyVersion(ctx); err != nil || v != sc.policy {
-		return nil, errors.New("access changed while the files were read; ask again")
-	}
-	sc2, err := b.ownerScope(me)
-	if err != nil {
-		return nil, err
-	}
-	// The asking Conductor too: still its owner's live Conductor.
-	if src, err := c.opts.Store.GetThread(ctx, me.ID); err != nil || !src.Conductor || src.Owner != me.Owner || src.ArchivedAt != 0 || src.DeletingAt != 0 {
-		return nil, errors.New("this chat is no longer the Conductor")
-	}
-	cs, err := b.chats(ctx, sc2)
-	if err != nil {
-		return nil, errors.New("could not check that chat; retry")
-	}
-	still := false
-	for _, t := range cs {
-		if t.ID == tg.chat.ID {
-			still = true
-		}
-	}
-	if !still {
-		return nil, errors.New("that chat is no longer yours to see")
+	// The answer holds that chat's pictures: its handoff to the runner is
+	// checked again, under the gate (HandleMCPGuarded), against the policy
+	// version they were read under.
+	if info, ok := ctx.Value(mcpGuardKey{}).(*mcpGuardInfo); ok {
+		*info = mcpGuardInfo{set: true, owner: me.Owner, policy: sc.policy, source: me.ID, target: tg.chat.ID}
+	} else {
+		return nil, errors.New("pictures can only be handed over through a guarded answer")
 	}
 	return out, nil
 }

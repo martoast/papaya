@@ -1668,7 +1668,7 @@ func (s *Store) ListOpenDecisions(_ context.Context, owner string) ([]store.Deci
 	defer s.mu.Unlock()
 	var out []store.Decision
 	for i := len(s.decisions) - 1; i >= 0; i-- {
-		if d := s.decisions[i]; d.Owner == owner && d.ClosedAt == 0 {
+		if d := s.decisions[i]; d.Owner == owner && d.ClosedAt == 0 && d.PendingAt == 0 {
 			out = append(out, d)
 		}
 	}
@@ -1692,7 +1692,7 @@ func (s *Store) CloseDecision(_ context.Context, owner string, id int64, answer 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i, d := range s.decisions {
-		if d.ID == id && d.Owner == owner && d.ClosedAt == 0 {
+		if d.ID == id && d.Owner == owner && d.ClosedAt == 0 && d.PendingAt == 0 {
 			s.decisions[i].ClosedAt, s.decisions[i].Answer = at, answer
 			return true, nil
 		}
@@ -1700,14 +1700,52 @@ func (s *Store) CloseDecision(_ context.Context, owner string, id int64, answer 
 	return false, nil
 }
 
-// ReopenDecision implements store.Store.
-func (s *Store) ReopenDecision(_ context.Context, owner string, id int64, answer string) error {
+// ReserveDecision implements store.Store.
+func (s *Store) ReserveDecision(_ context.Context, owner string, id int64, answer, dest, caller string, at int64) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i, d := range s.decisions {
-		if d.ID == id && d.Owner == owner && d.ClosedAt != 0 && d.Answer == answer {
-			s.decisions[i].ClosedAt, s.decisions[i].Answer = 0, ""
+		if d.ID == id && d.Owner == owner && d.ClosedAt == 0 && d.PendingAt == 0 {
+			s.decisions[i].PendingAt, s.decisions[i].Answer, s.decisions[i].PendingDest, s.decisions[i].PendingCaller = at, answer, dest, caller
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// SettleDecision implements store.Store.
+func (s *Store) SettleDecision(_ context.Context, owner string, id int64, at int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, d := range s.decisions {
+		if d.ID == id && d.Owner == owner && d.ClosedAt == 0 && d.PendingAt != 0 {
+			s.decisions[i].ClosedAt, s.decisions[i].PendingAt = at, 0
 		}
 	}
 	return nil
+}
+
+// ReleaseDecision implements store.Store.
+func (s *Store) ReleaseDecision(_ context.Context, owner string, id int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, d := range s.decisions {
+		if d.ID == id && d.Owner == owner && d.ClosedAt == 0 && d.PendingAt != 0 {
+			s.decisions[i].PendingAt, s.decisions[i].Answer, s.decisions[i].PendingDest, s.decisions[i].PendingCaller = 0, "", "", ""
+		}
+	}
+	return nil
+}
+
+// ListPendingDecisions implements store.Store.
+func (s *Store) ListPendingDecisions(_ context.Context, before int64) ([]store.Decision, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []store.Decision
+	for _, d := range s.decisions {
+		if d.ClosedAt == 0 && d.PendingAt != 0 && d.PendingAt < before {
+			out = append(out, d)
+		}
+	}
+	return out, nil
 }

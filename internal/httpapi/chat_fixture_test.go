@@ -101,19 +101,22 @@ func (m manualTicker) C() <-chan time.Time { return m.c }
 func (m manualTicker) Stop()               {}
 
 type chatFix struct {
-	t         *testing.T
-	ident     *fakeIdentify
-	terminals *fakeTerminals
-	accounts  *fakeAccounts
-	targets   *fakeTargets
-	hubDir    string
-	stateDir  string
-	mem       *memstore.Store
-	db        *countingStore // mem, counting writes; what the chat and the manager use
-	runners   *fakeRunners
-	mgr       *threads.Manager
-	chat      *httpapi.Chat
-	settings  *setup.Store
+	t *testing.T
+	// beforeHandoff runs between a guarded MCP answer and its handoff
+	// check (chat_view_test.go).
+	beforeHandoff func()
+	ident         *fakeIdentify
+	terminals     *fakeTerminals
+	accounts      *fakeAccounts
+	targets       *fakeTargets
+	hubDir        string
+	stateDir      string
+	mem           *memstore.Store
+	db            *countingStore // mem, counting writes; what the chat and the manager use
+	runners       *fakeRunners
+	mgr           *threads.Manager
+	chat          *httpapi.Chat
+	settings      *setup.Store
 	// settingsPath is the settings file; opts what the fixture was built
 	// with; ids numbers new threads and items across restarts.
 	settingsPath string

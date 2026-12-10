@@ -27,8 +27,18 @@ func (f *chatFix) viewShared(th agent.Thread, args any) ([]viewBlock, bool) {
 	th, err := f.mem.GetThread(context.Background(), th.ID)
 	require.NoError(f.t, err)
 	a, _ := json.Marshal(args)
-	raw := f.chat.HandleMCP(context.Background(), th, json.RawMessage(fmt.Sprintf(
+	raw, guard := f.chat.HandleMCPGuarded(context.Background(), th, json.RawMessage(fmt.Sprintf(
 		`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"view_shared","arguments":%s}}`, a)))
+	if f.beforeHandoff != nil {
+		f.beforeHandoff()
+	}
+	if guard != nil {
+		release, ok := guard()
+		if !ok {
+			return []viewBlock{{Type: "text", Text: "withheld at handoff"}}, true
+		}
+		release()
+	}
 	var m struct {
 		Result struct {
 			Content []viewBlock `json:"content"`
@@ -94,6 +104,14 @@ func TestConductorViewsSharedWork(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, img, data)
 	require.True(t, sawVideoNote, "%+v", blocks)
+
+	// Access changes after the answer was made and before it is handed to
+	// the runner: it is withheld.
+	f.beforeHandoff = func() { _, _ = f.db.BumpPolicyVersion(context.Background()) }
+	blocks, isErr = f.viewShared(cond, map[string]any{"name": "kiru", "count": 1})
+	require.True(t, isErr, "%+v", blocks)
+	require.Equal(t, "withheld at handoff", blocks[0].Text)
+	f.beforeHandoff = nil
 
 	// An ordinary chat has no such tool.
 	blocks, isErr = f.viewShared(kiru, map[string]any{"name": "kiru"})

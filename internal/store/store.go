@@ -521,18 +521,29 @@ type Store interface {
 	// --- Decisions the Conductor put to its person (ask_alex) ---
 	// AddDecision stores d with the next id (returned).
 	AddDecision(ctx context.Context, d Decision) (int64, error)
-	// ListOpenDecisions is owner's decisions neither answered nor
-	// dismissed, newest first.
+	// ListOpenDecisions is owner's decisions neither answered, dismissed nor
+	// pending, newest first.
 	ListOpenDecisions(ctx context.Context, owner string) ([]Decision, error)
 	// GetDecision is decision id (ErrNotFound when there is none).
 	GetDecision(ctx context.Context, id int64) (Decision, error)
 	// CloseDecision answers (answer != "") or dismisses (answer == "")
-	// owner's open decision id at at; false when it is not open or not
-	// theirs.
+	// owner's open decision id at at; false when it is not open (pending
+	// counts as not open) or not theirs.
 	CloseDecision(ctx context.Context, owner string, id int64, answer string, at int64) (bool, error)
-	// ReopenDecision opens owner's decision id again if it is still closed
-	// with answer (an answer reserved whose delivery failed).
-	ReopenDecision(ctx context.Context, owner string, id int64, answer string) error
+	// ReserveDecision makes owner's open decision id pending with an answer
+	// on its way: its answer, the chat it goes to and the caller it is sent
+	// as (JSON) are fixed, so a retry after a crash or an unknown outcome
+	// sends exactly the same. False when it is not open (answered,
+	// dismissed, resolved, or already pending).
+	ReserveDecision(ctx context.Context, owner string, id int64, answer, dest, caller string, at int64) (bool, error)
+	// SettleDecision closes a pending decision as answered; ReleaseDecision
+	// makes it open again (its answer was refused). Both act only on a
+	// pending one.
+	SettleDecision(ctx context.Context, owner string, id int64, at int64) error
+	ReleaseDecision(ctx context.Context, owner string, id int64) error
+	// ListPendingDecisions is every owner's decisions pending since before
+	// before (their answers to retry).
+	ListPendingDecisions(ctx context.Context, before int64) ([]Decision, error)
 
 	// --- The Conductor's timers (remind_me) ---
 	// AddConductorTimer stores t with the next id (returned).
@@ -619,4 +630,9 @@ type Decision struct {
 	CreatedAt int64
 	ClosedAt  int64  // answered or dismissed; 0 while open
 	Answer    string // "" when dismissed
+	// While an answer is on its way (pending): when it was reserved, the
+	// chat it goes to and the caller it is sent as (JSON).
+	PendingAt     int64
+	PendingDest   string
+	PendingCaller string
 }

@@ -42,6 +42,65 @@ func (c *Chat) HandleMCP(ctx context.Context, t agent.Thread, payload json.RawMe
 	return out
 }
 
+// mcpGuardKey carries, through one tool call, what an answer's handoff
+// must check again (HandleMCPGuarded).
+type mcpGuardKey struct{}
+
+// mcpGuardInfo is filled by a tool whose answer holds data that may only
+// leave while its caller may still see it (view_shared).
+type mcpGuardInfo struct {
+	set    bool
+	owner  string
+	policy int64
+	source string // the asking Conductor
+	target string // the chat whose data the answer holds
+}
+
+// HandleMCPGuarded is HandleMCP with a handoff check for answers that hold
+// another chat's data (threads.MCPGuardedHandler; Sol,
+// conductor-plus-97e9617 3): under the gate's read side, held through the
+// runner write, the policy version is the one the data was read under, the
+// asking Conductor is still its owner's live Conductor on a machine they
+// may use, and the chat the data came from is still theirs to see.
+func (c *Chat) HandleMCPGuarded(ctx context.Context, t agent.Thread, payload json.RawMessage) (json.RawMessage, func() (func(), bool)) {
+	info := &mcpGuardInfo{}
+	out := c.HandleMCP(context.WithValue(ctx, mcpGuardKey{}, info), t, payload)
+	if !info.set {
+		return out, nil
+	}
+	s := c.srv.Load()
+	return out, func() (func(), bool) {
+		if s == nil {
+			return nil, false
+		}
+		c.readGate(info.owner)
+		if c.handoffAllowed(ctx, s, info) {
+			return c.gate.RUnlock, true
+		}
+		c.gate.RUnlock()
+		return nil, false
+	}
+}
+
+// handoffAllowed is the check HandleMCPGuarded makes at handoff. The caller
+// holds the gate's read side; only recorded state is read.
+func (c *Chat) handoffAllowed(ctx context.Context, s *Server, info *mcpGuardInfo) bool {
+	if v, err := c.opts.Store.PolicyVersion(ctx); err != nil || v != info.policy {
+		return false
+	}
+	b := peerBackend{s: s}
+	sc, err := b.scopeOfOwner(info.owner)
+	if err != nil {
+		return false
+	}
+	src, err := c.opts.Store.GetThread(ctx, info.source)
+	if err != nil || !src.Conductor || src.Owner != info.owner || src.ArchivedAt != 0 || src.DeletingAt != 0 || !s.chatSees(sc, src) {
+		return false
+	}
+	tg, err := c.opts.Store.GetThread(ctx, info.target)
+	return err == nil && tg.Owner == info.owner && tg.DeletingAt == 0 && s.chatSees(sc, tg)
+}
+
 type offBackend struct{}
 
 var errPeersOff = errors.New("chat is not ready on this Papaya hub yet")

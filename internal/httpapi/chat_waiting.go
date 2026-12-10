@@ -9,10 +9,12 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/peers"
 	"github.com/martoast/papaya/internal/store"
+	"github.com/martoast/papaya/internal/threads"
 )
 
 // The waiting-on-you queue (Alex, 2026-12-10): one list of everything that
@@ -239,13 +241,19 @@ func (s *Server) waitingFor(ctx context.Context, login string) ([]WaitingItem, e
 	return out, nil
 }
 
-// getWaiting is GET /api/chat/waiting: the caller's own queue.
+// getWaiting is GET /api/chat/waiting: the caller's own queue, handed to
+// the connection through the protected bounded handoff (guardedWriter): the
+// chats it names are checked again under the gate as it is written, so a
+// revocation landing while it is built withholds it (Sol,
+// conductor-plus-97e9617 2).
 func (s *Server) getWaiting(w http.ResponseWriter, r *http.Request) {
 	f, ok := factsOf(r)
 	if s.chat == nil || !ok || f.login == "" {
 		writeRefusal(w, http.StatusForbidden, refusalForbidden, "forbidden")
 		return
 	}
+	c := s.chat
+	gen, at := c.gen.Load(), c.now()
 	items, err := s.waitingFor(r.Context(), f.login)
 	if err != nil {
 		writeRefusal(w, http.StatusForbidden, refusalForbidden, "forbidden")
@@ -254,41 +262,80 @@ func (s *Server) getWaiting(w http.ResponseWriter, r *http.Request) {
 	if items == nil {
 		items = []WaitingItem{}
 	}
-	w.Header().Set("Cache-Control", "private, no-store")
-	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+	body, err := json.Marshal(map[string]any{"items": items})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not build the list")
+		return
+	}
+	named := map[string]bool{}
+	for _, it := range items {
+		if it.ChatID != "" {
+			named[it.ChatID] = true
+		}
+	}
+	check := s.serveCheck(r, f, gen, at, func(ctx context.Context, sc scope) (bool, error) {
+		if sc.user != f.login {
+			return false, nil
+		}
+		for id := range named {
+			t, err := c.opts.Store.GetThread(ctx, id)
+			if err != nil || !s.chatSees(sc, t) {
+				return false, err
+			}
+		}
+		return true, nil
+	})
+	timeout := c.opts.SocketWriteTimeout
+	if timeout <= 0 {
+		timeout = defaultHandoffTimeout
+	}
+	gw := &guardedWriter{w: w, rc: http.NewResponseController(w), timeout: timeout, check: check, c: c}
+	h := gw.Header()
+	h.Set("Content-Type", "application/json")
+	h.Set("Cache-Control", "private, no-store")
+	_, _ = gw.Write(body)
 }
 
-// decisionOf is the caller's open decision named by the path, or a refusal
-// written.
-func (s *Server) decisionOf(w http.ResponseWriter, r *http.Request) (store.Decision, connFacts, bool) {
+// decisionOf is the caller's open decision named by the path, the caller
+// and the scope it was authorised with (one policy version for both: the
+// linked chat is checked in the same scope the caller carries, so the
+// manager fences any change after it; Sol, conductor-plus-97e9617 2), or a
+// refusal written.
+func (s *Server) decisionOf(w http.ResponseWriter, r *http.Request) (store.Decision, connFacts, agent.Caller, bool) {
 	f, ok := factsOf(r)
 	if s.chat == nil || !ok || f.login == "" {
 		writeRefusal(w, http.StatusForbidden, refusalForbidden, "forbidden")
-		return store.Decision{}, f, false
+		return store.Decision{}, f, agent.Caller{}, false
+	}
+	caller, sc, err := s.callerOf(r.Context(), f, sessionToken(r))
+	if err != nil || caller.AgentOf != "" || sc.user != f.login {
+		writeRefusal(w, http.StatusForbidden, refusalForbidden, "forbidden")
+		return store.Decision{}, f, agent.Caller{}, false
 	}
 	n, err := strconv.ParseInt(strings.TrimPrefix(r.PathValue("id"), "decision:"), 10, 64)
 	if err != nil {
 		writeRefusal(w, http.StatusNotFound, codeNotFound, "no such decision")
-		return store.Decision{}, f, false
+		return store.Decision{}, f, agent.Caller{}, false
 	}
 	d, err := s.chat.opts.Store.GetDecision(r.Context(), n)
-	if err != nil || d.Owner != f.login || d.ClosedAt != 0 {
+	if err != nil || d.Owner != f.login || d.ClosedAt != 0 || d.PendingAt != 0 {
 		writeRefusal(w, http.StatusNotFound, codeNotFound, "no such decision")
-		return store.Decision{}, f, false
+		return store.Decision{}, f, agent.Caller{}, false
 	}
 	if d.ChatID != "" {
-		if visible, err := (peerBackend{s: s}).visibleChats(r.Context(), f.login); err != nil || !visible[d.ChatID] {
+		t, err := s.chat.opts.Store.GetThread(r.Context(), d.ChatID)
+		if err != nil || !s.chatSees(sc, t) {
 			writeRefusal(w, http.StatusNotFound, codeNotFound, "no such decision")
-			return store.Decision{}, f, false
+			return store.Decision{}, f, agent.Caller{}, false
 		}
 	}
-	return d, f, true
+	return d, f, caller, true
 }
 
 // answerWaiting is POST /api/chat/waiting/{id}/answer {option?, text?}: the
 // person's answer to a decision goes to their Conductor as their own message.
 func (s *Server) answerWaiting(w http.ResponseWriter, r *http.Request) {
-	d, f, ok := s.decisionOf(w, r)
+	d, f, caller, ok := s.decisionOf(w, r)
 	if !ok {
 		return
 	}
@@ -315,8 +362,7 @@ func (s *Server) answerWaiting(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	answer := strings.TrimSpace(strings.Join([]string{body.Option, body.Text}, ". "))
-	answer = strings.Trim(answer, ". ")
+	answer := strings.Trim(strings.TrimSpace(strings.Join([]string{body.Option, body.Text}, ". ")), ". ")
 	if answer == "" {
 		writeError(w, http.StatusBadRequest, "pick an option or write an answer")
 		return
@@ -326,39 +372,93 @@ func (s *Server) answerWaiting(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "you have no Conductor to send the answer to")
 		return
 	}
-	caller, _, err := s.callerOf(r.Context(), f, sessionToken(r))
-	if err != nil || caller.AgentOf != "" {
-		writeRefusal(w, http.StatusForbidden, refusalForbidden, "forbidden")
+	// Reserved durably first, with everything a retry needs fixed (the
+	// answer, the Conductor, the caller and its policy): a dismissal or
+	// resolve_decision that comes first wins, one that comes later finds it
+	// pending; a crash or an unknown outcome is retried by the watcher with
+	// the same receipt key (Sol, conductor-plus-97e9617 1).
+	caller.Composed = true // Papaya put the words together: not quotable as theirs
+	cj, err := json.Marshal(caller)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not keep the answer")
 		return
 	}
-	// The answer is reserved first, atomically against a dismissal or the
-	// Conductor resolving it (Sol, conductor-plus-dce3213 2): whoever closes
-	// it first wins, and a send follows only a reservation that won.
-	now := s.chat.now().UnixMilli()
-	if ok, err := s.chat.opts.Store.CloseDecision(r.Context(), f.login, d.ID, answer, now); err != nil || !ok {
+	if ok, err := s.chat.opts.Store.ReserveDecision(r.Context(), f.login, d.ID, answer, condID, string(cj), s.chat.now().UnixMilli()); err != nil || !ok {
 		writeRefusal(w, http.StatusConflict, codeNotFound, "that is no longer waiting")
 		return
 	}
-	caller.Composed = true // Papaya put the words together: not quotable as theirs
-	ack := s.chat.opts.Manager.Do(r.Context(), caller, agent.ClientCommand{
-		Type: agent.CmdMessageSend, ClientID: "decision-" + strconv.FormatInt(d.ID, 10), ThreadID: condID,
-		Text: fmt.Sprintf("My decision on %q: %s", d.Title, answer),
+	d.Answer, d.PendingDest, d.PendingCaller = answer, condID, string(cj)
+	switch s.chat.sendDecision(r.Context(), d) {
+	case decisionSent:
+		s.events.publish(f.login, map[string]any{"type": "waiting"})
+		w.WriteHeader(http.StatusNoContent)
+	case decisionPending:
+		s.events.publish(f.login, map[string]any{"type": "waiting"})
+		writeJSON(w, http.StatusAccepted, map[string]bool{"pending": true}) // on its way: the watcher settles it
+	default:
+		s.events.publish(f.login, map[string]any{"type": "waiting"})
+		writeError(w, http.StatusConflict, "the Conductor did not take it; it is waiting again")
+	}
+}
+
+// Outcomes of sending a pending decision's answer.
+const (
+	decisionSent    = iota // accepted: closed
+	decisionPending        // outcome unknown (busy): still pending, retried
+	decisionRefused        // refused: open again
+)
+
+// sendDecision sends pending decision d's answer as it was reserved (the
+// caller, Conductor and words fixed then) and settles it from the outcome:
+// accepted closes it, refused releases it, unknown leaves it pending for
+// retryDecisions. The client id is the decision's, so a retry of a send that
+// was committed is answered from its receipt.
+func (c *Chat) sendDecision(ctx context.Context, d store.Decision) int {
+	var caller agent.Caller
+	if json.Unmarshal([]byte(d.PendingCaller), &caller) != nil || caller.Login != d.Owner || caller.AgentOf != "" {
+		_ = c.opts.Store.ReleaseDecision(context.WithoutCancel(ctx), d.Owner, d.ID)
+		return decisionRefused
+	}
+	ack := c.opts.Manager.Do(ctx, caller, agent.ClientCommand{
+		Type: agent.CmdMessageSend, ClientID: "decision-" + strconv.FormatInt(d.ID, 10), ThreadID: d.PendingDest,
+		Text: fmt.Sprintf("My decision on %q: %s", d.Title, d.Answer),
 	})
-	if !ack.OK {
-		// Not delivered: it waits again, so the person can answer again.
-		_ = s.chat.opts.Store.ReopenDecision(context.WithoutCancel(r.Context()), f.login, d.ID, answer)
-		writeError(w, http.StatusConflict, cmpOr(ack.Error, "the Conductor did not take it"))
+	settle := context.WithoutCancel(ctx)
+	switch {
+	case ack.OK:
+		_ = c.opts.Store.SettleDecision(settle, d.Owner, d.ID, c.now().UnixMilli())
+		return decisionSent
+	case ack.Code == threads.CodeBusy:
+		return decisionPending
+	default:
+		_ = c.opts.Store.ReleaseDecision(settle, d.Owner, d.ID)
+		return decisionRefused
+	}
+}
+
+// decisionRetryAfter is how long a pending answer waits before the watcher
+// tries it again.
+const decisionRetryAfter = 30 * time.Second
+
+// retryDecisions sends again every answer pending for a while (a crash
+// between the reservation and the send, or an unknown outcome), as reserved.
+func (c *Chat) retryDecisions(ctx context.Context, s *Server, now time.Time) {
+	ds, err := c.opts.Store.ListPendingDecisions(ctx, now.Add(-decisionRetryAfter).UnixMilli())
+	if err != nil {
 		return
 	}
-	s.events.publish(f.login, map[string]any{"type": "waiting"})
-	w.WriteHeader(http.StatusNoContent)
+	for _, d := range ds {
+		if c.sendDecision(ctx, d) != decisionPending {
+			s.events.publish(d.Owner, map[string]any{"type": "waiting"})
+		}
+	}
 }
 
 // dismissWaiting is POST /api/chat/waiting/{id}/dismiss: a decision the
 // person drops leaves the list; the Conductor sees it in list_decisions no
 // more.
 func (s *Server) dismissWaiting(w http.ResponseWriter, r *http.Request) {
-	d, f, ok := s.decisionOf(w, r)
+	d, f, _, ok := s.decisionOf(w, r)
 	if !ok {
 		return
 	}
