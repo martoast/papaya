@@ -224,48 +224,133 @@ var readers = map[string][]string{
 
 var (
 	assignRE   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
-	sedPrintRE = regexp.MustCompile(`^['"]?[0-9$]+(,[0-9$]+)?p['"]?$`)
+	sedPrintRE = regexp.MustCompile(`^[0-9$]+(,[0-9$]+)?p$`)
 )
 
-// readOnlyCommand reports whether a shell command only reads. It accepts a
-// small subset of shell (a -c wrapper; parts joined by && || ; | or new
+// readOnlyCommand reports whether a shell command only reads. It parses a
+// small subset of shell (a -c wrapper; words with '...', "..." and \
+// escapes, unquoted as the shell would; parts joined by && || ; | or new
 // lines; leading NAME=value assignments) and refuses anything else (a lone
-// &, redirection, substitution, subshells, grouping), and in it only the
-// common reading forms of known commands; anything unrecognised counts.
+// &, redirection, substitution even inside "...", subshells, grouping);
+// in it only the common reading forms of known commands pass, checked on
+// the unquoted words, so quoting an option cannot hide it. Anything
+// unrecognised counts.
 func readOnlyCommand(in string) bool {
 	in = strings.TrimSpace(in)
 	for _, w := range []string{"bash -lc ", "bash -c ", "sh -c ", "/bin/bash -lc ", "/bin/bash -c ", "/bin/sh -c ", "zsh -lc ", "zsh -c "} {
 		if strings.HasPrefix(in, w) {
-			in = strings.TrimSpace(strings.TrimPrefix(in, w))
-			if len(in) >= 2 && (in[0] == '\'' || in[0] == '"') && in[len(in)-1] == in[0] {
-				in = in[1 : len(in)-1]
+			words, ok := shellParts(strings.TrimPrefix(in, w))
+			if !ok || len(words) != 1 || len(words[0]) != 1 {
+				return false // the wrapper takes exactly one word: the script
 			}
+			in = words[0][0]
 			break
 		}
 	}
-	if in == "" || strings.ContainsAny(in, "><`(){}") || strings.Contains(in, "$(") {
-		return false // redirection, substitution, subshell or grouping: not this subset
+	parts, ok := shellParts(in)
+	if !ok {
+		return false
 	}
-	joined := strings.NewReplacer("&&", "\x00", "||", "\x00", "|", "\x00", ";", "\x00", "\n", "\x00").Replace(in)
-	if strings.Contains(joined, "&") {
-		return false // a lone &: in the background, not this subset
-	}
-	for _, p := range strings.Split(joined, "\x00") {
-		f := strings.Fields(p)
+	n := 0
+	for _, f := range parts {
 		for len(f) > 0 && assignRE.MatchString(f[0]) {
 			f = f[1:]
 		}
 		if len(f) == 0 {
-			if strings.TrimSpace(p) == "" {
-				continue
-			}
-			return false
+			return false // only assignments
 		}
 		if !readerPart(f) {
 			return false
 		}
+		n++
 	}
-	return true
+	return n > 0 // at least one command
+}
+
+// shellParts splits s into simple commands (each its unquoted words) on
+// && || ; | and new lines outside quotes. ok is false for what the subset
+// does not cover: an unclosed quote, a lone &, > < ( ) { } or a backtick
+// outside single quotes, $( outside single quotes, an empty part.
+func shellParts(s string) (parts [][]string, ok bool) {
+	var words []string
+	var cur strings.Builder
+	inWord, quote := false, byte(0)
+	endWord := func() {
+		if inWord {
+			words = append(words, cur.String())
+			cur.Reset()
+			inWord = false
+		}
+	}
+	endPart := func() bool {
+		endWord()
+		if len(words) == 0 {
+			return false
+		}
+		parts = append(parts, words)
+		words = nil
+		return true
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case quote == '\'':
+			if c == '\'' {
+				quote = 0
+			} else {
+				cur.WriteByte(c)
+			}
+		case quote == '"':
+			switch {
+			case c == '"':
+				quote = 0
+			case c == '`' || (c == '$' && i+1 < len(s) && s[i+1] == '('):
+				return nil, false // substitution runs even inside "..."
+			case c == '\\' && i+1 < len(s) && strings.IndexByte("\"\\$`", s[i+1]) >= 0:
+				i++
+				cur.WriteByte(s[i])
+			default:
+				cur.WriteByte(c)
+			}
+		case c == '\'' || c == '"':
+			quote, inWord = c, true
+		case c == '\\':
+			if i+1 >= len(s) {
+				return nil, false
+			}
+			i++
+			cur.WriteByte(s[i])
+			inWord = true
+		case c == ' ' || c == '\t':
+			endWord()
+		case c == '\n' || c == ';':
+			if !endPart() {
+				return nil, false
+			}
+		case c == '|' || c == '&':
+			if i+1 < len(s) && s[i+1] == c {
+				i++ // && or ||
+			} else if c == '&' {
+				return nil, false // a lone &: in the background
+			}
+			if !endPart() {
+				return nil, false
+			}
+		case strings.IndexByte("><(){}`", c) >= 0, c == '$' && i+1 < len(s) && s[i+1] == '(':
+			return nil, false
+		default:
+			cur.WriteByte(c)
+			inWord = true
+		}
+	}
+	if quote != 0 {
+		return nil, false
+	}
+	endWord()
+	if len(words) > 0 {
+		parts = append(parts, words)
+	}
+	return parts, len(parts) > 0
 }
 
 // readerPart reports whether one simple command (its words) only reads.
