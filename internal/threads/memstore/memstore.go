@@ -38,6 +38,8 @@ type Store struct {
 	decisions  []store.Decision
 	decisionID int64
 
+	scores map[string]int64 // owner \x00 kind \x00 key -> at
+
 	threads  map[string]agent.Thread
 	ledgers  map[string]ledger
 	runs     map[string]agent.Run
@@ -1303,22 +1305,13 @@ func (s *Store) AddConductorActivity(_ context.Context, a store.ConductorActivit
 	s.activityID++
 	a.ID = s.activityID
 	s.activity = append(s.activity, a)
-	score := func(k string) bool { return slices.Contains(store.ScoreKinds, k) }
 	n := 0
 	for i := len(s.activity) - 1; i >= 0; i-- {
-		x := s.activity[i]
-		if x.Owner != a.Owner {
-			continue
-		}
-		if score(x.Kind) {
-			if x.At < a.At-store.ScoreKeep {
+		if s.activity[i].Owner == a.Owner {
+			n++
+			if n > store.ConductorActivityKeep {
 				s.activity = slices.Delete(s.activity, i, i+1)
 			}
-			continue
-		}
-		n++
-		if n > store.ConductorActivityKeep {
-			s.activity = slices.Delete(s.activity, i, i+1)
 		}
 	}
 	return a.ID, nil
@@ -1759,4 +1752,56 @@ func (s *Store) ListPendingDecisions(_ context.Context, before int64) ([]store.D
 		}
 	}
 	return out, nil
+}
+
+// AddScore implements store.Store.
+func (s *Store) AddScore(_ context.Context, owner, kind, key string, at int64) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.addScoreLocked(owner, kind, key, at), nil
+}
+
+func (s *Store) addScoreLocked(owner, kind, key string, at int64) bool {
+	if s.scores == nil {
+		s.scores = map[string]int64{}
+	}
+	k := owner + "\x00" + kind + "\x00" + key
+	if _, ok := s.scores[k]; ok {
+		return false
+	}
+	s.scores[k] = at
+	return true
+}
+
+// CountScores implements store.Store.
+func (s *Store) CountScores(_ context.Context, owner string, from, to int64) (map[string]int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := map[string]int{}
+	for k, at := range s.scores {
+		parts := strings.SplitN(k, "\x00", 3)
+		if len(parts) == 3 && parts[0] == owner && at >= from && at < to {
+			out[parts[1]]++
+		}
+	}
+	return out, nil
+}
+
+// RecordCorrection implements store.Store.
+func (s *Store) RecordCorrection(_ context.Context, owner, source string, repeat bool, body string, at int64) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.addScoreLocked(owner, "correction", source, at) {
+		return false, nil
+	}
+	if repeat {
+		s.addScoreLocked(owner, "repeat", source, at)
+	}
+	if body != "" {
+		if s.ledgers == nil {
+			s.ledgers = map[string]ledger{}
+		}
+		s.ledgers[owner] = ledger{body, at}
+	}
+	return true, nil
 }

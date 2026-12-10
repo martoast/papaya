@@ -94,6 +94,7 @@ func (b peerBackend) AskAlex(ctx context.Context, me agent.Thread, title, contex
 	if err != nil {
 		return "", errors.New("could not keep it; retry")
 	}
+	_, _ = b.s.chat.opts.Store.AddScore(ctx, me.Owner, "asked", strconv.FormatInt(id, 10), b.s.chat.now().UnixMilli())
 	b.s.events.publish(me.Owner, map[string]any{"type": "waiting"})
 	return fmt.Sprintf("decision %d is in the person's waiting list; their answer comes to you as their own message", id), nil
 }

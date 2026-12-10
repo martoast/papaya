@@ -8,6 +8,7 @@ import (
 	"log"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -913,6 +914,10 @@ func (b peerBackend) NotifyPerson(ctx context.Context, me agent.Thread, text, ch
 		}
 	}
 	sent := b.s.chat.pushPerson(ctx, me.Owner, n)
+	if sent > 0 {
+		now := b.s.chat.now()
+		_, _ = b.s.chat.opts.Store.AddScore(ctx, me.Owner, "pinged", strconv.FormatInt(now.UnixNano(), 10), now.UnixMilli())
+	}
 	if sent == 0 {
 		return "not delivered: the person has no device with notifications turned on (they can turn them on in Papaya's settings). Tell them in this chat instead.", nil
 	}

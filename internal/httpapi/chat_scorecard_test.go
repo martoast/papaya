@@ -33,7 +33,7 @@ func TestLogCorrectionAndScorecard(t *testing.T) {
 	personTurn("HOLD no, deploy Papaya straight to main once Sol signs off")
 	text, isErr := f.mcp(cond(), "log_correction", map[string]any{"what": "held the deploy", "rule": "Papaya deploys go to main once Sol signs off"})
 	require.False(t, isErr, text)
-	require.Contains(t, text, "as your proposal")
+	require.Contains(t, text, "kept as your proposal")
 	text, _ = f.mcp(cond(), "log_correction", map[string]any{"what": "held the deploy", "rule": "Papaya deploys go to main once Sol signs off"})
 	require.Contains(t, text, "already logged", "the same message counted twice")
 	text, _ = f.mcp(cond(), "ledger_get", map[string]any{})
@@ -50,6 +50,29 @@ func TestLogCorrectionAndScorecard(t *testing.T) {
 
 	text, isErr = f.mcp(cond(), "scorecard", map[string]any{})
 	require.False(t, isErr, text)
-	require.Contains(t, text, "Corrections from the person: 2")
-	require.Contains(t, text, "Repeated mistakes (a correction a standing rule already covered): 1")
+	require.Contains(t, text, "Corrections from the person (as the Conductor logged them): 2")
+	require.Contains(t, text, "Repeated mistakes (a correction a rule already covered): 1")
+}
+
+// A turn Papaya composed for the person (a decision answered in the
+// waiting list) is not a correction's source.
+func TestLogCorrectionRefusesAComposedTurn(t *testing.T) {
+	f := newChatFix(t, fixOpts{script: holdAgent(), anyDevice: true, extra: func(o *httpapi.ChatOptions) { o.WatchEvery = -1 }})
+	code, m := f.createConductor("")
+	require.Equalf(t, 201, code, "%v", m)
+	condID := m["id"].(string)
+	cond := func() agent.Thread { th, _ := f.mem.GetThread(context.Background(), condID); return th }
+	text, isErr := f.mcp(cond(), "ask_alex", map[string]any{"title": "HOLD ship?", "options": []string{"HOLD yes"}})
+	require.False(t, isErr, text)
+	var id string
+	for _, it := range f.waiting(rootPhone) {
+		if it.Kind == "decision" {
+			id = it.ID
+		}
+	}
+	code, body, _ := f.call(rootPhone, "POST", "/api/chat/waiting/"+id+"/answer", map[string]string{"option": "HOLD yes"}, "")
+	require.Equalf(t, 204, code, "%s", body)
+	require.Eventually(t, func() bool { return cond().ActiveRunID != "" }, 5*time.Second, 10*time.Millisecond)
+	text, isErr = f.mcp(cond(), "log_correction", map[string]any{"what": "x", "rule": "y"})
+	require.True(t, isErr, "logged from a composed turn: %s", text)
 }

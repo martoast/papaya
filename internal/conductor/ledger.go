@@ -24,6 +24,10 @@ type Ledger struct {
 	// Agents map an agent's exact name to what the Conductor learned about
 	// it: what it is for, its habits, who depends on it.
 	Agents map[string]string `json:"agents"`
+	// Proposals are rules the Conductor took from the person's corrections
+	// and the person has not confirmed: kept apart from Standing, so they
+	// are never presented as the person's instructions.
+	Proposals []string `json:"proposals,omitempty"`
 }
 
 // MaxLedgerBytes caps the stored ledger (its JSON).
@@ -87,6 +91,9 @@ func (l Ledger) Encode() (string, error) {
 	if l.Standing, err = clean("standing instructions", l.Standing); err != nil {
 		return "", err
 	}
+	if l.Proposals, err = clean("proposed rules", l.Proposals); err != nil {
+		return "", err
+	}
 	al := map[string]string{}
 	for k, v := range l.Aliases {
 		k, v = strings.TrimSpace(k), strings.TrimSpace(v)
@@ -144,6 +151,9 @@ func (l Ledger) Text() string {
 	}
 	list("Open intents", l.Intents)
 	list("Standing instructions", l.Standing)
+	if len(l.Proposals) > 0 {
+		list("Rules you proposed from the person's corrections (NOT confirmed by them; ask before relying on one)", l.Proposals)
+	}
 	sb.WriteString("Aliases:\n")
 	if len(l.Aliases) == 0 {
 		sb.WriteString("  (none)\n")

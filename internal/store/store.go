@@ -354,14 +354,6 @@ type ConductorActivity struct {
 // ones are pruned as new ones come.
 const ConductorActivityKeep = 500
 
-// ScoreKinds are the activity kinds the Conductor's weekly scorecard counts:
-// they are not cut by ConductorActivityKeep (routine lines must not evict
-// them), and are kept ScoreKeep instead.
-var ScoreKinds = []string{"corrected", "repeat", "decided", "asked", "goal-met"}
-
-// ScoreKeep is how long score lines are kept, in milliseconds.
-const ScoreKeep = int64(30 * 24 * 3600 * 1000)
-
 // ActivityFilter selects a person's activity lines, newest first.
 type ActivityFilter struct {
 	Owner string
@@ -555,6 +547,18 @@ type Store interface {
 	// ListPendingDecisions is every owner's decisions pending since before
 	// before (their answers to retry).
 	ListPendingDecisions(ctx context.Context, before int64) ([]Decision, error)
+
+	// --- The Conductor's scorecard (each event counted once, ever) ---
+	// AddScore records one score event of owner, keyed so it counts once:
+	// false when that (kind, key) was already recorded.
+	AddScore(ctx context.Context, owner, kind, key string, at int64) (bool, error)
+	// CountScores counts owner's score events by kind in [from, to).
+	CountScores(ctx context.Context, owner string, from, to int64) (map[string]int, error)
+	// RecordCorrection records a correction (kind "correction", key its
+	// source message; with repeat, a "repeat" event too) and, in the same
+	// transaction, the new ledger body when ledger is not "": nothing is
+	// kept unless all is. False when that source was already recorded.
+	RecordCorrection(ctx context.Context, owner, source string, repeat bool, ledger string, at int64) (bool, error)
 
 	// --- The Conductor's timers (remind_me) ---
 	// AddConductorTimer stores t with the next id (returned).

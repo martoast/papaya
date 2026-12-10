@@ -797,6 +797,14 @@ CREATE TABLE IF NOT EXISTS conductor_briefs (
 	owner TEXT PRIMARY KEY,
 	at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS conductor_scores (
+	owner TEXT NOT NULL,
+	kind TEXT NOT NULL,
+	key TEXT NOT NULL,
+	at INTEGER NOT NULL,
+	PRIMARY KEY (owner, kind, key)
+);
+CREATE INDEX IF NOT EXISTS idx_conductor_scores_at ON conductor_scores(owner, at);
 CREATE TABLE IF NOT EXISTS conductor_decisions (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	owner TEXT NOT NULL,
@@ -2833,17 +2841,10 @@ func (s *SQLite) AddConductorActivity(ctx context.Context, a ConductorActivity) 
 	if err != nil {
 		return 0, err
 	}
-	// Routine lines are cut to the newest ConductorActivityKeep; score lines
-	// (ScoreKinds) are not, and go after ScoreKeep instead.
-	scoreIn := "'" + strings.Join(ScoreKinds, "','") + "'"
 	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM conductor_activity WHERE owner = ? AND kind NOT IN (`+scoreIn+`) AND id <= (
-			SELECT id FROM conductor_activity WHERE owner = ? AND kind NOT IN (`+scoreIn+`) ORDER BY id DESC LIMIT 1 OFFSET ?)`,
+		DELETE FROM conductor_activity WHERE owner = ? AND id <= (
+			SELECT id FROM conductor_activity WHERE owner = ? ORDER BY id DESC LIMIT 1 OFFSET ?)`,
 		a.Owner, a.Owner, ConductorActivityKeep); err != nil {
-		return 0, err
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM conductor_activity WHERE owner = ? AND kind IN (`+scoreIn+`) AND at < ?`,
-		a.Owner, a.At-ScoreKeep); err != nil {
 		return 0, err
 	}
 	return id, tx.Commit()
@@ -3357,4 +3358,66 @@ func (s *SQLite) ListPendingDecisions(ctx context.Context, before int64) ([]Deci
 		out = append(out, d)
 	}
 	return out, rows.Err()
+}
+
+// AddScore implements Store.
+func (s *SQLite) AddScore(ctx context.Context, owner, kind, key string, at int64) (bool, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	res, err := s.writer.ExecContext(ctx, `INSERT OR IGNORE INTO conductor_scores (owner, kind, key, at) VALUES (?, ?, ?, ?)`, owner, kind, key, at)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
+// CountScores implements Store.
+func (s *SQLite) CountScores(ctx context.Context, owner string, from, to int64) (map[string]int, error) {
+	rows, err := s.reader.QueryContext(ctx, `SELECT kind, COUNT(*) FROM conductor_scores WHERE owner = ? AND at >= ? AND at < ? GROUP BY kind`, owner, from, to)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int{}
+	for rows.Next() {
+		var k string
+		var n int
+		if err := rows.Scan(&k, &n); err != nil {
+			return nil, err
+		}
+		out[k] = n
+	}
+	return out, rows.Err()
+}
+
+// RecordCorrection implements Store.
+func (s *SQLite) RecordCorrection(ctx context.Context, owner, source string, repeat bool, ledger string, at int64) (bool, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	tx, err := s.writer.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO conductor_scores (owner, kind, key, at) VALUES (?, 'correction', ?, ?)`, owner, source, at)
+	if err != nil {
+		return false, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return false, err
+	}
+	if repeat {
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO conductor_scores (owner, kind, key, at) VALUES (?, 'repeat', ?, ?)`, owner, source, at); err != nil {
+			return false, err
+		}
+	}
+	if ledger != "" {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO conductor_ledger (owner, body, updated_at) VALUES (?, ?, ?)
+			ON CONFLICT(owner) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at`, owner, ledger, at); err != nil {
+			return false, err
+		}
+	}
+	return true, tx.Commit()
 }
