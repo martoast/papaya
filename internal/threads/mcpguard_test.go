@@ -69,16 +69,23 @@ func TestGuardedMCPAnswerHandoff(t *testing.T) {
 			th := h.create(echoAgent())
 			h.send(th.ID, "hello")
 			h.waitIdle(th.ID, 1)
-			heldDuringWrite := false
+			// The hook reports what it saw on a channel: the test reads it
+			// only once the hook has run (Sol, conductor-plus-c2a0d73).
+			held := make(chan bool, 1)
 			h.r.mu.Lock()
 			h.r.onMCPResult = func(string, json.RawMessage) error {
 				took, released := g.counts()
-				heldDuringWrite = took == 1 && released == 0
+				held <- took == 1 && released == 0
 				return c.writeErr
 			}
 			h.r.mu.Unlock()
 			h.r.injectMCP(th.ID, "call-1", json.RawMessage(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"view_shared"}}`))
-			waitFor(t, "the answer written", func() bool { return len(h.r.results()) == 1 })
+			var heldDuringWrite bool
+			select {
+			case heldDuringWrite = <-held:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the answer was never written")
+			}
 			res := h.r.results()[0]
 			took, released := g.counts()
 			if !c.admit {
