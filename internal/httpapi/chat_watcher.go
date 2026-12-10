@@ -744,7 +744,10 @@ func (c *Chat) maybeReview(ctx context.Context, s *Server, owner string, snap co
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "Papaya's watcher: progress review (%s). For each chat below, judge from its goal and its last words whether it is on course:\n", now.In(c.loc()).Format("15:04"))
 	for _, ch := range due {
-		fmt.Fprintf(&sb, "- %q on %s, goal: %s", ch.Name, ch.Machine, oneLine(ch.Goal, 300))
+		fmt.Fprintf(&sb, "- %q on %s, goal (rev %d): %s", ch.Name, ch.Machine, ch.GoalRev, oneLine(ch.Goal, 300))
+		if ch.GoalDone != "" {
+			fmt.Fprintf(&sb, "; done when: %s", oneLine(ch.GoalDone, 300))
+		}
 		if ch.Since > 0 {
 			fmt.Fprintf(&sb, "; working for %s", roundDur(now.Sub(time.UnixMilli(ch.Since))))
 		}

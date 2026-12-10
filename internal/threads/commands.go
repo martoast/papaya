@@ -772,6 +772,11 @@ func validEffortToken(eff string) bool {
 // confirms; with no agent running, the next launch uses the stored value.
 func (a *actor) decideSet(c cmdMsg, b *batch) agent.Ack {
 	cmd := c.cmd
+	if c.caller.AgentOf == agent.WatcherSender && (cmd.Goal == nil || !cmd.Goal.BudgetNoticed) {
+		// Papaya's watcher records a budget notice and changes nothing else
+		// (Sol, goals-b7ef397).
+		return nack(cmd, CodeForbidden, "only Papaya's watcher records a budget notice, and nothing else")
+	}
 	if cmd.Agent != nil || cmd.Account != nil {
 		ack, answered, chosen := a.decideSwitch(c, b)
 		if answered {
