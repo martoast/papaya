@@ -1,0 +1,238 @@
+/* The chat's goal: the line above the composer (GoalBar.jsx). Laid out as the
+   background-work line (chat.css .chat-bg); colours are the theme's tokens:
+   accent while active, muted while paused, the ok colour once met, the warn
+   colour over budget. */
+.chat-goal {
+  margin: 0 auto 0.25rem;
+  width: 100%;
+  max-width: var(--chat-lane-max, 48rem);
+  padding: 0 var(--chat-lane-pad, 1rem);
+  box-sizing: border-box;
+  font-size: 12.5px;
+  color: var(--chat-text-muted, #9a9aa6);
+}
+.chat-goal-line {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+  border: 1px solid var(--chat-hairline);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--color-text-hi, #f2f2f7) 3%, transparent);
+}
+.chat-goal[data-state='met'] .chat-goal-line {
+  border-color: color-mix(in srgb, var(--color-state-ok, #3fb950) 35%, transparent);
+  background: color-mix(in srgb, var(--color-state-ok, #3fb950) 8%, transparent);
+}
+.chat-goal-toggle {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+  min-height: 30px;
+  padding: 0.2rem 0.5rem;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 200ms;
+}
+.chat-goal-toggle:hover,
+.chat-goal-toggle:focus-visible {
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  outline: none;
+}
+.chat-goal-icon {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  color: var(--color-accent, #ff9447);
+}
+.chat-goal[data-state='paused'] .chat-goal-icon {
+  color: var(--chat-text-muted, #9a9aa6);
+}
+.chat-goal[data-state='met'] .chat-goal-icon {
+  color: var(--color-state-ok, #3fb950);
+}
+.chat-goal-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--chat-text, #f2f2f7);
+}
+.chat-goal-chip {
+  flex: none;
+  padding: 0 0.45rem;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
+  color: var(--color-accent, #ff9447);
+  background: color-mix(in srgb, var(--color-accent, #ff9447) 14%, transparent);
+}
+.chat-goal-chip[data-state='paused'] {
+  color: var(--chat-text-muted, #9a9aa6);
+  background: color-mix(in srgb, var(--color-text-hi, #f2f2f7) 8%, transparent);
+}
+.chat-goal-chip[data-state='met'] {
+  color: var(--color-state-ok, #3fb950);
+  background: color-mix(in srgb, var(--color-state-ok, #3fb950) 14%, transparent);
+}
+.chat-goal-time {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.85;
+}
+.chat-goal-time[data-over='true'] {
+  color: var(--color-state-warn, #d29922);
+  font-weight: 600;
+  opacity: 1;
+}
+.chat-goal-heading {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin: 0.2rem 0 0.4rem;
+  color: var(--chat-text, #f2f2f7);
+  font-size: 13px;
+  font-weight: 600;
+}
+.chat-goal-panel {
+  display: grid;
+  gap: 0.3rem;
+  padding: 0.4rem 0.5rem 0.2rem;
+}
+.chat-goal-detail {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.chat-goal-key {
+  color: var(--chat-text, #f2f2f7);
+  font-weight: 500;
+}
+.chat-goal-note {
+  font-style: italic;
+}
+.chat-goal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.2rem;
+}
+.chat-goal-btn {
+  flex: none;
+  min-height: 26px;
+  margin-right: 0.2rem;
+  padding: 0 0.6rem;
+  border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--chat-text, #f2f2f7);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background-color 200ms;
+}
+.chat-goal-actions .chat-goal-btn {
+  margin-right: 0;
+}
+.chat-goal-btn:hover:not(:disabled),
+.chat-goal-btn:focus-visible {
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  outline: none;
+}
+.chat-goal-btn:disabled {
+  opacity: 0.64;
+  cursor: default;
+}
+.chat-goal-error {
+  margin: 0.2rem 0 0;
+  color: var(--color-state-err, #f85149);
+}
+.chat-goal-form {
+  display: grid;
+  gap: 0.55rem;
+  padding: 0.2rem 0 0.3rem;
+}
+.chat-goal-field {
+  display: grid;
+  gap: 0.2rem;
+}
+.chat-goal-label {
+  color: var(--chat-text, #f2f2f7);
+  font-size: 12px;
+  font-weight: 500;
+}
+.chat-goal-optional {
+  color: var(--chat-text-muted, #9a9aa6);
+  font-weight: 400;
+}
+.chat-goal-input {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 32px;
+  padding: 0.3rem 0.5rem;
+  border: 1px solid var(--chat-hairline, rgba(255, 255, 255, 0.08));
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--color-text-hi, #f2f2f7) 4%, transparent);
+  color: var(--color-text-hi, #f2f2f7);
+  font: inherit;
+  font-size: 13px;
+}
+.chat-goal-input:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--color-accent, #ff9447) 60%, transparent);
+  outline-offset: 1px;
+}
+.chat-goal-textarea {
+  resize: vertical;
+  line-height: 1.45;
+}
+.chat-goal-select {
+  width: auto;
+  min-width: 9rem;
+}
+.chat-goal-select option {
+  background: var(--color-surface-1, #111318);
+  color: var(--color-text-hi, #f2f2f7);
+}
+.chat-goal-actions .chat-goal-save {
+  border-color: color-mix(in srgb, var(--color-accent, #ff9447) 50%, transparent);
+  color: var(--color-accent, #ff9447);
+}
+/* The phone's sheet (outside .chat, so its own colours): bigger targets, and
+   16 px fields so iOS does not zoom in. */
+.chat-goal-sheet {
+  --chat-text: var(--color-text-hi, #f2f2f7);
+  --chat-text-muted: var(--color-text-lo, #9a9aa6);
+  --chat-hairline: color-mix(in srgb, var(--color-text-hi, #f2f2f7) 8%, transparent);
+  padding: 0 16px;
+  color: var(--color-text-lo, #9a9aa6);
+  font-size: 14px;
+}
+.chat-goal-sheet .chat-goal-label {
+  color: var(--color-text-hi, #f2f2f7);
+  font-size: 14px;
+}
+.chat-goal-sheet .chat-goal-input {
+  min-height: 44px;
+  font-size: 16px;
+}
+.chat-goal-sheet .chat-goal-actions .chat-btn {
+  min-height: 44px;
+  padding: 0 1rem;
+}
+@media (pointer: coarse) {
+  .chat-goal-toggle {
+    min-height: 40px;
+  }
+  .chat-goal-btn {
+    min-height: 36px;
+  }
+}

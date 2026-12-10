@@ -46,7 +46,7 @@ export function Sheet({ open, onClose, title, detent = 0.65, action = null, open
     setFull(false)
     // Truly modal: the rest of the page is inert while the sheet is open.
     const undo = layer.current ? inertOutside(layer.current) : () => {}
-    const first = () => panel.current?.querySelector('[data-sheet-focus], button, [href], input, select, [tabindex]:not([tabindex="-1"])')
+    const first = () => panel.current?.querySelector('[data-sheet-focus], button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')
     first()?.focus({ preventScroll: true })
     // Focus that lands outside anyway (a hardware key, a script) comes back in.
     const keepIn = (e) => {
@@ -70,7 +70,7 @@ export function Sheet({ open, onClose, title, detent = 0.65, action = null, open
         e.stopPropagation()
         onClose()
       } else if (e.key === 'Tab') {
-        const all = [...(panel.current?.querySelectorAll('button:not([disabled]), [href], input, select, [tabindex]:not([tabindex="-1"])') ?? [])]
+        const all = [...(panel.current?.querySelectorAll('button:not([disabled]), [href], input, select, textarea, [tabindex]:not([tabindex="-1"])') ?? [])]
         if (!all.length) return
         const i = all.indexOf(document.activeElement)
         if (e.shiftKey && i <= 0) {
