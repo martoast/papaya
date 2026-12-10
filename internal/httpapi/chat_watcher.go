@@ -122,6 +122,9 @@ type chatWatch struct {
 	// (its item id) was seen; another needs a newer change.
 	repeatSent bool
 	repeatEdit string
+	// repeating: the last read of its steps found one re-run 3+ times with
+	// no recorded file change (the overview's REPEATING).
+	repeating bool
 	// endChecked is the seq whose ending (question, promise) was read.
 	endChecked int64
 	// episode and last are, per signal kind, when the episode reported
@@ -570,6 +573,18 @@ func (c *Chat) pendingFull(ctx context.Context, threadID string) string {
 		return "approval: " + a.Title + " " + oneLine(a.Detail, 300)
 	}
 	return "an approval"
+}
+
+// progress is when something new last happened in chat id, as the watcher
+// saw it, and whether it is repeating a step with no recorded file change.
+func (w *watcher) progress(id string) (lastStep int64, repeating bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	cw := w.chats[id]
+	if cw == nil {
+		return 0, false
+	}
+	return cw.seqAt.UnixMilli(), cw.repeating
 }
 
 // forgetUnseen drops chats and tabs that were not seen on the pass just made

@@ -153,3 +153,25 @@ func TestLedger(t *testing.T) {
 		t.Errorf("an overlong entry: %v", err)
 	}
 }
+
+// The overview line says what a working chat was asked, what it left in the
+// background, when it last moved, and when it repeats itself.
+func TestOverviewStructuredStatus(t *testing.T) {
+	now := time.Date(2026, 12, 10, 14, 30, 0, 0, time.UTC)
+	b := New(SourceFunc(func(context.Context, string) (Snapshot, error) {
+		return Snapshot{Chats: []Chat{
+			{ID: "a", Name: "Colibri", State: "working", Task: "run tier G on omarchy2", Jobs: "2 subagents, oldest 12m: tier G",
+				LastStepAt: now.Add(-3 * time.Minute).UnixMilli()},
+			{ID: "b", Name: "Kiru", State: "working", Task: "cut the Casa Lux video", Repeating: true},
+		}}, nil
+	}), func() time.Time { return now }, time.UTC)
+	text, _ := b.Overview(context.Background(), "alex")
+	for _, want := range []string{
+		"task: run tier G on omarchy2", "background: 2 subagents, oldest 12m: tier G", "last new step 3m ago",
+		"task: cut the Casa Lux video", "REPEATING a step with no recorded file change",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing %q in:\n%s", want, text)
+		}
+	}
+}

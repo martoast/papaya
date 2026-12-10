@@ -65,6 +65,16 @@ type Chat struct {
 	GoalSince     int64 // when this revision began (ms)
 	// GoalBudgetNoticed is the revision whose over-budget notice was given.
 	GoalBudgetNoticed int64
+	// Task is what the chat's running turn was asked (its message's start).
+	Task string
+	// Jobs says what it left running in the background, in a few words
+	// ("2 subagents, oldest 12m: run tier G").
+	Jobs string
+	// LastStepAt is when something new last happened in it (unix ms; 0:
+	// unknown); Repeating: it keeps re-running a step with no recorded file
+	// change (the watcher's repetition check).
+	LastStepAt int64
+	Repeating  bool
 	// Seq is the chat's last event number: it moves whenever anything new
 	// happens in the chat (the watcher's "nothing new for a while").
 	Seq int64
@@ -260,6 +270,9 @@ func (b *Board) chatLine(c Chat) string {
 		if t := clip(c.Title, 60); t != "" {
 			line += " on " + t
 		}
+		if t := clip(c.Task, 100); t != "" {
+			line += "; task: " + t
+		}
 	case "needs-you":
 		line += "NEEDS YOU"
 		if q := clip(c.Question, 140); q != "" {
@@ -281,6 +294,15 @@ func (b *Board) chatLine(c Chat) string {
 		if a := firstSentence(c.LastAnswer, 140); a != "" {
 			line += "; last said: " + a
 		}
+	}
+	if j := clip(c.Jobs, 120); j != "" {
+		line += "; background: " + j
+	}
+	switch {
+	case c.Repeating:
+		line += "; REPEATING a step with no recorded file change"
+	case c.LastStepAt > 0 && (c.State == "working" || c.Background > 0):
+		line += "; last new step " + ago(b.now().Sub(time.UnixMilli(c.LastStepAt)))
 	}
 	if c.Offline {
 		line += "; its machine is OFFLINE"
@@ -450,4 +472,15 @@ func firstSentence(text string, n int) string {
 		}
 	}
 	return clip(t, n)
+}
+
+// ago is a duration in words, for "last new step 3m ago".
+func ago(d time.Duration) string {
+	switch {
+	case d < time.Minute:
+		return "just now"
+	case d < time.Hour:
+		return fmt.Sprintf("%dm ago", int(d.Minutes()))
+	}
+	return fmt.Sprintf("%dh%02dm ago", int(d.Hours()), int(d.Minutes())%60)
 }

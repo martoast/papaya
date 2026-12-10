@@ -105,6 +105,18 @@ func EncodeBackground(ts []BackgroundTask) BackgroundList {
 	return BackgroundList(b)
 }
 
+// Tasks is the list decoded (nil when empty or unreadable).
+func (l BackgroundList) Tasks() []BackgroundTask {
+	if l == "" {
+		return nil
+	}
+	var ts []BackgroundTask
+	if json.Unmarshal([]byte(l), &ts) != nil {
+		return nil
+	}
+	return ts
+}
+
 // Count is how many tasks the list holds (0 when it cannot be read).
 func (l BackgroundList) Count() int {
 	if l == "" {

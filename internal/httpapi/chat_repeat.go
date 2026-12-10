@@ -153,7 +153,11 @@ func (c *Chat) repeatSignal(ctx context.Context, ch conductor.Chat, now time.Tim
 	cw.repeatAt = now
 	c.sentry.mu.Unlock()
 	ws, ok := c.recentWork(ctx, ch.ID)
-	if !ok || len(ws.Repeats) == 0 || ws.Repeats[0].Times < watchRepeatTimes {
+	repeating := ok && len(ws.Repeats) > 0 && ws.Repeats[0].Times >= watchRepeatTimes
+	c.sentry.mu.Lock()
+	cw.repeating = repeating // what the overview shows, as of this read
+	c.sentry.mu.Unlock()
+	if !repeating {
 		return watchSignal{}, false
 	}
 	top := ws.Repeats[0]

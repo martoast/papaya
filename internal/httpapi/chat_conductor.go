@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
+	"time"
 
 	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/conductor"
@@ -85,6 +87,9 @@ func (c *Chat) conductorSnapshot(ctx context.Context, owner string) (conductor.S
 			State: chatState(t), Since: t.ActiveRunStartedAt, Title: t.Title, LastAnswer: t.LastLine, Self: t.Conductor, Seq: t.LastSeq,
 			Background: t.Background.Count(), Offline: t.Offline,
 		}
+		ch.Task = c.runTask(ctx, t)
+		ch.Jobs = jobsWords(t.Background.Tasks(), c.now())
+		ch.LastStepAt, ch.Repeating = c.sentry.progress(t.ID)
 		if g := t.Goal.Decode(); g != nil {
 			ch.GoalText, ch.GoalState, ch.GoalDone, ch.GoalSetAt, ch.GoalBudgetMin = g.Text, g.State, g.Done, g.SetAt, g.BudgetMin
 			ch.GoalRev, ch.GoalSince, ch.GoalBudgetNoticed = g.Rev, g.Since, g.BudgetNoticed
@@ -139,4 +144,63 @@ func (c *Chat) pendingWords(ctx context.Context, t agent.Thread) string {
 		return w
 	}
 	return "waits for an approval"
+}
+
+// runTask is the start of the message t's running turn was asked ("" when
+// nothing runs).
+func (c *Chat) runTask(ctx context.Context, t agent.Thread) string {
+	if t.ActiveRunID == "" {
+		return ""
+	}
+	r, err := c.opts.Store.GetRun(ctx, t.ActiveRunID)
+	if err != nil || r.UserItemID == "" {
+		return ""
+	}
+	it, err := c.opts.Store.GetItem(ctx, r.UserItemID)
+	if err != nil {
+		return ""
+	}
+	var um agent.UserMessage
+	if json.Unmarshal(it.Payload, &um) != nil {
+		return ""
+	}
+	first, _, _ := strings.Cut(strings.TrimSpace(um.Text), "\n")
+	if um.Sender.Kind == agent.OriginAgent && um.Sender.Name != "" {
+		first = "(from " + um.Sender.Name + ") " + first
+	}
+	return first
+}
+
+// jobsWords says what is running in the background, in a few words: how
+// many of each kind, and the oldest's age and description.
+func jobsWords(ts []agent.BackgroundTask, now time.Time) string {
+	if len(ts) == 0 {
+		return ""
+	}
+	count := map[string]int{}
+	oldest := ts[0]
+	for _, t := range ts {
+		count[t.Kind]++
+		if t.StartedAt > 0 && (oldest.StartedAt == 0 || t.StartedAt < oldest.StartedAt) {
+			oldest = t
+		}
+	}
+	var parts []string
+	for _, k := range []string{agent.BgSubagent, agent.BgCommand, agent.BgMonitor} {
+		if n := count[k]; n > 0 {
+			w := map[string]string{agent.BgSubagent: "subagent", agent.BgCommand: "command", agent.BgMonitor: "watcher"}[k]
+			if n > 1 {
+				w += "s"
+			}
+			parts = append(parts, fmt.Sprintf("%d %s", n, w))
+		}
+	}
+	out := strings.Join(parts, ", ")
+	if oldest.StartedAt > 0 {
+		out += fmt.Sprintf(", oldest %s", roundDur(now.Sub(time.UnixMilli(oldest.StartedAt))))
+		if d := oneLine(oldest.Description, 60); d != "" {
+			out += ": " + d
+		}
+	}
+	return out
 }
