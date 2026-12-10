@@ -69,6 +69,7 @@ func (c *Chat) Notify(ctx context.Context, login string, n Notification) (int, e
 		return 0, fmt.Errorf("push subscriptions: %w", err)
 	}
 	if len(subs) == 0 {
+		c.notePushFailure(login, "no device has notifications turned on")
 		return 0, nil
 	}
 	payload, err := json.Marshal(pushPayload(n))
@@ -95,7 +96,44 @@ func (c *Chat) Notify(ctx context.Context, login string, n Notification) (int, e
 			errs = append(errs, err)
 		}
 	}
+	if sent == 0 && len(errs) > 0 {
+		c.notePushFailure(login, "the phone's notification service refused it")
+	} else if sent > 0 {
+		c.clearPushFailure(login)
+	}
 	return sent, errors.Join(errs...)
+}
+
+// pushFailure is the last notification that reached none of a person's
+// devices, shown on their page (GET /api/chat/push) so a silent failure is
+// obvious (Alex, 2026-12-10). Memory only: a restart forgets it.
+type pushFailure struct {
+	At     int64  `json:"at"`
+	Reason string `json:"reason"`
+}
+
+func (c *Chat) notePushFailure(login, reason string) {
+	c.pushFailMu.Lock()
+	defer c.pushFailMu.Unlock()
+	if c.pushFail == nil {
+		c.pushFail = map[string]pushFailure{}
+	}
+	c.pushFail[login] = pushFailure{At: c.now().UnixMilli(), Reason: reason}
+}
+
+func (c *Chat) clearPushFailure(login string) {
+	c.pushFailMu.Lock()
+	defer c.pushFailMu.Unlock()
+	delete(c.pushFail, login)
+}
+
+func (c *Chat) lastPushFailure(login string) *pushFailure {
+	c.pushFailMu.Lock()
+	defer c.pushFailMu.Unlock()
+	if f, ok := c.pushFail[login]; ok {
+		return &f
+	}
+	return nil
 }
 
 // pushPayload is what the service worker reads (web/public/sw.js).
@@ -160,6 +198,8 @@ type PushView struct {
 	Subscribed bool `json:"subscribed"`
 	// Count is how many browsers the caller has notifications on in.
 	Count int `json:"count"`
+	// LastFailure is the last notification that reached none of them.
+	LastFailure *pushFailure `json:"lastFailure,omitempty"`
 }
 
 // getPush is GET /api/chat/push[?endpoint=...]: the key a browser
@@ -174,7 +214,7 @@ func (s *Server) getPush(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not read the subscriptions")
 		return
 	}
-	v := PushView{PublicKey: s.chat.opts.Push.PublicKey(), Count: len(subs)}
+	v := PushView{PublicKey: s.chat.opts.Push.PublicKey(), Count: len(subs), LastFailure: s.chat.lastPushFailure(login)}
 	if ep := r.URL.Query().Get("endpoint"); ep != "" {
 		for _, sub := range subs {
 			if sub.Endpoint == ep {

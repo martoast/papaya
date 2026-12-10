@@ -191,3 +191,20 @@ func TestThreadURL(t *testing.T) {
 	require.Equal(t, "/?thread=th-0001", httpapi.ThreadURL("th-0001"))
 	require.Equal(t, "/?thread=a%26b", httpapi.ThreadURL("a&b"))
 }
+
+// A notification that reached no device shows on the person's page.
+func TestANotificationThatReachedNobodyShows(t *testing.T) {
+	f, _, _ := pushFix(t)
+	sent, err := f.chat.Notify(context.Background(), alice, httpapi.Notification{Title: "Conductor", Body: "Colibri is stuck"})
+	require.NoError(t, err)
+	require.Zero(t, sent)
+	code, body, _ := f.call(alicePhone, http.MethodGet, "/api/chat/push", nil, "")
+	require.Equal(t, http.StatusOK, code, string(body))
+	var v httpapi.PushView
+	require.NoError(t, json.Unmarshal(body, &v))
+	require.NotNil(t, v.LastFailure)
+	require.Contains(t, string(body), "no device has notifications turned on")
+	code, body, _ = f.call(rootPhone, http.MethodGet, "/api/chat/push", nil, "")
+	require.Equal(t, http.StatusOK, code)
+	require.NotContains(t, string(body), "lastFailure", "another person's failure is not theirs")
+}

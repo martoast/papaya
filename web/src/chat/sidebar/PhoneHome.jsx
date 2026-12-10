@@ -20,6 +20,7 @@ import { buildNav, elapsed } from './navModel.js'
 import { useShell, useTick, useUnread, useConnectionPhase, STATUS_ICON, KIND, BASE_TITLE } from './PageSidebar.jsx'
 import { dragState, release, ACTION_W } from './swipeModel.js'
 import { PresenceIcon } from '../conductor/CallBar.jsx'
+import { NotifyBanner } from '../devices/NotifyBanner.jsx'
 import { openThemeSheetLazy } from '../lazyFallback.jsx'
 
 const LONG_PRESS_MS = 500
@@ -526,6 +527,7 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
             <PhoneRow {...rowProps(r)} />
           ))}
         </ul>
+        <NotifyBanner />
         {workingRows.length ? (
           <Shelf id="working" label="Working" count={workingRows.length} open={workingOpen} onToggle={() => setWorkingOpen((o) => !o)}>
             {workingRows.map((r) => (

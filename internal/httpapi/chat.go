@@ -34,6 +34,11 @@ import (
 type Chat struct {
 	opts ChatOptions
 
+	// pushFail is each person's last notification that reached no device
+	// (chat_push.go).
+	pushFailMu sync.Mutex
+	pushFail   map[string]pushFailure
+
 	// ledgerMu serialises the Conductor's ledger edits (ledger_set,
 	// set_goal, note_agent), which read, change and write it back.
 	ledgerMu sync.Mutex

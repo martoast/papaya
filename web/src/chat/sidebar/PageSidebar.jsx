@@ -14,6 +14,7 @@ import { useEffect, useReducer, useRef, useState } from 'preact/hooks'
 import { buildNav, elapsed } from './navModel.js'
 import { RowActions } from './RowActions.jsx'
 import { PresenceIcon } from '../conductor/CallBar.jsx'
+import { NotifyBanner } from '../devices/NotifyBanner.jsx'
 
 export function useShell(store) {
   const [, bump] = useReducer((n) => n + 1, 0)
@@ -418,6 +419,7 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
           ))}
         </ul>
         <div class="nav-shelves">
+          <NotifyBanner />
           {workingRows.length ? (
             <Shelf id="working" label="Working" count={workingRows.length} open={workingOpen} onToggle={toggleWorking}>
               {workingRows.map((r) => (

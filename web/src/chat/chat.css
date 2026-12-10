@@ -2786,3 +2786,23 @@ body[data-nav='side'][data-main='chat'] #dock:has(#keypad[data-chat='true']) {
   margin-left: 1.3rem;
   color: var(--color-state-err, #f85149);
 }
+
+/* Phone notifications off, or one that reached no device (NotifyBanner). */
+.notify-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 10px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--chat-border, rgba(255, 255, 255, 0.12));
+  background: var(--chat-surface, rgba(255, 255, 255, 0.05));
+  font-size: 13px;
+}
+.notify-banner[data-kind='failure'] {
+  border-color: var(--chat-warn, #e0a24a);
+}
+.notify-banner-text {
+  flex: 1 1 200px;
+}
