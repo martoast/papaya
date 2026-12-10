@@ -86,9 +86,13 @@ func (b peerBackend) LogCorrection(ctx context.Context, me agent.Thread, what, r
 		return "", err
 	}
 	repeat, had, body := false, "", ""
+	proposed := ""
 	if rule != "" {
-		if had = sameRule(append(append([]string{}, l.Standing...), l.Proposals...), rule); had != "" {
+		if had = sameRule(l.Standing, rule); had != "" {
 			repeat = true
+		} else if proposed = sameRule(l.Proposals, rule); proposed != "" {
+			// Said again, but only ever as the Conductor's proposal: not a
+			// repeated mistake against a confirmed rule.
 		} else {
 			l.Proposals = append(l.Proposals, rule+" ("+c.now().In(c.zoneOf(ctx, me.Owner)).Format("2006-01-02")+learnedSuffix)
 			if body, err = l.Encode(); err != nil {
@@ -112,7 +116,9 @@ func (b peerBackend) LogCorrection(ctx context.Context, me agent.Thread, what, r
 	case rule == "":
 		return "correction logged", nil
 	case repeat:
-		return fmt.Sprintf("correction logged as a REPEATED mistake: you already had %q. Follow it; if it was unclear, ask the person to restate it", had), nil
+		return fmt.Sprintf("correction logged as a REPEATED mistake: their standing instruction already says %q. Follow it; if it was unclear, ask them to restate it", had), nil
+	case proposed != "":
+		return fmt.Sprintf("correction logged; you had already proposed %q, still awaiting their confirmation: ask them to confirm it, and move it into standing only if they do", proposed), nil
 	}
 	return "correction logged; the rule is kept as your proposal (not one of the person's instructions until they confirm it)", nil
 }

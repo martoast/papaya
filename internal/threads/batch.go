@@ -103,6 +103,7 @@ type batch struct {
 	states  []store.OutboxState     // changes of existing outbox rows, committed with the rest
 	claims  []store.AttachmentClaim // uploads a message of this batch refers to (attachments.go)
 	audit   []store.AuditEntry
+	scores  []store.Score  // committed with this change (a goal marked met)
 	expect  []string       // requests that must still be undecided (12 T6)
 	expProc string         // the process every expected request must belong to
 	receipt *store.Receipt // the browser command this batch carries out (12 R1)
@@ -1185,7 +1186,7 @@ func (a *actor) commit(b *batch) error {
 		patch.UpdatedAt = b.now
 	}
 	sb := store.Batch{
-		ThreadPatch: patch, Outbox: b.outbox, Audit: b.audit,
+		ThreadPatch: patch, Outbox: b.outbox, Audit: b.audit, Scores: b.scores,
 		ExpectPending: b.expect, ExpectProc: b.expProc, Receipt: b.receipt, OutboxStates: b.states,
 		ExpectPolicy: b.policy, NotAfter: b.notAfter, Attachments: b.claims,
 	}

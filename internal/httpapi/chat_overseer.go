@@ -114,17 +114,6 @@ func (b peerBackend) SetGoal(ctx context.Context, me agent.Thread, name string, 
 	if !ack.OK {
 		return "", errors.New(cmpOr(ack.Error, "the goal was not changed"))
 	}
-	// A goal marked met: one score event per chat and goal revision, ever
-	// (a unique key), for the revision this call named (met needs it), and
-	// only if the goal stands met at that revision now (Sol,
-	// learning-1286652 3).
-	if e.State != nil && *e.State == agent.GoalMet && e.Rev != nil {
-		if after, err := b.s.chat.opts.Store.GetThread(ctx, t.ID); err == nil {
-			if g := after.Goal.Decode(); g != nil && g.State == agent.GoalMet && g.Rev == *e.Rev {
-				_, _ = b.s.chat.opts.Store.AddScore(ctx, me.Owner, "goal-met", fmt.Sprintf("%s#%d", t.ID, g.Rev), b.s.chat.now().UnixMilli())
-			}
-		}
-	}
 	switch {
 	case e.Clear:
 		return "goal of " + peers.ThreadName(t) + " cleared", nil

@@ -634,6 +634,9 @@ func (s *Store) CommitBatch(_ context.Context, threadID string, b store.Batch) (
 		s.receipts[receiptKey{receipt.Principal, receipt.ClientID}] = *receipt
 	}
 	s.audit = append(s.audit, b.Audit...)
+	for _, sc := range b.Scores {
+		s.addScoreLocked(sc.Owner, sc.Kind, sc.Key, sc.At)
+	}
 	out := make([]agent.Event, len(events))
 	for i, ev := range events {
 		out[i] = s.appendEventLocked(ev)

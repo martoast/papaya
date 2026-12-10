@@ -1725,6 +1725,14 @@ func (s *SQLite) CommitBatch(ctx context.Context, threadID string, b Batch) ([]a
 		}
 	}
 
+	// Score events earned by this change, in its transaction.
+	for _, sc := range b.Scores {
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO conductor_scores (owner, kind, key, at) VALUES (?, ?, ?, ?)`,
+			sc.Owner, sc.Kind, sc.Key, sc.At); err != nil {
+			return nil, err
+		}
+	}
+
 	// Apply ThreadPatch, Events, and AdvanceRunnerSeq to th.
 	if b.ThreadPatch != nil {
 		applyThreadPatch(&th, *b.ThreadPatch)

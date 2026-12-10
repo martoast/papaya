@@ -118,6 +118,9 @@ type Batch struct {
 	AdvanceRunnerSeq *int64        // if non-nil, sets threads.runner_seq = max(runner_seq, *AdvanceRunnerSeq)
 	Outbox           []OutboxEntry // lines for the agent caused by this change
 	Audit            []AuditEntry
+	// Scores are score events committed with the change that earned them
+	// (a goal marked met), counted once per owner, kind and key.
+	Scores []Score
 	// ExpectPending lists stored request ids that must still be undecided for
 	// this batch to apply: status pending AND no answer or answerer recorded.
 	// (A decision records the answer while the status stays pending until the
@@ -651,4 +654,10 @@ type Decision struct {
 	PendingDest    string
 	PendingCaller  string
 	PendingAttempt string // names this reservation (its send's receipt key)
+}
+
+// Score is one event of the Conductor's scorecard (conductor_scores).
+type Score struct {
+	Owner, Kind, Key string
+	At               int64
 }

@@ -878,11 +878,18 @@ func (a *actor) decideSet(c cmdMsg, b *batch) agent.Ack {
 		if c.caller.Login != b.t.Owner || (c.caller.AgentOf != "" && !c.caller.AgentConductor && !watcher) {
 			return nack(cmd, CodeForbidden, "only the chat's owner or their Conductor may change its goal")
 		}
+		prev := b.t.Goal.Decode()
 		g, msg := applyGoal(b.t.Goal, *cmd.Goal, c.caller, b.now)
 		if msg != "" {
 			return nack(cmd, CodeConflict, msg)
 		}
 		b.t.Goal = g
+		// The Conductor marking a goal met earns its scorecard's event, in
+		// this very transaction: only the real change to met, once per chat
+		// and goal revision (Sol, learning-aee22f0 2).
+		if now := g.Decode(); now != nil && now.State == agent.GoalMet && (prev == nil || prev.State != agent.GoalMet) && c.caller.AgentConductor {
+			b.scores = append(b.scores, store.Score{Owner: b.t.Owner, Kind: "goal-met", Key: fmt.Sprintf("%s#%d", a.id, now.Rev), At: b.now})
+		}
 	}
 	if cmd.Pinned != nil {
 		switch {

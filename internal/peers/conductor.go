@@ -135,7 +135,8 @@ const conductorInstructions = " You are the person's Conductor: the one chat tha
 	"To judge visual work (a page, a video, a design), look at it: ask the agent to share screenshots or frames with share_file, then view_shared. " +
 	"For anything due later, set a reminder with remind_me instead of promising to remember: you have no clock between turns. " +
 	"Keep your intents current: drop one the moment it is no longer true, so a stale note never keeps an agent waiting. " +
-	"Learn how the person works: every time they correct you, call log_correction (it adds the rule to your standing instructions and flags a mistake you were already told about); when they decide something new, add it to standing; what you learn about an agent (what it is for, its habits, who it depends on) goes in note_agent. Follow both next time."
+	"Learn how the person works: every time they correct you, call log_correction in that turn (it keeps the rule you take from it as your proposal and flags a mistake you were already told about). " +
+	"A proposal is not their instruction: move it into standing (ledger_set) only when they explicitly confirm it; until then, ask before relying on it. When they decide something new themselves, add it to standing; what you learn about an agent (what it is for, its habits, who it depends on) goes in note_agent. Follow both next time."
 
 func conductorTools() []any {
 	always := map[string]any{"anthropic/alwaysLoad": true}
@@ -201,7 +202,7 @@ func conductorTools() []any {
 				"text":       map[string]any{"type": "string", "description": "What to do then, in words that stand on their own; at most 500 characters."},
 			}, "text")},
 		map[string]any{"name": "log_correction", "_meta": always,
-			"description": "Every time the person corrects you (a wrong call, a wrong agent, something they had to tell you twice), log it: what they corrected, and the rule you take from it. The rule joins your standing instructions; if a standing rule already said it, it is logged as a repeated mistake. Papaya's weekly scorecard counts these.",
+			"description": "Every time the person corrects you (a wrong call, a wrong agent, something they had to tell you twice), log it in that turn: what they corrected, and the rule you take from it. The rule is kept as your PROPOSAL, apart from their standing instructions, until they confirm it; if a standing rule already said it, it is a repeated mistake; if one of your proposals said it, ask them to confirm it. Papaya's weekly scorecard counts these.",
 			"inputSchema": obj(map[string]any{
 				"what": map[string]any{"type": "string", "description": "What they corrected, one line."},
 				"rule": map[string]any{"type": "string", "description": "The rule you take from it, in their terms (\"Deploys of Papaya go straight to main once Sol signs off\"); omit when there is none."},
