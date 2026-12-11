@@ -1094,10 +1094,11 @@ func applyGoal(cur agent.GoalJSON, e agent.GoalEdit, caller agent.Caller, now in
 		// makes (Sol, goals-4a0987a 1).
 		return cur, "mark a goal met on its own, with the revision you checked; set a new goal or new criteria separately"
 	}
-	if e.Summary != nil && (e.State == nil || *e.State != agent.GoalMet || e.Rev == nil) {
-		// What was done is told once, as it is marked met at the revision
-		// checked, never added to a goal met earlier (Sol, home-done-72a16bf 2).
-		return cur, "a summary is written when marking the goal met, with the revision you checked (state met, rev)"
+	if e.Summary != nil && (e.State == nil || *e.State != agent.GoalMet || e.Rev == nil || (old != nil && old.State == agent.GoalMet)) {
+		// What was done is told once, as the goal becomes met at the
+		// revision checked: never added to, or rewritten on, a goal already
+		// met (Sol, home-done-72a16bf 2 and bab4be5 2).
+		return cur, "a summary is written once, as you mark the goal met with the revision you checked (state met, rev)"
 	}
 	if e.Clear {
 		return agent.ClearedGoal(cur.LastRev()), ""

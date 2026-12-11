@@ -154,7 +154,7 @@ export function doneFacts(d) {
   if (d.turns) parts.push(`${d.turns} ${d.turns === 1 ? 'turn' : 'turns'}`)
   if (d.files) parts.push(`${d.files} ${d.files === 1 ? 'file change' : 'file changes'}`)
   if (d.commands) parts.push(`${d.commands} ${d.commands === 1 ? 'command' : 'commands'}`)
-  if (parts.length > 1 && d.partial) parts.push('at least (older steps not counted)')
+  if (d.partial) parts.push('older steps may be missing')
   return parts.join(' · ')
 }
 

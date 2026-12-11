@@ -215,6 +215,8 @@ func TestHomeDoneDetail(t *testing.T) {
 	require.False(t, isErr, text)
 	_, isErr = f.mcp(cond, "set_goal", map[string]any{"name": "builder", "summary": "rewritten later", "rev": rev})
 	require.True(t, isErr, "a summary added to a goal already met")
+	_, isErr = f.mcp(cond, "set_goal", map[string]any{"name": "builder", "state": "met", "rev": rev, "summary": "rewritten later"})
+	require.True(t, isErr, "a summary rewritten on a goal already met (met -> met)")
 
 	// A later, unrelated turn (the held one is stopped after met).
 	f.clock.advance(time.Second)
@@ -261,6 +263,16 @@ func TestHomeDoneDetail(t *testing.T) {
 	require.Equal(t, replies[0], d.LastWords, "the last message of the window")
 	require.NotEqual(t, replies[len(replies)-1], d.LastWords, "a later turn's message")
 
+	// A busy chat: the read stops at its cap, and the counts say so.
+	httpapi.SetHomeDoneItems(3)
+	t.Cleanup(func() { httpapi.SetHomeDoneItems(0) })
+	code, body, _ = f.call(rootPhone, http.MethodGet, "/api/chat/home/done/"+goalID, nil, "")
+	require.Equalf(t, http.StatusOK, code, "%s", body)
+	var capped httpapi.HomeDoneDetail
+	require.NoError(t, json.Unmarshal(body, &capped))
+	require.True(t, capped.Partial, "a capped read not marked partial")
+	httpapi.SetHomeDoneItems(0)
+
 	// A stale link (another revision, or met at another time) is not this goal.
 	for _, stale := range []string{fmt.Sprintf("goal:%s:%d:%d", builder.ID, g.Rev+1, g.MetAt), fmt.Sprintf("goal:%s:%d:%d", builder.ID, g.Rev, g.MetAt+1), "goal:" + builder.ID} {
 		code, _, _ = f.call(rootPhone, http.MethodGet, "/api/chat/home/done/"+stale, nil, "")
@@ -283,7 +295,25 @@ func TestHomeDoneDetail(t *testing.T) {
 	require.NoError(t, json.Unmarshal(body, &d))
 	require.Equal(t, "Deploy?", d.Question)
 	require.Equal(t, "Deploy", d.Answer)
-	require.True(t, d.Picked, "one of its options")
+	require.True(t, d.Picked, "an option picked alone")
+
+	// Free words that read like an option are their answer, not a pick.
+	text, isErr = f.mcp(cond, "ask_alex", map[string]any{"title": "Ship?", "options": []string{"Ship"}, "chat": "builder"})
+	require.False(t, isErr, text)
+	var shipID string
+	for _, it := range f.waiting(rootPhone) {
+		if it.Kind == "decision" && it.Title == "Ship?" {
+			shipID = it.ID
+		}
+	}
+	code, body, _ = f.call(rootPhone, http.MethodPost, "/api/chat/waiting/"+shipID+"/answer", map[string]string{"text": "Ship"}, "")
+	require.Equalf(t, http.StatusNoContent, code, "%s", body)
+	code, body, _ = f.call(rootPhone, http.MethodGet, "/api/chat/home/done/"+shipID, nil, "")
+	require.Equalf(t, http.StatusOK, code, "%s", body)
+	var typed httpapi.HomeDoneDetail
+	require.NoError(t, json.Unmarshal(body, &typed))
+	require.Equal(t, "Ship", typed.Answer)
+	require.False(t, typed.Picked, "typed words taken for a pick")
 	require.Equal(t, "CI green.", d.Context)
 	require.Equal(t, "builder", d.ChatName)
 

@@ -5,7 +5,7 @@
 //   and right-side compact action pill (Terminal + Overflow menu).
 
 import './header.css'
-import { useEffect, useRef, useState } from 'preact/hooks'
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { statusLabel } from '../rowText.js'
 import { chatTitle } from '../sidebar/navModel.js'
 import { markVisibleAnimation } from '../helpers/visibleAnimation.js'
@@ -134,7 +134,9 @@ function OverflowMenu({ items }) {
   const visible = items.filter((item) => item && !item.hidden)
   const hasDot = visible.some((item) => item.dot)
 
-  useEffect(() => {
+  // Attached before the paint: an Escape (or a tap outside) right after the
+  // menu opens must reach it (neon-layout spec, flaky in CI: the menu stayed).
+  useLayoutEffect(() => {
     if (!open) return
     const onPointerDown = (e) => {
       if (wrap.current && !wrap.current.contains(e.target)) setOpen(false)
