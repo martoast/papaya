@@ -35,6 +35,7 @@ const svg = (size, children, extra = {}) => (
   </svg>
 )
 const Icon = {
+  home: (on) => svg(24, <path d="M4 10.5 12 4l8 6.5V19a1 1 0 0 1-1 1h-4.5v-5.5h-5V20H5a1 1 0 0 1-1-1z" fill={on ? 'currentColor' : 'none'} />),
   chats: (on) => svg(24, <path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8a2.5 2.5 0 0 1-2.5 2.5H10l-4.5 4v-4h0A1.5 1.5 0 0 1 4 14.5z" fill={on ? 'currentColor' : 'none'} />),
   terminals: (on) => svg(24, <><rect x="3" y="4" width="18" height="16" rx="3" fill={on ? 'currentColor' : 'none'} /><path d="m7.5 9.5 3 2.5-3 2.5M12.5 15h4" stroke={on ? 'var(--ph-bg)' : 'currentColor'} /></>),
   settings: (on) => svg(24, <><circle cx="12" cy="12" r="3.2" /><path d="M12 2.8v2.4M12 18.8v2.4M4.2 7.5l2.1 1.2M17.7 15.3l2.1 1.2M4.2 16.5l2.1-1.2M17.7 8.7l2.1-1.2" /><circle cx="12" cy="12" r="6.6" fill={on ? 'currentColor' : 'none'} fill-opacity={on ? 0.18 : 0} /></>),
@@ -48,13 +49,13 @@ const Icon = {
   term: svg(18, <><rect x="3" y="4" width="18" height="16" rx="3" /><path d="m7.5 9.5 3 2.5-3 2.5M12.5 15h4" /></>),
 }
 
-function readTab(storage) {
-  try {
-    const t = storage?.getItem(TAB_KEY)
-    return t === 'terminals' || t === 'settings' ? t : 'chats'
-  } catch {
-    return 'chats'
-  }
+// The phone lands on Home, its own screen in the tab bar (Alex, 2026-12-10:
+// "a separate screen, so I'm not scrolling in the same place as my chats").
+// Test hook: a test that is about the other screens may open on one of
+// them (window.__papayaPhoneTab, set by the browser tests' harness).
+function readTab() {
+  const t = globalThis.__papayaPhoneTab
+  return t === 'chats' || t === 'terminals' || t === 'settings' ? t : 'home'
 }
 
 /** The phone row's status slot: T3's 13 px icon and label, or the time (Working: no label, a timer). */
@@ -357,7 +358,7 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
   const [tab, setTabState] = useState(() => readTab(storage))
   const setTab = (t) => {
     // Leaving the Chats tab (where Home sits) leaves Home's front at once.
-    if (t !== 'chats') setHomeFront(null)
+    if (t !== 'home') setHomeFront(null) // leaving Home leaves its front at once
     setTabState(t)
     try {
       storage?.setItem(TAB_KEY, t)
@@ -464,7 +465,7 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
 
   // The header: the title is the connection's state when it is not open (18.2).
   const conn = phase === 'unreachable' ? 'offline' : phase === 'connecting' || phase === 'reconnecting' ? 'connecting' : null
-  const title = tab === 'terminals' ? 'Terminals' : tab === 'settings' ? 'Settings' : BASE_TITLE
+  const title = tab === 'terminals' ? 'Terminals' : tab === 'settings' ? 'Settings' : tab === 'home' ? 'Home' : BASE_TITLE
   const empty = shell.seq !== null && !shown.rows.length && !shown.working.length && !shown.settled.length
   const loading = shell.seq === null
 
@@ -514,17 +515,17 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
         )}
       </header>
 
-      <div class="ph-pane" data-pane="chats" hidden={tab !== 'chats'} onScroll={onScroll}>
-        {/* Home tops the phone's chats (Alex, 2026-12-10): what needs you,
-            what is moving, then every chat. Not while searching. */}
-        {home && !searching ? (
+      {home ? (
+        <div class="ph-pane" data-pane="home" hidden={tab !== 'home'}>
           <HomeView
             kit={home.kit}
             openThread={home.openThread}
-            shown={tab === 'chats' && !searching && globalThis.document?.body?.dataset.view === 'home' && globalThis.document?.visibilityState !== 'hidden'}
+            shown={tab === 'home' && globalThis.document?.body?.dataset.view === 'home' && globalThis.document?.visibilityState !== 'hidden'}
             variant="phone"
           />
-        ) : null}
+        </div>
+      ) : null}
+      <div class="ph-pane" data-pane="chats" hidden={tab !== 'chats'} onScroll={onScroll}>
         {loading ? (
           <div class="ph-empty" role="status">
             <span class="ph-spinner" aria-hidden="true" />
@@ -698,6 +699,7 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
       <div class="ph-dock">
         <nav class="ph-tabbar" aria-label="Sections">
           {[
+            ...(home ? [['home', 'Home']] : []),
             ['chats', 'Chats'],
             ['terminals', 'Terminals'],
             ['settings', 'Settings'],

@@ -33,10 +33,10 @@ const responses = (hub) => hub.commands.filter((c) => c.type === 'request.respon
 const home = (page) => page.locator('section.home').first()
 const option = (page, label) => home(page).getByRole('button', { name: new RegExp(label) }).first()
 
-async function start(page, { reqId = 'q_1', storeReq = 'q_1' } = {}) {
+async function start(page, { reqId = 'q_1', storeReq = 'q_1', phoneTab = null } = {}) {
   await page.goto('/healthz')
   await page.evaluate(() => localStorage.clear())
-  const hub = await liveHub(page, { threads: threads(), linkedTerminal: false, home: homeWith(reqId), hosts: [{ name: 'devbox-1', fqdn: '', user: 'tester', online: true, known: true }] })
+  const hub = await liveHub(page, { threads: threads(), linkedTerminal: false, home: homeWith(reqId), phoneTab, hosts: [{ name: 'devbox-1', fqdn: '', user: 'tester', online: true, known: true }] })
   hub.items.set('t_a', items(storeReq))
   hub.requests.set('t_a', [question(storeReq)])
   hub.runs.set('t_a', [{ id: 'r_1', status: 'running', startedAt: T0 - 95_000 }])
@@ -110,14 +110,25 @@ test.describe('desktop', () => {
 
 test.describe('phone', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+  const phoneHome = (page) => page.locator('.ph-pane[data-pane="home"] section.home')
 
-  test('Home tops the phone\'s chats; a pick then another tab before the auto-advance answers nothing', async ({ page }) => {
+  test('Home is its own first tab, where the phone lands; Chats is another screen', async ({ page }) => {
+    await start(page)
+    await expect(page.getByRole('button', { name: 'Home', exact: true })).toHaveAttribute('aria-current', 'page')
+    await expect(phoneHome(page)).toBeVisible()
+    await expect(page.locator('.ph-pane[data-pane="chats"]')).toBeHidden()
+    await page.getByRole('button', { name: 'Chats', exact: true }).click()
+    await expect(page.locator('.ph-pane[data-pane="chats"]')).toBeVisible()
+    await expect(page.locator('.ph-pane[data-pane="chats"] section.home')).toHaveCount(0)
+    await expect(phoneHome(page)).toBeHidden()
+  })
+
+  test('a pick on Home, then the Chats tab before the auto-advance: no answer', async ({ page }) => {
     const hub = await start(page)
-    await expect(page.locator('.ph-pane[data-pane="chats"] section.home')).toBeVisible()
     await expect(option(page, 'Same as the table')).toBeVisible()
     await page.evaluate(() => {
-      ;[...document.querySelectorAll('section.home button')].find((b) => b.textContent.includes('Same as the table')).click()
-      document.querySelector('.ph-tab[aria-label="Terminals"]').click()
+      ;[...document.querySelectorAll('.ph-pane[data-pane="home"] section.home button')].find((b) => b.textContent.includes('Same as the table')).click()
+      document.querySelector('.ph-tab[aria-label="Chats"]').click()
     })
     await page.waitForTimeout(800)
     expect(responses(hub)).toHaveLength(0)

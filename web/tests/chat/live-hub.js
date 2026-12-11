@@ -26,12 +26,16 @@ export const HOSTS = [
   { name: 'laptop', fqdn: '', user: 'dev', online: false, known: true },
 ]
 
-export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.name, online: h.online })), hosts = HOSTS, threads = [], createAnswers = [], hello = HELLO, linkedTerminal = true, deleteAccepted = false, deleteOff = false, snapshotDelay = 0, uploadDelay = 0, uploadRefuse = {}, home = null } = {}) {
+export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.name, online: h.online })), hosts = HOSTS, threads = [], createAnswers = [], hello = HELLO, linkedTerminal = true, deleteAccepted = false, deleteOff = false, snapshotDelay = 0, uploadDelay = 0, uploadRefuse = {}, home = null, phoneTab = 'chats' } = {}) {
   const hub = { sessions: 0, helloCount: 0, threads: threads.map((t) => ({ ...t })), items: new Map(), runs: new Map(), requests: new Map(), creates: [], commands: [], sockets: new Set(), shellSeq: 1, hello }
   const json = (route, status, body) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) })
   // Home (home/HomeView.jsx): what the hub's GET /api/chat/home answers; a
   // test may change it (hub.home) or count the loads (hub.homeLoads).
   hub.home = home
+  // The phone lands on Home (PhoneHome.jsx); a test about the other screens
+  // opens on Chats unless it asks otherwise (phoneTab: null for the real
+  // landing).
+  if (phoneTab) await page.addInitScript((t) => { window.__papayaPhoneTab = t }, phoneTab)
   hub.homeLoads = 0
   hub.silentSends = new Set() // thread ids whose message.send is never acked
   hub.silenced = new Set() // the client ids of those sends

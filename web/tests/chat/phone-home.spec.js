@@ -43,7 +43,7 @@ test.describe('phone', () => {
     // No desktop sidebar pieces.
     for (const sel of ['.nav-head', '.nav-foot', '.nav-search-row', '.nav-more', '.nav-toggle']) await expect(page.locator(sel)).toHaveCount(0)
     await expect(page.locator('.ph-head h1')).toHaveText('Papaya')
-    await expect(page.getByRole('navigation', { name: 'Sections' }).getByRole('button')).toHaveText(['', '', ''])
+    await expect(page.getByRole('navigation', { name: 'Sections' }).getByRole('button')).toHaveText(['', '', '', ''])
     await expect(page.getByRole('button', { name: 'Chats', exact: true })).toHaveAttribute('aria-current', 'page')
     await expect(page.getByRole('button', { name: 'New chat' })).toBeVisible()
     // A row: badge 20, the title wraps to two lines, line 2 the machine.
