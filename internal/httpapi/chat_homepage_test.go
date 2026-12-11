@@ -11,6 +11,7 @@ import (
 	"github.com/martoast/papaya/internal/agent"
 	"github.com/martoast/papaya/internal/httpapi"
 	"github.com/martoast/papaya/internal/setup"
+	"github.com/martoast/papaya/internal/store"
 	"github.com/stretchr/testify/require"
 )
 
@@ -163,6 +164,29 @@ func TestHomePageRevokedBeforeHandoff(t *testing.T) {
 	require.NotContains(t, string(body), "conductorId")
 	v := f.homePage(alicePhone, "")
 	require.Empty(t, v.ConductorID, "a Conductor on a machine they may no longer use")
+}
+
+// An agent's plain-text ask stays waiting however old it is, in the waiting
+// list and on Home alike (Home folds old ones away; the web shows them on a
+// tap), so what the "Waiting on you" entry counts is on Home (Sol on
+// waiting-desktop).
+func TestOldAsksStayInBothLists(t *testing.T) {
+	f := newChatFix(t, fixOpts{script: holdAgent(), anyDevice: true, extra: func(o *httpapi.ChatOptions) { o.WatchEvery = -1 }})
+	th := f.createThread(rootPhone, "", map[string]string{"machine": "box", "name": "asker", "cwd": "/work/a"})
+	at := f.clock.Now().Add(-80 * time.Hour).UnixMilli()
+	payload, _ := json.Marshal(agent.AssistantMessage{Text: "Which box size should I use, L or XL?", Final: true})
+	_, err := f.mem.CommitBatch(context.Background(), th.ID, store.Batch{Items: []agent.Item{{ID: th.ID + "/old", ThreadID: th.ID, Pos: at,
+		Type: agent.ItemAssistantMessage, Status: agent.ItemCompleted, Payload: payload, StartedAt: at, CompletedAt: at, UpdatedAt: at}}})
+	require.NoError(t, err)
+	inWaiting, onHome := false, false
+	for _, it := range f.waiting(rootPhone) {
+		inWaiting = inWaiting || (it.ChatID == th.ID && it.Kind == "asked")
+	}
+	for _, it := range f.homePage(rootPhone, "").Needs {
+		onHome = onHome || (it.ChatID == th.ID && it.Kind == "asked")
+	}
+	require.True(t, inWaiting, "an old ask left the waiting list")
+	require.True(t, onHome, "an old ask counted by the entry is not on Home")
 }
 
 // A finished item opens to its details: for a goal, the Conductor's account

@@ -89,6 +89,9 @@ export function Sheet({ open, onClose, title, detent = 0.65, action = null, open
   if (!open) return null
 
   const onDown = (e) => {
+    // A press on a control in the handle (Done) is a press, not a drag:
+    // capturing the pointer would send its click to the handle instead.
+    if (e.target?.closest?.('button, a, input, select, textarea')) return
     drag.current = { y0: e.clientY, t0: performance.now(), h: panel.current?.getBoundingClientRect().height || 1, dy: 0 }
     e.currentTarget.setPointerCapture?.(e.pointerId)
   }

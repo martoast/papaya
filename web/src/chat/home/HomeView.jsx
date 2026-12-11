@@ -19,7 +19,7 @@ import { ACTIVITY_EVENT } from '../conductor/activity.js'
 import { WAITING_EVENT } from '../waiting/waiting.js'
 import { WaitingItem } from '../waiting/WaitingView.jsx'
 import { RequestBanner } from '../requests/RequestCard.jsx'
-import { createHomeApi, doneFacts, factsLine, greeting, heldThreads, homeAge, liveRequests, movingWords, pruneHome, requestIdOf, visibleNeeds } from './home.js'
+import { createHomeApi, splitOldAsks, factsLine, greeting, heldThreads, homeAge, liveRequests, movingWords, pruneHome, requestIdOf, visibleNeeds, doneFacts } from './home.js'
 
 const defaultApi = createHomeApi()
 
@@ -275,7 +275,11 @@ export function HomeView({ kit = null, openThread = null, shown = true, variant 
   const { home, ready, error, reload } = useHome(api, shown, kit)
   const [showAll, setShowAll] = useState(false)
   const [dropped, setDropped] = useState(() => new Set())
-  const needs = home ? home.needs.filter((it) => !dropped.has(it.id)) : []
+  const allNeeds = home ? home.needs.filter((it) => !dropped.has(it.id)) : []
+  // Old plain-text asks are folded away until asked for (they still count).
+  const [showOlder, setShowOlder] = useState(false)
+  const { recent, older } = splitOldAsks(allNeeds, now)
+  const needs = showOlder ? allNeeds : recent
   const shownNeeds = visibleNeeds(needs, showAll)
   const threads = heldThreads(shownNeeds)
   useHeld(kit, threads, shown)
@@ -306,7 +310,7 @@ export function HomeView({ kit = null, openThread = null, shown = true, variant 
     <section class="home" data-variant={variant} aria-label="Home">
       <header class="home-head">
         <h1 class="home-greeting">{greeting(new Date(now))}</h1>
-        <p class="home-facts">{factsLine({ ...home, needs })}</p>
+        <p class="home-facts">{factsLine({ ...home, needs: allNeeds })}</p>
         {home.brief ? (
           <div class="home-brief">
             <p class="home-brief-text">{home.brief.text}</p>
@@ -326,10 +330,10 @@ export function HomeView({ kit = null, openThread = null, shown = true, variant 
         <p class="home-quiet" role="status">
           Connecting…
         </p>
-      ) : needs.length ? (
+      ) : needs.length || older.length ? (
         <section class="home-section" aria-labelledby="home-needs">
           <h2 class="home-h2" id="home-needs">
-            Needs you <span class="home-count">{needs.length}</span>
+            Needs you <span class="home-count">{allNeeds.length}</span>
           </h2>
           <ul class="home-cards">
             {shownNeeds.map((it) =>
@@ -345,6 +349,11 @@ export function HomeView({ kit = null, openThread = null, shown = true, variant 
           {needs.length > shownNeeds.length ? (
             <button type="button" class="home-more" onClick={() => setShowAll(true)}>
               Show all {needs.length}
+            </button>
+          ) : null}
+          {older.length && !showOlder ? (
+            <button type="button" class="home-more" onClick={() => (setShowOlder(true), setShowAll(true))}>
+              Show {older.length} older {older.length === 1 ? 'ask' : 'asks'}
             </button>
           ) : null}
         </section>

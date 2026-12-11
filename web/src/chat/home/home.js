@@ -66,6 +66,17 @@ export function factsLine(home) {
   return parts.join(' · ')
 }
 
+/** How old a plain-text ask is before Home folds it away (still one tap away). */
+export const OLD_ASK_MS = 72 * 3_600_000
+
+/** The needs split in two: what Home shows first, and old plain-text asks it folds. */
+export function splitOldAsks(needs, now = Date.now()) {
+  const recent = []
+  const older = []
+  for (const it of needs) (it.kind === 'asked' && it.at < now - OLD_ASK_MS ? older : recent).push(it)
+  return { recent, older }
+}
+
 /** How many cards Home shows before "Show all". */
 export const NEEDS_SHOWN = 6
 

@@ -536,7 +536,7 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
             <PhoneRow {...rowProps(r)} />
           ))}
         </ul>
-        <WaitingShelf onOpen={onOpen} variant="phone" />
+        <WaitingShelf onOpen={onOpen} variant="phone" onShowAll={home ? () => setTab('home') : null} />
         <NotifyBanner />
         {workingRows.length ? (
           <Shelf id="working" label="Working" count={workingRows.length} open={workingOpen} onToggle={() => setWorkingOpen((o) => !o)}>
