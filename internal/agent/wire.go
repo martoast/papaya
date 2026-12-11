@@ -700,8 +700,8 @@ func (e GoalEdit) validate() error {
 		return invalid("the note is over %d characters", MaxGoalNote)
 	case runes(e.Summary) > MaxGoalSummary:
 		return invalid("the summary is over %d characters", MaxGoalSummary)
-	case e.Summary != nil && e.State != nil && *e.State != GoalMet:
-		return invalid("a summary goes with marking the goal met")
+	case e.Summary != nil && (e.State == nil || *e.State != GoalMet || e.Rev == nil):
+		return invalid("a summary is written when marking the goal met, with the revision you checked (state met, rev)")
 	case e.BudgetMin != nil && (*e.BudgetMin < 0 || *e.BudgetMin > MaxGoalMin):
 		return invalid("the budget is 0 to %d minutes", MaxGoalMin)
 	}

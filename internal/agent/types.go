@@ -1070,6 +1070,8 @@ type Goal struct {
 	// by whoever marked it met (the Conductor): shown when the person opens
 	// it in Home's "Done today". Cleared when the goal is no longer met.
 	Summary string `json:"summary,omitempty"`
+	// SummaryBy is who wrote Summary: "Conductor" or "you" (the person).
+	SummaryBy string `json:"summaryBy,omitempty"`
 	// Rev numbers the goal: a new goal (new words) takes the next number,
 	// and marking it met must name the revision that was checked.
 	Rev int64 `json:"rev"`

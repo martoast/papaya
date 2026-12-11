@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"sort"
 	"strconv"
@@ -160,7 +161,7 @@ func (s *Server) homeFor(ctx context.Context, login string) (HomeView, map[strin
 		}
 		g := t.Goal.Decode()
 		if g != nil && g.State == agent.GoalMet && g.MetAt >= midnight {
-			v.Done = append(v.Done, HomeDone{ID: "goal:" + t.ID, Kind: "goal", Title: g.Text, ChatID: t.ID, ChatName: peers.ThreadName(t), At: g.MetAt})
+			v.Done = append(v.Done, HomeDone{ID: fmt.Sprintf("goal:%s:%d:%d", t.ID, g.Rev, g.MetAt), Kind: "goal", Title: g.Text, ChatID: t.ID, ChatName: peers.ThreadName(t), At: g.MetAt})
 			named[t.ID] = true
 		}
 		state := chatState(t)
@@ -327,18 +328,21 @@ type HomeDoneDetail struct {
 	At       int64  `json:"at"`
 	// A goal.
 	Done      string `json:"done,omitempty"`      // its done criteria
-	Summary   string `json:"summary,omitempty"`   // what was done and how (the Conductor's words)
+	Summary   string `json:"summary,omitempty"`   // what was done and how, in its writer's words
+	SummaryBy string `json:"summaryBy,omitempty"` // "Conductor" or "you"
+	Partial   bool   `json:"partial,omitempty"`   // the counts stop at the oldest item read
 	Evidence  string `json:"evidence,omitempty"`  // what it was judged met on
 	Took      int64  `json:"took,omitempty"`      // ms from the goal to met
 	Turns     int    `json:"turns,omitempty"`     // runs of the chat in that time
-	Files     int    `json:"files,omitempty"`     // file changes in those runs
+	Files     int    `json:"files,omitempty"`     // file change items in those runs
 	Commands  int    `json:"commands,omitempty"`  // commands run in them
 	LastWords string `json:"lastWords,omitempty"` // the agent's last message (its own recap)
 	// A decision.
 	Question string `json:"question,omitempty"`
 	Context  string `json:"context,omitempty"`
 	Answer   string `json:"answer,omitempty"`
-	Relayed  bool   `json:"relayed,omitempty"` // its pick went to the chat as a verified selection
+	Picked   bool   `json:"picked,omitempty"`  // the answer is one of its options (else their own words)
+	Relayed  bool   `json:"relayed,omitempty"` // the hub accepted its pick for delivery to the chat as a verified selection
 }
 
 // homeDoneItems is how far back a goal's chat is read for its counts.
@@ -365,29 +369,43 @@ func (s *Server) doneDetail(ctx context.Context, login, id string) (HomeDoneDeta
 	kind, rest, _ := strings.Cut(id, ":")
 	switch kind {
 	case "goal":
-		t, ok := visible(rest)
-		if !ok {
+		// goal:<chat>:<rev>:<met at>: the goal as it was met; a goal replaced
+		// or reopened since is not this one (Sol, home-done-72a16bf 2).
+		f := strings.Split(rest, ":")
+		if len(f) != 3 {
+			return HomeDoneDetail{}, nil, errGone
+		}
+		rev, err1 := strconv.ParseInt(f[1], 10, 64)
+		metAt, err2 := strconv.ParseInt(f[2], 10, 64)
+		t, ok := visible(f[0])
+		if err1 != nil || err2 != nil || !ok {
 			return HomeDoneDetail{}, nil, errGone
 		}
 		g := t.Goal.Decode()
-		if g == nil || g.State != agent.GoalMet {
+		if g == nil || g.State != agent.GoalMet || g.Rev != rev || g.MetAt != metAt {
 			return HomeDoneDetail{}, nil, errGone
 		}
 		d := HomeDoneDetail{ID: id, Kind: "goal", Title: g.Text, ChatID: t.ID, ChatName: peers.ThreadName(t), At: g.MetAt,
-			Done: g.Done, Summary: g.Summary, Evidence: g.Note}
+			Done: g.Done, Summary: g.Summary, SummaryBy: g.SummaryBy, Evidence: g.Note}
 		if g.MetAt > g.Since && g.Since > 0 {
 			d.Took = g.MetAt - g.Since
 		}
-		in := map[string]bool{} // the runs between the goal and met
+		// The work of this goal: the runs that started after it was set and
+		// had finished by the time it was met; neither a run still going
+		// then nor a later turn.
+		in := map[string]bool{}
 		if runs, err := c.opts.Store.ListRuns(ctx, t.ID); err == nil {
 			for _, r := range runs {
-				if r.RequestedAt >= g.Since && r.RequestedAt <= g.MetAt {
+				if r.StartedAt >= g.Since && r.CompletedAt != 0 && r.CompletedAt <= g.MetAt {
 					in[r.ID] = true
 				}
 			}
 		}
 		d.Turns = len(in)
 		if snap, err := c.opts.Store.Snapshot(ctx, t.ID, homeDoneItems); err == nil {
+			if len(snap.Items) >= homeDoneItems && len(snap.Items) > 0 && in[snap.Items[0].RunID] {
+				d.Partial = true // the oldest item read is already this goal's: there may be more
+			}
 			for _, it := range snap.Items {
 				if !in[it.RunID] {
 					continue
@@ -397,11 +415,13 @@ func (s *Server) doneDetail(ctx context.Context, login, id string) (HomeDoneDeta
 					d.Files++
 				case agent.ItemCommand:
 					d.Commands++
+				case agent.ItemAssistantMessage:
+					var am agent.AssistantMessage
+					if it.Status == agent.ItemCompleted && json.Unmarshal(it.Payload, &am) == nil && strings.TrimSpace(am.Text) != "" {
+						d.LastWords = tail(am.Text, 700) // the last one in the window wins
+					}
 				}
 			}
-		}
-		if text, _, _ := c.lastAgentWords(ctx, t.ID); text != "" {
-			d.LastWords = tail(text, 700)
 		}
 		return d, map[string]bool{t.ID: true}, nil
 	case "decision":
@@ -415,6 +435,11 @@ func (s *Server) doneDetail(ctx context.Context, login, id string) (HomeDoneDeta
 		}
 		d := HomeDoneDetail{ID: id, Kind: "decision", Title: dd.Title + ": " + dd.Answer, At: dd.ClosedAt,
 			Question: dd.Title, Context: dd.Context, Answer: dd.Answer, Relayed: dd.GrantSentAt != 0}
+		for _, o := range dd.Options {
+			if o == dd.Answer {
+				d.Picked = true
+			}
+		}
 		named := map[string]bool{}
 		if dd.ChatID != "" {
 			t, ok := visible(dd.ChatID)

@@ -118,6 +118,9 @@ export function cleanDoneDetail(d) {
     at: num(d?.at),
     done: str(d?.done),
     summary: str(d?.summary).trim(),
+    summaryBy: d?.summaryBy === 'you' ? 'you' : 'Conductor',
+    partial: d?.partial === true,
+    picked: d?.picked === true,
     evidence: str(d?.evidence).trim(),
     took: n(d?.took),
     turns: n(d?.turns),
@@ -149,8 +152,9 @@ export function doneFacts(d) {
   const took = tookWords(d.took)
   if (took) parts.push(took)
   if (d.turns) parts.push(`${d.turns} ${d.turns === 1 ? 'turn' : 'turns'}`)
-  if (d.files) parts.push(`${d.files} ${d.files === 1 ? 'file' : 'files'} changed`)
+  if (d.files) parts.push(`${d.files} ${d.files === 1 ? 'file change' : 'file changes'}`)
   if (d.commands) parts.push(`${d.commands} ${d.commands === 1 ? 'command' : 'commands'}`)
+  if (parts.length > 1 && d.partial) parts.push('at least (older steps not counted)')
   return parts.join(' · ')
 }
 
