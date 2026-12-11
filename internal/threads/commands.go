@@ -1094,6 +1094,11 @@ func applyGoal(cur agent.GoalJSON, e agent.GoalEdit, caller agent.Caller, now in
 		// makes (Sol, goals-4a0987a 1).
 		return cur, "mark a goal met on its own, with the revision you checked; set a new goal or new criteria separately"
 	}
+	if e.Summary != nil && (e.State == nil || *e.State != agent.GoalMet || e.Rev == nil) {
+		// What was done is told once, as it is marked met at the revision
+		// checked, never added to a goal met earlier (Sol, home-done-72a16bf 2).
+		return cur, "a summary is written when marking the goal met, with the revision you checked (state met, rev)"
+	}
 	if e.Clear {
 		return agent.ClearedGoal(cur.LastRev()), ""
 	}
@@ -1134,7 +1139,7 @@ func applyGoal(cur agent.GoalJSON, e agent.GoalEdit, caller agent.Caller, now in
 			if g.MetAt > 0 {
 				g.SetAt += now - g.MetAt
 			}
-			g.State, g.MetAt, g.Note, g.Summary = agent.GoalActive, 0, "", ""
+			g.State, g.MetAt, g.Note, g.Summary, g.SummaryBy = agent.GoalActive, 0, "", "", ""
 		}
 	}
 	if e.BudgetMin != nil {
@@ -1163,7 +1168,7 @@ func applyGoal(cur agent.GoalJSON, e agent.GoalEdit, caller agent.Caller, now in
 		if e.Note == nil {
 			g.Note = ""
 		}
-		g.Summary = "" // a new state: any earlier summary was about another outcome
+		g.Summary, g.SummaryBy = "", "" // a new state: any earlier summary was about another outcome
 	}
 	if e.Note != nil {
 		g.Note = strings.TrimSpace(*e.Note)
@@ -1172,7 +1177,7 @@ func applyGoal(cur agent.GoalJSON, e agent.GoalEdit, caller agent.Caller, now in
 		if g.State != agent.GoalMet {
 			return cur, "a summary goes with a met goal"
 		}
-		g.Summary = strings.TrimSpace(*e.Summary)
+		g.Summary, g.SummaryBy = strings.TrimSpace(*e.Summary), by
 	}
 	return agent.EncodeGoal(&g), ""
 }

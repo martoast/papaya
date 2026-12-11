@@ -231,18 +231,18 @@ function DoneRow({ item, api, openThread }) {
             <>
               {detail.summary ? (
                 <div class="home-done-summary">
-                  <p class="home-done-by">The Conductor, on what was done and how:</p>
+                  <p class="home-done-by">{detail.summaryBy === 'you' ? 'You wrote, on what was done:' : 'The Conductor, on what was done and how:'}</p>
                   <p class="home-done-text-full">{detail.summary}</p>
                 </div>
               ) : (
-                <p class="home-quiet-line">The Conductor wrote no summary for this one.</p>
+                <p class="home-quiet-line">No summary was written for this one.</p>
               )}
               {doneFacts(detail) ? <p class="home-done-facts">{doneFacts(detail)}</p> : null}
               {detail.evidence ? <p class="home-done-line">Judged met on: {detail.evidence}</p> : null}
               {detail.done ? <p class="home-done-line">Done when: {detail.done}</p> : null}
               {detail.lastWords ? (
                 <details class="home-done-last">
-                  <summary>The agent's last message</summary>
+                  <summary>The agent's last message before it was met</summary>
                   <p class="home-done-text-full">{detail.lastWords}</p>
                 </details>
               ) : null}
@@ -251,8 +251,10 @@ function DoneRow({ item, api, openThread }) {
             <>
               <p class="home-done-line">The question: {detail.question}</p>
               {detail.context ? <p class="home-done-line home-done-context">{detail.context}</p> : null}
-              <p class="home-done-line">You picked: {detail.answer}</p>
-              {detail.relayed && detail.chatName ? <p class="home-done-line">Passed to {detail.chatName} as your verified selection.</p> : null}
+              <p class="home-done-line">
+                {detail.picked ? 'You picked' : 'You answered'}: {detail.answer}
+              </p>
+              {detail.relayed && detail.chatName ? <p class="home-done-line">The hub accepted it for delivery to {detail.chatName} as your verified selection.</p> : null}
             </>
           )}
           {item.chatId && openThread ? (
