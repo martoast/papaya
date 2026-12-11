@@ -44,3 +44,26 @@ test.describe('desktop', () => {
     await expect(page.locator('.home-host')).toBeHidden()
   })
 })
+
+test.describe('phone', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+
+  test('a reload with a remembered chat opens on the Home tab, the chat not over it', async ({ page }) => {
+    await page.goto('/healthz')
+    await page.evaluate(() => localStorage.clear())
+    await liveHub(page, { threads: threads(), linkedTerminal: false, phoneTab: null, hosts: [{ name: 'devbox-1', fqdn: '', user: 'tester', online: true, known: true }] })
+    await page.goto('/')
+    await page.getByRole('button', { name: 'Chats', exact: true }).click()
+    await page.locator('.ph-pane[data-pane="chats"] .ph-row', { hasText: 'Alpha' }).click()
+    await expect(page.locator('body')).toHaveAttribute('data-view', 'main')
+    await expect(chat(page, 't_a')).toBeVisible()
+
+    await page.reload()
+    await expect(page.getByRole('button', { name: 'Home', exact: true })).toHaveAttribute('aria-current', 'page')
+    await expect(page.locator('.ph-pane[data-pane="home"] section.home')).toBeVisible()
+    await expect(chat(page, 't_a')).toBeAttached() // loaded behind
+    await page.waitForTimeout(800) // the restored page comes forward on its own: still under the home
+    await expect(page.locator('body')).toHaveAttribute('data-view', 'home')
+    await expect(page.locator('.ph-pane[data-pane="home"] section.home')).toBeVisible()
+  })
+})
