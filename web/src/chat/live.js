@@ -274,7 +274,9 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
         // chat, a link) hides Home.
         // Not while the page is still opening on Home (homeHold): the chat
         // restored behind Home comes to the front a moment later on its own.
-        if (tabs.get(session.id)?.active && !homeHold) hidePages()
+        // Nor when the page brought it forward itself (behind a page, or the
+        // next tab after a close): only what the person opens hides a page (Sol).
+        if (tabs.get(session.id)?.active && !homeHold && !quiet) hidePages()
         syncForeground()
       }, onHome: nav ? () => showPage(current) : null, menu: nav ? menu : null, terminals, conductorCall })),
   )
@@ -342,6 +344,20 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
     page.store.subscribe(id, () => keep(id))
   }
 
+  // While the page itself moves its tabs (a chat restored or replaced behind
+  // a page, the next tab after a close), a chat coming forward is not the
+  // person opening it: it hides no page.
+  let quiet = false
+  const quietly = (fn) => {
+    const was = quiet
+    quiet = true
+    try {
+      return fn()
+    } finally {
+      quiet = was
+    }
+  }
+
   /** Opens the thread's chat (one at a time with the page's sidebar), or brings it forward. */
   // behind: brought to the front of the stack but under Home (the page's
   // restore): the visible surface (Home, the phone's home) does not change.
@@ -352,19 +368,24 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
     if (machineName) rememberThreadMachine(thread.id, machineName, storage)
     const session = sessionFor(thread, machineName || machineNameOf(thread, storage))
     const existing = tabs.get(session.id)
-    if (existing) {
-      if (activate) tabs.activate(session.id)
-    } else if (tabs.atLimit) {
+    const move = () => {
+      if (existing) {
+        if (activate) tabs.activate(session.id)
+      } else adopt(session, { activate })
+    }
+    if (!existing && tabs.atLimit) {
       notice('maximum sessions open', 'error')
       return null
-    } else adopt(session, { activate })
+    }
+    if (behind) quietly(move)
+    else move()
     const tab = tabs.get(session.id)
     // The last few chat pages stay mounted, hidden and paused, so going back
     // to one is instant with its scroll and draft as left (T3 keeps one screen
     // and swaps it); older ones close (their threads stay in the store).
     if (nav && activate) {
       recentChats = [session.id, ...recentChats.filter((x) => x !== session.id && tabs.get(x))]
-      for (const id of recentChats.slice(KEEP_CHAT_PAGES)) tabs.close(id)
+      for (const id of recentChats.slice(KEEP_CHAT_PAGES)) quietly(() => tabs.close(id))
       recentChats = recentChats.slice(0, KEEP_CHAT_PAGES)
     }
     if (activate && nav && !behind) {
@@ -601,10 +622,18 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
   function leave(id) {
     const tab = tabs.get(tabIdFor(id))
     if (!tab) return
-    const wasShown = tabs.active === tab
-    tabs.close(tab.id)
-    if (!wasShown) return
+    const wasActive = tabs.active === tab
+    quietly(() => tabs.close(tab.id))
+    if (!wasActive) return
     const next = [...page.store.selectShell().threads].filter((t) => t.id !== id && !t.archivedAt && !t.settledAt && !deleting(t)).sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))[0]
+    // Behind a page (Home, Settings, a phone's home screen) it was not shown:
+    // its replacement goes behind the page too, which stays (Sol).
+    if (pageFront) {
+      if (next) openThread(next, { focus: false, behind: true })
+      syncForeground()
+      renderSide()
+      return
+    }
     if (next) openThread(next, { focus: false })
     else showPage(current)
     renderSide()

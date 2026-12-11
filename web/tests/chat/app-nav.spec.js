@@ -218,3 +218,37 @@ test.describe('phone Back', () => {
     await expect(page.locator('.ph[data-tab="chats"]')).toBeVisible()
   })
 })
+
+// The chat behind a page goes (the shell drops it): its replacement goes
+// behind the page too; the page stays, with its address (Sol on b9a7e3a).
+test.describe('a chat dropped behind a page', () => {
+  test.use({ viewport: { width: 1280, height: 820 } })
+
+  test('Settings stays at /settings; the replacement is inert behind it', async ({ page }) => {
+    const hub = await start(page)
+    await page.locator('#side .nav-card', { hasText: 'Alpha' }).click()
+    await expect(page.locator('.chat-host[data-chat-tab-id="chat:t_a"]')).toBeVisible()
+    await place(page, 'Settings').click()
+    await expect(page.locator('.app-page[data-page="settings"]')).toBeVisible()
+    hub.dropFromShell('t_a')
+    await expect(page.locator('.chat-host[data-chat-tab-id="chat:t_a"]')).toHaveCount(0)
+    await expect(page.locator('.chat-host[data-chat-tab-id="chat:t_b"]')).toHaveCount(1)
+    await page.waitForTimeout(300)
+    await expect(page.locator('.app-page[data-page="settings"]')).toBeVisible()
+    await expect(place(page, 'Settings')).toHaveAttribute('aria-current', 'page')
+    await expect(page).toHaveURL(/\/settings$/)
+    await expect(page.locator('.chat-host[data-chat-tab-id="chat:t_b"]')).toHaveJSProperty('inert', true)
+  })
+
+  test('Home stays when the chat behind it goes', async ({ page }) => {
+    const hub = await start(page)
+    await page.locator('#side .nav-card', { hasText: 'Alpha' }).click()
+    await place(page, 'Home').click()
+    await expect(page.locator('.home-host')).toBeVisible()
+    hub.dropFromShell('t_a')
+    await expect(page.locator('.chat-host[data-chat-tab-id="chat:t_a"]')).toHaveCount(0)
+    await page.waitForTimeout(300)
+    await expect(page.locator('.home-host')).toBeVisible()
+    await expect(page).toHaveURL(/\/$/)
+  })
+})
