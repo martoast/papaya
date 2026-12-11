@@ -360,6 +360,20 @@ func TestAMachinePendingAtStartPausesApprovalsAndItsOwnWorkOnly(t *testing.T) {
 	require.False(t, f.hubWroteWithin(spare.ID, "spare-after-restart", 300*time.Millisecond))
 	require.Equal(t, outbox, len(f.outboxKinds(spare.ID)), "nothing queued for spare")
 
+	// A new chat (Alex, 2026-12-11: one offline laptop refused every new chat
+	// on every machine): on box, verified in this run, it is created; on
+	// spare, refused in words about spare's own request, the install's
+	// pending list never named (Sol); one with full access, which carries a
+	// person's authority, refused while approvals are paused.
+	created := f.createThread(rootPhone, "", map[string]string{"machine": "box"})
+	require.NotEmpty(t, created.ID)
+	code, body, _ = f.call(rootPhone, "POST", "/api/threads", map[string]string{"machine": "spare", "agent": agent.KindClaude, "cwd": "/work/project"}, "")
+	require.Equalf(t, http.StatusConflict, code, "%s", body)
+	require.Contains(t, string(body), "spare is not verified yet")
+	require.NotContains(t, string(body), "box")
+	code, body, _ = f.call(rootPhone, "POST", "/api/threads", map[string]string{"machine": "box", "agent": agent.KindClaude, "cwd": "/work/project", "permMode": agent.ModeFull}, "")
+	require.Equalf(t, http.StatusForbidden, code, "full access while approvals are paused: %s", body)
+
 	// Spare answers: everything resumes.
 	f.ident.setFail(spareHost, false)
 	f.verifierPass()

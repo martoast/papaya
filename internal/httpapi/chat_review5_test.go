@@ -197,6 +197,11 @@ func TestAQuarantineMarkerHoldsAcrossARestart(t *testing.T) {
 	require.False(t, f.onDisk(spareHost).Changed)
 	require.FileExists(t, f.markerPath(spareHost), "not durably recorded: the marker stays")
 	f.requirePaused("the marker latched spare")
+	// The latch refuses every new chat, on a verified machine too, without
+	// naming the latched one (Sol).
+	code, body, _ := f.call(rootPhone, "POST", "/api/threads", map[string]string{"machine": "box", "agent": agent.KindClaude, "cwd": "/work/project"}, "")
+	require.Equalf(t, http.StatusForbidden, code, "the latch: %s", body)
+	require.NotContains(t, string(body), spareHost)
 
 	// The next restart can record it.
 	f.restart()

@@ -550,10 +550,10 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case errors.Is(err, threads.ErrForbidden):
-		// The manager's reason is the caller's own (a machine not verified
-		// yet, a confirmation expired, access changed): said, not hidden.
+		// The full reason stays in the log (it may name other machines);
+		// the caller is told a stable reason about its own request (Sol).
 		log.Printf("chat: refused a new thread on %s: %v", canon, err)
-		writeError(w, http.StatusForbidden, strings.TrimPrefix(err.Error(), threads.ErrForbidden.Error()+": "))
+		writeError(w, http.StatusForbidden, s.createRefusal(err, canon))
 		return
 	case errors.Is(err, threads.ErrInvalid):
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -781,4 +781,21 @@ func (s *Server) getItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, it)
+}
+
+// createRefusal is what the caller of a refused thread creation is told: its
+// own standing as the manager said it, or whether the machine it chose is the
+// one Papaya is still waiting for; never the install's list of machines.
+func (s *Server) createRefusal(err error, canon string) string {
+	msg := err.Error()
+	for _, own := range []string{threads.MsgExpired, threads.MsgPolicyMoved} {
+		if strings.HasSuffix(msg, own) {
+			return own
+		}
+	}
+	latched, pending := s.chat.heldHosts()
+	if len(latched) == 0 && slices.Contains(pending, canon) {
+		return "this machine has not answered since Papaya started; try again once it is online"
+	}
+	return "Papaya is not taking new chats right now; try again shortly"
 }

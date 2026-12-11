@@ -212,14 +212,20 @@ func (s *Server) homeFor(ctx context.Context, login string) (HomeView, map[strin
 				if !ok || t.ArchivedAt != 0 || t.SettledAt != 0 || t.DeletingAt != 0 || c.runStartedAfter(ctx, t, l.At) {
 					continue
 				}
+				// Resolved since the notice (Alex, 2026-12-11: Sol showed as
+				// stuck after it had finished): its goal met after it, or the
+				// Conductor cleared the goal after it and it is still clear.
+				// A routine action (a send, an interruption) resolves nothing
+				// (Sol).
+				g := t.Goal.Decode()
+				if g != nil && g.State == agent.GoalMet && g.MetAt >= l.At {
+					continue
+				}
+				if g == nil && clearedAfter(lines, l.ChatID, l.At) {
+					continue
+				}
 				st := HomeStuck{ChatID: l.ChatID, Name: peers.ThreadName(t), What: l.Text, At: l.At}
 				if a, ok := doing[l.ChatID]; ok && a.At >= l.At {
-					// The Conductor acted on it since, and the chat has no goal
-					// open now (cleared, or met): resolved, not stuck (Alex,
-					// 2026-12-11: Sol showed as stuck after it had finished).
-					if g := t.Goal.Decode(); g == nil || g.State == agent.GoalMet {
-						continue
-					}
 					st.Doing = a.Text
 				}
 				v.Stuck = append(v.Stuck, st)
@@ -494,4 +500,15 @@ func (s *Server) getHomeDone(w http.ResponseWriter, r *http.Request) {
 	h.Set("Content-Type", "application/json")
 	h.Set("Cache-Control", "private, no-store")
 	_, _ = gw.Write(body)
+}
+
+// clearedAfter reports whether the Conductor cleared chat's goal at or after
+// at (lines: its activity, any order).
+func clearedAfter(lines []store.ConductorActivity, chat string, at int64) bool {
+	for _, l := range lines {
+		if l.Kind == activityActed && l.ChatID == chat && l.At >= at && strings.HasPrefix(l.Text, goalClearedPrefix) {
+			return true
+		}
+	}
+	return false
 }

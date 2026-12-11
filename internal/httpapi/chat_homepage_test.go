@@ -81,6 +81,16 @@ func TestHomePage(t *testing.T) {
 	require.False(t, isErr, text)
 	httpapi.RecordActivity(f.chat, root, httpapi.Activity{Kind: "acted", ChatID: builder.ID, ChatName: "builder", Text: "cleared the goal of builder"})
 	require.Empty(t, f.homePage(rootPhone, "").Stuck, "a notice the Conductor resolved is not stuck")
+	// A chat with no goal, a notice, then a routine action (a send): still
+	// stuck; only a resolution of the notice clears it (Sol).
+	idle := f.createThread(rootPhone, "", map[string]string{"machine": "box", "name": "idler", "cwd": "/work/idle"})
+	httpapi.RecordActivity(f.chat, root, httpapi.Activity{Kind: "noticed", ChatID: idle.ID, ChatName: "idler", Text: "idler has been idle 5 min"})
+	httpapi.RecordActivity(f.chat, root, httpapi.Activity{Kind: "acted", ChatID: idle.ID, ChatName: "idler", Text: "told idler: carry on"})
+	var still bool
+	for _, st := range f.homePage(rootPhone, "").Stuck {
+		still = still || st.ChatID == idle.ID
+	}
+	require.True(t, still, "a routine send resolves nothing")
 	// The rest of this test reads the page as it was.
 	text, isErr = f.mcp(cond, "set_goal", map[string]any{"name": "builder", "goal": "all tests green", "done": "go test ./... passes"})
 	require.False(t, isErr, text)

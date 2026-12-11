@@ -246,6 +246,13 @@ func (a *actor) afterConflict(c cmdMsg, hash string, now int64) agent.Ack {
 // ended before it could be saved.
 const msgExpired = "your confirmation expired; confirm it is you and try again"
 
+// MsgExpired and MsgPolicyMoved are the refusals a caller may be told as
+// they are (they name nothing but the caller's own standing).
+const (
+	MsgExpired     = msgExpired
+	MsgPolicyMoved = msgPolicyMoved
+)
+
 // msgPaused is the refusal of a change the hub's commit fence refused:
 // approvals are paused install-wide (a quarantine that could not be
 // recorded), and nothing that carries a caller's authority commits.
