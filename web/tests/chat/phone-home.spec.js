@@ -147,9 +147,10 @@ test.describe('phone', () => {
     // Devices is part of Machines (machines-merge).
     await expect(page.locator('.ph-setting')).toContainText(['Hey Jarvis', 'Machines', 'Team', 'Appearance'])
     await page.screenshot({ path: `${DIR}/settings-390.png` })
-    // The tab is remembered.
+    // The tab is not kept: a reload opens on the landing screen again (Home;
+    // Chats under this harness's hook), never where it was left.
     await page.reload()
-    await expect(page.locator('.ph-head h1')).toHaveText('Settings')
+    await expect(page.locator('.ph-head h1')).toHaveText('Papaya')
   })
 })
 
