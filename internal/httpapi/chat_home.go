@@ -214,6 +214,12 @@ func (s *Server) homeFor(ctx context.Context, login string) (HomeView, map[strin
 				}
 				st := HomeStuck{ChatID: l.ChatID, Name: peers.ThreadName(t), What: l.Text, At: l.At}
 				if a, ok := doing[l.ChatID]; ok && a.At >= l.At {
+					// The Conductor acted on it since, and the chat has no goal
+					// open now (cleared, or met): resolved, not stuck (Alex,
+					// 2026-12-11: Sol showed as stuck after it had finished).
+					if g := t.Goal.Decode(); g == nil || g.State == agent.GoalMet {
+						continue
+					}
 					st.Doing = a.Text
 				}
 				v.Stuck = append(v.Stuck, st)

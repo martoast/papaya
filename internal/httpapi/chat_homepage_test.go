@@ -75,6 +75,16 @@ func TestHomePage(t *testing.T) {
 	require.Equal(t, builder.ID, v.Stuck[0].ChatID)
 	require.Contains(t, v.Stuck[0].What, "nothing new for 40 min")
 	require.Equal(t, "told builder: run the failing test alone", v.Stuck[0].Doing)
+	// The Conductor clears the goal (the chat had finished): no longer stuck.
+	bt, _ := f.mem.GetThread(context.Background(), builder.ID)
+	text, isErr = f.mcp(cond, "set_goal", map[string]any{"name": "builder", "clear": true, "rev": bt.Goal.Decode().Rev})
+	require.False(t, isErr, text)
+	httpapi.RecordActivity(f.chat, root, httpapi.Activity{Kind: "acted", ChatID: builder.ID, ChatName: "builder", Text: "cleared the goal of builder"})
+	require.Empty(t, f.homePage(rootPhone, "").Stuck, "a notice the Conductor resolved is not stuck")
+	// The rest of this test reads the page as it was.
+	text, isErr = f.mcp(cond, "set_goal", map[string]any{"name": "builder", "goal": "all tests green", "done": "go test ./... passes"})
+	require.False(t, isErr, text)
+	v = f.homePage(rootPhone, "")
 	require.NotNil(t, v.Brief)
 	require.Equal(t, "Two things need you; builder is close.", v.Brief.Text)
 	require.Equal(t, "conductor", v.Brief.By)
