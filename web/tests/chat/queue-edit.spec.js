@@ -37,10 +37,13 @@ test('a queued message is reworded in place, then removed', async ({ page }) => 
   await field(page).press('Escape')
   await expect(field(page)).toHaveCount(0)
   await expect(queue(page)).toContainText('Then fix what it finds.')
-  expect((await waitingFor(page))?.type).toBe('queue.edit')
 
-  // Save sends the new words; the message keeps its place in the queue.
+  // Save sends the new words; the message keeps its place in the queue. The
+  // fixture answers the edit only once it is waiting for it: wait for that,
+  // not read it once (flaky in CI: Save's answer never came).
+  await expect.poll(async () => (await waitingFor(page))?.type).toBe('queue.edit')
   await edit(queue(page)).click()
+  await expect(field(page)).toBeFocused()
   await field(page).fill('Then fix only the first warning.')
   await page.getByRole('button', { name: 'Save' }).click()
   await expect(field(page)).toHaveCount(0)
@@ -73,6 +76,7 @@ test('a queued message is reworded in place, then removed', async ({ page }) => 
 test('Enter saves the new words on a desktop keyboard', async ({ page }) => {
   await queueOne(page)
   await edit(queue(page)).click()
+  await expect(field(page)).toBeFocused()
   await field(page).fill('Then fix only the first warning.')
   await field(page).press('Enter')
   await expect(field(page)).toHaveCount(0)

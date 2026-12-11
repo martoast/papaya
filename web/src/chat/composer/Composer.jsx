@@ -227,8 +227,11 @@ function Queue({ store, threadId, runs, socket, editable, live, onError, onLost,
     setBusy('')
   }, [threadId])
   // The field opens with the caret after the last word, as tall as its text.
+  // Before the paint (a layout effect): placed after it, the caret could land
+  // after typing had already begun, moving it and appending to the old words
+  // instead of replacing them (seen in the queue-edit browser test).
   const editingId = editing?.runId ?? ''
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = field.current
     if (!el) return
     el.focus()
