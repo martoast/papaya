@@ -78,7 +78,13 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
   const phoneAtStart = globalThis.matchMedia?.('(max-width: 767px)')?.matches === true
   const phoneStart = phoneAtStart ? globalThis.__papayaPhoneTab : ''
   let current = ['chats', 'terminals', 'settings', 'home'].includes(phoneStart) ? phoneStart : pageOfPath(globalThis.location?.pathname) || 'home'
-  let homeOn = nav && current === 'home'
+  // One state for both layouts (Sol): the page (current) and whether it is in
+  // front (pageFront) or a chat or terminal is. A desktop shows the page over
+  // its main area (Home: homeOn; another: deskPage), a phone as its home
+  // screen (view 'home'); applySurface derives them, also when the width
+  // crosses the phone breakpoint.
+  let pageFront = true
+  let homeOn = nav && !phoneAtStart && current === 'home'
   let homeHost = null
   // A desktop's other page over the main area ('' when none): Chats,
   // Terminals or Settings (sidebar/AppPages.jsx).
@@ -236,7 +242,7 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
     back.type = 'button'
     back.className = 'side-back'
     back.textContent = '‹ Chats'
-    back.addEventListener('click', () => setView('home'))
+    back.addEventListener('click', () => showPage(current))
     surface.append(back)
     // The terminal page's way to the theme (the owner): the same sheet.
     const look = document.createElement('button')
@@ -270,7 +276,7 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
         // restored behind Home comes to the front a moment later on its own.
         if (tabs.get(session.id)?.active && !homeHold) hidePages()
         syncForeground()
-      }, onHome: nav ? () => setView('home') : null, menu: nav ? menu : null, terminals, conductorCall })),
+      }, onHome: nav ? () => showPage(current) : null, menu: nav ? menu : null, terminals, conductorCall })),
   )
 
   /** What the main area shows: a thread id or a terminal's id. */
@@ -442,33 +448,39 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
       // a page that cannot change its address keeps working without it
     }
   }
+  /**
+   * The layouts from the one state: a desktop's Home or page over the main
+   * area, a phone's home screen; view: also the phone's view (a page in
+   * front is its home screen).
+   */
+  function applySurface({ view = false } = {}) {
+    if (!nav) return
+    const onPhone = !!phone?.matches
+    const desk = !onPhone && pageFront ? current : ''
+    const next = desk && desk !== 'home' ? desk : ''
+    if (next !== deskPage) {
+      deskPage = next
+      renderPage()
+    }
+    showHome(desk === 'home')
+    if (onPhone && view) setView(pageFront ? 'home' : 'main')
+    syncForeground()
+  }
   /** A page to the front: a desktop's main area, a phone's home screen. */
   function showPage(id) {
     if (!nav) return
     current = id
+    pageFront = true
     setPath(id)
     if (id !== 'home') setHomeFront(null)
-    if (phone?.matches) {
-      setView('home')
-      renderSide()
-      return
-    }
-    deskPage = id === 'home' ? '' : id
-    renderPage()
-    if (id === 'home') showHome(true)
-    else showHome(false)
-    setView('main')
-    syncForeground()
+    applySurface({ view: true })
+    if (!phone?.matches) setView('main')
     renderSide()
   }
   /** A chat or a terminal to the front: no page over it. */
   function hidePages() {
-    showHome(false)
-    if (deskPage) {
-      deskPage = ''
-      renderPage()
-      syncForeground()
-    }
+    pageFront = false
+    applySurface()
     setPath('')
   }
   /** A place chosen (appNav.js): a page, the Conductor's chat, or a panel. */
@@ -498,6 +510,9 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
   })
   phone?.addEventListener?.('change', () => {
     setHomeFront(null)
+    // The other layout shows the same page (or the same chat), before the
+    // front is worked out again.
+    applySurface({ view: true })
     if (homeOn) renderHome()
   })
 
@@ -591,7 +606,7 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
     if (!wasShown) return
     const next = [...page.store.selectShell().threads].filter((t) => t.id !== id && !t.archivedAt && !t.settledAt && !deleting(t)).sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))[0]
     if (next) openThread(next, { focus: false })
-    else setView('home')
+    else showPage(current)
     renderSide()
   }
   // Only a chat the shell listed and then dropped is gone (a new one is open

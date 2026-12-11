@@ -152,6 +152,24 @@ test.describe('phone', () => {
     expect(responses(hub)).toHaveLength(0)
   })
 
+  test('a pick on Home, then the Menu before the auto-advance: no answer; closed, Home answers again', async ({ page }) => {
+    const hub = await start(page)
+    await expect(option(page, 'Same as the table')).toBeVisible()
+    await page.evaluate(() => {
+      ;[...document.querySelectorAll('.ph-pane[data-pane="home"] section.home button')].find((b) => b.textContent.includes('Same as the table')).click()
+      document.querySelector('.ph-tab[data-tab="menu"]').click()
+    })
+    await expect(page.getByRole('navigation', { name: 'Menu' })).toBeVisible()
+    await expect(page.locator('.ph-pane[data-pane="home"]')).toHaveJSProperty('inert', true)
+    await page.waitForTimeout(800)
+    expect(responses(hub)).toHaveLength(0)
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('navigation', { name: 'Menu' })).toBeHidden()
+    await expect(page.locator('.ph-tab[data-tab="menu"]')).toBeFocused()
+    await option(page, 'Same as the table').click()
+    await expect.poll(() => responses(hub).length).toBe(1)
+  })
+
   test('answered on the phone\'s Home card', async ({ page }) => {
     const hub = await start(page)
     await option(page, 'Same as the table').click()

@@ -154,3 +154,67 @@ test.describe('desktop, the Conductor', () => {
     await expect(page.locator('.app-page[data-page="chats"] .nav-card', { hasText: 'Conductor' })).toHaveCount(0)
   })
 })
+
+// One page state for both layouts (Sol): the same page across the phone
+// breakpoint, both ways, with a remembered chat behind it.
+test.describe('across the breakpoint', () => {
+  const remember = (page) => page.addInitScript(() => localStorage.setItem('papaya.chat.selected.v1', 't_a'))
+
+  test('a phone on /settings, widened: the Settings page, the remembered chat inert behind it', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await remember(page)
+    await start(page, { path: '/settings' })
+    await expect(page.locator('.ph[data-tab="settings"]')).toBeVisible()
+    await page.setViewportSize({ width: 1280, height: 820 })
+    await expect(page.locator('.app-page[data-page="settings"]')).toBeVisible()
+    await expect(place(page, 'Settings')).toHaveAttribute('aria-current', 'page')
+    await expect(page).toHaveURL(/\/settings$/)
+    for (const el of await page.locator('#stack > .chat-host').all()) await expect(el).toHaveJSProperty('inert', true)
+  })
+
+  test('Settings on a desktop, narrowed, Chats picked, widened: Chats, not the old Settings', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 820 })
+    await remember(page)
+    await start(page)
+    await place(page, 'Settings').click()
+    await expect(page.locator('.app-page[data-page="settings"]')).toBeVisible()
+    await page.setViewportSize({ width: 390, height: 844 })
+    await expect(page.locator('.ph[data-tab="settings"]')).toBeVisible()
+    await page.locator('.ph-tab[data-tab="chats"]').click()
+    await expect(page).toHaveURL(/\/chats$/)
+    await page.setViewportSize({ width: 1280, height: 820 })
+    await expect(page.locator('.app-page[data-page="chats"]')).toBeVisible()
+    await expect(page.locator('.app-page[data-page="settings"]')).toHaveCount(0)
+    await expect(page).toHaveURL(/\/chats$/)
+  })
+
+  test('a chat open on a desktop, narrowed: the chat, not a page; widened again: the chat', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 820 })
+    await start(page)
+    await page.locator('#side .nav-card', { hasText: 'Alpha' }).click()
+    await expect(page.locator('.chat-host[data-active="true"]')).toBeVisible()
+    await page.setViewportSize({ width: 390, height: 844 })
+    await expect(page.locator('body')).toHaveAttribute('data-view', 'main')
+    await page.setViewportSize({ width: 1280, height: 820 })
+    await expect(page.locator('.home-host')).toBeHidden()
+    await expect(page.locator('.chat-host[data-active="true"]')).toBeVisible()
+    await expect(page).toHaveURL(/\/$/)
+  })
+})
+
+test.describe('phone Back', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+
+  test('Chats, a chat, Back: Chats, its address; a reload comes back to Chats', async ({ page }) => {
+    await start(page)
+    await page.locator('.ph-tab[data-tab="chats"]').click()
+    await page.locator('.ph-row', { hasText: 'Alpha' }).click()
+    await expect(page.locator('body')).toHaveAttribute('data-view', 'main')
+    await expect(page).toHaveURL(/\/$/)
+    await page.locator('.chat-host[data-active="true"]').getByRole('button', { name: 'Back to chats' }).click()
+    await expect(page.locator('.ph[data-tab="chats"]')).toBeVisible()
+    await expect(page).toHaveURL(/\/chats$/)
+    await page.reload()
+    await expect(page.locator('.ph[data-tab="chats"]')).toBeVisible()
+  })
+})

@@ -369,7 +369,22 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
     if (places) places.go({ id: t, kind: 'page' })
     else setOwnTab(t)
   }
-  const [drawer, setDrawer] = useState(false)
+  // The Menu's drawer covers the screen: Home under it is out of front at
+  // once (nothing on it answers) and what is under it is inert (Sol).
+  const [drawer, setDrawerState] = useState(false)
+  const drawerRef = useRef(null)
+  const menuBtn = useRef(null)
+  const setDrawer = (on) => {
+    if (on) setHomeFront(null)
+    setDrawerState(on)
+  }
+  const closeDrawer = (focusMenu = true) => {
+    setDrawer(false)
+    if (focusMenu) queueMicrotask(() => menuBtn.current?.focus({ preventScroll: true }))
+  }
+  useEffect(() => {
+    if (drawer) drawerRef.current?.querySelector('.ph-drawer-item, button')?.focus({ preventScroll: true })
+  }, [drawer])
   const choose = (p) => {
     setDrawer(false)
     setOpenRow(null)
@@ -482,7 +497,7 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
 
   return (
     <div class="ph" data-tab={tab}>
-      <header class="ph-head">
+      <header class="ph-head" inert={drawer}>
         {searching && tab === 'chats' ? (
           <div class="ph-search">
             {Icon.search}
@@ -527,16 +542,16 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
       </header>
 
       {home ? (
-        <div class="ph-pane" data-pane="home" hidden={tab !== 'home'}>
+        <div class="ph-pane" data-pane="home" hidden={tab !== 'home'} inert={drawer}>
           <HomeView
             kit={home.kit}
             openThread={home.openThread}
-            shown={tab === 'home' && globalThis.document?.body?.dataset.view === 'home' && globalThis.document?.visibilityState !== 'hidden'}
+            shown={tab === 'home' && !drawer && globalThis.document?.body?.dataset.view === 'home' && globalThis.document?.visibilityState !== 'hidden'}
             variant="phone"
           />
         </div>
       ) : null}
-      <div class="ph-pane" data-pane="chats" hidden={tab !== 'chats'} onScroll={onScroll}>
+      <div class="ph-pane" data-pane="chats" hidden={tab !== 'chats'} inert={drawer} onScroll={onScroll}>
         {loading ? (
           <div class="ph-empty" role="status">
             <span class="ph-spinner" aria-hidden="true" />
@@ -579,7 +594,7 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
         ) : null}
       </div>
 
-      <div class="ph-pane" data-pane="terminals" hidden={tab !== 'terminals'}>
+      <div class="ph-pane" data-pane="terminals" hidden={tab !== 'terminals'} inert={drawer}>
         <ul class="ph-list">
           {terms.map((t) => (
             <li key={t.id} class="ph-li">
@@ -640,7 +655,7 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
         ) : null}
       </div>
 
-      <div class="ph-pane" data-pane="settings" hidden={tab !== 'settings'}>
+      <div class="ph-pane" data-pane="settings" hidden={tab !== 'settings'} inert={drawer}>
         {conductor?.wake ? (
           <ul class="ph-group">
             <li>
@@ -708,11 +723,11 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
       ) : null}
 
       {drawer && places ? (
-        <div class="ph-drawer-layer" onPointerDown={(e) => e.target === e.currentTarget && setDrawer(false)}>
-          <nav class="ph-drawer" aria-label="Menu" onKeyDown={(e) => e.key === 'Escape' && setDrawer(false)}>
+        <div class="ph-drawer-layer" onPointerDown={(e) => e.target === e.currentTarget && closeDrawer()}>
+          <nav class="ph-drawer" aria-label="Menu" ref={drawerRef} onKeyDown={(e) => e.key === 'Escape' && closeDrawer()}>
             <div class="ph-drawer-head">
               <span class="ph-drawer-app">Papaya</span>
-              <button type="button" class="ph-head-btn" aria-label="Close the menu" onClick={() => setDrawer(false)}>
+              <button type="button" class="ph-head-btn" aria-label="Close the menu" onClick={() => closeDrawer()}>
                 {Icon.close}
               </button>
             </div>
@@ -746,7 +761,8 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
                   aria-label={p.label}
                   aria-current={p.kind === 'page' && tab === p.id ? 'page' : undefined}
                   aria-expanded={p.kind === 'menu' ? (drawer ? 'true' : 'false') : undefined}
-                  onClick={() => (p.kind === 'menu' ? (setOpenRow(null), setDrawer((d) => !d)) : choose(p))}
+                  ref={p.kind === 'menu' ? menuBtn : undefined}
+                  onClick={() => (p.kind === 'menu' ? (setOpenRow(null), drawer ? closeDrawer() : setDrawer(true)) : choose(p))}
                 >
                   {Icon[p.id](p.kind === 'menu' ? drawer : tab === p.id)}
                   {p.dot ? <span class="ph-tab-dot" aria-label="needs you" /> : null}
