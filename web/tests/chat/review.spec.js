@@ -20,6 +20,15 @@ const anchor = (page) =>
     const row = [...el.querySelectorAll('[data-row-key]')].find((r) => r.getBoundingClientRect().bottom > edge)
     return { key: row.dataset.rowKey, top: Math.round(row.getBoundingClientRect().top - edge) }
   })
+// The reading line still where it was after the layout has had a few more
+// frames (Sol on fix-flakes-993aa3b): the poll takes the first good sample,
+// which could come before the correction finished.
+async function holds(page, before) {
+  for (let i = 0; i < 3; i++) {
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
+    expect(Math.abs((await offsetOf(page, before.key)) - before.top)).toBeLessThan(3)
+  }
+}
 const offsetOf = (page, key) =>
   page.evaluate((k) => {
     const el = document.querySelector('.chat-scroll')
@@ -133,6 +142,7 @@ test('#23: loading earlier turns keeps the reading line', async ({ page }) => {
   // and the anchor is corrected in those same steps: poll until it settles.
   // A broken anchor never settles; a slow browser only takes longer.
   await expect.poll(async () => Math.abs((await offsetOf(page, before.key)) - before.top), { timeout: 2000 }).toBeLessThan(3)
+  await holds(page, before)
 })
 
 test('#23: a resize keeps the reading line', async ({ page }) => {
@@ -150,6 +160,7 @@ test('#23: a resize keeps the reading line', async ({ page }) => {
   // next rendering steps (as for loaded history above): poll until it
   // settles. A broken anchor never settles; a slow browser takes longer.
   await expect.poll(async () => Math.abs((await offsetOf(page, before.key)) - before.top), { timeout: 2000 }).toBeLessThan(3)
+  await holds(page, before)
 })
 
 test('#4, #5: a re-created view replays no fade and animates nothing in its first frames', async ({ page }) => {
