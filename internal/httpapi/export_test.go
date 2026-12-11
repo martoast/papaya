@@ -195,3 +195,11 @@ func SetRelayBeforeSend(c *Chat, h func()) {
 	}
 	c.relayBeforeSend.Store(&h)
 }
+
+// SetHomeDoneItems sets how many items a done goal's chat is read back (0: the default).
+func SetHomeDoneItems(n int) {
+	if n <= 0 {
+		n = 2000
+	}
+	homeDoneItems = n
+}

@@ -110,7 +110,7 @@ test('a finished goal\'s facts in words', () => {
   assert.equal(tookWords(0), '')
   const d = cleanDoneDetail({ kind: 'goal', took: 21 * 60_000, turns: 1, files: 3, commands: 12, summary: '  did it  ', relayed: 'yes' })
   assert.equal(doneFacts(d), '21 min · 1 turn · 3 file changes · 12 commands')
-  assert.equal(doneFacts(cleanDoneDetail({ turns: 2, files: 1, partial: true })), '2 turns · 1 file change · at least (older steps not counted)')
+  assert.equal(doneFacts(cleanDoneDetail({ turns: 2, files: 1, partial: true })), '2 turns · 1 file change · older steps may be missing')
   assert.equal(cleanDoneDetail({ summaryBy: 'you' }).summaryBy, 'you')
   assert.equal(cleanDoneDetail({ summaryBy: 'x' }).summaryBy, 'Conductor')
   assert.equal(d.summary, 'did it')

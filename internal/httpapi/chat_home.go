@@ -345,8 +345,9 @@ type HomeDoneDetail struct {
 	Relayed  bool   `json:"relayed,omitempty"` // the hub accepted its pick for delivery to the chat as a verified selection
 }
 
-// homeDoneItems is how far back a goal's chat is read for its counts.
-const homeDoneItems = 2000
+// homeDoneItems is how far back a goal's chat is read for its counts (a
+// variable for tests).
+var homeDoneItems = 2000
 
 // doneDetail is login's finished item id, with the chats it names; an
 // error when it is not theirs, not finished, or about a chat they cannot see.
@@ -403,11 +404,13 @@ func (s *Server) doneDetail(ctx context.Context, login, id string) (HomeDoneDeta
 		}
 		d.Turns = len(in)
 		if snap, err := c.opts.Store.Snapshot(ctx, t.ID, homeDoneItems); err == nil {
-			if len(snap.Items) >= homeDoneItems && len(snap.Items) > 0 && in[snap.Items[0].RunID] {
-				d.Partial = true // the oldest item read is already this goal's: there may be more
+			if len(snap.Items) >= homeDoneItems {
+				d.Partial = true // the read stopped at its cap: older steps may be missing
 			}
 			for _, it := range snap.Items {
-				if !in[it.RunID] {
+				// An item of the goal's runs, as it stood by the time the goal
+				// was met (nothing that finished or changed after it).
+				if !in[it.RunID] || it.StartedAt > g.MetAt || (it.CompletedAt != 0 && it.CompletedAt > g.MetAt) {
 					continue
 				}
 				switch it.Type {
@@ -435,11 +438,10 @@ func (s *Server) doneDetail(ctx context.Context, login, id string) (HomeDoneDeta
 		}
 		d := HomeDoneDetail{ID: id, Kind: "decision", Title: dd.Title + ": " + dd.Answer, At: dd.ClosedAt,
 			Question: dd.Title, Context: dd.Context, Answer: dd.Answer, Relayed: dd.GrantSentAt != 0}
-		for _, o := range dd.Options {
-			if o == dd.Answer {
-				d.Picked = true
-			}
-		}
+		// Picked only when the hub recorded an option picked alone (the
+		// pick a relay may carry); free words that read like an option are
+		// still their answer (Sol, home-done-bab4be5 3).
+		d.Picked = dd.Chosen != "" && dd.Chosen == dd.Answer
 		named := map[string]bool{}
 		if dd.ChatID != "" {
 			t, ok := visible(dd.ChatID)
