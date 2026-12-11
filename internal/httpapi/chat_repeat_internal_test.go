@@ -1,6 +1,10 @@
 package httpapi
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/martoast/papaya/internal/agent"
+)
 
 // A command that only reads is not "repeated work"; anything that may write,
 // that the small shell subset does not cover, or that is not recognised,
@@ -120,6 +124,12 @@ func TestWaitCommand(t *testing.T) {
 		{"while ! grep -q DONE f; do sleep 5; done", true},
 		{"bash -lc 'until grep -q DONE f; do sleep 60; done'", true},
 		{"gh pr checks 3", false},
+		{"gh pr checks 3 --repo a/--watch", false},
+		{"gh pr checks 3 -- --watch", false},
+		{"gh pr checks 3 --watch=true", true},
+		{"/bin/bash -lc 'until grep -q DONE f; do sleep 60; done'", true},
+		{"/usr/bin/bash -c 'sleep 30'", true},
+		{"/bin/zsh -lc 'gh run watch 9'", true},
 		{"gh run watch 1 && rm -rf x", false},
 		{"until make test; do sleep 5; done", false},
 		{"until go test ./...; do sleep 1; done", false},
@@ -133,9 +143,21 @@ func TestWaitCommand(t *testing.T) {
 			t.Errorf("waitCommand(%q) = %v, want %v", c.in, got, c.want)
 		}
 	}
-	for name, want := range map[string]string{"mcp__papaya__wait_for_agent": "wait_for_agent", "wait_for_agent": "wait_for_agent", "mcp__x": "mcp__x"} {
-		if got := bareTool(name); got != want {
-			t.Errorf("bareTool(%q) = %q, want %q", name, got, want)
+	for _, c := range []struct {
+		tool agent.Tool
+		want bool
+	}{
+		{agent.Tool{Name: "mcp__papaya__wait_for_agent"}, true},
+		{agent.Tool{Name: "mcp__papaya__read_agent", Server: "papaya"}, true},
+		{agent.Tool{Name: "wait_for_agent", Server: "papaya"}, true},
+		{agent.Tool{Name: "wait_for_agent"}, false},
+		{agent.Tool{Name: "wait_for_agent", Server: "other"}, false},
+		{agent.Tool{Name: "mcp__other__wait_for_agent"}, false},
+		{agent.Tool{Name: "mcp__papaya__wait_for_agent", Server: "other"}, false},
+		{agent.Tool{Name: "mcp__papaya__send_message"}, false},
+	} {
+		if got := papayaWaitTool(c.tool); got != c.want {
+			t.Errorf("papayaWaitTool(%+v) = %v, want %v", c.tool, got, c.want)
 		}
 	}
 }

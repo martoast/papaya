@@ -205,7 +205,7 @@ func readOnlyStep(it agent.Item) bool {
 		if json.Unmarshal(it.Payload, &tl) != nil {
 			return false
 		}
-		return waitingTools[bareTool(tl.Name)]
+		return papayaWaitTool(tl)
 	case agent.ItemCommand:
 		var cm agent.Command
 		if json.Unmarshal(it.Payload, &cm) != nil {
@@ -216,17 +216,37 @@ func readOnlyStep(it agent.Item) bool {
 	return false
 }
 
-// waitingTools are the tools that wait for, or look at, other agents.
-var waitingTools = map[string]bool{"wait_for_agent": true, "read_agent": true, "list_agents": true}
+// shellWrappers are the -c wrappers runners record commands in.
+var shellWrappers = []string{"bash -lc ", "bash -c ", "sh -c ", "/bin/bash -lc ", "/bin/bash -c ", "/bin/sh -c ",
+	"/usr/bin/bash -lc ", "/usr/bin/bash -c ", "zsh -lc ", "zsh -c ", "/bin/zsh -lc ", "/bin/zsh -c "}
 
-// bareTool is a tool's own name without an MCP prefix ("mcp__papaya__x" -> "x").
-func bareTool(name string) string {
-	if strings.HasPrefix(name, "mcp__") {
-		if i := strings.LastIndex(name, "__"); i > len("mcp__") {
-			return name[i+2:]
+// unwrapShell is in without a -c wrapper (its one script word, unquoted);
+// ok is false when a wrapper holds anything but exactly one word.
+func unwrapShell(in string) (string, bool) {
+	in = strings.TrimSpace(in)
+	for _, w := range shellWrappers {
+		if strings.HasPrefix(in, w) {
+			words, ok := shellParts(strings.TrimPrefix(in, w))
+			if !ok || len(words) != 1 || len(words[0]) != 1 {
+				return "", false // the wrapper takes exactly one word: the script
+			}
+			return words[0][0], true
 		}
 	}
-	return name
+	return in, true
+}
+
+// waitingTools are Papaya's tools that wait for, or look at, other agents.
+var waitingTools = map[string]bool{"wait_for_agent": true, "read_agent": true, "list_agents": true}
+
+// papayaWaitTool reports whether tl is one of Papaya's own waiting tools:
+// named mcp__papaya__<tool>, or <tool> from the server "papaya". The same
+// name from any other server counts as work.
+func papayaWaitTool(tl agent.Tool) bool {
+	if rest, ok := strings.CutPrefix(tl.Name, "mcp__papaya__"); ok {
+		return waitingTools[rest] && (tl.Server == "" || tl.Server == "papaya")
+	}
+	return tl.Server == "papaya" && waitingTools[tl.Name]
 }
 
 var (
@@ -241,25 +261,33 @@ var (
 // parts are checked like a reading command's; anything else counts.
 func waitCommand(in string) bool {
 	in = strings.TrimSpace(in)
-	for _, w := range []string{"bash -lc ", "bash -c ", "sh -c "} {
-		if strings.HasPrefix(in, w) {
-			words, ok := shellParts(strings.TrimPrefix(in, w))
-			if !ok || len(words) != 1 || len(words[0]) != 1 {
-				return false
-			}
-			in = strings.TrimSpace(words[0][0])
-			break
-		}
+	in, ok := unwrapShell(in)
+	if !ok {
+		return false
 	}
+	in = strings.TrimSpace(in)
 	switch {
 	case sleepRE.MatchString(in):
 		return true
 	case ghWatchRE.MatchString(in):
-		if strings.HasPrefix(in, "gh pr checks") && !strings.Contains(in, "--watch") {
+		parts, ok := shellParts(in)
+		if !ok || len(parts) != 1 {
+			return false // the watcher alone, nothing after it
+		}
+		if parts[0][1] == "pr" {
+			// gh pr checks waits only with its own --watch option (not a
+			// value that happens to hold the text; none after --).
+			for _, a := range parts[0][3:] {
+				if a == "--" {
+					return false
+				}
+				if a == "--watch" || strings.HasPrefix(a, "--watch=") {
+					return true
+				}
+			}
 			return false
 		}
-		parts, ok := shellParts(in)
-		return ok && len(parts) == 1 // the watcher alone, nothing after it
+		return true
 	}
 	m := waitLoopRE.FindStringSubmatch(in)
 	if m == nil {
@@ -300,15 +328,9 @@ var (
 // unrecognised counts.
 func readOnlyCommand(in string) bool {
 	in = strings.TrimSpace(in)
-	for _, w := range []string{"bash -lc ", "bash -c ", "sh -c ", "/bin/bash -lc ", "/bin/bash -c ", "/bin/sh -c ", "zsh -lc ", "zsh -c "} {
-		if strings.HasPrefix(in, w) {
-			words, ok := shellParts(strings.TrimPrefix(in, w))
-			if !ok || len(words) != 1 || len(words[0]) != 1 {
-				return false // the wrapper takes exactly one word: the script
-			}
-			in = words[0][0]
-			break
-		}
+	in, ok := unwrapShell(in)
+	if !ok {
+		return false
 	}
 	parts, ok := shellParts(in)
 	if !ok {
