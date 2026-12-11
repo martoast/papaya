@@ -23,73 +23,82 @@ async function start(page, { path = '/', phoneTab = null } = {}) {
   await page.goto(path)
   return hub
 }
-const place = (page, name) => page.locator('#side .nav-places').getByRole('button', { name, exact: true })
+const place = (page, name) => page.locator(`#rail .rail-place[data-place="${name.toLowerCase()}"]`)
 const shot = async (page, name) => process.env.NAV_SHOTS && (await page.waitForTimeout(400), await page.screenshot({ path: `test-results/nav-${name}.png` }))
 
 test.describe('desktop', () => {
   test.use({ viewport: { width: 1280, height: 820 } })
 
-  test('the places on top; Chats, Terminals and Settings are pages with addresses; a chat hides them', async ({ page }) => {
+  test('the rail is always there; Chats has its list beside it; Home and Settings have none', async ({ page }) => {
     await start(page)
     await expect(place(page, 'Home')).toBeVisible()
-    const names = await page.locator('#side .nav-place').allInnerTexts()
-    expect(names.map((n) => n.trim())).toEqual(expect.arrayContaining(['Home', 'Conductor', 'Chats', 'Terminals', 'Machines', 'Settings']))
-    expect(names[0].trim()).toBe('Home')
+    const names = (await page.locator('#rail .rail-place[data-place]').allInnerTexts()).map((n) => n.trim())
+    expect(names.slice(0, 4)).toEqual(['Home', 'Conductor', 'Chats', 'Terminals'])
+    expect(names[4]).toBe('Settings')
+    expect(names).not.toContain('Machines') // in Settings
     await expect(place(page, 'Home')).toHaveAttribute('aria-current', 'page')
     await expect(page.locator('.home-host')).toBeVisible()
+    await expect(page.locator('#side')).toBeHidden() // Home: no list
     await shot(page, 'desk-home')
 
+    // Chats: the chat list beside the rail, nothing open yet.
     await place(page, 'Chats').click()
-    const chats = page.locator('.app-page-host .app-page[data-page="chats"]')
-    await expect(chats).toBeVisible()
-    await expect(page.locator('.home-host')).toBeHidden()
+    await expect(page.locator('#side')).toBeVisible()
+    await expect(page.locator('#side .nav-app')).toHaveText('Chats')
+    await place(page, 'Chats').click()
+    await expect(page.locator('#side .nav-card', { hasText: 'Alpha' })).toBeVisible()
+    await expect(page.locator('.app-page[data-page="chats"]')).toContainText('No chat open')
+    await expect(page).toHaveURL(/\/chats$/)
+    await page.locator('#side .nav-card', { hasText: 'Beta' }).click()
+    await expect(page.locator('.chat-host[data-active="true"]')).toBeVisible()
+    await expect(page.locator('.app-page-host')).toBeHidden()
     await expect(place(page, 'Chats')).toHaveAttribute('aria-current', 'page')
     await expect(page).toHaveURL(/\/chats$/)
-    await expect(chats.getByText('Alpha')).toBeVisible()
-    await chats.getByRole('searchbox', { name: 'Search all chats' }).fill('bet')
-    await expect(chats.getByText('Alpha')).toHaveCount(0)
-    await expect(chats.getByText('Beta')).toBeVisible()
-    await shot(page, 'desk-chats')
+    await expect(page.locator('#rail')).toBeVisible()
+    await shot(page, 'desk-chat')
 
-    // A chat opened from the page: the page goes, the address is the root.
-    await chats.locator('.nav-card', { hasText: 'Beta' }).click()
-    await expect(page.locator('.app-page-host')).toBeHidden()
-    await expect(page.locator('.chat-host[data-active="true"]')).toBeVisible()
-    await expect(page).toHaveURL(/\/$/)
-    await expect(place(page, 'Chats')).not.toHaveAttribute('aria-current', 'page')
-
+    // Terminals: its own list.
     await place(page, 'Terminals').click()
-    const terms = page.locator('.app-page[data-page="terminals"]')
-    await expect(terms).toBeVisible()
+    await expect(page.locator('#side [data-list="terminals"]')).toBeVisible()
+    await expect(page.locator('#side .nav-card')).toHaveCount(0)
     await expect(page).toHaveURL(/\/terminals$/)
     await shot(page, 'desk-terminals')
 
+    // Settings: a page, no list.
     await place(page, 'Settings').click()
     const settings = page.locator('.app-page[data-page="settings"]')
     await expect(settings).toBeVisible()
+    await expect(page.locator('#side')).toBeHidden()
     await expect(settings.locator('.app-setting[data-menu="themes"]')).toHaveText(/Appearance/)
-    await expect(settings.locator('[data-menu="settings"]')).toHaveCount(0) // Machines is a place of its own
     await shot(page, 'desk-settings')
 
-    // A reload comes back to the page.
+    // Back to Chats: the chat that was open, with its list.
+    await place(page, 'Chats').click()
+    await expect(page.locator('.chat-host[data-chat-tab-id="chat:t_b"]')).toBeVisible()
+    await expect(page.locator('.app-page-host')).toBeHidden()
+
+    // A reload on Settings comes back to it.
+    await place(page, 'Settings').click()
     await page.reload()
     await expect(page.locator('.app-page[data-page="settings"]')).toBeVisible()
     await expect(place(page, 'Settings')).toHaveAttribute('aria-current', 'page')
-    await expect(page.locator('.home-host')).toBeHidden()
 
     await place(page, 'Home').click()
     await expect(page.locator('.home-host')).toBeVisible()
-    await expect(page.locator('.app-page-host')).toBeHidden()
     await expect(page).toHaveURL(/\/$/)
   })
 
-  test('Conductor opens its chat; Machines opens its panel', async ({ page }) => {
+  test('Conductor opens its chat with no list; Machines opens from Settings', async ({ page }) => {
     await start(page, { path: '/chats' })
-    await expect(page.locator('.app-page[data-page="chats"]')).toBeVisible()
+    await expect(page.locator('#side')).toBeVisible()
     await place(page, 'Conductor').click()
-    await expect(page.locator('.app-page-host')).toBeHidden()
+    await expect(page.locator('.chat-host[data-chat-tab-id="chat:t_c"]')).toBeVisible()
+    await expect(page.locator('#side')).toBeHidden()
     await expect(place(page, 'Conductor')).toHaveAttribute('aria-current', 'page')
-    await place(page, 'Machines').click()
+    await place(page, 'Settings').click()
+    const settings = page.locator('.app-page[data-page="settings"]')
+    await expect(settings.locator('.app-setting')).toContainText(['Hey Jarvis', 'Machines', 'Team', 'Appearance'])
+    await settings.locator('.app-setting[data-menu="settings"]').click()
     await expect(page.locator('[data-modal="machines"]')).toBeVisible()
   })
 })
@@ -109,7 +118,7 @@ test.describe('phone', () => {
     const drawer = page.getByRole('navigation', { name: 'Menu' })
     await expect(drawer).toBeVisible()
     const names = (await drawer.locator('.ph-drawer-item').allInnerTexts()).map((n) => n.trim())
-    expect(names).toEqual(expect.arrayContaining(['Home', 'Conductor', 'Chats', 'Terminals', 'Machines', 'Settings']))
+    expect(names).toEqual(['Home', 'Conductor', 'Chats', 'Terminals', 'Settings'])
     await shot(page, 'phone-menu')
 
     await drawer.getByRole('button', { name: 'Terminals' }).tap()
@@ -121,7 +130,7 @@ test.describe('phone', () => {
     await page.getByRole('button', { name: 'Menu', exact: true }).tap()
     await drawer.getByRole('button', { name: 'Settings' }).tap()
     await expect(page.locator('.ph-setting[data-menu="themes"]')).toBeVisible()
-    await expect(page.locator('.ph-setting[data-menu="settings"]')).toHaveCount(0) // Machines: in the Menu
+    await expect(page.locator('.ph-setting[data-menu="settings"]')).toBeVisible() // Machines: in Settings
     await shot(page, 'phone-settings')
 
     await page.getByRole('button', { name: 'Chats', exact: true }).tap()
@@ -129,7 +138,8 @@ test.describe('phone', () => {
     await expect(page).toHaveURL(/\/chats$/)
 
     await page.getByRole('button', { name: 'Menu', exact: true }).tap()
-    await drawer.getByRole('button', { name: 'Machines' }).tap()
+    await drawer.getByRole('button', { name: 'Settings' }).tap()
+    await page.locator('.ph-setting[data-menu="settings"]').tap()
     await expect(page.locator('[data-modal="machines"]')).toBeVisible()
   })
 
@@ -147,11 +157,12 @@ test.describe('desktop, the Conductor', () => {
 
   test("the Conductor's chat is not in the chat lists; it is the Conductor place", async ({ page }) => {
     await start(page)
+    await place(page, 'Chats').click()
     await expect(page.locator('#side .nav-card', { hasText: 'Alpha' })).toBeVisible()
     await expect(page.locator('#side .nav-card', { hasText: 'Conductor' })).toHaveCount(0)
     await place(page, 'Chats').click()
-    await expect(page.locator('.app-page[data-page="chats"]').getByText('Beta')).toBeVisible()
-    await expect(page.locator('.app-page[data-page="chats"] .nav-card', { hasText: 'Conductor' })).toHaveCount(0)
+    await expect(page.locator('#side .nav-card', { hasText: 'Beta' })).toBeVisible()
+    await expect(page.locator('#side .nav-card', { hasText: 'Conductor' })).toHaveCount(0)
   })
 })
 
@@ -183,7 +194,7 @@ test.describe('across the breakpoint', () => {
     await page.locator('.ph-tab[data-tab="chats"]').click()
     await expect(page).toHaveURL(/\/chats$/)
     await page.setViewportSize({ width: 1280, height: 820 })
-    await expect(page.locator('.app-page[data-page="chats"]')).toBeVisible()
+    await expect(page.locator('#side .nav-app')).toHaveText('Chats')
     await expect(page.locator('.app-page[data-page="settings"]')).toHaveCount(0)
     await expect(page).toHaveURL(/\/chats$/)
   })
@@ -191,6 +202,7 @@ test.describe('across the breakpoint', () => {
   test('a chat open on a desktop, narrowed: the chat, not a page; widened again: the chat', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 820 })
     await start(page)
+    await place(page, 'Chats').click()
     await page.locator('#side .nav-card', { hasText: 'Alpha' }).click()
     await expect(page.locator('.chat-host[data-active="true"]')).toBeVisible()
     await page.setViewportSize({ width: 390, height: 844 })
@@ -198,7 +210,7 @@ test.describe('across the breakpoint', () => {
     await page.setViewportSize({ width: 1280, height: 820 })
     await expect(page.locator('.home-host')).toBeHidden()
     await expect(page.locator('.chat-host[data-active="true"]')).toBeVisible()
-    await expect(page).toHaveURL(/\/$/)
+    await expect(page).toHaveURL(/\/chats$/)
   })
 })
 
@@ -226,6 +238,7 @@ test.describe('a chat dropped behind a page', () => {
 
   test('Settings stays at /settings; the replacement is inert behind it', async ({ page }) => {
     const hub = await start(page)
+    await place(page, 'Chats').click()
     await page.locator('#side .nav-card', { hasText: 'Alpha' }).click()
     await expect(page.locator('.chat-host[data-chat-tab-id="chat:t_a"]')).toBeVisible()
     await place(page, 'Settings').click()
@@ -242,6 +255,7 @@ test.describe('a chat dropped behind a page', () => {
 
   test('Home stays when the chat behind it goes', async ({ page }) => {
     const hub = await start(page)
+    await place(page, 'Chats').click()
     await page.locator('#side .nav-card', { hasText: 'Alpha' }).click()
     await place(page, 'Home').click()
     await expect(page.locator('.home-host')).toBeVisible()
@@ -250,5 +264,40 @@ test.describe('a chat dropped behind a page', () => {
     await page.waitForTimeout(300)
     await expect(page.locator('.home-host')).toBeVisible()
     await expect(page).toHaveURL(/\/$/)
+  })
+})
+
+// A theme is the whole app's (Alex): its scene shows through Home, the rail,
+// the lists and the Settings page as it does through a chat.
+test.describe('a theme on every page', () => {
+  test.use({ viewport: { width: 1280, height: 820 } })
+
+  test('a scene picked in Settings shows through Home, the rail, Settings and Chats', async ({ page }) => {
+    await start(page)
+    await place(page, 'Settings').click()
+    await page.locator('.app-setting[data-menu="themes"]').click()
+    const card = page.getByText('Koi Pond').first()
+    await card.waitFor({ timeout: 10_000 })
+    await card.click()
+    await page.getByRole('button', { name: 'Done', exact: true }).click()
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.backdrop ?? null), { timeout: 10_000 }).toBe('on')
+    const alpha = (sel) =>
+      page.evaluate((s) => {
+        const c = getComputedStyle(document.querySelector(s)).backgroundColor
+        const m = /rgba?\(([^)]+)\)/.exec(c) || /color\(srgb ([^)]+)\)/.exec(c)
+        const parts = m ? m[1].split(/[ ,/]+/).filter(Boolean) : []
+        return parts.length === 4 ? Number(parts[3]) : 1
+      }, sel)
+    await expect(page.locator('.app-page[data-page="settings"]')).toBeVisible()
+    expect(await alpha('.app-page-host')).toBeLessThan(1)
+    expect(await alpha('#rail')).toBeLessThan(1)
+    await shot(page, 'theme-settings')
+    await place(page, 'Home').click()
+    await expect(page.locator('.home-host')).toBeVisible()
+    expect(await alpha('.home-host')).toBeLessThan(1)
+    await shot(page, 'theme-home')
+    await place(page, 'Chats').click()
+    expect(await alpha('.side')).toBeLessThan(1)
+    await shot(page, 'theme-chats')
   })
 })

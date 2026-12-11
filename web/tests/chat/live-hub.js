@@ -32,9 +32,9 @@ export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.nam
   // Home (home/HomeView.jsx): what the hub's GET /api/chat/home answers; a
   // test may change it (hub.home) or count the loads (hub.homeLoads).
   hub.home = home
-  // The phone lands on Home (PhoneHome.jsx); a test about the other screens
-  // opens on Chats unless it asks otherwise (phoneTab: null for the real
-  // landing).
+  // The page lands on Home; a test about the other places opens on Chats
+  // (a desktop: the chat list beside the rail; a phone: its Chats screen)
+  // unless it asks otherwise (phoneTab: null for the real landing).
   if (phoneTab) await page.addInitScript((t) => { window.__papayaPhoneTab = t }, phoneTab)
   hub.shellDelay = 0
   hub.homeLoads = 0
@@ -410,7 +410,18 @@ export async function phonePlace(page, name) {
   await page.getByRole('navigation', { name: 'Menu' }).getByRole('button', { name, exact: true }).click()
 }
 
+/** A control in Settings (Machines: 'settings', 'accounts', 'team', 'themes'), phone or desktop. */
+export async function openSetting(page, id) {
+  if (await page.locator('#side .ph').count()) {
+    await phonePlace(page, 'Settings')
+    await page.locator(`.ph-setting[data-menu="${id}"]`).click()
+  } else {
+    await deskPlace(page, 'Settings')
+    await page.locator(`.app-setting[data-menu="${id}"]`).click()
+  }
+}
+
 /** A place on a desktop's sidebar. */
 export async function deskPlace(page, name) {
-  await page.locator('#side .nav-places').getByRole('button', { name, exact: true }).click()
+  await page.locator('#rail').getByRole('button', { name, exact: true }).click()
 }

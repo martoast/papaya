@@ -19,7 +19,8 @@ const WIDTH_KEY = 'papaya.side.width'
 const OPEN_KEY = 'papaya.side.open'
 
 /** A sidebar width kept within its limits for a window this wide. */
-export const clampSide = (w, windowWidth) => Math.round(Math.max(SIDE_MIN, Math.min(Number.isFinite(w) ? w : SIDE_DEFAULT, Math.max(SIDE_MIN, windowWidth - MAIN_MIN))))
+export const RAIL_W = 72
+export const clampSide = (w, windowWidth) => Math.round(Math.max(SIDE_MIN, Math.min(Number.isFinite(w) ? w : SIDE_DEFAULT, Math.max(SIDE_MIN, windowWidth - MAIN_MIN - RAIL_W))))
 
 function read(storage, key) {
   try {
@@ -55,6 +56,15 @@ export function createFrame({ surface, body = document.body, storage = globalThi
   rail.title = 'Drag to resize, double-click to reset'
   side.append(content, rail)
   surface.prepend(side)
+  // The app's places (appNav.js; Alex, 2026-12-11): a slim column left of
+  // the sidebar, always there on a desktop. The sidebar beside it is the
+  // list of the place shown (Chats, Terminals), else it is not shown
+  // (data-list).
+  const nav = document.createElement('nav')
+  nav.id = 'rail'
+  nav.className = 'app-rail'
+  nav.setAttribute('aria-label', 'Places')
+  surface.prepend(nav)
 
   // Shown only while the sidebar is collapsed.
   const reopen = document.createElement('button')
@@ -132,5 +142,5 @@ export function createFrame({ surface, body = document.body, storage = globalThi
     e.preventDefault()
     toggle()
   })
-  return { side: content, toggle, setOpen, isOpen: () => open }
+  return { side: content, rail: nav, toggle, setOpen, isOpen: () => open }
 }

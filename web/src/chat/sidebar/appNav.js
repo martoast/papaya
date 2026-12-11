@@ -1,12 +1,12 @@
 // The app's navigation (Alex, 2026-12-11): one list of places, the same on
-// the desktop's sidebar and the phone's menu. Home, Conductor, Chats,
-// Terminals, Machines, Accounts, Team, Settings.
+// the desktop's rail and the phone's menu: Home, Conductor, Chats, Terminals,
+// Settings. Machines, Accounts and Team are in Settings (Alex: the nav was
+// overloaded, and they make more sense there).
 //
 // Kinds:
 //   page  – shown in the main area (desktop) or as a phone screen, with its
 //           own address, so a reload comes back to it;
-//   chat  – the Conductor: opens its chat;
-//   panel – Machines, Accounts and Team: their own panels (for now).
+//   chat  – the Conductor: opens its chat.
 //
 // The phone's bottom bar is short (Alex: "a small bottom bar"): Home, Chats,
 // the Conductor, and a Menu that holds every place.
@@ -16,9 +16,6 @@ export const PLACES = [
   { id: 'conductor', label: 'Conductor', kind: 'chat' },
   { id: 'chats', label: 'Chats', kind: 'page', path: '/chats' },
   { id: 'terminals', label: 'Terminals', kind: 'page', path: '/terminals' },
-  { id: 'machines', label: 'Machines', kind: 'panel', menu: 'settings' },
-  { id: 'accounts', label: 'Accounts', kind: 'panel', menu: 'accounts' },
-  { id: 'team', label: 'Team', kind: 'panel', menu: 'team' },
   { id: 'settings', label: 'Settings', kind: 'page', path: '/settings' },
 ]
 
@@ -38,29 +35,20 @@ export function pathOfPage(id) {
 }
 
 /**
- * The places this person sees, in order, from what the page offers:
- *   menu: the page's controls (sideMenu: settings = Machines, accounts, team,
- *         each with hidden and dot); a panel shows only when its control does.
+ * The places this person sees, in order:
+ *   menu: the page's controls (sideMenu), each with hidden and dot; Settings
+ *         holds them and carries their dot (new machines, an update).
  *   conductor: whether there is a Conductor to open.
  *   home: whether this page has Home.
- * Each place: {id, label, kind, path?, dot?, onSelect?} (onSelect: a panel's).
+ * Each place: {id, label, kind, path?, dot?}.
  */
 export function places({ menu = [], conductor = true, home = true } = {}) {
-  const byId = new Map(menu.map((m) => [m.id, m]))
   const out = []
   for (const p of PLACES) {
     if (p.id === 'home' && !home) continue
     if (p.id === 'conductor' && !conductor) continue
-    if (p.kind === 'panel') {
-      const m = byId.get(p.menu)
-      if (!m || m.hidden) continue
-      out.push({ ...p, onSelect: m.onSelect, dot: !!m.dot })
-      continue
-    }
     if (p.id === 'settings') {
-      // Settings carries the dot of what it holds (an update waiting).
-      const dot = menu.some((m) => !m.hidden && m.dot && !PLACES.some((x) => x.menu === m.id))
-      out.push({ ...p, dot })
+      out.push({ ...p, dot: menu.some((m) => !m.hidden && m.dot) })
       continue
     }
     out.push({ ...p })
@@ -68,9 +56,9 @@ export function places({ menu = [], conductor = true, home = true } = {}) {
   return out
 }
 
-/** What Settings holds: the page's controls that are not places of their own. */
+/** What Settings holds: the page's controls (Machines, Accounts, Team, Appearance, …) this person has. */
 export function settingsItems(menu = []) {
-  return menu.filter((m) => !m.hidden && !PLACES.some((x) => x.menu === m.id))
+  return menu.filter((m) => !m.hidden)
 }
 
 /** The phone's bottom bar: Home, Chats, the Conductor, and the Menu. */

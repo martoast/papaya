@@ -54,6 +54,7 @@ test.describe('desktop', () => {
     await expect(home(page).locator('.home-brief-by')).toContainText('The Conductor')
     await expect(home(page).getByText('all tests green')).toBeVisible()
     await expect(home(page).getByText('Ship the theme')).toBeVisible()
+    await page.locator('#rail .rail-place[data-place="chats"]').click()
     await page.locator('#side .nav-card', { hasText: 'Beta' }).click()
     await expect(page.locator('.home-host')).toBeHidden()
     await page.getByRole('button', { name: 'Home', exact: true }).click()
@@ -116,6 +117,7 @@ test.describe('desktop', () => {
     await expect.poll(() => hub.homeLoads).toBeGreaterThan(before) // the stale reload came back
     await page.waitForTimeout(300)
     await expect(home(page).getByText(/Which columns/)).toHaveCount(0)
+    await page.locator('#rail .rail-place[data-place="chats"]').click()
     await page.locator('#side .nav-card', { hasText: 'Beta' }).click()
     await expect(page.locator('.home-host')).toBeHidden()
     await page.getByRole('button', { name: 'Home', exact: true }).click()

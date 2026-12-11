@@ -11,16 +11,13 @@ const menu = [
   { id: 'update', label: 'Update Papaya', onSelect: () => {}, hidden: false, dot: true },
 ]
 
-test('the places, in order, with the panels the page offers', () => {
+test('the places, in order; Machines, Accounts and Team are in Settings', () => {
   const list = places({ menu })
   assert.deepEqual(
     list.map((p) => p.id),
-    ['home', 'conductor', 'chats', 'terminals', 'machines', 'accounts', 'settings'],
-    'Team is hidden for this person',
+    ['home', 'conductor', 'chats', 'terminals', 'settings'],
   )
-  assert.equal(list.find((p) => p.id === 'machines').onSelect(), 'm')
-  assert.equal(list.find((p) => p.id === 'machines').dot, true)
-  assert.equal(list.find((p) => p.id === 'settings').dot, true, 'an update waiting marks Settings')
+  assert.equal(list.find((p) => p.id === 'settings').dot, true, 'new machines or an update mark Settings')
 })
 
 test('no Home, no Conductor, no panels: the rest stands', () => {
@@ -31,10 +28,11 @@ test('no Home, no Conductor, no panels: the rest stands', () => {
   assert.equal(places({ menu: [{ id: 'update', hidden: true, dot: true }] }).find((p) => p.id === 'settings').dot, false)
 })
 
-test('Settings holds what is not a place of its own', () => {
+test('Settings holds the controls this person has', () => {
   assert.deepEqual(
     settingsItems(menu).map((m) => m.id),
-    ['themes', 'update'],
+    ['settings', 'accounts', 'themes', 'update'],
+    'Team and Add to Home Screen are hidden for this person',
   )
 })
 

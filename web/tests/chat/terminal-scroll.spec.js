@@ -132,7 +132,7 @@ test('desktop: the wheel scrolls a terminal, after a chat and back', async ({ pa
   await liveHub(page, { threads: threads(), hosts: [{ name: 'devbox-1', fqdn: '', user: 'tester', online: true, known: true }] })
   await page.goto('/')
   await deskPlace(page, 'Terminals')
-  await page.locator('.app-page[data-page="terminals"]').getByRole('button', { name: 'New terminal' }).click()
+  await page.locator('#side [data-list="terminals"]').getByRole('button', { name: 'New terminal' }).click()
   await page.selectOption('#modal-host', 'devbox-1')
   await page.click('[data-act="connect"]')
   await expect(term(page)).toBeVisible()
@@ -150,7 +150,7 @@ test('desktop: the wheel scrolls a terminal, after a chat and back', async ({ pa
   await wheel('fresh')
   await page.locator('#side .nav-card', { hasText: 'Alpha' }).click()
   await deskPlace(page, 'Terminals')
-  await page.locator('.app-page[data-page="terminals"] .nav-slim[data-state]').first().click()
+  await page.locator('#side [data-list="terminals"] .nav-slim[data-state]').first().click()
   await wheel('after a chat and back')
 })
 

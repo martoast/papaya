@@ -465,9 +465,8 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
             {Icon.toggle}
           </button>
         ) : null}
-        <span class="nav-app">Papaya</span>
+        <span class="nav-app">{places ? 'Chats' : 'Papaya'}</span>
       </div>
-      {places ? <Places list={withConductorDot(places.list, nav.conductorNeedsYou)} current={places.current} onGo={places.go} /> : null}
       <div class="nav-search-row">
         <label class="nav-search">
           {Icon.search}
@@ -506,7 +505,7 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
       </div>
       <Notice notice={notice} />
       <div class="nav-foot">
-        {conductor ? (
+        {conductor && !places ? (
           <div class="nav-voice">
             <button
               type="button"
@@ -543,3 +542,6 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
     </nav>
   )
 }
+
+/** The sidebar's hide button icon, for the other lists (TerminalsList). */
+export const SIDE_TOGGLE = Icon.toggle

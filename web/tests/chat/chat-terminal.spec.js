@@ -56,7 +56,7 @@ test('desktop: the terminal opens as a 280 px drawer at the bottom of the chat, 
 
   // A chat's terminal is not a terminal row of its own on the Terminals page.
   await deskPlace(page, 'Terminals')
-  await expect(page.locator('.app-page[data-page="terminals"] .nav-slim[data-state]')).toHaveCount(0)
+  await expect(page.locator('#side [data-list="terminals"] .nav-slim[data-state]')).toHaveCount(0)
   await deskPlace(page, 'Home') // the page the reload below lands on
 
   // After a reload the chat and its terminal come back, at that height,
@@ -131,5 +131,5 @@ test('a machine that cannot run a chat offers a plain terminal there to set it u
   await expect(page.locator('.term-host[data-active="true"]')).toBeVisible()
   expect(hub.sessionCalls.filter(([m, b]) => m === 'POST' && b.host === 'devbox-1')).toHaveLength(1)
   await deskPlace(page, 'Terminals')
-  await expect(page.locator('.app-page[data-page="terminals"] .nav-slim[data-state]')).toHaveCount(1)
+  await expect(page.locator('#side [data-list="terminals"] .nav-slim[data-state]')).toHaveCount(1)
 })

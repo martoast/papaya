@@ -15,7 +15,7 @@
   inset: 0;
   overflow-y: auto;
   z-index: 5;
-  background: var(--color-bg, #0f0f12);
+  background: var(--color-term-bg, #0b0c10);
 }
 .home-head {
   margin-bottom: 28px;

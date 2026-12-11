@@ -167,7 +167,7 @@ test('a terminal in the sidebar keeps its own state', async ({ page }) => {
   })
   await page.goto('/')
   await deskPlace(page, 'Terminals')
-  const row = page.locator('.app-page[data-page="terminals"] .nav-slim', { hasText: 'watcher' })
+  const row = page.locator('#side [data-list="terminals"] .nav-slim', { hasText: 'watcher' })
   await expect(row).toBeVisible()
   await row.click()
   await expect(page.locator('.term-host[data-active="true"]')).toBeVisible()

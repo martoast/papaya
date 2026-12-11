@@ -153,7 +153,7 @@ test('terminals: New terminal opens the terminal dialog; a terminal row renames 
   const hub = await liveHub(page, { threads: threads(), hosts: [{ name: 'devbox-1', fqdn: '', user: 'tester', online: true, known: true }] })
   await page.goto('/')
   await deskPlace(page, 'Terminals')
-  const shelf = page.locator('.app-page[data-page="terminals"]')
+  const shelf = page.locator('#side [data-list="terminals"]')
   await shelf.getByRole('button', { name: 'New terminal' }).click()
   await expect(page.locator('[data-modal="new-session"]')).toBeVisible()
   await page.selectOption('#modal-host', 'devbox-1')
@@ -225,7 +225,7 @@ test('the chat\'s terminal off (capabilities.linkedTerminal absent): no Terminal
   await expect(view.locator('.chat-pane-term')).toBeHidden()
   expect(hub.sessionCalls.filter(([m, b]) => m === 'POST' && b.thread)).toEqual([])
   await deskPlace(page, 'Terminals')
-  await expect(page.locator('.app-page[data-page="terminals"]').getByRole('button', { name: 'New terminal' })).toBeVisible()
+  await expect(page.locator('#side [data-list="terminals"]').getByRole('button', { name: 'New terminal' })).toBeVisible()
 })
 
 test('deleting off on the hub (capabilities.deleteThread absent): no Delete in the menu or the swipe, the Delete key does nothing; Settle stays', async ({ page }) => {

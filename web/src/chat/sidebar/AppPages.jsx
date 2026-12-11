@@ -1,112 +1,121 @@
-// The desktop's pages over the main area (appNav.js; Alex, 2026-12-11): Chats,
-// Terminals and Settings, each with its own address. Home is HomeView. A
-// phone shows the same places as screens of its home (PhoneHome).
-//
-// - Chats: every chat, searchable, with Working and Settled, the same rows
-//   (and row actions) as the sidebar's.
-// - Terminals: the open terminal sessions, New terminal, and the workspaces
-//   that outlived the page (Resume, Resume all).
-// - Settings: "Hey Jarvis", Appearance and the page's other controls.
+// The desktop's places (appNav.js; Alex, 2026-12-11): a slim rail of places,
+// always there (Rail); the sidebar beside it is the list of the place shown
+// (the chats' PageSidebar, or TerminalsList), and the main area shows what is
+// open in it. Pages over the main area: Settings, and Chats or Terminals with
+// nothing open yet (an empty state). Home is HomeView. A phone shows the same
+// places as screens of its home (PhoneHome).
 
 import { useEffect, useState } from 'preact/hooks'
+import { Notice, PLACE_ICON, SIDE_TOGGLE, TerminalRow, useRowActs, useShell, useTick, useUnread, withConductorDot } from './PageSidebar.jsx'
 import { buildNav } from './navModel.js'
-import { ChatRow, Notice, SlimRow, TerminalRow, useConnectionPhase, useRowActs, useShell, useTick, useUnread } from './PageSidebar.jsx'
+import { PresenceIcon } from '../conductor/CallBar.jsx'
 import { settingsItems } from './appNav.js'
 import './appPages.css'
 
 const TITLES = { chats: 'Chats', terminals: 'Terminals', settings: 'Settings' }
 
-/** One of the pages; props: PageSidebar's, plus id, terminals, resumable and menu. */
+/** One of the pages over the main area; props: PageSidebar's, plus id and menu. */
 export function AppPage(props) {
   const { id } = props
+  if (id === 'chats' || id === 'terminals') return <EmptyMain {...props} />
   return (
     <section class="app-page" data-page={id} aria-labelledby={`app-page-${id}`}>
       <header class="app-page-head">
         <h1 id={`app-page-${id}`} class="app-page-title">
           {TITLES[id]}
         </h1>
-        {id === 'chats' && props.onNew ? (
-          <button type="button" class="app-page-btn" onClick={props.onNew}>
-            New chat
-          </button>
-        ) : null}
-        {id === 'terminals' && props.actions?.newTerminal ? (
-          <button type="button" class="app-page-btn" onClick={() => props.actions.newTerminal()}>
-            New terminal
-          </button>
-        ) : null}
       </header>
-      {id === 'chats' ? <ChatsPage {...props} /> : id === 'terminals' ? <TerminalsPage {...props} /> : id === 'settings' ? <SettingsPage {...props} /> : null}
+      {id === 'settings' ? <SettingsPage {...props} /> : null}
     </section>
   )
 }
 
-function ChatsPage({ store, unread = null, onOpen, machineName, connection = null, approval = () => 'here', actions = {} }) {
+/** Chats or Terminals with nothing open: what to do, in the main area. */
+function EmptyMain({ id, onNew, actions = {} }) {
+  const chats = id === 'chats'
+  return (
+    <section class="app-page app-empty" data-page={id}>
+      <p class="app-empty-title">{chats ? 'No chat open' : 'No terminal open'}</p>
+      <p class="app-empty-sub">{chats ? 'Pick one from the list, or start a new one.' : 'Pick one from the list, or open a new one.'}</p>
+      {chats && onNew ? (
+        <button type="button" class="app-page-btn" onClick={onNew}>
+          New chat
+        </button>
+      ) : null}
+      {!chats && actions.newTerminal ? (
+        <button type="button" class="app-page-btn" onClick={() => actions.newTerminal()}>
+          New terminal
+        </button>
+      ) : null}
+    </section>
+  )
+}
+
+/** The rail: the places, one icon and a word each; the Conductor's call and "Hey Jarvis" at the foot. */
+export function Rail({ places, conductor = null, store, unread = null, machineName = () => '', approval = () => 'here', actions = {} }) {
+  // The Conductor's chat has no row: its need marks its place.
   const shell = useShell(store)
   useUnread(unread)
-  useTick(1000)
-  const phase = useConnectionPhase(connection)
-  const [query, setQuery] = useState('')
-  const [settledOpen, setSettledOpen] = useState(false)
-  const { act, notice } = useRowActs(actions)
-  const now = Date.now()
-  const shown = buildNav(shell, {
+  const nav = buildNav(shell, {
     deleting: (t) => !!actions.isDeleting?.(t.id),
     isUnread: (t) => unread?.isUnread(t) ?? false,
     hasNew: (t) => unread?.hasNew(t) ?? false,
     attentionSeen: (t) => unread?.attentionSeen(t) ?? false,
     machineName,
-    query,
-    selected: null,
-    connection: phase,
     approval: approval() || 'here',
-    now,
   })
-  const empty = shell.seq !== null && !shown.rows.length && !shown.working.length && !shown.settled.length
   return (
-    <div class="app-page-body">
-      <label class="app-page-search">
-        <input type="search" placeholder="Search chats" aria-label="Search all chats" value={query} onInput={(e) => setQuery(e.currentTarget.value)} onKeyDown={(e) => e.key === 'Escape' && setQuery('')} />
-      </label>
-      {shell.seq === null ? <p class="app-page-empty">Loading…</p> : null}
-      {empty ? <p class="app-page-empty">{query ? `No chats matching “${query}”.` : 'No chats yet.'}</p> : null}
-      {shown.rows.length ? (
-        <ul class="nav-list app-page-list">
-          {shown.rows.map((r) => (
-            <ChatRow key={r.id} row={r} selected={false} onOpen={onOpen} now={now} act={act} />
-          ))}
-        </ul>
-      ) : null}
-      {shown.working.length ? (
-        <section class="app-page-section" data-section="working">
-          <h2 class="app-page-sub">Working</h2>
-          <ul class="nav-list app-page-list">
-            {shown.working.map((r) => (
-              <ChatRow key={r.id} row={r} selected={false} onOpen={onOpen} now={now} act={act} />
-            ))}
-          </ul>
-        </section>
-      ) : null}
-      {shown.settled.length ? (
-        <section class="app-page-section" data-section="settled">
-          <button type="button" class="app-page-sub app-page-toggle" aria-expanded={settledOpen || query ? 'true' : 'false'} onClick={() => setSettledOpen((o) => !o)}>
-            Settled ({shown.settled.length})
+    <>
+      <ul class="rail-places">
+        {withConductorDot(places.list, nav.conductorNeedsYou).map((p) => (
+          <li key={p.id}>
+            <button type="button" class="rail-place nav-place" data-place={p.id} aria-current={places.current === p.id ? 'page' : undefined} title={p.label} onClick={() => places.go(p)}>
+              <span class="rail-icon">{PLACE_ICON[p.id]}</span>
+              <span class="rail-label">{p.label}</span>
+              {p.dot ? <span class="nav-dot" aria-label="needs attention" /> : null}
+            </button>
+          </li>
+        ))}
+      </ul>
+      {conductor ? (
+        <div class="rail-foot">
+          <button
+            type="button"
+            class="rail-place nav-call"
+            data-active={conductor.active ? 'true' : undefined}
+            title={conductor.active ? 'End the call with the Conductor' : 'Talk to the Conductor'}
+            aria-label={conductor.active ? 'End voice session' : 'Talk to Conductor'}
+            onClick={() => (conductor.active ? conductor.onHangUp?.() : conductor.onCall?.())}
+          >
+            <span class="rail-icon">
+              <PresenceIcon size={16} />
+            </span>
+            <span class="rail-label">{conductor.active ? 'End call' : 'Talk'}</span>
           </button>
-          {settledOpen || query ? (
-            <ul class="nav-list app-page-list">
-              {shown.settled.map((r) => (
-                <SlimRow key={r.id} row={r} selected={false} onOpen={onOpen} act={act} />
-              ))}
-            </ul>
+          {conductor.wake ? (
+            <button
+              type="button"
+              class="rail-place nav-wake"
+              aria-pressed={conductor.wake.on ? 'true' : 'false'}
+              data-state={conductor.wake.state}
+              title={conductor.wake.on ? 'Listening for "Hey Jarvis" on this device. Click to stop.' : 'Say "Hey Jarvis" to wake the Conductor: this device listens for the phrase locally.'}
+              aria-label={conductor.wake.on ? 'Stop listening for Hey Jarvis' : 'Listen for Hey Jarvis'}
+              onClick={() => conductor.wake.toggle()}
+            >
+              <span class="rail-icon">
+                <span class="nav-wake-dot" aria-hidden="true" />
+              </span>
+              <span class="rail-label">{conductor.wake.state === 'loading' ? 'Starting…' : 'Jarvis'}</span>
+            </button>
           ) : null}
-        </section>
+        </div>
       ) : null}
-      <Notice notice={notice} />
-    </div>
+    </>
   )
 }
 
-function TerminalsPage({ terminals, onOpenTerminal, onCloseTerminal, actions = {}, resumable = null, getSelected }) {
+/** The Terminals place's sidebar: the open terminals, New terminal, and the workspaces that outlived the page. */
+export function TerminalsList({ terminals, onOpenTerminal, onCloseTerminal, actions = {}, resumable = null, getSelected, onToggle = null }) {
   useTick(1000) // the terminals' states
   const { tried, notice } = useRowActs(actions)
   const terms = terminals()
@@ -121,7 +130,21 @@ function TerminalsPage({ terminals, onOpenTerminal, onCloseTerminal, actions = {
   }, [terms.length])
   const selected = getSelected?.() ?? ''
   return (
-    <div class="app-page-body">
+    <nav class="nav" aria-label="Terminals" data-list="terminals">
+      <div class="nav-head">
+        {onToggle ? (
+          <button type="button" class="nav-icon nav-toggle" aria-label="Hide the sidebar" title="Hide the sidebar (Ctrl+B)" onClick={onToggle}>
+            {SIDE_TOGGLE}
+          </button>
+        ) : null}
+        <span class="nav-app">Terminals</span>
+        {actions.newTerminal ? (
+          <button type="button" class="nav-icon nav-new" aria-label="New terminal" title="New terminal" onClick={() => actions.newTerminal()}>
+            +
+          </button>
+        ) : null}
+      </div>
+      <div class="nav-scroll">
       {terms.length ? (
         <ul class="nav-list app-page-list">
           {terms.map((t) => (
@@ -129,10 +152,10 @@ function TerminalsPage({ terminals, onOpenTerminal, onCloseTerminal, actions = {
           ))}
         </ul>
       ) : (
-        <p class="app-page-empty">No terminals open.</p>
+        <p class="nav-empty">No terminals open.</p>
       )}
       {detached.length ? (
-        <section class="app-page-section" data-section="detached">
+        <section class="nav-shelf app-page-section" data-section="detached">
           <div class="app-page-sub-row">
             <h2 class="app-page-sub">Still running</h2>
             <button type="button" class="app-page-link" onClick={() => Promise.resolve(resumable?.resumeAll()).then(loadDetached)}>
@@ -153,8 +176,9 @@ function TerminalsPage({ terminals, onOpenTerminal, onCloseTerminal, actions = {
           </ul>
         </section>
       ) : null}
+      </div>
       <Notice notice={notice} />
-    </div>
+    </nav>
   )
 }
 

@@ -51,7 +51,7 @@
   inset: 0;
   overflow-y: auto;
   z-index: 5;
-  background: var(--color-bg, #0f0f12);
+  background: var(--color-term-bg, #0b0c10);
 }
 @media (max-width: 767px) {
   .app-page-host {
@@ -230,4 +230,155 @@
 }
 .app-setting[aria-checked='true'] .app-switch::after {
   transform: translateX(16px);
+}
+
+/* ---- the rail: the places, always there on a desktop (Alex, 2026-12-11) ---- */
+.app-rail {
+  display: none;
+}
+@media (min-width: 768px) {
+  html body[data-nav='side'] {
+    --rail-w: 72px;
+  }
+  html body[data-nav='side'] .app-rail {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 7;
+    display: flex;
+    flex-direction: column;
+    width: var(--rail-w);
+    padding: 10px 0 8px;
+    box-sizing: border-box;
+    border-right: 1px solid var(--nav-hairline);
+    background-color: var(--color-surface-1, #121318);
+    color: var(--nav-text);
+  }
+  html body[data-nav='side'] .side {
+    left: var(--rail-w);
+  }
+  html body[data-nav='side'] #stack,
+  html body[data-nav='side'] #grid {
+    left: calc(var(--rail-w) + var(--side-w));
+  }
+  /* No list for this place (Home, Settings, the Conductor), or the list hidden (Ctrl+B). */
+  html body[data-nav='side'][data-list='off'] .side,
+  html body[data-nav='side'][data-side='closed'] .side {
+    display: none;
+  }
+  html body[data-nav='side'][data-list='off'] #stack,
+  html body[data-nav='side'][data-list='off'] #grid,
+  html body[data-nav='side'][data-side='closed'] #stack,
+  html body[data-nav='side'][data-side='closed'] #grid {
+    left: var(--rail-w);
+  }
+  html body[data-nav='side'][data-list='off'] .side-reopen,
+  html body[data-nav='side'][data-list='off'] .side-edge {
+    display: none;
+  }
+  html body[data-nav='side'][data-side='closed'] .side-reopen {
+    left: calc(var(--rail-w) + 12px);
+  }
+  html body[data-nav='side'][data-side='closed'] .side-edge {
+    left: calc(var(--rail-w) + 8px);
+  }
+}
+.rail-places {
+  flex: 1;
+  margin: 0;
+  padding: 0 6px;
+  list-style: none;
+  overflow-y: auto;
+}
+.rail-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 6px 0;
+  border-top: 1px solid var(--nav-hairline);
+}
+.rail-place {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 100%;
+  min-height: 54px;
+  margin-bottom: 2px;
+  padding: 6px 2px;
+  border: none;
+  border-radius: 10px;
+  background: none;
+  color: var(--nav-muted);
+  font: inherit;
+  cursor: pointer;
+}
+.rail-place:hover,
+.rail-place:focus-visible {
+  background: var(--nav-row-hover);
+  color: var(--nav-text);
+  outline: none;
+}
+.rail-place[aria-current='page'] {
+  background: var(--nav-row-active);
+  color: var(--nav-text);
+}
+.rail-icon {
+  display: grid;
+  place-items: center;
+  height: 20px;
+}
+.rail-icon svg {
+  width: 20px;
+  height: 20px;
+}
+.rail-label {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: 11px;
+  line-height: 1.1;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.rail-place .nav-dot {
+  position: absolute;
+  top: 6px;
+  right: 12px;
+}
+.rail-place.nav-call[data-active='true'] {
+  color: var(--color-accent, #ff9447);
+}
+
+/* Chats or Terminals with nothing open. */
+.app-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 60vh;
+  text-align: center;
+}
+.app-empty-title {
+  margin: 0 0 6px;
+  font-size: 20px;
+  font-weight: 600;
+}
+.app-empty-sub {
+  margin: 0 0 18px;
+  color: var(--nav-muted);
+}
+.app-empty .app-page-btn {
+  margin-left: 0;
+}
+
+/* Under a see-through Home or page (a theme's scene), nothing of the old
+   page's own shows through: its empty state and resumable list. */
+body[data-home='on'] #empty-state,
+body[data-page='chats'] #empty-state,
+body[data-page='terminals'] #empty-state,
+body[data-page='settings'] #empty-state {
+  visibility: hidden;
 }

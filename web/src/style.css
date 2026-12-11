@@ -550,7 +550,10 @@ html[data-chat='on'][data-backdrop='on'] body[data-nav='side'][data-view='home']
    the theme's own strength, no blur), so a chat shows the theme exactly as a
    terminal does (the owner). */
 html[data-chat='on'][data-backdrop='on'] .chat-host,
-html[data-chat='on'][data-backdrop='on'] .side {
+html[data-chat='on'][data-backdrop='on'] .side,
+html[data-chat='on'][data-backdrop='on'] .app-rail,
+html[data-chat='on'][data-backdrop='on'] .home-host,
+html[data-chat='on'][data-backdrop='on'] .app-page-host {
   background-color: color-mix(in srgb, var(--color-term-bg) var(--papaya-term-pct, 82%), transparent);
 }
 /* What sits inside a chat page paints nothing of its own over the scene. */
@@ -577,7 +580,10 @@ html[data-chat='on'][data-backdrop='on'] .ph-li:not([data-open]):not([data-swipi
 }
 @media (prefers-reduced-transparency: reduce) {
   html[data-chat='on'][data-backdrop='on'] .chat-host,
-  html[data-chat='on'][data-backdrop='on'] .side {
+  html[data-chat='on'][data-backdrop='on'] .side,
+  html[data-chat='on'][data-backdrop='on'] .app-rail,
+  html[data-chat='on'][data-backdrop='on'] .home-host,
+  html[data-chat='on'][data-backdrop='on'] .app-page-host {
     background-color: var(--color-term-bg);
   }
 }

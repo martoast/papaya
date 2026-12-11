@@ -144,8 +144,8 @@ test.describe('phone', () => {
     await page.screenshot({ path: `${DIR}/terminals-390.png` })
     await phonePlace(page, 'Settings')
     // "Hey Jarvis" first (the Conductor's switch), then the page's settings;
-    // Machines and Team are places of their own, in the Menu (appNav.js).
-    await expect(page.locator('.ph-setting')).toContainText(['Hey Jarvis', 'Appearance'])
+    // Machines, Accounts and Team are in Settings (Alex).
+    await expect(page.locator('.ph-setting')).toContainText(['Hey Jarvis', 'Machines', 'Team', 'Appearance'])
     await page.screenshot({ path: `${DIR}/settings-390.png` })
     // The tab is not kept: a reload opens on the landing screen again (Home;
     // Chats under this harness's hook), never where it was left.

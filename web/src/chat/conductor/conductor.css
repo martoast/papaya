@@ -9,7 +9,7 @@
   flex-direction: column;
   gap: 0.35rem;
   padding: 0.45rem 0.75rem;
-  background: color-mix(in srgb, var(--color-bg, #0d1017) 92%, #182032);
+  background: color-mix(in srgb, var(--color-term-bg, #0d1017) 92%, #182032);
   border-bottom: 1px solid color-mix(in srgb, var(--color-text-hi, #f2f2f7) 10%, transparent);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);

@@ -23,12 +23,12 @@ import { agentChoices } from './sidebar/newThread.js'
 import { lastMachine, machineChoices } from './sidebar/newThread.js'
 import { tabIdFor, sessionFor, recallChatTabs, rememberChatTabs, recentThreads, recallSelected, rememberSelected, rememberThreadMachine, machineNameOf } from './liveState.js'
 import { PageSidebar } from './sidebar/PageSidebar.jsx'
-import { AppPage } from './sidebar/AppPages.jsx'
+import { AppPage, Rail, TerminalsList } from './sidebar/AppPages.jsx'
 import { pageOfPath, pathOfPage, places as placesFor } from './sidebar/appNav.js'
 import { createFrame } from './frame.js'
 import { isDeleting } from './sidebar/navModel.js'
 import { hasMachineKey } from './machineName.js'
-import { ensureConductor, findConductor } from './conductor/conductor.js'
+import { ensureConductor, findConductor, isConductor } from './conductor/conductor.js'
 import { createVoiceClient } from './conductor/voiceClient.js'
 import { CallBar } from './conductor/CallBar.jsx'
 import { chime, createWakeListener } from './conductor/wakeListener.js'
@@ -65,6 +65,7 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
   const voice = createVoiceClient({ socket })
   const frame = surface ? createFrame({ surface, storage }) : null
   const side = frame?.side ?? null
+  const railHost = frame?.rail ?? null
   const nav = !!side
   const menu = headerMenu
   // Home's state (renderHome below), declared before anything can read it.
@@ -76,7 +77,8 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
   // back to it (a phone's test may open on one of its screens:
   // window.__papayaPhoneTab, the browser tests' hook).
   const phoneAtStart = globalThis.matchMedia?.('(max-width: 767px)')?.matches === true
-  const phoneStart = phoneAtStart ? globalThis.__papayaPhoneTab : ''
+  // (The hook names the place a test opens on, phone or desktop.)
+  const phoneStart = globalThis.__papayaPhoneTab || ''
   let current = ['chats', 'terminals', 'settings', 'home'].includes(phoneStart) ? phoneStart : pageOfPath(globalThis.location?.pathname) || 'home'
   // One state for both layouts (Sol): the page (current) and whether it is in
   // front (pageFront) or a chat or terminal is. A desktop shows the page over
@@ -390,6 +392,9 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
     }
     if (activate && nav && !behind) {
       rememberSelected(thread.id, storage)
+      // A desktop's place follows what opens: the Conductor's chat is its
+      // own place; any other chat is in Chats (its list beside it).
+      if (!phone?.matches) current = isConductor(thread) ? 'conductor' : 'chats'
       hidePages()
       setView('main')
       renderSide()
@@ -404,6 +409,7 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
   function openTerminal(id) {
     homeHold = false
     tabs.activate(id)
+    if (!phone?.matches) current = 'terminals'
     hidePages()
     setView('main')
     renderSide()
@@ -490,6 +496,17 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
   /** A page to the front: a desktop's main area, a phone's home screen. */
   function showPage(id) {
     if (!nav) return
+    // A desktop's Chats or Terminals shows what is open in it (the list
+    // beside it), else an empty page.
+    if (!phone?.matches && (id === 'chats' || id === 'terminals')) {
+      const open = lastOpen(id)
+      if (open) {
+        homeHold = false // the person chose it
+        if (id === 'chats') openThread(open, { focus: false })
+        else openTerminal(open)
+        return
+      }
+    }
     current = id
     pageFront = true
     setPath(id)
@@ -498,11 +515,27 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
     if (!phone?.matches) setView('main')
     renderSide()
   }
+  /** What is open in Chats (a thread) or Terminals (a terminal's id), the latest first; null when nothing. */
+  function lastOpen(id) {
+    const a = tabs.active
+    if (id === 'terminals') {
+      if (a && !a.kind) return a.id
+      return tabs.all().find((t) => !t.kind)?.id ?? null
+    }
+    const chatIds = [a?.kind === 'chat' ? a.session.threadId : '', ...recentChats.map((x) => tabs.get(x)?.session?.threadId)].filter(Boolean)
+    for (const tid of chatIds) {
+      const t = threadById(tid)
+      if (t && !isConductor(t) && !deleting(t)) return t
+    }
+    return null
+  }
   /** A chat or a terminal to the front: no page over it. */
   function hidePages() {
     pageFront = false
     applySurface()
-    setPath('')
+    // A desktop's address is the place (/chats, /terminals; the Conductor
+    // '/'); a phone's is its home screen's root.
+    setPath(!phone?.matches && (current === 'chats' || current === 'terminals') ? current : '')
   }
   /** A place chosen (appNav.js): a page, the Conductor's chat, or a panel. */
   function go(place) {
@@ -513,13 +546,7 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
   /** The place shown now, for the sidebar's mark. */
   function placeShown() {
     if (phone?.matches) return document.body.dataset.view === 'home' ? current : ''
-    if (homeOn) return 'home'
-    if (deskPage) return deskPage
-    const a = tabs.active
-    if (a && !a.kind) return 'terminals'
-    const conductor = findConductor(page.store.selectShell().threads)
-    if (a?.kind === 'chat' && conductor && a.session.threadId === conductor.id) return 'conductor'
-    return ''
+    return current
   }
 
   // The page hidden, or switched between phone and desktop: Home is out of
@@ -707,7 +734,15 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
       )
       return
     }
-    render(h(phone ? phoneHomeComp : PageSidebar, props), side)
+    // A desktop: the rail always; beside it the list of the place (Chats,
+    // Terminals), else none.
+    const list = !phone && (current === 'chats' || current === 'terminals') ? current : ''
+    if (document.body.dataset.list !== (list ? 'on' : 'off')) {
+      document.body.dataset.list = list ? 'on' : 'off'
+      globalThis.dispatchEvent?.(new Event('resize')) // the terminals refit to the new main width
+    }
+    if (railHost) render(phone ? null : h(Rail, props), railHost)
+    render(h(phone ? phoneHomeComp : list === 'terminals' ? TerminalsList : PageSidebar, props), side)
     if (deskPage) renderPage()
   }
   function sideProps() {
@@ -788,7 +823,8 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
       // it is (the page lands on Home; on a phone, its home). Not once the
       // person has opened something themselves: that stays in front.
       const t = wasSelected && threadById(wasSelected)
-      if (homeHold && t && !deleting(t)) openThread(t, { focus: false, behind: true })
+      // A desktop opening on Chats shows that chat (its list beside it).
+      if (homeHold && t && !deleting(t)) openThread(t, { focus: false, behind: !!phone?.matches || current !== 'chats' || isConductor(t) })
       return
     }
     for (const e of remembered) {
