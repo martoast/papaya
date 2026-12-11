@@ -550,7 +550,10 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case errors.Is(err, threads.ErrForbidden):
-		writeError(w, http.StatusForbidden, "forbidden")
+		// The manager's reason is the caller's own (a machine not verified
+		// yet, a confirmation expired, access changed): said, not hidden.
+		log.Printf("chat: refused a new thread on %s: %v", canon, err)
+		writeError(w, http.StatusForbidden, strings.TrimPrefix(err.Error(), threads.ErrForbidden.Error()+": "))
 		return
 	case errors.Is(err, threads.ErrInvalid):
 		writeError(w, http.StatusBadRequest, err.Error())

@@ -728,8 +728,12 @@ func (c *Chat) CommitGate(ctx context.Context) (release func(), ok bool) {
 		return nil, false
 	}
 	if readSideHeld(ctx) {
-		// The latch cannot change while the read side is held.
-		if c.approvalsHeld() || c.ctx.Err() != nil {
+		// The latch cannot change while the read side is held. The same
+		// rule as every other commit (commitAllowedLocked): a machine not yet
+		// verified holds the work on itself, not a new chat on another,
+		// verified machine (Alex, 2026-12-11: one offline laptop refused every
+		// new chat on every machine).
+		if c.ctx.Err() != nil || !c.commitAllowedLocked(ctx) {
 			return nil, false
 		}
 		return func() {}, true
