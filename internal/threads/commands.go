@@ -1108,7 +1108,10 @@ func applyGoal(cur agent.GoalJSON, e agent.GoalEdit, caller agent.Caller, now in
 		return cur, "a summary is written once, as you mark the goal met with the revision you checked (state met, rev)"
 	}
 	if e.Clear {
-		return agent.ClearedGoal(cur.LastRev()), ""
+		if old == nil {
+			return cur, "" // nothing to clear: nothing changes (Sol)
+		}
+		return agent.ClearedGoalAt(cur.LastRev(), now), ""
 	}
 	if e.Text == nil && old == nil {
 		return cur, "this chat has no goal to change; give its words to set one"

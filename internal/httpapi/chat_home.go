@@ -221,7 +221,7 @@ func (s *Server) homeFor(ctx context.Context, login string) (HomeView, map[strin
 				if g != nil && g.State == agent.GoalMet && g.MetAt >= l.At {
 					continue
 				}
-				if g == nil && clearedAfter(lines, l.ChatID, l.At) {
+				if g == nil && t.Goal.ClearedAt() >= l.At {
 					continue
 				}
 				st := HomeStuck{ChatID: l.ChatID, Name: peers.ThreadName(t), What: l.Text, At: l.At}
@@ -500,15 +500,4 @@ func (s *Server) getHomeDone(w http.ResponseWriter, r *http.Request) {
 	h.Set("Content-Type", "application/json")
 	h.Set("Cache-Control", "private, no-store")
 	_, _ = gw.Write(body)
-}
-
-// clearedAfter reports whether the Conductor cleared chat's goal at or after
-// at (lines: its activity, any order).
-func clearedAfter(lines []store.ConductorActivity, chat string, at int64) bool {
-	for _, l := range lines {
-		if l.Kind == activityActed && l.ChatID == chat && l.At >= at && strings.HasPrefix(l.Text, goalClearedPrefix) {
-			return true
-		}
-	}
-	return false
 }

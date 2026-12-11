@@ -1150,6 +1150,27 @@ func ClearedGoal(rev int64) GoalJSON {
 	return GoalJSON(`{"text":"","state":"","setAt":0,"rev":` + strconv.FormatInt(rev, 10) + `,"since":0}`)
 }
 
+// ClearedGoalAt is ClearedGoal with when a goal there was cleared: Home
+// reads it as the resolution of a notice about the chat before then.
+func ClearedGoalAt(rev, at int64) GoalJSON {
+	if rev == 0 {
+		return ""
+	}
+	return GoalJSON(`{"text":"","state":"","setAt":0,"rev":` + strconv.FormatInt(rev, 10) + `,"since":0,"clearedAt":` + strconv.FormatInt(at, 10) + `}`)
+}
+
+// ClearedAt is when the chat's goal was last cleared (0: never, or a goal is set).
+func (j GoalJSON) ClearedAt() int64 {
+	var g struct {
+		Text      string `json:"text"`
+		ClearedAt int64  `json:"clearedAt"`
+	}
+	if j == "" || json.Unmarshal([]byte(j), &g) != nil || g.Text != "" {
+		return 0
+	}
+	return g.ClearedAt
+}
+
 func (j GoalJSON) MarshalJSON() ([]byte, error) {
 	if j.Decode() == nil {
 		return []byte("null"), nil // none, or a cleared goal's revision

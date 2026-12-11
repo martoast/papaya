@@ -79,7 +79,6 @@ func TestHomePage(t *testing.T) {
 	bt, _ := f.mem.GetThread(context.Background(), builder.ID)
 	text, isErr = f.mcp(cond, "set_goal", map[string]any{"name": "builder", "clear": true, "rev": bt.Goal.Decode().Rev})
 	require.False(t, isErr, text)
-	httpapi.RecordActivity(f.chat, root, httpapi.Activity{Kind: "acted", ChatID: builder.ID, ChatName: "builder", Text: "cleared the goal of builder"})
 	require.Empty(t, f.homePage(rootPhone, "").Stuck, "a notice the Conductor resolved is not stuck")
 	// A chat with no goal, a notice, then a routine action (a send): still
 	// stuck; only a resolution of the notice clears it (Sol).
@@ -91,6 +90,14 @@ func TestHomePage(t *testing.T) {
 		still = still || st.ChatID == idle.ID
 	}
 	require.True(t, still, "a routine send resolves nothing")
+	// A clear of a goal it never had changes nothing: still stuck (Sol).
+	text, isErr = f.mcp(cond, "set_goal", map[string]any{"name": "idler", "clear": true})
+	require.False(t, isErr, text)
+	still = false
+	for _, st := range f.homePage(rootPhone, "").Stuck {
+		still = still || st.ChatID == idle.ID
+	}
+	require.True(t, still, "a no-op clear resolves nothing")
 	// The rest of this test reads the page as it was.
 	text, isErr = f.mcp(cond, "set_goal", map[string]any{"name": "builder", "goal": "all tests green", "done": "go test ./... passes"})
 	require.False(t, isErr, text)

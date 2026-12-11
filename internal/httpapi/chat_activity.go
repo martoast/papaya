@@ -169,7 +169,7 @@ func conductorActivity(name string, raw json.RawMessage, result string) (Activit
 	case name == "set_goal":
 		n := bareName(a.Name)
 		if strings.TrimSpace(a.Goal) == "" {
-			return Activity{Kind: activityActed, ChatName: n, Text: goalClearedPrefix + n}, true
+			return Activity{Kind: activityActed, ChatName: n, Text: "cleared the goal of " + n}, true
 		}
 		return Activity{Kind: activityActed, ChatName: n, Text: fmt.Sprintf("set %s's goal: %s", n, clip(a.Goal))}, true
 	case name == "notify_person":
@@ -273,7 +273,3 @@ func (s *Server) getConductorActivity(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"entries": out, "more": len(rows) == limit})
 }
-
-// goalClearedPrefix begins the activity line of a goal the Conductor cleared:
-// Home reads it as the resolution of an earlier notice on that chat.
-const goalClearedPrefix = "cleared the goal of "
