@@ -325,8 +325,10 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
   }
 
   /** Opens the thread's chat (one at a time with the page's sidebar), or brings it forward. */
-  function openThread(thread, { focus = true, machineName = '', activate = true } = {}) {
-    if (focus && activate) homeHold = false // the person opened it
+  // behind: brought to the front of the stack but under Home (the page's
+  // restore): the visible surface (Home, the phone's home) does not change.
+  function openThread(thread, { focus = true, machineName = '', activate = true, behind = false } = {}) {
+    if (focus && activate && !behind) homeHold = false // the person opened it
     threadCache.paint(page.store, thread.id)
     watchForCache(thread.id)
     if (machineName) rememberThreadMachine(thread.id, machineName, storage)
@@ -347,13 +349,16 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
       for (const id of recentChats.slice(KEEP_CHAT_PAGES)) tabs.close(id)
       recentChats = recentChats.slice(0, KEEP_CHAT_PAGES)
     }
-    if (activate && nav) {
+    if (activate && nav && !behind) {
       rememberSelected(thread.id, storage)
       showHome(false)
       setView('main')
       renderSide()
+    } else if (behind) {
+      syncForeground() // under Home: not the chat in front
+      renderSide()
     }
-    if (focus && activate) requestAnimationFrame(() => tab?.focus())
+    if (focus && activate && !behind) requestAnimationFrame(() => tab?.focus())
     return tab
   }
 
@@ -638,10 +643,11 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
     restored = true
     offShell()
     if (nav) {
-      // The chat that was shown opens behind Home: the page lands on Home.
+      // The chat that was shown is loaded behind Home, the surface left as
+      // it is (the page lands on Home; on a phone, its home). Not once the
+      // person has opened something themselves: that stays in front.
       const t = wasSelected && threadById(wasSelected)
-      if (t && !deleting(t)) openThread(t, { focus: false })
-      showHome(true)
+      if (homeHold && t && !deleting(t)) openThread(t, { focus: false, behind: true })
       return
     }
     for (const e of remembered) {

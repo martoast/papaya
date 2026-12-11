@@ -36,6 +36,7 @@ export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.nam
   // opens on Chats unless it asks otherwise (phoneTab: null for the real
   // landing).
   if (phoneTab) await page.addInitScript((t) => { window.__papayaPhoneTab = t }, phoneTab)
+  hub.shellDelay = 0
   hub.homeLoads = 0
   hub.silentSends = new Set() // thread ids whose message.send is never acked
   hub.silenced = new Set() // the client ids of those sends
@@ -308,6 +309,8 @@ export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.nam
       const cmd = JSON.parse(String(data))
       if (cmd.type === 'shell.subscribe') {
         ws.shell = true
+        // A test can hold the shell's first answer (a slow hub, a cold start).
+        if (hub.shellDelay) await new Promise((r) => setTimeout(r, hub.shellDelay))
         ws.send(JSON.stringify({ type: 'shell.snapshot', seq: hub.shellSeq, threads: hub.threads, machines }))
         return
       }
