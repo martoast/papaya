@@ -7,12 +7,17 @@ import { test, expect } from '@playwright/test'
 const open = (page, q) => page.goto(`/?chat-fixture=${q}${q.includes('realtime') ? '' : '&chat-realtime=0'}`)
 const finished = (page) => expect.poll(() => page.evaluate(() => window.papayaChatMock?.finished)).toBe(true)
 
-// The first row whose top is below the scroll container's top edge.
+// The reading line as the scroller keeps it (scroll.js captureAnchor): the
+// first row whose bottom is below the scroll container's top edge, even if
+// its top is cut off. Measuring the next row instead made #23 flaky: when the
+// top row is a user message cut off at the edge, it is 4 px shorter at the
+// narrow width, so the row below it moves by those 4 px while the reading
+// line itself holds exactly.
 const anchor = (page) =>
   page.evaluate(() => {
     const el = document.querySelector('.chat-scroll')
     const edge = el.getBoundingClientRect().top
-    const row = [...el.querySelectorAll('[data-row-key]')].find((r) => r.getBoundingClientRect().top >= edge + 8)
+    const row = [...el.querySelectorAll('[data-row-key]')].find((r) => r.getBoundingClientRect().bottom > edge)
     return { key: row.dataset.rowKey, top: Math.round(row.getBoundingClientRect().top - edge) }
   })
 const offsetOf = (page, key) =>
@@ -141,8 +146,10 @@ test('#23: a resize keeps the reading line', async ({ page }) => {
   await page.waitForTimeout(250)
   const before = await anchor(page)
   await page.setViewportSize({ width: 620, height: 800 })
-  await page.waitForTimeout(300)
-  expect(Math.abs((await offsetOf(page, before.key)) - before.top)).toBeLessThan(3)
+  // The reflow at the new width and its anchor correction happen over the
+  // next rendering steps (as for loaded history above): poll until it
+  // settles. A broken anchor never settles; a slow browser takes longer.
+  await expect.poll(async () => Math.abs((await offsetOf(page, before.key)) - before.top), { timeout: 2000 }).toBeLessThan(3)
 })
 
 test('#4, #5: a re-created view replays no fade and animates nothing in its first frames', async ({ page }) => {
