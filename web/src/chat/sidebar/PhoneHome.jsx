@@ -27,7 +27,6 @@ import { setHomeFront } from '../foreground.js'
 import { openThemeSheetLazy } from '../lazyFallback.jsx'
 
 const LONG_PRESS_MS = 500
-const TAB_KEY = 'papaya.phone.tab'
 
 const svg = (size, children, extra = {}) => (
   <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" {...extra}>
@@ -355,16 +354,10 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
     if (t?.attention) unread?.seeAttention(t)
   }, [shell, selected])
 
-  const [tab, setTabState] = useState(() => readTab(storage))
+  const [tab, setTabState] = useState(readTab)
   const setTab = (t) => {
-    // Leaving the Chats tab (where Home sits) leaves Home's front at once.
     if (t !== 'home') setHomeFront(null) // leaving Home leaves its front at once
     setTabState(t)
-    try {
-      storage?.setItem(TAB_KEY, t)
-    } catch {
-      // per page only
-    }
   }
   const [searching, setSearching] = useState(false)
   const [query, setQuery] = useState('')
