@@ -10,6 +10,8 @@
 // owner: no Working shelf); settled ones in "Settled" at the bottom. Read and
 // working rows recede (17.3). Pure, tested in Node.
 
+import { isConductor } from '../conductor/conductor.js'
+
 // The status a row shows in place of its time (17.3), by our statuses.
 const WORDS = {
   connecting: 'Connecting',
@@ -212,7 +214,12 @@ export function buildNav(shell, { deleting = () => false, isUnread = () => false
     }
   }
   const newest = (a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? -1 : 1)
-  const all = threads.map(toRow).filter((r) => matches(r, q))
+  // The Conductor is a place of its own (appNav.js; Alex, 2026-12-11): its
+  // chat is not a row; whether it needs the person marks the place.
+  const conductorIds = new Set(threads.filter((t) => isConductor(t)).map((t) => t.id))
+  const rowsAll = threads.map(toRow)
+  const all = rowsAll.filter((r) => !conductorIds.has(r.id) && matches(r, q))
+  const conductorNeedsYou = rowsAll.some((r) => conductorIds.has(r.id) && r.needsYou)
   return {
     // Alex, 2026-12-06 (T3 Code's sidebar): working chats go in a Working
     // shelf, so the list shows who is NOT working. The open chat stays in
@@ -222,7 +229,8 @@ export function buildNav(shell, { deleting = () => false, isUnread = () => false
     rows: all.filter((r) => !r.settled && !inWorking(r, selected)).sort(newest),
     working: all.filter((r) => !r.settled && inWorking(r, selected)).sort(newest),
     settled: all.filter((r) => r.settled).sort(newest),
-    needsYou: all.filter((r) => r.needsYou).length,
+    needsYou: all.filter((r) => r.needsYou).length + (conductorNeedsYou ? 1 : 0),
+    conductorNeedsYou,
   }
 }
 

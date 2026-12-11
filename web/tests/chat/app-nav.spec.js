@@ -141,3 +141,16 @@ test.describe('phone', () => {
     await expect(page.locator('.chat-host[data-active="true"] .chat-title, .chat-host[data-active="true"]').first()).toBeVisible()
   })
 })
+
+test.describe('desktop, the Conductor', () => {
+  test.use({ viewport: { width: 1280, height: 820 } })
+
+  test("the Conductor's chat is not in the chat lists; it is the Conductor place", async ({ page }) => {
+    await start(page)
+    await expect(page.locator('#side .nav-card', { hasText: 'Alpha' })).toBeVisible()
+    await expect(page.locator('#side .nav-card', { hasText: 'Conductor' })).toHaveCount(0)
+    await place(page, 'Chats').click()
+    await expect(page.locator('.app-page[data-page="chats"]').getByText('Beta')).toBeVisible()
+    await expect(page.locator('.app-page[data-page="chats"] .nav-card', { hasText: 'Conductor' })).toHaveCount(0)
+  })
+})

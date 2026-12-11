@@ -26,7 +26,7 @@ import { WaitingShelf } from '../waiting/WaitingView.jsx'
 import { HomeView } from '../home/HomeView.jsx'
 import { setHomeFront } from '../foreground.js'
 import { openThemeSheetLazy } from '../lazyFallback.jsx'
-import { PLACE_ICON } from './PageSidebar.jsx'
+import { PLACE_ICON, withConductorDot } from './PageSidebar.jsx'
 import { phoneBar, settingsItems } from './appNav.js'
 
 const LONG_PRESS_MS = 500
@@ -717,7 +717,7 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
               </button>
             </div>
             <ul class="ph-drawer-list">
-              {places.list.map((p) => (
+              {withConductorDot(places.list, nav.conductorNeedsYou).map((p) => (
                 <li key={p.id}>
                   <button type="button" class="ph-drawer-item" data-place={p.id} aria-current={tab === p.id ? 'page' : undefined} onClick={() => choose(p)}>
                     <span class="ph-drawer-icon">{PLACE_ICON[p.id]}</span>
@@ -735,7 +735,7 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
         <nav class="ph-tabbar" aria-label="Sections">
           {places
             ? [
-                ...phoneBar(places.list),
+                ...phoneBar(withConductorDot(places.list, nav.conductorNeedsYou)),
                 { id: 'menu', label: 'Menu', kind: 'menu' },
               ].map((p) => (
                 <button
@@ -749,6 +749,7 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
                   onClick={() => (p.kind === 'menu' ? (setOpenRow(null), setDrawer((d) => !d)) : choose(p))}
                 >
                   {Icon[p.id](p.kind === 'menu' ? drawer : tab === p.id)}
+                  {p.dot ? <span class="ph-tab-dot" aria-label="needs you" /> : null}
                 </button>
               ))
             : [

@@ -163,6 +163,9 @@ export function Notice({ notice }) {
   )
 }
 
+/** The places, the Conductor's marked when its chat needs the person (it has no row). */
+export const withConductorDot = (list, on) => (on ? list.map((p) => (p.id === 'conductor' ? { ...p, dot: true } : p)) : list)
+
 /** The app's places (appNav.js) at the top of the sidebar. */
 export function Places({ list, current, onGo }) {
   return (
@@ -464,7 +467,7 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
         ) : null}
         <span class="nav-app">Papaya</span>
       </div>
-      {places ? <Places list={places.list} current={places.current} onGo={places.go} /> : null}
+      {places ? <Places list={withConductorDot(places.list, nav.conductorNeedsYou)} current={places.current} onGo={places.go} /> : null}
       <div class="nav-search-row">
         <label class="nav-search">
           {Icon.search}

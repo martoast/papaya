@@ -218,7 +218,7 @@ test('timeline renders voice origin pill on user messages and voice_call divider
   ])
 
   await page.goto('/')
-  await page.locator('.nav-card', { hasText: 'Conductor' }).first().click()
+  await page.locator('#side .nav-places').getByRole('button', { name: 'Conductor', exact: true }).click()
   await expect(page.locator('.chat-voice-pill')).toContainText('Voice')
   await expect(page.locator('.chat-voice-call')).toContainText('Voice call · 3m 12s')
   await expect(page.locator('.chat-handoff[data-rotation="true"]')).toContainText('Fresh context')

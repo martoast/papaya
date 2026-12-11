@@ -222,3 +222,16 @@ test('a chat with only background work running goes in the Working shelf too', (
   // The open chat stays in the list, as for any working chat.
   assert.deepEqual(buildNav(shell, { now: NOW, selected: 'bg' }).working, [])
 })
+
+test("the Conductor's chat is not a row; its need marks the place and still counts", async () => {
+  const { buildNav } = await import('./navModel.js')
+  const shell = { seq: 1, machines: [], threads: [
+    { id: 'c', name: 'Conductor', conductor: true, status: 'waiting', pendingKind: 'approval', updatedAt: 3 },
+    { id: 'a', name: 'Alpha', status: 'idle', updatedAt: 2 },
+  ] }
+  const nav = buildNav(shell, { now: 10 })
+  assert.deepEqual([...nav.rows, ...nav.working, ...nav.settled].map((r) => r.id), ['a'])
+  assert.equal(nav.conductorNeedsYou, true)
+  assert.equal(nav.needsYou, 1)
+  assert.deepEqual(buildNav(shell, { query: 'conductor', now: 10 }).rows, [], 'not found by search either')
+})

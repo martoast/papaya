@@ -809,3 +809,16 @@
 .ph-drawer-item .ph-attention {
   margin-left: auto;
 }
+/* The Conductor needs the person (its chat has no row): a dot on its tab. */
+.ph-tab {
+  position: relative;
+}
+.ph-tab-dot {
+  position: absolute;
+  top: 8px;
+  right: 16px;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--color-state-warn, #d29922);
+}
