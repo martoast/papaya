@@ -66,6 +66,10 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
   const nav = !!side
   const menu = headerMenu
   // Home's state (renderHome below), declared before anything can read it.
+  // homeHold: the page is opening on Home; until the person opens something
+  // (a chat, a terminal, New chat), a chat coming to the front by itself
+  // (the one restored behind Home) does not hide it.
+  let homeHold = true
   let homeOn = nav
   let homeHost = null
   const kit = homeKit(socket)
@@ -250,7 +254,9 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
       attachPending(new ChatTab(session, { ...callbacks, socket, openThread: openById, navOutside: nav, onFront: () => {
         // A chat page coming to the front (opened by any path: a row, New
         // chat, a link) hides Home.
-        if (tabs.get(session.id)?.active) showHome(false)
+        // Not while the page is still opening on Home (homeHold): the chat
+        // restored behind Home comes to the front a moment later on its own.
+        if (tabs.get(session.id)?.active && !homeHold) showHome(false)
         syncForeground()
       }, onHome: nav ? () => setView('home') : null, menu: nav ? menu : null, terminals, conductorCall })),
   )
@@ -320,6 +326,7 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
 
   /** Opens the thread's chat (one at a time with the page's sidebar), or brings it forward. */
   function openThread(thread, { focus = true, machineName = '', activate = true } = {}) {
+    if (focus && activate) homeHold = false // the person opened it
     threadCache.paint(page.store, thread.id)
     watchForCache(thread.id)
     if (machineName) rememberThreadMachine(thread.id, machineName, storage)
@@ -351,6 +358,7 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
   }
 
   function openTerminal(id) {
+    homeHold = false
     tabs.activate(id)
     showHome(false)
     setView('main')
@@ -664,6 +672,7 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
    * Resolves with the thread, or null.
    */
   async function newThread() {
+    homeHold = false
     const [hosts, accounts] = await Promise.all([fetchHosts().catch(() => null), fetchAccounts(), shellReady()])
     const choices = machineChoices(page.store.selectShell().machines ?? [], hosts, lastMachine(storage))
     const usable = choices.filter((c) => !c.reason)
