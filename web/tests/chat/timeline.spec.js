@@ -92,23 +92,18 @@ test('a 2,000-row thread opens at the end and scrolls smoothly', async ({ page }
   // Opens following: at the end.
   await expect.poll(() => scroller.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2)
 
-  // Scroll up in wheel steps, measuring frame gaps: up to 400 steps of
-  // 600 px (240,000 px through the long thread) or 10 s, whichever comes
-  // first. The smoothness measured is the same; scrolling all the way to the
-  // top (rows above laying out at their real size as it goes) could take
-  // most of the test's budget on a slow machine.
+  // Scroll to the top in wheel steps, measuring frame gaps.
   const frames = await page.evaluate(async () => {
     const el = document.querySelector('.chat-scroll')
     const gaps = []
-    const start = performance.now()
-    let last = start
+    let last = performance.now()
     let steps = 0
     await new Promise((resolve) => {
       const step = (now) => {
         gaps.push(now - last)
         last = now
         el.scrollTop = Math.max(0, el.scrollTop - 600)
-        if (el.scrollTop > 0 && ++steps < 400 && now - start < 10_000) requestAnimationFrame(step)
+        if (el.scrollTop > 0 && ++steps < 2000) requestAnimationFrame(step)
         else resolve()
       }
       requestAnimationFrame(step)
