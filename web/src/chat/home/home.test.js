@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { cleanHome, cleanDoneDetail, doneFacts, tookWords, factsLine, greeting, heldThreads, liveRequests, visibleNeeds, movingWords, createHomeApi, NEEDS_SHOWN, pruneHome } from './home.js'
+import { splitOldAsks, OLD_ASK_MS, cleanHome, factsLine, greeting, heldThreads, liveRequests, visibleNeeds, movingWords, createHomeApi, NEEDS_SHOWN, pruneHome, cleanDoneDetail, doneFacts, tookWords } from './home.js'
 
 test('greeting follows the local hour', () => {
   const at = (h) => new Date(2026, 11, 10, h, 0)
@@ -99,6 +99,18 @@ test('pruneHome drops every row about a chat the shell no longer lists', () => {
   assert.equal(p.conductorId, 'c')
   assert.equal(pruneHome(h, () => true), h, 'unchanged: the same object')
   assert.equal(pruneHome(h, (id) => id !== 'c').conductorId, '')
+})
+
+test('old plain-text asks are folded apart; nothing else is', () => {
+  const now = 10 * OLD_ASK_MS
+  const needs = [
+    { id: 'asked:a', kind: 'asked', at: now - OLD_ASK_MS - 1 },
+    { id: 'asked:b', kind: 'asked', at: now - 1000 },
+    { id: 'decision:1', kind: 'decision', at: now - 5 * OLD_ASK_MS },
+  ]
+  const { recent, older } = splitOldAsks(needs, now)
+  assert.deepEqual(older.map((x) => x.id), ['asked:a'])
+  assert.deepEqual(recent.map((x) => x.id), ['asked:b', 'decision:1'], 'an old decision is never folded')
 })
 
 test('a finished goal\'s facts in words', () => {

@@ -223,7 +223,7 @@ const ICON = (
  * waits, and the sheet it opens. variant: 'nav' (desktop sidebar) or 'phone'.
  * @param {{onOpen: (threadId: string) => void, variant?: 'nav'|'phone', api?: object, win?: Window, startOpen?: boolean}} p
  */
-export function WaitingShelf({ onOpen, variant = 'nav', api = defaultApi, win = globalThis, startOpen = false }) {
+export function WaitingShelf({ onOpen, variant = 'nav', api = defaultApi, win = globalThis, startOpen = false, onShowAll = null }) {
   const w = useWaiting(api, win)
   const [open, setOpen] = useState(startOpen)
   const opener = useRef(null)
@@ -242,7 +242,9 @@ export function WaitingShelf({ onOpen, variant = 'nav', api = defaultApi, win = 
   return (
     <>
       {count > 0 ? (
-        <button type="button" ref={opener} class="waiting-entry" data-variant={variant} aria-label={label} aria-haspopup="dialog" onClick={() => setOpen(true)}>
+        // Where Home is (it lists the same, as full cards), the entry opens
+        // Home; otherwise the list in a sheet.
+        <button type="button" ref={opener} class="waiting-entry" data-variant={variant} aria-label={label} aria-haspopup={onShowAll ? undefined : 'dialog'} onClick={() => (onShowAll ? onShowAll() : setOpen(true))}>
           {ICON}
           <span class="waiting-entry-label">Waiting on you</span>
           <span class="waiting-entry-count">{count}</span>

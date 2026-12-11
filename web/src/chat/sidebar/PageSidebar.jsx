@@ -432,7 +432,7 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
           ))}
         </ul>
         <div class="nav-shelves">
-          <WaitingShelf onOpen={onOpen} variant="nav" />
+          <WaitingShelf onOpen={onOpen} variant="nav" onShowAll={home ? home.onOpen : null} />
           <NotifyBanner />
           {workingRows.length ? (
             <Shelf id="working" label="Working" count={workingRows.length} open={workingOpen} onToggle={toggleWorking}>

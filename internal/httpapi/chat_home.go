@@ -30,7 +30,6 @@ const (
 	homeDone         = 12
 	homeStuckFor     = 6 * time.Hour  // how long a watcher notice stays on the page
 	homeBriefFor     = 20 * time.Hour // how old the Conductor's brief may be
-	homeAskedFor     = 72 * time.Hour // how old a plain-text ask may be
 	homeAttentionFor = 24 * time.Hour // how long a chat's own condition counts as stuck
 )
 
@@ -121,16 +120,8 @@ func (s *Server) homeFor(ctx context.Context, login string) (HomeView, map[strin
 	if err != nil {
 		return v, nil, err
 	}
-	// A plain-text ask an agent left days ago is old news here (it stays in
-	// the waiting list); what holds an agent now always shows.
-	kept := needs[:0]
-	for _, it := range needs {
-		if it.Kind == "asked" && it.At < now.Add(-homeAskedFor).UnixMilli() {
-			continue
-		}
-		kept = append(kept, it)
-	}
-	needs = kept
+	// The whole waiting list: what the entry counts, Home has (it folds old
+	// plain-text asks away by default, still one tap away).
 	rankNeeds(needs)
 	if needs != nil {
 		v.Needs = needs
