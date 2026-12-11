@@ -1066,6 +1066,10 @@ type Goal struct {
 	MetAt     int64  `json:"metAt,omitempty"`
 	PausedAt  int64  `json:"pausedAt,omitempty"`
 	Note      string `json:"note,omitempty"` // why it is paused, or the evidence it is met
+	// Summary is, once met, what was done and how, in a few lines, written
+	// by whoever marked it met (the Conductor): shown when the person opens
+	// it in Home's "Done today". Cleared when the goal is no longer met.
+	Summary string `json:"summary,omitempty"`
 	// Rev numbers the goal: a new goal (new words) takes the next number,
 	// and marking it met must name the revision that was checked.
 	Rev int64 `json:"rev"`
@@ -1090,7 +1094,9 @@ const (
 	MaxGoalText = 300
 	MaxGoalDone = 500
 	MaxGoalNote = 500
-	MaxGoalMin  = 7 * 24 * 60
+	// MaxGoalSummary caps Goal.Summary.
+	MaxGoalSummary = 800
+	MaxGoalMin     = 7 * 24 * 60
 )
 
 // GoalJSON is an encoded Goal kept as a string ("" for none), so the

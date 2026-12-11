@@ -163,3 +163,80 @@ func TestHomePageRevokedBeforeHandoff(t *testing.T) {
 	v := f.homePage(alicePhone, "")
 	require.Empty(t, v.ConductorID, "a Conductor on a machine they may no longer use")
 }
+
+// A finished item opens to its details: for a goal, the Conductor's account
+// of what was done and how (written when it marked it met), the evidence,
+// the time it took and what the chat did meanwhile; for a decision, the
+// question and the pick. Nobody else gets them.
+func TestHomeDoneDetail(t *testing.T) {
+	f := newChatFix(t, fixOpts{script: holdAgent(), anyDevice: true, extra: func(o *httpapi.ChatOptions) { o.WatchEvery = -1 }})
+	code, m := f.createConductor("")
+	require.Equalf(t, 201, code, "%v", m)
+	cond, _ := f.mem.GetThread(context.Background(), m["id"].(string))
+	builder := f.createThread(rootPhone, "", map[string]string{"machine": "box", "name": "builder", "cwd": "/work/builder"})
+	w := f.dial(rootPhone, dialOpts{})
+
+	text, isErr := f.mcp(cond, "set_goal", map[string]any{"name": "builder", "goal": "all tests green", "done": "go test ./... passes"})
+	require.False(t, isErr, text)
+	f.clock.advance(time.Minute)
+	ack := w.do(map[string]any{"type": agent.CmdMessageSend, "threadId": builder.ID, "text": "HOLD fix the flaky test"})
+	require.Truef(t, ack.OK, "%s", ack.raw)
+	f.clock.advance(20 * time.Minute)
+	th, _ := f.mem.GetThread(context.Background(), builder.ID)
+	rev := th.Goal.Decode().Rev
+
+	// A summary goes only with met.
+	_, isErr = f.mcp(cond, "set_goal", map[string]any{"name": "builder", "state": "paused", "summary": "x", "rev": rev})
+	require.True(t, isErr, "a summary with another state was kept")
+	text, isErr = f.mcp(cond, "set_goal", map[string]any{"name": "builder", "state": "met", "rev": rev, "note": "412 tests pass (run 19:02)",
+		"summary": "Found the flaky checkout test raced the cart API; added a wait on its response; ran the suite three times clean."})
+	require.False(t, isErr, text)
+
+	var goalID string
+	for _, d := range f.homePage(rootPhone, "").Done {
+		if d.Kind == "goal" {
+			goalID = d.ID
+		}
+	}
+	require.Equal(t, "goal:"+builder.ID, goalID)
+	code, body, _ := f.call(rootPhone, http.MethodGet, "/api/chat/home/done/"+goalID, nil, "")
+	require.Equalf(t, http.StatusOK, code, "%s", body)
+	var d httpapi.HomeDoneDetail
+	require.NoError(t, json.Unmarshal(body, &d))
+	require.Equal(t, "all tests green", d.Title)
+	require.Equal(t, "go test ./... passes", d.Done)
+	require.Contains(t, d.Summary, "raced the cart API")
+	require.Equal(t, "412 tests pass (run 19:02)", d.Evidence)
+	require.Equal(t, int64(21*time.Minute/time.Millisecond), d.Took)
+	require.Equal(t, 1, d.Turns, "the run between the goal and met")
+
+	// A decision.
+	text, isErr = f.mcp(cond, "ask_alex", map[string]any{"title": "Deploy?", "context": "CI green.", "options": []string{"Deploy"}, "chat": "builder"})
+	require.False(t, isErr, text)
+	var decID string
+	for _, it := range f.waiting(rootPhone) {
+		if it.Kind == "decision" {
+			decID = it.ID
+		}
+	}
+	code, body, _ = f.call(rootPhone, http.MethodPost, "/api/chat/waiting/"+decID+"/answer", map[string]string{"option": "Deploy"}, "")
+	require.Equalf(t, http.StatusNoContent, code, "%s", body)
+	code, body, _ = f.call(rootPhone, http.MethodGet, "/api/chat/home/done/"+decID, nil, "")
+	require.Equalf(t, http.StatusOK, code, "%s", body)
+	require.NoError(t, json.Unmarshal(body, &d))
+	require.Equal(t, "Deploy?", d.Question)
+	require.Equal(t, "Deploy", d.Answer)
+	require.Equal(t, "CI green.", d.Context)
+	require.Equal(t, "builder", d.ChatName)
+
+	// Nobody else's; nothing unfinished.
+	code, _, _ = f.call(alicePhone, http.MethodGet, "/api/chat/home/done/"+goalID, nil, "")
+	require.Equal(t, http.StatusNotFound, code)
+	code, _, _ = f.call(alicePhone, http.MethodGet, "/api/chat/home/done/"+decID, nil, "")
+	require.Equal(t, http.StatusNotFound, code)
+	other := f.createThread(rootPhone, "", map[string]string{"machine": "box", "name": "other", "cwd": "/work/o"})
+	code, _, _ = f.call(rootPhone, http.MethodGet, "/api/chat/home/done/goal:"+other.ID, nil, "")
+	require.Equal(t, http.StatusNotFound, code, "a chat with no met goal")
+	code, _, _ = f.call(rootPhone, http.MethodGet, "/api/chat/home/done/nonsense", nil, "")
+	require.Equal(t, http.StatusNotFound, code)
+}

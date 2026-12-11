@@ -1134,7 +1134,7 @@ func applyGoal(cur agent.GoalJSON, e agent.GoalEdit, caller agent.Caller, now in
 			if g.MetAt > 0 {
 				g.SetAt += now - g.MetAt
 			}
-			g.State, g.MetAt, g.Note = agent.GoalActive, 0, ""
+			g.State, g.MetAt, g.Note, g.Summary = agent.GoalActive, 0, "", ""
 		}
 	}
 	if e.BudgetMin != nil {
@@ -1163,9 +1163,16 @@ func applyGoal(cur agent.GoalJSON, e agent.GoalEdit, caller agent.Caller, now in
 		if e.Note == nil {
 			g.Note = ""
 		}
+		g.Summary = "" // a new state: any earlier summary was about another outcome
 	}
 	if e.Note != nil {
 		g.Note = strings.TrimSpace(*e.Note)
+	}
+	if e.Summary != nil {
+		if g.State != agent.GoalMet {
+			return cur, "a summary goes with a met goal"
+		}
+		g.Summary = strings.TrimSpace(*e.Summary)
 	}
 	return agent.EncodeGoal(&g), ""
 }

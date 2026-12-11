@@ -659,7 +659,9 @@ type GoalEdit struct {
 	BudgetMin *int    `json:"budgetMin,omitempty"`
 	State     *string `json:"state,omitempty"`
 	Note      *string `json:"note,omitempty"`
-	Clear     bool    `json:"clear,omitempty"`
+	// Summary: what was done and how, with state "met" (or on a met goal).
+	Summary *string `json:"summary,omitempty"`
+	Clear   bool    `json:"clear,omitempty"`
 	// Rev, when given, must be the goal's current revision (Goal.Rev): the
 	// change is refused if the goal was replaced meanwhile.
 	Rev *int64 `json:"rev,omitempty"`
@@ -678,7 +680,7 @@ func (e GoalEdit) validate() error {
 	if e.BudgetNoticed && (e.Text != nil || e.Done != nil || e.BudgetMin != nil || e.State != nil || e.Note != nil || e.Rev == nil) {
 		return invalid("budgetNoticed goes alone, with the revision it is about")
 	}
-	if e.Text == nil && e.Done == nil && e.BudgetMin == nil && e.State == nil && e.Note == nil && !e.BudgetNoticed {
+	if e.Text == nil && e.Done == nil && e.BudgetMin == nil && e.State == nil && e.Note == nil && e.Summary == nil && !e.BudgetNoticed {
 		return invalid("the goal change changes nothing")
 	}
 	runes := func(s *string) int {
@@ -696,6 +698,10 @@ func (e GoalEdit) validate() error {
 		return invalid("the done criteria are over %d characters", MaxGoalDone)
 	case runes(e.Note) > MaxGoalNote:
 		return invalid("the note is over %d characters", MaxGoalNote)
+	case runes(e.Summary) > MaxGoalSummary:
+		return invalid("the summary is over %d characters", MaxGoalSummary)
+	case e.Summary != nil && e.State != nil && *e.State != GoalMet:
+		return invalid("a summary goes with marking the goal met")
 	case e.BudgetMin != nil && (*e.BudgetMin < 0 || *e.BudgetMin > MaxGoalMin):
 		return invalid("the budget is 0 to %d minutes", MaxGoalMin)
 	}
