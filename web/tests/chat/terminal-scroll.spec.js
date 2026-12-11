@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { liveHub, threadOf, phonePlace } from './live-hub.js'
+import { liveHub, threadOf, phonePlace, deskPlace } from './live-hub.js'
 
 // The owner: "there is something wrong with the scrolling of the terminal,
 // sometimes it doesn't work" (iPhone, home-screen app). A terminal with
@@ -131,7 +131,8 @@ test('desktop: the wheel scrolls a terminal, after a chat and back', async ({ pa
   await clean(page)
   await liveHub(page, { threads: threads(), hosts: [{ name: 'devbox-1', fqdn: '', user: 'tester', online: true, known: true }] })
   await page.goto('/')
-  await page.locator('#side [data-shelf="terminals"]').getByRole('button', { name: 'New terminal' }).click()
+  await deskPlace(page, 'Terminals')
+  await page.locator('.app-page[data-page="terminals"]').getByRole('button', { name: 'New terminal' }).click()
   await page.selectOption('#modal-host', 'devbox-1')
   await page.click('[data-act="connect"]')
   await expect(term(page)).toBeVisible()
@@ -148,7 +149,8 @@ test('desktop: the wheel scrolls a terminal, after a chat and back', async ({ pa
   }
   await wheel('fresh')
   await page.locator('#side .nav-card', { hasText: 'Alpha' }).click()
-  await page.locator('#side [data-shelf="terminals"] .nav-slim[data-state]').first().click()
+  await deskPlace(page, 'Terminals')
+  await page.locator('.app-page[data-page="terminals"] .nav-slim[data-state]').first().click()
   await wheel('after a chat and back')
 })
 

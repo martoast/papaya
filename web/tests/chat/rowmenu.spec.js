@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { liveHub, threadOf, HELLO } from './live-hub.js'
+import { liveHub, threadOf, HELLO, deskPlace } from './live-hub.js'
 
 // The sidebar's row menu (RowActions.jsx; 17-layout.md 17.3), against the
 // stand-in of the hub's thread.settle / thread.unsettle and DELETE
@@ -152,15 +152,17 @@ test.describe('phone', () => {
 test('terminals: New terminal opens the terminal dialog; a terminal row renames and closes from its menu; Terminal opens a chat\'s drawer', async ({ page }) => {
   const hub = await liveHub(page, { threads: threads(), hosts: [{ name: 'devbox-1', fqdn: '', user: 'tester', online: true, known: true }] })
   await page.goto('/')
-  const shelf = page.locator('#side [data-shelf="terminals"]')
+  await deskPlace(page, 'Terminals')
+  const shelf = page.locator('.app-page[data-page="terminals"]')
   await shelf.getByRole('button', { name: 'New terminal' }).click()
   await expect(page.locator('[data-modal="new-session"]')).toBeVisible()
   await page.selectOption('#modal-host', 'devbox-1')
   await page.click('[data-act="connect"]')
   const term = shelf.locator('.nav-slim[data-state]')
-  await expect(term).toHaveCount(1)
   await expect(page.locator('.term-host[data-active="true"]')).toBeVisible()
 
+  await deskPlace(page, 'Terminals')
+  await expect(term).toHaveCount(1)
   await term.click({ button: 'right' })
   await expect(menu(page).getByRole('menuitem')).toHaveText(['Move to chat', 'Rename', 'Close'])
   await menu(page).getByRole('menuitem', { name: 'Rename' }).click()
@@ -222,7 +224,8 @@ test('the chat\'s terminal off (capabilities.linkedTerminal absent): no Terminal
   await page.waitForTimeout(300)
   await expect(view.locator('.chat-pane-term')).toBeHidden()
   expect(hub.sessionCalls.filter(([m, b]) => m === 'POST' && b.thread)).toEqual([])
-  await expect(page.locator('#side [data-shelf="terminals"]').getByRole('button', { name: 'New terminal' })).toBeVisible()
+  await deskPlace(page, 'Terminals')
+  await expect(page.locator('.app-page[data-page="terminals"]').getByRole('button', { name: 'New terminal' })).toBeVisible()
 })
 
 test('deleting off on the hub (capabilities.deleteThread absent): no Delete in the menu or the swipe, the Delete key does nothing; Settle stays', async ({ page }) => {

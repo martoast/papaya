@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { liveHub } from './live-hub.js'
+import { liveHub, deskPlace } from './live-hub.js'
 
 // A chat's own terminal (termPane.js, tab.js; 17-layout.md 17.7), against a
 // stand-in of the hub's POST /api/sessions {thread} (live-hub.js), which
@@ -42,8 +42,6 @@ test('desktop: the terminal opens as a 280 px drawer at the bottom of the chat, 
   // The chat is still there above it, and not under the sidebar.
   await expect(view.locator('.chat-input')).toBeVisible()
   expect(box.x).toBeGreaterThanOrEqual(256)
-  // A chat's terminal is not a terminal row of its own in the sidebar.
-  await expect(page.locator('#side [data-shelf="terminals"] .nav-slim[data-state]')).toHaveCount(0)
 
   // Resize by the top edge: 100 px taller, remembered for this chat.
   const edge = drawer.locator('.chat-term-edge')
@@ -55,6 +53,11 @@ test('desktop: the terminal opens as a 280 px drawer at the bottom of the chat, 
   await expect.poll(async () => Math.round((await drawer.boundingBox()).height)).toBeGreaterThanOrEqual(378)
   const resized = Math.round((await drawer.boundingBox()).height)
   expect(resized).toBeLessThanOrEqual(382)
+
+  // A chat's terminal is not a terminal row of its own on the Terminals page.
+  await deskPlace(page, 'Terminals')
+  await expect(page.locator('.app-page[data-page="terminals"] .nav-slim[data-state]')).toHaveCount(0)
+  await deskPlace(page, 'Home') // the page the reload below lands on
 
   // After a reload the chat and its terminal come back, at that height,
   // behind Home (the page opens on Home): its row brings it to the front.
@@ -127,5 +130,6 @@ test('a machine that cannot run a chat offers a plain terminal there to set it u
   await expect(sheet).toHaveCount(0)
   await expect(page.locator('.term-host[data-active="true"]')).toBeVisible()
   expect(hub.sessionCalls.filter(([m, b]) => m === 'POST' && b.host === 'devbox-1')).toHaveLength(1)
-  await expect(page.locator('#side [data-shelf="terminals"] .nav-slim[data-state]')).toHaveCount(1)
+  await deskPlace(page, 'Terminals')
+  await expect(page.locator('.app-page[data-page="terminals"] .nav-slim[data-state]')).toHaveCount(1)
 })

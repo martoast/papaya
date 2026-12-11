@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { liveHub, threadOf, HELLO } from './live-hub.js'
+import { liveHub, threadOf, HELLO, deskPlace } from './live-hub.js'
 
 // The sidebar's status slot (17-layout.md 17.3; the owner's "which agent needs
 // me"): one thread walked through every status as the hub reports it in the
@@ -166,8 +166,11 @@ test('a terminal in the sidebar keeps its own state', async ({ page }) => {
     await fetch('/api/sessions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ host: 'devbox-1', name: 'watcher', cols: 80, rows: 24 }) })
   })
   await page.goto('/')
-  const row = page.locator('#side [data-shelf="terminals"] .nav-slim', { hasText: 'watcher' })
+  await deskPlace(page, 'Terminals')
+  const row = page.locator('.app-page[data-page="terminals"] .nav-slim', { hasText: 'watcher' })
   await expect(row).toBeVisible()
   await row.click()
+  await expect(page.locator('.term-host[data-active="true"]')).toBeVisible()
+  await deskPlace(page, 'Terminals')
   await expect(row).toHaveAttribute('data-state', 'connected')
 })
