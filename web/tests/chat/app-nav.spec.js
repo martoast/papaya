@@ -301,3 +301,21 @@ test.describe('a theme on every page', () => {
     await shot(page, 'theme-chats')
   })
 })
+
+test.describe('nothing shows through Home', () => {
+  test.use({ viewport: { width: 1280, height: 820 } })
+
+  test('the chat behind Home or Settings is hidden, not seen through', async ({ page }) => {
+    await start(page)
+    await place(page, 'Chats').click()
+    await page.locator('#side .nav-card', { hasText: 'Alpha' }).click()
+    const chat = page.locator('.chat-host[data-chat-tab-id="chat:t_a"]')
+    await expect(chat).toBeVisible()
+    await place(page, 'Home').click()
+    await expect(chat).toBeHidden()
+    await place(page, 'Settings').click()
+    await expect(chat).toBeHidden()
+    await place(page, 'Chats').click()
+    await expect(chat).toBeVisible()
+  })
+})

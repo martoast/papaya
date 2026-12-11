@@ -382,3 +382,19 @@ body[data-page='terminals'] #empty-state,
 body[data-page='settings'] #empty-state {
   visibility: hidden;
 }
+
+/* Home or a page in front: the chats and terminals under it are hidden (still
+   mounted, so going back is instant), so a see-through page over a theme's
+   scene shows the scene, never the chat behind it (Alex: hard to read). */
+@media (min-width: 768px) {
+  body[data-home='on'] #stack > .chat-host,
+  body[data-home='on'] #stack > .term-host,
+  body[data-page='chats'] #stack > .chat-host,
+  body[data-page='chats'] #stack > .term-host,
+  body[data-page='terminals'] #stack > .chat-host,
+  body[data-page='terminals'] #stack > .term-host,
+  body[data-page='settings'] #stack > .chat-host,
+  body[data-page='settings'] #stack > .term-host {
+    visibility: hidden;
+  }
+}
