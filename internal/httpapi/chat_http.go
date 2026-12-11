@@ -321,6 +321,7 @@ type createThreadRequest struct {
 func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 	f, ok := factsOf(r)
 	if !ok {
+		log.Printf("chat: refused a new thread: no tailnet identity on the request")
 		writeError(w, http.StatusForbidden, "forbidden")
 		return
 	}
@@ -365,6 +366,7 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	caller, sc, err := s.callerOf(ctx, f, sessionToken(r))
 	if err != nil {
+		log.Printf("chat: refused a new thread: caller: %v", err)
 		writeError(w, http.StatusForbidden, "forbidden")
 		return
 	}
@@ -483,6 +485,7 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 	defer c.gate.RUnlock()
 	now, sc, err := s.callerOfLocked(ctx, f, sessionToken(r))
 	if err != nil {
+		log.Printf("chat: refused a new thread on %s: caller at the claim: %v", canon, err)
 		writeError(w, http.StatusForbidden, "forbidden")
 		return
 	}
