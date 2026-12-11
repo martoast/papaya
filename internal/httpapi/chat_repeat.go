@@ -196,14 +196,77 @@ func (c *Chat) repeatSignal(ctx context.Context, ch conductor.Chat, now time.Tim
 // redirection to a file and no in-place edit. Anything not recognised
 // counts, so a doubtful command is still watched.
 func readOnlyStep(it agent.Item) bool {
-	if it.Type != agent.ItemCommand {
+	switch it.Type {
+	case agent.ItemTool:
+		// Waiting on another agent, or looking at one, is not doing the
+		// same work again (the Conductor, 2026-12-10: wait_for_agent while a
+		// review or CI runs was flagged every few minutes).
+		var tl agent.Tool
+		if json.Unmarshal(it.Payload, &tl) != nil {
+			return false
+		}
+		return waitingTools[bareTool(tl.Name)]
+	case agent.ItemCommand:
+		var cm agent.Command
+		if json.Unmarshal(it.Payload, &cm) != nil {
+			return false
+		}
+		return readOnlyCommand(cm.Input) || waitCommand(cm.Input)
+	}
+	return false
+}
+
+// waitingTools are the tools that wait for, or look at, other agents.
+var waitingTools = map[string]bool{"wait_for_agent": true, "read_agent": true, "list_agents": true}
+
+// bareTool is a tool's own name without an MCP prefix ("mcp__papaya__x" -> "x").
+func bareTool(name string) string {
+	if strings.HasPrefix(name, "mcp__") {
+		if i := strings.LastIndex(name, "__"); i > len("mcp__") {
+			return name[i+2:]
+		}
+	}
+	return name
+}
+
+var (
+	sleepRE    = regexp.MustCompile(`^sleep [0-9]+(\.[0-9]+)?[smh]?$`)
+	waitLoopRE = regexp.MustCompile(`^(until|while) (.+?); ?do sleep [0-9]+(\.[0-9]+)?[smh]?; ?done$`)
+	ghWatchRE  = regexp.MustCompile(`^gh (run watch|pr checks)( |$)`)
+)
+
+// waitCommand reports whether a command only waits: a bare sleep, gh's own
+// watchers (gh run watch, gh pr checks --watch), or a loop that sleeps until
+// a reading command says so (until grep -q DONE f; do sleep 60; done). Its
+// parts are checked like a reading command's; anything else counts.
+func waitCommand(in string) bool {
+	in = strings.TrimSpace(in)
+	for _, w := range []string{"bash -lc ", "bash -c ", "sh -c "} {
+		if strings.HasPrefix(in, w) {
+			words, ok := shellParts(strings.TrimPrefix(in, w))
+			if !ok || len(words) != 1 || len(words[0]) != 1 {
+				return false
+			}
+			in = strings.TrimSpace(words[0][0])
+			break
+		}
+	}
+	switch {
+	case sleepRE.MatchString(in):
+		return true
+	case ghWatchRE.MatchString(in):
+		if strings.HasPrefix(in, "gh pr checks") && !strings.Contains(in, "--watch") {
+			return false
+		}
+		parts, ok := shellParts(in)
+		return ok && len(parts) == 1 // the watcher alone, nothing after it
+	}
+	m := waitLoopRE.FindStringSubmatch(in)
+	if m == nil {
 		return false
 	}
-	var cm agent.Command
-	if json.Unmarshal(it.Payload, &cm) != nil {
-		return false
-	}
-	return readOnlyCommand(cm.Input)
+	cond := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(m[2]), "! "))
+	return readOnlyCommand(cond)
 }
 
 // readOnlyGit are the git subcommands that only read.

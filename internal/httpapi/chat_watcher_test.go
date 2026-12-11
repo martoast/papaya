@@ -129,6 +129,30 @@ func TestWatcherLetsReadingRepeat(t *testing.T) {
 	}
 }
 
+// An agent waiting on another (wait_for_agent again and again while a
+// review or CI runs) is waiting, not repeating work: nothing is reported.
+func TestWatcherLetsWaitingRepeat(t *testing.T) {
+	var p pushLog
+	f := newChatFix(t, fixOpts{anyDevice: true, extra: func(o *httpapi.ChatOptions) { o.WatchEvery = -1; o.PushHook = p.push }})
+	th := f.createThread(rootPhone, "", map[string]string{"machine": "box", "name": "waiter", "cwd": "/work/w"})
+	running := string(agent.ThreadRunning)
+	run := "r-wait"
+	var items []agent.Item
+	for i := 0; i < 9; i++ {
+		payload, _ := json.Marshal(agent.Tool{Name: "mcp__papaya__wait_for_agent", Server: "papaya", Input: json.RawMessage(`{"name":"Sol","timeoutSec":600}`)})
+		items = append(items, agent.Item{ID: fmt.Sprintf("%s/wait%d", th.ID, i), ThreadID: th.ID, RunID: run, Pos: int64(1000 + i),
+			Type: agent.ItemTool, Status: agent.ItemCompleted, Payload: payload})
+	}
+	_, err := f.mem.CommitBatch(context.Background(), th.ID, store.Batch{Items: items,
+		ThreadPatch: &store.ThreadPatch{Status: &running, ActiveRunID: &run}})
+	require.NoError(t, err)
+	httpapi.WatchPass(f.chat)
+	httpapi.WatchPass(f.chat)
+	for _, n := range p.all() {
+		require.NotContains(t, n, "keeps re-running", "waiting flagged as repeated work")
+	}
+}
+
 // A working chat that re-runs the same command with no file change in
 // between is reported once; a file change makes a new run legitimate.
 func TestWatcherCatchesRepeatedWork(t *testing.T) {

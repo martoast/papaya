@@ -103,3 +103,39 @@ func TestReadOnlyCommand(t *testing.T) {
 		}
 	}
 }
+
+// Waiting is not repeated work: a sleep, gh's watchers, a loop sleeping
+// until a reading command says so. A loop running anything else counts.
+func TestWaitCommand(t *testing.T) {
+	cases := []struct {
+		in   string
+		want bool
+	}{
+		{"sleep 30", true},
+		{"sleep 1.5", true},
+		{"sleep 2m", true},
+		{"gh run watch 123 --repo a/b --exit-status", true},
+		{"gh pr checks 3 --repo a/b --watch --interval 60", true},
+		{"until grep -q DONE /tmp/run.txt; do sleep 60; done", true},
+		{"while ! grep -q DONE f; do sleep 5; done", true},
+		{"bash -lc 'until grep -q DONE f; do sleep 60; done'", true},
+		{"gh pr checks 3", false},
+		{"gh run watch 1 && rm -rf x", false},
+		{"until make test; do sleep 5; done", false},
+		{"until go test ./...; do sleep 1; done", false},
+		{"until grep -q x f; do rm f; sleep 1; done", false},
+		{"sleep 5; rm f", false},
+		{"sleep $T", false},
+		{"", false},
+	}
+	for _, c := range cases {
+		if got := waitCommand(c.in); got != c.want {
+			t.Errorf("waitCommand(%q) = %v, want %v", c.in, got, c.want)
+		}
+	}
+	for name, want := range map[string]string{"mcp__papaya__wait_for_agent": "wait_for_agent", "wait_for_agent": "wait_for_agent", "mcp__x": "mcp__x"} {
+		if got := bareTool(name); got != want {
+			t.Errorf("bareTool(%q) = %q, want %q", name, got, want)
+		}
+	}
+}
