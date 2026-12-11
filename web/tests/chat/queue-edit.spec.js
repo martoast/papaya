@@ -61,7 +61,7 @@ test('a queued message is reworded in place, then removed', async ({ page }) => 
   await expect(queue(page)).toHaveCount(1)
   await expect(queue(page)).toContainText('And run the tests.')
   await expect(input(page)).toBeFocused()
-  await expect.poll(() => mock(page, () => window.papayaChatMock.finished)).toBe(true)
+  await expect.poll(() => mock(page, () => window.papayaChatMock?.finished)).toBe(true)
 
   // The removed message is nowhere: not in the timeline, not as "Not sent".
   await expect(page.locator('.chat-row[data-type="user_message"]')).toHaveCount(1)

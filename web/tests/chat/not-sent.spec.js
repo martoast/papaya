@@ -30,7 +30,7 @@ test('a cancelled queued message and an undelivered answer say "not sent" and gi
   await expect.poll(() => waitingFor(page)).toBe('request.respond')
   await input(page).fill('Use the staging script instead.')
   await input(page).press('Enter')
-  await expect.poll(() => mock(page, () => window.papayaChatMock.finished)).toBe(true)
+  await expect.poll(() => mock(page, () => window.papayaChatMock?.finished)).toBe(true)
 
   // The answer: what was said, that it was not sent, and the hub's notice.
   const answer = card(page, 'claude:approval:a1')

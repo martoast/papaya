@@ -38,7 +38,7 @@ test('handoff: dividers, the pending switch and a mark on each answer', async ({
   await expect(second).toHaveAttribute('data-status', 'pending')
   await expect(second).toContainText('Handing over · GPT → Claude')
   await page.clock.fastForward(3000)
-  await expect.poll(() => page.evaluate(() => window.papayaChatMock.finished)).toBe(true)
+  await expect.poll(() => page.evaluate(() => window.papayaChatMock?.finished)).toBe(true)
   await expect(second).toHaveAttribute('data-status', 'completed')
   await expect(second).toContainText('Context handoff · GPT → Claude')
   await second.getByRole('button').click()

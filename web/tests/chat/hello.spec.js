@@ -15,7 +15,7 @@ const ELSEWHERE = 'Approve from your phone or another enrolled device'
 
 test('no hello: everything off; the picker offers only the current model', async ({ page }) => {
   await open(page, '01-plain-answer', '&chat-caps=none')
-  await expect.poll(() => mock(page, () => window.papayaChatMock.finished)).toBe(true)
+  await expect.poll(() => mock(page, () => window.papayaChatMock?.finished)).toBe(true)
   await page.locator('.chat-pick-model').click()
   expect(await page.locator('.chat-mp-popover .chat-mp-row-label').allTextContents()).toEqual(['Opus 5.5'])
   expect(await page.locator('.chat-pick-mode option').allTextContents()).not.toContain('Plan')

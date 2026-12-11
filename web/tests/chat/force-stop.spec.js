@@ -99,7 +99,7 @@ test('Force stop: accepted, then the outcome from the thread: exited, already en
   await expect(page.getByRole('button', { name: 'Send' })).toBeVisible()
 
   expect(await mock(page, () => window.papayaChatMock.mismatches)).toEqual([])
-  expect(await mock(page, () => window.papayaChatMock.finished)).toBe(true)
+  expect(await mock(page, () => window.papayaChatMock?.finished)).toBe(true)
   // Two Force stops were sent in run 3; the second was refused, nothing else.
   const sent = await mock(page, () => window.papayaChatMock.received.filter((c) => c.type === 'run.interrupt').map((c) => c.force === true))
   expect(sent).toEqual([false, true, false, true, false, false, true, true])

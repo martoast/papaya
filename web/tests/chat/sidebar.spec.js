@@ -29,7 +29,7 @@ test('agents first, then tasks by machine; status in words and colour; settled b
 test('working and read rows recede to 70%; rows that need the person stay at full strength', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 })
   await open(page)
-  await expect.poll(() => page.evaluate(() => window.papayaChatMock.finished)).toBe(true)
+  await expect.poll(() => page.evaluate(() => window.papayaChatMock?.finished)).toBe(true)
   const opacity = (text) => row(page, text).evaluate((el) => getComputedStyle(el).opacity)
   expect(await opacity('Rename the export job')).toBe('0.7') // idle, read
   expect(await opacity('Why is the queue slow')).toBe('0.7') // working again
@@ -43,7 +43,7 @@ test('working and read rows recede to 70%; rows that need the person stay at ful
 test('a result that arrives unseen is unread until the thread is opened', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 })
   await open(page)
-  await expect.poll(() => page.evaluate(() => window.papayaChatMock.finished)).toBe(true)
+  await expect.poll(() => page.evaluate(() => window.papayaChatMock?.finished)).toBe(true)
   const echo = row(page, 'Echo')
   await expect(echo).toHaveAttribute('data-status', 'unread')
   await expect(echo.locator('.chat-side-label')).toHaveText('New result')
@@ -54,14 +54,14 @@ test('a result that arrives unseen is unread until the thread is opened', async 
   // And it stays read after a reload.
   await page.reload()
   await expect(row(page, 'Echo')).toBeVisible()
-  await expect.poll(() => page.evaluate(() => window.papayaChatMock.finished)).toBe(true)
+  await expect.poll(() => page.evaluate(() => window.papayaChatMock?.finished)).toBe(true)
   await expect(row(page, 'Echo')).not.toHaveAttribute('data-status', 'unread')
 })
 
 test('switching threads: pressing a row subscribes before the click lands; the view animates nothing in its first frames', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 })
   await open(page)
-  await expect.poll(() => page.evaluate(() => window.papayaChatMock.finished)).toBe(true)
+  await expect.poll(() => page.evaluate(() => window.papayaChatMock?.finished)).toBe(true)
   const echo = row(page, 'Echo')
   const box = await echo.boundingBox()
   // The page's theme reveal (a 1.2 s view transition on load, glass.css) takes

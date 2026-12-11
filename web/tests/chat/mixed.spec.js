@@ -9,7 +9,7 @@ test('a chat tab and a terminal tab work side by side through the normal start',
   await page.goto('/?chat-fixture=01-plain-answer&chat-realtime=0&chat-shell=1')
   const chatTab = page.locator('[data-tab-id="chat-fixture-01-plain-answer"]')
   await expect(chatTab).toBeVisible()
-  await expect.poll(() => page.evaluate(() => window.papayaChatMock.finished)).toBe(true)
+  await expect.poll(() => page.evaluate(() => window.papayaChatMock?.finished)).toBe(true)
 
   // A terminal opened through the real modal.
   await newTab(page, { name: 'term' })

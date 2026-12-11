@@ -76,7 +76,7 @@ test('the whole composer flow sends exactly the fixture commands', async ({ page
   await expect(page.locator('.chat-pick-mode')).toHaveValue('accept-edits')
   await page.locator('.chat-pick-model').click()
   await page.locator('.chat-mp-popover').getByRole('option', { name: 'Sonnet', exact: true }).click()
-  await expect.poll(() => mock(page, () => window.papayaChatMock.finished)).toBe(true)
+  await expect.poll(() => mock(page, () => window.papayaChatMock?.finished)).toBe(true)
   await expect(page.locator('.chat-pick-model')).toContainText('Sonnet')
   await noMismatches(page)
 })
@@ -124,7 +124,7 @@ test('a draft survives a reload', async ({ page }) => {
 
 test('typing outside any control lands in the composer; arrow up recalls the last prompt', async ({ page }) => {
   await open(page, '01-plain-answer')
-  await expect.poll(() => mock(page, () => window.papayaChatMock.finished)).toBe(true)
+  await expect.poll(() => mock(page, () => window.papayaChatMock?.finished)).toBe(true)
   await page.locator('.chat-scroll').focus()
   await page.keyboard.type('hi')
   await expect(input(page)).toHaveValue('hi')
@@ -135,7 +135,7 @@ test('typing outside any control lands in the composer; arrow up recalls the las
 
 test('tooltips open after 600 ms and name the shortcut from the table', async ({ page }) => {
   await open(page, '01-plain-answer')
-  await expect.poll(() => mock(page, () => window.papayaChatMock.finished)).toBe(true)
+  await expect.poll(() => mock(page, () => window.papayaChatMock?.finished)).toBe(true)
   await input(page).fill('x')
   await page.getByRole('button', { name: 'Send' }).hover()
   await page.waitForTimeout(300)

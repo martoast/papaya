@@ -15,7 +15,7 @@ test('06-long-stream: only the last block re-renders while streaming; earlier bl
   await answer.locator('.chat-block').first().evaluate((el) => {
     el.dataset.marked = 'yes'
   })
-  await expect.poll(() => page.evaluate(() => window.papayaChatMock.finished), { timeout: 20_000 }).toBe(true)
+  await expect.poll(() => page.evaluate(() => window.papayaChatMock?.finished), { timeout: 20_000 }).toBe(true)
 
   await expect(answer.locator('.chat-block').first()).toHaveAttribute('data-marked', 'yes')
   const blocks = await answer.locator('.chat-block').count()
@@ -39,7 +39,7 @@ test('06-long-stream: only the last block re-renders while streaming; earlier bl
 
 test('code blocks: copy shows a check for one second; wrap toggles', async ({ page }) => {
   await page.goto('/?chat-fixture=06-long-stream&chat-realtime=0')
-  await expect.poll(() => page.evaluate(() => window.papayaChatMock.finished)).toBe(true)
+  await expect.poll(() => page.evaluate(() => window.papayaChatMock?.finished)).toBe(true)
   const code = page.locator('.chat-code').first()
   const copy = code.getByRole('button', { name: 'Copy code' })
   await copy.click()
@@ -54,7 +54,7 @@ test('code blocks: copy shows a check for one second; wrap toggles', async ({ pa
 
 test('a file path in inline code is a chip that asks the page to open it', async ({ page }) => {
   await page.goto('/?chat-fixture=01-plain-answer&chat-realtime=0')
-  await expect.poll(() => page.evaluate(() => window.papayaChatMock.finished)).toBe(true)
+  await expect.poll(() => page.evaluate(() => window.papayaChatMock?.finished)).toBe(true)
   await page.evaluate(() => {
     window.openedFiles = []
     document.addEventListener('papaya:open-file', (e) => window.openedFiles.push(e.detail))
@@ -65,7 +65,7 @@ test('a file path in inline code is a chip that asks the page to open it', async
 
 test('links from the model: external ones open in a new tab without opener; nothing else is a link', async ({ page }) => {
   await page.goto('/?chat-fixture=05-attachments-xss-agent-message&chat-realtime=0')
-  await expect.poll(() => page.evaluate(() => window.papayaChatMock.finished)).toBe(true)
+  await expect.poll(() => page.evaluate(() => window.papayaChatMock?.finished)).toBe(true)
   const links = await page.locator('.chat-md a').evaluateAll((as) => as.map((a) => [a.protocol, a.target, a.rel]))
   for (const [protocol, target, rel] of links) {
     expect(['http:', 'https:', 'mailto:']).toContain(protocol)

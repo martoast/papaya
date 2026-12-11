@@ -66,7 +66,7 @@ test('02-tools-approval: the fixture waits for the allow command and then comple
 
   await expect(chat.locator('.chat-status-text')).toHaveText('Idle')
   await expect(chat.locator('.chat-row[data-type="checkpoint"]')).toHaveCount(1)
-  expect(await page.evaluate(() => window.papayaChatMock.finished)).toBe(true)
+  expect(await page.evaluate(() => window.papayaChatMock?.finished)).toBe(true)
 })
 
 test('without the parameter nothing of the chat is loaded', async ({ page }) => {

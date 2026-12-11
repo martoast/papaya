@@ -16,7 +16,7 @@ test('undisclosed thinking: a quiet status while live, nothing left after the an
   await expect(thinking.locator('button, [aria-expanded]')).toHaveCount(0)
   await page.clock.fastForward(5000)
   await expect(page.locator('.chat-md', { hasText: 'What would you like to work on?' })).toBeVisible()
-  await expect.poll(() => page.evaluate(() => window.papayaChatMock.finished)).toBe(true)
+  await expect.poll(() => page.evaluate(() => window.papayaChatMock?.finished)).toBe(true)
   // After: no Thinking row, no work line with an arrow over nothing.
   await expect(page.locator('.chat-row[data-type="reasoning"]')).toHaveCount(0)
   await expect(page.locator('.chat-fold')).toHaveCount(0)

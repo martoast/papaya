@@ -58,7 +58,7 @@ test('every way of answering sends exactly the fixture commands', async ({ page 
   await card(page, 'claude:approval:a6').getByRole('button', { name: 'Allow' }).click()
   await expect(card(page, 'claude:approval:a6')).toContainText('Your answer “Allowed” was not sent. If the agent still needs it, it asks again.')
 
-  await expect.poll(() => mock(page, () => window.papayaChatMock.finished)).toBe(true)
+  await expect.poll(() => mock(page, () => window.papayaChatMock?.finished)).toBe(true)
   await expect(banner(page)).toHaveCount(0)
   expect(await mock(page, () => window.papayaChatMock.mismatches)).toEqual([])
 })
