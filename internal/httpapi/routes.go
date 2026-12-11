@@ -212,6 +212,14 @@ func (s *Server) staticHandler() http.Handler {
 		}
 
 		if r.Method == http.MethodGet || r.Method == http.MethodHead {
+			// The app's own pages (web/src/chat/sidebar/appNav.js) are the
+			// app: a reload on /chats is the page that shows Chats.
+			if appPages[r.URL.Path] {
+				if a := assets.get("/"); a != nil {
+					a.serve(w, r)
+					return
+				}
+			}
 			if a := assets.get(r.URL.Path); a != nil {
 				a.serve(w, r)
 				return
@@ -220,6 +228,10 @@ func (s *Server) staticHandler() http.Handler {
 		fileServer.ServeHTTP(w, r)
 	})
 }
+
+// appPages are the addresses of the web app's pages (appNav.js PLACES), each
+// served the app itself.
+var appPages = map[string]bool{"/home": true, "/chats": true, "/terminals": true, "/settings": true}
 
 func logRequests(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

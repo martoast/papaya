@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { liveHub, threadOf } from './live-hub.js'
+import { liveHub, threadOf, phonePlace } from './live-hub.js'
 
 // The owner, on his phone after the tint change:
 // (1) the home (the list where a chat or terminal is picked) is a solid page:
@@ -104,7 +104,7 @@ for (const theme of ['koi-pond', 'synthwave', 'dither-dunes']) {
     await page.screenshot({ path: `${DIR}/${theme}-home-over-chat.png` })
 
     // Home over a terminal.
-    await page.getByRole('button', { name: 'Terminals', exact: true }).tap()
+    await phonePlace(page, 'Terminals')
     await page.locator('.ph-new-term').tap()
     await page.selectOption('#modal-host', 'devbox-1')
     await page.locator('[data-act="connect"]').tap()

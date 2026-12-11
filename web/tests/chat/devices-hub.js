@@ -1,3 +1,4 @@
+import { phonePlace } from './live-hub.js'
 import { expect } from '@playwright/test'
 
 // A stateful stand-in for the hub's device routes (internal/httpapi/chat_caller.go, chat_codes.go).
@@ -61,10 +62,8 @@ export async function openFromMenu(page) {
   // On a phone: the Settings tab's Machines row.
   const foot = page.locator('#side .nav-foot, #side .ph')
   await foot.first().waitFor({ timeout: 5000 }).catch(() => {})
-  if (await page.locator('#side .ph').count()) {
-    await page.getByRole('button', { name: 'Settings', exact: true }).click()
-    await page.locator('.ph-setting[data-menu="settings"]').click()
-  } else if (await foot.count()) await foot.getByRole('button', { name: 'Machines' }).click()
+  if (await page.locator('#side .ph').count()) await phonePlace(page, 'Machines')
+  else if (await page.locator('#side .nav-places').count()) await page.locator('#side .nav-places').getByRole('button', { name: 'Machines' }).click()
   else {
     await page.locator('#more').click()
     await page.locator('#settings').click()

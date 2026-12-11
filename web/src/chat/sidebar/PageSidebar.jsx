@@ -2,11 +2,13 @@
 // laid out as T3's (docs/chat/17-layout.md 17.2-17.3). Top to bottom:
 //   - the header (52 px, shared with the main header's height): the toggle
 //     and the app's name;
+//   - the places (appNav.js; Alex, 2026-12-11): Home, Conductor, Chats,
+//     Terminals, Machines, Accounts, Team, Settings, one row each;
 //   - the search row: a 32 px search field and a 28 px New chat button;
 //   - the list, the only part that scrolls: card rows of three lines
-//     (navModel.js); at the bottom, shelves: Terminals (the page's terminal
-//     sessions, open), Working and Settled (collapsed);
-//   - the footer: 32 px buttons for the page's controls (the old top bar's).
+//     (navModel.js); at the bottom, shelves: Working and Settled (collapsed).
+//     Terminals have their own page now;
+//   - the footer: the Conductor's call and "Hey Jarvis".
 // Choosing a row shows it in the main area. On a phone the sidebar is the
 // home screen; a chat or terminal opens full screen with a way back.
 
@@ -37,7 +39,7 @@ export function useUnread(unread) {
 }
 
 // Shelves remember whether they are open, in this browser.
-function useShelf(key, initial) {
+export function useShelf(key, initial) {
   const [open, setOpen] = useState(() => {
     try {
       const v = globalThis.localStorage?.getItem(`papaya.nav.${key}`)
@@ -102,6 +104,80 @@ export function useConnectionPhase(connection) {
     return connection.subscribe(setPhase)
   }, [connection])
   return phase
+}
+
+const placeSvg = (children) => (
+  <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+    {children}
+  </svg>
+)
+// The places' icons (appNav.js), 16 px like the rows'.
+export const PLACE_ICON = {
+  home: placeSvg(<path d="M2.5 7 8 2.5 13.5 7v6a.5.5 0 0 1-.5.5H9.5V10h-3v3.5H3a.5.5 0 0 1-.5-.5z" />),
+  conductor: <PresenceIcon size={16} />,
+  chats: placeSvg(<path d="M2.5 4a1.5 1.5 0 0 1 1.5-1.5h8A1.5 1.5 0 0 1 13.5 4v5.5A1.5 1.5 0 0 1 12 11H7l-3 2.5V11a1.5 1.5 0 0 1-1.5-1.5z" />),
+  terminals: placeSvg(<><rect x="1.5" y="2.5" width="13" height="11" rx="2" /><path d="m4.5 6 2 2-2 2M8 10h3.5" /></>),
+  machines: placeSvg(<><rect x="2" y="3" width="12" height="8" rx="1.5" /><path d="M6 13.5h4M8 11v2.5" /></>),
+  accounts: placeSvg(<><circle cx="6" cy="8" r="2.5" /><path d="M8.5 8h6M12.5 8v2M14.5 8v1.5" /></>),
+  team: placeSvg(<><circle cx="6" cy="5.5" r="2.2" /><path d="M2 13c.4-2.3 2-3.5 4-3.5s3.6 1.2 4 3.5" /><circle cx="11.2" cy="6" r="1.8" /><path d="M11 9.6c1.6.1 2.7 1.2 3 3" /></>),
+  settings: placeSvg(<><circle cx="8" cy="8" r="2" /><path d="M8 1.8v1.6M8 12.6v1.6M2.6 4.9l1.4.8M12 10.3l1.4.8M2.6 11.1l1.4-.8M12 5.7l1.4-.8" /><circle cx="8" cy="8" r="4.4" /></>),
+}
+
+/**
+ * The row actions the list and the Chats page share, with the notice line
+ * that says what one did (Undo for a settle) or why it could not.
+ */
+export function useRowActs(actions) {
+  const [notice, setNotice] = useState(null) // {text, undo?}
+  const noticeTimer = useRef(null)
+  const say = (text, undo = null) => {
+    clearTimeout(noticeTimer.current)
+    setNotice({ text, undo })
+    noticeTimer.current = setTimeout(() => setNotice(null), undo ? 5000 : 8000)
+  }
+  useEffect(() => () => clearTimeout(noticeTimer.current), [])
+  const tried = (p, ok) => Promise.resolve(p).then(ok, (err) => say(String(err?.words || err?.message || err || 'That did not work.')))
+  const act = {
+    rename: (row, name) => tried(actions.rename?.(row.id, name)),
+    settle: (row) => tried(actions.settle?.(row.id), () => say(`Settled “${row.title}”.`, () => tried(actions.unsettle?.(row.id), () => setNotice(null)))),
+    unsettle: (row) => tried(actions.unsettle?.(row.id)),
+    markUnread: (row) => actions.markUnread?.(row.id),
+    del: actions.canDelete?.() === true ? (row) => tried(actions.del?.(row.id), (r) => say(r?.pending ? `Deleting “${row.title}”${r.machine ? ` · waiting for ${r.machine}` : ''}.` : `Deleted “${row.title}”.`)) : null,
+    terminal: actions.terminal ? (row) => actions.terminal(row.id) : null,
+    prefetch: (row) => actions.prefetch?.(row.id),
+  }
+  return { act, notice, setNotice, say, tried }
+}
+
+export function Notice({ notice }) {
+  if (!notice) return null
+  return (
+    <p class="nav-notice" role="status">
+      <span>{notice.text}</span>
+      {notice.undo ? (
+        <button type="button" class="nav-undo" onClick={notice.undo}>
+          Undo
+        </button>
+      ) : null}
+    </p>
+  )
+}
+
+/** The app's places (appNav.js) at the top of the sidebar. */
+export function Places({ list, current, onGo }) {
+  return (
+    <ul class="nav-places" aria-label="Places">
+      {list.map((p) => (
+        <li key={p.id}>
+          <button type="button" class="nav-place" data-place={p.id} aria-current={current === p.id ? 'page' : undefined} onClick={() => onGo(p)}>
+            <span class="nav-place-icon">{PLACE_ICON[p.id]}</span>
+            <span>{p.label}</span>
+            {p.dot ? <span class="nav-dot" aria-label="needs attention" /> : null}
+          </button>
+        </li>
+      ))}
+    </ul>
+  )
 }
 
 const Icon = {
@@ -214,7 +290,7 @@ function intent(row, act, rowProps) {
   }
 }
 
-function ChatRow({ row, selected, onOpen, now, act }) {
+export function ChatRow({ row, selected, onOpen, now, act }) {
   if (row.deleting) return <DeletingRow row={row} />
   const a = chatActions(row, act)
   return (
@@ -259,7 +335,7 @@ function ChatRow({ row, selected, onOpen, now, act }) {
   )
 }
 
-function SlimRow({ row, selected, onOpen, act }) {
+export function SlimRow({ row, selected, onOpen, act }) {
   if (row.deleting) return <DeletingRow row={row} slim />
   const a = chatActions(row, act)
   return (
@@ -281,7 +357,7 @@ function SlimRow({ row, selected, onOpen, act }) {
   )
 }
 
-function TerminalRow({ term, selected, onOpen, onClose, onRename, onMoveToChat }) {
+export function TerminalRow({ term, selected, onOpen, onClose, onRename, onMoveToChat }) {
   const label = term.name || term.host
   const close = { id: 'close', label: 'Close', danger: true, onSelect: () => onClose(term.id) }
   const items = [
@@ -310,7 +386,7 @@ function TerminalRow({ term, selected, onOpen, onClose, onRename, onMoveToChat }
   )
 }
 
-function Shelf({ id, label, count, open, onToggle, children }) {
+export function Shelf({ id, label, count, open, onToggle, children }) {
   return (
     <section class="nav-shelf" data-shelf={id}>
       <button type="button" class="nav-shelf-head" aria-expanded={open ? 'true' : 'false'} onClick={onToggle}>
@@ -327,13 +403,13 @@ function Shelf({ id, label, count, open, onToggle, children }) {
 
 /**
  * @param {{store: object, unread?: object, getSelected: () => string, onOpen: (threadId: string) => void, onNew: () => void,
- *   terminals: () => Array<{id: string, name: string, host: string, state: string, attention: boolean}>,
- *   onOpenTerminal: (id: string) => void, onCloseTerminal: (id: string) => void,
- *   machineName: (thread: object) => string, menu: () => Array<{id: string, label: string, onSelect: () => void, hidden?: boolean, dot?: boolean}>,
- *   onToggle?: () => void, actions?: object}} props  actions: rename, settle, unsettle, markUnread, del,
- *   terminal (open a chat's terminal), renameTerminal, newTerminal; each async, rejecting with words
+ *   machineName: (thread: object) => string, onToggle?: () => void, actions?: object,
+ *   places?: {list: object[], current: string, page: string, go: (place: object) => void}}} props
+ *   actions: rename, settle, unsettle, markUnread, del, terminal (open a chat's terminal); each async,
+ *   rejecting with words. places: the app's places (appNav.js), the one shown, and the page in
+ *   front of the main area ('' when a chat or a terminal is).
  */
-export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, terminals, onOpenTerminal, onCloseTerminal, machineName, menu, onToggle, connection = null, approval = () => 'here', actions = {}, conductor = null, home = null }) {
+export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, machineName, onToggle, connection = null, approval = () => 'here', actions = {}, conductor = null, home = null, places = null }) {
   const shell = useShell(store)
   useUnread(unread)
   const phase = useConnectionPhase(connection)
@@ -342,36 +418,18 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
     if (shell.seq !== null) unread?.adopt(shell.threads)
   }, [shell])
   useTick(1000) // the terminals' states and the ages
-  // On Home no chat is shown, so none looks selected.
-  const selected = home?.active ? null : getSelected()
+  // On Home or another page no chat is shown, so none looks selected.
+  const selected = home?.active || places?.page ? null : getSelected()
   // The chat shown has its attention seen.
   useEffect(() => {
     const t = shell.threads.find((x) => x.id === selected)
     if (t?.attention) unread?.seeAttention(t)
   }, [shell, selected])
   const [query, setQuery] = useState('')
-  const [termsOpen, toggleTerms] = useShelf('terminals', true)
   const [workingOpen, toggleWorking] = useShelf('working', true)
   const [settledOpen, toggleSettled] = useShelf('settled', false)
   // One line above the foot: what an action did (with Undo for a settle), or why it could not.
-  const [notice, setNotice] = useState(null) // {text, undo?}
-  const noticeTimer = useRef(null)
-  const say = (text, undo = null) => {
-    clearTimeout(noticeTimer.current)
-    setNotice({ text, undo })
-    noticeTimer.current = setTimeout(() => setNotice(null), undo ? 5000 : 8000)
-  }
-  useEffect(() => () => clearTimeout(noticeTimer.current), [])
-  const tried = (p, ok) => Promise.resolve(p).then(ok, (err) => say(String(err?.words || err?.message || err || 'That did not work.')))
-  const act = {
-    rename: (row, name) => tried(actions.rename?.(row.id, name)),
-    settle: (row) => tried(actions.settle?.(row.id), () => say(`Settled “${row.title}”.`, () => tried(actions.unsettle?.(row.id), () => setNotice(null)))),
-    unsettle: (row) => tried(actions.unsettle?.(row.id)),
-    markUnread: (row) => actions.markUnread?.(row.id),
-    del: actions.canDelete?.() === true ? (row) => tried(actions.del?.(row.id), (r) => say(r?.pending ? `Deleting “${row.title}”${r.machine ? ` · waiting for ${r.machine}` : ''}.` : `Deleted “${row.title}”.`)) : null,
-    terminal: actions.terminal ? (row) => actions.terminal(row.id) : null,
-    prefetch: (row) => actions.prefetch?.(row.id),
-  }
+  const { act, notice } = useRowActs(actions)
   const now = Date.now()
   const deleting = (t) => !!actions.isDeleting?.(t.id)
   const nav = buildNav(shell, {
@@ -395,9 +453,7 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
   // Jarvis" live in the footer (Alex: the card on top "doesn't look great").
   const regularRows = shown.rows
   const workingRows = shown.working
-  const terms = terminals().filter((t) => !query || `${t.name} ${t.host}`.toLowerCase().includes(query.trim().toLowerCase()))
-  const items = menu().filter((m) => !m.hidden)
-  const empty = shell.seq !== null && !regularRows.length && !shown.working.length && !shown.settled.length && !terms.length
+  const empty = shell.seq !== null && !regularRows.length && !shown.working.length && !shown.settled.length
   return (
     <nav class="nav" aria-label="Chats">
       <div class="nav-head">
@@ -408,21 +464,16 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
         ) : null}
         <span class="nav-app">Papaya</span>
       </div>
+      {places ? <Places list={places.list} current={places.current} onGo={places.go} /> : null}
       <div class="nav-search-row">
         <label class="nav-search">
           {Icon.search}
-          <input type="search" placeholder="Search" aria-label="Search chats" value={query} onInput={(e) => setQuery(e.currentTarget.value)} onKeyDown={(e) => e.key === 'Escape' && setQuery('')} />
+          <input type="search" placeholder="Search chats" aria-label="Search chats" value={query} onInput={(e) => setQuery(e.currentTarget.value)} onKeyDown={(e) => e.key === 'Escape' && setQuery('')} />
         </label>
         <button type="button" class="nav-icon nav-new" aria-label="New chat" title="New chat" onClick={onNew}>
           {Icon.pen}
         </button>
       </div>
-      {home ? (
-        <button type="button" class="nav-home" aria-current={home.active ? 'page' : undefined} onClick={home.onOpen}>
-          {Icon.home}
-          <span>Home</span>
-        </button>
-      ) : null}
       <div class="nav-scroll">
         {shell.seq === null && !regularRows.length ? <p class="nav-empty">Loading…</p> : null}
         {empty ? <p class="nav-empty">{query ? 'Nothing matches.' : 'No chats yet. Start one with the pen above.'}</p> : null}
@@ -441,23 +492,6 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
               ))}
             </Shelf>
           ) : null}
-          {terms.length || actions.newTerminal ? (
-            <Shelf id="terminals" label="Terminals" count={terms.length} open={termsOpen} onToggle={toggleTerms}>
-              {terms.map((t) => (
-                <TerminalRow key={t.id} term={t} selected={t.id === selected} onOpen={onOpenTerminal} onClose={onCloseTerminal} onRename={actions.renameTerminal ? (id, name) => tried(actions.renameTerminal(id, name)) : null} onMoveToChat={actions.moveTerminalToChat ?? null} />
-              ))}
-              {actions.newTerminal ? (
-                <li class="nav-li">
-                  <button type="button" class="nav-slim nav-new-term" onClick={() => actions.newTerminal()}>
-                    <span class="nav-term-icon" aria-hidden="true">
-                      +
-                    </span>
-                    <span class="nav-slim-title">New terminal</span>
-                  </button>
-                </li>
-              ) : null}
-            </Shelf>
-          ) : null}
           {shown.settled.length ? (
             <Shelf id="settled" label="Settled" count={shown.settled.length} open={settledOpen} onToggle={toggleSettled}>
               {shown.settled.map((r) => (
@@ -467,16 +501,7 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
           ) : null}
         </div>
       </div>
-      {notice ? (
-        <p class="nav-notice" role="status">
-          <span>{notice.text}</span>
-          {notice.undo ? (
-            <button type="button" class="nav-undo" onClick={notice.undo}>
-              Undo
-            </button>
-          ) : null}
-        </p>
-      ) : null}
+      <Notice notice={notice} />
       <div class="nav-foot">
         {conductor ? (
           <div class="nav-voice">
@@ -511,12 +536,6 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
             ) : null}
           </div>
         ) : null}
-        {items.map((m) => (
-          <button key={m.id} type="button" class="nav-foot-btn" data-menu={m.id} title={m.label} onClick={m.onSelect}>
-            {m.label}
-            {m.dot ? <span class="nav-dot" aria-label="needs attention" /> : null}
-          </button>
-        ))}
       </div>
     </nav>
   )

@@ -401,3 +401,16 @@ export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.nam
   })
   return hub
 }
+
+/** A place (appNav.js) on a phone: in its bar (Home, Chats, Conductor), else in the Menu's drawer. */
+export async function phonePlace(page, name) {
+  const inBar = page.locator(`.ph-tabbar .ph-tab[aria-label="${name}"]`)
+  if (await inBar.count()) return inBar.click()
+  await page.locator('.ph-tabbar .ph-tab[data-tab="menu"]').click()
+  await page.getByRole('navigation', { name: 'Menu' }).getByRole('button', { name, exact: true }).click()
+}
+
+/** A place on a desktop's sidebar. */
+export async function deskPlace(page, name) {
+  await page.locator('#side .nav-places').getByRole('button', { name, exact: true }).click()
+}

@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { liveHub } from './live-hub.js'
+import { liveHub, phonePlace } from './live-hub.js'
 
 // Conductor ambient voice presence:
 // - pinned Conductor presence card (Talk + Hey Jarvis toggle)
@@ -244,7 +244,7 @@ test.describe('phone', () => {
     const callPill = page.locator('.ph-dock .ph-voice')
     await expect(callPill).toBeVisible()
     expect((await callPill.boundingBox()).height).toBeGreaterThanOrEqual(43.5)
-    await page.locator('.ph-tab[aria-label="Settings"]').tap()
+    await phonePlace(page, 'Settings')
     const wake = page.locator('.ph-wake-setting')
     await expect(wake).toBeVisible()
     await expect(wake).toHaveAttribute('aria-checked', 'false')

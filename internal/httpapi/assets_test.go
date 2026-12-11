@@ -132,3 +132,24 @@ func TestMissingFileStillNotFound(t *testing.T) {
 		t.Fatalf("status %d, want 404", rec.Code)
 	}
 }
+
+// The web app's pages have addresses (appNav.js): a reload on one is the app,
+// revalidated like the root; anything else unknown is still not found.
+func TestAppPagesServeTheApp(t *testing.T) {
+	h := testAssets().staticHandler()
+	root := get(t, h, "/", nil)
+	for _, p := range []string{"/home", "/chats", "/terminals", "/settings"} {
+		rec := get(t, h, p, nil)
+		if rec.Code != 200 || rec.Body.String() != root.Body.String() {
+			t.Fatalf("%s: status %d, the app not served", p, rec.Code)
+		}
+		if cc := rec.Header().Get("Cache-Control"); cc != "no-cache" {
+			t.Fatalf("%s: Cache-Control = %q", p, cc)
+		}
+	}
+	for _, p := range []string{"/chats/x", "/nope", "/machines"} {
+		if rec := get(t, h, p, nil); rec.Code != http.StatusNotFound {
+			t.Fatalf("%s: status %d, want 404", p, rec.Code)
+		}
+	}
+}

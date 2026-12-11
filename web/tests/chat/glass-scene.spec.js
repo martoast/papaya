@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { liveHub, threadOf } from './live-hub.js'
+import { liveHub, threadOf, phonePlace } from './live-hub.js'
 
 // A living scene chosen in Appearance shows through the phone's list and
 // chat (the owner: "themes do not work in the chat interface").
@@ -21,7 +21,7 @@ test('a scene shows through the list and the chat', async ({ page }) => {
   hub.items.set('t_a', items)
   hub.runs.set('t_a', [{ id: 'r_1', status: 'completed', startedAt: T0 - 90_000, completedAt: T0 - 70_000 }])
   await page.goto('/')
-  await page.getByRole('button', { name: 'Settings', exact: true }).tap()
+  await phonePlace(page, 'Settings')
   await page.locator('.ph-setting[data-menu="themes"]').tap()
   const card = page.getByText('Koi Pond').first()
   await card.waitFor({ timeout: 10_000 })
@@ -37,7 +37,7 @@ test('a scene shows through the list and the chat', async ({ page }) => {
   await page.screenshot({ path: 'test-results/glass/chat-390.png' })
   // The same scene behind a terminal, for comparison.
   await page.locator('.chat-host[data-active="true"]').getByRole('button', { name: 'Back to chats' }).tap()
-  await page.getByRole('button', { name: 'Terminals', exact: true }).tap()
+  await phonePlace(page, 'Terminals')
   await page.locator('.ph-new-term').tap()
   await page.selectOption('#modal-host', 'devbox-1')
   await page.locator('[data-act="connect"]').tap()

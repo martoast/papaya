@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { liveHub, threadOf, HELLO } from './live-hub.js'
+import { liveHub, threadOf, HELLO, phonePlace } from './live-hub.js'
 
 // The page around the chat on a phone (audit A1, A2, A4; 18-mobile 18.1):
 // a launch never shows the old page first; the phone is full-bleed with no
@@ -88,7 +88,7 @@ test.describe('phone', () => {
     await force()
     await expect(page.locator('#reconnect')).toBeHidden()
     await page.locator('.chat-host[data-active="true"]').getByRole('button', { name: 'Back to chats' }).tap()
-    await page.getByRole('button', { name: 'Terminals', exact: true }).tap()
+    await phonePlace(page, 'Terminals')
     await page.locator('.ph-new-term').tap()
     await page.locator('[data-act="connect"]').tap()
     await expect(page.locator('.term-host[data-active="true"]')).toBeVisible()

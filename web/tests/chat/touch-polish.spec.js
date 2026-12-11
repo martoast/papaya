@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { liveHub, threadOf } from './live-hub.js'
+import { liveHub, threadOf, phonePlace } from './live-hub.js'
 
 // Three small things from the owner's first day on the new version:
 // a file change waiting for approval says what it wants, not that it is done;
@@ -43,7 +43,7 @@ test.describe('touch', () => {
     await expect(page.locator('#mic')).toBeHidden()
     // A terminal in front: the keys are back.
     await page.locator('.chat-host[data-chat-tab-id="chat:t_b"]').getByRole('button', { name: 'Back to chats' }).tap()
-    await page.getByRole('button', { name: 'Terminals', exact: true }).tap()
+    await phonePlace(page, 'Terminals')
     await page.locator('.ph-new-term').tap()
     await page.locator('[data-act="connect"]').tap()
     await expect(page.locator('.term-host[data-active="true"]')).toBeVisible()

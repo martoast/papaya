@@ -151,32 +151,33 @@ test('existing chats: three-line rows in the sidebar, names never keys; one chat
   await expect(row(page, 'First real run')).toHaveAttribute('aria-current', 'page')
 })
 
-test('terminals: the existing terminal sessions are a shelf in the sidebar; a row opens one, its menu closes it', async ({ page }) => {
+test('terminals: the existing terminal sessions are on the Terminals page; a row opens one, its menu closes it', async ({ page }) => {
   await liveHub(page)
   await page.goto('/healthz')
   await page.evaluate(() => fetch('/api/sessions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ host: 'devbox-1', name: 'build-watch', cols: 80, rows: 24 }) }))
   await page.goto('/')
-  const shelf = side(page).locator('[data-shelf="terminals"]')
-  await expect(shelf.locator('.nav-shelf-head')).toContainText('Terminals')
+  await side(page).locator('.nav-places').getByRole('button', { name: 'Terminals' }).click()
+  const shelf = page.locator('.app-page[data-page="terminals"]')
   const t = shelf.locator('.nav-slim', { hasText: 'build-watch' })
   await t.click()
   await expect(page.locator('.term-host[data-active="true"]')).toBeVisible()
-  await expect(t).toHaveAttribute('aria-current', 'page')
-  await t.click({ button: 'right' })
+  await expect(side(page).locator('.nav-places').getByRole('button', { name: 'Terminals' })).toHaveAttribute('aria-current', 'page')
+  await side(page).locator('.nav-places').getByRole('button', { name: 'Terminals' }).click()
+  await shelf.locator('.nav-slim', { hasText: 'build-watch' }).click({ button: 'right' })
   await page.getByRole('menu').getByRole('menuitem', { name: 'Close' }).click()
   await expect(shelf.locator('.nav-slim[data-state]')).toHaveCount(0)
-  // The shelf stays, with New terminal.
+  // The page stays, with New terminal.
   await expect(shelf.getByRole('button', { name: 'New terminal' })).toBeVisible()
 })
 
 test("the top bar's controls are reachable from the sidebar foot; the sidebar collapses with Ctrl+B and comes back", async ({ page }) => {
   await liveHub(page)
   await page.goto('/')
-  const foot = side(page).locator('.nav-foot')
-  await expect(foot.getByRole('button', { name: 'Machines' })).toBeVisible()
-  await expect(foot.getByRole('button', { name: 'Themes' })).toBeVisible()
-  await expect(foot.getByRole('button', { name: 'Devices' })).toHaveCount(0)
-  await foot.getByRole('button', { name: 'Themes' }).click()
+  const places = side(page).locator('.nav-places')
+  await expect(places.getByRole('button', { name: 'Machines' })).toBeVisible()
+  await expect(places.getByRole('button', { name: 'Devices' })).toHaveCount(0)
+  await places.getByRole('button', { name: 'Settings' }).click()
+  await page.locator('.app-setting[data-menu="themes"]').click()
   await expect(page.locator('[data-modal], [role="dialog"]').first()).toBeVisible()
   await page.keyboard.press('Escape')
 
@@ -240,7 +241,7 @@ test('Confirm it is you with chat on: the page socket reconnects and its hello t
   const hub = await liveHub(page, { hello: { ...HELLO, approveHere: false, approval: 'confirm' } })
   await page.goto('/')
   await expect.poll(() => hub.helloCount).toBe(1)
-  await side(page).locator('.nav-foot').getByRole('button', { name: 'Machines' }).click()
+  await side(page).locator('.nav-places').getByRole('button', { name: 'Machines' }).click()
   const panel = page.locator('[data-modal="machines"]')
   await expect(panel).toBeVisible()
   await panel.getByRole('button', { name: 'Confirm it is you' }).click()

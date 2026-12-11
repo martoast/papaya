@@ -1,0 +1,233 @@
+/* The places at the top of the desktop's sidebar (appNav.js). */
+.nav-places {
+  flex-shrink: 0;
+  margin: 0;
+  padding: 0 6px 6px;
+  list-style: none;
+}
+.nav-place {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 8px;
+  background: none;
+  color: var(--nav-text);
+  font: inherit;
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+}
+.nav-place:hover,
+.nav-place:focus-visible {
+  background: var(--nav-row-hover);
+  outline: none;
+}
+.nav-place[aria-current='page'] {
+  background: var(--nav-row-active);
+  font-weight: 600;
+}
+.nav-place-icon {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  color: var(--nav-muted);
+}
+.nav-place[aria-current='page'] .nav-place-icon {
+  color: var(--nav-text);
+}
+.nav-place .nav-dot {
+  position: static;
+  margin-left: auto;
+}
+
+/* The pages over a desktop's main area: Chats, Terminals, Settings. */
+.app-page-host {
+  position: absolute;
+  inset: 0;
+  overflow-y: auto;
+  z-index: 5;
+  background: var(--color-bg, #0f0f12);
+}
+@media (max-width: 767px) {
+  .app-page-host {
+    display: none !important;
+  }
+}
+.app-page {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 880px;
+  margin: 0 auto;
+  padding: 56px 32px 120px;
+  color: var(--color-text-hi, #f2f2f7);
+}
+.app-page-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 24px;
+}
+.app-page-title {
+  margin: 0;
+  font-size: 32px;
+  line-height: 1.15;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.app-page-btn {
+  margin-left: auto;
+  height: 34px;
+  padding: 0 14px;
+  border: 1px solid var(--nav-hairline);
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 6%, transparent);
+  color: inherit;
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+.app-page-btn:hover,
+.app-page-btn:focus-visible {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  outline: none;
+}
+.app-page-search input {
+  box-sizing: border-box;
+  width: 100%;
+  height: 40px;
+  margin-bottom: 16px;
+  padding: 0 14px;
+  border: 1px solid var(--nav-hairline);
+  border-radius: 10px;
+  background: color-mix(in srgb, currentColor 4%, transparent);
+  color: inherit;
+  font: inherit;
+  font-size: 15px;
+}
+.app-page-search input:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--color-accent, #ff9447) 60%, transparent);
+  outline-offset: 1px;
+}
+.app-page-list {
+  margin: 0;
+  padding: 0;
+}
+.app-page-section {
+  margin-top: 28px;
+}
+.app-page-sub {
+  margin: 0 0 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--nav-muted);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+.app-page-toggle {
+  cursor: pointer;
+}
+.app-page-sub-row {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+.app-page-link {
+  border: 0;
+  background: none;
+  color: var(--color-accent, #ff9447);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.app-page-empty {
+  margin: 12px 0;
+  color: var(--nav-muted);
+}
+.app-settings {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--nav-hairline);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.app-settings li + li {
+  border-top: 1px solid var(--nav-hairline);
+}
+.app-setting {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 52px;
+  padding: 8px 16px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 15px;
+  text-align: left;
+  cursor: pointer;
+}
+.app-setting:hover,
+.app-setting:focus-visible {
+  background: var(--nav-row-hover);
+  outline: none;
+}
+.app-setting-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.app-setting-sub {
+  color: var(--nav-muted);
+  font-size: 13px;
+}
+.app-setting-chevron {
+  margin-left: auto;
+  color: var(--nav-muted);
+  font-size: 18px;
+}
+.app-setting .nav-dot {
+  position: static;
+  margin-left: auto;
+}
+.app-setting .nav-dot + .app-setting-chevron {
+  margin-left: 0;
+}
+.app-switch {
+  position: relative;
+  flex-shrink: 0;
+  width: 40px;
+  height: 24px;
+  margin-left: auto;
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 18%, transparent);
+  transition: background 160ms;
+}
+.app-switch::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--color-text-hi, #f2f2f7);
+  transition: transform 160ms;
+}
+.app-setting[aria-checked='true'] .app-switch {
+  background: var(--color-accent, #ff9447);
+}
+.app-setting[aria-checked='true'] .app-switch::after {
+  transform: translateX(16px);
+}

@@ -1,3 +1,4 @@
+import { phonePlace } from './live-hub.js'
 import { expect } from '@playwright/test'
 
 // A stateful stand-in for the hub's provider accounts routes
@@ -131,10 +132,10 @@ export async function accountsHub(page, { accounts = [], signIn = true, listAnsw
 
 /** Opens Settings > Accounts from wherever this page keeps its menu. */
 export async function openAccountsFromMenu(page) {
-  await openMenu(page)
-  if (await page.locator('#side .ph').count()) await page.locator('.ph-setting[data-menu="accounts"]').click()
-  else if (await page.locator('#side .nav-foot').count()) await page.locator('#side .nav-foot').getByRole('button', { name: 'Accounts' }).click()
-  else await page.locator('#accounts-item').click()
+  await page.locator('#side .nav-places, #side .ph, #more').first().waitFor({ timeout: 3000 }).catch(() => {})
+  if (await page.locator('#side .ph').count()) await phonePlace(page, 'Accounts')
+  else if (await page.locator('#side .nav-places').count()) await page.locator('#side .nav-places').getByRole('button', { name: 'Accounts' }).click()
+  else (await openMenu(page), await page.locator('#accounts-item').click())
   const panel = page.locator('[data-modal="accounts"]')
   await expect(panel).toBeVisible()
   await expect(panel.locator('#acct-title')).toBeFocused()

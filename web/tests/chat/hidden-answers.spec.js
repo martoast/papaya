@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { liveHub, threadOf } from './live-hub.js'
+import { liveHub, threadOf, phonePlace } from './live-hub.js'
 
 // Sol (review of 54fc9b6, blocking 3): a hidden chat never answers. The final
 // single-choice pick, then another chat before its 250 ms auto-advance: no
@@ -106,7 +106,7 @@ test.describe('phone', () => {
     // The page under the home: hidden, so nothing in it can be focused or hit.
     expect(await page.evaluate(() => document.activeElement?.closest?.('.chat-host') ?? null)).toBe(null)
     // In a terminal.
-    await page.getByRole('button', { name: 'Terminals', exact: true }).tap()
+    await phonePlace(page, 'Terminals')
     await page.locator('.ph-new-term').tap()
     await page.selectOption('#modal-host', 'devbox-1')
     await page.locator('[data-act="connect"]').tap()

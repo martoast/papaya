@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { liveHub, threadOf } from './live-hub.js'
+import { liveHub, threadOf, phonePlace } from './live-hub.js'
 
 // The persistent transcript cache is OFF (Sol, review of 54fc9b6, blocking 1
 // and 2): no chat is kept in this browser, and every load deletes the
@@ -85,8 +85,7 @@ test('Settings: Clear saved chats on this device stays, and deletes what an earl
   await liveHub(page, { threads: threads() })
   await page.goto('/')
   await expect(page.locator('#side .ph-row').first()).toBeVisible()
-  await page.getByRole('button', { name: 'Settings', exact: true }).tap()
-  await page.locator('.ph-setting[data-menu="settings"]').tap()
+  await phonePlace(page, 'Machines')
   await expect(page.locator('[data-modal="machines"]')).toBeVisible()
   await page.locator('[data-modal="machines"] [data-act="clear-cache"]').tap()
   await expect(page.locator('[data-modal="machines"]')).toContainText('Saved chats cleared on this device')

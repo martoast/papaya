@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { liveHub, threadOf } from './live-hub.js'
+import { liveHub, threadOf, phonePlace } from './live-hub.js'
 
 // The owner: "I have no way to change themes on mobile in the chats and
 // terminals." One theme sheet (grabber, a swatch and a name per theme, the
@@ -37,7 +37,7 @@ test('themes on a phone: from Settings, from a chat and from a terminal; each ap
   await expect(page.locator('.ph-row', { hasText: 'Alpha' })).toBeVisible()
 
   // 1. Settings › Appearance.
-  await page.getByRole('button', { name: 'Settings', exact: true }).tap()
+  await phonePlace(page, 'Settings')
   await page.locator('.ph-setting[data-menu="themes"]').tap()
   await expect(sheet(page).locator('.theme-row').first()).toBeVisible()
   await expect(sheet(page).locator('.theme-row[aria-checked="true"]')).toHaveCount(1)
@@ -54,7 +54,7 @@ test('themes on a phone: from Settings, from a chat and from a terminal; each ap
 
   // 3. In a terminal: its Appearance button.
   await page.locator('.chat-host[data-active="true"]').getByRole('button', { name: 'Back to chats' }).tap()
-  await page.getByRole('button', { name: 'Terminals', exact: true }).tap()
+  await phonePlace(page, 'Terminals')
   await page.locator('.ph-new-term').tap()
   await page.selectOption('#modal-host', 'devbox-1')
   await page.locator('[data-act="connect"]').tap()

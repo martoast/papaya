@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { liveHub, threadOf } from './live-hub.js'
+import { liveHub, threadOf, phonePlace } from './live-hub.js'
 
 // The owner: "there is something wrong with the scrolling of the terminal,
 // sometimes it doesn't work" (iPhone, home-screen app). A terminal with
@@ -66,7 +66,7 @@ async function expectTouchScrolls(page, cdp, label) {
 }
 
 async function openTerminal(page) {
-  await page.getByRole('button', { name: 'Terminals', exact: true }).tap()
+  await phonePlace(page, 'Terminals')
   await page.locator('.ph-new-term').tap()
   await page.selectOption('#modal-host', 'devbox-1')
   await page.locator('[data-act="connect"]').tap()
@@ -92,7 +92,7 @@ test.describe('phone', () => {
     await page.locator('.ph-row', { hasText: 'Alpha' }).tap()
     await expect(page.locator('.chat-host[data-active="true"]')).toBeVisible()
     await page.locator('.chat-host[data-active="true"]').getByRole('button', { name: 'Back to chats' }).tap()
-    await page.getByRole('button', { name: 'Terminals', exact: true }).tap()
+    await phonePlace(page, 'Terminals')
     await page.locator('.ph-term-row').first().tap()
     await expect(term(page)).toBeVisible()
     await expectTouchScrolls(page, cdp, 'after a chat and back')
@@ -120,8 +120,8 @@ test.describe('phone', () => {
 
     // The list, Settings, and back.
     await page.locator('.side-back').tap()
-    await page.getByRole('button', { name: 'Settings', exact: true }).tap()
-    await page.getByRole('button', { name: 'Terminals', exact: true }).tap()
+    await phonePlace(page, 'Settings')
+    await phonePlace(page, 'Terminals')
     await page.locator('.ph-term-row').first().tap()
     await expectTouchScrolls(page, cdp, 'after Settings and back')
   })

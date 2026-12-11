@@ -23,6 +23,8 @@ import { agentChoices } from './sidebar/newThread.js'
 import { lastMachine, machineChoices } from './sidebar/newThread.js'
 import { tabIdFor, sessionFor, recallChatTabs, rememberChatTabs, recentThreads, recallSelected, rememberSelected, rememberThreadMachine, machineNameOf } from './liveState.js'
 import { PageSidebar } from './sidebar/PageSidebar.jsx'
+import { AppPage } from './sidebar/AppPages.jsx'
+import { pageOfPath, pathOfPage, places as placesFor } from './sidebar/appNav.js'
 import { createFrame } from './frame.js'
 import { isDeleting } from './sidebar/navModel.js'
 import { hasMachineKey } from './machineName.js'
@@ -70,8 +72,18 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
   // (a chat, a terminal, New chat), a chat coming to the front by itself
   // (the one restored behind Home) does not hide it.
   let homeHold = true
-  let homeOn = nav
+  // The page in front (appNav.js): the address names it, so a reload comes
+  // back to it (a phone's test may open on one of its screens:
+  // window.__papayaPhoneTab, the browser tests' hook).
+  const phoneAtStart = globalThis.matchMedia?.('(max-width: 767px)')?.matches === true
+  const phoneStart = phoneAtStart ? globalThis.__papayaPhoneTab : ''
+  let current = ['chats', 'terminals', 'settings', 'home'].includes(phoneStart) ? phoneStart : pageOfPath(globalThis.location?.pathname) || 'home'
+  let homeOn = nav && current === 'home'
   let homeHost = null
+  // A desktop's other page over the main area ('' when none): Chats,
+  // Terminals or Settings (sidebar/AppPages.jsx).
+  let deskPage = nav && !phoneAtStart && current !== 'home' ? current : ''
+  let pageHost = null
   const kit = homeKit(socket)
   const threadById = (id) => page.store.selectShell().threads.find((t) => t.id === id) ?? null
   // A thread chosen in a chat window's own list opens in its own tab.
@@ -198,7 +210,7 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
   function syncForeground() {
     const front = [...(tabs.tabs?.values?.() ?? [])].map((e) => e.tab).find((t) => t?.kind === 'chat' && t.active)
     // Home over the main area (desktop) also hides the chat behind it.
-    const homeOver = (!!nav && !!phone?.matches && document.body.dataset.view === 'home') || deskHomeShown()
+    const homeOver = (!!nav && !!phone?.matches && document.body.dataset.view === 'home') || deskHomeShown() || deskPageShown()
     setForeground(front && !homeOver ? front.session.threadId : null)
     // The pages under the phone's home are inert, not only hidden: focus left
     // in one (some browsers keep it on a hidden element) goes, and none can
@@ -209,7 +221,7 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
       // desktop) is not.
       const phoneHome = !!nav && !!phone?.matches && document.body.dataset.view === 'home'
       for (const el of stack.children) {
-        const under = el !== homeHost && homeOver
+        const under = el !== homeHost && el !== pageHost && homeOver
         if (under && el.contains(document.activeElement)) document.activeElement.blur()
         // A page not in front stays inert as it set itself (tab.js).
         el.inert = under || el.dataset.active === 'false'
@@ -256,7 +268,7 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
         // chat, a link) hides Home.
         // Not while the page is still opening on Home (homeHold): the chat
         // restored behind Home comes to the front a moment later on its own.
-        if (tabs.get(session.id)?.active && !homeHold) showHome(false)
+        if (tabs.get(session.id)?.active && !homeHold) hidePages()
         syncForeground()
       }, onHome: nav ? () => setView('home') : null, menu: nav ? menu : null, terminals, conductorCall })),
   )
@@ -351,7 +363,7 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
     }
     if (activate && nav && !behind) {
       rememberSelected(thread.id, storage)
-      showHome(false)
+      hidePages()
       setView('main')
       renderSide()
     } else if (behind) {
@@ -365,7 +377,7 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
   function openTerminal(id) {
     homeHold = false
     tabs.activate(id)
-    showHome(false)
+    hidePages()
     setView('main')
     renderSide()
   }
@@ -399,6 +411,84 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
     renderHome()
     syncForeground()
   }
+  // The other pages (Chats, Terminals, Settings) over a desktop's main area,
+  // as Home is: inside the stack, beside the sidebar.
+  function deskPageShown() {
+    return !!deskPage && !!pageHost && !phone?.matches
+  }
+  function renderPage() {
+    if (!nav) return
+    if (!pageHost) {
+      if (!deskPage) return
+      const stack = document.getElementById('stack')
+      if (!stack) return
+      pageHost = document.createElement('div')
+      pageHost.className = 'app-page-host'
+      stack.appendChild(pageHost)
+    }
+    pageHost.hidden = !deskPage
+    document.body.dataset.page = deskPage
+    render(deskPage ? h(AppPage, { ...sideProps(), id: deskPage }) : null, pageHost)
+  }
+  // The address names the page in front; a chat or a terminal is '/' (a
+  // reload lands on Home with that chat behind it, as before).
+  function setPath(id) {
+    const want = pathOfPage(id)
+    const loc = globalThis.location
+    if (!loc || loc.pathname === want) return
+    try {
+      history.replaceState(history.state, '', want + loc.search + loc.hash)
+    } catch {
+      // a page that cannot change its address keeps working without it
+    }
+  }
+  /** A page to the front: a desktop's main area, a phone's home screen. */
+  function showPage(id) {
+    if (!nav) return
+    current = id
+    setPath(id)
+    if (id !== 'home') setHomeFront(null)
+    if (phone?.matches) {
+      setView('home')
+      renderSide()
+      return
+    }
+    deskPage = id === 'home' ? '' : id
+    renderPage()
+    if (id === 'home') showHome(true)
+    else showHome(false)
+    setView('main')
+    syncForeground()
+    renderSide()
+  }
+  /** A chat or a terminal to the front: no page over it. */
+  function hidePages() {
+    showHome(false)
+    if (deskPage) {
+      deskPage = ''
+      renderPage()
+      syncForeground()
+    }
+    setPath('')
+  }
+  /** A place chosen (appNav.js): a page, the Conductor's chat, or a panel. */
+  function go(place) {
+    if (place.kind === 'chat') return openConductor()
+    if (place.kind === 'panel') return place.onSelect?.()
+    showPage(place.id)
+  }
+  /** The place shown now, for the sidebar's mark. */
+  function placeShown() {
+    if (phone?.matches) return document.body.dataset.view === 'home' ? current : ''
+    if (homeOn) return 'home'
+    if (deskPage) return deskPage
+    const a = tabs.active
+    if (a && !a.kind) return 'terminals'
+    const conductor = findConductor(page.store.selectShell().threads)
+    if (a?.kind === 'chat' && conductor && a.session.threadId === conductor.id) return 'conductor'
+    return ''
+  }
+
   // The page hidden, or switched between phone and desktop: Home is out of
   // front at once, then re-rendered for what is shown now.
   document.addEventListener('visibilitychange', () => {
@@ -558,7 +648,27 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
     if (phone && !phoneHomeComp && !phoneHomeFailed && !phoneHomeLoading) {
       loadPhoneHome()
     }
-    const sideProps = {
+    const props = sideProps()
+    if (phone && !phoneHomeComp) {
+      render(
+        h(
+          'div',
+          { class: 'chat-phone-fallback' },
+          phoneHomeFailed
+            ? h(LazyErrorNotice, { message: "Couldn't load the phone view." })
+            : null,
+          h(PageSidebar, props),
+        ),
+        side,
+      )
+      return
+    }
+    render(h(phone ? phoneHomeComp : PageSidebar, props), side)
+    if (deskPage) renderPage()
+  }
+  function sideProps() {
+    const list = placesFor({ menu: sideMenu(), conductor: true, home: true })
+    return {
       resumable,
       storage,
       onOpenTerminal: (id) => {
@@ -592,7 +702,8 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
       connection: page.connection,
       actions,
       approval: () => socket.capabilities?.()?.approval ?? 'here',
-      home: { active: homeOn, onOpen: () => (showHome(true), setView('main'), renderSide()), kit, openThread: openById },
+      home: { active: homeOn, onOpen: () => showPage('home'), kit, openThread: openById },
+      places: { list, current: placeShown(), page: homeOn ? 'home' : deskPage, tab: current, go },
       conductor: {
         active: voice.getState().active,
         voiceState: voice.getState().state,
@@ -604,21 +715,6 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
         onHangUp: () => voice.hangUp('you'),
       },
     }
-    if (phone && !phoneHomeComp) {
-      render(
-        h(
-          'div',
-          { class: 'chat-phone-fallback' },
-          phoneHomeFailed
-            ? h(LazyErrorNotice, { message: "Couldn't load the phone view." })
-            : null,
-          h(PageSidebar, sideProps),
-        ),
-        side,
-      )
-      return
-    }
-    render(h(phone ? phoneHomeComp : PageSidebar, sideProps), side)
   }
   if (nav) {
     socket.watchCapabilities?.(() => renderSide())
@@ -627,6 +723,7 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
     setView('home')
     renderSide()
     renderHome()
+    renderPage()
     syncForeground()
   }
 

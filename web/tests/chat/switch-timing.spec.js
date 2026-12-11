@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test'
 import { writeFileSync, mkdirSync } from 'node:fs'
-import { liveHub, threadOf } from './live-hub.js'
+import { liveHub, threadOf, phonePlace } from './live-hub.js'
 
 // Tap-to-content when switching (the owner: switching should feel snappy).
 // Timed in the page: from the click (after the finger lifts or the button is
@@ -107,7 +107,7 @@ test.describe('phone', () => {
     r.returnTo = await timed(page, 't_a', open('Chat A'))
     await back()
     // A terminal, then a chat seen before.
-    await page.getByRole('button', { name: 'Terminals', exact: true }).tap()
+    await phonePlace(page, 'Terminals')
     await page.locator('.ph-new-term').tap()
     await page.selectOption('#modal-host', 'devbox-1')
     await page.locator('[data-act="connect"]').tap()

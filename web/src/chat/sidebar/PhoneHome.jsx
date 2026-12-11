@@ -1,8 +1,9 @@
 // The phone's home with chat on (18-mobile 18.1, 18.2; audit B1–B10): T3's
 // phone app, in our code and look. A full-screen page under a header whose
-// title is the connection's state when it is not open; three tabs in a
-// floating glass bar at the bottom (Chats, Terminals, Settings) with the
-// round Compose button beside it on Chats.
+// title is the connection's state when it is not open; a short floating
+// glass bar at the bottom (Alex, 2026-12-11): Home, Chats, the Conductor and
+// Menu, which opens every place (appNav.js) in a drawer; the round Compose
+// button beside it on Chats.
 //
 // - Chats: two-line rows (20 px badge, the title wrapping to two lines, the
 //   time or status at the right; the machine on line 2), working rows recede,
@@ -25,6 +26,8 @@ import { WaitingShelf } from '../waiting/WaitingView.jsx'
 import { HomeView } from '../home/HomeView.jsx'
 import { setHomeFront } from '../foreground.js'
 import { openThemeSheetLazy } from '../lazyFallback.jsx'
+import { PLACE_ICON } from './PageSidebar.jsx'
+import { phoneBar, settingsItems } from './appNav.js'
 
 const LONG_PRESS_MS = 500
 
@@ -41,6 +44,9 @@ const Icon = {
   compose: svg(22, <><path d="M11 4H6.5A2.5 2.5 0 0 0 4 6.5v11A2.5 2.5 0 0 0 6.5 20h11a2.5 2.5 0 0 0 2.5-2.5V13" /><path d="m17.5 3.5 3 3L12 15H9v-3z" /></>),
   search: svg(20, <><circle cx="10.5" cy="10.5" r="6" /><path d="m15 15 5 5" /></>),
   close: svg(18, <path d="M6 6l12 12M18 6 6 18" />),
+  conductor: () => <PresenceIcon size={22} />,
+  menu: (on) => svg(24, <path d="M4 7h16M4 12h16M4 17h16" stroke-width={on ? 2.4 : 1.8} />),
+  mic: svg(22, <><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21" /></>),
   machine: svg(13, <><rect x="3" y="4" width="18" height="12" rx="2" /><path d="M8 20h8M12 16v4" /></>),
   offline: svg(15, <><path d="M2 8.5a15 15 0 0 1 4.2-2.6M9.6 5.2A15 15 0 0 1 22 8.5M5 12a10 10 0 0 1 3.4-2M12.6 9.4A10 10 0 0 1 19 12M8.5 15.5a5 5 0 0 1 7 0M12 19h0M3 3l18 18" /></>),
   settle: svg(15, <path d="m5 12.5 4.5 4.5L19 7.5" />),
@@ -340,7 +346,7 @@ function Shelf({ id, label, count, open, onToggle, children }) {
 /**
  * @param {object} p  PageSidebar's props, plus resumable: {list, resume, resumeAll}|null and storage
  */
-export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, terminals, onOpenTerminal, onCloseTerminal, machineName, menu, connection = null, approval = () => 'here', actions = {}, resumable = null, storage = globalThis.localStorage, conductor = null, home = null }) {
+export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, terminals, onOpenTerminal, onCloseTerminal, machineName, menu, connection = null, approval = () => 'here', actions = {}, resumable = null, storage = globalThis.localStorage, conductor = null, home = null, places = null }) {
   const shell = useShell(store)
   useUnread(unread)
   const phase = useConnectionPhase(connection)
@@ -354,10 +360,21 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
     if (t?.attention) unread?.seeAttention(t)
   }, [shell, selected])
 
-  const [tab, setTabState] = useState(readTab)
+  // The screen shown: the page's (live.js keeps it, with the address) when
+  // it says; else this home's own.
+  const [ownTab, setOwnTab] = useState(readTab)
+  const tab = places?.tab ?? ownTab
   const setTab = (t) => {
     if (t !== 'home') setHomeFront(null) // leaving Home leaves its front at once
-    setTabState(t)
+    if (places) places.go({ id: t, kind: 'page' })
+    else setOwnTab(t)
+  }
+  const [drawer, setDrawer] = useState(false)
+  const choose = (p) => {
+    setDrawer(false)
+    setOpenRow(null)
+    if (p.kind === 'page') setTab(p.id)
+    else places?.go(p)
   }
   const [searching, setSearching] = useState(false)
   const [query, setQuery] = useState('')
@@ -410,7 +427,8 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
   const regularRows = shown.rows
   const workingRows = shown.working
   const terms = terminals()
-  const settings = menu().filter((m) => !m.hidden)
+  // Machines, Accounts and Team are places of their own (the Menu); Settings holds the rest.
+  const settings = places ? settingsItems(menu()) : menu().filter((m) => !m.hidden)
   const [detached, setDetached] = useState([])
   const loadDetached = () =>
     resumable
@@ -689,18 +707,60 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
         </div>
       ) : null}
 
+      {drawer && places ? (
+        <div class="ph-drawer-layer" onPointerDown={(e) => e.target === e.currentTarget && setDrawer(false)}>
+          <nav class="ph-drawer" aria-label="Menu" onKeyDown={(e) => e.key === 'Escape' && setDrawer(false)}>
+            <div class="ph-drawer-head">
+              <span class="ph-drawer-app">Papaya</span>
+              <button type="button" class="ph-head-btn" aria-label="Close the menu" onClick={() => setDrawer(false)}>
+                {Icon.close}
+              </button>
+            </div>
+            <ul class="ph-drawer-list">
+              {places.list.map((p) => (
+                <li key={p.id}>
+                  <button type="button" class="ph-drawer-item" data-place={p.id} aria-current={tab === p.id ? 'page' : undefined} onClick={() => choose(p)}>
+                    <span class="ph-drawer-icon">{PLACE_ICON[p.id]}</span>
+                    <span>{p.label}</span>
+                    {p.dot ? <span class="ph-attention" aria-label="needs attention" /> : null}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </nav>
+        </div>
+      ) : null}
+
       <div class="ph-dock">
         <nav class="ph-tabbar" aria-label="Sections">
-          {[
-            ...(home ? [['home', 'Home']] : []),
-            ['chats', 'Chats'],
-            ['terminals', 'Terminals'],
-            ['settings', 'Settings'],
-          ].map(([id, label]) => (
-            <button key={id} type="button" class="ph-tab" aria-label={label} aria-current={tab === id ? 'page' : undefined} onClick={() => (setOpenRow(null), setTab(id))}>
-              {Icon[id](tab === id)}
-            </button>
-          ))}
+          {places
+            ? [
+                ...phoneBar(places.list),
+                { id: 'menu', label: 'Menu', kind: 'menu' },
+              ].map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  class="ph-tab"
+                  data-tab={p.id}
+                  aria-label={p.label}
+                  aria-current={p.kind === 'page' && tab === p.id ? 'page' : undefined}
+                  aria-expanded={p.kind === 'menu' ? (drawer ? 'true' : 'false') : undefined}
+                  onClick={() => (p.kind === 'menu' ? (setOpenRow(null), setDrawer((d) => !d)) : choose(p))}
+                >
+                  {Icon[p.id](p.kind === 'menu' ? drawer : tab === p.id)}
+                </button>
+              ))
+            : [
+                ...(home ? [['home', 'Home']] : []),
+                ['chats', 'Chats'],
+                ['terminals', 'Terminals'],
+                ['settings', 'Settings'],
+              ].map(([id, label]) => (
+                <button key={id} type="button" class="ph-tab" aria-label={label} aria-current={tab === id ? 'page' : undefined} onClick={() => (setOpenRow(null), setTab(id))}>
+                  {Icon[id](tab === id)}
+                </button>
+              ))}
         </nav>
         {conductor ? (
           <button
@@ -712,7 +772,7 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
             aria-label={conductor.active ? 'End voice session' : 'Talk to Conductor'}
             onClick={() => (conductor.active ? conductor.onHangUp?.() : conductor.onCall?.())}
           >
-            <PresenceIcon size={22} />
+            {places ? Icon.mic : <PresenceIcon size={22} />}
           </button>
         ) : null}
         {tab === 'chats' ? (

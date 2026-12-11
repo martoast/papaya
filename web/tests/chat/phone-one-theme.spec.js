@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { liveHub, threadOf } from './live-hub.js'
+import { liveHub, threadOf, phonePlace } from './live-hub.js'
 
 // The owner, on his iPhone home-screen app:
 // (1) "the top bar where the notch is stays with the OLD theme": theme-color
@@ -55,7 +55,7 @@ test('one theme on a phone: picked in Settings, a chat or a terminal, worn by th
     await back()
     await page.locator('.ph-row', { hasText: 'Beta' }).tap()
     await back()
-    await page.getByRole('button', { name: 'Terminals', exact: true }).tap()
+    await phonePlace(page, 'Terminals')
     await page.locator('.ph-new-term').tap()
     await page.selectOption('#modal-host', 'devbox-1')
     await page.locator('[data-act="connect"]').tap()
@@ -67,7 +67,7 @@ test('one theme on a phone: picked in Settings, a chat or a terminal, worn by th
     await page.locator('.side-back').tap()
 
     // (a) From Settings on the home.
-    await page.getByRole('button', { name: 'Settings', exact: true }).tap()
+    await phonePlace(page, 'Settings')
     await page.locator('.ph-setting[data-menu="themes"]').tap()
     await pickIn(page, 'koi-pond')
     await wears(page, 'koi-pond')
@@ -78,7 +78,7 @@ test('one theme on a phone: picked in Settings, a chat or a terminal, worn by th
       await wears(page, 'koi-pond')
       await back()
     }
-    await page.getByRole('button', { name: 'Terminals', exact: true }).tap()
+    await phonePlace(page, 'Terminals')
     await page.locator('.ph-term-row').first().tap()
     await page.locator('.term-host[data-active="true"]').waitFor()
     await page.waitForTimeout(300)
@@ -99,7 +99,7 @@ test('one theme on a phone: picked in Settings, a chat or a terminal, worn by th
     await back()
 
     // (c) From a terminal.
-    await page.getByRole('button', { name: 'Terminals', exact: true }).tap()
+    await phonePlace(page, 'Terminals')
     await page.locator('.ph-term-row').first().tap()
     await page.locator('.term-host[data-active="true"]').waitFor()
     await page.locator('.side-theme').tap()

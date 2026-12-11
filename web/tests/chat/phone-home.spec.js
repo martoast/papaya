@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test'
-import { liveHub, threadOf, HELLO } from './live-hub.js'
+import { liveHub, threadOf, HELLO, phonePlace } from './live-hub.js'
 
 // The phone's home (PhoneHome.jsx; 18-mobile 18.2, audit B1–B10): a full
 // page with a header, three tabs in a floating bar with Compose beside it,
@@ -132,7 +132,7 @@ test.describe('phone', () => {
     await liveHub(page, { threads: threads(), hosts: [{ name: 'devbox-1', fqdn: '', user: 'tester', online: true, known: true }] })
     await page.goto('/')
     await expect(row(page, 'Release notes')).toBeVisible()
-    await page.getByRole('button', { name: 'Terminals' }).tap()
+    await phonePlace(page, 'Terminals')
     await expect(page.locator('.ph-head h1')).toHaveText('Terminals')
     await expect(page.getByRole('button', { name: 'New chat' })).toHaveCount(0)
     await page.locator('.ph-new-term').tap()
@@ -142,10 +142,10 @@ test.describe('phone', () => {
     await page.locator('.side-back').tap()
     await expect(page.locator('.ph-pane[data-pane="terminals"] .ph-term-row')).toHaveCount(1)
     await page.screenshot({ path: `${DIR}/terminals-390.png` })
-    await page.getByRole('button', { name: 'Settings' }).tap()
+    await phonePlace(page, 'Settings')
     // "Hey Jarvis" first (the Conductor's switch), then the page's settings;
-    // Devices is part of Machines (machines-merge).
-    await expect(page.locator('.ph-setting')).toContainText(['Hey Jarvis', 'Machines', 'Team', 'Appearance'])
+    // Machines and Team are places of their own, in the Menu (appNav.js).
+    await expect(page.locator('.ph-setting')).toContainText(['Hey Jarvis', 'Appearance'])
     await page.screenshot({ path: `${DIR}/settings-390.png` })
     // The tab is not kept: a reload opens on the landing screen again (Home;
     // Chats under this harness's hook), never where it was left.

@@ -731,3 +731,81 @@
   color: var(--ph-muted);
   font-weight: 500;
 }
+
+/* ---- the Menu: every place (appNav.js) in a drawer from the left ---- */
+.ph-drawer-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: rgb(0 0 0 / 0.35);
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+}
+.ph-drawer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: min(300px, 84vw);
+  padding: env(safe-area-inset-top) 0 calc(12px + env(safe-area-inset-bottom));
+  overflow-y: auto;
+  background: var(--ph-glass);
+  box-shadow: 12px 0 40px rgb(0 0 0 / 0.45);
+  animation: ph-drawer-in 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes ph-drawer-in {
+  from {
+    transform: translateX(-100%);
+  }
+}
+.ph-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 52px;
+  padding: 0 8px 0 20px;
+}
+.ph-drawer-app {
+  font-size: 17px;
+  font-weight: 600;
+}
+.ph-drawer-list {
+  margin: 0;
+  padding: 4px 8px;
+  list-style: none;
+}
+.ph-drawer-item {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  width: 100%;
+  min-height: 48px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 12px;
+  background: none;
+  color: var(--ph-text);
+  font: inherit;
+  font-size: 16px;
+  text-align: left;
+  touch-action: manipulation;
+}
+.ph-drawer-item[aria-current='page'] {
+  background: color-mix(in srgb, var(--color-text-hi, #f2f2f7) 10%, transparent);
+}
+.ph-drawer-item:active {
+  background: color-mix(in srgb, var(--color-text-hi, #f2f2f7) 14%, transparent);
+}
+.ph-drawer-icon {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  color: var(--ph-muted);
+}
+.ph-drawer-icon svg {
+  width: 20px;
+  height: 20px;
+}
+.ph-drawer-item .ph-attention {
+  margin-left: auto;
+}
