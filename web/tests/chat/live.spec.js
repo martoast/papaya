@@ -140,7 +140,13 @@ test('existing chats: three-line rows in the sidebar, names never keys; one chat
   await chat(page, 't_first').locator('.chat-input').press('Enter')
   await expect(chat(page, 't_first').locator('.chat-md', { hasText: 'Hello! How can I help today?' })).toBeVisible()
   await page.reload()
-  await expect(chat(page, 't_first')).toBeVisible()
+  // The page opens on Home (Alex, 2026-12-10), with the chat that was shown
+  // restored behind it: one tap away, its content already there.
+  await expect(page.locator('.home-host')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Home', exact: true })).toHaveAttribute('aria-current', 'page')
+  await expect(chat(page, 't_first').locator('.chat-md', { hasText: 'Hello! How can I help today?' })).toBeAttached()
+  await row(page, 'First real run').click()
+  await expect(page.locator('.home-host')).toBeHidden()
   await expect(chat(page, 't_first').locator('.chat-md', { hasText: 'Hello! How can I help today?' })).toBeVisible()
   await expect(row(page, 'First real run')).toHaveAttribute('aria-current', 'page')
 })

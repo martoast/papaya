@@ -194,9 +194,13 @@ func (c *Chat) verifiedRun(h string) bool {
 // backoff has not run out yet.
 func (c *Chat) waitingRetry(h string) bool {
 	c.ids.mu.Lock()
+	var next time.Time
 	f := c.ids.fails[h]
+	if f != nil {
+		next = f.next // read under the lock: identifyFailed writes it
+	}
 	c.ids.mu.Unlock()
-	return f != nil && c.now().Before(f.next)
+	return f != nil && c.now().Before(next)
 }
 
 // identifyFailed records a failed identification of h: the next attempt

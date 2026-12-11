@@ -56,8 +56,12 @@ test('desktop: the terminal opens as a 280 px drawer at the bottom of the chat, 
   const resized = Math.round((await drawer.boundingBox()).height)
   expect(resized).toBeLessThanOrEqual(382)
 
-  // After a reload the chat and its terminal come back, at that height.
+  // After a reload the chat and its terminal come back, at that height,
+  // behind Home (the page opens on Home): its row brings it to the front.
   await page.reload()
+  await expect(page.locator('.home-host')).toBeVisible()
+  await page.locator('#side .nav-card').first().click()
+  await expect(page.locator('.home-host')).toBeHidden()
   await expect(chat(page, 't_new1').locator('.chat-pane-term')).toBeVisible()
   await expect.poll(async () => Math.round((await chat(page, 't_new1').locator('.chat-pane-term').boundingBox()).height)).toBe(resized)
   expect(hub.sessionCalls.filter(([m]) => m === 'POST')).toHaveLength(1)

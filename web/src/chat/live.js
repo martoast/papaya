@@ -247,7 +247,12 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
   tabs.registerKind(
     'chat',
     (session, callbacks) =>
-      attachPending(new ChatTab(session, { ...callbacks, socket, openThread: openById, navOutside: nav, onFront: () => syncForeground(), onHome: nav ? () => setView('home') : null, menu: nav ? menu : null, terminals, conductorCall })),
+      attachPending(new ChatTab(session, { ...callbacks, socket, openThread: openById, navOutside: nav, onFront: () => {
+        // A chat page coming to the front (opened by any path: a row, New
+        // chat, a link) hides Home.
+        if (tabs.get(session.id)?.active) showHome(false)
+        syncForeground()
+      }, onHome: nav ? () => setView('home') : null, menu: nav ? menu : null, terminals, conductorCall })),
   )
 
   /** What the main area shows: a thread id or a terminal's id. */
