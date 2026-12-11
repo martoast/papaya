@@ -142,10 +142,10 @@ test('a closed thread: no pending material, no live control, zero commands from 
 
 test('plan mode is offered only when the hub serves it', async ({ page }) => {
   await open(page, '01-plain-answer')
-  expect(await page.locator('.chat-pick-mode option').allTextContents()).toEqual(['Supervised', 'Accept edits', 'Auto', 'Full access'])
+  await expect(page.locator('.chat-pick-mode option')).toHaveText(['Supervised', 'Accept edits', 'Auto', 'Full access'])
   await open(page, '01-plain-answer', '&chat-caps=planMode')
   // This hello grants planMode but not approving here: Full access says where it can come from.
-  expect(await page.locator('.chat-pick-mode option').allTextContents()).toEqual(['Supervised', 'Accept edits', 'Auto', 'Full access · from an enrolled device', 'Plan'])
+  await expect(page.locator('.chat-pick-mode option')).toHaveText(['Supervised', 'Accept edits', 'Auto', 'Full access · from an enrolled device', 'Plan'])
 })
 
 test('waiting states emit what the composer says: Decline sends request.respond, never message.send', async ({ page }) => {
