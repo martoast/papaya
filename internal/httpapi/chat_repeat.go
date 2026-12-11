@@ -269,8 +269,9 @@ func readOnlyCommand(in string) bool {
 
 // shellParts splits s into simple commands (each its unquoted words) on
 // && || ; | and new lines outside quotes. ok is false for what the subset
-// does not cover: an unclosed quote, a lone &, > < ( ) { } or a backtick
-// outside single quotes, $( outside single quotes, an empty part.
+// does not cover: an unclosed quote, a lone &, > < ( ) { } * ? [ or a
+// backtick unquoted, $ outside single quotes (unless escaped), an empty
+// part. A backslash-newline is removed, as the shell removes it.
 func shellParts(s string) (parts [][]string, ok bool) {
 	var words []string
 	var cur strings.Builder
@@ -304,8 +305,10 @@ func shellParts(s string) (parts [][]string, ok bool) {
 			switch {
 			case c == '"':
 				quote = 0
-			case c == '`' || (c == '$' && i+1 < len(s) && s[i+1] == '('):
-				return nil, false // substitution runs even inside "..."
+			case c == '`' || c == '$':
+				return nil, false // substitution or expansion runs even inside "..."
+			case c == '\\' && i+1 < len(s) && s[i+1] == '\n':
+				i++ // a line continuation: removed, as the shell does
 			case c == '\\' && i+1 < len(s) && strings.IndexByte("\"\\$`", s[i+1]) >= 0:
 				i++
 				cur.WriteByte(s[i])
@@ -319,6 +322,9 @@ func shellParts(s string) (parts [][]string, ok bool) {
 				return nil, false
 			}
 			i++
+			if s[i] == '\n' {
+				continue // a line continuation: removed, as the shell does
+			}
 			cur.WriteByte(s[i])
 			inWord = true
 		case c == ' ' || c == '\t':
@@ -336,7 +342,10 @@ func shellParts(s string) (parts [][]string, ok bool) {
 			if !endPart() {
 				return nil, false
 			}
-		case strings.IndexByte("><(){}`", c) >= 0, c == '$' && i+1 < len(s) && s[i+1] == '(':
+		case strings.IndexByte("><(){}`$*?[", c) >= 0:
+			// Redirection, subshell, grouping, substitution, parameter
+			// expansion, or an unquoted glob: the word the command gets is
+			// not the word written here.
 			return nil, false
 		default:
 			cur.WriteByte(c)
