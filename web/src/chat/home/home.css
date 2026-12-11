@@ -267,3 +267,77 @@
 .home[data-variant='phone'] button {
   min-height: 44px;
 }
+
+/* Done today: a row opens to what was done and how (DoneRow). */
+.home-done {
+  display: block;
+}
+.home-done-toggle {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.home-done-toggle:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--color-accent, #ff9447) 60%, transparent);
+  outline-offset: 2px;
+}
+.home-done[data-open='true'] .home-done-text {
+  text-decoration: none;
+  color: var(--color-text-hi, #f2f2f7);
+}
+.home-done-detail {
+  margin: 10px 0 4px 22px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: color-mix(in srgb, currentColor 5%, transparent);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.home-done-by {
+  margin: 0 0 4px;
+  font-size: 12px;
+  color: var(--color-text-lo, #a1a1aa);
+}
+.home-done-text-full {
+  margin: 0;
+  white-space: pre-wrap;
+}
+.home-done-facts {
+  margin: 10px 0 0;
+  font-size: 13px;
+  color: var(--color-text-lo, #a1a1aa);
+}
+.home-done-line {
+  margin: 6px 0 0;
+}
+.home-done-context {
+  color: var(--color-text-lo, #a1a1aa);
+  white-space: pre-wrap;
+}
+.home-done-last {
+  margin-top: 10px;
+}
+.home-done-last summary {
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--color-text-lo, #a1a1aa);
+}
+.home-done-open {
+  margin-top: 12px;
+}
+.home-quiet-line {
+  margin: 0;
+  color: var(--color-text-lo, #a1a1aa);
+}
+.home[data-variant='phone'] .home-done-detail {
+  margin-left: 0;
+}

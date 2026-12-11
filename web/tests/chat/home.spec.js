@@ -27,7 +27,7 @@ const homeWith = (reqId) => ({
   needs: [{ id: `request:${reqId}`, kind: 'question', chatId: 't_a', chatName: 'Alpha', title: 'Alpha asks', context: 'Which columns?', options: [], at: T0 - 60_000 }],
   moving: [{ chatId: 't_b', name: 'Beta', state: 'working', goal: 'all tests green', at: T0 - 5_000 }],
   stuck: [],
-  done: [{ kind: 'goal', title: 'Ship the theme', chatId: 't_b', chatName: 'Beta', at: T0 - 3_600_000 }],
+  done: [{ id: 'goal:t_b', kind: 'goal', title: 'Ship the theme', chatId: 't_b', chatName: 'Beta', at: T0 - 3_600_000 }],
 })
 const responses = (hub) => hub.commands.filter((c) => c.type === 'request.respond')
 const home = (page) => page.locator('section.home').first()
@@ -58,6 +58,24 @@ test.describe('desktop', () => {
     await expect(page.locator('.home-host')).toBeHidden()
     await page.getByRole('button', { name: 'Home', exact: true }).click()
     await expect(page.locator('.home-host')).toBeVisible()
+  })
+
+  test('a finished goal opens to what was done and how: the Conductor\'s words, the facts, the evidence', async ({ page }) => {
+    const hub = await start(page)
+    hub.doneDetails['goal:t_b'] = { id: 'goal:t_b', kind: 'goal', title: 'Ship the theme', chatId: 't_b', chatName: 'Beta', at: T0,
+      summary: 'Matched the theme to the brand colours; fixed the dark-mode contrast; checked it on the phone.', evidence: 'screenshots in Beta',
+      done: 'looks right in light and dark', took: 21 * 60_000, turns: 2, files: 3, commands: 7, lastWords: 'Done: theme shipped.' }
+    const row = home(page).locator('.home-done-toggle', { hasText: 'Ship the theme' })
+    await expect(row).toHaveAttribute('aria-expanded', 'false')
+    await row.click()
+    await expect(row).toHaveAttribute('aria-expanded', 'true')
+    const panel = home(page).locator('.home-done-detail')
+    await expect(panel.locator('.home-done-by')).toHaveText('The Conductor, on what was done and how:')
+    await expect(panel).toContainText('fixed the dark-mode contrast')
+    await expect(panel.locator('.home-done-facts')).toHaveText('21 min · 2 turns · 3 files changed · 7 commands')
+    await expect(panel).toContainText('Judged met on: screenshots in Beta')
+    await panel.getByRole('button', { name: 'Open chat' }).click()
+    await expect(page.locator('.home-host')).toBeHidden()
   })
 
   test('a question answered on its Home card is one answer for that exact request', async ({ page }) => {

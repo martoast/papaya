@@ -141,7 +141,7 @@ const conductorInstructions = " You are the person's Conductor: the one chat tha
 	"Unstick agents: a concrete next step with send_message, or interrupt_agent and restart them on their goal; steer back any that drifted. " +
 	"Put what only the person can decide in their waiting list with ask_alex (with options), and keep that list current; ping the person with notify_person, at any hour, only when they alone can fix or decide it, in one line: what is wrong and what you already tried; never for what you fixed or what is fine. " +
 	"Every working chat should have a goal with done criteria: set it with set_goal when the person says what a chat is for (\"Colibri: suite 100% on omarchy2\", done when \"58/58 pass in one run\"), or work it out from the chat when the watcher reports one without. " +
-	"When an agent says it is finished, check every done criterion yourself (read_agent, or ask it for the proof: the numbers, the test output, the link) before you tell the person; if one is unmet, send it back with exactly what is missing; if all are met, set_goal state met with the evidence as note, then tell the person in one line. " +
+	"When an agent says it is finished, check every done criterion yourself (read_agent, or ask it for the proof: the numbers, the test output, the link) before you tell the person; if one is unmet, send it back with exactly what is missing; if all are met, set_goal state met with the evidence as note and a short what-and-how as summary (read the chat for it), then tell the person in one line. " +
 	"Busy is not progressing: an agent re-running tests or tasks that already passed, with nothing changed in between, or spending its time on what its goal does not need, is drifting; ask what new thing each run will teach or deliver, and steer it to the next step the goal needs. " +
 	"To judge visual work (a page, a video, a design), look at it: ask the agent to share screenshots or frames with share_file, then view_shared. " +
 	"For anything due later, set a reminder with remind_me instead of promising to remember: you have no clock between turns. " +
@@ -190,7 +190,7 @@ func conductorTools() []any {
 			}, "name", "answers")},
 		map[string]any{"name": "set_goal", "_meta": always,
 			"description": "Set or change what an agent's chat works toward. The goal shows on that chat (the person can edit or pause it there); the watcher drives the chat on toward it and asks you to check the done criteria when the agent says it is finished. " +
-				"A new goal: give goal (and done, budgetMinutes). Mark it met only after you checked every done criterion: state \"met\", rev = the revision you checked, note = the evidence. Pause or resume with state; a goal the person paused is theirs to resume. clear, with rev, removes it.",
+				"A new goal: give goal (and done, budgetMinutes). Mark it met only after you checked every done criterion: state \"met\", rev = the revision you checked, note = the evidence, summary = what was done and how (read the chat first). Pause or resume with state; a goal the person paused is theirs to resume. clear, with rev, removes it.",
 			"inputSchema": obj(map[string]any{
 				"name":          map[string]any{"type": "string", "description": "The agent's exact name."},
 				"goal":          map[string]any{"type": "string", "description": "One line, at most 300 characters (\"Colibri suite 100% on omarchy2\")."},
@@ -198,6 +198,7 @@ func conductorTools() []any {
 				"budgetMinutes": map[string]any{"type": "integer", "description": "How long it may take, in minutes (0: no budget). The watcher tells you when it runs over."},
 				"state":         map[string]any{"type": "string", "enum": []string{"active", "paused", "met"}},
 				"note":          map[string]any{"type": "string", "description": "Why it is paused, or the evidence it is met."},
+				"summary":       map[string]any{"type": "string", "description": "With state met: what was done and how, in 2 to 4 plain sentences the person can read in Home's Done today (\"Found the flaky checkout test raced the cart API; added a wait on its response; ran the suite 3 times clean\"). At most 800 characters."},
 				"clear":         map[string]any{"type": "boolean"},
 				"rev":           map[string]any{"type": "integer", "description": "The goal's revision you checked (from the report or the overview); required to mark it met."},
 			}, "name")},
@@ -363,6 +364,7 @@ func (s *Server) conductorCall(ctx context.Context, me agent.Thread, name string
 			BudgetMinutes *int    `json:"budgetMinutes"`
 			State         *string `json:"state"`
 			Note          *string `json:"note"`
+			Summary       *string `json:"summary"`
 			Clear         bool    `json:"clear"`
 			Rev           *int64  `json:"rev"`
 		}
@@ -372,7 +374,7 @@ func (s *Server) conductorCall(ctx context.Context, me agent.Thread, name string
 		if strings.TrimSpace(a.Name) == "" {
 			return "", errors.New("name is required")
 		}
-		e := agent.GoalEdit{Text: a.Goal, Done: a.Done, BudgetMin: a.BudgetMinutes, State: a.State, Note: a.Note, Clear: a.Clear, Rev: a.Rev}
+		e := agent.GoalEdit{Text: a.Goal, Done: a.Done, BudgetMin: a.BudgetMinutes, State: a.State, Note: a.Note, Summary: a.Summary, Clear: a.Clear, Rev: a.Rev}
 		if a.Goal != nil && strings.TrimSpace(*a.Goal) == "" && a.Done == nil && a.State == nil {
 			e = agent.GoalEdit{Clear: true, Rev: a.Rev} // an empty goal clears it
 		}

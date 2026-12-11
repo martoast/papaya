@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { cleanHome, factsLine, greeting, heldThreads, liveRequests, visibleNeeds, movingWords, createHomeApi, NEEDS_SHOWN, pruneHome } from './home.js'
+import { cleanHome, cleanDoneDetail, doneFacts, tookWords, factsLine, greeting, heldThreads, liveRequests, visibleNeeds, movingWords, createHomeApi, NEEDS_SHOWN, pruneHome } from './home.js'
 
 test('greeting follows the local hour', () => {
   const at = (h) => new Date(2026, 11, 10, h, 0)
@@ -99,4 +99,19 @@ test('pruneHome drops every row about a chat the shell no longer lists', () => {
   assert.equal(p.conductorId, 'c')
   assert.equal(pruneHome(h, () => true), h, 'unchanged: the same object')
   assert.equal(pruneHome(h, (id) => id !== 'c').conductorId, '')
+})
+
+test('a finished goal\'s facts in words', () => {
+  assert.equal(tookWords(40_000), '40 s')
+  assert.equal(tookWords(21 * 60_000), '21 min')
+  assert.equal(tookWords(125 * 60_000), '2 h 5 min')
+  assert.equal(tookWords(120 * 60_000), '2 h')
+  assert.equal(tookWords(72 * 3_600_000), '3 days')
+  assert.equal(tookWords(0), '')
+  const d = cleanDoneDetail({ kind: 'goal', took: 21 * 60_000, turns: 1, files: 3, commands: 12, summary: '  did it  ', relayed: 'yes' })
+  assert.equal(doneFacts(d), '21 min · 1 turn · 3 files changed · 12 commands')
+  assert.equal(d.summary, 'did it')
+  assert.equal(d.relayed, false, 'only a real true')
+  assert.equal(doneFacts(cleanDoneDetail({ turns: 2 })), '2 turns')
+  assert.equal(doneFacts(cleanDoneDetail({ files: -3 })), '')
 })

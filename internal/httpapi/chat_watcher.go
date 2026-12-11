@@ -784,7 +784,7 @@ func (c *Chat) maybeReview(ctx context.Context, s *Server, owner string, snap co
 	}
 	sb.WriteString("Busy is not progressing: compare each chat's recent work with its goal. " +
 		"If one drifted (re-running what already passed with nothing changed, busy on something its goal does not need, looping on the same failure, waiting for nothing), read_agent it and steer it back with send_message to the next step its goal needs. " +
-		"If a goal looks met, check its done criteria, then set_goal state met with its rev and the evidence as note, and tell the person in one line with notify_person. Otherwise do nothing; do not reply to this report.")
+		"If a goal looks met, check its done criteria, then set_goal state met with its rev, the evidence as note and what was done and how as summary, and tell the person in one line with notify_person. Otherwise do nothing; do not reply to this report.")
 	if err := c.wakeConductor(ctx, s, owner, condID, sb.String(), agent.SendQueue); err != nil {
 		log.Printf("chat: watcher: review not delivered: %v", err)
 	}

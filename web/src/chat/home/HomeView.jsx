@@ -19,7 +19,7 @@ import { ACTIVITY_EVENT } from '../conductor/activity.js'
 import { WAITING_EVENT } from '../waiting/waiting.js'
 import { WaitingItem } from '../waiting/WaitingView.jsx'
 import { RequestBanner } from '../requests/RequestCard.jsx'
-import { createHomeApi, factsLine, greeting, heldThreads, homeAge, liveRequests, movingWords, pruneHome, requestIdOf, visibleNeeds } from './home.js'
+import { createHomeApi, doneFacts, factsLine, greeting, heldThreads, homeAge, liveRequests, movingWords, pruneHome, requestIdOf, visibleNeeds } from './home.js'
 
 const defaultApi = createHomeApi()
 
@@ -194,6 +194,79 @@ function AskedNeed({ item, now, openThread }) {
 }
 
 /**
+ * One finished item in "Done today": its title; tapped, what was done and how
+ * (the Conductor's words, marked as such) and the hub's facts, loaded once.
+ */
+function DoneRow({ item, api, openThread }) {
+  const [open, setOpen] = useState(false)
+  const [detail, setDetail] = useState(null)
+  const [error, setError] = useState('')
+  const toggle = () => {
+    const next = !open
+    setOpen(next)
+    if (next && !detail && item.id) {
+      setError('')
+      api.done(item.id).then(setDetail, (err) => setError(err?.message || 'Could not load it.'))
+    }
+  }
+  const panelId = `home-done-${item.id || item.at}`
+  return (
+    <li class="home-row home-done" data-kind="done" data-open={open ? 'true' : undefined}>
+      <button type="button" class="home-done-toggle" aria-expanded={open ? 'true' : 'false'} aria-controls={panelId} onClick={toggle} disabled={!item.id}>
+        <span class="home-check" aria-hidden="true">
+          ✓
+        </span>
+        <span class="home-row-text home-done-text">{item.title}</span>
+        {item.chatName ? <span class="home-chat">{item.chatName}</span> : null}
+      </button>
+      {open ? (
+        <div class="home-done-detail" id={panelId}>
+          {error ? (
+            <p class="home-error" role="alert">
+              {error}
+            </p>
+          ) : !detail ? (
+            <p class="home-quiet-line">Loading…</p>
+          ) : detail.kind === 'goal' ? (
+            <>
+              {detail.summary ? (
+                <div class="home-done-summary">
+                  <p class="home-done-by">The Conductor, on what was done and how:</p>
+                  <p class="home-done-text-full">{detail.summary}</p>
+                </div>
+              ) : (
+                <p class="home-quiet-line">The Conductor wrote no summary for this one.</p>
+              )}
+              {doneFacts(detail) ? <p class="home-done-facts">{doneFacts(detail)}</p> : null}
+              {detail.evidence ? <p class="home-done-line">Judged met on: {detail.evidence}</p> : null}
+              {detail.done ? <p class="home-done-line">Done when: {detail.done}</p> : null}
+              {detail.lastWords ? (
+                <details class="home-done-last">
+                  <summary>The agent's last message</summary>
+                  <p class="home-done-text-full">{detail.lastWords}</p>
+                </details>
+              ) : null}
+            </>
+          ) : (
+            <>
+              <p class="home-done-line">The question: {detail.question}</p>
+              {detail.context ? <p class="home-done-line home-done-context">{detail.context}</p> : null}
+              <p class="home-done-line">You picked: {detail.answer}</p>
+              {detail.relayed && detail.chatName ? <p class="home-done-line">Passed to {detail.chatName} as your verified selection.</p> : null}
+            </>
+          )}
+          {item.chatId && openThread ? (
+            <button type="button" class="lg-pill-btn home-done-open" onClick={() => openThread(item.chatId)}>
+              Open chat
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+    </li>
+  )
+}
+
+/**
  * @param {{kit?: object|null, openThread?: ((id: string) => void)|null, shown?: boolean, variant?: 'page'|'phone', api?: object, now?: number}} p
  */
 export function HomeView({ kit = null, openThread = null, shown = true, variant = 'page', api = defaultApi, now = Date.now() }) {
@@ -320,13 +393,7 @@ export function HomeView({ kit = null, openThread = null, shown = true, variant 
           </h2>
           <ul class="home-rows">
             {home.done.map((d, i) => (
-              <li key={`${d.kind}:${d.chatId}:${d.at}:${i}`} class="home-row" data-kind="done">
-                <span class="home-check" aria-hidden="true">
-                  ✓
-                </span>
-                <span class="home-row-text home-done-text">{d.title}</span>
-                {d.chatName ? <ChatLink id={d.chatId} name={d.chatName} openThread={openThread} /> : null}
-              </li>
+              <DoneRow key={`${d.id || d.kind}:${d.at}:${i}`} item={d} api={api} openThread={openThread} />
             ))}
           </ul>
         </section>

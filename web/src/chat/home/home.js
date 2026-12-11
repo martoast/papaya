@@ -43,7 +43,7 @@ export function cleanHome(v) {
       .map((s) => ({ chatId: s.chatId, name: str(s.name) || 'A chat', what: str(s.what), doing: str(s.doing), at: num(s.at) })),
     done: list(v?.done)
       .filter((d) => str(d?.title))
-      .map((d) => ({ kind: str(d.kind), title: str(d.title), chatId: str(d.chatId), chatName: str(d.chatName), at: num(d.at) })),
+      .map((d) => ({ id: str(d.id), kind: str(d.kind), title: str(d.title), chatId: str(d.chatId), chatName: str(d.chatName), at: num(d.at) })),
   }
 }
 
@@ -106,6 +106,54 @@ export function movingWords(c) {
   return 'idle'
 }
 
+/** One finished item's details (GET /api/chat/home/done/{id}), well-formed. */
+export function cleanDoneDetail(d) {
+  const n = (v) => (Number.isFinite(v) && v > 0 ? v : 0)
+  return {
+    id: str(d?.id),
+    kind: str(d?.kind),
+    title: str(d?.title),
+    chatId: str(d?.chatId),
+    chatName: str(d?.chatName),
+    at: num(d?.at),
+    done: str(d?.done),
+    summary: str(d?.summary).trim(),
+    evidence: str(d?.evidence).trim(),
+    took: n(d?.took),
+    turns: n(d?.turns),
+    files: n(d?.files),
+    commands: n(d?.commands),
+    lastWords: str(d?.lastWords).trim(),
+    question: str(d?.question),
+    context: str(d?.context),
+    answer: str(d?.answer),
+    relayed: d?.relayed === true,
+  }
+}
+
+/** How long something took, short: "40 s", "21 min", "2 h 5 min", "3 days". */
+export function tookWords(ms) {
+  if (!(ms > 0)) return ''
+  const s = Math.round(ms / 1000)
+  if (s < 60) return `${s} s`
+  const m = Math.round(s / 60)
+  if (m < 60) return `${m} min`
+  const h = Math.floor(m / 60)
+  if (h < 48) return m % 60 ? `${h} h ${m % 60} min` : `${h} h`
+  return `${Math.round(h / 24)} days`
+}
+
+/** A goal's facts in one line: "21 min · 1 turn · 3 files changed · 12 commands". */
+export function doneFacts(d) {
+  const parts = []
+  const took = tookWords(d.took)
+  if (took) parts.push(took)
+  if (d.turns) parts.push(`${d.turns} ${d.turns === 1 ? 'turn' : 'turns'}`)
+  if (d.files) parts.push(`${d.files} ${d.files === 1 ? 'file' : 'files'} changed`)
+  if (d.commands) parts.push(`${d.commands} ${d.commands === 1 ? 'command' : 'commands'}`)
+  return parts.join(' · ')
+}
+
 /** An error the view can show as it is. */
 export class HomeError extends Error {
   constructor(status, message) {
@@ -117,6 +165,17 @@ export class HomeError extends Error {
 /** The hub's Home route. */
 export function createHomeApi(fetchImpl = (...a) => globalThis.fetch(...a)) {
   return {
+    /** One finished item's details. */
+    async done(id) {
+      let res
+      try {
+        res = await fetchImpl(`/api/chat/home/done/${encodeURIComponent(id)}`, { credentials: 'same-origin', headers: { Accept: 'application/json' } })
+      } catch {
+        throw new HomeError(0, 'Papaya could not be reached.')
+      }
+      if (!res.ok) throw new HomeError(res.status, res.status === 404 ? 'That is no longer here.' : `Papaya could not load it (${res.status}).`)
+      return cleanDoneDetail(await res.json())
+    },
     async load() {
       let res
       try {

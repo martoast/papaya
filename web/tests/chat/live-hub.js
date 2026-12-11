@@ -41,6 +41,12 @@ export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.nam
   hub.silentSends = new Set() // thread ids whose message.send is never acked
   hub.silenced = new Set() // the client ids of those sends
   hub.itemBeforeAck = new Set() // thread ids whose committed message arrives before the ack
+  hub.doneDetails = {} // id -> what GET /api/chat/home/done/{id} answers
+  await page.route('**/api/chat/home/done/*', (route) => {
+    const id = decodeURIComponent(new URL(route.request().url()).pathname.split('/').pop())
+    const d = hub.doneDetails[id]
+    return d ? json(route, 200, d) : json(route, 404, { error: 'no such finished item' })
+  })
   await page.route('**/api/chat/home', (route) => {
     hub.homeLoads++
     return json(route, 200, hub.home ?? { at: Date.now(), conductorId: '', brief: null, needs: [], moving: [], stuck: [], done: [] })

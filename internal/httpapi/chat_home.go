@@ -3,8 +3,10 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -74,6 +76,7 @@ type HomeStuck struct {
 
 // HomeDone is something finished today.
 type HomeDone struct {
+	ID       string `json:"id"`   // goal:<chat id> | decision:<id>: its details (GET /api/chat/home/done/{id})
 	Kind     string `json:"kind"` // goal | decision
 	Title    string `json:"title"`
 	ChatID   string `json:"chatId,omitempty"`
@@ -157,7 +160,7 @@ func (s *Server) homeFor(ctx context.Context, login string) (HomeView, map[strin
 		}
 		g := t.Goal.Decode()
 		if g != nil && g.State == agent.GoalMet && g.MetAt >= midnight {
-			v.Done = append(v.Done, HomeDone{Kind: "goal", Title: g.Text, ChatID: t.ID, ChatName: peers.ThreadName(t), At: g.MetAt})
+			v.Done = append(v.Done, HomeDone{ID: "goal:" + t.ID, Kind: "goal", Title: g.Text, ChatID: t.ID, ChatName: peers.ThreadName(t), At: g.MetAt})
 			named[t.ID] = true
 		}
 		state := chatState(t)
@@ -239,10 +242,10 @@ func (s *Server) homeFor(ctx context.Context, login string) (HomeView, map[strin
 					continue // a chat they may no longer see
 				}
 				named[dd.ChatID] = true
-				v.Done = append(v.Done, HomeDone{Kind: "decision", Title: dd.Title + ": " + dd.Answer, ChatID: dd.ChatID, ChatName: peers.ThreadName(t), At: dd.ClosedAt})
+				v.Done = append(v.Done, HomeDone{ID: "decision:" + strconv.FormatInt(dd.ID, 10), Kind: "decision", Title: dd.Title + ": " + dd.Answer, ChatID: dd.ChatID, ChatName: peers.ThreadName(t), At: dd.ClosedAt})
 				continue
 			}
-			v.Done = append(v.Done, HomeDone{Kind: "decision", Title: dd.Title + ": " + dd.Answer, At: dd.ClosedAt})
+			v.Done = append(v.Done, HomeDone{ID: "decision:" + strconv.FormatInt(dd.ID, 10), Kind: "decision", Title: dd.Title + ": " + dd.Answer, At: dd.ClosedAt})
 		}
 	}
 	sort.SliceStable(v.Done, func(i, j int) bool { return v.Done[i].At > v.Done[j].At })
@@ -287,6 +290,163 @@ func (s *Server) getHome(w http.ResponseWriter, r *http.Request) {
 	body, err := json.Marshal(v)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not build the page")
+		return
+	}
+	check := s.serveCheck(r, f, gen, at, func(ctx context.Context, sc scope) (bool, error) {
+		if sc.user != f.login {
+			return false, nil
+		}
+		for id := range named {
+			t, err := c.opts.Store.GetThread(ctx, id)
+			if err != nil || !s.chatSees(sc, t) {
+				return false, err
+			}
+		}
+		return true, nil
+	})
+	timeout := c.opts.SocketWriteTimeout
+	if timeout <= 0 {
+		timeout = defaultHandoffTimeout
+	}
+	gw := &guardedWriter{w: w, rc: http.NewResponseController(w), timeout: timeout, check: check, c: c}
+	h := gw.Header()
+	h.Set("Content-Type", "application/json")
+	h.Set("Cache-Control", "private, no-store")
+	_, _ = gw.Write(body)
+}
+
+// HomeDoneDetail is one finished item opened in Home's "Done today": the
+// hub's facts about it, and for a goal the Conductor's account of what was
+// done and how (its own words, written when it marked the goal met).
+type HomeDoneDetail struct {
+	ID       string `json:"id"`
+	Kind     string `json:"kind"`
+	Title    string `json:"title"`
+	ChatID   string `json:"chatId,omitempty"`
+	ChatName string `json:"chatName,omitempty"`
+	At       int64  `json:"at"`
+	// A goal.
+	Done      string `json:"done,omitempty"`      // its done criteria
+	Summary   string `json:"summary,omitempty"`   // what was done and how (the Conductor's words)
+	Evidence  string `json:"evidence,omitempty"`  // what it was judged met on
+	Took      int64  `json:"took,omitempty"`      // ms from the goal to met
+	Turns     int    `json:"turns,omitempty"`     // runs of the chat in that time
+	Files     int    `json:"files,omitempty"`     // file changes in those runs
+	Commands  int    `json:"commands,omitempty"`  // commands run in them
+	LastWords string `json:"lastWords,omitempty"` // the agent's last message (its own recap)
+	// A decision.
+	Question string `json:"question,omitempty"`
+	Context  string `json:"context,omitempty"`
+	Answer   string `json:"answer,omitempty"`
+	Relayed  bool   `json:"relayed,omitempty"` // its pick went to the chat as a verified selection
+}
+
+// homeDoneItems is how far back a goal's chat is read for its counts.
+const homeDoneItems = 2000
+
+// doneDetail is login's finished item id, with the chats it names; an
+// error when it is not theirs, not finished, or about a chat they cannot see.
+func (s *Server) doneDetail(ctx context.Context, login, id string) (HomeDoneDetail, map[string]bool, error) {
+	c := s.chat
+	b := peerBackend{s: s}
+	sc, err := b.scopeOfOwner(login)
+	if err != nil {
+		return HomeDoneDetail{}, nil, err
+	}
+	sc.ownOnly = true
+	visible := func(chatID string) (agent.Thread, bool) {
+		t, err := c.opts.Store.GetThread(ctx, chatID)
+		if err != nil || t.Owner != login || t.DeletingAt != 0 || !s.chatSees(sc, t) {
+			return agent.Thread{}, false
+		}
+		return t, true
+	}
+	errGone := errors.New("not found")
+	kind, rest, _ := strings.Cut(id, ":")
+	switch kind {
+	case "goal":
+		t, ok := visible(rest)
+		if !ok {
+			return HomeDoneDetail{}, nil, errGone
+		}
+		g := t.Goal.Decode()
+		if g == nil || g.State != agent.GoalMet {
+			return HomeDoneDetail{}, nil, errGone
+		}
+		d := HomeDoneDetail{ID: id, Kind: "goal", Title: g.Text, ChatID: t.ID, ChatName: peers.ThreadName(t), At: g.MetAt,
+			Done: g.Done, Summary: g.Summary, Evidence: g.Note}
+		if g.MetAt > g.Since && g.Since > 0 {
+			d.Took = g.MetAt - g.Since
+		}
+		in := map[string]bool{} // the runs between the goal and met
+		if runs, err := c.opts.Store.ListRuns(ctx, t.ID); err == nil {
+			for _, r := range runs {
+				if r.RequestedAt >= g.Since && r.RequestedAt <= g.MetAt {
+					in[r.ID] = true
+				}
+			}
+		}
+		d.Turns = len(in)
+		if snap, err := c.opts.Store.Snapshot(ctx, t.ID, homeDoneItems); err == nil {
+			for _, it := range snap.Items {
+				if !in[it.RunID] {
+					continue
+				}
+				switch it.Type {
+				case agent.ItemFileChange:
+					d.Files++
+				case agent.ItemCommand:
+					d.Commands++
+				}
+			}
+		}
+		if text, _, _ := c.lastAgentWords(ctx, t.ID); text != "" {
+			d.LastWords = tail(text, 700)
+		}
+		return d, map[string]bool{t.ID: true}, nil
+	case "decision":
+		n, err := strconv.ParseInt(rest, 10, 64)
+		if err != nil {
+			return HomeDoneDetail{}, nil, errGone
+		}
+		dd, err := c.opts.Store.GetDecision(ctx, n)
+		if err != nil || dd.Owner != login || dd.ClosedAt == 0 || dd.Answer == "" {
+			return HomeDoneDetail{}, nil, errGone
+		}
+		d := HomeDoneDetail{ID: id, Kind: "decision", Title: dd.Title + ": " + dd.Answer, At: dd.ClosedAt,
+			Question: dd.Title, Context: dd.Context, Answer: dd.Answer, Relayed: dd.GrantSentAt != 0}
+		named := map[string]bool{}
+		if dd.ChatID != "" {
+			t, ok := visible(dd.ChatID)
+			if !ok {
+				return HomeDoneDetail{}, nil, errGone
+			}
+			d.ChatID, d.ChatName = t.ID, peers.ThreadName(t)
+			named[t.ID] = true
+		}
+		return d, named, nil
+	}
+	return HomeDoneDetail{}, nil, errGone
+}
+
+// getHomeDone is GET /api/chat/home/done/{id}: one finished item's details,
+// handed off as Home is (every chat it names checked again under the gate).
+func (s *Server) getHomeDone(w http.ResponseWriter, r *http.Request) {
+	f, ok := factsOf(r)
+	if s.chat == nil || !ok || f.login == "" {
+		writeRefusal(w, http.StatusForbidden, refusalForbidden, "forbidden")
+		return
+	}
+	c := s.chat
+	gen, at := c.gen.Load(), c.now()
+	d, named, err := s.doneDetail(r.Context(), f.login, r.PathValue("id"))
+	if err != nil {
+		writeRefusal(w, http.StatusNotFound, codeNotFound, "no such finished item")
+		return
+	}
+	body, err := json.Marshal(d)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "could not build it")
 		return
 	}
 	check := s.serveCheck(r, f, gen, at, func(ctx context.Context, sc scope) (bool, error) {
