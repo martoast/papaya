@@ -3,7 +3,7 @@
 // it for each task, its command and, for a subagent, its latest step.
 
 import { useEffect, useReducer, useRef, useState } from 'preact/hooks'
-import { backgroundOf, backgroundSummary, since, taskLabel, taskVerb } from './background.js'
+import { backgroundOf, backgroundSummary, since, swarmAgents, taskLabel, taskVerb } from './background.js'
 
 /** How long a stop the hub accepted may take before the button comes back. */
 const STOP_WAIT_MS = 15_000
@@ -33,6 +33,14 @@ const ICON = {
   subagent: (
     <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-dasharray="2 2" aria-hidden="true">
       <circle cx="8" cy="8" r="6" />
+    </svg>
+  ),
+  workflow: (
+    <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
+      <circle cx="4" cy="5" r="2" />
+      <circle cx="12" cy="5" r="2" />
+      <circle cx="8" cy="12" r="2" />
+      <path d="M5.5 6.5 7 10.5M10.5 6.5 9 10.5" />
     </svg>
   ),
 }
@@ -81,7 +89,7 @@ export function BackgroundWork({ thread, socket = null }) {
   if (!tasks.length) return null
   const now = Date.now()
   const one = tasks.length === 1 ? tasks[0] : null
-  const kind = tasks.every((t) => t.kind === tasks[0].kind) ? tasks[0].kind : 'subagent'
+  const kind = tasks.every((t) => t.kind === tasks[0].kind) ? tasks[0].kind : tasks.some((t) => t.kind === 'workflow') ? 'workflow' : 'subagent'
   return (
     <div class="chat-bg" data-open={open ? 'true' : undefined}>
       <button type="button" class="chat-bg-line" aria-expanded={open ? 'true' : 'false'} onClick={() => setOpen((o) => !o)} title={open ? 'Hide' : 'Show what runs in the background'}>
@@ -90,6 +98,7 @@ export function BackgroundWork({ thread, socket = null }) {
         </span>
         <span class="chat-bg-text">{backgroundSummary(tasks)}</span>
         {one && one.kind === 'subagent' && one.progress ? <span class="chat-bg-step">· {one.progress}</span> : null}
+        {one && one.kind === 'workflow' && swarmAgents(one) ? <span class="chat-bg-step">· {swarmAgents(one)}</span> : null}
         {one ? <span class="chat-bg-time">{since(one.startedAt, now)}</span> : null}
       </button>
       {open ? (
@@ -121,6 +130,11 @@ export function BackgroundWork({ thread, socket = null }) {
                 </span>
               ) : null}
               {t.command && t.command !== taskLabel(t) ? <code class="chat-bg-cmd">{t.command}</code> : null}
+              {t.kind === 'workflow' && (swarmAgents(t) || t.progress) ? (
+                <span class="chat-bg-progress">
+                  {[swarmAgents(t), t.progress ? `latest: ${t.progress}` : ''].filter(Boolean).join(' · ')}
+                </span>
+              ) : null}
               {t.kind === 'subagent' && (t.progress || t.toolUses) ? (
                 <span class="chat-bg-progress">
                   {t.progress || ''}

@@ -74,12 +74,16 @@ const (
 // is running.
 type BackgroundTask struct {
 	ID          string `json:"id"`
-	Kind        string `json:"kind"` // BgCommand | BgMonitor | BgSubagent
+	Kind        string `json:"kind"` // BgCommand | BgMonitor | BgSubagent | BgWorkflow
 	Description string `json:"description,omitempty"`
 	Command     string `json:"command,omitempty"`   // a shell command's or Monitor's command line
 	StartedAt   int64  `json:"startedAt,omitempty"` // unix ms
 	Progress    string `json:"progress,omitempty"`  // a subagent's latest step
 	ToolUses    int    `json:"toolUses,omitempty"`  // a subagent's tool calls so far
+	// A workflow (a swarm of agents): how many of its agents run now and
+	// how many have finished.
+	Agents     int `json:"agents,omitempty"`
+	AgentsDone int `json:"agentsDone,omitempty"`
 }
 
 // Kinds of background task.
@@ -87,6 +91,7 @@ const (
 	BgCommand  = "command"
 	BgMonitor  = "monitor"
 	BgSubagent = "subagent"
+	BgWorkflow = "workflow" // a Workflow script running agents (a swarm)
 )
 
 // BackgroundList is a JSON-encoded []BackgroundTask kept as a string so

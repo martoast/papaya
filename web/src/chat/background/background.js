@@ -1,8 +1,8 @@
 // What a chat's agent has running in the background (hub thread.background:
-// background shell commands, Monitors watching something, subagents), in
-// words. Pure, tested in Node.
+// background shell commands, Monitors watching something, subagents, and
+// workflows: swarms of agents), in words. Pure, tested in Node.
 
-/** @typedef {{id: string, kind: 'command'|'monitor'|'subagent', description?: string, command?: string, startedAt?: number, progress?: string, toolUses?: number}} BackgroundTask */
+/** @typedef {{id: string, kind: 'command'|'monitor'|'subagent'|'workflow', description?: string, command?: string, startedAt?: number, progress?: string, toolUses?: number, agents?: number, agentsDone?: number}} BackgroundTask */
 
 /** The thread's background tasks (an array; [] for none or anything else). */
 export function backgroundOf(t) {
@@ -10,7 +10,7 @@ export function backgroundOf(t) {
   return Array.isArray(b) ? b.filter((x) => x && typeof x.id === 'string') : []
 }
 
-const NOUN = { command: ['command', 'commands'], monitor: ['watcher', 'watchers'], subagent: ['subagent', 'subagents'] }
+const NOUN = { command: ['command', 'commands'], monitor: ['watcher', 'watchers'], subagent: ['subagent', 'subagents'], workflow: ['swarm', 'swarms'] }
 
 /** One task's label: its description, else its command, else its kind. */
 export function taskLabel(task) {
@@ -18,12 +18,23 @@ export function taskLabel(task) {
   if (d) return d
   const c = String(task.command || '').trim()
   if (c) return c.length > 80 ? `${c.slice(0, 79)}…` : c
-  return task.kind === 'subagent' ? 'A subagent' : task.kind === 'monitor' ? 'A watcher' : 'A command'
+  return task.kind === 'workflow' ? 'A swarm' : task.kind === 'subagent' ? 'A subagent' : task.kind === 'monitor' ? 'A watcher' : 'A command'
 }
 
-/** "Watching" for a watcher, "Subagent" for a subagent, else "Running". */
+/** A swarm's agents in words: "3 agents running, 2 done"; '' before any is known. */
+export function swarmAgents(task) {
+  const run = Number(task?.agents) || 0
+  const done = Number(task?.agentsDone) || 0
+  if (!run && !done) return ''
+  const parts = []
+  if (run) parts.push(`${run} ${run === 1 ? 'agent' : 'agents'} running`)
+  if (done) parts.push(`${done} done`)
+  return parts.join(', ')
+}
+
+/** "Watching" for a watcher, "Subagent" for a subagent, "Swarm" for a workflow, else "Running". */
 export function taskVerb(task) {
-  return task.kind === 'monitor' ? 'Watching' : task.kind === 'subagent' ? 'Subagent' : 'Running'
+  return task.kind === 'monitor' ? 'Watching' : task.kind === 'subagent' ? 'Subagent' : task.kind === 'workflow' ? 'Swarm' : 'Running'
 }
 
 /**

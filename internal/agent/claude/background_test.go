@@ -120,3 +120,47 @@ func TestBackgroundOneLifecycleSource(t *testing.T) {
 		t.Fatalf("a terminal task_updated: count %d, list %d", s.BackgroundTasks(), len(s.Background()))
 	}
 }
+
+// A Workflow (a swarm) is a background task too, though Claude Code does not
+// mark it is_backgrounded (Alex, 2026-12-11: a running swarm showed nowhere).
+// The lines are Claude Code 2.1.339's own, from a one-agent probe.
+func TestBackgroundWorkflow(t *testing.T) {
+	s := newSession(agent.Thread{ID: "t_wf"}, nopWriter{})
+	s.proc = "p1"
+	seq := int64(0)
+	var last *[]agent.BackgroundTask
+	feed := func(raw string) {
+		t.Helper()
+		seq++
+		ups, err := s.Apply(runner.Line{Seq: seq, Time: 1000 * seq, Src: runner.SrcAgent, Line: []byte(raw), Proc: "p1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, u := range ups {
+			if u.Thread != nil && u.Thread.Background != nil {
+				l := *u.Thread.Background
+				last = &l
+			}
+		}
+	}
+	feed(`{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"wm4","run_id":"r","task_type":"local_workflow","description":"probe","start_time":1797041685196}]}`)
+	feed(`{"type":"system","subtype":"task_started","task_id":"wm4","run_id":"r","tool_use_id":"toolu_1","description":"probe","task_type":"local_workflow","workflow_name":"fast-window","prompt":"export const meta = {}"}`)
+	if last == nil || len(*last) != 1 || (*last)[0].Kind != agent.BgWorkflow || (*last)[0].Description != "fast-window" {
+		t.Fatalf("a started workflow: %+v", last)
+	}
+	feed(`{"type":"system","subtype":"task_progress","task_id":"wm4","description":"Measure","usage":{"tool_uses":0},"workflow_progress":[{"type":"workflow_agent","index":1,"label":"Measure","state":"start"},{"type":"workflow_agent","index":2,"label":"Design","state":"start"},{"type":"workflow_agent","index":3,"label":"Critique","state":"start"}]}`)
+	feed(`{"type":"system","subtype":"task_progress","task_id":"wm4","description":"Design","usage":{"tool_uses":4},"workflow_progress":[{"type":"workflow_agent","index":2,"label":"Design","state":"done"}]}`)
+	w := (*last)[0]
+	if w.Agents != 2 || w.AgentsDone != 1 || w.Kind != agent.BgWorkflow || w.Description != "fast-window" {
+		t.Fatalf("progress: %+v", w)
+	}
+	// The full list again keeps it (and its counts) while it runs.
+	feed(`{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"wm4","run_id":"r","task_type":"local_workflow","description":"probe","start_time":1797041685196}]}`)
+	if len(*last) != 1 || (*last)[0].Agents != 2 || (*last)[0].Description != "fast-window" {
+		t.Fatalf("after the full list: %+v", *last)
+	}
+	feed(`{"type":"system","subtype":"task_updated","task_id":"wm4","run_id":"r","patch":{"status":"completed","end_time":1797041686836}}`)
+	if len(*last) != 0 {
+		t.Fatalf("an ended workflow stays: %+v", *last)
+	}
+}

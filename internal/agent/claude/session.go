@@ -67,6 +67,7 @@ type session struct {
 	reqItem  map[string]*agent.Item          // agent request id -> approval/question/plan item
 	pending  map[string]string               // our control request id -> subtype
 	roster   map[string]agent.BackgroundTask // what runs in the background: one source for the display, idleness and watches
+	wfAgents map[string]map[int]string       // a workflow's agents' states, by task and index
 	reqInput map[string]canUseTool           // agent request id -> what it asked, for the answer
 }
 
@@ -104,6 +105,19 @@ type wireBgTask struct {
 	Description string `json:"description"`
 	StartTime   int64  `json:"start_time"`
 }
+
+// wireWfProgress is one entry of a workflow's workflow_progress: an agent's
+// state ("start", "done", …) by its index in the workflow.
+type wireWfProgress struct {
+	Type  string `json:"type"`
+	Index int    `json:"index"`
+	State string `json:"state"`
+}
+
+// taskWorkflow is Claude Code's task type of a Workflow script. It runs in
+// the background but is not marked is_backgrounded (that is set only for
+// agents and shells), so it is recognised by its type.
+const taskWorkflow = "local_workflow"
 
 // ---- wire shapes (only the fields we read; everything else is ignored) ----
 
@@ -151,6 +165,10 @@ type wireLine struct {
 	Summary        string          `json:"summary"`
 	Patch          json.RawMessage `json:"patch"`
 	Tasks          []wireBgTask    `json:"tasks"`
+	// a workflow's (task_type local_workflow): its name, and its agents'
+	// states as they change
+	WorkflowName     string           `json:"workflow_name"`
+	WorkflowProgress []wireWfProgress `json:"workflow_progress"`
 
 	// result
 	UserMessageUUID string          `json:"user_message_uuid"`
@@ -654,8 +672,8 @@ func (s *session) applySystem(line runner.Line, m wireLine) []agent.Update {
 		}
 		return []agent.Update{itemUpdate(it)}
 	case "task_started":
-		if m.IsBackgrounded {
-			return s.rosterAdd(line, m.TaskID, m.TaskType, m.ToolUseID, m.Description, 0)
+		if m.IsBackgrounded || m.TaskType == taskWorkflow {
+			return s.rosterAdd(line, m.TaskID, m.TaskType, m.ToolUseID, cmp.Or(m.WorkflowName, m.Description), 0)
 		}
 	case "task_updated":
 		var p struct {
@@ -681,14 +699,14 @@ func (s *session) applySystem(line runner.Line, m wireLine) []agent.Update {
 			}
 		}
 		for _, w := range m.Tasks {
-			if w.TaskType != "local_bash" {
+			if w.TaskType != "local_bash" && w.TaskType != taskWorkflow {
 				continue
 			}
 			t := s.roster[w.TaskID]
 			if t.ID == "" {
 				t = s.bgTask(line, w.TaskID, w.TaskType, "", w.Description, w.StartTime)
 			}
-			if w.Description != "" {
+			if w.Description != "" && t.Kind != agent.BgWorkflow {
 				t.Description = w.Description
 			}
 			if w.StartTime != 0 {
@@ -712,6 +730,29 @@ func (s *session) applySystem(line runner.Line, m wireLine) []agent.Update {
 		if u.ToolUses > 0 {
 			t.ToolUses = u.ToolUses
 		}
+		if t.Kind == agent.BgWorkflow && len(m.WorkflowProgress) > 0 {
+			if s.wfAgents == nil {
+				s.wfAgents = map[string]map[int]string{}
+			}
+			states := s.wfAgents[m.TaskID]
+			if states == nil {
+				states = map[int]string{}
+				s.wfAgents[m.TaskID] = states
+			}
+			for _, p := range m.WorkflowProgress {
+				if p.Type == "workflow_agent" && p.State != "" {
+					states[p.Index] = p.State
+				}
+			}
+			t.Agents, t.AgentsDone = 0, 0
+			for _, st := range states {
+				if wfAgentEnded(st) {
+					t.AgentsDone++
+				} else {
+					t.Agents++
+				}
+			}
+		}
 		s.roster[m.TaskID] = t
 		return s.rosterUpdate()
 	case "task_notification":
@@ -730,7 +771,10 @@ func (s *session) bgTask(line runner.Line, id, taskType, toolUseID, desc string,
 	if startedAt == 0 {
 		t.StartedAt = line.Time
 	}
-	if taskType != "" && taskType != "local_bash" {
+	switch {
+	case taskType == taskWorkflow:
+		t.Kind = agent.BgWorkflow
+	case taskType != "" && taskType != "local_bash":
 		t.Kind = agent.BgSubagent
 	}
 	if it, ok := s.tools[toolUseID]; ok && it != nil {
@@ -764,6 +808,7 @@ func (s *session) rosterAdd(line runner.Line, id, taskType, toolUseID, desc stri
 }
 
 func (s *session) rosterDrop(id string) []agent.Update {
+	delete(s.wfAgents, id)
 	if _, ok := s.roster[id]; !ok {
 		return nil
 	}
@@ -1570,4 +1615,13 @@ func sortUpdates(u []agent.Update) {
 			u[j-1], u[j] = u[j], u[j-1]
 		}
 	}
+}
+
+// wfAgentEnded reports whether a workflow agent's state is an ending one.
+func wfAgentEnded(state string) bool {
+	switch state {
+	case "done", "failed", "error", "cancelled", "canceled", "skipped", "killed":
+		return true
+	}
+	return false
 }

@@ -30,3 +30,16 @@ test('since counts up', () => {
   assert.equal(since(0 + 1, 1 + 4 * 60000), '4m')
   assert.equal(since(1, 1 + 65 * 60000), '1h 5m')
 })
+
+test('a swarm (a workflow): its own words, its agents counted', async () => {
+  const { backgroundSummary, swarmAgents, taskLabel, taskVerb } = await import('./background.js')
+  const wf = { id: 'w', kind: 'workflow', description: 'fast-window', agents: 3, agentsDone: 2 }
+  assert.equal(taskVerb(wf), 'Swarm')
+  assert.equal(taskLabel(wf), 'fast-window')
+  assert.equal(taskLabel({ id: 'x', kind: 'workflow' }), 'A swarm')
+  assert.equal(swarmAgents(wf), '3 agents running, 2 done')
+  assert.equal(swarmAgents({ agents: 1 }), '1 agent running')
+  assert.equal(swarmAgents({}), '')
+  assert.equal(backgroundSummary([wf]), 'Swarm in the background · fast-window')
+  assert.equal(backgroundSummary([wf, { id: 'c', kind: 'command', command: 'ls' }]), 'In the background: 1 command and 1 swarm')
+})
