@@ -40,6 +40,7 @@ test('a swarm (a workflow): its own words, its agents counted', async () => {
   assert.equal(swarmAgents(wf), '3 agents running, 2 done')
   assert.equal(swarmAgents({ agents: 1 }), '1 agent running')
   assert.equal(swarmAgents({}), '')
+  assert.equal(swarmAgents({ agents: 0, agentsDone: 2, agentsFailed: 1 }), '2 done, 1 failed')
   assert.equal(backgroundSummary([wf]), 'Swarm in the background · fast-window')
   assert.equal(backgroundSummary([wf, { id: 'c', kind: 'command', command: 'ls' }]), 'In the background: 1 command and 1 swarm')
 })

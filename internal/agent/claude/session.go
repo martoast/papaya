@@ -541,6 +541,7 @@ func (s *session) applyExit(line runner.Line, ev runner.Event) []agent.Update {
 	s.intents = map[string]intent{}
 	s.pending = map[string]string{}
 	s.interruptFor = map[string]string{}
+	s.wfAgents = nil // the process ended: none of its workflows' agents run (Sol)
 	if len(s.roster) > 0 {
 		s.roster = map[string]agent.BackgroundTask{}
 		out = append(out, s.rosterUpdate()...) // the process ended: nothing of it runs
@@ -744,11 +745,14 @@ func (s *session) applySystem(line runner.Line, m wireLine) []agent.Update {
 					states[p.Index] = p.State
 				}
 			}
-			t.Agents, t.AgentsDone = 0, 0
+			t.Agents, t.AgentsDone, t.AgentsFailed = 0, 0, 0
 			for _, st := range states {
-				if wfAgentEnded(st) {
+				switch {
+				case st == "done":
 					t.AgentsDone++
-				} else {
+				case wfAgentEnded(st):
+					t.AgentsFailed++ // failed, cancelled, skipped: ended, not done (Sol)
+				default:
 					t.Agents++
 				}
 			}
@@ -817,6 +821,13 @@ func (s *session) rosterDrop(id string) []agent.Update {
 }
 
 func (s *session) rosterSet(next map[string]agent.BackgroundTask) []agent.Update {
+	// A task the full list no longer has takes its agents' states with it,
+	// so a task id used again starts counting afresh (Sol).
+	for id := range s.wfAgents {
+		if _, ok := next[id]; !ok {
+			delete(s.wfAgents, id)
+		}
+	}
 	s.roster = next
 	return s.rosterUpdate()
 }

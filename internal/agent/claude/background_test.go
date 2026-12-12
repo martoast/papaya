@@ -159,8 +159,68 @@ func TestBackgroundWorkflow(t *testing.T) {
 	if len(*last) != 1 || (*last)[0].Agents != 2 || (*last)[0].Description != "fast-window" {
 		t.Fatalf("after the full list: %+v", *last)
 	}
+	if s.IdleOK() || s.BackgroundTasks() != 1 {
+		t.Fatalf("a running workflow keeps the chat busy: idle %v, %d tasks", s.IdleOK(), s.BackgroundTasks())
+	}
+	// A failed agent is ended, not done.
+	feed(`{"type":"system","subtype":"task_progress","task_id":"wm4","description":"Critique","usage":{"tool_uses":5},"workflow_progress":[{"type":"workflow_agent","index":3,"label":"Critique","state":"failed"}]}`)
+	if w := (*last)[0]; w.Agents != 1 || w.AgentsDone != 1 || w.AgentsFailed != 1 {
+		t.Fatalf("a failed agent: %+v", w)
+	}
 	feed(`{"type":"system","subtype":"task_updated","task_id":"wm4","run_id":"r","patch":{"status":"completed","end_time":1797041686836}}`)
-	if len(*last) != 0 {
-		t.Fatalf("an ended workflow stays: %+v", *last)
+	if len(*last) != 0 || !s.IdleOK() || s.BackgroundTasks() != 0 {
+		t.Fatalf("an ended workflow stays: %+v (idle %v)", *last, s.IdleOK())
+	}
+
+	// Gone from the full list only (no end line): its agents go with it, so
+	// the same id used again starts counting afresh (Sol).
+	feed(`{"type":"system","subtype":"task_started","task_id":"wm5","task_type":"local_workflow","workflow_name":"again"}`)
+	feed(`{"type":"system","subtype":"task_progress","task_id":"wm5","description":"x","usage":{"tool_uses":0},"workflow_progress":[{"type":"workflow_agent","index":1,"state":"start"},{"type":"workflow_agent","index":2,"state":"done"}]}`)
+	feed(`{"type":"system","subtype":"background_tasks_changed","tasks":[]}`)
+	if len(*last) != 0 || !s.IdleOK() {
+		t.Fatalf("a workflow the full list dropped stays: %+v", *last)
+	}
+	feed(`{"type":"system","subtype":"task_started","task_id":"wm5","task_type":"local_workflow","workflow_name":"again"}`)
+	feed(`{"type":"system","subtype":"task_progress","task_id":"wm5","description":"y","usage":{"tool_uses":0},"workflow_progress":[{"type":"workflow_agent","index":1,"state":"start"}]}`)
+	if w := (*last)[0]; w.Agents != 1 || w.AgentsDone != 0 {
+		t.Fatalf("a reused id inherited counts: %+v", w)
+	}
+}
+
+// Stop on a running swarm, as Claude Code 2.1.339 answered it live: the
+// workflow is killed, its agents end in "error", and a sibling background
+// shell stays (Sol on 801766e).
+func TestBackgroundWorkflowStopped(t *testing.T) {
+	s := newSession(agent.Thread{ID: "t_wfs"}, nopWriter{})
+	s.proc = "p1"
+	seq := int64(0)
+	var last *[]agent.BackgroundTask
+	feed := func(raw string) {
+		t.Helper()
+		seq++
+		ups, err := s.Apply(runner.Line{Seq: seq, Time: 1000 * seq, Src: runner.SrcAgent, Line: []byte(raw), Proc: "p1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, u := range ups {
+			if u.Thread != nil && u.Thread.Background != nil {
+				l := *u.Thread.Background
+				last = &l
+			}
+		}
+	}
+	feed(`{"type":"system","subtype":"task_started","task_id":"bohoijc7j","task_type":"local_bash","is_backgrounded":true,"description":"sleep 150"}`)
+	feed(`{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"bohoijc7j","task_type":"local_bash"},{"task_id":"wlpe9nq3d","task_type":"local_workflow","description":"probe"}]}`)
+	feed(`{"type":"system","subtype":"task_started","task_id":"wlpe9nq3d","task_type":"local_workflow","workflow_name":"stopprobe"}`)
+	feed(`{"type":"system","subtype":"task_progress","task_id":"wlpe9nq3d","description":"a","usage":{"tool_uses":0},"workflow_progress":[{"type":"workflow_agent","index":1,"state":"start"},{"type":"workflow_agent","index":2,"state":"start"}]}`)
+	if len(*last) != 2 {
+		t.Fatalf("the shell and the swarm: %+v", *last)
+	}
+	feed(`{"type":"system","subtype":"task_progress","task_id":"wlpe9nq3d","description":"a","usage":{"tool_uses":0},"workflow_progress":[{"type":"workflow_agent","index":1,"state":"error"},{"type":"workflow_agent","index":2,"state":"error"}]}`)
+	feed(`{"type":"system","subtype":"task_updated","task_id":"wlpe9nq3d","patch":{"status":"killed","end_time":1797043435003}}`)
+	feed(`{"type":"system","subtype":"task_notification","task_id":"wlpe9nq3d","status":"stopped"}`)
+	feed(`{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"bohoijc7j","task_type":"local_bash"}]}`)
+	if len(*last) != 1 || (*last)[0].ID != "bohoijc7j" || s.BackgroundTasks() != 1 {
+		t.Fatalf("after Stop: only the shell: %+v", *last)
 	}
 }

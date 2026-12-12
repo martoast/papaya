@@ -80,10 +80,12 @@ type BackgroundTask struct {
 	StartedAt   int64  `json:"startedAt,omitempty"` // unix ms
 	Progress    string `json:"progress,omitempty"`  // a subagent's latest step
 	ToolUses    int    `json:"toolUses,omitempty"`  // a subagent's tool calls so far
-	// A workflow (a swarm of agents): how many of its agents run now and
-	// how many have finished.
-	Agents     int `json:"agents,omitempty"`
-	AgentsDone int `json:"agentsDone,omitempty"`
+	// A workflow (a swarm of agents): how many of its agents run now, how
+	// many finished, and how many ended otherwise (failed, cancelled,
+	// skipped).
+	Agents       int `json:"agents,omitempty"`
+	AgentsDone   int `json:"agentsDone,omitempty"`
+	AgentsFailed int `json:"agentsFailed,omitempty"`
 }
 
 // Kinds of background task.

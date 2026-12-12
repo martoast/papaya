@@ -2,7 +2,7 @@
 // background shell commands, Monitors watching something, subagents, and
 // workflows: swarms of agents), in words. Pure, tested in Node.
 
-/** @typedef {{id: string, kind: 'command'|'monitor'|'subagent'|'workflow', description?: string, command?: string, startedAt?: number, progress?: string, toolUses?: number, agents?: number, agentsDone?: number}} BackgroundTask */
+/** @typedef {{id: string, kind: 'command'|'monitor'|'subagent'|'workflow', description?: string, command?: string, startedAt?: number, progress?: string, toolUses?: number, agents?: number, agentsDone?: number, agentsFailed?: number}} BackgroundTask */
 
 /** The thread's background tasks (an array; [] for none or anything else). */
 export function backgroundOf(t) {
@@ -21,14 +21,16 @@ export function taskLabel(task) {
   return task.kind === 'workflow' ? 'A swarm' : task.kind === 'subagent' ? 'A subagent' : task.kind === 'monitor' ? 'A watcher' : 'A command'
 }
 
-/** A swarm's agents in words: "3 agents running, 2 done"; '' before any is known. */
+/** A swarm's agents in words: "3 agents running, 2 done, 1 failed"; '' before any is known. */
 export function swarmAgents(task) {
   const run = Number(task?.agents) || 0
   const done = Number(task?.agentsDone) || 0
-  if (!run && !done) return ''
+  const failed = Number(task?.agentsFailed) || 0
+  if (!run && !done && !failed) return ''
   const parts = []
   if (run) parts.push(`${run} ${run === 1 ? 'agent' : 'agents'} running`)
   if (done) parts.push(`${done} done`)
+  if (failed) parts.push(`${failed} failed`)
   return parts.join(', ')
 }
 
