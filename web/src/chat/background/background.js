@@ -21,7 +21,7 @@ export function taskLabel(task) {
   return task.kind === 'workflow' ? 'A swarm' : task.kind === 'subagent' ? 'A subagent' : task.kind === 'monitor' ? 'A watcher' : 'A command'
 }
 
-/** A swarm's agents in words: "3 agents running, 2 done, 1 failed"; '' before any is known. */
+/** A swarm's agents in words: "3 agents running, 2 done, 1 didn't finish"; '' before any is known. */
 export function swarmAgents(task) {
   const run = Number(task?.agents) || 0
   const done = Number(task?.agentsDone) || 0
@@ -30,7 +30,7 @@ export function swarmAgents(task) {
   const parts = []
   if (run) parts.push(`${run} ${run === 1 ? 'agent' : 'agents'} running`)
   if (done) parts.push(`${done} done`)
-  if (failed) parts.push(`${failed} failed`)
+  if (failed) parts.push(`${failed} didn't finish`) // failed, stopped or skipped alike (Sol)
   return parts.join(', ')
 }
 
