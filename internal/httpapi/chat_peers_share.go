@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"net/http"
 	"path"
 	"slices"
 	"strings"
@@ -21,14 +20,15 @@ import (
 )
 
 // share_file (papaya-share), the hub's end: the calling thread's agent shows
-// its person a picture or video it made. The call comes over the thread's
+// its person a picture, a video or an audio file it made. The call comes over the thread's
 // own runner connection (the runner checked the agent's process token), so
 // the file is the calling thread's and goes to that thread alone.
 //
 // The hub fetches the file from the thread's machine as the thread's
 // account (runner.SSHClient.FetchFile: a regular file, no symlink followed,
-// at most 50 MB), decides its type from the bytes (PNG, JPEG, GIF, MP4;
-// nothing else, whatever the name says), keeps it as media and adds a media
+// at most 50 MB), decides its type from the bytes (PNG, JPEG, GIF, MP4, and
+// audio: Ogg Opus or Vorbis, MP3, WAV, M4A; nothing else, whatever the name
+// says), keeps it as media and adds a media
 // item to the thread. It is served only by GET /api/media/{id}, inline,
 // under a CSP that forbids everything (chat_media.go): never executed.
 
@@ -37,7 +37,7 @@ import (
 var shareSlots = make(chan struct{}, 2)
 
 // shareTypes are what a shared file may be, decided from its bytes.
-var shareTypes = []string{"image/png", "image/jpeg", "image/gif", "video/mp4"}
+var shareTypes = attach.ShareTypes
 
 func (b peerBackend) Share(ctx context.Context, me agent.Thread, p, caption string) (peers.ShareResult, error) {
 	c := b.s.chat
@@ -62,9 +62,9 @@ func (b peerBackend) Share(ctx context.Context, me agent.Thread, p, caption stri
 	case len(data) == 0:
 		return peers.ShareResult{}, errors.New("the file is empty")
 	}
-	mime := http.DetectContentType(data)
+	mime := attach.ShareType(data)
 	if !slices.Contains(shareTypes, mime) {
-		return peers.ShareResult{}, fmt.Errorf("the file is %s; only PNG, JPEG, GIF and MP4 can be shared", mime)
+		return peers.ShareResult{}, fmt.Errorf("the file is %s; only PNG, JPEG, GIF, MP4 and audio (OGG, MP3, WAV, M4A) can be shared", mime)
 	}
 	var rnd [16]byte
 	if _, err := rand.Read(rnd[:]); err != nil {

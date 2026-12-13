@@ -238,7 +238,7 @@ func TestShareFile(t *testing.T) {
 	require.Contains(t, text, `"kind": "video"`)
 
 	for path, want := range map[string]string{
-		"/tmp/page.png": "only PNG, JPEG, GIF and MP4",
+		"/tmp/page.png": "only PNG, JPEG, GIF, MP4 and audio",
 		"/tmp/huge.mp4": "larger than 50 MB",
 		"/tmp/gone.png": "no such file",
 		"relative.png":  "absolute",

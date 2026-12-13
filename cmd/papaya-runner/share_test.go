@@ -98,7 +98,7 @@ func TestShareRefusesBeforeCallingTheHub(t *testing.T) {
 	t.Setenv("PAPAYA_MCP_TOKEN", "tok")
 	t.Setenv("PAPAYA_MCP_PROC", "p1")
 	for file, want := range map[string]string{
-		html: "only PNG, JPEG, GIF and MP4", empty: "is empty", big: "at most 50 MB", dir: "not a regular file",
+		html: "only PNG, JPEG, GIF, MP4 and audio", empty: "is empty", big: "at most 50 MB", dir: "not a regular file",
 		filepath.Join(dir, "missing.png"): "cannot read",
 	} {
 		err := cmdShare([]string{file}, &bytes.Buffer{})

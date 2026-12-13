@@ -648,10 +648,10 @@ function Unknown({ entry }) {
   return <p class="chat-notice chat-muted">{str(entry.type)}</p>
 }
 
-// A picture or video the agent shared with papaya-share (proof of its work):
-// the picture as a thumbnail (tap: full screen), the video playable in
-// place, streamed from the hub (it answers ranges, so seeking works), with
-// the agent's caption under it.
+// A picture, video or audio file the agent shared with papaya-share (proof
+// of its work, a voice note): the picture as a thumbnail (tap: full screen),
+// the video and the audio playable in place, streamed from the hub (it
+// answers ranges, so seeking works), with the agent's caption under it.
 function MediaItem({ entry }) {
   const f = entry.payload?.file ?? {}
   const caption = str(entry.payload?.caption)
@@ -660,6 +660,13 @@ function MediaItem({ entry }) {
     <figure class="chat-media">
       {f.kind === 'video' ? (
         <video class="chat-media-video" src={attachmentUrl(f)} controls playsinline preload="metadata" aria-label={caption || str(f.name) || 'Video'} />
+      ) : f.kind === 'audio' ? (
+        // A voice note or a sample (Alex, 2026-12-13): the browser's own
+        // player (play, pause, the time, seeking: the hub answers ranges).
+        <div class="chat-media-audio">
+          <span class="chat-media-audio-name chat-meta">{str(f.name) || 'Audio'}</span>
+          <audio class="chat-media-audio-player" src={attachmentUrl(f)} controls preload="metadata" aria-label={caption || str(f.name) || 'Audio'} />
+        </div>
       ) : (
         <Attachments list={[{ ...f, kind: 'image' }]} />
       )}

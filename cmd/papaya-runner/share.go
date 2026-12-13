@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/martoast/papaya/internal/attach"
 )
 
 // papaya-share <file> [caption]: show the person a picture or video in the
@@ -21,13 +23,10 @@ import (
 // runner (the same bridge as `papaya-runner mcp`, authenticated as the
 // running agent); the hub fetches the file itself and checks it again.
 
-// shareTypes are the types a shared file may be (the hub's allowlist).
-var shareTypes = map[string]bool{"image/png": true, "image/jpeg": true, "image/gif": true, "video/mp4": true}
-
 const (
 	shareMaxBytes = 50 << 20
 	shareTimeout  = 5 * time.Minute
-	shareUsage    = "usage: papaya-share <file> [caption]  (PNG, JPEG, GIF or MP4, at most 50 MB)"
+	shareUsage    = "usage: papaya-share <file> [caption]  (PNG, JPEG, GIF, MP4, or audio: OGG, MP3, WAV, M4A; at most 50 MB)"
 )
 
 func cmdShare(args []string, stdout io.Writer) error {
@@ -86,8 +85,8 @@ func checkShareFile(p string) error {
 	}
 	head := make([]byte, 512)
 	n, _ := io.ReadFull(f, head)
-	if t := http.DetectContentType(head[:n]); !shareTypes[t] {
-		return fmt.Errorf("%s is %s; only PNG, JPEG, GIF and MP4 can be shared", p, t)
+	if t := attach.ShareType(head[:n]); !slices.Contains(attach.ShareTypes, t) {
+		return fmt.Errorf("%s is %s; only PNG, JPEG, GIF, MP4 and audio (OGG, MP3, WAV, M4A) can be shared", p, t)
 	}
 	return nil
 }

@@ -117,15 +117,18 @@ const (
 
 // MediaKind is the AttachmentRef kind of a media type: video or image.
 func MediaKind(mime string) string {
-	if strings.HasPrefix(mime, "video/") {
+	switch {
+	case strings.HasPrefix(mime, "video/"):
 		return "video"
+	case strings.HasPrefix(mime, "audio/"):
+		return "audio" // a voice note, a sample (Alex, 2026-12-13)
 	}
 	return AttachImage
 }
 
 // Media is the payload of a media item: a picture or video the agent shared
 // with the person (papaya-share), shown in the thread. File names the media
-// (GET /api/media/{id}); Kind is "image" or "video".
+// (GET /api/media/{id}); Kind is "image", "video" or "audio".
 type Media struct {
 	File    AttachmentRef `json:"file"`
 	Caption string        `json:"caption,omitempty"`

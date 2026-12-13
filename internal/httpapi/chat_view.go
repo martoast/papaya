@@ -89,7 +89,10 @@ func (b peerBackend) ViewShared(ctx context.Context, me agent.Thread, name strin
 			out = append(out, peers.TextBlock(label+" (no longer kept)"))
 			continue
 		}
-		if agent.MediaKind(mf.Mime) != "image" {
+		if k := agent.MediaKind(mf.Mime); k == "audio" {
+			out = append(out, peers.TextBlock(fmt.Sprintf("%s (a %s audio file of %d KB: you cannot listen to it)", label, mf.Mime, mf.Size/1024)))
+			continue
+		} else if k != "image" {
 			out = append(out, peers.TextBlock(fmt.Sprintf("%s (a %s video of %d KB: you cannot watch it; ask %s to share a few frames as pictures)", label, mf.Mime, mf.Size/1024, who)))
 			continue
 		}

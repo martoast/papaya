@@ -29,7 +29,7 @@ import (
 )
 
 // MediaTypes are the only types a media file is stored or served as.
-var MediaTypes = []string{"image/png", "image/jpeg", "image/gif", "image/webp", "video/mp4"}
+var MediaTypes = []string{"image/png", "image/jpeg", "image/gif", "image/webp", "video/mp4", "audio/ogg", "audio/mpeg", "audio/wav", "audio/mp4"}
 
 // StoreMedia keeps blob b as media of thread threadID (owner its owner) from
 // source (agent.MediaFrom*). Storing an id already kept does nothing: a
