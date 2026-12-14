@@ -113,16 +113,16 @@ func (a *actor) idleReady() bool {
 		a.broken == nil && !a.foreignLog && !a.finished
 }
 
-// syncIdle keeps the idle timer in step with the thread. It runs after
-// everything the actor does: the timer is armed while the thread is idle,
-// for what remains of IdleCloseAfter since the last activity, and stopped as
-// soon as the thread is not idle.
 // bgRunning reports whether the live process has background tasks running.
 func (a *actor) bgRunning() bool {
 	br, ok := a.sess.(agent.BackgroundReporter)
 	return ok && a.proc != "" && br.BackgroundTasks() > 0
 }
 
+// syncIdle keeps the idle timer in step with the thread. It runs after
+// everything the actor does: the timer is armed while the thread is idle,
+// for what remains of IdleCloseAfter since the last activity, and stopped as
+// soon as the thread is not idle.
 func (a *actor) syncIdle() {
 	if !a.idleReady() {
 		a.stopIdleTimer()
