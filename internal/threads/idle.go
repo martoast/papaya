@@ -29,6 +29,9 @@ package threads
 // A thread is idle (idleReady) when all of these hold:
 //   - the runner log shows an agent process, on a connection that has
 //     replayed the log to its end, and the session has caught up with it;
+//   - the process has no background task running (a subagent, a workflow, a
+//     background command or watcher): its end is a line, which is activity,
+//     so the idle time starts again from it;
 //   - no run is active or queued, and no request is pending;
 //   - nothing is with the sender (inflight: about to be reserved, or
 //     reserved and not answered), no hub line is logged without its written
@@ -61,6 +64,8 @@ package threads
 import (
 	"fmt"
 	"time"
+
+	"github.com/martoast/papaya/internal/agent"
 )
 
 const (
@@ -94,7 +99,13 @@ func (a *actor) idleReady() bool {
 	// A switch of agent waits for the process to close (switch.go): the
 	// runs queued for the next agent do not keep it open.
 	switching := switchPending(a.thread) || a.rotateDue(a.thread)
-	return (a.m.cfg.IdleCloseAfter > 0 || a.thread.SettledAt != 0 || switching) && a.link != nil && a.linkSynced && a.warm &&
+	// Background work the agent started (subagents, a swarm, a background
+	// command, a watcher) runs inside its process: closing it for being idle
+	// would kill that work (Alex, 2026-12-14: a chat's helpers and builds kept
+	// being cut off). An idle close waits for it to end; settling the thread
+	// or switching its agent, which the person asked for, still closes.
+	idleClose := a.m.cfg.IdleCloseAfter > 0 && !a.bgRunning()
+	return (idleClose || a.thread.SettledAt != 0 || switching) && a.link != nil && a.linkSynced && a.warm &&
 		a.proc != "" && !a.retiredRunning() && a.forced == nil &&
 		a.thread.ActiveRunID == "" && (a.thread.QueuedCount == 0 || switching) && a.thread.PendingRequestID == "" &&
 		a.inflight == nil && len(a.logged) == 0 && a.hold == holdNone &&
@@ -106,6 +117,12 @@ func (a *actor) idleReady() bool {
 // everything the actor does: the timer is armed while the thread is idle,
 // for what remains of IdleCloseAfter since the last activity, and stopped as
 // soon as the thread is not idle.
+// bgRunning reports whether the live process has background tasks running.
+func (a *actor) bgRunning() bool {
+	br, ok := a.sess.(agent.BackgroundReporter)
+	return ok && a.proc != "" && br.BackgroundTasks() > 0
+}
+
 func (a *actor) syncIdle() {
 	if !a.idleReady() {
 		a.stopIdleTimer()

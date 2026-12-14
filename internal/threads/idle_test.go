@@ -575,3 +575,26 @@ func TestIdleCloseDisabled(t *testing.T) {
 		t.Fatalf("hinted with idle close off: %+v", hs)
 	}
 }
+
+// Background work keeps the process: while the agent has a background task
+// running (here a subagent), the idle time passes without a hint; when the
+// task ends (its line is activity), the wait starts again and the process
+// is then closed as usual (Alex, 2026-12-14: helpers and builds were cut off
+// by the idle close).
+func TestIdleNeverClosesBackgroundWork(t *testing.T) {
+	h := idleHarness(t)
+	th := idleThread(t, h)
+	waitArmed(t, h, idleAfter)
+	h.r.emit(th.ID, jsonLine(map[string]any{"type": "system", "subtype": "task_started", "task_id": "a1", "tool_use_id": "tu1",
+		"description": "Download the data", "is_backgrounded": true, "task_type": "local_agent"}))
+	waitFor(t, "the idle timer stopped for the background task", func() bool { return h.timers.armed(idleAfter) == 0 })
+	h.timers.fire(idleAfter)
+	time.Sleep(50 * time.Millisecond)
+	if hs := h.r.hintsOf(th.ID); len(hs) != 0 {
+		t.Fatalf("hinted while a background task runs: %+v", hs)
+	}
+	h.r.emit(th.ID, jsonLine(map[string]any{"type": "system", "subtype": "task_notification", "task_id": "a1", "status": "completed"}))
+	waitArmed(t, h, idleAfter)
+	h.timers.fire(idleAfter)
+	waitHints(t, h, th.ID, 1)
+}
