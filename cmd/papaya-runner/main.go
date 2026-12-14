@@ -300,10 +300,17 @@ func cmdServe(stateDir string, args []string, stdin io.Reader) error {
 	}
 
 	home, _ := os.UserHomeDir()
+	// A config dir that is the thread's own agent home is made (0700, in the
+	// thread's state dir) when the agent starts: nothing to check before,
+	// and the placeholder is not a path (an OpenRouter chat's).
+	cfgDir := spec.Env["CLAUDE_CONFIG_DIR"]
+	if cfgDir == runner.AgentHomePlaceholder {
+		cfgDir = ""
+	}
 	err = runDaemon(daemonConfig{
 		threadDir:       dir,
 		ancestorStopDir: home,
-		agentConfigDir:  spec.Env["CLAUDE_CONFIG_DIR"],
+		agentConfigDir:  cfgDir,
 		spec:            spec,
 		readyNotify: func(m Meta) {
 			reportReady(true, m, "")
