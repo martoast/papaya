@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/martoast/papaya/internal/agent"
 )
@@ -121,5 +122,46 @@ func TestOnlyAConductorRotates(t *testing.T) {
 	got := h.thread(th.ID)
 	if r := h.runs(th.ID)[1]; r.HandoffItemID != "" || got.NativeSessionID != "native-1" {
 		t.Fatalf("a plain chat rotated: %+v session %q", r, got.NativeSessionID)
+	}
+}
+
+// A Conductor over the line with background work running does not rotate
+// (rotating closes the process, and the work with it): its next turn
+// resumes the same session; once the work has ended, the turn after it
+// rotates (Astra on c43f616).
+func TestConductorRotationWaitsForBackgroundWork(t *testing.T) {
+	h := rotationHarness(t)
+	var tokens atomic.Int64
+	tokens.Store(650_000)
+	inner := usageAgent(openingAgent(nil), &tokens)
+	var started atomic.Bool
+	script := scriptFunc(func(line json.RawMessage) []json.RawMessage {
+		out := inner(line)
+		if hubKind(line) == "user/" && started.CompareAndSwap(false, true) {
+			bg := jsonLine(map[string]any{"type": "system", "subtype": "task_started", "task_id": "a1", "tool_use_id": "tu1",
+				"description": "Fetch the data", "is_backgrounded": true, "task_type": "local_agent"})
+			out = append([]json.RawMessage{bg}, out...)
+		}
+		return out
+	})
+	th := h.createConductor(script)
+	h.send(th.ID, "start the fetch")
+	h.waitIdle(th.ID, 1)
+	time.Sleep(50 * time.Millisecond)
+	if hs := h.r.hintsOf(th.ID); len(hs) != 0 {
+		t.Fatalf("closed for rotation while background work runs: %+v", hs)
+	}
+	h.send(th.ID, "how is it going?")
+	h.waitIdle(th.ID, 2)
+	if r := h.runs(th.ID)[1]; r.HandoffItemID != "" || h.thread(th.ID).NativeSessionID == "native-2" {
+		t.Fatalf("rotated while background work runs: %+v", r)
+	}
+	h.r.emit(th.ID, jsonLine(map[string]any{"type": "system", "subtype": "task_notification", "task_id": "a1", "status": "completed"}))
+	closeOld(t, h, th.ID, 1) // the work ended: closed for the rotation now
+	tokens.Store(20_000)
+	h.send(th.ID, "and now?")
+	h.waitIdle(th.ID, 3)
+	if r := h.runs(th.ID)[2]; r.HandoffItemID == "" {
+		t.Fatalf("no rotation after the work ended: %+v", r)
 	}
 }

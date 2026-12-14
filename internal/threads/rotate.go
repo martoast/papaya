@@ -23,6 +23,12 @@ func (a *actor) rotateDue(t agent.Thread) bool {
 	if !t.Conductor || a.m.cfg.RotationSeed == nil || t.ContextWindow <= 0 || t.ContextTokens <= 0 {
 		return false
 	}
+	// Rotating closes the process, and with it the background work it runs
+	// (Astra on c43f616): the turns go on in this session until that work
+	// has ended, and the next turn after it rotates.
+	if a.bgRunning() {
+		return false
+	}
 	at := a.m.cfg.RotateAt
 	if at <= 0 || at >= 1 {
 		at = DefaultRotateAt
