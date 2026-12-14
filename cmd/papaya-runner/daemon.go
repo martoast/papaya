@@ -184,6 +184,11 @@ type mcpWaiter struct {
 	gen   int64
 	ch    chan json.RawMessage
 	timer timerHandle
+	// rpcID is the agent's JSON-RPC id of the call: every answer, a failure
+	// included, carries it, or the agent cannot match it to the call and
+	// waits for it forever (Alex, 2026-12-14: a tool call in flight across a
+	// hub restart hung for good).
+	rpcID json.RawMessage
 }
 
 type daemonConfig struct {
@@ -928,6 +933,7 @@ func (d *daemon) forwardMCPCall(payload json.RawMessage) json.RawMessage {
 		owner: writer,
 		gen:   writerGen,
 		ch:    make(chan json.RawMessage, 1),
+		rpcID: rpcID,
 	}
 	d.mcpMu.Lock()
 	timeout := d.cfg.mcpTimeout
@@ -1048,7 +1054,7 @@ func (d *daemon) failMCPForOwner(owner *subscriber, reason string) {
 			w.timer.Stop()
 		}
 		select {
-		case w.ch <- mcpErrorJSON(nil, reason):
+		case w.ch <- mcpErrorJSON(w.rpcID, reason):
 		default:
 		}
 	}
@@ -1064,7 +1070,7 @@ func (d *daemon) failAllPendingMCP(reason string) {
 			w.timer.Stop()
 		}
 		select {
-		case w.ch <- mcpErrorJSON(nil, reason):
+		case w.ch <- mcpErrorJSON(w.rpcID, reason):
 		default:
 		}
 	}

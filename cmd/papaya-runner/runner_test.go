@@ -1732,6 +1732,13 @@ func TestMCPCLIHandshakeStaleAndSupersededReplies(t *testing.T) {
 	resp2, _, err := readLineLimited(mcpReader, 4096)
 	require.NoError(t, err)
 	require.Contains(t, string(resp2), "superseded")
+	// The failure answers call 2 by its own id: an answer without it is one
+	// the agent cannot match, and the call would wait forever.
+	var r2 struct {
+		ID json.RawMessage `json:"id"`
+	}
+	require.NoError(t, json.Unmarshal(resp2, &r2))
+	require.Equal(t, "2", string(r2.ID))
 
 	mcpInW.Close()
 	require.NoError(t, <-mcpDone)
