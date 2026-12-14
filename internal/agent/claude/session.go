@@ -731,6 +731,7 @@ func (s *session) applySystem(line runner.Line, m wireLine) []agent.Update {
 		if u.ToolUses > 0 {
 			t.ToolUses = u.ToolUses
 		}
+		t.LastAt = line.Time
 		if t.Kind == agent.BgWorkflow && len(m.WorkflowProgress) > 0 {
 			if s.wfAgents == nil {
 				s.wfAgents = map[string]map[int]string{}
@@ -771,7 +772,7 @@ func (s *session) applySystem(line runner.Line, m wireLine) []agent.Update {
 // bgTask builds a background task from what the agent said of it, with the
 // command and kind of the tool call that launched it when known.
 func (s *session) bgTask(line runner.Line, id, taskType, toolUseID, desc string, startedAt int64) agent.BackgroundTask {
-	t := agent.BackgroundTask{ID: id, Kind: agent.BgCommand, Description: desc, StartedAt: startedAt}
+	t := agent.BackgroundTask{ID: id, Kind: agent.BgCommand, Description: desc, StartedAt: startedAt, LastAt: line.Time}
 	if startedAt == 0 {
 		t.StartedAt = line.Time
 	}

@@ -86,6 +86,9 @@ type BackgroundTask struct {
 	Agents       int `json:"agents,omitempty"`
 	AgentsDone   int `json:"agentsDone,omitempty"`
 	AgentsFailed int `json:"agentsFailed,omitempty"`
+	// LastAt is when the agent last said anything of this task (its start,
+	// a progress line): Home names work silent for long (unix ms).
+	LastAt int64 `json:"lastAt,omitempty"`
 }
 
 // Kinds of background task.

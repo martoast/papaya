@@ -379,3 +379,38 @@ func TestHomeDoneDetail(t *testing.T) {
 	code, _, _ = f.call(rootPhone, http.MethodGet, "/api/chat/home/done/nonsense", nil, "")
 	require.Equal(t, http.StatusNotFound, code)
 }
+
+// Background work silent for hours, in a chat with no run, is named on Home
+// for the person to look at, with what it is and how long it has been
+// silent; it is never said to have failed (Astra). Work that spoke lately,
+// or a chat with a run, is not named.
+func TestHomeNamesSilentBackgroundWork(t *testing.T) {
+	f := newChatFix(t, fixOpts{script: holdAgent(), anyDevice: true, extra: func(o *httpapi.ChatOptions) { o.WatchEvery = -1 }})
+	th := f.createThread(rootPhone, "", map[string]string{"machine": "box", "name": "fetcher", "cwd": "/work/f"})
+	set := func(tasks []agent.BackgroundTask) {
+		list := string(agent.EncodeBackground(tasks))
+		_, err := f.mem.CommitBatch(context.Background(), th.ID, store.Batch{ThreadPatch: &store.ThreadPatch{Background: &list}})
+		require.NoError(t, err)
+	}
+	now := f.clock.Now()
+	stuck := func() (httpapi.HomeStuck, bool) {
+		for _, st := range f.homePage(rootPhone, "").Stuck {
+			if st.ChatID == th.ID {
+				return st, true
+			}
+		}
+		return httpapi.HomeStuck{}, false
+	}
+	set([]agent.BackgroundTask{{ID: "a1", Kind: agent.BgSubagent, StartedAt: now.Add(-9 * time.Hour).UnixMilli(), LastAt: now.Add(-7 * time.Hour).UnixMilli()},
+		{ID: "m1", Kind: agent.BgMonitor, StartedAt: now.Add(-8 * time.Hour).UnixMilli()}})
+	st, ok := stuck()
+	require.True(t, ok, "silent background work not named")
+	require.Contains(t, st.What, "1 subagent, 1 watcher")
+	require.Contains(t, st.What, "said nothing for 7 h")
+	require.Contains(t, st.What, "may still be running")
+	require.NotContains(t, st.What, "fail")
+
+	set([]agent.BackgroundTask{{ID: "a1", Kind: agent.BgSubagent, StartedAt: now.Add(-9 * time.Hour).UnixMilli(), LastAt: now.Add(-time.Hour).UnixMilli()}})
+	_, ok = stuck()
+	require.False(t, ok, "work that spoke an hour ago is named")
+}

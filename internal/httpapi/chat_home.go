@@ -31,6 +31,7 @@ const (
 	homeStuckFor     = 6 * time.Hour  // how long a watcher notice stays on the page
 	homeBriefFor     = 20 * time.Hour // how old the Conductor's brief may be
 	homeAttentionFor = 24 * time.Hour // how long a chat's own condition counts as stuck
+	homeBgSilentFor  = 6 * time.Hour  // how long background work may be silent before Home names it
 )
 
 // HomeView is GET /api/chat/home.
@@ -190,6 +191,19 @@ func (s *Server) homeFor(ctx context.Context, login string) (HomeView, map[strin
 		}
 		v.Stuck = append(v.Stuck, HomeStuck{ChatID: t.ID, Name: peers.ThreadName(t), What: t.Attention.Text, At: t.UpdatedAt})
 		named[t.ID] = true
+	}
+	// Background work the agent has said nothing of for long, in a chat
+	// with no run (Astra): named for the person to look at, never called
+	// failed. A watcher may well be silent by design; a lost end leaves a
+	// task listed that ended long ago. Either way only the person can tell.
+	for _, t := range cs {
+		if named[t.ID] || t.Conductor || t.ArchivedAt != 0 || t.SettledAt != 0 || t.DeletingAt != 0 || t.ActiveRunID != "" {
+			continue
+		}
+		if st, ok := silentBackground(t, now); ok {
+			v.Stuck = append(v.Stuck, st)
+			named[t.ID] = true
+		}
 	}
 	lines, err := c.opts.Store.ListConductorActivity(ctx, store.ActivityFilter{Owner: login, SinceAt: now.Add(-homeBriefFor).UnixMilli(), Limit: 400})
 	if err == nil {
@@ -500,4 +514,62 @@ func (s *Server) getHomeDone(w http.ResponseWriter, r *http.Request) {
 	h.Set("Content-Type", "application/json")
 	h.Set("Cache-Control", "private, no-store")
 	_, _ = gw.Write(body)
+}
+
+// silentBackground is t's Home entry when every background task it lists
+// has been silent (no start or progress line) for homeBgSilentFor: the
+// newest word of any of them, and what they are.
+func silentBackground(t agent.Thread, now time.Time) (HomeStuck, bool) {
+	tasks := t.Background.Tasks()
+	if len(tasks) == 0 {
+		return HomeStuck{}, false
+	}
+	var last int64
+	kinds := map[string]int{}
+	for _, b := range tasks {
+		at := b.LastAt
+		if at == 0 {
+			at = b.StartedAt
+		}
+		if at == 0 {
+			return HomeStuck{}, false // nothing to measure silence by
+		}
+		last = max(last, at)
+		kinds[b.Kind]++
+	}
+	silent := now.Sub(time.UnixMilli(last))
+	if silent < homeBgSilentFor {
+		return HomeStuck{}, false
+	}
+	var what []string
+	for _, k := range []string{agent.BgWorkflow, agent.BgSubagent, agent.BgCommand, agent.BgMonitor} {
+		if n := kinds[k]; n > 0 {
+			what = append(what, fmt.Sprintf("%d %s", n, bgNoun(k, n)))
+		}
+	}
+	text := fmt.Sprintf("background work (%s) has said nothing for %s; it may still be running. Open the chat to check, or stop it there.",
+		strings.Join(what, ", "), roundHours(silent))
+	return HomeStuck{ChatID: t.ID, Name: peers.ThreadName(t), What: text, At: last}, true
+}
+
+// bgNouns are the words for a kind of background task, one and many.
+var bgNouns = map[string][2]string{
+	agent.BgWorkflow: {"swarm", "swarms"}, agent.BgSubagent: {"subagent", "subagents"},
+	agent.BgCommand: {"command", "commands"}, agent.BgMonitor: {"watcher", "watchers"},
+}
+
+func bgNoun(kind string, n int) string {
+	if n == 1 {
+		return bgNouns[kind][0]
+	}
+	return bgNouns[kind][1]
+}
+
+// roundHours is a long silence in words: "7 h", "2 days".
+func roundHours(d time.Duration) string {
+	h := int(d.Hours())
+	if h >= 48 {
+		return fmt.Sprintf("%d days", h/24)
+	}
+	return fmt.Sprintf("%d h", h)
 }
