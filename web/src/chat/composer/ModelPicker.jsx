@@ -9,7 +9,7 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks'
 import { agentProvider, effortLabel, resolveCatalogModel } from './modelGroups.js'
 import { modelName } from './modelName.js'
 import { UsageBars, UsageMeter } from '../usage/UsageBars.jsx'
-import { limitsFor, summarize, usageKey } from '../usage/usage.js'
+import { limitsFor, noUsageWhy, summarize, usageKey } from '../usage/usage.js'
 
 function ProviderIcon({ provider = 'claude', size = 15 }) {
   if (provider === 'openai')
@@ -256,6 +256,7 @@ export function ModelPicker({
                   <ProviderIcon provider={inst.provider} size={16} />
                   <span class="chat-mp-rail-name">{inst.shortLabel}</span>
                   <UsageMeter summary={usageOf(inst)} />
+                  {usageOf(inst)?.headline ? null : <span class="chat-mp-rail-nousage">{inst.ready === false ? 'Sign in' : 'No usage'}</span>}
                 </button>
               )
             })}
@@ -318,7 +319,11 @@ export function ModelPicker({
                       <div class="chat-mp-usage">
                         <UsageBars summary={railUsage} />
                       </div>
-                    ) : null}
+                    ) : (
+                      // No usage to show: say why rather than show nothing
+                      // (Alex, 2026-12-14: Gemini showed no quota).
+                      <p class="chat-mp-usage chat-usage-note">{noUsageWhy(selectedRail, machine)}</p>
+                    )}
                     {selectedRail.models.length > 0 ? (
                       selectedRail.models.map((m) => {
                         const isCur = activeInst?.key === selectedRail.key && activeModelObj?.id === m.id
@@ -379,3 +384,4 @@ export function ModelPicker({
     </div>
   )
 }
+

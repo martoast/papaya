@@ -68,3 +68,10 @@ test('a reading over 20 minutes old says when it was made', () => {
   assert.match(s.checked, /^checked /)
   assert.match(usageLine(s), /Weekly 90% left · checked /)
 })
+
+test('why an account shows no usage', async () => {
+  const { noUsageWhy } = await import('./usage.js')
+  assert.match(noUsageWhy({ ready: false }, 'mac'), /needs a new sign-in/)
+  assert.match(noUsageWhy({ driver: 'gemini', account: '' }, 'mac'), /signed in on the machine itself/)
+  assert.match(noUsageWhy({ driver: 'gemini', account: 'hub:acct_1' }, 'mac'), /not read yet/)
+})

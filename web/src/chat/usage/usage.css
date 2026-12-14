@@ -102,3 +102,9 @@
 .chat-usage-checked {
   font-variant-numeric: tabular-nums;
 }
+/* A rail account with no usage to show: why, in a word. */
+.chat-mp-rail-nousage {
+  margin-top: 2px;
+  font-size: 10px;
+  color: var(--chat-text-muted);
+}

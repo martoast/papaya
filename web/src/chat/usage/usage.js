@@ -104,3 +104,14 @@ export function usageLine(summary) {
   if (!parts.length && summary.note) return summary.note
   return parts.join(' · ') + (parts.length && summary.checked ? ` · ${summary.checked}` : '')
 }
+
+/**
+ * Why an account shows no usage: one that needs a new sign-in; a provider
+ * signed in on the machine itself, whose quota Papaya cannot read (an
+ * account added under Settings > Accounts can show it); or none read yet.
+ */
+export function noUsageWhy(inst, machine) {
+  if (inst?.ready === false) return 'This account needs a new sign-in (Settings → Accounts); its usage shows once it is signed in again.'
+  if (!usageKey(inst ?? {}, machine).startsWith('hub:')) return "This is signed in on the machine itself, so Papaya can't read its usage. Add the account under Settings → Accounts to see it here."
+  return 'Usage not read yet.'
+}
