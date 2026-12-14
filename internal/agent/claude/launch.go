@@ -153,9 +153,18 @@ func (Adapter) LaunchSpec(t agent.Thread, opt agent.LaunchOptions) (runner.Spec,
 		// Claude refuses to fall back to the machine's saved login on 401.
 		env["CLAUDE_CODE_ENTRYPOINT"] = "local-agent"
 		env["CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH"] = "1"
-		spec.UnsetEnv = append(spec.UnsetEnv, "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
+		spec.UnsetEnv = append(spec.UnsetEnv, "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL")
 		spec.CredSocket = true
 		spec.CredPipeEnv = "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"
+		if opt.Gateway != "" {
+			// A gateway's key (OpenRouter, Alex 2026-12-14): Claude Code
+			// talks to the gateway, the key handed over the same pipe as an
+			// API key (never env, argv or disk), and there is no OAuth
+			// sign-in to refresh.
+			env["ANTHROPIC_BASE_URL"] = opt.Gateway
+			delete(env, "CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH")
+			spec.CredPipeEnv = "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR"
+		}
 		if t.ConfigDir != "" {
 			env["CLAUDE_CONFIG_DIR"] = t.ConfigDir
 		}

@@ -39,6 +39,14 @@ func (c *Chat) enrichProviders(list []providers.Provider) []providers.Provider {
 					cp := item
 					cp.Account = agent.HubAccountPrefix + a.ID
 					cp.Label = a.Label
+					if a.Gateway == vault.GatewayOpenRouter {
+						// Its models are OpenRouter's (chat_openrouter.go).
+						cp.Models = c.openRouter.Models(func() {
+							if c.opts.Providers != nil {
+								c.BroadcastProviders(c.opts.Providers.Snapshot())
+							}
+						})
+					}
 					if a.State == vault.StateNeedsSignIn {
 						cp.State = runner.ProbeSignIn
 						cp.Message = "This account needs a new token"

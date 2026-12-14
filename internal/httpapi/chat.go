@@ -33,7 +33,9 @@ import (
 // One Chat may back several Servers (tests serve each tailnet identity from
 // its own Server); everything it keeps is shared between them.
 type Chat struct {
-	opts ChatOptions
+	// openRouter keeps OpenRouter's model catalogue (chat_openrouter.go).
+	openRouter openRouterCatalog
+	opts       ChatOptions
 
 	// pushFail is each person's last notification that reached no device
 	// (chat_push.go).

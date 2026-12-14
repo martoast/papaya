@@ -83,7 +83,11 @@ type Info struct {
 	Label    string `json:"label"`
 	Identity string `json:"identity,omitempty"` // already masked by the caller
 	Plan     string `json:"plan,omitempty"`
-	State    string `json:"state"`
+	// Gateway names the Anthropic-compatible service a Claude account's key
+	// is for ("openrouter"): its chats run Claude Code against that service
+	// and its models. "" for an Anthropic account.
+	Gateway string `json:"gateway,omitempty"`
+	State   string `json:"state"`
 	// AllMachines: every machine of the team may use it (the default, Alex
 	// 2026-12-05: "all machines in the team have access to the accounts by
 	// default"), except those in Excluded. Otherwise only Machines.
@@ -98,6 +102,7 @@ type Info struct {
 // NewAccount is an enrollment.
 type NewAccount struct {
 	Driver, Kind, Label, Identity, Plan string
+	Gateway                             string // Info.Gateway
 	// For KindAPIKey: APIKey. For KindSubscription: RefreshToken, and the
 	// access token it came with (AccessToken, AccountID, ExpiresAt).
 	APIKey, RefreshToken, AccessToken, AccountID string
@@ -177,6 +182,7 @@ type record struct {
 	Label        string   `json:"label"`
 	Identity     string   `json:"identity,omitempty"`
 	Plan         string   `json:"plan,omitempty"`
+	Gateway      string   `json:"gateway,omitempty"`
 	State        string   `json:"state"`
 	AllMachines  bool     `json:"allMachines,omitempty"`
 	Excluded     []string `json:"excluded,omitempty"`
@@ -364,7 +370,7 @@ func (v *Vault) note(e Event) {
 
 func info(r *record) Info {
 	return Info{
-		ID: r.ID, Driver: r.Driver, Kind: r.Kind, Label: r.Label, Identity: r.Identity, Plan: r.Plan,
+		ID: r.ID, Driver: r.Driver, Kind: r.Kind, Label: r.Label, Identity: r.Identity, Plan: r.Plan, Gateway: r.Gateway,
 		State: r.State, AllMachines: r.AllMachines, Excluded: append([]string{}, r.Excluded...),
 		Machines: append([]string{}, r.Machines...), AddedAt: r.AddedAt, RotatedAt: r.RotatedAt, UsedAt: r.UsedAt,
 	}
@@ -435,7 +441,7 @@ func (v *Vault) Enroll(by string, a NewAccount) (Info, error) {
 	}
 	r := &record{
 		ID: "acct_" + hex.EncodeToString(b[:]), Driver: a.Driver, Kind: a.Kind, Label: a.Label, Identity: a.Identity,
-		Plan: a.Plan, State: StateOK, AllMachines: !a.OnlyGranted, Machines: []string{}, AddedAt: v.now(),
+		Plan: a.Plan, Gateway: a.Gateway, State: StateOK, AllMachines: !a.OnlyGranted, Machines: []string{}, AddedAt: v.now(),
 		APIKey: a.APIKey, RefreshToken: a.RefreshToken, AccessToken: a.AccessToken, AccountID: a.AccountID, ExpiresAt: a.ExpiresAt, ClientID: a.ClientID,
 	}
 	v.mu.Lock()
@@ -788,4 +794,26 @@ func errText(err error) string {
 		return ""
 	}
 	return err.Error()
+}
+
+// Gateway is the gateway of account id ("" for none, or no such account).
+func (v *Vault) Gateway(id string) string {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if r, ok := v.recs[id]; ok {
+		return r.Gateway
+	}
+	return ""
+}
+
+// GatewayOpenRouter is OpenRouter: an account whose key is OpenRouter's.
+const GatewayOpenRouter = "openrouter"
+
+// GatewayURL is the base URL Claude Code is pointed at for gateway g ("" for
+// none or an unknown one).
+func GatewayURL(g string) string {
+	if g == GatewayOpenRouter {
+		return "https://openrouter.ai/api"
+	}
+	return ""
 }

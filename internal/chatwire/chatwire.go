@@ -620,7 +620,11 @@ func usageAccounts(v *vault.Vault, geminiRefresh vault.Refresher) []usage.Accoun
 	var out []usage.Account
 	for _, in := range v.List() {
 		id, driver := in.ID, in.Driver
-		out = append(out, usage.Account{Key: usage.HubKey(id), Driver: driver, Token: func() (string, string, error) {
+		key := driver
+		if in.Gateway == vault.GatewayOpenRouter {
+			key = usage.DriverOpenRouter // its credit, from OpenRouter: never Anthropic's usage endpoint
+		}
+		out = append(out, usage.Account{Key: usage.HubKey(id), Driver: key, Token: func() (string, string, error) {
 			var cred vault.Credential
 			var err error
 			if driver == agent.KindGemini && geminiRefresh != nil {
@@ -965,4 +969,14 @@ func embedderFromEnv() memory.Embedder {
 		return nil
 	}
 	return e
+}
+
+// GatewayFor is threads.GatewayResolver: the base URL of the gateway a hub
+// account's key is for.
+func (h hubCreds) GatewayFor(account string) string {
+	id, ok := agent.HubAccountID(account)
+	if !ok || h.v == nil {
+		return ""
+	}
+	return vault.GatewayURL(h.v.Gateway(id))
 }

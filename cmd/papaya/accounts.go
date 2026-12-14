@@ -212,6 +212,7 @@ func accountsAddWithStdin(client *http.Client, args []string, stdin io.Reader, s
 	noOpen := fs.Bool("no-open", false, "bind the loopback listener on --on without opening a browser; print open: <url>")
 	fromCLI := fs.Bool("from-cli", false, "import an existing CLI sign-in from --on instead of opening a browser")
 	fromStdin := fs.Bool("from-stdin", false, "read a static account token (e.g. claude setup-token) from stdin")
+	gateway := fs.String("gateway", "", `with --from-stdin and --driver claude: "openrouter" for an OpenRouter key`)
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -243,11 +244,11 @@ func accountsAddWithStdin(client *http.Client, args []string, stdin io.Reader, s
 			fmt.Fprintln(stderr, "papaya accounts add: empty token on stdin")
 			return 2
 		}
-		status, body, err := operatorCall(ctx, client, http.MethodPost, "/operator/accounts/token", map[string]string{
-			"driver": drv,
-			"label":  lbl,
-			"token":  tok,
-		})
+		reqBody := map[string]string{"driver": drv, "label": lbl, "token": tok}
+		if g := strings.TrimSpace(*gateway); g != "" {
+			reqBody["gateway"] = g
+		}
+		status, body, err := operatorCall(ctx, client, http.MethodPost, "/operator/accounts/token", reqBody)
 		if err != nil {
 			fmt.Fprintf(stderr, "papaya accounts add: %v\n", err)
 			return 1

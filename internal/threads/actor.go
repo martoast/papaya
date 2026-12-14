@@ -858,7 +858,18 @@ func (a *actor) handleHold(h holdMsg) holdReply {
 func (a *actor) launchFor() (agent.Thread, agent.LaunchOptions) {
 	t := a.thread
 	t.PermMode = effectiveMode(a.thread.PermMode, a.runs[a.thread.ActiveRunID])
-	return t, agent.LaunchOptions{AllowFullAccess: t.PermMode == agent.ModeFull, PapayaTools: a.m.cfg.PapayaTools}
+	opt := agent.LaunchOptions{AllowFullAccess: t.PermMode == agent.ModeFull, PapayaTools: a.m.cfg.PapayaTools}
+	if g, ok := a.m.cfg.Credentials.(GatewayResolver); ok {
+		opt.Gateway = g.GatewayFor(a.effectiveAccount(t))
+	}
+	return t, opt
+}
+
+// GatewayResolver, optionally implemented by Credentials, names the base URL
+// of the gateway a hub account's key is for ("" for none): its agent is
+// launched against it.
+type GatewayResolver interface {
+	GatewayFor(account string) string
 }
 
 // connect decides whether the runner must be reached, and starts at most one

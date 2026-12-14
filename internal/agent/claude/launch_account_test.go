@@ -55,3 +55,39 @@ func TestLaunchSpecHubAccountUsesPipeFD(t *testing.T) {
 		}
 	}
 }
+
+// An OpenRouter account (a gateway, Alex 2026-12-14): Claude Code talks to
+// the gateway, and the key is handed over the same pipe as an API key: never
+// in env (only the base URL is), argv or on disk.
+func TestLaunchSpecGatewayAccount(t *testing.T) {
+	spec, err := (Adapter{}).LaunchSpec(agent.Thread{
+		ID: "t1", Agent: agent.KindClaude, Account: "hub:acct_or", Cwd: "/tmp/work", Model: "z-ai/glm-5.3",
+		NativeSessionID: "11111111-1111-4111-8111-111111111111", PermMode: agent.ModeAuto,
+	}, agent.LaunchOptions{Gateway: "https://openrouter.ai/api"})
+	if err != nil {
+		t.Fatalf("LaunchSpec: %v", err)
+	}
+	if !spec.CredSocket || spec.CredPipeEnv != "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR" {
+		t.Fatalf("cred: socket %v, pipe env %q", spec.CredSocket, spec.CredPipeEnv)
+	}
+	if spec.Env["ANTHROPIC_BASE_URL"] != "https://openrouter.ai/api" {
+		t.Fatalf("base URL %q", spec.Env["ANTHROPIC_BASE_URL"])
+	}
+	if _, ok := spec.Env["CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH"]; ok {
+		t.Fatal("an API key has no OAuth sign-in to refresh")
+	}
+	for _, k := range []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"} {
+		if _, ok := spec.Env[k]; ok || !slices.Contains(spec.UnsetEnv, k) {
+			t.Fatalf("%s must be unset, never set", k)
+		}
+	}
+	if !slices.Contains(spec.Argv, "z-ai/glm-5.3") {
+		t.Fatalf("the model is not passed: %v", spec.Argv)
+	}
+	// No gateway: the base URL the machine may have is unset, never inherited.
+	plain, _ := (Adapter{}).LaunchSpec(agent.Thread{ID: "t1", Agent: agent.KindClaude, Account: "hub:acct_c1", Cwd: "/tmp/work",
+		NativeSessionID: "11111111-1111-4111-8111-111111111111", PermMode: agent.ModeAuto}, agent.LaunchOptions{})
+	if _, ok := plain.Env["ANTHROPIC_BASE_URL"]; ok || !slices.Contains(plain.UnsetEnv, "ANTHROPIC_BASE_URL") || plain.CredPipeEnv != "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR" {
+		t.Fatalf("an Anthropic account: %+v", plain.Env)
+	}
+}

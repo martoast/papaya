@@ -1000,6 +1000,9 @@ func (s *Server) enrollAccountTokenFor(w http.ResponseWriter, r *http.Request, f
 		Label    string `json:"label"`
 		Token    string `json:"token"`
 		Identity string `json:"identity"`
+		// Gateway: "openrouter" for an OpenRouter key (its chats run
+		// against openrouter.ai); "" for an Anthropic token.
+		Gateway string `json:"gateway"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
 	dec.DisallowUnknownFields()
@@ -1022,7 +1025,16 @@ func (s *Server) enrollAccountTokenFor(w http.ResponseWriter, r *http.Request, f
 		writeRefusal(w, http.StatusBadRequest, refusalSignInFailed, "token is empty or contains invalid characters")
 		return
 	}
-	if requireClaudePrefix && (!strings.HasPrefix(tok, claudeSetupTokenPrefix) || len(tok) < len(claudeSetupTokenPrefix)+8) {
+	gateway := strings.TrimSpace(req.Gateway)
+	if gateway != "" && gateway != vault.GatewayOpenRouter {
+		writeRefusal(w, http.StatusBadRequest, refusalForbidden, `gateway must be "openrouter" or empty`)
+		return
+	}
+	if gateway == vault.GatewayOpenRouter && (!strings.HasPrefix(tok, "sk-or-") || len(tok) < 20) {
+		writeRefusal(w, http.StatusBadRequest, refusalSignInFailed, "that does not look like an OpenRouter key (expected sk-or-…)")
+		return
+	}
+	if gateway == "" && requireClaudePrefix && (!strings.HasPrefix(tok, claudeSetupTokenPrefix) || len(tok) < len(claudeSetupTokenPrefix)+8) {
 		writeRefusal(w, http.StatusBadRequest, refusalSignInFailed, "that does not look like a Claude setup token (expected sk-ant-oat01-…)")
 		return
 	}
@@ -1041,6 +1053,7 @@ func (s *Server) enrollAccountTokenFor(w http.ResponseWriter, r *http.Request, f
 			Label:    label,
 			Identity: identity,
 			APIKey:   tok,
+			Gateway:  gateway,
 		})
 		return e
 	})

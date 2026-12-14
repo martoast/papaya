@@ -175,7 +175,7 @@ func (p *Poller) done(key string) {
 
 func (p *Poller) read(ctx context.Context, a Account) {
 	now := p.now().UnixMilli()
-	if a.Driver != DriverClaude && a.Driver != DriverCodex && a.Driver != DriverGemini {
+	if a.Driver != DriverClaude && a.Driver != DriverCodex && a.Driver != DriverGemini && a.Driver != DriverOpenRouter {
 		p.Store.Set(a.Key, Limits{CheckedAt: now, Windows: []Window{}, Unavailable: &Unavailable{Reason: ReasonUnsupported}})
 		return
 	}
@@ -210,7 +210,9 @@ func (p *Poller) read(ctx context.Context, a Account) {
 	rctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	var l Limits
-	if a.Driver == DriverGemini {
+	if a.Driver == DriverOpenRouter {
+		l, err = FetchOpenRouter(rctx, p.HTTP, "", token, now)
+	} else if a.Driver == DriverGemini {
 		v := ""
 		if p.GeminiVersion != nil {
 			v = p.GeminiVersion()

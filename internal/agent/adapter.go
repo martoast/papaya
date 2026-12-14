@@ -35,6 +35,10 @@ type LaunchOptions struct {
 	// `papaya-runner mcp`, that the runner bridges to the hub. Set only when
 	// the hub serves the tools and the runner has runner.CapMCP.
 	PapayaTools bool
+	// Gateway is the base URL of the Anthropic-compatible service a hub
+	// account's key is for (OpenRouter: https://openrouter.ai/api); "" for
+	// Anthropic itself. The key is then handed over as an API key.
+	Gateway string
 }
 
 // MCPServer is one server registered with the agent after boot.
