@@ -134,6 +134,7 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "host is required")
 		return
 	}
+	req.Host = s.dialHost(req.Host)
 	// A member may open a tab only on their own machines, as the account that
 	// machine is set up with. The host they named is replaced by the machine's
 	// own name, which is what is dialled.
@@ -873,4 +874,12 @@ func (s *Server) screen(w http.ResponseWriter, r *http.Request) {
 func noAccountMessage(host string) string {
 	return "no account chosen for " + host + " yet: open Settings (the gear) and add it, " +
 		"or set PAPAYA_SSH_USER"
+}
+
+// dialHost is the name a terminal is opened with for host (setup.DialName).
+func (s *Server) dialHost(host string) string {
+	if st := s.store(); st != nil {
+		return st.DialName(host)
+	}
+	return host
 }

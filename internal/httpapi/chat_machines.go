@@ -152,7 +152,7 @@ func (s *Server) chatAllowedRecord(rec setup.MachineID) bool {
 
 // machineChat is the agent.Machine.Chat value of a host the shell lists.
 func (s *Server) machineChat(host string) string {
-	if _, _, ok := s.chatAllowedName(host); ok {
+	if _, _, ok := s.chatAllowedName(s.dialHost(host)); ok {
 		return machineChatAllowed
 	}
 	return machineChatNotAllowed

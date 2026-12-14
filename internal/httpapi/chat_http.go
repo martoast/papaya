@@ -333,6 +333,7 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Machine, req.SSHUser, req.Cwd = strings.TrimSpace(req.Machine), strings.TrimSpace(req.SSHUser), strings.TrimSpace(req.Cwd)
+	req.Machine = s.dialHost(req.Machine) // a shared-in machine's short name: its full name
 	switch {
 	case req.Machine == "":
 		writeError(w, http.StatusBadRequest, "machine is required")

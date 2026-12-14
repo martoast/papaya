@@ -231,6 +231,39 @@ func find(ms []Machine, host string) (Machine, bool) {
 	return Machine{}, false
 }
 
+// DialName is the name a machine is dialled by for host. A machine shared
+// into the tailnet from another one (a teammate's:
+// ariosto.tailf67c81.ts.net) is configured by its full name, and its short
+// name does not resolve here (MagicDNS answers short names only for the
+// tailnet's own machines), yet pickers list it by the short name (Alex,
+// 2026-12-13: Ariosto's machine could not be opened). A short name that is no
+// configured machine's own name but the first label of exactly one
+// configured machine's full name is that machine's full name; anything else
+// is dialled as given.
+func (st *Store) DialName(host string) string {
+	h := norm(host)
+	if h == "" || strings.Contains(h, ".") {
+		return host
+	}
+	hit, n := "", 0
+	for _, m := range st.Get().Machines {
+		if norm(m.Name) == h {
+			return host // configured by this very name
+		}
+		full := m.Name
+		if m.FQDN != "" {
+			full = m.FQDN
+		}
+		if f := norm(full); strings.Contains(f, ".") && firstLabel(f) == h {
+			hit, n = full, n+1
+		}
+	}
+	if n == 1 {
+		return hit
+	}
+	return host
+}
+
 func norm(h string) string { return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(h), ".")) }
 
 func firstLabel(h string) string {
