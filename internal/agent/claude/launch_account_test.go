@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/martoast/papaya/internal/agent"
+	"github.com/martoast/papaya/internal/runner"
 )
 
 func TestLaunchSpecHubAccountUsesPipeFD(t *testing.T) {
@@ -72,6 +73,11 @@ func TestLaunchSpecGatewayAccount(t *testing.T) {
 	}
 	if spec.Env["ANTHROPIC_BASE_URL"] != "https://openrouter.ai/api" {
 		t.Fatalf("base URL %q", spec.Env["ANTHROPIC_BASE_URL"])
+	}
+	// Never the machine's config dir: its Claude sign-in would be sent to the
+	// gateway instead of the key.
+	if spec.Env["CLAUDE_CONFIG_DIR"] != runner.AgentHomePlaceholder {
+		t.Fatalf("config dir %q, want the chat's own home", spec.Env["CLAUDE_CONFIG_DIR"])
 	}
 	if _, ok := spec.Env["CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH"]; ok {
 		t.Fatal("an API key has no OAuth sign-in to refresh")

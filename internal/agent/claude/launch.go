@@ -168,6 +168,14 @@ func (Adapter) LaunchSpec(t agent.Thread, opt agent.LaunchOptions) (runner.Spec,
 		if t.ConfigDir != "" {
 			env["CLAUDE_CONFIG_DIR"] = t.ConfigDir
 		}
+		if opt.Gateway != "" {
+			// The chat's own private home as Claude Code's config dir: with
+			// the machine's, Claude Code prefers the machine's Claude sign-in
+			// over the key on the pipe and sends THAT to the gateway (seen
+			// 2026-12-14: the HP's Claude token reached OpenRouter). The
+			// thread's home holds no sign-in, and its sessions for resume.
+			env["CLAUDE_CONFIG_DIR"] = runner.AgentHomePlaceholder
+		}
 	} else if t.ConfigDir != "" {
 		env["CLAUDE_CONFIG_DIR"] = t.ConfigDir
 	} else if t.Account != "" && t.Account != agent.AccountMachine {
