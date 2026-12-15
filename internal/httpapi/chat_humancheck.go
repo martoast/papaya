@@ -345,6 +345,7 @@ func (s *Server) getHumanCheckScreen(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	cdp, err := s.openCDP(ctx, rec, rd)
 	if err != nil {
+		log.Printf("humancheck: %s: could not reach the tab of check %s on %s: %v", f.login, rec.ID, rec.Host, err)
 		writeError(w, http.StatusBadGateway, "could not reach the check's tab")
 		return
 	}
@@ -353,6 +354,7 @@ func (s *Server) getHumanCheckScreen(w http.ResponseWriter, r *http.Request) {
 		Data string `json:"data"`
 	}
 	if err := cdp.call("Page.captureScreenshot", map[string]any{"format": "jpeg", "quality": 60}, &shot); err != nil {
+		log.Printf("humancheck: screenshot of check %s on %s: %v", rec.ID, rec.Host, err)
 		writeError(w, http.StatusBadGateway, "could not take the picture")
 		return
 	}
