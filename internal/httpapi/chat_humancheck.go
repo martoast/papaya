@@ -278,7 +278,11 @@ func (s *Server) openCDP(ctx context.Context, rec needsYouRecord, rd humanCheckR
 	d := websocket.Dialer{
 		HandshakeTimeout: 5 * time.Second,
 		NetDialContext: func(_ context.Context, _, addr string) (net.Conn, error) {
-			return client.Dial("tcp", addr)
+			c, err := client.Dial("tcp", addr)
+			if err != nil {
+				return nil, err
+			}
+			return noDeadlineConn{c}, nil
 		},
 	}
 	u := fmt.Sprintf("ws://127.0.0.1:%d/devtools/page/%s", rec.Devtools.Port, rec.Devtools.TargetID)
@@ -287,8 +291,23 @@ func (s *Server) openCDP(ctx context.Context, rec needsYouRecord, rd humanCheckR
 		release()
 		return nil, err
 	}
+	// The request's time is the session's: when it ends, the connection is
+	// closed, which ends any read or write still waiting.
+	go func() {
+		<-ctx.Done()
+		_ = ws.Close()
+	}()
 	return &cdpSession{ws: ws, release: release}, nil
 }
+
+// noDeadlineConn is a connection over an SSH channel, which has no
+// deadlines (golang.org/x/crypto/ssh: "deadline not supported"): setting one
+// does nothing, and the session's context closes it instead (openCDP).
+type noDeadlineConn struct{ net.Conn }
+
+func (noDeadlineConn) SetDeadline(time.Time) error      { return nil }
+func (noDeadlineConn) SetReadDeadline(time.Time) error  { return nil }
+func (noDeadlineConn) SetWriteDeadline(time.Time) error { return nil }
 
 func (c *cdpSession) Close() {
 	_ = c.ws.Close()
