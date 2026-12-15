@@ -24,6 +24,7 @@ import { lastMachine, machineChoices } from './sidebar/newThread.js'
 import { tabIdFor, sessionFor, recallChatTabs, rememberChatTabs, recentThreads, recallSelected, rememberSelected, rememberThreadMachine, machineNameOf } from './liveState.js'
 import { PageSidebar } from './sidebar/PageSidebar.jsx'
 import { AppPage, Rail, TerminalsList } from './sidebar/AppPages.jsx'
+import { mountHumanChecks } from './humancheck/HumanCheck.jsx'
 import { pageOfPath, pathOfPage, places as placesFor } from './sidebar/appNav.js'
 import { createFrame } from './frame.js'
 import { isDeleting } from './sidebar/navModel.js'
@@ -795,6 +796,8 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
       },
     }
   }
+  // A human check Colibrí waits on: a card over every screen (humancheck/).
+  if (nav) mountHumanChecks()
   if (nav) {
     socket.watchCapabilities?.(() => renderSide())
     voice.subscribe(() => renderSide())

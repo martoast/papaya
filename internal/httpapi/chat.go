@@ -35,7 +35,9 @@ import (
 type Chat struct {
 	// openRouter keeps OpenRouter's model catalogue (chat_openrouter.go).
 	openRouter openRouterCatalog
-	opts       ChatOptions
+	// humanChecks keeps Colibrí's human-check records (chat_humancheck.go).
+	humanChecks humanChecks
+	opts        ChatOptions
 
 	// pushFail is each person's last notification that reached no device
 	// (chat_push.go).
@@ -1030,6 +1032,11 @@ func (s *Server) chatRoutes(mux *http.ServeMux) {
 	// The waiting-on-you queue (chat_waiting.go): the caller's own.
 	mux.HandleFunc("GET /api/chat/waiting", s.getWaiting)
 	mux.HandleFunc("GET /api/chat/home", s.getHome)
+	// A human check Colibrí waits on: its picture, and the person's own
+	// pointer passed to it (chat_humancheck.go).
+	mux.HandleFunc("GET /api/chat/humancheck", s.getHumanChecks)
+	mux.HandleFunc("GET /api/chat/humancheck/{id}/screen", s.getHumanCheckScreen)
+	mux.HandleFunc("POST /api/chat/humancheck/{id}/pointer", s.chatBrowserOnly(s.postHumanCheckPointer))
 	mux.HandleFunc("GET /api/chat/home/done/{id}", s.getHomeDone)
 	mux.HandleFunc("POST /api/chat/waiting/{id}/answer", s.chatBrowserOnly(s.answerWaiting))
 	mux.HandleFunc("POST /api/chat/waiting/{id}/dismiss", s.chatBrowserOnly(s.dismissWaiting))
