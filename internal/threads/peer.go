@@ -42,7 +42,7 @@ func quoteDeadline(s agent.Sender, text string) int64 {
 	return 0
 }
 
-func agentSenderNote(s agent.Sender, now int64) string {
+func agentSenderNote(s agent.Sender, owner string, now int64) string {
 	if q := s.Approved; q != nil && q.Via == "decision" && (q.Expires == 0 || now > q.Expires) {
 		s.Approved = nil
 	}
@@ -86,6 +86,11 @@ func agentSenderNote(s agent.Sender, now int64) string {
 	}
 	if s.Machine != "" {
 		where += " on " + s.Machine
+	}
+	if s.Login != "" && owner != "" && s.Login != owner {
+		// A teammate's agent (Alex, 2026-12-14): whose it is, so the reader
+		// never takes it for one of its own person's.
+		return fmt.Sprintf("[Papaya: the agent %q of %s, a teammate (%s), sent this message, not your person or one of their agents. Reply with the papaya tool send_message to %q.]", name, s.Login, where, name)
 	}
 	return fmt.Sprintf("[Papaya: the agent %q (%s) sent this message, not the person. Reply with the papaya tool send_message to %q.]", name, where, name)
 }

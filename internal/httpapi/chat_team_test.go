@@ -3,6 +3,7 @@ package httpapi_test
 import (
 	"context"
 	"encoding/json"
+	ppeers "github.com/martoast/papaya/internal/peers"
 	"net/http"
 	"strings"
 	"testing"
@@ -175,29 +176,45 @@ func TestTeamMemberMachinesAndAccounts(t *testing.T) {
 	}
 }
 
-// Agents talk only within one owner (12 T5): a member's agents list and
-// message only that member's; an admin's agents never a member's.
-func TestTeamPeersStayWithinOneOwner(t *testing.T) {
+// Agents talk across the team (Alex, 2026-12-14: "they should all be able to
+// message each other ... and know whose agent it is"): a teammate's chats
+// are listed, marked as a teammate's with their owner, and can be messaged;
+// they are never read, and waited on only for the answer to one's own
+// message. Before that, agents talked only within one owner (12 T5).
+func TestTeamPeersMessageAcrossTheTeam(t *testing.T) {
 	tm := newTeam(t)
 	f := tm.f
 	second := f.createThread(alicePhone, tm.aliceS, map[string]string{"machine": "spare", "name": "alicetwo", "cwd": "/work/two"})
 
 	list, isErr := f.mcp(tm.aliceT, "list_agents", map[string]any{})
 	require.False(t, isErr, list)
-	require.Contains(t, list, "alicetwo")
-	require.NotContains(t, list, "bobwork")
-	require.NotContains(t, list, "rootwork")
-	txt, isErr := f.mcp(tm.aliceT, "send_message", map[string]any{"to": "bobwork", "text": "hi"})
-	require.True(t, isErr, "alice's agent messaged bob's: %s", txt)
+	var agents struct {
+		Agents []ppeers.Agent `json:"agents"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(list), &agents), list)
+	byName := map[string]ppeers.Agent{}
+	for _, a := range agents.Agents {
+		byName[a.Name] = a
+	}
+	require.False(t, byName["alicetwo"].Teammate, "alice's own")
+	require.True(t, byName["bobwork"].Teammate && byName["bobwork"].Owner == bob, "bob's, marked: %+v", byName["bobwork"])
+	require.True(t, byName["rootwork"].Teammate && byName["rootwork"].Owner == root, "root's, marked: %+v", byName["rootwork"])
+
+	txt, isErr := f.mcp(tm.aliceT, "send_message", map[string]any{"to": "bobwork", "text": "hi bob's agent"})
+	require.False(t, isErr, "alice's agent could not message bob's: %s", txt)
+	var d ppeers.Delivery
+	require.NoError(t, json.Unmarshal([]byte(txt), &d), txt)
 	txt, isErr = f.mcp(tm.aliceT, "read_agent", map[string]any{"name": "rootwork"})
 	require.True(t, isErr, "alice's agent read root's: %s", txt)
+	txt, isErr = f.mcp(tm.aliceT, "wait_for_agent", map[string]any{"name": "bobwork", "timeoutSec": 1})
+	require.True(t, isErr, "waited on a teammate's chat with no run of its own: %s", txt)
 	txt, isErr = f.mcp(tm.aliceT, "send_message", map[string]any{"to": second.Name, "text": "hi"})
 	require.False(t, isErr, txt)
 
 	list, _ = f.mcp(tm.rootT, "list_agents", map[string]any{})
-	require.NotContains(t, list, "alicework", "an admin's agent never lists a member's")
+	require.Contains(t, list, "alicework", "an admin's agent lists a member's, as a teammate's")
 	txt, isErr = f.mcp(tm.rootT, "send_message", map[string]any{"to": "alicework", "text": "hi"})
-	require.True(t, isErr, "root's agent messaged alice's: %s", txt)
+	require.False(t, isErr, "root's agent could not message alice's: %s", txt)
 }
 
 // Each person has their own Conductor; its overview, ledger and watches are

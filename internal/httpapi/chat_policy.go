@@ -231,6 +231,12 @@ func (s *Server) mayChangePolicy(r *http.Request) bool {
 // thread manager: the caller's scope is read from the settings now (a member
 // removed since sees nothing), then seesOwned decides.
 func (s *Server) callerSees(c agent.Caller, t agent.Thread) bool {
+	if c.TeamMessage && c.AgentOf != "" {
+		// An agent's message to a teammate's chat (peerBackend.Send): both
+		// on the team, now.
+		b := peerBackend{s}
+		return b.onTeam(c.Login) && b.onTeam(t.Owner)
+	}
 	sc := scope{user: c.Login, member: !c.Admin}
 	if sc.member {
 		st := s.store()

@@ -489,6 +489,11 @@ type Caller struct {
 	// message carries it (Sender.Approved).
 	PersonQuote *PersonQuote `json:"personQuote,omitempty"`
 	AgentOf     string       `json:"agentOf"` // set when the caller is an agent: its thread id
+	// TeamMessage: set by the hub ONLY for an agent's message to a
+	// teammate's chat (send_message across the team, Alex 2026-12-14), after
+	// checking both owners are on the team. It lets that one message reach a
+	// chat whose owner is not the caller; it grants nothing else.
+	TeamMessage bool `json:"teamMessage,omitempty"`
 	// Set with AgentOf by the hub from the calling thread's own record, never
 	// from anything the agent sends: how the message is signed (AgentName,
 	// AgentMachine) and the calling thread's permission mode, which caps the

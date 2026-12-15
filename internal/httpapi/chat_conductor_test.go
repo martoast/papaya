@@ -84,7 +84,7 @@ func TestConductorCreateScopeAndLedger(t *testing.T) {
 	require.Contains(t, txt, "No changes since version")
 
 	list, _ := f.mcp(cond, "list_agents", map[string]any{})
-	require.NotContains(t, list, "AliceWork", "the Conductor's peers scope is its owner's own")
+	require.Contains(t, list, "AliceWork", "a teammate's chat is listed (messageable), marked as a teammate's")
 
 	txt, isErr = f.mcp(plain, "overview", map[string]any{})
 	require.True(t, isErr, "overview outside a Conductor: %s", txt)

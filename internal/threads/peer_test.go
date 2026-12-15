@@ -88,7 +88,7 @@ func TestAgentMessagesHaveNoChainLimit(t *testing.T) {
 }
 
 func TestTabSenderHasNoThread(t *testing.T) {
-	note := agentSenderNote(agent.Sender{Kind: agent.OriginAgent, Name: "Henry", Machine: "hp"}, 0)
+	note := agentSenderNote(agent.Sender{Kind: agent.OriginAgent, Name: "Henry", Machine: "hp"}, "", 0)
 	if !strings.Contains(note, "terminal tab on hp") || !strings.Contains(note, `send_message to "Henry"`) {
 		t.Fatal(note)
 	}
@@ -170,17 +170,30 @@ func TestAgentMessageToAFullAccessThreadRunsFull(t *testing.T) {
 func TestAgentSenderNoteDecisionExpires(t *testing.T) {
 	q := &agent.PersonQuote{Login: "alex", Text: "Deploy", At: 1000, Via: "decision", Question: "Deploy goals?", Details: "after 5pm", Expires: 5000, ToName: "builder"}
 	s := agent.Sender{Kind: agent.OriginAgent, Name: "Conductor", Conductor: true, Approved: q}
-	note := agentSenderNote(s, 4000)
+	note := agentSenderNote(s, "", 4000)
 	for _, want := range []string{"Papaya verified selection", `"Deploy goals?"`, `"after 5pm"`, `with nothing added: "Deploy"`, "Decide under your own rules for approvals"} {
 		if !strings.Contains(note, want) {
 			t.Fatalf("missing %q in %s", want, note)
 		}
 	}
-	late := agentSenderNote(s, 6000)
+	late := agentSenderNote(s, "", 6000)
 	if strings.Contains(late, "verified") || !strings.Contains(late, "sent this message, not the person") {
 		t.Fatalf("an expired pick still reads as verified: %s", late)
 	}
-	if n := agentSenderNote(agent.Sender{Kind: agent.OriginAgent, Name: "Conductor", Approved: &agent.PersonQuote{Via: "decision", Text: "x"}}, 1); strings.Contains(n, "verified") {
+	if n := agentSenderNote(agent.Sender{Kind: agent.OriginAgent, Name: "Conductor", Approved: &agent.PersonQuote{Via: "decision", Text: "x"}}, "", 1); strings.Contains(n, "verified") {
 		t.Fatalf("a pick with no expiry reads as verified: %s", n)
+	}
+}
+
+// A teammate's agent is named as such, with its owner, so the reader never
+// takes it for one of its own person's (Alex, 2026-12-14).
+func TestAgentSenderNoteNamesATeammate(t *testing.T) {
+	s := agent.Sender{Kind: agent.OriginAgent, Name: "Jarvis", Machine: "macbook-air-v", Login: "vel@example.com", ThreadID: "t1"}
+	note := agentSenderNote(s, "alex@example.com", 0)
+	if !strings.Contains(note, `"Jarvis" of vel@example.com, a teammate`) || !strings.Contains(note, "not your person or one of their agents") {
+		t.Fatalf("a teammate's: %s", note)
+	}
+	if own := agentSenderNote(s, "vel@example.com", 0); strings.Contains(own, "teammate") {
+		t.Fatalf("one's own: %s", own)
 	}
 }

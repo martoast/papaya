@@ -42,6 +42,9 @@ type Agent struct {
 	Model    string `json:"model,omitempty"`
 	Owner    string `json:"owner,omitempty"`
 	Self     bool   `json:"self,omitempty"`
+	// Teammate: another person's agent on the same Papaya team (Owner says
+	// whose); it can be messaged, not read or driven.
+	Teammate bool `json:"teammate,omitempty"`
 }
 
 // Delivery says what became of a message.
@@ -407,10 +410,10 @@ func toolList() []any {
 	ro := map[string]any{"readOnlyHint": true, "openWorldHint": false}
 	return []any{
 		map[string]any{"name": "list_agents", "_meta": always, "annotations": ro,
-			"description": "List the other agents you can reach in Papaya: chats and terminal tabs, with machine, state (idle, working, needs-you) and model.",
+			"description": "List the other agents you can reach in Papaya: your person's chats and terminal tabs, and your teammates' chats (teammate: true, owner: whose they are; you can message them and wait for their answer to your message, not read or drive them), with machine, state (idle, working, needs-you) and model.",
 			"inputSchema": obj(map[string]any{"filter": str("Optional text to match against name, machine, kind or model.")})},
 		map[string]any{"name": "send_message", "_meta": always,
-			"description": "Send a message to another agent by name (a chat or a terminal tab). A chat that is idle starts a turn; a chat that is working gets it in its running turn at once, so it reads it now (mode auto, the default); an agent that cannot take messages mid-turn (Gemini) has its turn interrupted so yours runs next (delivery interrupting). It queues instead when that turn runs with more permission than you have. Mode queue waits until its turn ends. A tab gets the text typed into it, only from a turn a person started (typed, or spoken on a call). Returns the delivery and, for a chat, the runId to pass to wait_for_agent.",
+			"description": "Send a message to another agent by name (a chat or a terminal tab), yours or a teammate's chat; when two teammates have an agent of the same name, write it as name@owner. A chat that is idle starts a turn; a chat that is working gets it in its running turn at once, so it reads it now (mode auto, the default); an agent that cannot take messages mid-turn (Gemini) has its turn interrupted so yours runs next (delivery interrupting). It queues instead when that turn runs with more permission than you have. Mode queue waits until its turn ends. A tab gets the text typed into it, only from a turn a person started (typed, or spoken on a call). Returns the delivery and, for a chat, the runId to pass to wait_for_agent.",
 			"inputSchema": obj(map[string]any{"to": str("The agent's exact name as list_agents shows it (no partial names); prefix chat: or tab: when a chat and a tab share a name."), "text": str("The message."), "mode": map[string]any{"type": "string", "enum": []string{"auto", "queue"}}}, "to", "text")},
 		map[string]any{"name": "wait_for_agent", "_meta": always,
 			"description": "Wait until another agent's turn ends (a chat's run, or a tab going idle) and return its last answer or screen. A turn ending is not the task being done: the agent may only have started (\"on it\") and still be working, which stillWorking shows when the hub knows. Status \"completed\" means the turn completed, not the task: judge done or in progress from its answer. Use after send_message or start_chat to get the reply.",

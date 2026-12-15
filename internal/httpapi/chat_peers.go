@@ -311,7 +311,106 @@ func (b peerBackend) resolve(ctx context.Context, sc scope, name string) (target
 		}
 		return target{}, fmt.Errorf("no chat or tab is called exactly %q; did you mean %s? Use the full name", name, strings.Join(names, ", "))
 	}
-	return target{}, fmt.Errorf("no chat or tab is called %q (list_agents shows them)", name)
+	return target{}, noAgentError{fmt.Sprintf("no chat or tab is called %q (list_agents shows them)", name)}
+}
+
+// noAgentError: no agent of the caller's own has that name (a teammate's
+// may: resolveTeam).
+type noAgentError struct{ msg string }
+
+func (e noAgentError) Error() string { return e.msg }
+
+// onTeam reports whether login is on this Papaya's team: an admin or a
+// member.
+func (b peerBackend) onTeam(login string) bool {
+	if login == "" {
+		return false
+	}
+	if st := b.s.store(); st != nil && st.IsMember(login) {
+		return true
+	}
+	return b.s.auth == nil || b.s.auth.IsAdmin(login)
+}
+
+// teamChats are the chats of me's teammates (Alex, 2026-12-14: every agent
+// on the team may message every other): other owners on the team, never
+// me's own (ownerScope has those).
+func (b peerBackend) teamChats(ctx context.Context, me agent.Thread) ([]agent.Thread, error) {
+	if !b.onTeam(me.Owner) {
+		return nil, nil
+	}
+	ts, err := b.s.chat.opts.Store.ListThreads(ctx, store.ThreadFilter{IncludeSettled: true})
+	if err != nil {
+		return nil, err
+	}
+	var out []agent.Thread
+	for _, t := range ts {
+		if t.Owner == me.Owner || t.ArchivedAt != 0 || t.DeletingAt != 0 || !b.onTeam(t.Owner) {
+			continue
+		}
+		out = append(out, t)
+	}
+	return out, nil
+}
+
+// resolveTeam finds a teammate's chat by its exact name, title or id; a name
+// two teammates share is told apart as "name@owner" (the owner's login, or
+// the part before its "@").
+func (b peerBackend) resolveTeam(ctx context.Context, me agent.Thread, name string) (*agent.Thread, error) {
+	want := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(name), "chat:")))
+	owner := ""
+	if n, o, ok := strings.Cut(want, "@"); ok {
+		want, owner = strings.TrimSpace(n), strings.TrimSpace(o)
+	}
+	cs, err := b.teamChats(ctx, me)
+	if err != nil {
+		return nil, err
+	}
+	var hits []agent.Thread
+	for _, t := range cs {
+		if owner != "" {
+			lo := strings.ToLower(t.Owner)
+			local, _, _ := strings.Cut(lo, "@")
+			if owner != lo && owner != local {
+				continue
+			}
+		}
+		for _, l := range []string{t.Name, t.Title, t.ID} {
+			if l != "" && strings.ToLower(strings.TrimSpace(l)) == want {
+				hits = append(hits, t)
+				break
+			}
+		}
+	}
+	switch len(hits) {
+	case 0:
+		return nil, noAgentError{fmt.Sprintf("no chat or tab is called %q, yours or a teammate's (list_agents shows them)", name)}
+	case 1:
+		return &hits[0], nil
+	}
+	var names []string
+	for _, t := range hits {
+		local, _, _ := strings.Cut(t.Owner, "@")
+		names = append(names, peers.ThreadName(t)+"@"+local)
+	}
+	sort.Strings(names)
+	return nil, fmt.Errorf("%q could mean %s; name it with its owner", name, strings.Join(names, ", "))
+}
+
+// resolveMessage resolves a send_message or wait_for_agent target: the
+// caller's own agents first; a name none of them has, a teammate's chat
+// (teammate is then true).
+func (b peerBackend) resolveMessage(ctx context.Context, me agent.Thread, sc scope, name string) (target, bool, error) {
+	tg, err := b.resolve(ctx, sc, name)
+	var na noAgentError
+	if err == nil || !errors.As(err, &na) || strings.HasPrefix(strings.ToLower(strings.TrimSpace(name)), "tab:") {
+		return tg, false, err
+	}
+	t, terr := b.resolveTeam(ctx, me, name)
+	if terr != nil {
+		return target{}, false, terr
+	}
+	return target{chat: t}, true, nil
 }
 
 func chatState(t agent.Thread) string {
@@ -357,6 +456,12 @@ func (b peerBackend) List(ctx context.Context, me agent.Thread) ([]peers.Agent, 
 			a.Owner = o
 		}
 		out = append(out, a)
+	}
+	// Teammates' chats: messageable, marked with whose they are.
+	if tcs, err := b.teamChats(ctx, me); err == nil {
+		for _, t := range tcs {
+			out = append(out, peers.Agent{Name: peers.ThreadName(t), Kind: "chat", Machine: t.MachineName, State: chatState(t), Provider: t.Agent, Model: t.Model, Owner: t.Owner, Teammate: true})
+		}
 	}
 	return out, nil
 }
@@ -451,9 +556,15 @@ func (b peerBackend) Send(ctx context.Context, me agent.Thread, to, text, mode s
 	if err != nil {
 		return peers.Delivery{}, err
 	}
-	tg, err := b.resolve(ctx, sc, to)
+	tg, teammate, err := b.resolveMessage(ctx, me, sc, to)
 	if err != nil {
 		return peers.Delivery{}, err
+	}
+	if teammate {
+		// A teammate's chat: the message, and only it, crosses owners.
+		caller := agentCaller(me, sc, b.sourceMode(ctx, me))
+		caller.TeamMessage = true
+		return b.deliver(ctx, caller, tg, text, mode)
 	}
 	if tg.tab != nil {
 		// Typing into a tab runs on the person's authority of the calling
@@ -622,7 +733,7 @@ func (b peerBackend) Wait(ctx context.Context, me agent.Thread, name, runID stri
 	if err != nil {
 		return peers.WaitResult{}, err
 	}
-	tg, err := b.resolve(bg, sc, name)
+	tg, _, err := b.resolveMessage(bg, cur, sc, name)
 	switch {
 	case err != nil:
 		return peers.WaitResult{}, errors.New("that agent is no longer yours to see")
@@ -638,9 +749,16 @@ func (b peerBackend) wait(ctx context.Context, me agent.Thread, name, runID stri
 	if err != nil {
 		return peers.WaitResult{}, "", err
 	}
-	tg, err := b.resolve(ctx, sc, name)
+	tg, teammate, err := b.resolveMessage(ctx, me, sc, name)
 	if err != nil {
 		return peers.WaitResult{}, "", err
+	}
+	if teammate {
+		// A teammate's chat: waited on only for the run this chat's own
+		// message started, so its answer to that message is all it reads.
+		if runID == "" || !b.sentRun(ctx, tg.chat.ID, runID, me.ID) {
+			return peers.WaitResult{}, "", errors.New("for a teammate's agent, wait only with the runId your send_message to it returned")
+		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -848,4 +966,19 @@ func (s *Server) screenChat(ctx context.Context, sc scope, to string, lines int)
 		lines = peers.DefaultLines
 	}
 	return b.chatText(ctx, tg.chat.ID, min(lines, peers.MaxReadLines), "")
+}
+
+// sentRun reports whether run runID of thread threadID was started by a
+// message of thread sender.
+func (b peerBackend) sentRun(ctx context.Context, threadID, runID, sender string) bool {
+	runs, err := b.s.chat.opts.Store.ListRuns(ctx, threadID)
+	if err != nil {
+		return false
+	}
+	for _, r := range runs {
+		if r.ID == runID {
+			return r.SenderThreadID == sender
+		}
+	}
+	return false
 }

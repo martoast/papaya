@@ -549,7 +549,7 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 		text := cmd.Text
 		if fromAgent {
 			// The agent reads who sent it, as for a turn of its own.
-			text = agentSenderNote(sender, b.now) + "\n\n" + text
+			text = agentSenderNote(sender, a.thread.Owner, b.now) + "\n\n" + text
 		}
 		b.quoteExpires = quoteDeadline(sender, text)
 		err = b.write(kindSteer, "", func() error {

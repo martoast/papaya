@@ -473,7 +473,7 @@ func (m *Manager) clearStale(ctx context.Context, threadID string) error {
 // visible is the scope rule of 12 T2: the owner and admins see a thread,
 // nobody else learns that it exists.
 func visible(c agent.Caller, t agent.Thread) bool {
-	return c.Login != "" && (t.Owner == c.Login || c.Admin)
+	return c.Login != "" && (t.Owner == c.Login || c.Admin || (c.TeamMessage && c.AgentOf != ""))
 }
 
 // visible is the rule the manager applies: the base rule, narrowed by
