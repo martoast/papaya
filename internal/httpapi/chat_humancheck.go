@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"golang.org/x/crypto/ssh"
 )
 
 // Human checks (Alex, 2026-12-14): when Colibrí, driving a browser on one of
@@ -93,9 +94,30 @@ type humanChecks struct {
 
 type humanCheckReading struct {
 	rec    needsYouRecord
-	target string // the verified target key it was read over
+	target string // the verified target key it was read over ("" for a terminal-only machine)
+	host   string // the host dialled when there is no verified target
 	user   string
 	at     time.Time
+}
+
+// sshTo is a connection to the machine a reading came from: its verified
+// chat connection, or for a machine that runs no chats (omarchy2, Colibrí's
+// browser box) the terminals' connection, checked by the hub's known hosts.
+func (s *Server) sshTo(ctx context.Context, rd humanCheckReading) (*ssh.Client, func(), error) {
+	if rd.target != "" {
+		conn, err := s.dialTarget(ctx, rd.target, rd.user)
+		if err != nil {
+			return nil, nil, err
+		}
+		return conn.Client, conn.Close, nil
+	}
+	p, ok := s.chat.opts.Targets.(interface {
+		Acquire(ctx context.Context, host, user string) (*ssh.Client, func(), error)
+	})
+	if !ok || rd.host == "" {
+		return nil, nil, errors.New("no connection to that machine")
+	}
+	return p.Acquire(ctx, rd.host, rd.user)
 }
 
 // refresh reads the record of every configured machine whose reading is
@@ -126,8 +148,9 @@ func (s *Server) refreshHumanChecks(ctx context.Context) {
 			rctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 			defer cancel()
 			rd := humanCheckReading{at: time.Now()}
-			if rec, target, user, err := s.readNeedsYou(rctx, name); err == nil {
-				rd.rec, rd.target, rd.user = rec, target, user
+			if rec, got, err := s.readNeedsYou(rctx, name); err == nil {
+				got.rec, got.at = rec, rd.at
+				rd = got
 			}
 			hc.mu.Lock()
 			hc.recs[name] = rd
@@ -137,30 +160,35 @@ func (s *Server) refreshHumanChecks(ctx context.Context) {
 	wg.Wait()
 }
 
-// readNeedsYou reads Colibrí's record on a machine over its verified
-// connection.
-func (s *Server) readNeedsYou(ctx context.Context, machine string) (needsYouRecord, string, string, error) {
-	_, id, err := s.canonicalTarget(ctx, machine)
-	if err != nil {
-		return needsYouRecord{}, "", "", err
+// readNeedsYou reads Colibrí's record on a machine.
+func (s *Server) readNeedsYou(ctx context.Context, machine string) (needsYouRecord, humanCheckReading, error) {
+	rd := humanCheckReading{user: s.sshUserFor(machine)}
+	if _, id, err := s.canonicalTarget(ctx, machine); err == nil && s.chatAllowed()[machine] {
+		rd.target = claimKey(id)
+	} else {
+		rd.host = machine
+		if st := s.store(); st != nil {
+			if m, ok := configuredMachine(st.Get().Machines, machine); ok && m.FQDN != "" {
+				rd.host = m.FQDN
+			}
+		}
 	}
-	target, user := claimKey(id), s.sshUserFor(machine)
-	conn, err := s.dialTarget(ctx, target, user)
+	client, release, err := s.sshTo(ctx, rd)
 	if err != nil {
-		return needsYouRecord{}, "", "", err
+		return needsYouRecord{}, rd, err
 	}
-	defer conn.Close()
-	sess, err := conn.Client.NewSession()
+	defer release()
+	sess, err := client.NewSession()
 	if err != nil {
-		return needsYouRecord{}, "", "", err
+		return needsYouRecord{}, rd, err
 	}
 	defer sess.Close()
 	out, _ := sess.Output("cat \"$HOME/" + needsYouPath + "\" 2>/dev/null; true")
 	var rec needsYouRecord
 	if len(out) == 0 || len(out) > 64<<10 || json.Unmarshal(out, &rec) != nil {
-		return needsYouRecord{}, target, user, nil
+		return needsYouRecord{}, rd, nil
 	}
-	return rec, target, user, nil
+	return rec, rd, nil
 }
 
 // visibleChecks are the live checks login may see: those for them, and for
@@ -179,7 +207,7 @@ func (s *Server) visibleChecks(f connFacts, now int64) []struct {
 	for name, rd := range hc.recs {
 		r := rd.rec
 		until := r.liveUntil()
-		if until <= now || rd.target == "" {
+		if until <= now || (rd.target == "" && rd.host == "") {
 			continue
 		}
 		if r.For != "" && !strings.EqualFold(r.For, f.login) {
@@ -237,34 +265,34 @@ func (s *Server) checkFor(w http.ResponseWriter, f connFacts, id string) (needsY
 // cdpSession is one DevTools connection to the check's tab, over the
 // machine's verified SSH connection (the port is never exposed further).
 type cdpSession struct {
-	ws   *websocket.Conn
-	conn *TargetConn
-	next int
+	ws      *websocket.Conn
+	release func()
+	next    int
 }
 
 func (s *Server) openCDP(ctx context.Context, rec needsYouRecord, rd humanCheckReading) (*cdpSession, error) {
-	conn, err := s.dialTarget(ctx, rd.target, rd.user)
+	client, release, err := s.sshTo(ctx, rd)
 	if err != nil {
 		return nil, err
 	}
 	d := websocket.Dialer{
 		HandshakeTimeout: 5 * time.Second,
 		NetDialContext: func(_ context.Context, _, addr string) (net.Conn, error) {
-			return conn.Client.Dial("tcp", addr)
+			return client.Dial("tcp", addr)
 		},
 	}
 	u := fmt.Sprintf("ws://127.0.0.1:%d/devtools/page/%s", rec.Devtools.Port, rec.Devtools.TargetID)
 	ws, _, err := d.DialContext(ctx, u, nil)
 	if err != nil {
-		conn.Close()
+		release()
 		return nil, err
 	}
-	return &cdpSession{ws: ws, conn: conn}, nil
+	return &cdpSession{ws: ws, release: release}, nil
 }
 
 func (c *cdpSession) Close() {
 	_ = c.ws.Close()
-	c.conn.Close()
+	c.release()
 }
 
 // call sends one DevTools command and returns its result.
