@@ -320,6 +320,12 @@ type noAgentError struct{ msg string }
 
 func (e noAgentError) Error() string { return e.msg }
 
+// isNoAgent reports whether err says no agent has the name asked for.
+func isNoAgent(err error) bool {
+	var na noAgentError
+	return errors.As(err, &na)
+}
+
 // onTeam reports whether login is on this Papaya's team: an admin or a
 // member.
 func (b peerBackend) onTeam(login string) bool {
@@ -473,11 +479,13 @@ func (b peerBackend) Read(ctx context.Context, me agent.Thread, name string, lin
 	if err != nil {
 		return "", err
 	}
-	if _, _, ok := b.remoteSuffix(me, name); ok {
-		return "", errRemoteNoRead
-	}
 	tg, err := b.resolve(ctx, sc, name)
 	if err != nil {
+		// A name no agent of this hub has may be one on a linked Papaya
+		// (name@hub): never read across a link. A local name always wins.
+		if _, _, ok := b.remoteSuffix(me, name); ok && isNoAgent(err) {
+			return "", errRemoteNoRead
+		}
 		return "", err
 	}
 	if tg.tab != nil {
@@ -561,19 +569,16 @@ func (b peerBackend) Send(ctx context.Context, me agent.Thread, to, text, mode s
 	if err != nil {
 		return peers.Delivery{}, err
 	}
-	if l, name, ok := b.remoteSuffix(me, to); ok {
-		return b.sendRemote(ctx, me, l, name, text)
-	}
 	tg, teammate, err := b.resolveMessage(ctx, me, sc, to)
-	var na noAgentError
-	if errors.As(err, &na) && !strings.HasPrefix(strings.ToLower(strings.TrimSpace(to)), "tab:") {
-		// No agent of this hub has the name: one of a linked Papaya's may.
-		l, name, found, rerr := b.findRemote(ctx, me, to)
-		switch {
-		case rerr != nil:
-			return peers.Delivery{}, rerr
-		case found:
+	if isNoAgent(err) {
+		// No agent of this hub has the name. Only name@hub, with a hub this
+		// agent may use, leaves this Papaya: a plain name never does, so a
+		// typo or a renamed chat never sends a word to another person's hub.
+		if l, name, ok := b.remoteSuffix(me, to); ok {
 			return b.sendRemote(ctx, me, l, name, text)
+		}
+		if _, _, links := b.fedLinks(me); len(links) > 0 {
+			return peers.Delivery{}, noAgentError{err.Error() + "; an agent on a linked Papaya is written with its hub, as its address in list_agents shows (name@hub)"}
 		}
 	}
 	if err != nil {
@@ -846,11 +851,11 @@ func (b peerBackend) Interrupt(ctx context.Context, me agent.Thread, name string
 	if err != nil {
 		return err
 	}
-	if _, _, ok := b.remoteSuffix(me, name); ok {
-		return errRemoteNoDrive
-	}
 	tg, err := b.resolve(ctx, sc, "chat:"+strings.TrimPrefix(strings.TrimPrefix(name, "chat:"), "tab:"))
 	if err != nil {
+		if _, _, ok := b.remoteSuffix(me, name); ok && isNoAgent(err) {
+			return errRemoteNoDrive
+		}
 		return err
 	}
 	if tg.chat.ID == me.ID {

@@ -868,7 +868,7 @@ func (c *Chat) DispatchGate(ctx context.Context, d threads.DispatchInfo) (releas
 		c.gate.RUnlock()
 		return nil, false, ReasonMachineNotAllowed
 	}
-	if !c.rowAuthority(ctx, d) {
+	if !c.rowAuthority(ctx, d) || !s.fedRowAllowed(ctx, d) {
 		c.gate.RUnlock()
 		return nil, false, threads.WithdrawnReason(d.Kind)
 	}

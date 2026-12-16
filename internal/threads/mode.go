@@ -136,6 +136,13 @@ func ceiling(r agent.Run) string {
 
 // senderMode is the ceiling of a run sent by this caller now.
 func senderMode(c agent.Caller, nowMs int64) string {
+	if c.Linked != nil {
+		// Another person's agent on a linked Papaya: "Full everywhere" was
+		// this hub's person's word about their own agents, not about
+		// someone else's, so its run never goes above auto (a full-access
+		// chat is brought down for it, as for a run queued before a raise).
+		return agent.ModeAuto
+	}
 	if c.AgentOf != "" {
 		// An agent's message runs at the thread's own setting, full access
 		// included (Alex, 2026-12-09: "Full everywhere"): a message from

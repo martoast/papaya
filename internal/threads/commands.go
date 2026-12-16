@@ -493,7 +493,7 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 		if l := c.caller.Linked; l != nil {
 			// Another person's agent on a linked Papaya: named with that hub
 			// and the owner it reports; never a Conductor of this hub.
-			sender.Login, sender.Hub, sender.Conductor = l.Owner, l.Hub, false
+			sender.Login, sender.Hub, sender.HubOwner, sender.Conductor = l.Owner, l.Hub, l.HubOwner, false
 		}
 		if q := c.caller.PersonQuote; q != nil && c.caller.Linked == nil && c.caller.AgentConductor && q.Login == c.caller.Login && q.ToID == a.id &&
 			(q.Via != "decision" || (q.Expires != 0 && b.now <= q.Expires)) {
@@ -510,6 +510,12 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 	urgent := false
 	if sr, isSR := a.sess.(agent.SteerReady); steer && active != "" && isSR && !sr.SteerReady() {
 		steer = false // the agent cannot take one yet (Codex before its turn is announced): it queues
+	}
+	if r, ok := b.runs[active]; steer && ok && strings.HasPrefix(r.SenderThreadID, agent.LinkedSenderPrefix) {
+		// A turn a linked Papaya's message started: its last answer goes to
+		// that hub, so nothing of this hub's is steered into it (an answer
+		// to it would cross too); it queues.
+		steer = false
 	}
 	if steer && fromAgent && active != "" {
 		// An agent's message joins a running turn (Alex, 2026-12-08:

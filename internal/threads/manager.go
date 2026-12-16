@@ -487,7 +487,12 @@ func (m *Manager) visible(c agent.Caller, t agent.Thread) bool {
 	if !visible(c, t) {
 		return false
 	}
-	return m.cfg.Visible == nil || m.cfg.Visible(c, t)
+	if m.cfg.Visible == nil {
+		// A linked Papaya's agent sees only by the hub's own rule: with
+		// none, nothing (fail closed).
+		return c.Linked == nil
+	}
+	return m.cfg.Visible(c, t)
 }
 
 // CreateThread stores a new idle thread owned by the caller.

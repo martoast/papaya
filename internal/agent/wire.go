@@ -502,8 +502,10 @@ type Caller struct {
 	Linked *LinkedSender `json:"linked,omitempty"`
 	// Set with AgentOf by the hub from the calling thread's own record, never
 	// from anything the agent sends: how the message is signed (AgentName,
-	// AgentMachine) and the calling thread's permission mode, which caps the
-	// run the message starts (AgentMode; agent-to-agent ceiling, ModeRank).
+	// AgentMachine). AgentMode is the calling thread's permission mode, kept
+	// for the record: since "Full everywhere" (Alex, 2026-12-09) an agent's
+	// run is not capped by it (threads.senderMode); only a linked Papaya's
+	// message has a ceiling of its own (ModeAuto).
 	AgentName    string `json:"agentName,omitempty"`
 	AgentMachine string `json:"agentMachine,omitempty"`
 	AgentMode    string `json:"agentMode,omitempty"`
@@ -520,13 +522,20 @@ type Caller struct {
 }
 
 // LinkedSender is where a message from a linked Papaya came from: the link
-// it came over (its id and the short name this hub's admin gave it) and the
-// login the other hub reports as its agent's owner (a display string).
+// it came over (its id and the short name this hub's admin gave it), the
+// login the other hub reports as its agent's owner (a display string, never
+// checked), and the link's own owner, whose node the tailnet named (checked).
 type LinkedSender struct {
-	Link  string `json:"link"`
-	Hub   string `json:"hub"`
-	Owner string `json:"owner"`
+	Link     string `json:"link"`
+	Hub      string `json:"hub"`
+	Owner    string `json:"owner"`
+	HubOwner string `json:"hubOwner,omitempty"`
 }
+
+// LinkedSenderPrefix starts the SenderThreadID of every run a linked
+// Papaya's message started ("fed:<link>:<its agent>"): such a run's answer
+// goes to the other hub, so nothing else is steered into it.
+const LinkedSenderPrefix = "fed:"
 
 // MayApprove reports whether this caller may answer authority-bearing requests
 // at all: a person, on an enrolled device, with a person session that has not

@@ -573,8 +573,10 @@ type Sender struct {
 	// took from the turn the person started and checked (relay_approval).
 	Approved *PersonQuote `json:"approved,omitempty"`
 	// Hub: the message came from an agent on a linked Papaya, which this
-	// hub's admin calls Hub (Login is then the owner that hub reports).
-	Hub string `json:"hub,omitempty"`
+	// hub's admin calls Hub (Login is then the owner that hub reports, and
+	// HubOwner the link's owner, whose node the tailnet named).
+	Hub      string `json:"hub,omitempty"`
+	HubOwner string `json:"hubOwner,omitempty"`
 }
 
 // PersonQuote is what a person said to their Conductor in a turn they

@@ -7,7 +7,6 @@ import (
 	"log"
 	"net/http"
 	"net/url"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -18,8 +17,9 @@ import (
 )
 
 // The agents' side of linked Papayas (federation.go): list_agents shows the
-// linked hubs' agents, send_message reaches them (name@hub, or a name no
-// agent of this hub has), and wait_for_agent waits for the run the caller's
+// linked hubs' agents with their address, send_message reaches them by it
+// (name@hub, or id@hub; never by a plain name, and only when no agent of
+// this hub has the name), and wait_for_agent waits for the run the caller's
 // own message started there. read_agent, interrupt_agent and start_chat
 // never cross a link.
 
@@ -62,6 +62,9 @@ func fedErr(l setup.Link, err error) error {
 // use: that link and the agent's name there.
 func (b peerBackend) remoteSuffix(me agent.Thread, name string) (setup.Link, string, bool) {
 	n := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(name), "chat:"))
+	if strings.HasPrefix(strings.ToLower(n), "tab:") {
+		return setup.Link{}, "", false // a tab is never on a linked Papaya
+	}
 	i := strings.LastIndex(n, "@")
 	if i <= 0 || i == len(n)-1 {
 		return setup.Link{}, "", false
@@ -108,8 +111,12 @@ func (b peerBackend) remoteList(ctx context.Context, me agent.Thread) map[string
 				if len(clean) >= fedMaxAgents {
 					break
 				}
+				id := a.ID
+				if !fedToken(id) {
+					id = ""
+				}
 				a := fedAgent{
-					Name: fedDisplay(a.Name, 100), Machine: fedDisplay(a.Machine, 100), State: fedDisplay(a.State, 20),
+					ID: id, Name: fedDisplay(a.Name, 100), Machine: fedDisplay(a.Machine, 100), State: fedDisplay(a.State, 20),
 					Provider: fedDisplay(a.Provider, 40), Model: fedDisplay(a.Model, 80), Owner: fedDisplay(a.Owner, 200),
 				}
 				if a.Name != "" {
@@ -125,55 +132,30 @@ func (b peerBackend) remoteList(ctx context.Context, me agent.Thread) map[string
 	return out
 }
 
-// remoteAgents is list_agents' part for the linked hubs.
+// remoteAgents is list_agents' part for the linked hubs. Each carries the
+// address send_message takes for it: name@hub, or id@hub when another agent
+// there has the same name.
 func (b peerBackend) remoteAgents(ctx context.Context, me agent.Thread) []peers.Agent {
 	_, _, links := b.fedLinks(me)
 	lists := b.remoteList(ctx, me)
 	var out []peers.Agent
 	for _, l := range links {
+		seen := map[string]int{}
 		for _, a := range lists[l.ID] {
+			seen[strings.ToLower(a.Name)]++
+		}
+		for _, a := range lists[l.ID] {
+			addr := a.Name + "@" + l.Label
+			if seen[strings.ToLower(a.Name)] > 1 && a.ID != "" {
+				addr = a.ID + "@" + l.Label
+			}
 			out = append(out, peers.Agent{
 				Name: a.Name, Kind: "chat", Machine: a.Machine, State: a.State, Provider: a.Provider, Model: a.Model,
-				Owner: a.Owner, Remote: true, Hub: l.Label,
+				Owner: a.Owner, Remote: true, Hub: l.Label, ID: a.ID, Address: addr,
 			})
 		}
 	}
 	return out
-}
-
-// findRemote finds name among the linked hubs' agents when no agent of this
-// hub has it: exactly one hit, or the names to tell them apart (name@hub).
-func (b peerBackend) findRemote(ctx context.Context, me agent.Thread, name string) (setup.Link, string, bool, error) {
-	_, _, links := b.fedLinks(me)
-	if len(links) == 0 {
-		return setup.Link{}, "", false, nil
-	}
-	want := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(name), "chat:")))
-	lists := b.remoteList(ctx, me)
-	type hit struct {
-		l    setup.Link
-		name string
-	}
-	var hits []hit
-	for _, l := range links {
-		for _, a := range lists[l.ID] {
-			if strings.ToLower(a.Name) == want {
-				hits = append(hits, hit{l, a.Name})
-			}
-		}
-	}
-	switch len(hits) {
-	case 0:
-		return setup.Link{}, "", false, nil
-	case 1:
-		return hits[0].l, hits[0].name, true, nil
-	}
-	var names []string
-	for _, h := range hits {
-		names = append(names, h.name+"@"+h.l.Label)
-	}
-	sort.Strings(names)
-	return setup.Link{}, "", true, fmt.Errorf("%q could mean %s; name it with its hub (name@hub)", name, strings.Join(names, ", "))
 }
 
 // sendRemote sends text from me's agent to agent to on link l's hub. The
@@ -194,20 +176,34 @@ func (b peerBackend) sendRemote(ctx context.Context, me agent.Thread, l setup.Li
 	if !f.outMsg.allow(l.ID, time.Now()) {
 		return peers.Delivery{}, fmt.Errorf("too many messages to the linked Papaya %q this minute; wait a little", l.Label)
 	}
-	ctx, cancel := context.WithTimeout(ctx, fedTimeout+fedHelloTimeout)
-	defer cancel()
-	al, err := f.active(ctx, st, l.ID)
+	hctx, hcancel := context.WithTimeout(ctx, fedHelloTimeout)
+	al, err := f.active(hctx, st, l.ID)
+	hcancel()
 	if err != nil {
 		return peers.Delivery{}, fedErr(l, err)
 	}
 	l = al
+	// One clientId for every try of this message: the other hub keeps a
+	// receipt per link and clientId, so a try whose answer was lost (the
+	// message delivered there all the same) answers again with the run the
+	// first one started instead of starting another.
 	msg := fedMessage{
 		From: fedFrom{Agent: peers.ThreadName(me), Machine: me.MachineName, Owner: me.Owner, ID: me.ID},
 		To:   to, Text: text, Mode: agent.SendQueue, ClientID: randomToken(12),
 	}
 	var d fedDelivery
-	if err := f.do(ctx, st, l, http.MethodPost, fedPrefix+"messages", msg, &d); err != nil {
+	for try := 1; ; try++ {
+		d = fedDelivery{}
+		err = f.do(ctx, st, l, http.MethodPost, fedPrefix+"messages", msg, &d)
+		if err == nil || !errors.Is(err, errFedUnreachable) || try == fedSendTries || ctx.Err() != nil {
+			break
+		}
+	}
+	if err != nil {
 		log.Printf("federation: message from %q (%s) to %q on %q failed: %v", peers.ThreadName(me), me.ID, fedDisplay(to, 100), l.Label, err)
+		if errors.Is(err, errFedUnreachable) {
+			return peers.Delivery{}, fmt.Errorf("the linked Papaya %q did not answer, so the message may or may not have arrived there; before sending it again, ask that agent whether it got it", l.Label)
+		}
 		return peers.Delivery{}, fedErr(l, err)
 	}
 	if !validRemoteRun(d.RunID) {
@@ -226,6 +222,10 @@ func (b peerBackend) sendRemote(ctx context.Context, me agent.Thread, l setup.Li
 	return peers.Delivery{To: name + "@" + l.Label, Kind: "chat", RunID: d.RunID, Delivery: delivery}, nil
 }
 
+// fedSendTries is how many times one message is tried (with one clientId)
+// when the other hub does not answer.
+const fedSendTries = 2
+
 // remoteRunStatuses are the run states another hub may report.
 var remoteRunStatuses = map[string]bool{
 	string(agent.RunQueued): true, string(agent.RunRunning): true, string(agent.RunCompleted): true,
@@ -234,14 +234,22 @@ var remoteRunStatuses = map[string]bool{
 
 // waitRemote is wait_for_agent for an agent on a linked hub: only for a run
 // this very chat's message started there (recorded when it was sent, and
-// checked again by the other hub). handled is false when name and runID are
-// not about a linked hub at all.
+// always checked again by the other hub, which knows which agent's message
+// started each run). handled is false when name and runID are not about a
+// linked hub at all; a name an agent of this hub has is always this hub's.
 func (b peerBackend) waitRemote(ctx context.Context, me agent.Thread, name, runID string, timeout time.Duration) (peers.WaitResult, bool, error) {
 	f, st, links := b.fedLinks(me)
 	if f == nil || len(links) == 0 {
 		return peers.WaitResult{}, false, nil
 	}
 	sl, sname, suffixed := b.remoteSuffix(me, name)
+	if suffixed {
+		if sc, err := b.ownerScope(me); err == nil {
+			if _, _, err := b.resolveMessage(ctx, me, sc, name); !isNoAgent(err) {
+				return peers.WaitResult{}, false, nil // this hub's own
+			}
+		}
+	}
 	var l setup.Link
 	var rec fedSent
 	found := false
@@ -253,7 +261,7 @@ func (b peerBackend) waitRemote(ctx context.Context, me agent.Thread, name, runI
 				continue
 			}
 			to := strings.ToLower(r.to)
-			if want != to && want != to+"@"+x.Label && !(suffixed && strings.EqualFold(sname, r.to)) {
+			if !suffixed && want != to && want != to+"@"+x.Label {
 				continue
 			}
 			l, rec, found = x, r, true
@@ -261,10 +269,16 @@ func (b peerBackend) waitRemote(ctx context.Context, me agent.Thread, name, runI
 		}
 	}
 	if !found {
-		if suffixed {
+		if !suffixed {
+			return peers.WaitResult{}, false, nil
+		}
+		if runID == "" || !validRemoteRun(runID) {
 			return peers.WaitResult{}, true, errRemoteWait
 		}
-		return peers.WaitResult{}, false, nil
+		// No record here (this hub restarted since the message was sent):
+		// the other hub still answers only for a run this chat's own
+		// message started, so it is asked.
+		l, rec, found = sl, fedSent{to: sname}, true
 	}
 	display := rec.to + "@" + l.Label
 	ctx, cancel := context.WithTimeout(ctx, timeout)

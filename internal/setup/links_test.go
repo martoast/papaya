@@ -2,8 +2,10 @@ package setup
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -74,4 +76,26 @@ func TestLinksAreValidatedPinnedAndKept(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "papaya", gone.Label)
 	require.Empty(t, again.Links())
+}
+
+// A hello that finds what was known already rewrites nothing.
+func TestLinkConfirmedWritesOnlyChanges(t *testing.T) {
+	st := linkStore(t)
+	_, err := st.AddLink(Link{ID: "l1", URL: "https://x.tail1234.ts.net", Owner: "x@example.com"})
+	require.NoError(t, err)
+	require.NoError(t, st.SetLinkConfirmed("l1", 5))
+	require.NoError(t, st.PinLink("l1", "nA", 1))
+	old := time.Unix(1, 0)
+	require.NoError(t, os.Chtimes(st.path, old, old))
+	require.NoError(t, st.SetLinkConfirmed("l1", 9))
+	require.NoError(t, st.PinLink("l1", "nA", 3))
+	fi, err := os.Stat(st.path)
+	require.NoError(t, err)
+	require.True(t, fi.ModTime().Equal(old), "nothing changed, nothing written")
+	l, _ := st.Link("l1")
+	require.Equal(t, int64(5), l.ConfirmedAt)
+	require.NoError(t, st.SetLinkConfirmed("l1", 0))
+	fi, err = os.Stat(st.path)
+	require.NoError(t, err)
+	require.False(t, fi.ModTime().Equal(old), "a change is written")
 }

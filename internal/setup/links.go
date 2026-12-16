@@ -29,9 +29,9 @@ type Link struct {
 	// this link, whatever name it claims.
 	NodeID   string `json:"nodeId,omitempty"`
 	PinnedAt int64  `json:"pinnedAt,omitempty"`
-	// ConfirmedAt is when this hub last saw the other side admit it (its
-	// hello answered): only then is the link mutual and in use. Zero means
-	// one-sided as far as this hub knows.
+	// ConfirmedAt is when this hub first saw the link mutual (its hello
+	// admitted by the other side, or the other side's hello admitted here):
+	// only then is it in use. Zero means one-sided as far as this hub knows.
 	ConfirmedAt int64 `json:"confirmedAt,omitempty"`
 	// ReachTeam lets the other hub's agents message this hub's team
 	// members' chats as well, and lets members' agents message out. Off,
@@ -199,14 +199,14 @@ func (st *Store) PinLink(id, node string, at int64) error {
 	if !ValidNodeID(node) {
 		return fmt.Errorf("%w: %q is not a node id", ErrInvalidLink, node)
 	}
-	return st.update(func(s *Settings) error {
+	err := st.update(func(s *Settings) error {
 		for i := range s.Links {
 			if s.Links[i].ID != id {
 				continue
 			}
 			switch s.Links[i].NodeID {
 			case node:
-				return nil
+				return errUnchanged
 			case "":
 				s.Links[i].NodeID, s.Links[i].PinnedAt = node, at
 				return nil
@@ -215,20 +215,36 @@ func (st *Store) PinLink(id, node string, at int64) error {
 		}
 		return fmt.Errorf("%w: no such link", ErrInvalidLink)
 	})
+	if errors.Is(err, errUnchanged) {
+		return nil
+	}
+	return err
 }
 
-// SetLinkConfirmed records whether the other side admitted this hub at the
-// last contact (at), or that it no longer does (at 0).
+// errUnchanged ends an update that would change nothing, so the settings
+// file is not rewritten for it.
+var errUnchanged = errors.New("unchanged")
+
+// SetLinkConfirmed records that the other side admits this hub (at, when
+// this hub first saw it), or that it no longer does (at 0). Only a change
+// is written: a hello that finds what was known already rewrites nothing.
 func (st *Store) SetLinkConfirmed(id string, at int64) error {
-	return st.update(func(s *Settings) error {
+	err := st.update(func(s *Settings) error {
 		for i := range s.Links {
 			if s.Links[i].ID == id {
+				if (at == 0) == (s.Links[i].ConfirmedAt == 0) {
+					return errUnchanged
+				}
 				s.Links[i].ConfirmedAt = at
 				return nil
 			}
 		}
-		return nil
+		return errUnchanged
 	})
+	if errors.Is(err, errUnchanged) {
+		return nil
+	}
+	return err
 }
 
 // SetLinkReachTeam sets whether team members' chats take part in the link.

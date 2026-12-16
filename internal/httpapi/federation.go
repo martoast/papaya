@@ -25,6 +25,7 @@ import (
 	"github.com/martoast/papaya/internal/peers"
 	"github.com/martoast/papaya/internal/setup"
 	"github.com/martoast/papaya/internal/store"
+	"github.com/martoast/papaya/internal/threads"
 	"github.com/martoast/papaya/internal/tsnode"
 )
 
@@ -49,10 +50,11 @@ import (
 //	GET  /runs/{id}?from= the state and last answer of a run that agent's own
 //	                      message started
 //
-// A link is mutual once each hub has seen the other answer its hello: the
-// hello of a hub that has not added the link is refused like any stranger's.
-// Until then, and after either side removes it, everything but the hello is
-// refused (fail closed).
+// A link is mutual once one hub's hello is admitted by the other: a hub
+// says hello only over a link its admin added, and the hello of a hub that
+// has not added the link is refused like any stranger's, so an admitted
+// hello shows both sides added it, to both. Until then, and after either side
+// removes it, everything but the hello is refused (fail closed).
 
 // fedVersion is the protocol version this hub speaks.
 const fedVersion = 1
@@ -60,8 +62,7 @@ const fedVersion = 1
 const (
 	fedPrefix = "/api/federation/v1/"
 	// fedTimeout bounds one call to a linked hub; fedHelloTimeout the hello
-	// a hub makes while it answers the other's (so the two never wait on
-	// each other for long).
+	// made before a message over a link not yet known to be mutual.
 	fedTimeout      = 10 * time.Second
 	fedHelloTimeout = 4 * time.Second
 	// fedListTimeout bounds list_agents' wait for every linked hub.
@@ -104,13 +105,24 @@ type FederationDeps struct {
 // federation is the hub's side of its links at run time; the links
 // themselves are settings (setup.Link).
 type federation struct {
-	d        FederationDeps
-	inMsg    *rateLimiter
-	inRead   *rateLimiter
-	outMsg   *rateLimiter
-	mu       sync.Mutex
-	sent     map[string]fedSent // fedSentKey(link, run) -> who sent it
-	helloing map[string]bool    // link id -> a hello is in flight
+	d      FederationDeps
+	inMsg  *rateLimiter
+	inRead *rateLimiter
+	outMsg *rateLimiter
+	// refusedLog bounds the log lines of refused callers: one per node a
+	// minute, so a stranger calling in a loop cannot fill the log.
+	refusedLog *rateLimiter
+	mu         sync.Mutex
+	sent       map[string]fedSent    // link + NUL + run -> who sent it
+	helloing   map[string]*helloCall // link id -> the hello in flight
+}
+
+// helloCall is a hello in flight: every caller that wants one over the same
+// link meanwhile waits for its result instead of saying hello again.
+type helloCall struct {
+	done chan struct{}
+	res  helloResult
+	err  error
 }
 
 // fedSent is a run on a linked hub that one of this hub's agents started.
@@ -123,12 +135,13 @@ type fedSent struct {
 // and agents see and message the linked hubs' agents.
 func (c *Chat) EnableFederation(d FederationDeps) {
 	c.fed.Store(&federation{
-		d:        d,
-		inMsg:    newRateLimiter(fedMsgPerMin, time.Minute),
-		inRead:   newRateLimiter(fedReadPerMin, time.Minute),
-		outMsg:   newRateLimiter(fedMsgPerMin, time.Minute),
-		sent:     map[string]fedSent{},
-		helloing: map[string]bool{},
+		d:          d,
+		inMsg:      newRateLimiter(fedMsgPerMin, time.Minute),
+		inRead:     newRateLimiter(fedReadPerMin, time.Minute),
+		outMsg:     newRateLimiter(fedMsgPerMin, time.Minute),
+		refusedLog: newRateLimiter(1, time.Minute),
+		sent:       map[string]fedSent{},
+		helloing:   map[string]*helloCall{},
 	})
 }
 
@@ -144,11 +157,14 @@ func (s *Server) federation() *federation {
 
 type fedHelloAnswer struct {
 	Version int `json:"version"`
-	// Confirmed: the answering hub has seen this one admit it too.
+	// Confirmed: the answering hub counts the link as mutual too.
 	Confirmed bool `json:"confirmed"`
 }
 
 type fedAgent struct {
+	// ID is the chat's id on its hub: the one way to name it there when two
+	// of its agents share a name (id@hub).
+	ID       string `json:"id"`
 	Name     string `json:"name"`
 	Machine  string `json:"machine,omitempty"`
 	State    string `json:"state,omitempty"`
@@ -223,6 +239,32 @@ func fedDisplay(s string, max int) string {
 	return b.String()
 }
 
+// fedLogin reports whether s, an owner login another hub sent, is one this
+// hub shows: 1 to 200 ASCII letters, digits, '@', '.', '_', '+' or '-'.
+// Nothing that could close a quote or a bracket, or forge a line.
+func fedLogin(s string) bool {
+	if s == "" || len(s) > 200 {
+		return false
+	}
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("@._+-", r)) {
+			return false
+		}
+	}
+	return true
+}
+
+// fedMachine is a machine name another hub sent, fit to show: letters,
+// digits, spaces and '.', '_', '-', '\” only, at most 100 runes.
+func fedMachine(s string) string {
+	return strings.TrimSpace(strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == ' ' || strings.ContainsRune("._-'", r) {
+			return r
+		}
+		return -1
+	}, fedDisplay(s, 100)))
+}
+
 // fedText is fedDisplay for a longer text (a run's answer): line breaks and
 // tabs are kept, other control and format characters dropped.
 func fedText(s string, maxBytes int) string {
@@ -246,7 +288,7 @@ func fedToken(s string) bool { return setup.ValidNodeID(s) }
 // a linked hub (agent.Run.SenderThreadID): the link and that agent, so a
 // run is waited on only by the agent whose message started it, over the
 // link it came by.
-func fedSenderID(link, from string) string { return "fed:" + link + ":" + from }
+func fedSenderID(link, from string) string { return agent.LinkedSenderPrefix + link + ":" + from }
 
 func randomToken(n int) string {
 	b := make([]byte, n)
@@ -307,7 +349,9 @@ func (s *Server) fedAdmit(w http.ResponseWriter, r *http.Request, active bool) (
 	}
 	l, ok := matchLink(st.Links(), who)
 	if !ok {
-		log.Printf("federation: refused node %q (login %q) at %s: no link", string(who.Node.StableID), who.UserProfile.LoginName, r.URL.Path)
+		if node := string(who.Node.StableID); f.refusedLog.allow(node, time.Now()) {
+			log.Printf("federation: refused node %q (login %q) at %s: no link (logged once a minute per node)", node, who.UserProfile.LoginName, r.URL.Path)
+		}
 		fedForbid(w)
 		return setup.Link{}, nil, false
 	}
@@ -382,11 +426,13 @@ func decodeStrict(w http.ResponseWriter, r *http.Request, limit int64, v any) er
 }
 
 // fedHello answers whether this hub has the caller linked: being admitted
-// at all says it has. When this hub has not yet seen the caller admit it,
-// it says hello back first (unless one is under way already), so a link
-// both sides added becomes mutual with one hello.
+// at all says it has. The caller says hello only over a link its admin
+// added, so its hello, admitted, also shows this hub that the link is
+// mutual: it is recorded so at once, with no hello back (which a node shared
+// one way only could never answer, and which would make each hub wait on the
+// other).
 func (s *Server) fedHello(w http.ResponseWriter, r *http.Request) {
-	l, f, ok := s.fedAdmit(w, r, false)
+	l, _, ok := s.fedAdmit(w, r, false)
 	if !ok {
 		return
 	}
@@ -397,15 +443,14 @@ func (s *Server) fedHello(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid hello")
 		return
 	}
-	confirmed := l.ConfirmedAt != 0
-	if !confirmed {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), fedHelloTimeout)
-		if res, err := f.hello(ctx, s.store(), l); err == nil {
-			confirmed = res.ok
+	if l.ConfirmedAt == 0 {
+		if err := s.store().SetLinkConfirmed(l.ID, time.Now().UnixMilli()); err != nil {
+			writeError(w, http.StatusServiceUnavailable, "could not record the link; retry")
+			return
 		}
-		cancel()
+		log.Printf("federation: link %q is mutual (the other side said hello)", l.Label)
 	}
-	writeJSON(w, http.StatusOK, fedHelloAnswer{Version: fedVersion, Confirmed: confirmed})
+	writeJSON(w, http.StatusOK, fedHelloAnswer{Version: fedVersion, Confirmed: true})
 }
 
 // fedTargets are this hub's chats a linked hub's agents may message over
@@ -463,7 +508,7 @@ func (s *Server) fedListAgents(w http.ResponseWriter, r *http.Request) {
 	out := fedAgents{Agents: []fedAgent{}}
 	for _, t := range ts {
 		out.Agents = append(out.Agents, fedAgent{
-			Name: peers.ThreadName(t), Machine: t.MachineName, State: chatState(t), Provider: t.Agent, Model: t.Model, Owner: t.Owner,
+			ID: t.ID, Name: peers.ThreadName(t), Machine: t.MachineName, State: chatState(t), Provider: t.Agent, Model: t.Model, Owner: t.Owner,
 		})
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -493,15 +538,15 @@ func (s *Server) fedResolve(ctx context.Context, l setup.Link, name string) (age
 	case 1:
 		return hits[0], 0, nil
 	}
-	return agent.Thread{}, http.StatusConflict, fmt.Errorf("%q could mean %d agents on that Papaya; use its id from list_agents", fedDisplay(name, 100), len(hits))
+	return agent.Thread{}, http.StatusConflict, fmt.Errorf("%q could mean %d agents on that Papaya; name one by its address from list_agents (its id, then @ and the hub)", fedDisplay(name, 100), len(hits))
 }
 
 // fedMessage delivers one message from a linked hub's agent: as an agent's
 // message (never a person's), signed with the other hub's name as this
-// hub's admin gave it and the owner that hub reports, with no authority
-// (the run runs at the chat's own setting, as any agent's message does,
-// and nothing of the sender's mode is lent). It always starts a turn of
-// its own or queues one, so the sender can wait for exactly that run.
+// hub's admin gave it, the owner that hub reports and the link's own owner,
+// with no authority (its run never goes above auto: threads.senderMode; and
+// nothing of the sender's mode is lent). It always starts a turn of its own
+// or queues one, so the sender can wait for exactly that run.
 func (s *Server) fedMessage(w http.ResponseWriter, r *http.Request) {
 	l, _, ok := s.fedAdmit(w, r, true)
 	if !ok {
@@ -513,10 +558,10 @@ func (s *Server) fedMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	from := fedDisplay(m.From.Agent, 100)
-	owner := fedDisplay(m.From.Owner, 200)
-	machine := fedDisplay(m.From.Machine, 100)
+	owner := m.From.Owner
+	machine := fedMachine(m.From.Machine)
 	switch {
-	case from == "" || owner == "" || !fedToken(m.From.ID):
+	case from == "" || !fedLogin(owner) || !fedToken(m.From.ID):
 		writeError(w, http.StatusBadRequest, "the sender is incomplete")
 		return
 	case strings.TrimSpace(m.To) == "" || len(m.To) > 200:
@@ -551,10 +596,10 @@ func (s *Server) fedMessage(w http.ResponseWriter, r *http.Request) {
 	caller := agent.Caller{
 		// A principal no tailnet login can be: receipts (clientId) are kept
 		// per link, and nothing keyed by login ever matches it.
-		Login:   "linked:" + l.ID,
+		Login:   fedLoginPrefix + l.ID,
 		AgentOf: fedSenderID(l.ID, m.From.ID), AgentName: from, AgentMachine: machine,
-		AgentMode: agent.ModeAuto, Policy: policy,
-		Linked: &agent.LinkedSender{Link: l.ID, Hub: l.Label, Owner: owner},
+		Policy: policy,
+		Linked: &agent.LinkedSender{Link: l.ID, Hub: l.Label, Owner: owner, HubOwner: l.Owner},
 	}
 	d, _, err := peerBackend{s: s}.deliverID(r.Context(), caller, target{chat: &t}, m.Text, agent.SendQueue, "fed-"+m.ClientID)
 	if err != nil {
@@ -608,6 +653,7 @@ func (s *Server) fedRunState(w http.ResponseWriter, r *http.Request) {
 var (
 	errFedUnreachable = errors.New("could not be reached")
 	errFedRefused     = errors.New("refused this Papaya: the link is not active on its side (its admin has not added this Papaya, or removed it)")
+	errFedUnsupported = errors.New("does not support linked Papayas yet (its admin must update it)")
 	errFedIdentity    = errors.New("is answered by a different tailnet node than the one this link is pinned to (or one of another owner); nothing was sent")
 	errFedBusy        = errors.New("is busy (too many requests over this link); try again in a minute")
 )
@@ -716,6 +762,11 @@ func (f *federation) call(ctx context.Context, l setup.Link, method, path string
 	switch {
 	case resp.StatusCode == http.StatusOK:
 	case resp.StatusCode == http.StatusForbidden:
+		// This protocol refuses in JSON; a Papaya without it answers from
+		// its people's middleware, in plain text.
+		if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+			return res, errFedUnsupported
+		}
 		return res, errFedRefused
 	case resp.StatusCode == http.StatusTooManyRequests:
 		return res, errFedBusy
@@ -745,55 +796,79 @@ func (f *federation) call(ctx context.Context, l setup.Link, method, path string
 // link is used again only after a hello succeeds).
 func (f *federation) do(ctx context.Context, st *setup.Store, l setup.Link, method, path string, body, out any) error {
 	_, err := f.call(ctx, l, method, path, body, out)
-	if errors.Is(err, errFedRefused) && st != nil {
+	if fedRefusal(err) && st != nil {
 		log.Printf("federation: link %q is no longer mutual (the other side refused this Papaya)", l.Label)
 		_ = st.SetLinkConfirmed(l.ID, 0)
 	}
 	return err
 }
 
+// fedRefusal reports whether err says the other side does not admit this
+// hub (or cannot: it does not speak the protocol).
+func fedRefusal(err error) bool {
+	return errors.Is(err, errFedRefused) || errors.Is(err, errFedUnsupported)
+}
+
 // helloResult is what one hello found.
 type helloResult struct {
 	ok        bool // the other side admitted this hub
-	confirmed bool // and has seen this hub admit it
+	confirmed bool // and counts the link as mutual too
 }
 
 // hello says hello to linked hub l and records what it learned: the node
 // that answered (pinned on the first contact), and whether the other side
 // admits this hub (the link is mutual) or no longer does. One hello per
-// link at a time: a hello arriving while this hub's own is under way is
-// answered with what is known.
+// link at a time: whoever wants one while it is under way gets its result.
 func (f *federation) hello(ctx context.Context, st *setup.Store, l setup.Link) (helloResult, error) {
 	f.mu.Lock()
-	if f.helloing[l.ID] {
+	if c := f.helloing[l.ID]; c != nil {
 		f.mu.Unlock()
-		return helloResult{}, errors.New("a hello is under way")
+		select {
+		case <-c.done:
+			return c.res, c.err
+		case <-ctx.Done():
+			return helloResult{}, errFedUnreachable
+		}
 	}
-	f.helloing[l.ID] = true
+	c := &helloCall{done: make(chan struct{})}
+	f.helloing[l.ID] = c
 	f.mu.Unlock()
-	defer func() {
-		f.mu.Lock()
-		delete(f.helloing, l.ID)
-		f.mu.Unlock()
-	}()
+	c.res, c.err = f.helloOnce(ctx, st, l)
+	f.mu.Lock()
+	delete(f.helloing, l.ID)
+	f.mu.Unlock()
+	close(c.done)
+	return c.res, c.err
+}
+
+func (f *federation) helloOnce(ctx context.Context, st *setup.Store, l setup.Link) (helloResult, error) {
 	var ans fedHelloAnswer
 	res, err := f.call(ctx, l, http.MethodPost, fedPrefix+"hello", map[string]int{"version": fedVersion}, &ans)
 	now := time.Now().UnixMilli()
 	switch {
 	case err == nil:
-		if cur, ok := st.Link(l.ID); ok && cur.NodeID == "" && res.node != "" {
+		cur, ok := st.Link(l.ID)
+		if !ok {
+			return helloResult{}, errors.New("that link was removed")
+		}
+		if cur.NodeID != "" && cur.NodeID != res.node {
+			// Pinned meanwhile (the other side's first contact) to another
+			// node than the one that answered: that answer proves nothing.
+			return helloResult{}, errFedIdentity
+		}
+		if cur.NodeID == "" && res.node != "" {
 			if perr := st.PinLink(l.ID, res.node, now); perr != nil {
 				return helloResult{}, errFedIdentity
 			}
 			log.Printf("federation: link %q pinned to node %q (first contact, outbound)", l.Label, res.node)
 		}
-		if l.ConfirmedAt == 0 {
+		if cur.ConfirmedAt == 0 {
 			log.Printf("federation: link %q is mutual (the other side admitted this Papaya)", l.Label)
 		}
 		_ = st.SetLinkConfirmed(l.ID, now)
 		return helloResult{ok: true, confirmed: ans.Confirmed}, nil
-	case errors.Is(err, errFedRefused):
-		if l.ConfirmedAt != 0 {
+	case fedRefusal(err):
+		if cur, ok := st.Link(l.ID); ok && cur.ConfirmedAt != 0 {
 			log.Printf("federation: link %q is no longer mutual (the other side refused this Papaya)", l.Label)
 		}
 		_ = st.SetLinkConfirmed(l.ID, 0)
@@ -912,8 +987,10 @@ func (s *Server) linkStatus(ctx context.Context, f *federation, l setup.Link) li
 		v.Status = "active"
 	case err == nil:
 		v.Status, v.Detail = "waiting", "The other Papaya is confirming this link; check again in a moment."
+	case errors.Is(err, errFedUnsupported):
+		v.Status, v.Detail = "waiting", "The other Papaya does not support linking yet: ask its admin to update it, then to add this Papaya."
 	case errors.Is(err, errFedRefused):
-		v.Status, v.Detail = "waiting", "Waiting for the other side: its admin must add this Papaya too (with this Papaya's address and owner)."
+		v.Status, v.Detail = "waiting", "Waiting for the other side: its admin must add this Papaya with exactly this Papaya's address and owner (shown above), from a Papaya recent enough to have Linked Papayas. This Papaya's tailnet node must belong to a person, not a tag."
 	case errors.Is(err, errFedIdentity):
 		v.Status, v.Detail = "identity", "A different tailnet node, or another owner's, answers at that address than the one this link was made with. Nothing is sent to it. If the other Papaya really moved, remove the link and add it again."
 	default:
@@ -995,14 +1072,17 @@ func (s *Server) addLink(w http.ResponseWriter, r *http.Request) {
 	}
 	// Linking lets another person's agents message chats here: an
 	// authority-bearing change, like the team's (personOnlyChanges).
-	if !s.linkChangeAllowed(r) {
+	var l setup.Link
+	var err error
+	if !s.linkChange(r, true, func() {
+		l, err = st.AddLink(setup.Link{
+			ID: "l" + randomToken(8), URL: req.URL, Label: req.Label, Owner: req.Owner, ReachTeam: req.ReachTeam,
+			AddedBy: user, AddedAt: time.Now().UnixMilli(),
+		})
+	}) {
 		writeError(w, http.StatusForbidden, errNeedsPersonDevice)
 		return
 	}
-	l, err := st.AddLink(setup.Link{
-		ID: "l" + randomToken(8), URL: req.URL, Label: req.Label, Owner: req.Owner, ReachTeam: req.ReachTeam,
-		AddedBy: user, AddedAt: time.Now().UnixMilli(),
-	})
 	if err != nil {
 		if errors.Is(err, setup.ErrInvalidLink) {
 			writeError(w, http.StatusBadRequest, strings.TrimPrefix(err.Error(), setup.ErrInvalidLink.Error()+": "))
@@ -1029,11 +1109,12 @@ func (s *Server) patchLink(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-	if *req.ReachTeam && !s.linkChangeAllowed(r) {
+	var l setup.Link
+	var err error
+	if !s.linkChange(r, *req.ReachTeam, func() { l, err = st.SetLinkReachTeam(r.PathValue("id"), *req.ReachTeam) }) {
 		writeError(w, http.StatusForbidden, errNeedsPersonDevice)
 		return
 	}
-	l, err := st.SetLinkReachTeam(r.PathValue("id"), *req.ReachTeam)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "no such link")
 		return
@@ -1045,22 +1126,60 @@ func (s *Server) patchLink(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.linkStatus(ctx, f, l))
 }
 
-// linkChangeAllowed is mayChangePolicy for a link that widens who may
-// message this hub's chats, read under the gate as the barrier reads it.
-// Removing a link, or narrowing one, needs only the admin role.
-func (s *Server) linkChangeAllowed(r *http.Request) bool {
+// linkChange runs apply, the store write of a link change, under the
+// gate's write side, after mayChangePolicy when the change widens who may
+// message this hub's chats (removing a link, or narrowing one, needs only
+// the admin role): the authorisation and the write are one step, as the
+// barrier makes them for the team. It reports false, applying nothing, when
+// the caller may not. A message from a linked hub already being decided is
+// fenced at dispatch instead (fedRowAllowed): its run starts only if the
+// link still reaches the chat then.
+func (s *Server) linkChange(r *http.Request, widens bool, apply func()) bool {
 	c := s.chat
 	c.writeGate()
 	defer c.gate.Unlock()
-	return s.mayChangePolicy(r)
+	if widens && !s.mayChangePolicy(r) {
+		return false
+	}
+	apply()
+	return true
 }
+
+// fedRowAllowed is the dispatch gate's rule for a row a linked hub's
+// message decided (its decider is "linked:<link>"): the link must still be
+// there and mutual, and still reach the chat, when the row is written. So
+// a link removed, or one no longer reaching the team, withdraws what its
+// messages queued. The caller holds the gate's read side.
+func (s *Server) fedRowAllowed(ctx context.Context, d threads.DispatchInfo) bool {
+	id, ok := strings.CutPrefix(d.Login, fedLoginPrefix)
+	if !ok {
+		return true
+	}
+	st := s.store()
+	if st == nil || s.federation() == nil {
+		return false
+	}
+	l, ok := st.Link(id)
+	if !ok || l.ConfirmedAt == 0 {
+		return false
+	}
+	t, err := s.chat.opts.Store.GetThread(ctx, d.ThreadID)
+	return err == nil && s.fedReaches(l, t)
+}
+
+// fedLoginPrefix starts the principal of a linked hub's messages
+// (agent.Caller.Login "linked:<link>"), a login no tailnet login can be.
+const fedLoginPrefix = "linked:"
 
 func (s *Server) removeLink(w http.ResponseWriter, r *http.Request) {
 	f, st, ok := s.linksOn(w)
 	if !ok {
 		return
 	}
-	l, found, err := st.RemoveLink(r.PathValue("id"))
+	var l setup.Link
+	var found bool
+	var err error
+	s.linkChange(r, false, func() { l, found, err = st.RemoveLink(r.PathValue("id")) })
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not save")
 		return
