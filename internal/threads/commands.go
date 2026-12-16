@@ -495,7 +495,8 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 			// and the owner it reports; never a Conductor of this hub.
 			sender.Login, sender.Hub, sender.HubOwner, sender.Conductor = l.Owner, l.Hub, l.HubOwner, false
 		}
-		if q := c.caller.PersonQuote; q != nil && c.caller.Linked == nil && c.caller.AgentConductor && q.Login == c.caller.Login && q.ToID == a.id &&
+		if q := c.caller.PersonQuote; q != nil && c.caller.Linked == nil && !c.caller.TeamMessage && q.Login == c.caller.Login && q.Login == b.t.Owner && q.ToID == a.id &&
+			(c.caller.AgentConductor || q.Via != "decision") &&
 			(q.Via != "decision" || (q.Expires != 0 && b.now <= q.Expires)) {
 			cp := *q
 			sender.Approved = &cp

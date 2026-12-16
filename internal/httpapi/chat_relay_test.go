@@ -60,7 +60,14 @@ func TestRelayApproval(t *testing.T) {
 	text, isErr = f.mcp(cond(), "relay_approval", map[string]any{"to": "builder", "text": "deploy again"})
 	require.True(t, isErr, "relayed from a turn an agent joined: %s", text)
 
-	// Only the Conductor has the tool.
-	_, isErr = f.mcp(b, "relay_approval", map[string]any{"to": "Conductor", "text": "x"})
+	// Any agent relays its person's go from a turn they started (Alex,
+	// 2026-12-16): builder's turn is the person's own.
+	b, _ = f.mem.GetThread(context.Background(), builder.ID)
+	text, isErr = f.mcp(b, "relay_approval", map[string]any{"to": "Conductor", "text": "Alex says go"})
+	require.False(t, isErr, text)
+	require.True(t, f.hubWrote(condID, `Papaya verified quote, relayed by the agent `), "the verified header from an agent")
+	require.True(t, f.hubWrote(condID, `said to their agent `), "who said it to whom")
+	// A waiting-list decision stays the Conductor's.
+	_, isErr = f.mcp(b, "relay_approval", map[string]any{"to": "Conductor", "text": "x", "decision": 1})
 	require.True(t, isErr)
 }

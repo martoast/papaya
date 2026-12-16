@@ -100,7 +100,7 @@ func TestRelayDecisionPick(t *testing.T) {
 	text, isErr = f.mcp(cond(), "relay_approval", map[string]any{"to": "builder", "text": "go"})
 	require.True(t, isErr, text)
 
-	// Only the Conductor has the tool, decision or not.
+	// Only the Conductor relays a decision.
 	b, _ := f.mem.GetThread(context.Background(), builder.ID)
 	_, isErr = f.mcp(b, "relay_approval", map[string]any{"to": "Conductor", "text": "x", "decision": n})
 	require.True(t, isErr)

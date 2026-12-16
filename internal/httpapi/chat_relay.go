@@ -33,7 +33,7 @@ const decisionGrantFor = 24 * time.Hour
 // relays the option the person picked in their waiting list for that
 // decision instead of words from this turn (relayDecision).
 func (b peerBackend) RelayApproval(ctx context.Context, me agent.Thread, to, text string, decision int64) (peers.Delivery, error) {
-	if !me.Conductor {
+	if decision > 0 && !me.Conductor {
 		return peers.Delivery{}, errNotConductor
 	}
 	sc, err := b.ownerScope(me)

@@ -473,17 +473,7 @@ func (s *Server) conductorCall(ctx context.Context, me agent.Thread, name string
 		if err := strictArgs(raw, &a); err != nil {
 			return "", err
 		}
-		if strings.TrimSpace(a.To) == "" || strings.TrimSpace(a.Text) == "" {
-			return "", errors.New("to and text are required")
-		}
-		if len(a.Text) > MaxMessageBytes {
-			return "", errors.New("the message is too long")
-		}
-		d, err := cb.RelayApproval(ctx, me, a.To, a.Text, a.Decision)
-		if err != nil {
-			return "", err
-		}
-		return jsonText(d)
+		return s.relayApproval(ctx, me, a.To, a.Text, a.Decision)
 	case "remind_me":
 		var a struct {
 			InMinutes int    `json:"in_minutes"`
@@ -542,4 +532,24 @@ type RememberRelate struct {
 	Rel  string `json:"rel"`
 	Name string `json:"name"`
 	Type string `json:"type"`
+}
+
+// relayApproval is relay_approval, the Conductor's (decision too) or any
+// agent's (this turn's words only).
+func (s *Server) relayApproval(ctx context.Context, me agent.Thread, to, text string, decision int64) (string, error) {
+	cb, ok := s.B.(ConductorBackend)
+	if !ok {
+		return "", errors.New("relay_approval is not available on this hub")
+	}
+	if strings.TrimSpace(to) == "" || strings.TrimSpace(text) == "" {
+		return "", errors.New("to and text are required")
+	}
+	if len(text) > MaxMessageBytes {
+		return "", errors.New("the message is too long")
+	}
+	d, err := cb.RelayApproval(ctx, me, to, text, decision)
+	if err != nil {
+		return "", err
+	}
+	return jsonText(d)
 }
