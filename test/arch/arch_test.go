@@ -135,8 +135,15 @@ func repoRoot(t *testing.T) string {
 // reintroduce concurrent writers without tripping this.
 func TestArchSingleWSWriter(t *testing.T) {
 	const allowed = "internal/hub/ws.go"
+	// The human-check DevTools client (a socket to a browser tab, not one of
+	// the hub's): one request's own connection, written by that request's
+	// goroutine alone, so it has a single writer by construction.
+	const devtools = "internal/httpapi/chat_humancheck.go"
 
 	for _, c := range findCalls(t, "WriteMessage", "NextWriter", "WriteJSON", "WritePreparedMessage") {
+		if c.File == devtools {
+			continue
+		}
 		require.Equalf(t, allowed, c.File,
 			"%s:%d calls %s outside %s; gorilla permits exactly one concurrent writer, "+
 				"so all frame writes must go through the write pump",
