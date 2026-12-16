@@ -463,6 +463,8 @@ func (b peerBackend) List(ctx context.Context, me agent.Thread) ([]peers.Agent, 
 			out = append(out, peers.Agent{Name: peers.ThreadName(t), Kind: "chat", Machine: t.MachineName, State: chatState(t), Provider: t.Agent, Model: t.Model, Owner: t.Owner, Teammate: true})
 		}
 	}
+	// Linked Papayas' agents: messageable, marked remote with their hub.
+	out = append(out, b.remoteAgents(ctx, me)...)
 	return out, nil
 }
 
@@ -470,6 +472,9 @@ func (b peerBackend) Read(ctx context.Context, me agent.Thread, name string, lin
 	sc, err := b.ownerScope(me)
 	if err != nil {
 		return "", err
+	}
+	if _, _, ok := b.remoteSuffix(me, name); ok {
+		return "", errRemoteNoRead
 	}
 	tg, err := b.resolve(ctx, sc, name)
 	if err != nil {
@@ -556,7 +561,21 @@ func (b peerBackend) Send(ctx context.Context, me agent.Thread, to, text, mode s
 	if err != nil {
 		return peers.Delivery{}, err
 	}
+	if l, name, ok := b.remoteSuffix(me, to); ok {
+		return b.sendRemote(ctx, me, l, name, text)
+	}
 	tg, teammate, err := b.resolveMessage(ctx, me, sc, to)
+	var na noAgentError
+	if errors.As(err, &na) && !strings.HasPrefix(strings.ToLower(strings.TrimSpace(to)), "tab:") {
+		// No agent of this hub has the name: one of a linked Papaya's may.
+		l, name, found, rerr := b.findRemote(ctx, me, to)
+		switch {
+		case rerr != nil:
+			return peers.Delivery{}, rerr
+		case found:
+			return b.sendRemote(ctx, me, l, name, text)
+		}
+	}
 	if err != nil {
 		return peers.Delivery{}, err
 	}
@@ -720,6 +739,12 @@ func (b peerBackend) stillWorking(ctx context.Context, threadID, runID string) s
 // it before handing over what it wrote: a wait can last ten minutes, and
 // access can be taken away meanwhile.
 func (b peerBackend) Wait(ctx context.Context, me agent.Thread, name, runID string, timeout time.Duration) (peers.WaitResult, error) {
+	if _, err := b.ownerScope(me); err != nil {
+		return peers.WaitResult{}, err
+	}
+	if res, handled, err := b.waitRemote(ctx, me, name, runID, timeout); handled {
+		return res, err
+	}
 	res, id, err := b.wait(ctx, me, name, runID, timeout)
 	if err != nil {
 		return res, err
@@ -820,6 +845,9 @@ func (b peerBackend) Interrupt(ctx context.Context, me agent.Thread, name string
 	sc, err := b.ownerScope(me)
 	if err != nil {
 		return err
+	}
+	if _, _, ok := b.remoteSuffix(me, name); ok {
+		return errRemoteNoDrive
 	}
 	tg, err := b.resolve(ctx, sc, "chat:"+strings.TrimPrefix(strings.TrimPrefix(name, "chat:"), "tab:"))
 	if err != nil {

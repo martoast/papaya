@@ -57,6 +57,13 @@ type Auth struct {
 // member entry can never narrow, or widen, an admin's access.
 func (a *Auth) SetMembers(fn MemberLookup) { a.members = fn }
 
+// WhoIs is the tailnet's answer for the caller at remoteAddr, for routes
+// that admit callers by their own rule instead of Middleware's (linked
+// Papayas: internal/httpapi/federation.go).
+func (a *Auth) WhoIs(ctx context.Context, remoteAddr string) (*apitype.WhoIsResponse, error) {
+	return a.lc.WhoIs(ctx, remoteAddr)
+}
+
 // IsAdmin reports whether a login (or tag) is one of the admin identities.
 func (a *Auth) IsAdmin(login string) bool {
 	if strings.HasPrefix(login, "tag:") {

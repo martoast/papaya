@@ -74,6 +74,10 @@ type Settings struct {
 	// call without a person session is allowed only on one of these, and
 	// turning it off ends a live call there (Sol's review, 2026-12-06).
 	VoiceDevices []VoiceDevice `json:"voiceDevices,omitempty"`
+	// Links are the other Papaya hubs this hub's admin linked (links.go):
+	// their agents and this hub's may message each other once both sides
+	// have added the link.
+	Links []Link `json:"links,omitempty"`
 }
 
 // VoiceDevice is one device on which Login allowed Conductor calls.
@@ -294,6 +298,7 @@ func clone(s Settings) Settings {
 	}
 	out.MachineIDs = append([]MachineID(nil), s.MachineIDs...)
 	out.ChatMachines = append([]string(nil), s.ChatMachines...)
+	out.Links = append([]Link(nil), s.Links...)
 	return out
 }
 

@@ -473,6 +473,11 @@ func (m *Manager) clearStale(ctx context.Context, threadID string) error {
 // visible is the scope rule of 12 T2: the owner and admins see a thread,
 // nobody else learns that it exists.
 func visible(c agent.Caller, t agent.Thread) bool {
+	if c.Linked != nil {
+		// A linked Papaya's agent: only through the hub's own rule
+		// (Config.Visible), never as an owner or an admin of this hub.
+		return c.Login != "" && c.AgentOf != "" && !c.Admin
+	}
 	return c.Login != "" && (t.Owner == c.Login || c.Admin || (c.TeamMessage && c.AgentOf != ""))
 }
 
@@ -594,6 +599,11 @@ func (m *Manager) CreateThread(ctx context.Context, caller agent.Caller, spec Th
 func (m *Manager) Do(ctx context.Context, caller agent.Caller, cmd agent.ClientCommand) agent.Ack {
 	if err := cmd.Validate(); err != nil {
 		return nack(cmd, CodeInvalid, err.Error())
+	}
+	if (caller.TeamMessage || caller.Linked != nil) && cmd.Type != agent.CmdMessageSend {
+		// Across owners, or from a linked Papaya, a message is all that
+		// crosses: never a stop, a setting or an answer.
+		return nack(cmd, CodeForbidden, "only a message can be sent to that chat")
 	}
 	switch cmd.Type {
 	case agent.CmdMessageSend, agent.CmdRunInterrupt, agent.CmdTaskStop, agent.CmdRequestRespond, agent.CmdThreadSet,
@@ -883,7 +893,12 @@ func nack(cmd agent.ClientCommand, code, msg string) agent.Ack {
 
 func auditOf(c agent.Caller, t agent.Thread, now int64, action, target string) store.AuditEntry {
 	role := "owner"
-	if t.Owner != c.Login {
+	switch {
+	case c.Linked != nil:
+		role = "linked"
+	case c.TeamMessage:
+		role = "teammate"
+	case t.Owner != c.Login:
 		role = "admin"
 	}
 	return store.AuditEntry{

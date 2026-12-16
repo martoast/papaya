@@ -335,6 +335,21 @@ func run(addr string, verbose bool) error {
 	}
 	defer closeChat()
 	if chatEnabled != nil {
+		// Linked Papayas: calls to another person's hub go over this hub's
+		// own tailnet node, and the node that answers is checked (WhoIs).
+		chatEnabled.Chat.EnableFederation(httpapi.FederationDeps{
+			Dial:  node.DialContext,
+			WhoIs: node.LocalClient(),
+			// The address another hub calls: always the tailnet name over
+			// HTTPS (a link is made only to one), whatever the page uses.
+			Self: func() (string, string) {
+				u := ""
+				if dns := node.DNSName(context.Background()); dns != "" {
+					u = "https://" + dns
+				}
+				return u, owner
+			},
+		})
 		closeOp, err := startOperatorSocket(cfg.StateDir, api)
 		if err != nil {
 			log.Printf("WARNING: operator socket not started: %v", err)

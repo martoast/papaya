@@ -45,6 +45,12 @@ type Agent struct {
 	// Teammate: another person's agent on the same Papaya team (Owner says
 	// whose); it can be messaged, not read or driven.
 	Teammate bool `json:"teammate,omitempty"`
+	// Remote: another person's agent on a linked Papaya (a separate hub)
+	// whose short name is Hub; Owner is the login that hub reports. It can
+	// be messaged as name@hub and waited on for the run one's own message
+	// started; never read or driven.
+	Remote bool   `json:"remote,omitempty"`
+	Hub    string `json:"hub,omitempty"`
 }
 
 // Delivery says what became of a message.
@@ -410,13 +416,13 @@ func toolList() []any {
 	ro := map[string]any{"readOnlyHint": true, "openWorldHint": false}
 	return []any{
 		map[string]any{"name": "list_agents", "_meta": always, "annotations": ro,
-			"description": "List the other agents you can reach in Papaya: your person's chats and terminal tabs, and your teammates' chats (teammate: true, owner: whose they are; you can message them and wait for their answer to your message, not read or drive them), with machine, state (idle, working, needs-you) and model.",
+			"description": "List the other agents you can reach in Papaya: your person's chats and terminal tabs, your teammates' chats (teammate: true, owner: whose they are), and the agents of other people's linked Papayas (remote: true, hub: that Papaya's short name, owner: whose). Teammates' and remote agents can be messaged and waited on for their answer to your message, never read or driven. With machine, state (idle, working, needs-you) and model.",
 			"inputSchema": obj(map[string]any{"filter": str("Optional text to match against name, machine, kind or model.")})},
 		map[string]any{"name": "send_message", "_meta": always,
-			"description": "Send a message to another agent by name (a chat or a terminal tab), yours or a teammate's chat; when two teammates have an agent of the same name, write it as name@owner. A chat that is idle starts a turn; a chat that is working gets it in its running turn at once, so it reads it now (mode auto, the default); an agent that cannot take messages mid-turn (Gemini) has its turn interrupted so yours runs next (delivery interrupting). It queues instead when that turn runs with more permission than you have. Mode queue waits until its turn ends. A tab gets the text typed into it, only from a turn a person started (typed, or spoken on a call). Returns the delivery and, for a chat, the runId to pass to wait_for_agent.",
+			"description": "Send a message to another agent by name (a chat or a terminal tab), yours or a teammate's chat, or an agent on a linked Papaya; when two teammates have an agent of the same name, write it as name@owner, and an agent on a linked Papaya as name@hub (the hub list_agents shows). A message to a linked Papaya always starts or queues a turn of its own there. A chat that is idle starts a turn; a chat that is working gets it in its running turn at once, so it reads it now (mode auto, the default); an agent that cannot take messages mid-turn (Gemini) has its turn interrupted so yours runs next (delivery interrupting). It queues instead when that turn runs with more permission than you have. Mode queue waits until its turn ends. A tab gets the text typed into it, only from a turn a person started (typed, or spoken on a call). Returns the delivery and, for a chat, the runId to pass to wait_for_agent.",
 			"inputSchema": obj(map[string]any{"to": str("The agent's exact name as list_agents shows it (no partial names); prefix chat: or tab: when a chat and a tab share a name."), "text": str("The message."), "mode": map[string]any{"type": "string", "enum": []string{"auto", "queue"}}}, "to", "text")},
 		map[string]any{"name": "wait_for_agent", "_meta": always,
-			"description": "Wait until another agent's turn ends (a chat's run, or a tab going idle) and return its last answer or screen. A turn ending is not the task being done: the agent may only have started (\"on it\") and still be working, which stillWorking shows when the hub knows. Status \"completed\" means the turn completed, not the task: judge done or in progress from its answer. Use after send_message or start_chat to get the reply.",
+			"description": "Wait until another agent's turn ends (a chat's run, or a tab going idle) and return its last answer or screen. A turn ending is not the task being done: the agent may only have started (\"on it\") and still be working, which stillWorking shows when the hub knows. Status \"completed\" means the turn completed, not the task: judge done or in progress from its answer. Use after send_message or start_chat to get the reply. For a teammate's agent or one on a linked Papaya, pass the runId your send_message returned: only that run's answer is yours to read.",
 			"inputSchema": obj(map[string]any{"name": str("The agent's name."), "runId": str("The runId send_message or start_chat returned (chats); omit to wait for the chat to be idle."), "timeoutSec": num("At most 600; default 300.")}, "name")},
 		map[string]any{"name": "read_agent", "_meta": always, "annotations": ro,
 			"description": "Read another agent's recent output: a chat's last messages, or a tab's screen.",

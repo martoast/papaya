@@ -231,6 +231,11 @@ func (s *Server) mayChangePolicy(r *http.Request) bool {
 // thread manager: the caller's scope is read from the settings now (a member
 // removed since sees nothing), then seesOwned decides.
 func (s *Server) callerSees(c agent.Caller, t agent.Thread) bool {
+	if c.Linked != nil {
+		// A linked Papaya's agent (federation.go): only by the link's own
+		// rule, never as anyone on this hub, whatever login it reports.
+		return s.fedSees(c, t)
+	}
 	if c.TeamMessage && c.AgentOf != "" {
 		// An agent's message to a teammate's chat (peerBackend.Send): both
 		// on the team, now.

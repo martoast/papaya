@@ -494,6 +494,12 @@ type Caller struct {
 	// checking both owners are on the team. It lets that one message reach a
 	// chat whose owner is not the caller; it grants nothing else.
 	TeamMessage bool `json:"teamMessage,omitempty"`
+	// Linked: set by the hub ONLY for a message an agent on a linked Papaya
+	// (another person's hub, internal/httpapi/federation.go) sent, after
+	// that hub's node was admitted for an active link. Like TeamMessage it
+	// lets that one message reach a chat of this hub; it grants nothing
+	// else, and it never makes the caller a user, member or admin here.
+	Linked *LinkedSender `json:"linked,omitempty"`
 	// Set with AgentOf by the hub from the calling thread's own record, never
 	// from anything the agent sends: how the message is signed (AgentName,
 	// AgentMachine) and the calling thread's permission mode, which caps the
@@ -511,6 +517,15 @@ type Caller struct {
 	// to quote (relay_approval).
 	Verbatim string `json:"verbatim,omitempty"`
 	Composed bool   `json:"composed,omitempty"`
+}
+
+// LinkedSender is where a message from a linked Papaya came from: the link
+// it came over (its id and the short name this hub's admin gave it) and the
+// login the other hub reports as its agent's owner (a display string).
+type LinkedSender struct {
+	Link  string `json:"link"`
+	Hub   string `json:"hub"`
+	Owner string `json:"owner"`
 }
 
 // MayApprove reports whether this caller may answer authority-bearing requests

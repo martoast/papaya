@@ -908,10 +908,16 @@ func (b *batch) addRun(status agent.RunStatus, queuePos int, text string, sender
 		ID: itemID, RunID: runID, Pos: b.managerPos(), Type: agent.ItemUserMessage, Status: itemStatus,
 		Payload: payload, StartedAt: b.now, UpdatedAt: b.now,
 	})
-	b.putRun(agent.Run{
+	run := agent.Run{
 		ID: runID, Ordinal: ordinal + 1, UserItemID: itemID, Status: status, QueuePos: queuePos,
 		Origin: originOf(sender), SenderMode: senderMode, RequestedAt: b.now, Decider: dec,
-	})
+	}
+	if sender.Kind == agent.OriginAgent {
+		// Which agent's message started the run: waiting for its answer is
+		// that agent's alone (a teammate's, or a linked Papaya's).
+		run.SenderThreadID = sender.ThreadID
+	}
+	b.putRun(run)
 	return runID, itemID, nil
 }
 

@@ -164,6 +164,8 @@ type Chat struct {
 	// the thread manager (Visible); srv is that Server (DialTarget).
 	vis atomic.Pointer[func(agent.Caller, agent.Thread) bool]
 	srv atomic.Pointer[Server]
+	// fed is linked Papayas (federation.go); nil until the hub enables it.
+	fed atomic.Pointer[federation]
 	// ids are machine identities and their verification (chat_nodes.go).
 	ids identityCache
 	// claims is the journal of account claims not yet followed by their

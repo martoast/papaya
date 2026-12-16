@@ -490,7 +490,12 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 		}
 		sender = agent.Sender{Kind: agent.OriginAgent, Name: c.caller.AgentName, Machine: c.caller.AgentMachine, Login: c.caller.Login,
 			Conductor: c.caller.AgentConductor}
-		if q := c.caller.PersonQuote; q != nil && c.caller.AgentConductor && q.Login == c.caller.Login && q.ToID == a.id &&
+		if l := c.caller.Linked; l != nil {
+			// Another person's agent on a linked Papaya: named with that hub
+			// and the owner it reports; never a Conductor of this hub.
+			sender.Login, sender.Hub, sender.Conductor = l.Owner, l.Hub, false
+		}
+		if q := c.caller.PersonQuote; q != nil && c.caller.Linked == nil && c.caller.AgentConductor && q.Login == c.caller.Login && q.ToID == a.id &&
 			(q.Via != "decision" || (q.Expires != 0 && b.now <= q.Expires)) {
 			cp := *q
 			sender.Approved = &cp

@@ -160,6 +160,7 @@ func (s *Server) Handler() http.Handler {
 	var app http.Handler = protected
 	if s.chat != nil {
 		s.chatRoutes(protected)
+		s.federationRoutes(protected)
 		// Saving the team or the machines is a policy change for chat.
 		app = s.chatPolicyBarrier(protected)
 	}
@@ -171,6 +172,12 @@ func (s *Server) Handler() http.Handler {
 		w.Write([]byte("ok"))
 	})
 	root.Handle("/", s.auth.Middleware(app))
+	if s.chat != nil {
+		// Linked Papayas: called by another hub's tailnet node, which is
+		// never one of this hub's people, so outside their middleware; every
+		// route admits its caller by the link's own rule (federation.go).
+		root.Handle(fedPrefix, s.federationHandler())
+	}
 
 	// Order matters. The CSRF guard sits outside the identity check so a
 	// cross-origin request is refused before it can act on the caller's ambient
