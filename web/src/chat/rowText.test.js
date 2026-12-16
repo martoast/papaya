@@ -8,6 +8,7 @@ test('typeLabel names rows, and says who sent an agent message', () => {
   assert.equal(typeLabel(e('user_message', { sender: { kind: 'human' } })), 'You')
   assert.equal(typeLabel(e('user_message', { sender: { kind: 'agent', name: 'Atlas' } })), 'From Atlas')
   assert.equal(typeLabel(e('user_message', { sender: { kind: 'agent' } })), 'From an agent')
+  assert.equal(typeLabel(e('user_message', { sender: { kind: 'agent', name: 'Atlas', hub: 'vel' } })), 'From Atlas@vel')
   assert.equal(typeLabel(e('user_message', { sender: { kind: 'system' } })), 'Papaya')
   assert.equal(typeLabel(e('assistant_message', {})), 'Assistant')
   assert.equal(typeLabel(e('file_change', {})), 'Edit')

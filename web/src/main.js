@@ -1115,7 +1115,16 @@ async function initRole() {
             })
             .catch(() => {})
         : Promise.resolve()
-    await Promise.all([teamReq, accountsReq])
+    // Linked Papayas: only where the hub has them (chat on) and this admin may see them.
+    const linksReq =
+      caps.chat === true
+        ? fetch('/api/federation/links?check=0', { credentials: 'same-origin', headers: { Accept: 'application/json' } })
+            .then((res) => {
+              if (res.ok) el('links-item').classList.remove('hidden')
+            })
+            .catch(() => {})
+        : Promise.resolve()
+    await Promise.all([teamReq, accountsReq, linksReq])
   }
 }
 
@@ -1143,6 +1152,12 @@ el('accounts-item').addEventListener('click', () =>
   import('./chat/accounts/index.js')
     .then((m) => m.openAccounts(el('overlays')))
     .catch((err) => notice(`could not open accounts: ${err.message}`, 'error')),
+)
+// Linked Papayas (chat): other people's hubs whose agents may message ours. Loaded only when opened.
+el('links-item').addEventListener('click', () =>
+  import('./chat/links/index.js')
+    .then((m) => m.openLinks(el('overlays')))
+    .catch((err) => notice(`could not open linked Papayas: ${err.message}`, 'error')),
 )
 // An approval card on a device that could be enrolled opens Machines scrolled to This device.
 document.addEventListener('papaya:open-devices', () => openMachinesPanel({ focusThisDevice: true }))
@@ -1293,6 +1308,7 @@ function sideMenu() {
     { id: 'settings', label: 'Machines', onSelect: () => el('settings').click(), dot: shown('settings-dot') },
     { id: 'accounts', label: 'Accounts', onSelect: () => el('accounts-item').click(), hidden: !shown('accounts-item') },
     { id: 'team', label: 'Team', onSelect: () => el('team-item').click(), hidden: !shown('team-item') },
+    { id: 'links', label: 'Linked Papayas', onSelect: () => el('links-item').click(), hidden: !shown('links-item') },
     { id: 'themes', label: 'Themes', onSelect: () => el('themes-item').click(), hidden: !el('themes-item') },
     { id: 'install', label: 'Add to Home Screen', onSelect: () => el('install-app').click(), hidden: !shown('install-app') },
     { id: 'update', label: 'Update Papaya', onSelect: () => showUpdate(), hidden: !updateStatus()?.available, dot: true },

@@ -1,0 +1,24 @@
+/* Settings > Linked Papayas: the devices sheet's look, plus the status badges. */
+.link-badge[data-tone='ok'] {
+  color: var(--color-state-ok, #4ade80);
+}
+.link-badge[data-tone='wait'] {
+  color: var(--color-text-lo, #9ca3af);
+}
+.link-badge[data-tone='err'] {
+  color: var(--color-state-err, #f87171);
+}
+.link-self code,
+.link-row code {
+  user-select: all;
+  word-break: break-all;
+}
+.link-detail {
+  flex-basis: 100%;
+}
+.link-actions {
+  display: flex;
+  gap: 0.5rem;
+  justify-content: flex-end;
+  margin-top: 0.5rem;
+}

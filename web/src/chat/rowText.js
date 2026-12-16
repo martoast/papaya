@@ -31,6 +31,19 @@ const tokens = (n) => `${Math.round(num(n) / 1000)}k`
 const firstLine = (text) => str(text).split('\n').find((line) => line.trim()) ?? ''
 
 /**
+ * How an agent that sent a message is named: an agent on a linked Papaya
+ * (another person's hub) as name@hub, so it is never taken for one of yours.
+ * @param {{name?: string, hub?: string}} sender
+ * @returns {string}
+ */
+export function senderName(sender) {
+  const name = str(sender?.name)
+  const hub = str(sender?.hub)
+  if (!name) return ''
+  return hub ? `${name}@${hub}` : name
+}
+
+/**
  * Names the kind of row: "You", "Assistant", "From Atlas" for a message from
  * another agent, and so on. Unknown types show their raw name.
  * @param {{type: string, payload?: object}} entry
@@ -38,7 +51,7 @@ const firstLine = (text) => str(text).split('\n').find((line) => line.trim()) ??
  */
 export function typeLabel(entry) {
   const sender = entry.payload?.sender
-  if (entry.type === 'user_message' && sender?.kind === 'agent') return `From ${str(sender.name) || 'an agent'}`
+  if (entry.type === 'user_message' && sender?.kind === 'agent') return `From ${senderName(sender) || 'an agent'}`
   if (entry.type === 'user_message' && sender?.kind === 'system') return 'Papaya'
   return LABELS[entry.type] ?? str(entry.type)
 }

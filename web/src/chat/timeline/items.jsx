@@ -11,7 +11,7 @@ import { Elapsed, Spinner, Toggle, WithBody } from './bits.jsx'
 import { TimelineCtx } from './context.js'
 import { errorWords } from './errorWords.js'
 import { RequestCard } from '../requests/RequestCard.jsx'
-import { interruptText } from '../rowText.js'
+import { interruptText, senderName } from '../rowText.js'
 import { useThreadValue } from './Timeline.jsx'
 import { agentName, agentWord } from './agentWords.js'
 
@@ -230,21 +230,24 @@ function AgentMail({ entry, sender }) {
   const [open, setOpen] = useState(false)
   const p = entry.payload ?? {}
   const to = ctx.store.selectThread(ctx.threadId)?.name || 'this thread'
+  // An agent on a linked Papaya has no thread here to open.
+  const remote = !!str(sender.hub)
+  const who = senderName(sender)
   const openSender = () => {
-    if (sender.threadId) document.dispatchEvent(new CustomEvent('papaya:open-thread', { detail: { threadId: sender.threadId } }))
+    if (sender.threadId && !remote) document.dispatchEvent(new CustomEvent('papaya:open-thread', { detail: { threadId: sender.threadId } }))
   }
   return (
     <div class="chat-mail">
       <Toggle open={open} onToggle={() => setOpen(!open)}>
         <span class="chat-mail-who">
-          {str(sender.name) || 'An agent'} → {to}
+          {who || 'An agent'} → {to}
         </span>
         {open ? null : <span class="chat-mail-first">: {words(p.text)}</span>}
       </Toggle>
       {open ? (
         <div class="chat-mail-body">
           <Markdown text={str(p.text)} breaks />
-          {sender.threadId ? (
+          {sender.threadId && !remote ? (
             <button type="button" class="chat-link" onClick={openSender}>
               Open {str(sender.name) || 'the sender'}'s thread
             </button>

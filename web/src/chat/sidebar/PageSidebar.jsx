@@ -120,6 +120,7 @@ export const PLACE_ICON = {
   machines: placeSvg(<><rect x="2" y="3" width="12" height="8" rx="1.5" /><path d="M6 13.5h4M8 11v2.5" /></>),
   accounts: placeSvg(<><circle cx="6" cy="8" r="2.5" /><path d="M8.5 8h6M12.5 8v2M14.5 8v1.5" /></>),
   team: placeSvg(<><circle cx="6" cy="5.5" r="2.2" /><path d="M2 13c.4-2.3 2-3.5 4-3.5s3.6 1.2 4 3.5" /><circle cx="11.2" cy="6" r="1.8" /><path d="M11 9.6c1.6.1 2.7 1.2 3 3" /></>),
+  links: placeSvg(<><path d="M7 9.5a2.8 2.8 0 0 0 4 0l2-2a2.8 2.8 0 0 0-4-4l-.7.7" /><path d="M9 6.5a2.8 2.8 0 0 0-4 0l-2 2a2.8 2.8 0 0 0 4 4l.7-.7" /></>),
   settings: placeSvg(<><circle cx="8" cy="8" r="2" /><path d="M8 1.8v1.6M8 12.6v1.6M2.6 4.9l1.4.8M12 10.3l1.4.8M2.6 11.1l1.4-.8M12 5.7l1.4-.8" /><circle cx="8" cy="8" r="4.4" /></>),
 }
 
