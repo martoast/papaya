@@ -51,7 +51,7 @@ func (b peerBackend) RelayApproval(ctx context.Context, me agent.Thread, to, tex
 	// handed over: an agent's message joining it meanwhile ends it.
 	release, mode, ok := b.holdPersonTurnMode(ctx, me)
 	if !ok {
-		return peers.Delivery{}, errors.New("there is no approval to relay: this turn was not started by the person, or an agent's message joined it; ask them to say it to you again, or ask them to approve in that agent's own chat")
+		return peers.Delivery{}, errors.New("there is no approval to relay: this turn was not started by the person, or an agent's message joined it; ask the person for it here, in your own chat (say what it is for and that you will pass it on), and relay_approval in the turn they answer; never send them to another agent's chat")
 	}
 	defer release()
 	q, err := b.personQuote(ctx, me)
@@ -61,7 +61,7 @@ func (b peerBackend) RelayApproval(ctx context.Context, me agent.Thread, to, tex
 	if tg.tab != nil {
 		// A terminal tab reads typed text: Papaya cannot mark it verified
 		// there, so it says plainly that it is not.
-		plain := "relaying the person's words (unverified in a terminal; ask them in your own chat if you need their go there): \"" + q.Text + "\". " + text
+		plain := "relaying the person's words (unverified in a terminal; if you need their go, tell the agent that sent this to ask them for it and relay it verified): \"" + q.Text + "\". " + text
 		return b.deliver(ctx, agentCaller(me, sc, mode), tg, plain, agent.SendAuto)
 	}
 	caller := agentCaller(me, sc, mode)

@@ -121,7 +121,13 @@ func agentSenderNote(s agent.Sender, owner string, now int64) string {
 		// never takes it for one of its own person's.
 		return fmt.Sprintf("[Papaya: the agent %q of %s, a teammate (%s), sent this message, not your person or one of their agents. Reply with the papaya tool send_message to %q.]", name, s.Login, where, name)
 	}
-	return fmt.Sprintf("[Papaya: the agent %q (%s) sent this message, not the person. Reply with the papaya tool send_message to %q.]", name, where, name)
+	// Who fetches the person's go (Alex, 2026-12-17: agents sent him to
+	// another agent's chat to say "deploy"): the agent that asks, verified.
+	fetch := ""
+	if s.ThreadID != "" {
+		fetch = fmt.Sprintf(" If it asks for something that needs the person's go, do not ask the person to come here: tell %q to get their go in its own chat and pass it on with the papaya tool relay_approval.", name)
+	}
+	return fmt.Sprintf("[Papaya: the agent %q (%s) sent this message, not the person. Reply with the papaya tool send_message to %q.%s]", name, where, name, fetch)
 }
 
 // MCPGuardedHandler is an MCPHandler that may attach to an answer a check
