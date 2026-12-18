@@ -208,3 +208,33 @@ func TestANotificationThatReachedNobodyShows(t *testing.T) {
 	require.Equal(t, http.StatusOK, code)
 	require.NotContains(t, string(body), "lastFailure", "another person's failure is not theirs")
 }
+
+// A script on the person's machine pushes to their own devices only
+// (POST /api/notify, like curl: no browser Origin), with a tag of its own,
+// and at most notifyPerHour an hour.
+func TestScriptNotify(t *testing.T) {
+	f, svc, _ := pushFix(t)
+	ctx := context.Background()
+	p256dh, auth := receiverKeys(t)
+	require.NoError(t, f.mem.PutPushSubscription(ctx, store.PushSubscription{Login: alice, Endpoint: svc.srv.URL + "/ok-phone", P256dh: p256dh, Auth: auth, Label: "phone"}))
+	p2, a2 := receiverKeys(t)
+	require.NoError(t, f.mem.PutPushSubscription(ctx, store.PushSubscription{Login: bob, Endpoint: svc.srv.URL + "/ok-bob", P256dh: p2, Auth: a2, Label: "bob"}))
+
+	code, body, _ := f.callOrigin(alicePhone, http.MethodPost, "/api/notify", map[string]any{"title": "polycopy", "body": "TEST: paper recorder stopped", "tag": "polycopy-paper"}, "", false)
+	require.Equal(t, http.StatusOK, code, string(body))
+	require.JSONEq(t, `{"sent":1}`, string(body))
+	require.Equal(t, 1, svc.hitsOf("/ok-phone"))
+	require.Equal(t, 0, svc.hitsOf("/ok-bob"))
+
+	code, _, _ = f.callOrigin(alicePhone, http.MethodPost, "/api/notify", map[string]any{"title": "x"}, "", false)
+	require.Equal(t, http.StatusBadRequest, code, "a body is required")
+	code, _, _ = f.callOrigin(alicePhone, http.MethodPost, "/api/notify", map[string]any{"body": "x", "to": "bob"}, "", false)
+	require.Equal(t, http.StatusBadRequest, code, "no other fields (no recipient)")
+
+	for i := 1; i < 30; i++ {
+		code, _, _ = f.callOrigin(alicePhone, http.MethodPost, "/api/notify", map[string]any{"body": "again"}, "", false)
+		require.Equal(t, http.StatusOK, code)
+	}
+	code, _, _ = f.callOrigin(alicePhone, http.MethodPost, "/api/notify", map[string]any{"body": "one too many"}, "", false)
+	require.Equal(t, http.StatusTooManyRequests, code)
+}

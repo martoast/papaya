@@ -67,6 +67,7 @@ type Options struct {
 
 // Server holds the handler dependencies.
 type Server struct {
+	notifyLimit notifyLimiter
 	hub         *hub.Hub
 	auth        *tsnode.Auth
 	status      Statuser
@@ -142,6 +143,7 @@ func (s *Server) Handler() http.Handler {
 	protected.HandleFunc("POST /api/say", s.say)
 	protected.HandleFunc("GET /api/say/screen", s.screen)
 	protected.HandleFunc("POST /api/status", s.agentStatus)
+	protected.HandleFunc("POST /api/notify", s.postNotify)
 	protected.HandleFunc("GET /api/hosts", s.listHosts)
 	protected.HandleFunc("GET /api/resumable", s.listResumable)
 	protected.HandleFunc("POST /api/sessions/resume", s.resumeSession)
