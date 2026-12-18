@@ -456,6 +456,20 @@ func tail(s string, n int) string {
 	return "…" + string(r[len(r)-n+1:])
 }
 
+// tailBlocks is tail cut at a paragraph boundary, so the markdown it shows
+// (a table, a list) never starts in the middle of a row (Alex, 2026-12-18:
+// Home showed "…ementary trader discovery |").
+func tailBlocks(s string, n int) string {
+	t := tail(s, n)
+	if !strings.HasPrefix(t, "…") {
+		return t
+	}
+	if i := strings.Index(t, "\n\n"); i >= 0 && strings.TrimSpace(t[i:]) != "" {
+		return "…\n\n" + strings.TrimSpace(t[i:])
+	}
+	return t
+}
+
 // lastAgentWords is the newest assistant message of a chat, whether it is
 // the newest message of all (nobody wrote after it), and when it was written.
 func (c *Chat) lastAgentWords(ctx context.Context, threadID string) (string, bool, int64) {

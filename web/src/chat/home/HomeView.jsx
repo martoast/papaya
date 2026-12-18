@@ -13,6 +13,7 @@
 // the card is the live request (index.js homeKit).
 
 import './home.css'
+import { Markdown } from '../markdown/Markdown.jsx'
 import { useEffect, useRef, useState } from 'preact/hooks'
 import { setHomeFront } from '../foreground.js'
 import { ACTIVITY_EVENT } from '../conductor/activity.js'
@@ -159,7 +160,7 @@ function RequestNeed({ item, kit, now, openThread, live }) {
       ) : (
         <>
           <p class="home-card-title">{item.title || 'An agent needs you'}</p>
-          {item.context ? <p class="home-card-text">{item.context}</p> : null}
+          {item.context ? <div class="home-card-text home-md"><Markdown text={item.context} /></div> : null}
           <div class="home-card-actions">
             {openThread ? (
               <button type="button" class="lg-pill-btn" onClick={() => openThread(item.chatId)}>
@@ -181,7 +182,7 @@ function AskedNeed({ item, now, openThread }) {
         <ChatLink id={item.chatId} name={item.chatName} openThread={openThread} />
         <span class="home-age">{homeAge(item.at, now)}</span>
       </div>
-      <p class="home-card-text">{item.context}</p>
+      <div class="home-card-text home-md"><Markdown text={item.context || ''} /></div>
       {openThread ? (
         <div class="home-card-actions">
           <button type="button" class="lg-pill-btn" onClick={() => openThread(item.chatId)}>
@@ -313,7 +314,7 @@ export function HomeView({ kit = null, openThread = null, shown = true, variant 
         <p class="home-facts">{factsLine({ ...home, needs: allNeeds })}</p>
         {home.brief ? (
           <div class="home-brief">
-            <p class="home-brief-text">{home.brief.text}</p>
+            <div class="home-brief-text home-md"><Markdown text={home.brief.text} /></div>
             <p class="home-brief-by">
               The Conductor, {homeAge(home.brief.at, now) === 'just now' ? 'just now' : `${homeAge(home.brief.at, now)} ago`}
             </p>

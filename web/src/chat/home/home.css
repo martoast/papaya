@@ -341,3 +341,13 @@
 .home[data-variant='phone'] .home-done-detail {
   margin-left: 0;
 }
+
+/* Agents' words render as markdown (tables, lists, bold), like in the chat. */
+.home-md {
+  white-space: normal;
+  overflow-x: auto;
+}
+.home-md .chat-md > .chat-block > :first-child { margin-top: 0; }
+.home-md .chat-md > .chat-block:last-child > :last-child { margin-bottom: 0; }
+.home-md p { margin: 0 0 8px; }
+.home-md blockquote { margin: 6px 0; padding-left: 10px; border-left: 3px solid var(--color-border, rgba(255,255,255,.25)); }

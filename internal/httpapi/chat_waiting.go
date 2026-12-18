@@ -215,7 +215,7 @@ func (s *Server) waitingFor(ctx context.Context, login string) ([]WaitingItem, e
 			text, last, at := c.lastAgentWords(ctx, t.ID)
 			if last && endingKind(text, t.Background.Count()) == sigQuestion {
 				out = append(out, WaitingItem{ID: "asked:" + t.ID, Kind: "asked", ChatID: t.ID, ChatName: name,
-					Title: name + " asked you something in its reply", Context: tail(text, 700), At: at, Options: []waitingOption{}})
+					Title: name + " asked you something in its reply", Context: tailBlocks(text, 900), At: at, Options: []waitingOption{}})
 			}
 		}
 	}
