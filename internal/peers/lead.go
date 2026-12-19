@@ -37,13 +37,13 @@ func leadTools() []any {
 	}
 	return []any{
 		map[string]any{"name": "set_project_brief", "_meta": always,
-			"description": "Write your project's brief: what it is for, its scope, constraints and what done looks like, as you established it with the person. It replaces the brief; every chat in the project reads it at its next turn. Markdown, at most 8000 characters.",
+			"description": "Only for a project's LEAD chat (whoami shows project lead). Write your project's brief: what it is for, its scope, constraints and what done looks like, as you established it with the person. It replaces the brief; every chat in the project reads it at its next turn. Markdown, at most 8000 characters.",
 			"inputSchema": obj(map[string]any{"brief": str("The whole brief.")}, "brief")},
 		map[string]any{"name": "add_to_project", "_meta": always,
-			"description": "Bring one of the person's chats that is in no project into your project (it reads the brief at its next turn).",
+			"description": "Only for a project's LEAD chat. Bring one of the person's chats that is in no project into your project (it reads the brief at its next turn).",
 			"inputSchema": obj(map[string]any{"name": str("The chat's exact name.")}, "name")},
 		map[string]any{"name": "remove_from_project", "_meta": always,
-			"description": "Take one of your project's chats out of it.",
+			"description": "Only for a project's LEAD chat. Take one of your project's chats out of it.",
 			"inputSchema": obj(map[string]any{"name": str("The chat's exact name.")}, "name")},
 	}
 }

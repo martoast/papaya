@@ -89,3 +89,50 @@ func TestProjectLead(t *testing.T) {
 	_, isErr = f.mcp(w, "set_project_brief", map[string]any{"brief": "x"})
 	require.True(t, isErr)
 }
+
+// The person swaps a project's lead: the old one taken back, a worker
+// promoted; never two leads, and never by an agent.
+func TestProjectLeadSwap(t *testing.T) {
+	f := newChatFix(t, fixOpts{script: echoAgent(), anyDevice: true, extra: func(o *httpapi.ChatOptions) { o.WatchEvery = -1 }})
+	ctx := context.Background()
+	_, body, _ := f.call(rootPhone, http.MethodPost, "/api/projects", map[string]any{"name": "Boxly"}, "")
+	var p agent.Project
+	require.NoError(t, json.Unmarshal(body, &p))
+	code, body, _ := f.call(rootPhone, http.MethodPost, "/api/threads", map[string]any{"machine": "box", "agent": agent.KindClaude, "cwd": "/w", "name": "old", "projectId": p.ID, "projectLead": true}, "")
+	require.Equal(t, http.StatusCreated, code, string(body))
+	var old agent.Thread
+	require.NoError(t, json.Unmarshal(body, &old))
+	worker := f.createThread(rootPhone, "", map[string]string{"machine": "box", "name": "worker", "projectId": p.ID})
+	w := f.dial(rootPhone, dialOpts{})
+	yes, no := true, false
+	ack := w.do(map[string]any{"type": agent.CmdThreadSet, "threadId": worker.ID, "projectLead": yes})
+	require.False(t, ack.OK, "two leads")
+	// An agent cannot do it, not even the lead.
+	lead, _ := f.mem.GetThread(ctx, old.ID)
+	text, isErr := f.mcp(lead, "set_goal", map[string]any{"name": "worker", "goal": "ok"})
+	require.False(t, isErr, text)
+	// The old lead had a turn as the lead.
+	ack = w.do(map[string]any{"type": agent.CmdMessageSend, "threadId": old.ID, "text": "lead turn"})
+	require.Truef(t, ack.OK, "%s", ack.raw)
+	require.True(t, f.hubWrote(old.ID, "you are the LEAD"))
+	require.Eventually(t, func() bool { th, _ := f.mem.GetThread(ctx, old.ID); return th.ActiveRunID == "" }, 5*time.Second, 10*time.Millisecond)
+	ack = w.do(map[string]any{"type": agent.CmdThreadSet, "threadId": old.ID, "projectLead": no})
+	require.Truef(t, ack.OK, "%s", ack.raw)
+	ack = w.do(map[string]any{"type": agent.CmdThreadSet, "threadId": worker.ID, "projectLead": yes})
+	require.Truef(t, ack.OK, "%s", ack.raw)
+	require.Eventually(t, func() bool {
+		a, _ := f.mem.GetThread(ctx, old.ID)
+		b, _ := f.mem.GetThread(ctx, worker.ID)
+		return !a.ProjectLead && b.ProjectLead
+	}, 5*time.Second, 10*time.Millisecond)
+	nw, _ := f.mem.GetThread(ctx, worker.ID)
+	text, isErr = f.mcp(nw, "set_project_brief", map[string]any{"brief": "new lead brief"})
+	require.False(t, isErr, text)
+	od, _ := f.mem.GetThread(ctx, old.ID)
+	_, isErr = f.mcp(od, "set_project_brief", map[string]any{"brief": "x"})
+	require.True(t, isErr, "the old lead no longer writes it")
+	// The old one is told at its next turn.
+	ack = w.do(map[string]any{"type": agent.CmdMessageSend, "threadId": old.ID, "text": "hi"})
+	require.Truef(t, ack.OK, "%s", ack.raw)
+	require.True(t, f.hubWrote(old.ID, "no longer this project's lead"))
+}

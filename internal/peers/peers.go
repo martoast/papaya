@@ -218,7 +218,7 @@ func (s *Server) call(ctx context.Context, me agent.Thread, name string, raw jso
 		}
 		return s.relayApproval(ctx, me, a.To, a.Text, 0)
 	}
-	if me.ProjectLead && !me.Conductor {
+	if !me.Conductor {
 		switch name {
 		case "set_goal":
 			return s.conductorCall(ctx, me, name, raw)
@@ -242,6 +242,9 @@ func (s *Server) call(ctx context.Context, me agent.Thread, name string, raw jso
 			ProjectName(ctx context.Context, me agent.Thread) string
 		}); ok && me.ProjectID != "" {
 			out["project"] = pn.ProjectName(ctx, me)
+			if me.ProjectLead {
+				out["projectLead"] = true
+			}
 		}
 		return jsonText(out)
 	case "list_agents":
@@ -431,7 +434,10 @@ const instructions = "Papaya's own tools. Other coding agents run in Papaya chat
 // toolsFor is the tools thread me is offered: everyone's, and the
 // Conductor's own for a conductor thread.
 func toolsFor(me agent.Thread) []any {
-	if me.ProjectLead && !me.Conductor {
+	if !me.Conductor {
+		// The lead's tools are offered to every chat (a chat can be made a
+		// project's lead mid-session, and the tool list is read once); the
+		// hub refuses them to a chat that does not lead a project.
 		out := toolList()
 		for _, t := range conductorTools() {
 			if m, ok := t.(map[string]any); ok && m["name"] == "set_goal" {

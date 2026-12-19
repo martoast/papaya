@@ -90,6 +90,9 @@ type ClientCommand struct {
 	Pinned   *bool   `json:"pinned,omitempty"`
 	// ProjectID moves the chat into a project ("" takes it out of one).
 	ProjectID *string `json:"projectId,omitempty"`
+	// ProjectLead makes the chat its project's lead (true) or one of its
+	// ordinary chats (false); the person's alone. One lead per project.
+	ProjectLead *bool `json:"projectLead,omitempty"`
 	// Goal changes the chat's goal (thread.set): a new text starts a new
 	// goal; State alone pauses, resumes or marks it met; Clear removes it.
 	Goal *GoalEdit `json:"goal,omitempty"`
@@ -249,7 +252,7 @@ func (c ClientCommand) Validate() error {
 		if err := needThread(); err != nil {
 			return err
 		}
-		if c.Model == nil && c.Effort == nil && c.PermMode == nil && c.Title == nil && c.Name == nil && c.Pinned == nil && c.ProjectID == nil &&
+		if c.Model == nil && c.Effort == nil && c.PermMode == nil && c.Title == nil && c.Name == nil && c.Pinned == nil && c.ProjectID == nil && c.ProjectLead == nil &&
 			c.Agent == nil && c.Account == nil && c.Goal == nil {
 			return invalid("thread.set changes nothing")
 		}

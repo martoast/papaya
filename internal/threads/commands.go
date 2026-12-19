@@ -922,13 +922,33 @@ func (a *actor) decideSet(c cmdMsg, b *batch) agent.Ack {
 		// A lead that leaves its project is an ordinary chat from then on.
 		b.t.ProjectLead = false
 	}
+	if cmd.ProjectLead != nil && *cmd.ProjectLead != b.t.ProjectLead {
+		// Promoting or demoting a project's lead is the person's own call
+		// (Alex: switch a lead he no longer wants for one of the others).
+		if c.caller.Login != b.t.Owner || c.caller.AgentOf != "" {
+			return nack(cmd, CodeForbidden, "only the person makes a chat a project's lead or takes it back")
+		}
+		if *cmd.ProjectLead {
+			if b.t.ProjectID == "" {
+				return nack(cmd, CodeInvalid, "put the chat in a project first")
+			}
+			other, err := a.projectLeadOf(b.t.Owner, b.t.ProjectID)
+			if err != nil {
+				return nack(cmd, CodeBusy, "could not read the project's chats: "+err.Error())
+			}
+			if other != "" {
+				return nack(cmd, CodeConflict, "the project already has a lead; take that one back first")
+			}
+		}
+		b.t.ProjectLead = *cmd.ProjectLead
+	}
 	if cmd.Goal != nil {
 		// Only the chat's owner, or their own Conductor, sets its goal
 		// (Sol, goals-9aad0e9 finding 1): not an admin for a teammate, not
 		// any other agent.
 		watcher := c.caller.AgentOf == agent.WatcherSender
 		others := cmd.Model != nil || cmd.Effort != nil || cmd.PermMode != nil || cmd.Title != nil || cmd.Name != nil ||
-			cmd.Pinned != nil || cmd.ProjectID != nil || cmd.Agent != nil || cmd.Account != nil
+			cmd.Pinned != nil || cmd.ProjectID != nil || cmd.ProjectLead != nil || cmd.Agent != nil || cmd.Account != nil
 		if cmd.Goal.BudgetNoticed != watcher || (watcher && others) {
 			// The budget mark is the watcher's alone, and the watcher sets
 			// nothing else (Sol, goals-d047e21 1).
@@ -1279,4 +1299,19 @@ func (a *actor) nameTaken(owner, project, name string) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// projectLeadOf is the live lead chat of owner's project, other than this
+// one ("" for none).
+func (a *actor) projectLeadOf(owner, project string) (string, error) {
+	ts, err := a.store().ListThreads(a.ctx, store.ThreadFilter{Owners: []string{owner}, IncludeSettled: true})
+	if err != nil {
+		return "", err
+	}
+	for _, t := range ts {
+		if t.ID != a.id && t.ArchivedAt == 0 && t.ProjectLead && t.ProjectID == project {
+			return t.ID, nil
+		}
+	}
+	return "", nil
 }
