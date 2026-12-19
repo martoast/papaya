@@ -468,7 +468,7 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
       row.settled ? { id: 'unsettle', label: 'Unsettle', run: () => act.unsettle(row) } : { id: 'settle', label: 'Settle', run: () => act.settle(row) },
       { id: 'rename', label: 'Rename', run: () => setRenaming(row.id) },
       { id: 'unread', label: 'Mark unread', run: () => act.markUnread(row) },
-      ...(ps.moveChat && (ps.projects.length || row.projectId) ? [{ id: 'move', label: 'Move to project…', run: () => ps.moveChat(row) }] : []),
+      ...(ps.moveChat ? [{ id: 'move', label: 'Move to project…', run: () => ps.moveChat(row) }] : []),
       ...(act.del ? [{ id: 'delete', label: 'Delete', danger: true, run: () => act.del(row) }] : []),
     ]
     setOpenRow(null)

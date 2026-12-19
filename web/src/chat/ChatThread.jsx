@@ -17,6 +17,8 @@ import { isConductor } from './conductor/conductor.js'
 import { ActivityView } from './conductor/ActivityView.jsx'
 import { GoalBar } from './goal/GoalBar.jsx'
 import { goalMenuLabel, goalOf } from './goal/goal.js'
+import { MoveToProject, useProjects } from './projects/ProjectsUI.jsx'
+import { projectsStore } from './projects/projects.js'
 
 const selectThread = (store, threadId) => store.selectThread(threadId)
 
@@ -142,10 +144,27 @@ export function ChatThread({
   const goal = goalOf(thread)
   const canGoal = Boolean(socket && thread && !isConductor(thread))
   const goalMenu = canGoal ? [{ id: 'goal', label: goalMenuLabel(goal), onSelect: () => setGoalEditing(true) }] : []
-  const headerMenu = [...goalMenu, ...(Array.isArray(menu) ? menu : [])]
+  // Its project, from the same header menu (Alex: on the phone the chat's
+  // menu is where he looks for it).
+  const projects = useProjects()
+  const [moving, setMoving] = useState(false)
+  useEffect(() => setMoving(false), [threadId])
+  const projectMenu = canGoal ? [{ id: 'project', label: thread?.projectId ? 'Move to another project…' : 'Move to project…', onSelect: () => setMoving(true) }] : []
+  const headerMenu = [...goalMenu, ...projectMenu, ...(Array.isArray(menu) ? menu : [])]
+  const moveSheet =
+    moving && thread ? (
+      <MoveToProject
+        row={{ id: thread.id, title: thread.name || thread.title || 'this chat', projectId: thread.projectId || '' }}
+        projects={projects}
+        onMove={(projectId) => socket.send({ type: 'thread.set', threadId: thread.id, projectId })}
+        onCreate={(p) => projectsStore().save(p)}
+        onClose={() => setMoving(false)}
+      />
+    ) : null
 
   return (
     <section class="chat" data-thread-id={threadId} ref={root} data-stale={stale ? 'true' : undefined}>
+      {moveSheet}
       <div class="chat-sr" aria-live="polite" ref={regionA} />
       <div class="chat-sr" aria-live="polite" ref={regionB} />
       <ChatHeader

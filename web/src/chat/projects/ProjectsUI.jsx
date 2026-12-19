@@ -163,9 +163,28 @@ export function ProjectEditor({ project, projects, onSave, onDelete = null, onCl
  * The sheet that moves a chat to a project, or out of any.
  * @param {{row: object, projects: object[], onMove: (projectId: string) => Promise<any>, onClose: () => void}} p
  */
-export function MoveToProject({ row, projects, onMove, onClose }) {
+export function MoveToProject({ row, projects, onMove, onClose, onCreate = null }) {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState('')
+  const [naming, setNaming] = useState(!projects.length && Boolean(onCreate))
+  const [name, setName] = useState('')
+  // A new project made right here, and the chat moved into it (Alex: on the
+  // phone, with no project yet, there was no way to start one from a chat).
+  const create = async (e) => {
+    e?.preventDefault?.()
+    const n = name.trim()
+    if (!n || busy) return
+    setBusy('new')
+    setError('')
+    try {
+      const p = await onCreate({ name: n, brief: '' })
+      await onMove(p.id)
+      onClose()
+    } catch (err) {
+      setError(String(err?.words || err?.message || 'That did not work.'))
+      setBusy('')
+    }
+  }
   const pick = async (id) => {
     if (id === (row.projectId || '')) return onClose()
     setBusy(id || 'none')
@@ -194,6 +213,32 @@ export function MoveToProject({ row, projects, onMove, onClose }) {
             </li>
           )
         })}
+        {onCreate ? (
+          <li key="new">
+            {naming ? (
+              <form class="project-move-new" onSubmit={create}>
+                <input
+                  type="text"
+                  class="project-input"
+                  aria-label="New project name"
+                  placeholder="New project name"
+                  maxLength={60}
+                  value={name}
+                  autoFocus
+                  onInput={(e) => setName(e.currentTarget.value)}
+                />
+                <button type="submit" class="lg-pill-btn" disabled={!name.trim() || !!busy}>
+                  {busy === 'new' ? 'Creating…' : 'Create and move'}
+                </button>
+              </form>
+            ) : (
+              <button type="button" class="project-move" disabled={!!busy} onClick={() => setNaming(true)}>
+                <span class="project-move-none" aria-hidden="true">+</span>
+                <span>New project…</span>
+              </button>
+            )}
+          </li>
+        ) : null}
       </ul>
       {error ? (
         <p class="project-error" role="alert">
@@ -217,7 +262,7 @@ export function useProjectSheets(actions, store = projectsStore()) {
     open?.kind === 'edit' ? (
       <ProjectEditor project={open.project} projects={projects} onSave={(p) => store.save(p)} onDelete={(p) => store.remove(p.id)} onClose={close} />
     ) : open?.kind === 'move' ? (
-      <MoveToProject row={open.row} projects={projects} onMove={(id) => actions.moveToProject?.(open.row.id, id)} onClose={close} />
+      <MoveToProject row={open.row} projects={projects} onMove={(id) => actions.moveToProject?.(open.row.id, id)} onCreate={(p) => store.save(p)} onClose={close} />
     ) : null
   return {
     projects,

@@ -198,3 +198,14 @@
   font: inherit;
   font-size: 13px;
 }
+
+.project-move-new {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 6px 0;
+}
+.project-move-new .project-input {
+  flex: 1;
+  min-width: 0;
+}

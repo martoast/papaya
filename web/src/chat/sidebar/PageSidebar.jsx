@@ -239,7 +239,7 @@ function chatActions(row, act) {
       { id: 'rename', label: 'Rename', onSelect: () => {} },
       settle,
       { id: 'unread', label: 'Mark unread', onSelect: () => act.markUnread(row) },
-      ...(act.move && (act.hasProjects?.() || row.projectId) ? [{ id: 'move', label: 'Move to project…', onSelect: () => act.move(row) }] : []),
+      ...(act.move ? [{ id: 'move', label: 'Move to project…', onSelect: () => act.move(row) }] : []),
       ...(del ? [del] : []),
     ],
     swipe: del ? [settle, del] : [settle],

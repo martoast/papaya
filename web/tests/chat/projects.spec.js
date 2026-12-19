@@ -76,3 +76,27 @@ test('projects group chats; a new project, a chat moved into it, + starts a chat
   await expect(group(page, 'Research')).toBeVisible()
   await expect(group(page, 'Research').locator('.nav-card')).toHaveCount(0)
 })
+
+test('with no project yet, a chat moves into a new one from its own menu (Alex: the phone had no way)', async ({ page }) => {
+  await page.goto('/healthz')
+  await page.evaluate(() => localStorage.clear())
+  const projects = await projectsHub(page, [])
+  const hub = await liveHub(page, {
+    threads: [{ ...threadOf({ id: 't_b', name: 'Bravo', machine: 'node:a' }), machineName: 'hub', updatedAt: T0 - 60_000 }],
+  })
+  await page.goto('/')
+  // The row's menu offers it even with no project.
+  await row(page, 'Bravo').click({ button: 'right' })
+  await expect(page.getByRole('menuitem', { name: 'Move to project…' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  // And the open chat's own menu, by its goal.
+  await row(page, 'Bravo').click()
+  await page.locator('.chat-host[data-chat-tab-id="chat:t_b"]').getByRole('button', { name: 'More options' }).click()
+  await page.getByRole('menuitem', { name: 'Move to project…' }).click()
+  const sheet = page.getByRole('dialog', { name: /Move “Bravo”/ })
+  await sheet.getByRole('textbox', { name: 'New project name' }).fill('Boxly')
+  await sheet.getByRole('button', { name: 'Create and move' }).click()
+  await expect.poll(() => projects.posts).toEqual([{ name: 'Boxly', brief: '' }])
+  await expect.poll(() => hub.commands.filter((c) => c.type === 'thread.set').map((c) => [c.threadId, c.projectId])).toEqual([['t_b', 'p1']])
+  await expect(sheet).toHaveCount(0)
+})
