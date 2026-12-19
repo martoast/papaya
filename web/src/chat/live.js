@@ -573,6 +573,9 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
   // the chat's terminal, and the page's terminals.
   const actions = {
     rename: (id, name) => socket.send({ type: 'thread.set', threadId: id, name }).catch(refused('rename it')),
+    // Projects (projects/): a chat into a project ('' takes it out), and a new chat in one.
+    moveToProject: (id, projectId) => socket.send({ type: 'thread.set', threadId: id, projectId }).catch(refused('move it')),
+    newChat: (projectId = '') => newThread({ projectId }),
     settle: (id) => socket.send({ type: 'thread.settle', threadId: id }).catch(refused('settle it')),
     unsettle: (id) => socket.send({ type: 'thread.unsettle', threadId: id }).catch(refused('unsettle it')),
     markUnread: (id) => {
@@ -857,25 +860,25 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
    * once; otherwise the machines (and agents) in a sheet over the page.
    * Resolves with the thread, or null.
    */
-  async function newThread() {
+  async function newThread({ projectId = '' } = {}) {
     homeHold = false
     const [hosts, accounts] = await Promise.all([fetchHosts().catch(() => null), fetchAccounts(), shellReady()])
     const choices = machineChoices(page.store.selectShell().machines ?? [], hosts, lastMachine(storage))
     const usable = choices.filter((c) => !c.reason)
     if (usable.length === 1 && agentChoices(accounts).length === 1) {
       try {
-        const { thread, body } = await startOn(usable[0].name, { storage })
+        const { thread, body } = await startOn(usable[0].name, { storage, projectId })
         openThread(thread, { machineName: body.machine })
         return thread
       } catch (err) {
-        return sheet({ words: err?.words || 'The chat could not be started.', machine: usable[0].name, notReady: err?.code === 'machine_not_ready' })
+        return sheet({ words: err?.words || 'The chat could not be started.', machine: usable[0].name, notReady: err?.code === 'machine_not_ready' }, projectId)
       }
     }
-    return sheet(null)
+    return sheet(null, projectId)
   }
 
   /** The machine list in a sheet (a bottom sheet with a grabber on a phone). */
-  function sheet(refusal) {
+  function sheet(refusal, projectId = '') {
     return new Promise((resolve) => {
       const root = document.createElement('div')
       root.className = 'chat-new-overlay'
@@ -922,6 +925,7 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
           socket,
           storage,
           refusal,
+          projectId,
           openSetupTerminal: openSetupTerminal
             ? (host) => {
                 finish(null)

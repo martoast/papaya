@@ -1,0 +1,212 @@
+// Projects (Alex, 2026-12-19; as T3 Code's sidebar): chats grouped under a
+// project, each project a name and a brief (the shared scope its agents
+// get). Pure logic and the hub's API, unit-tested in Node.
+//
+// GET    /api/projects            -> [{id, name, brief, rev, createdAt, updatedAt}], sorted by name
+// POST   /api/projects {name, brief}         -> 201 project; 409 name taken; 400 bad input
+// PATCH  /api/projects/{id} {name?, brief?}  -> 200 project
+// DELETE /api/projects/{id}                  -> 204 (its chats leave the project)
+// A chat's project is thread.projectId; it moves with thread.set {projectId}.
+// A change is announced on /api/events as {type: 'projects'}; themes.js
+// passes it on to this page as PROJECTS_EVENT.
+
+/** The window event a possible change of the list raises. */
+export const PROJECTS_EVENT = 'papaya:projects'
+
+export const MAX_NAME = 60
+export const MAX_BRIEF = 8000
+
+const str = (v) => (typeof v === 'string' ? v : '')
+const num = (v) => (Number.isFinite(v) ? v : 0)
+
+/** By name, case-insensitively, then by id. */
+export const byName = (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+
+/** Projects kept well-formed (an id and a name), each once, sorted by name. */
+export function cleanProjects(list) {
+  if (!Array.isArray(list)) return []
+  const seen = new Set()
+  const out = []
+  for (const p of list) {
+    if (!p || typeof p.id !== 'string' || !p.id || seen.has(p.id) || !str(p.name).trim()) continue
+    seen.add(p.id)
+    out.push({ id: p.id, name: str(p.name).trim(), brief: str(p.brief), rev: num(p.rev), createdAt: num(p.createdAt), updatedAt: num(p.updatedAt) })
+  }
+  return out.sort(byName)
+}
+
+/** What is wrong with a project as typed, in words; '' when it can be saved. */
+export function projectProblem({ name = '', brief = '' } = {}, others = [], id = '') {
+  const n = String(name).trim()
+  if (!n) return 'Give the project a name.'
+  if (n.length > MAX_NAME) return `The name can be at most ${MAX_NAME} characters.`
+  if (String(brief).length > MAX_BRIEF) return `The brief can be at most ${MAX_BRIEF} characters.`
+  if (others.some((p) => p.id !== id && p.name.toLowerCase() === n.toLowerCase())) return `There is already a project called “${n}”.`
+  return ''
+}
+
+/** The name of project id, or '' when there is none (or it is not known here). */
+export function projectName(projects, id) {
+  if (!id) return ''
+  return projects.find((p) => p.id === id)?.name ?? ''
+}
+
+const newest = (a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || (a.id < b.id ? -1 : 1)
+
+/**
+ * The sidebar's list with projects (navModel.js buildNav's result): every
+ * chat of a known project (in the list or the Working shelf; settled ones
+ * stay in Settled) under its project, newest first; the others where they
+ * were. Every project shows, empty ones too (their + starts a chat in them),
+ * except while searching, when only projects with a match do.
+ * @returns {{groups: {project: object, rows: object[]}[], rows: object[], working: object[]}}
+ */
+export function groupNav(nav, projects, { query = '' } = {}) {
+  const known = new Map(projects.map((p) => [p.id, []]))
+  const keep = (list) =>
+    list.filter((r) => {
+      const g = r.projectId ? known.get(r.projectId) : null
+      if (!g) return true
+      g.push(r)
+      return false
+    })
+  const rows = keep(nav.rows ?? [])
+  const working = keep(nav.working ?? [])
+  const searching = query.trim() !== ''
+  const groups = projects.map((p) => ({ project: p, rows: known.get(p.id).sort(newest) })).filter((g) => !searching || g.rows.length)
+  return { groups, rows, working }
+}
+
+/** The localStorage key that remembers whether a project's group is folded. */
+export const foldKey = (id) => `papaya.project.folded.${id}`
+
+/** Whether project id's group is folded, in this browser. */
+export function isFolded(id, storage = globalThis.localStorage) {
+  try {
+    return storage?.getItem(foldKey(id)) === '1'
+  } catch {
+    return false
+  }
+}
+
+/** Remembers whether project id's group is folded. */
+export function setFolded(id, folded, storage = globalThis.localStorage) {
+  try {
+    if (folded) storage?.setItem(foldKey(id), '1')
+    else storage?.removeItem(foldKey(id))
+  } catch {
+    // kept for this page only
+  }
+}
+
+async function call(fetchImpl, method, path, body) {
+  let res
+  try {
+    res = await fetchImpl(path, {
+      method,
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    })
+  } catch {
+    throw { status: 0, words: 'Papaya could not be reached.' }
+  }
+  let data = null
+  if (res.status !== 204) {
+    try {
+      data = await res.json()
+    } catch {
+      data = null
+    }
+  }
+  if (!res.ok) {
+    const said = typeof data?.error === 'string' && data.error ? data.error : ''
+    const words = said || (res.status === 409 ? 'There is already a project with that name.' : res.status === 404 ? 'That project is gone.' : `Refused (${res.status}).`)
+    throw { status: res.status, words }
+  }
+  return data
+}
+
+/** The caller's projects; none when the hub has no projects (an older hub answers 404). */
+export async function listProjects(fetchImpl = globalThis.fetch) {
+  try {
+    return cleanProjects(await call(fetchImpl, 'GET', '/api/projects'))
+  } catch (err) {
+    if (err?.status === 404) return []
+    throw err
+  }
+}
+
+/** Creates a project, or changes one (with id). Resolves with it; rejects with {status, words}. */
+export async function saveProject({ id = '', name, brief = '' }, fetchImpl = globalThis.fetch) {
+  const body = { name: String(name).trim(), brief: String(brief) }
+  const p = id ? await call(fetchImpl, 'PATCH', `/api/projects/${encodeURIComponent(id)}`, body) : await call(fetchImpl, 'POST', '/api/projects', body)
+  return cleanProjects([p])[0] ?? null
+}
+
+/** Deletes a project; its chats stay, outside any project. */
+export async function deleteProject(id, fetchImpl = globalThis.fetch) {
+  await call(fetchImpl, 'DELETE', `/api/projects/${encodeURIComponent(id)}`)
+}
+
+/**
+ * The page's list of projects: loaded on first use, again on PROJECTS_EVENT,
+ * when the page comes back into view, and after a change made here.
+ */
+export function createProjects({ fetchImpl = (...a) => globalThis.fetch(...a), win = globalThis.window } = {}) {
+  let list = []
+  let loaded = false
+  let loading = null
+  const subs = new Set()
+  const tell = () => {
+    for (const fn of [...subs]) fn(list)
+  }
+  const reload = () => {
+    loading ??= listProjects(fetchImpl)
+      .then((l) => {
+        list = l
+        loaded = true
+        tell()
+      })
+      .catch(() => {})
+      .finally(() => {
+        loading = null
+      })
+    return loading
+  }
+  let listening = false
+  const listen = () => {
+    if (listening || !win?.addEventListener) return
+    listening = true
+    win.addEventListener(PROJECTS_EVENT, reload)
+    win.addEventListener('focus', reload)
+    win.addEventListener('online', reload)
+  }
+  return {
+    list: () => list,
+    loaded: () => loaded,
+    reload,
+    subscribe(fn) {
+      subs.add(fn)
+      listen()
+      if (!loaded) reload()
+      return () => subs.delete(fn)
+    },
+    async save(p) {
+      const saved = await saveProject(p, fetchImpl)
+      await reload()
+      return saved
+    },
+    async remove(id) {
+      await deleteProject(id, fetchImpl)
+      await reload()
+    },
+  }
+}
+
+let shared = null
+/** The page's one list of projects. */
+export function projectsStore() {
+  shared ??= createProjects()
+  return shared
+}

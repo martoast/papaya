@@ -16,6 +16,7 @@ import { connectionState } from './connectionState.js'
 import { useDelayed } from '../timeline/bits.jsx'
 import { PresenceIcon } from '../conductor/CallBar.jsx'
 import { isConductor } from '../conductor/conductor.js'
+import { ProjectChip } from '../projects/ProjectsUI.jsx'
 
 const selectThread = (store, threadId) => store.selectThread(threadId)
 const selectLoaded = (store, id) => store.selectThreadState(id) !== null
@@ -267,6 +268,7 @@ export function ChatHeader({
               </span>
             </span>
           ) : null}
+          <ProjectChip projectId={thread?.projectId || ''} />
           <EditableTitle thread={thread} threadId={threadId} socket={socket} />
         </div>
 

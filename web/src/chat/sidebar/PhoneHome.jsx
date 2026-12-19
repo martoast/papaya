@@ -28,6 +28,8 @@ import { setHomeFront } from '../foreground.js'
 import { openThemeSheetLazy } from '../lazyFallback.jsx'
 import { PLACE_ICON, withConductorDot } from './PageSidebar.jsx'
 import { phoneBar, settingsItems } from './appNav.js'
+import { ProjectGroup, useProjectSheets } from '../projects/ProjectsUI.jsx'
+import { groupNav } from '../projects/projects.js'
 
 const LONG_PRESS_MS = 500
 
@@ -417,6 +419,8 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
     terminal: actions.terminal ? (row) => actions.terminal(row.id) : null,
     prefetch: (row) => actions.prefetch?.(row.id),
   }
+  // Projects (projects/): the chats of each under its heading.
+  const ps = useProjectSheets(actions)
   const now = Date.now()
   const deleting = (t) => !!actions.isDeleting?.(t.id)
   const model = (q) =>
@@ -439,8 +443,9 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
   const shown = query ? model(query) : nav
   // The Conductor's chat is a row like any other; its call lives in the
   // dock (Alex: a card on top of the list "looks bad").
-  const regularRows = shown.rows
-  const workingRows = shown.working
+  const grouped = groupNav(shown, ps.projects, { query })
+  const regularRows = grouped.rows
+  const workingRows = grouped.working
   const terms = terminals()
   // Machines, Accounts and Team are places of their own (the Menu); Settings holds the rest.
   const settings = places ? settingsItems(menu()) : menu().filter((m) => !m.hidden)
@@ -463,6 +468,7 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
       row.settled ? { id: 'unsettle', label: 'Unsettle', run: () => act.unsettle(row) } : { id: 'settle', label: 'Settle', run: () => act.settle(row) },
       { id: 'rename', label: 'Rename', run: () => setRenaming(row.id) },
       { id: 'unread', label: 'Mark unread', run: () => act.markUnread(row) },
+      ...(ps.moveChat && (ps.projects.length || row.projectId) ? [{ id: 'move', label: 'Move to project…', run: () => ps.moveChat(row) }] : []),
       ...(act.del ? [{ id: 'delete', label: 'Delete', danger: true, run: () => act.del(row) }] : []),
     ]
     setOpenRow(null)
@@ -564,6 +570,19 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
             <p class="ph-empty-sub">{query ? `No chats matching “${query}”.` : 'Start one with the compose button.'}</p>
           </div>
         ) : null}
+        {!query && !loading ? (
+          <button type="button" class="nav-new-project ph-new-project" onClick={ps.newProject}>
+            <span aria-hidden="true">+</span>
+            <span>New project</span>
+          </button>
+        ) : null}
+        {grouped.groups.map((g) => (
+          <ProjectGroup key={g.project.id} phone project={g.project} count={g.rows.length} onNew={() => actions.newChat?.(g.project.id)} onEdit={() => ps.editProject(g.project)} onDelete={() => ps.deleteProject(g.project, say)}>
+            {g.rows.map((r) => (
+              <PhoneRow {...rowProps(r)} />
+            ))}
+          </ProjectGroup>
+        ))}
         <ul class="ph-list">
           {regularRows.map((r) => (
             <PhoneRow {...rowProps(r)} />
@@ -704,6 +723,7 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
         </ul>
       </div>
 
+      {ps.sheets}
       {toast ? (
         <div class="ph-toast" role="status">
           <span>{toast.text}</span>

@@ -1,0 +1,200 @@
+/* Projects in the sidebar (ProjectsUI.jsx). */
+.nav-project-group {
+  margin: 2px 0 6px;
+}
+.nav-project-head-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-right: 30px; /* the row's ⋯ button */
+}
+.nav-project-head {
+  flex: 1;
+  min-width: 0;
+  color: var(--nav-text, inherit);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.nav-project-head .nav-chevron {
+  width: 10px;
+  color: var(--nav-muted);
+}
+.nav-project-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nav-project-add {
+  width: 24px;
+  height: 24px;
+  font-size: 16px;
+  line-height: 1;
+}
+.nav-project-chats {
+  margin-left: 10px;
+  padding-left: 6px;
+  border-left: 1px solid var(--nav-hairline, rgba(127, 127, 127, 0.2));
+}
+.nav-project-group[data-phone='true'] .nav-project-chats {
+  margin-left: 12px;
+}
+.nav-project-empty {
+  margin: 2px 0 6px 22px;
+  color: var(--nav-muted);
+  font-size: 12px;
+}
+.nav-new-project {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: var(--nav-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.nav-new-project:hover,
+.nav-new-project:focus-visible {
+  background: var(--nav-row-hover);
+  color: var(--nav-text, inherit);
+}
+@media (pointer: coarse) {
+  .nav-project-add {
+    width: 40px;
+    height: 40px;
+  }
+  .nav-project-head-row {
+    padding-right: 44px;
+  }
+}
+
+/* The project sheets. */
+.project-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 4px 2px 12px;
+}
+.project-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.project-label {
+  font-size: 13px;
+  font-weight: 600;
+}
+.project-hint {
+  font-size: 12px;
+  color: var(--color-text-lo, #a1a1aa);
+}
+.project-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: 1px solid var(--color-border, rgba(127, 127, 127, 0.3));
+  border-radius: 8px;
+  background: var(--color-surface-1, transparent);
+  color: inherit;
+  font: inherit;
+  font-size: 14px;
+}
+.project-brief {
+  min-height: 140px;
+  resize: vertical;
+  line-height: 1.45;
+}
+.project-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.project-delete {
+  margin-right: auto;
+}
+.project-danger {
+  color: var(--color-danger, #ef4444);
+}
+.project-error {
+  margin: 0;
+  color: var(--color-danger, #ef4444);
+  font-size: 13px;
+}
+.project-confirm p {
+  margin: 0 0 8px;
+  font-size: 13px;
+}
+.project-moves {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.project-move {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 8px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+}
+.project-move:hover,
+.project-move:focus-visible,
+.project-move[aria-current='true'] {
+  background: var(--nav-row-hover, rgba(127, 127, 127, 0.12));
+}
+.project-move-none {
+  width: 14px;
+}
+.project-move-here {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--color-text-lo, #a1a1aa);
+}
+
+/* The chat's project by its title (ChatHeader.jsx). */
+.chat-head-project {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 14em;
+  margin-right: 6px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--nav-row-hover, rgba(127, 127, 127, 0.14));
+  color: var(--color-text-lo, #a1a1aa);
+  font-size: 11.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 0;
+}
+.ph-new-project {
+  width: auto;
+  margin: 6px 12px 2px;
+  font-size: 13px;
+}
+.chat-new-project-select {
+  min-width: 0;
+  max-width: 16em;
+  padding: 4px 8px;
+  border: 1px solid var(--color-border, rgba(127, 127, 127, 0.3));
+  border-radius: 8px;
+  background: var(--color-surface-1, transparent);
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+}

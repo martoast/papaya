@@ -1,0 +1,78 @@
+import { test, expect } from '@playwright/test'
+import { liveHub, threadOf } from './live-hub.js'
+
+// Projects (projects/ProjectsUI.jsx; Alex, 2026-12-19, as T3 Code's sidebar),
+// against a stand-in of the hub's /api/projects and thread.set {projectId}:
+// a project's chats under its heading, a new project, a chat moved into it,
+// a new chat started in it with +, folding remembered, the chat's project by
+// its title.
+
+const T0 = Date.now()
+const side = (page) => page.locator('#side')
+const group = (page, name) => side(page).getByRole('region', { name: `Project ${name}` })
+const row = (page, name) => side(page).locator('.nav-card', { hasText: name })
+
+async function projectsHub(page, projects) {
+  const state = { projects: projects.map((p) => ({ ...p })), posts: [], deletes: [] }
+  await page.route('**/api/projects', async (route) => {
+    const req = route.request()
+    if (req.method() === 'GET') return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(state.projects) })
+    const body = req.postDataJSON()
+    state.posts.push(body)
+    const p = { id: `p${state.projects.length + 1}`, name: body.name, brief: body.brief, rev: 1, createdAt: T0, updatedAt: T0 }
+    state.projects.push(p)
+    return route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify(p) })
+  })
+  return state
+}
+
+test('projects group chats; a new project, a chat moved into it, + starts a chat in it; folding is remembered', async ({ page }) => {
+  await page.goto('/healthz')
+  await page.evaluate(() => localStorage.clear())
+  const projects = await projectsHub(page, [{ id: 'p1', name: 'Research', brief: 'Find winners.', rev: 1, createdAt: T0, updatedAt: T0 }])
+  const hub = await liveHub(page, {
+    threads: [
+      { ...threadOf({ id: 't_a', name: 'Alpha', machine: 'node:a' }), projectId: 'p1', machineName: 'hub', updatedAt: T0 - 60_000 },
+      { ...threadOf({ id: 't_b', name: 'Bravo', machine: 'node:a' }), machineName: 'hub', updatedAt: T0 - 120_000 },
+    ],
+  })
+  await page.goto('/')
+
+  // Alpha under Research; Bravo outside any project.
+  await expect(group(page, 'Research').locator('.nav-card', { hasText: 'Alpha' })).toBeVisible()
+  await expect(group(page, 'Research').locator('.nav-card', { hasText: 'Bravo' })).toHaveCount(0)
+  await expect(row(page, 'Bravo')).toBeVisible()
+
+  // A new project, with its brief.
+  await side(page).getByRole('button', { name: 'New project' }).click()
+  const sheet = page.getByRole('dialog', { name: 'New project' })
+  await sheet.getByRole('textbox', { name: /Name/ }).fill('Boxly')
+  await sheet.getByRole('textbox', { name: /Brief/ }).fill('Ship the label scanner.')
+  await sheet.getByRole('button', { name: 'Save' }).click()
+  await expect(sheet).toHaveCount(0)
+  expect(projects.posts).toEqual([{ name: 'Boxly', brief: 'Ship the label scanner.' }])
+  await expect(group(page, 'Boxly')).toContainText('No chats yet')
+
+  // Bravo moved into Boxly from its menu.
+  await row(page, 'Bravo').click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'Move to project…' }).click()
+  await page.getByRole('dialog', { name: /Move “Bravo”/ }).getByRole('button', { name: 'Boxly' }).click()
+  await expect.poll(() => hub.commands.filter((c) => c.type === 'thread.set').map((c) => [c.threadId, c.projectId])).toEqual([['t_b', 'p2']])
+  hub.patch('t_b', { projectId: 'p2' })
+  await expect(group(page, 'Boxly').locator('.nav-card', { hasText: 'Bravo' })).toBeVisible()
+
+  // + in Boxly starts a chat there (one machine: at once).
+  await group(page, 'Boxly').getByRole('button', { name: 'New chat in Boxly' }).click()
+  await expect.poll(() => hub.creates.map((c) => c.projectId)).toEqual(['p2'])
+
+  // The open chat shows its project by its title.
+  await row(page, 'Alpha').click()
+  await expect(page.locator('.chat-host[data-chat-tab-id="chat:t_a"] .chat-head-project')).toHaveText('Research')
+
+  // Folding Research hides its chats, and stays folded after a reload.
+  await group(page, 'Research').getByRole('button', { name: /Research/ }).first().click()
+  await expect(group(page, 'Research').locator('.nav-card')).toHaveCount(0)
+  await page.reload()
+  await expect(group(page, 'Research')).toBeVisible()
+  await expect(group(page, 'Research').locator('.nav-card')).toHaveCount(0)
+})

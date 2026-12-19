@@ -180,13 +180,15 @@ export function buildNav(shell, { deleting = () => false, isUnread = () => false
     if (isDeleting(t, deleting)) {
       const words = (t.attention?.kind === 'deleting' && t.attention.text) || deletingWords(machine)
       const project = projectOf(t.cwd, t.sshUser)
-      return { id: t.id, project, badge: project && project !== '~' ? badge(project) : '', machine, title: chatTitle(t), name: t.name || '', status: 'deleting', word: words, tip: `${words.replace(/\.$/, '')}. The chat goes when the deletion completes.`, since: 0, age: '', needsYou: false, recede: true, dim: true, folder: shortFolder(t.cwd, t.sshUser), kind: t.agent || 'claude', updatedAt: t.updatedAt ?? 0, settled: false, deleting: true }
+      return { id: t.id, projectId: t.projectId || '', project, badge: project && project !== '~' ? badge(project) : '', machine, title: chatTitle(t), name: t.name || '', status: 'deleting', word: words, tip: `${words.replace(/\.$/, '')}. The chat goes when the deletion completes.`, since: 0, age: '', needsYou: false, recede: true, dim: true, folder: shortFolder(t.cwd, t.sshUser), kind: t.agent || 'claude', updatedAt: t.updatedAt ?? 0, settled: false, deleting: true }
     }
     const { status, tip, word, note = '', pending = null } = chatStatus(t, { connection, machineOffline: !!machine && offline.has(machine), isUnread, hasNew, approval, attentionSeen: (x) => x.id === selected || attentionSeen(x) })
     const project = projectOf(t.cwd, t.sshUser)
     const running = status === 'working' || status === 'setup'
     return {
       id: t.id,
+      // The Papaya project the chat is in (projects/projects.js), '' when none.
+      projectId: t.projectId || '',
       project,
       badge: project && project !== '~' ? badge(project) : '',
       machine,

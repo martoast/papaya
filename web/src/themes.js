@@ -421,6 +421,8 @@ function listen() {
     // The "Waiting on you" list may have changed (chat/waiting/waiting.js
     // WAITING_EVENT): for this page only, as the activity.
     else if (ev.type === 'waiting') window.dispatchEvent(new Event('papaya:waiting'))
+    // The projects changed (chat/projects/projects.js PROJECTS_EVENT).
+    else if (ev.type === 'projects') window.dispatchEvent(new Event('papaya:projects'))
   }
   // EventSource reconnects by itself. After a gap, catch up on a theme that
   // may have changed while it was away.

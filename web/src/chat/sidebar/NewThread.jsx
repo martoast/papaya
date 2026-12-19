@@ -13,6 +13,7 @@ import { createThread, lastMachine, lastModelSelection, machineChoices, remember
 import { providerInstances } from '../composer/modelGroups.js'
 import { ModelPicker } from '../composer/ModelPicker.jsx'
 import { LazyErrorNotice, useLazyComponent } from '../lazyFallback.jsx'
+import { useProjects } from '../projects/ProjectsUI.jsx'
 
 const defaultLoadImportSession = () => import('./ImportSession.jsx')
 
@@ -64,9 +65,9 @@ function useHosts(loadHosts) {
  * Starts a chat on machine. Resolves with {thread, body} or rejects with
  * {status, message, words} (newThread.js createThread).
  */
-export async function startOn(machine, { create = createThread, storage = globalThis.localStorage, agent = null, selection = null } = {}) {
+export async function startOn(machine, { create = createThread, storage = globalThis.localStorage, agent = null, selection = null, projectId = '' } = {}) {
   const chosen = selection || agent
-  const body = requestBody(machine, chosen)
+  const body = requestBody(machine, chosen, projectId)
   const thread = await create(body)
   rememberMachine(machine, storage)
   if (selection) rememberModelSelection(selection, storage)
@@ -141,8 +142,11 @@ function useSocketCaps(socket) {
  *   refusal: one already said (a start tried before the list showed); openSetupTerminal: a plain
  *   terminal on a machine that is not ready for chat, to set it up
  */
-export function NewThread({ store, socket = null, onClose, onCreated = () => {}, onOpenExisting = null, create = createThread, loadHosts = fetchHosts, loadAccounts = fetchAccounts, storage = globalThis.localStorage, refusal: initialRefusal = null, openSetupTerminal = null }) {
+export function NewThread({ store, socket = null, onClose, onCreated = () => {}, onOpenExisting = null, create = createThread, loadHosts = fetchHosts, loadAccounts = fetchAccounts, storage = globalThis.localStorage, refusal: initialRefusal = null, openSetupTerminal = null, projectId: initialProject = '' }) {
   const shell = useShellMachines(store)
+  // The project the chat starts in: the one whose + opened this, else none.
+  const projects = useProjects()
+  const [projectId, setProjectId] = useState(initialProject)
   const { hosts, done } = useHosts(loadHosts)
   const connected = useSocketOpen(socket)
   const choices = done ? machineChoices(shell, hosts, lastMachine(storage)) : []
@@ -195,7 +199,7 @@ export function NewThread({ store, socket = null, onClose, onCreated = () => {},
     setBusy(machine)
     setRefusal(null)
     try {
-      const { thread, body } = await startOn(machine, { create, storage, selection })
+      const { thread, body } = await startOn(machine, { create, storage, selection, projectId: projects.some((p) => p.id === projectId) ? projectId : '' })
       onCreated(thread, body)
     } catch (err) {
       setRefusal({ words: err?.words || 'The chat could not be started.', machine, notReady: err?.code === 'machine_not_ready' })
@@ -255,6 +259,19 @@ export function NewThread({ store, socket = null, onClose, onCreated = () => {},
           }}
         />
       </div>
+      {projects.length ? (
+        <label class="chat-new-model chat-new-project">
+          <span class="chat-meta">Project</span>
+          <select class="chat-new-project-select" aria-label="Project" value={projectId} disabled={!!busy} onChange={(e) => setProjectId(e.currentTarget.value)}>
+            <option value="">No project</option>
+            {projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : null}
       {!choices.length ? (
         <p class="chat-muted" role="status">
           {!connected && !shell.length ? 'Not connected to Papaya yet. The machines appear when it connects.' : 'Loading machines…'}
