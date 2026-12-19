@@ -101,6 +101,8 @@ type ThreadPatch struct {
 	LastRunStatus      *string
 	LastRunEndedAt     *int64
 	PinnedAt           *int64
+	ProjectID          *string
+	ProjectSeen        *string
 	SettledAt          *int64
 	ArchivedAt         *int64
 	UpdatedAt          int64
@@ -385,7 +387,20 @@ type Store interface {
 	CreateThread(ctx context.Context, t agent.Thread) error
 	GetThread(ctx context.Context, id string) (agent.Thread, error)
 	// GetThreadByName resolves a named agent for an owner (case-insensitive).
+	// Names are unique per owner and project: with the same name in several
+	// projects it returns one of them; use ListThreads to see them all.
 	GetThreadByName(ctx context.Context, owner, name string) (agent.Thread, error)
+
+	// --- Projects (agent.Project) ---
+	// CreateProject fails with ErrConflict when the owner has a project of
+	// that name (case-insensitive).
+	CreateProject(ctx context.Context, p agent.Project) error
+	GetProject(ctx context.Context, id string) (agent.Project, error)
+	ListProjects(ctx context.Context, owner string) ([]agent.Project, error)
+	// UpdateProject stores p's name, brief, rev and updated time.
+	UpdateProject(ctx context.Context, p agent.Project) error
+	// DeleteProject removes it; the chats in it are left in no project.
+	DeleteProject(ctx context.Context, id string) error
 	ListThreads(ctx context.Context, f ThreadFilter) ([]agent.Thread, error)
 	// DeleteThread removes the thread and everything keyed to it: its runs,
 	// items, requests, events, outbox rows, read marks, attachments and the

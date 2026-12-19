@@ -328,6 +328,11 @@ type Thread struct {
 	QueuedCount int `json:"queuedCount,omitempty"`
 
 	PinnedAt   int64 `json:"pinnedAt,omitempty"`
+	// ProjectID is the project the chat is in ("" for none; Project).
+	ProjectID string `json:"projectId,omitempty"`
+	// ProjectSeen is the project and brief revision the agent was last told
+	// of ("<id>#<rev>"), so a turn tells it again only after a change. Hub only.
+	ProjectSeen string `json:"-"`
 	SettledAt  int64 `json:"settledAt,omitempty"`
 	ArchivedAt int64 `json:"archivedAt,omitempty"`
 	CreatedAt  int64 `json:"createdAt"`
@@ -1201,3 +1206,25 @@ func (j *GoalJSON) UnmarshalJSON(b []byte) error {
 	*j = GoalJSON(b)
 	return nil
 }
+
+// Project groups a person's chats (Alex, 2026-12-19, after T3 Code): its
+// chats share the brief as their scope, see each other as project
+// teammates, and a name is resolved inside the caller's project first, so
+// chats of the same name in different projects never get each other's
+// messages. Rev rises on every change of the name or brief; a chat is told
+// the brief again at its next turn after a change (Thread.ProjectSeen).
+type Project struct {
+	ID        string `json:"id"`
+	Owner     string `json:"-"`
+	Name      string `json:"name"`
+	Brief     string `json:"brief"`
+	Rev       int64  `json:"rev"`
+	CreatedAt int64  `json:"createdAt"`
+	UpdatedAt int64  `json:"updatedAt"`
+}
+
+// Project limits.
+const (
+	MaxProjectName  = 60
+	MaxProjectBrief = 8000
+)

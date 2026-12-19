@@ -1037,6 +1037,10 @@ func (b *batch) startRun(run agent.Run) error {
 		}
 		text = composeHandoff(ho.Text, um.Text)
 	}
+	note, seen := b.a.projectNote(b.t)
+	if note != "" {
+		text = note + "\n\n" + text
+	}
 	run.Agent, run.Account, run.Model, run.Effort = b.t.Agent, b.t.Account, b.t.Model, b.t.Effort
 	run.Status, run.QueuePos = agent.RunStarting, 0
 	b.t.ActiveRunID, b.t.Status, b.t.LastError, b.t.LastErrorClass = run.ID, agent.ThreadStarting, "", ""
@@ -1057,6 +1061,9 @@ func (b *batch) startRun(run agent.Run) error {
 		return b.a.sess.StartTurn(agent.TurnInput{RunID: run.ID, MessageID: msgID, Text: text, Attachments: atts, Model: b.t.Model, Effort: b.t.Effort})
 	})
 	b.rowAuth, b.quoteExpires = nil, 0
+	if err == nil {
+		b.t.ProjectSeen = seen
+	}
 	if err != nil {
 		run.Status, run.CompletedAt = agent.RunFailed, b.now
 		run.Failure = &agent.Failure{Class: agent.FailStartup, Message: err.Error()}
@@ -1376,6 +1383,8 @@ func diffPatch(old, cur agent.Thread) *store.ThreadPatch {
 		}
 	}
 	str(&p.Name, old.Name, cur.Name)
+	str(&p.ProjectID, old.ProjectID, cur.ProjectID)
+	str(&p.ProjectSeen, old.ProjectSeen, cur.ProjectSeen)
 	str(&p.Title, old.Title, cur.Title)
 	str(&p.Model, old.Model, cur.Model)
 	str(&p.Effort, old.Effort, cur.Effort)

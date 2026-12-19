@@ -873,17 +873,47 @@ func (a *actor) decideSet(c cmdMsg, b *batch) agent.Ack {
 	if cmd.Title != nil {
 		b.t.Title = *cmd.Title
 	}
-	if cmd.Name != nil && *cmd.Name != b.t.Name {
-		if *cmd.Name != "" {
-			other, err := a.store().GetThreadByName(a.ctx, b.t.Owner, *cmd.Name)
-			switch {
-			case err == nil && other.ID != a.id:
-				return nack(cmd, CodeConflict, fmt.Sprintf("there is already an agent named %q", *cmd.Name))
-			case err != nil && !errors.Is(err, store.ErrNotFound):
-				return nack(cmd, CodeBusy, "could not check the name: "+err.Error())
+	project := b.t.ProjectID
+	if cmd.ProjectID != nil && *cmd.ProjectID != b.t.ProjectID {
+		// Only the person, or their Conductor, files a chat in a project.
+		if c.caller.Login != b.t.Owner || (c.caller.AgentOf != "" && !c.caller.AgentConductor) {
+			return nack(cmd, CodeForbidden, "only the chat's owner or their Conductor may move it to a project")
+		}
+		if b.t.Conductor && *cmd.ProjectID != "" {
+			return nack(cmd, CodeInvalid, "the Conductor runs all your chats; it is not put in a project")
+		}
+		if *cmd.ProjectID != "" {
+			p, err := a.store().GetProject(a.ctx, *cmd.ProjectID)
+			if errors.Is(err, store.ErrNotFound) || (err == nil && p.Owner != b.t.Owner) {
+				return nack(cmd, CodeNotFound, "no such project")
+			}
+			if err != nil {
+				return nack(cmd, CodeBusy, "could not read the project: "+err.Error())
 			}
 		}
-		b.t.Name = *cmd.Name
+		project = *cmd.ProjectID
+	}
+	name := b.t.Name
+	if cmd.Name != nil {
+		name = *cmd.Name
+	}
+	if name != "" && (name != b.t.Name || project != b.t.ProjectID) {
+		// Names are unique within a project (and among chats in none).
+		taken, err := a.nameTaken(b.t.Owner, project, name)
+		if err != nil {
+			return nack(cmd, CodeBusy, "could not check the name: "+err.Error())
+		}
+		if taken {
+			where := "outside any project"
+			if project != "" {
+				where = "in that project"
+			}
+			return nack(cmd, CodeConflict, fmt.Sprintf("there is already an agent named %q %s", name, where))
+		}
+	}
+	b.t.Name = name
+	if project != b.t.ProjectID {
+		b.t.ProjectID = project
 	}
 	if cmd.Goal != nil {
 		// Only the chat's owner, or their own Conductor, sets its goal
@@ -891,7 +921,7 @@ func (a *actor) decideSet(c cmdMsg, b *batch) agent.Ack {
 		// any other agent.
 		watcher := c.caller.AgentOf == agent.WatcherSender
 		others := cmd.Model != nil || cmd.Effort != nil || cmd.PermMode != nil || cmd.Title != nil || cmd.Name != nil ||
-			cmd.Pinned != nil || cmd.Agent != nil || cmd.Account != nil
+			cmd.Pinned != nil || cmd.ProjectID != nil || cmd.Agent != nil || cmd.Account != nil
 		if cmd.Goal.BudgetNoticed != watcher || (watcher && others) {
 			// The budget mark is the watcher's alone, and the watcher sets
 			// nothing else (Sol, goals-d047e21 1).
@@ -1226,4 +1256,19 @@ func pauseGoalOnStop(b *batch, caller agent.Caller) {
 	}
 	g.PausedBy, g.Note = "you", "paused when you stopped it"
 	b.t.Goal = agent.EncodeGoal(g)
+}
+
+// nameTaken reports whether another live chat of owner in project ("" for
+// none) is called name (case-insensitive).
+func (a *actor) nameTaken(owner, project, name string) (bool, error) {
+	ts, err := a.store().ListThreads(a.ctx, store.ThreadFilter{Owners: []string{owner}, IncludeSettled: true})
+	if err != nil {
+		return false, err
+	}
+	for _, t := range ts {
+		if t.ID != a.id && t.ArchivedAt == 0 && t.ProjectID == project && strings.EqualFold(t.Name, name) {
+			return true, nil
+		}
+	}
+	return false, nil
 }

@@ -1066,6 +1066,10 @@ func (s *Server) chatRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/chat/accounts/{id}", s.chatAdminOnly(s.chatBrowserOnly(s.removeAccount)))
 	mux.HandleFunc("POST /api/threads", s.browserOnly(s.createThread))
 	mux.HandleFunc("GET /api/threads", s.listThreads)
+	mux.HandleFunc("GET /api/projects", s.listProjects)
+	mux.HandleFunc("POST /api/projects", s.browserOnly(s.createProject))
+	mux.HandleFunc("PATCH /api/projects/{id}", s.browserOnly(s.patchProject))
+	mux.HandleFunc("DELETE /api/projects/{id}", s.browserOnly(s.deleteProject))
 	// Admin only until import runs the same machine-account checks as createThread (12 T3).
 	mux.HandleFunc("GET /api/chat/sessions/scan", s.chatAdminOnly(s.scanNativeSessions))
 	mux.HandleFunc("POST /api/chat/sessions/import", s.chatAdminOnly(s.browserOnly(s.importNativeSession)))

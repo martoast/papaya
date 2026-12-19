@@ -132,6 +132,7 @@ func (b peerBackend) ownerScope(me agent.Thread) (scope, error) {
 	// the Conductor included, lists, reads, messages and watches only its
 	// owner's own chats and tabs, never a teammate's, even an admin's agent.
 	sc.ownOnly = true
+	sc.project = me.ProjectID
 	return sc, err
 }
 
@@ -243,10 +244,6 @@ func (b peerBackend) resolve(ctx context.Context, sc scope, name string) (target
 	if want == "" {
 		return target{}, errors.New("name an agent (list_agents shows them)")
 	}
-	type cand struct {
-		label string
-		t     target
-	}
 	var exact, prefix []cand
 	add := func(labels []string, t target, display string) {
 		for _, l := range labels {
@@ -293,6 +290,23 @@ func (b peerBackend) resolve(ctx context.Context, sc scope, name string) (target
 		}
 		sort.Strings(names)
 		return target{}, fmt.Errorf("%q could mean %s; use the full name, or put chat: or tab: before it", name, strings.Join(names, ", "))
+	}
+	if len(exact) > 1 && sc.project != "" {
+		// Chats of the same name in several projects: the caller's own
+		// project's comes first (Alex: same names in different projects
+		// must not get each other's messages).
+		var mine []cand
+		for _, c := range exact {
+			if c.t.chat != nil && c.t.chat.ProjectID == sc.project {
+				mine = append(mine, c)
+			}
+		}
+		if len(mine) == 1 {
+			return mine[0].t, nil
+		}
+	}
+	if len(exact) > 1 {
+		b.labelProjects(ctx, sc.user, exact)
 	}
 	if len(exact) > 0 {
 		return pick(exact)
@@ -447,9 +461,14 @@ func (b peerBackend) List(ctx context.Context, me agent.Thread) ([]peers.Agent, 
 	if err != nil {
 		return nil, err
 	}
+	projectNames := b.projectNames(ctx, me.Owner)
 	var out []peers.Agent
 	for _, t := range cs {
 		a := peers.Agent{Name: peers.ThreadName(t), Kind: "chat", Machine: t.MachineName, State: chatState(t), Provider: t.Agent, Model: t.Model, Self: t.ID == me.ID}
+		if t.ProjectID != "" {
+			a.Project = projectNames[t.ProjectID]
+			a.SameProject = t.ProjectID == me.ProjectID
+		}
 		if t.Owner != me.Owner {
 			a.Owner = t.Owner
 		}
@@ -1014,4 +1033,43 @@ func (b peerBackend) sentRun(ctx context.Context, threadID, runID, sender string
 		}
 	}
 	return false
+}
+
+// cand is a chat or tab a name may mean (resolve).
+type cand struct {
+	label string
+	t     target
+}
+
+// projectNames is owner's project names by id (empty when unreadable).
+func (b peerBackend) projectNames(ctx context.Context, owner string) map[string]string {
+	out := map[string]string{}
+	if c := b.s.chat; c != nil && c.opts.Store != nil {
+		if ps, err := c.opts.Store.ListProjects(ctx, owner); err == nil {
+			for _, p := range ps {
+				out[p.ID] = p.Name
+			}
+		}
+	}
+	return out
+}
+
+// labelProjects names the project of each chat among ambiguous candidates,
+// so the agent can tell them apart.
+func (b peerBackend) labelProjects(ctx context.Context, owner string, cs []cand) {
+	names := b.projectNames(ctx, owner)
+	for i := range cs {
+		if t := cs[i].t.chat; t != nil {
+			if n := names[t.ProjectID]; n != "" {
+				cs[i].label += fmt.Sprintf(" (project %q, id %s)", n, t.ID)
+			} else {
+				cs[i].label += fmt.Sprintf(" (no project, id %s)", t.ID)
+			}
+		}
+	}
+}
+
+// ProjectName is the name of me's project, for whoami.
+func (b peerBackend) ProjectName(ctx context.Context, me agent.Thread) string {
+	return b.projectNames(ctx, me.Owner)[me.ProjectID]
 }

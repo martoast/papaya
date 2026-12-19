@@ -316,6 +316,8 @@ type createThreadRequest struct {
 	// Conductor makes the chat the caller's Conductor (chat_conductor.go):
 	// at most one per person; a second answers 409 with the first's id.
 	Conductor bool `json:"conductor"`
+	// ProjectID files the new chat in one of the caller's projects.
+	ProjectID string `json:"projectId"`
 }
 
 func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
@@ -397,14 +399,24 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 	}
 	// A name the owner already uses on a live thread would make the creation
 	// fail after the claim below; it is refused before anything is written.
+	if req.ProjectID != "" {
+		if req.Conductor {
+			writeError(w, http.StatusBadRequest, "the Conductor is not put in a project")
+			return
+		}
+		if p, err := c.opts.Store.GetProject(ctx, req.ProjectID); err != nil || p.Owner != caller.Login {
+			writeError(w, http.StatusBadRequest, "no such project")
+			return
+		}
+	}
 	if req.Name != "" {
-		taken, err := s.nameTaken(ctx, caller.Login, req.Name)
+		taken, err := s.nameTaken(ctx, caller.Login, req.ProjectID, req.Name)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "could not read the threads")
 			return
 		}
 		if taken {
-			writeError(w, http.StatusBadRequest, "you already have an agent with that name")
+			writeError(w, http.StatusBadRequest, "you already have an agent with that name here")
 			return
 		}
 	}
@@ -544,7 +556,7 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 	cwd := cmp.Or(req.Cwd, home)
 	t, err := c.opts.Threads.CreateThread(withReadSideHeld(ctx), caller, threads.ThreadSpec{
 		Name: req.Name, Machine: target, SSHUser: acct, Cwd: cwd, Agent: req.Agent, Model: req.Model, Effort: req.Effort, PermMode: req.PermMode,
-		Account: req.Account, Conductor: req.Conductor,
+		Account: req.Account, Conductor: req.Conductor, ProjectID: req.ProjectID,
 	})
 	if err != nil {
 		c.claimFailed(ctx, p)
@@ -690,13 +702,13 @@ func (s *Server) threadTarget(sc scope, req createThreadRequest) (host, acct str
 
 // nameTaken reports whether owner already has a live thread called name, as
 // the store's uniqueness rule counts it (per owner, not archived, any case).
-func (s *Server) nameTaken(ctx context.Context, owner, name string) (bool, error) {
+func (s *Server) nameTaken(ctx context.Context, owner, project, name string) (bool, error) {
 	ts, err := s.chat.opts.Store.ListThreads(ctx, store.ThreadFilter{Owners: []string{owner}, IncludeSettled: true})
 	if err != nil {
 		return false, err
 	}
 	for _, t := range ts {
-		if t.Owner == owner && t.ArchivedAt == 0 && strings.EqualFold(t.Name, name) {
+		if t.Owner == owner && t.ArchivedAt == 0 && t.ProjectID == project && strings.EqualFold(t.Name, name) {
 			return true, nil
 		}
 	}

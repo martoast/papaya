@@ -41,6 +41,7 @@ type Store struct {
 	scores map[string]int64 // owner \x00 kind \x00 key -> at
 
 	threads  map[string]agent.Thread
+	projects map[string]agent.Project
 	ledgers  map[string]ledger
 	runs     map[string]agent.Run
 	items    map[string]agent.Item
@@ -176,7 +177,7 @@ func (s *Store) checkName(t agent.Thread) error {
 		return nil
 	}
 	for _, o := range s.threads {
-		if o.ID != t.ID && o.Owner == t.Owner && o.ArchivedAt == 0 && strings.EqualFold(o.Name, t.Name) {
+		if o.ID != t.ID && o.Owner == t.Owner && o.ArchivedAt == 0 && o.ProjectID == t.ProjectID && strings.EqualFold(o.Name, t.Name) {
 			return fmt.Errorf("%w: %s already has an agent named %q", store.ErrConflict, t.Owner, o.Name)
 		}
 	}
@@ -293,6 +294,8 @@ func applyPatch(t agent.Thread, p store.ThreadPatch) agent.Thread {
 		t.AttachGen = *p.AttachGen
 	}
 	set(&t.PinnedAt, p.PinnedAt)
+	set(&t.ProjectID, p.ProjectID)
+	set(&t.ProjectSeen, p.ProjectSeen)
 	set(&t.SettledAt, p.SettledAt)
 	set(&t.ArchivedAt, p.ArchivedAt)
 	if p.UpdatedAt != 0 {

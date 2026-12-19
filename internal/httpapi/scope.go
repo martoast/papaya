@@ -34,6 +34,9 @@ type scope struct {
 	// policy is the policy version the scope was read under (an agent's
 	// scope, chat_peers.go): what it does commits only under that version.
 	policy int64
+	// project is the calling agent's project (agent.Thread.ProjectID): a
+	// name several chats share resolves to the one in it (resolve).
+	project string
 }
 
 // scopeOf resolves the caller's scope, writing a 403 if there is none.
