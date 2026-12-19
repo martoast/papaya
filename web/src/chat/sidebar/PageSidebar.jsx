@@ -326,7 +326,10 @@ export function ChatRow({ row, selected, onOpen, now, act }) {
             </span>
             <StatusSlot row={row} now={now} />
           </span>
-          <span class="nav-line nav-title">{row.title}</span>
+          <span class="nav-line nav-title">
+            {row.title}
+            {row.projectLead ? <span class="nav-project-lead">Lead</span> : null}
+          </span>
           <span class="nav-line nav-line-3">
             <span class="nav-machine">
               {row.machine ? Icon.machine : null}
@@ -495,7 +498,7 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
           </button>
         ) : null}
         {grouped.groups.map((g) => (
-          <ProjectGroup key={g.project.id} project={g.project} count={g.rows.length} onNew={() => actions.newChat?.(g.project.id)} onEdit={() => ps.editProject(g.project)} onDelete={() => ps.deleteProject(g.project, say)}>
+          <ProjectGroup key={g.project.id} project={g.project} count={g.rows.length} onOpenLead={onOpen} onNew={() => actions.newChat?.(g.project.id)} onEdit={() => ps.editProject(g.project)} onDelete={() => ps.deleteProject(g.project, say)}>
             {g.rows.map((r) => (
               <ChatRow key={r.id} row={r} selected={r.id === selected} onOpen={onOpen} now={now} act={act} />
             ))}

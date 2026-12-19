@@ -266,6 +266,9 @@ export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.nam
     if (body.permMode === 'full' && !hub.sessions) return json(route, 403, { error: 'full access needs an enrolled device with an active session' })
     // The hub resolves an empty folder to the account's home.
     const t = threadOf({ id: `t_new${hub.creates.length}`, name: body.name, machine: `node:${body.machine}`, cwd: body.cwd || '/home/dev', model: body.model, permMode: body.permMode })
+    // Projects: the chat's project, and whether it is the project's lead.
+    if (body.projectId) t.projectId = body.projectId
+    if (body.projectLead) t.projectLead = true
     hub.threads.unshift(t)
     shellThread(t)
     return json(route, 201, t)

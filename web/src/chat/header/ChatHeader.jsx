@@ -268,7 +268,7 @@ export function ChatHeader({
               </span>
             </span>
           ) : null}
-          <ProjectChip projectId={thread?.projectId || ''} />
+          <ProjectChip projectId={thread?.projectId || ''} lead={thread?.projectLead === true} />
           <EditableTitle thread={thread} threadId={threadId} socket={socket} />
         </div>
 

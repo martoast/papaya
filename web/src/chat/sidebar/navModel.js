@@ -189,6 +189,8 @@ export function buildNav(shell, { deleting = () => false, isUnread = () => false
       id: t.id,
       // The Papaya project the chat is in (projects/projects.js), '' when none.
       projectId: t.projectId || '',
+      // The project's lead chat (its orchestrator), listed first in it.
+      projectLead: t.projectLead === true,
       project,
       badge: project && project !== '~' ? badge(project) : '',
       machine,

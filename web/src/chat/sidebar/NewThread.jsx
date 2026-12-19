@@ -7,6 +7,10 @@
 // nothing to type. Esc or Close goes back, and focus returns to what opened
 // it (14.6). Used in a chat window (the sidebar's New) and on its own from
 // the + menu (live.js, a sheet with a grabber on small screens).
+// With newProject it makes a project instead (Alex, 2026-12-19): its name,
+// then the machine and model of its lead chat, the project's orchestrator;
+// no brief here, the lead writes it with the person (projects.js
+// startProjectLead).
 
 import { useEffect, useMemo, useReducer, useRef, useState } from 'preact/hooks'
 import { createThread, lastMachine, lastModelSelection, machineChoices, rememberMachine, rememberModelSelection, requestBody } from './newThread.js'
@@ -14,6 +18,7 @@ import { providerInstances } from '../composer/modelGroups.js'
 import { ModelPicker } from '../composer/ModelPicker.jsx'
 import { LazyErrorNotice, useLazyComponent } from '../lazyFallback.jsx'
 import { useProjects } from '../projects/ProjectsUI.jsx'
+import { MAX_NAME, projectProblem, projectsStore, startProjectLead } from '../projects/projects.js'
 
 const defaultLoadImportSession = () => import('./ImportSession.jsx')
 
@@ -142,11 +147,13 @@ function useSocketCaps(socket) {
  *   refusal: one already said (a start tried before the list showed); openSetupTerminal: a plain
  *   terminal on a machine that is not ready for chat, to set it up
  */
-export function NewThread({ store, socket = null, onClose, onCreated = () => {}, onOpenExisting = null, create = createThread, loadHosts = fetchHosts, loadAccounts = fetchAccounts, storage = globalThis.localStorage, refusal: initialRefusal = null, openSetupTerminal = null, projectId: initialProject = '' }) {
+export function NewThread({ store, socket = null, onClose, onCreated = () => {}, onOpenExisting = null, create = createThread, loadHosts = fetchHosts, loadAccounts = fetchAccounts, storage = globalThis.localStorage, refusal: initialRefusal = null, openSetupTerminal = null, projectId: initialProject = '', newProject = false, projects: projectsApi = projectsStore() }) {
   const shell = useShellMachines(store)
   // The project the chat starts in: the one whose + opened this, else none.
   const projects = useProjects()
   const [projectId, setProjectId] = useState(initialProject)
+  const [projectNameText, setProjectNameText] = useState('')
+  const nameInput = useRef(null)
   const { hosts, done } = useHosts(loadHosts)
   const connected = useSocketOpen(socket)
   const choices = done ? machineChoices(shell, hosts, lastMachine(storage)) : []
@@ -180,6 +187,11 @@ export function NewThread({ store, socket = null, onClose, onCreated = () => {},
   const focused = useRef(false)
   useEffect(() => {
     if (focused.current) return
+    if (newProject && nameInput.current) {
+      focused.current = true
+      nameInput.current.focus({ preventScroll: true })
+      return
+    }
     const first = list.current?.querySelector('button:not([disabled])')
     if (first) {
       focused.current = true
@@ -196,6 +208,7 @@ export function NewThread({ store, socket = null, onClose, onCreated = () => {},
   }
   const go = async (machine) => {
     if (busy) return
+    if (newProject) return goProject(machine)
     setBusy(machine)
     setRefusal(null)
     try {
@@ -203,6 +216,30 @@ export function NewThread({ store, socket = null, onClose, onCreated = () => {},
       onCreated(thread, body)
     } catch (err) {
       setRefusal({ words: err?.words || 'The chat could not be started.', machine, notReady: err?.code === 'machine_not_ready' })
+      setBusy('')
+    }
+  }
+
+  // A project and its lead chat, on machine.
+  const goProject = async (machine) => {
+    const problem = projectProblem({ name: projectNameText }, projects)
+    if (problem) {
+      setRefusal({ words: problem })
+      nameInput.current?.focus({ preventScroll: true })
+      return
+    }
+    setBusy(machine)
+    setRefusal(null)
+    try {
+      const { thread, body } = await startProjectLead(
+        { name: projectNameText, body: requestBody(machine, selection, '') },
+        { save: (p) => projectsApi.save(p), create, remove: (id) => projectsApi.remove(id) },
+      )
+      rememberMachine(machine, storage)
+      if (selection) rememberModelSelection(selection, storage)
+      onCreated(thread, body)
+    } catch (err) {
+      setRefusal({ words: err?.words || 'The project could not be started.', machine, notReady: err?.code === 'machine_not_ready' })
       setBusy('')
     }
   }
@@ -231,14 +268,43 @@ export function NewThread({ store, socket = null, onClose, onCreated = () => {},
     <section class="chat-new" aria-labelledby="chat-new-title" onKeyDown={onKey}>
       <div class="chat-new-head">
         <h2 id="chat-new-title" class="chat-new-title" tabIndex={-1} ref={heading}>
-          Chat on which machine?
+          {newProject ? 'New project' : 'Chat on which machine?'}
         </h2>
         <button type="button" class="chat-btn" onClick={onClose}>
           Close
         </button>
       </div>
+      {newProject ? (
+        <form
+          class="chat-new-model chat-new-project-name"
+          onSubmit={(e) => {
+            // Enter starts the lead on the first machine that can take it
+            // (a form: the sheet keeps key events from reaching the input).
+            e.preventDefault()
+            const first = choices.find((m) => !m.reason)
+            if (first) go(first.name)
+          }}
+        >
+          <label class="chat-meta" for="chat-new-project-name">
+            Project name
+          </label>
+          <input
+            id="chat-new-project-name"
+            ref={nameInput}
+            type="text"
+            class="chat-new-project-input"
+            aria-label="Project name"
+            placeholder="Polycopy research"
+            maxLength={MAX_NAME}
+            value={projectNameText}
+            disabled={!!busy}
+            onInput={(e) => setProjectNameText(e.currentTarget.value)}
+          />
+          <span class="chat-new-project-hint">Its lead chat starts on the machine you pick, with this model. Tell the lead what the project is for: it writes the brief and runs the project's chats.</span>
+        </form>
+      ) : null}
       <div class="chat-new-model">
-        <span class="chat-meta">Model</span>
+        <span class="chat-meta">{newProject ? 'Lead model' : 'Model'}</span>
         <ModelPicker
           instances={instances}
           usage={caps.usage}
@@ -259,7 +325,7 @@ export function NewThread({ store, socket = null, onClose, onCreated = () => {},
           }}
         />
       </div>
-      {projects.length ? (
+      {projects.length && !newProject ? (
         <label class="chat-new-model chat-new-project">
           <span class="chat-meta">Project</span>
           <select class="chat-new-project-select" aria-label="Project" value={projectId} disabled={!!busy} onChange={(e) => setProjectId(e.currentTarget.value)}>
@@ -280,7 +346,7 @@ export function NewThread({ store, socket = null, onClose, onCreated = () => {},
       <ul class="chat-new-machines" ref={list} aria-labelledby="chat-new-title">
         {choices.map((m) => (
           <li key={m.name} class="chat-new-row">
-            <button type="button" class="chat-new-machine" disabled={!!m.reason || (busy && busy !== m.name)} aria-busy={busy === m.name ? 'true' : undefined} onClick={() => go(m.name)}>
+            <button type="button" class="chat-new-machine" disabled={!!m.reason || (busy && busy !== m.name) || (newProject && !projectNameText.trim())} aria-busy={busy === m.name ? 'true' : undefined} onClick={() => go(m.name)}>
               <span class="chat-new-name">{m.name}</span>
               <span class="chat-meta">{busy === m.name ? 'Starting…' : m.reason}</span>
             </button>
@@ -292,7 +358,7 @@ export function NewThread({ store, socket = null, onClose, onCreated = () => {},
           </li>
         ))}
       </ul>
-      {choices.some((m) => !m.reason) ? (
+      {choices.some((m) => !m.reason) && !newProject ? (
         <button type="button" class="chat-btn chat-new-import-btn" disabled={!!busy} onClick={() => setImporting(true)}>
           Continue an existing session
         </button>

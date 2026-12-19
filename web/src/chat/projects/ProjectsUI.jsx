@@ -9,7 +9,8 @@ import { createPortal } from 'preact/compat'
 import { useEffect, useReducer, useState } from 'preact/hooks'
 import { Sheet } from '../sheet/Sheet.jsx'
 import { RowActions } from '../sidebar/RowActions.jsx'
-import { isFolded, MAX_BRIEF, MAX_NAME, projectProblem, projectsStore, setFolded } from './projects.js'
+import { Markdown } from '../markdown/Markdown.jsx'
+import { briefByline, isFolded, MAX_BRIEF, MAX_NAME, projectChipText, projectProblem, projectsStore, setFolded } from './projects.js'
 
 /** The page's projects, kept current. */
 export function useProjects(store = projectsStore()) {
@@ -41,8 +42,11 @@ export const DELETE_PROJECT_TEXT = (name) => `Delete the project “${name}”? 
  * A project's group: its heading and, unless folded, its chats (children).
  * @param {{project: object, count: number, onNew: () => void, onEdit: () => void, onDelete: () => void, children: any, phone?: boolean}} p
  */
-export function ProjectGroup({ project, count, onNew, onEdit, onDelete, children, phone = false }) {
+export function ProjectGroup({ project, count, onNew, onEdit, onDelete, onOpenLead = null, children, phone = false }) {
   const [folded, toggle] = useFold(project.id)
+  // With a lead, the name opens the lead's chat (the project's session) and
+  // the chevron folds; without one, the whole heading folds.
+  const lead = Boolean(project.leadId && onOpenLead)
   const items = [
     { id: 'new', label: 'New chat here', onSelect: onNew },
     { id: 'edit', label: 'Edit project', onSelect: onEdit },
@@ -54,14 +58,29 @@ export function ProjectGroup({ project, count, onNew, onEdit, onDelete, children
         <RowActions label={project.name} items={items} confirm={{ text: DELETE_PROJECT_TEXT(project.name), action: 'Delete', onConfirm: onDelete }}>
           {(rowProps) => (
             <div class="nav-project-head-row">
-              <button type="button" class="nav-shelf-head nav-project-head" aria-expanded={folded ? 'false' : 'true'} title={project.brief ? project.brief.slice(0, 300) : undefined} onClick={toggle} {...rowProps}>
-                <span class="nav-chevron" aria-hidden="true">
-                  {folded ? '›' : '⌄'}
-                </span>
-                <FolderIcon />
-                <span class="nav-project-title">{project.name}</span>
-                <span class="nav-shelf-count">{count}</span>
-              </button>
+              {lead ? (
+                <>
+                  <button type="button" class="nav-icon nav-project-fold" aria-expanded={folded ? 'false' : 'true'} aria-label={`${folded ? 'Show' : 'Hide'} the chats of ${project.name}`} onClick={toggle}>
+                    <span class="nav-chevron" aria-hidden="true">
+                      {folded ? '›' : '⌄'}
+                    </span>
+                  </button>
+                  <button type="button" class="nav-shelf-head nav-project-head" title={project.brief ? project.brief.slice(0, 300) : `Open the lead of ${project.name}`} onClick={() => onOpenLead(project.leadId)} {...rowProps}>
+                    <FolderIcon />
+                    <span class="nav-project-title">{project.name}</span>
+                    <span class="nav-shelf-count">{count}</span>
+                  </button>
+                </>
+              ) : (
+                <button type="button" class="nav-shelf-head nav-project-head" aria-expanded={folded ? 'false' : 'true'} title={project.brief ? project.brief.slice(0, 300) : undefined} onClick={toggle} {...rowProps}>
+                  <span class="nav-chevron" aria-hidden="true">
+                    {folded ? '›' : '⌄'}
+                  </span>
+                  <FolderIcon />
+                  <span class="nav-project-title">{project.name}</span>
+                  <span class="nav-shelf-count">{count}</span>
+                </button>
+              )}
               <button type="button" class="nav-icon nav-project-add" aria-label={`New chat in ${project.name}`} title={`New chat in ${project.name}`} onClick={onNew}>
                 +
               </button>
@@ -84,6 +103,8 @@ export function ProjectEditor({ project, projects, onSave, onDelete = null, onCl
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [confirming, setConfirming] = useState(false)
+  // A brief the lead wrote reads as the page; the person can still edit it.
+  const [editingBrief, setEditingBrief] = useState(!project || !project.brief?.trim())
   const save = async (e) => {
     e?.preventDefault?.()
     const problem = projectProblem({ name, brief }, projects, project?.id ?? '')
@@ -116,11 +137,26 @@ export function ProjectEditor({ project, projects, onSave, onDelete = null, onCl
           <span class="project-label">Name</span>
           <input class="project-input" value={name} maxLength={MAX_NAME} placeholder="Polycopy research" onInput={(e) => setName(e.currentTarget.value)} disabled={busy} data-sheet-focus />
         </label>
-        <label class="project-field">
-          <span class="project-label">Brief</span>
-          <span class="project-hint">What the project is for, its scope and rules. Every agent in it gets this when it joins and when it changes. Markdown.</span>
-          <textarea class="project-input project-brief" value={brief} maxLength={MAX_BRIEF} rows={8} onInput={(e) => setBrief(e.currentTarget.value)} disabled={busy} />
-        </label>
+        {project ? (
+          editingBrief ? (
+            <label class="project-field">
+              <span class="project-label">Brief</span>
+              <span class="project-hint">What the project is for, its scope and rules. Its lead writes it as you talk; every agent in it gets it when it joins and when it changes. Markdown.</span>
+              <textarea class="project-input project-brief" value={brief} maxLength={MAX_BRIEF} rows={8} onInput={(e) => setBrief(e.currentTarget.value)} disabled={busy} />
+            </label>
+          ) : (
+            <div class="project-field">
+              <span class="project-label">Brief</span>
+              <span class="project-brief-by">{briefByline(project)}</span>
+              <div class="project-brief-view">
+                <Markdown text={brief} />
+              </div>
+              <button type="button" class="chat-btn project-edit-brief" onClick={() => setEditingBrief(true)} disabled={busy}>
+                Edit brief
+              </button>
+            </div>
+          )
+        ) : null}
         {error ? (
           <p class="project-error" role="alert">
             {error}
@@ -267,7 +303,9 @@ export function useProjectSheets(actions, store = projectsStore()) {
   return {
     projects,
     sheets,
-    newProject: () => setOpen({ kind: 'edit', project: null }),
+    // A project is made with its lead chat (NewThread newProject); the bare
+    // sheet stays for a page without that action.
+    newProject: actions.newProject ? () => actions.newProject() : () => setOpen({ kind: 'edit', project: null }),
     editProject: (project) => setOpen({ kind: 'edit', project }),
     deleteProject: (project, say = () => {}) => store.remove(project.id).catch((err) => say(String(err?.words || 'Could not delete it.'))),
     moveChat: actions.moveToProject ? (row) => setOpen({ kind: 'move', row }) : null,
@@ -275,14 +313,14 @@ export function useProjectSheets(actions, store = projectsStore()) {
 }
 
 /** The chat's project, as a small label by its title (ChatHeader.jsx). */
-export function ProjectChip({ projectId }) {
+export function ProjectChip({ projectId, lead = false }) {
   const projects = useProjects()
-  const p = projectId ? projects.find((x) => x.id === projectId) : null
-  if (!p) return null
+  const text = projectChipText(projects, { projectId, projectLead: lead })
+  if (!text) return null
   return (
-    <span class="chat-head-project" title={`Project: ${p.name}`}>
+    <span class="chat-head-project" data-lead={lead ? 'true' : undefined} title={lead ? `The lead of the project ${projectChipText(projects, { projectId })}` : `Project: ${text}`}>
       <FolderIcon />
-      <span>{p.name}</span>
+      <span>{text}</span>
     </span>
   )
 }

@@ -2,13 +2,19 @@
 // project, each project a name and a brief (the shared scope its agents
 // get). Pure logic and the hub's API, unit-tested in Node.
 //
-// GET    /api/projects            -> [{id, name, brief, rev, createdAt, updatedAt}], sorted by name
-// POST   /api/projects {name, brief}         -> 201 project; 409 name taken; 400 bad input
+// GET    /api/projects            -> [{id, name, brief, rev, createdAt, updatedAt, leadId, briefBy}], sorted by name
+// POST   /api/projects {name, brief?}        -> 201 project; 409 name taken; 400 bad input
 // PATCH  /api/projects/{id} {name?, brief?}  -> 200 project
 // DELETE /api/projects/{id}                  -> 204 (its chats leave the project)
 // A chat's project is thread.projectId; it moves with thread.set {projectId}.
 // A change is announced on /api/events as {type: 'projects'}; themes.js
 // passes it on to this page as PROJECTS_EVENT.
+//
+// Project leads (Alex, 2026-12-19): a project is made like a chat, a name
+// and the machine and model of its lead, one chat that is the project's own
+// orchestrator (POST /api/threads {projectId, projectLead: true}); the person
+// talks the project's point out with it and the lead writes the brief
+// (briefBy names who wrote it last: 'you', or the lead chat's name).
 
 /** The window event a possible change of the list raises. */
 export const PROJECTS_EVENT = 'papaya:projects'
@@ -30,7 +36,7 @@ export function cleanProjects(list) {
   for (const p of list) {
     if (!p || typeof p.id !== 'string' || !p.id || seen.has(p.id) || !str(p.name).trim()) continue
     seen.add(p.id)
-    out.push({ id: p.id, name: str(p.name).trim(), brief: str(p.brief), rev: num(p.rev), createdAt: num(p.createdAt), updatedAt: num(p.updatedAt) })
+    out.push({ id: p.id, name: str(p.name).trim(), brief: str(p.brief), rev: num(p.rev), createdAt: num(p.createdAt), updatedAt: num(p.updatedAt), leadId: str(p.leadId), briefBy: str(p.briefBy) })
   }
   return out.sort(byName)
 }
@@ -52,6 +58,8 @@ export function projectName(projects, id) {
 }
 
 const newest = (a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || (a.id < b.id ? -1 : 1)
+// The project's lead first, then the newest.
+const leadThenNewest = (a, b) => (b.projectLead ? 1 : 0) - (a.projectLead ? 1 : 0) || newest(a, b)
 
 /**
  * The sidebar's list with projects (navModel.js buildNav's result): every
@@ -73,7 +81,7 @@ export function groupNav(nav, projects, { query = '' } = {}) {
   const rows = keep(nav.rows ?? [])
   const working = keep(nav.working ?? [])
   const searching = query.trim() !== ''
-  const groups = projects.map((p) => ({ project: p, rows: known.get(p.id).sort(newest) })).filter((g) => !searching || g.rows.length)
+  const groups = projects.map((p) => ({ project: p, rows: known.get(p.id).sort(leadThenNewest) })).filter((g) => !searching || g.rows.length)
   return { groups, rows, working }
 }
 
@@ -139,7 +147,8 @@ export async function listProjects(fetchImpl = globalThis.fetch) {
 
 /** Creates a project, or changes one (with id). Resolves with it; rejects with {status, words}. */
 export async function saveProject({ id = '', name, brief = '' }, fetchImpl = globalThis.fetch) {
-  const body = { name: String(name).trim(), brief: String(brief) }
+  // A new project is made by its name alone (its lead writes the brief).
+  const body = id || String(brief) ? { name: String(name).trim(), brief: String(brief) } : { name: String(name).trim() }
   const p = id ? await call(fetchImpl, 'PATCH', `/api/projects/${encodeURIComponent(id)}`, body) : await call(fetchImpl, 'POST', '/api/projects', body)
   return cleanProjects([p])[0] ?? null
 }
@@ -209,4 +218,41 @@ let shared = null
 export function projectsStore() {
   shared ??= createProjects()
   return shared
+}
+
+/**
+ * Makes a project with its lead chat: the project by name, then the lead
+ * (body: the new chat's request, requestBody in sidebar/newThread.js) in it,
+ * named as the project. A lead that cannot start takes its project back
+ * with it, so no project is left without the chat it was made for.
+ * Resolves with {project, thread, body}; rejects with {status, words}.
+ * @param {{name: string, body: object}} p
+ * @param {{save: (p: object) => Promise<object>, create: (body: object) => Promise<object>, remove: (id: string) => Promise<any>}} deps
+ */
+export async function startProjectLead({ name, body }, { save, create, remove }) {
+  const project = await save({ name: String(name).trim() })
+  if (!project?.id) throw { status: 0, words: 'The project could not be made.' }
+  const leadBody = { ...body, name: project.name, projectId: project.id, projectLead: true }
+  try {
+    const thread = await create(leadBody)
+    return { project, thread, body: leadBody }
+  } catch (err) {
+    await Promise.resolve(remove(project.id)).catch(() => {})
+    throw err
+  }
+}
+
+/** The chip by a chat's title: its project, and "Lead ·" on the project's lead. */
+export function projectChipText(projects, thread) {
+  const name = projectName(projects, thread?.projectId || '')
+  if (!name) return ''
+  return thread?.projectLead ? `Lead · ${name}` : name
+}
+
+/** Who wrote the brief, in words; '' when nobody has yet. */
+export function briefByline(project) {
+  if (!project?.brief?.trim()) return ''
+  const by = project.briefBy || ''
+  if (!by || by === 'you') return 'Written by you'
+  return `Written by ${by}`
 }

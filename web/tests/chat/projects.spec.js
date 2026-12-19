@@ -23,6 +23,16 @@ async function projectsHub(page, projects) {
     state.projects.push(p)
     return route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify(p) })
   })
+  await page.route('**/api/projects/*', async (route) => {
+    const req = route.request()
+    const id = decodeURIComponent(new URL(req.url()).pathname.split('/').pop())
+    if (req.method() === 'DELETE') {
+      state.deletes.push(id)
+      state.projects = state.projects.filter((p) => p.id !== id)
+      return route.fulfill({ status: 204 })
+    }
+    return route.fallback()
+  })
   return state
 }
 
@@ -43,15 +53,18 @@ test('projects group chats; a new project, a chat moved into it, + starts a chat
   await expect(group(page, 'Research').locator('.nav-card', { hasText: 'Bravo' })).toHaveCount(0)
   await expect(row(page, 'Bravo')).toBeVisible()
 
-  // A new project, with its brief.
+  // A new project is made like a chat: its name and where its lead runs,
+  // no brief; its lead chat starts in it and opens.
   await side(page).getByRole('button', { name: 'New project' }).click()
   const sheet = page.getByRole('dialog', { name: 'New project' })
-  await sheet.getByRole('textbox', { name: /Name/ }).fill('Boxly')
-  await sheet.getByRole('textbox', { name: /Brief/ }).fill('Ship the label scanner.')
-  await sheet.getByRole('button', { name: 'Save' }).click()
+  await expect(sheet.getByRole('textbox', { name: /Brief/ })).toHaveCount(0)
+  await sheet.getByRole('textbox', { name: 'Project name' }).fill('Boxly')
+  await sheet.getByRole('button', { name: /^hub/ }).click()
   await expect(sheet).toHaveCount(0)
-  expect(projects.posts).toEqual([{ name: 'Boxly', brief: 'Ship the label scanner.' }])
-  await expect(group(page, 'Boxly')).toContainText('No chats yet')
+  expect(projects.posts).toEqual([{ name: 'Boxly' }])
+  await expect.poll(() => hub.creates.map((c) => [c.name, c.projectId, c.projectLead])).toEqual([['Boxly', 'p2', true]])
+  await expect(group(page, 'Boxly').locator('.nav-card', { hasText: 'Boxly' }).locator('.nav-project-lead')).toHaveText('Lead')
+  await expect(page.locator('.chat-host[data-chat-tab-id="chat:t_new1"] .chat-head-project')).toHaveText('Lead · Boxly')
 
   // Bravo moved into Boxly from its menu.
   await row(page, 'Bravo').click({ button: 'right' })
@@ -61,9 +74,20 @@ test('projects group chats; a new project, a chat moved into it, + starts a chat
   hub.patch('t_b', { projectId: 'p2' })
   await expect(group(page, 'Boxly').locator('.nav-card', { hasText: 'Bravo' })).toBeVisible()
 
-  // + in Boxly starts a chat there (one machine: at once).
+  // + in Boxly starts a member chat there (one machine: at once), listed after its lead.
   await group(page, 'Boxly').getByRole('button', { name: 'New chat in Boxly' }).click()
-  await expect.poll(() => hub.creates.map((c) => c.projectId)).toEqual(['p2'])
+  await expect.poll(() => hub.creates.map((c) => [c.projectId, Boolean(c.projectLead)])).toEqual([
+    ['p2', true],
+    ['p2', false],
+  ])
+  await expect(group(page, 'Boxly').locator('.nav-card').first()).toContainText('Lead')
+
+  // With its lead known, the project's name opens the lead's chat.
+  projects.projects.find((p) => p.id === 'p2').leadId = 't_new1'
+  await page.evaluate(() => window.dispatchEvent(new Event('papaya:projects')))
+  await row(page, 'Alpha').click()
+  await group(page, 'Boxly').locator('.nav-project-head').click()
+  await expect(page.locator('.chat-host[data-chat-tab-id="chat:t_new1"]')).toBeVisible()
 
   // The open chat shows its project by its title.
   await row(page, 'Alpha').click()
@@ -96,7 +120,22 @@ test('with no project yet, a chat moves into a new one from its own menu (Alex: 
   const sheet = page.getByRole('dialog', { name: /Move “Bravo”/ })
   await sheet.getByRole('textbox', { name: 'New project name' }).fill('Boxly')
   await sheet.getByRole('button', { name: 'Create and move' }).click()
-  await expect.poll(() => projects.posts).toEqual([{ name: 'Boxly', brief: '' }])
+  await expect.poll(() => projects.posts).toEqual([{ name: 'Boxly' }])
   await expect.poll(() => hub.commands.filter((c) => c.type === 'thread.set').map((c) => [c.threadId, c.projectId])).toEqual([['t_b', 'p1']])
   await expect(sheet).toHaveCount(0)
+})
+
+test('a lead that cannot start takes its new project back', async ({ page }) => {
+  await page.goto('/healthz')
+  await page.evaluate(() => localStorage.clear())
+  const projects = await projectsHub(page, [])
+  const hub = await liveHub(page, { threads: [], createAnswers: [{ status: 409, body: { error: 'that project already has a lead' } }] })
+  await page.goto('/')
+  await side(page).getByRole('button', { name: 'New project' }).click()
+  const sheet = page.getByRole('dialog', { name: 'New project' })
+  await sheet.getByRole('textbox', { name: 'Project name' }).fill('Trading')
+  await sheet.getByRole('textbox', { name: 'Project name' }).press('Enter')
+  await expect(sheet.getByRole('alert')).toContainText(/already has a lead/i)
+  expect(hub.creates.map((c) => c.projectLead)).toEqual([true])
+  await expect.poll(() => projects.deletes).toEqual(['p1'])
 })

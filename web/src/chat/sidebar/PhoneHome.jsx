@@ -239,7 +239,10 @@ function PhoneRow({ row, now, onOpen, act, openRow, setOpenRow, onMenu, renaming
               <span class="ph-badge" aria-hidden="true">
                 {row.badge}
               </span>
-              <span class="ph-title">{row.title}</span>
+              <span class="ph-title">
+                {row.title}
+                {row.projectLead ? <span class="nav-project-lead">Lead</span> : null}
+              </span>
               <Slot row={row} now={now} />
             </span>
             <span class="ph-line ph-line-2">
@@ -474,6 +477,12 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
     setOpenRow(null)
     setRowMenu({ title: row.title, items, top: (r?.bottom ?? 120) + 8 })
   }
+  // A project's heading opens its lead chat (projects/ProjectsUI.jsx).
+  const rowOpen = (id) => {
+    setQuery('')
+    setSearching(false)
+    onOpen(id)
+  }
   const rowProps = (r, slim = false) => ({
     key: r.id,
     row: r,
@@ -577,7 +586,7 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
           </button>
         ) : null}
         {grouped.groups.map((g) => (
-          <ProjectGroup key={g.project.id} phone project={g.project} count={g.rows.length} onNew={() => actions.newChat?.(g.project.id)} onEdit={() => ps.editProject(g.project)} onDelete={() => ps.deleteProject(g.project, say)}>
+          <ProjectGroup key={g.project.id} phone project={g.project} count={g.rows.length} onOpenLead={rowOpen} onNew={() => actions.newChat?.(g.project.id)} onEdit={() => ps.editProject(g.project)} onDelete={() => ps.deleteProject(g.project, say)}>
             {g.rows.map((r) => (
               <PhoneRow {...rowProps(r)} />
             ))}

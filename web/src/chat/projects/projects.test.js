@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { cleanProjects, createProjects, deleteProject, groupNav, isFolded, listProjects, projectName, projectProblem, saveProject, setFolded, PROJECTS_EVENT, MAX_NAME } from './projects.js'
+import { briefByline, cleanProjects, createProjects, deleteProject, groupNav, isFolded, listProjects, projectChipText, projectName, projectProblem, saveProject, setFolded, startProjectLead, PROJECTS_EVENT, MAX_NAME } from './projects.js'
 
 const p = (id, name, over = {}) => ({ id, name, brief: '', rev: 1, createdAt: 1, updatedAt: 1, ...over })
 const row = (id, over = {}) => ({ id, projectId: '', updatedAt: 0, ...over })
@@ -119,4 +119,45 @@ test('the page list loads on first use and again on the event, after changes', a
   await store.save({ name: 'C' })
   assert.equal(store.list().length, 3)
   assert.deepEqual(seen, ['a', 'a,b', 'a,b,c'])
+})
+
+test('a new project by its name alone; the lead keeps leadId and briefBy', async () => {
+  const calls = []
+  const f = async (path, init) => {
+    calls.push(JSON.parse(init.body))
+    return { ok: true, status: 201, json: async () => p('n', 'New', { leadId: 't_l', briefBy: 'New' }) }
+  }
+  const saved = await saveProject({ name: ' New ' }, f)
+  assert.deepEqual(calls[0], { name: 'New' }, 'no brief asked or sent')
+  assert.equal(saved.leadId, 't_l')
+  assert.equal(saved.briefBy, 'New')
+})
+
+test('a project is made with its lead chat; a lead that cannot start takes the project back', async () => {
+  const made = []
+  const removed = []
+  const save = async (x) => (made.push(x), { id: 'p9', name: x.name })
+  const remove = async (id) => removed.push(id)
+  const ok = await startProjectLead({ name: ' Boxly ', body: { machine: 'hp', agent: 'claude', name: '', model: 'default' } }, { save, create: async (b) => ({ id: 't1', ...b }), remove })
+  assert.deepEqual(made, [{ name: 'Boxly' }])
+  assert.deepEqual(ok.body, { machine: 'hp', agent: 'claude', name: 'Boxly', model: 'default', projectId: 'p9', projectLead: true })
+  assert.equal(ok.thread.id, 't1')
+  assert.deepEqual(removed, [])
+  await assert.rejects(
+    startProjectLead({ name: 'X', body: {} }, { save, create: async () => { throw { status: 409, words: 'that project has a lead' } }, remove }),
+    (e) => e.words === 'that project has a lead',
+  )
+  assert.deepEqual(removed, ['p9'])
+})
+
+test('the lead is listed first in its project; its chip says Lead; who wrote the brief', () => {
+  const g = groupNav({ rows: [row('a', { projectId: 'p', updatedAt: 9 }), row('l', { projectId: 'p', projectLead: true, updatedAt: 1 })], working: [] }, [p('p', 'P')])
+  assert.deepEqual(g.groups[0].rows.map((r) => r.id), ['l', 'a'])
+  const ps = [p('p', 'Boxly')]
+  assert.equal(projectChipText(ps, { projectId: 'p', projectLead: true }), 'Lead · Boxly')
+  assert.equal(projectChipText(ps, { projectId: 'p' }), 'Boxly')
+  assert.equal(projectChipText(ps, { projectId: '' }), '')
+  assert.equal(briefByline({ brief: '' }), '')
+  assert.equal(briefByline({ brief: 'x', briefBy: 'you' }), 'Written by you')
+  assert.equal(briefByline({ brief: 'x', briefBy: 'Boxly' }), 'Written by Boxly')
 })

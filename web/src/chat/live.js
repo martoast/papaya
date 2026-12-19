@@ -576,6 +576,12 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
     // Projects (projects/): a chat into a project ('' takes it out), and a new chat in one.
     moveToProject: (id, projectId) => socket.send({ type: 'thread.set', threadId: id, projectId }).catch(refused('move it')),
     newChat: (projectId = '') => newThread({ projectId }),
+    // A project with its lead chat (NewThread newProject), and opening a chat by id.
+    newProject: () => {
+      homeHold = false
+      return sheet(null, '', true)
+    },
+    open: (id) => openById(id),
     settle: (id) => socket.send({ type: 'thread.settle', threadId: id }).catch(refused('settle it')),
     unsettle: (id) => socket.send({ type: 'thread.unsettle', threadId: id }).catch(refused('unsettle it')),
     markUnread: (id) => {
@@ -878,7 +884,7 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
   }
 
   /** The machine list in a sheet (a bottom sheet with a grabber on a phone). */
-  function sheet(refusal, projectId = '') {
+  function sheet(refusal, projectId = '', newProject = false) {
     return new Promise((resolve) => {
       const root = document.createElement('div')
       root.className = 'chat-new-overlay'
@@ -926,6 +932,7 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
           storage,
           refusal,
           projectId,
+          newProject,
           openSetupTerminal: openSetupTerminal
             ? (host) => {
                 finish(null)

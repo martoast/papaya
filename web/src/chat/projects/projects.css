@@ -209,3 +209,57 @@
   flex: 1;
   min-width: 0;
 }
+
+/* New project (NewThread.jsx newProject): its name over the lead's model. */
+.chat-new-project-name {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+.chat-new-project-input {
+  font: inherit;
+  font-size: 16px;
+  padding: 10px 12px;
+  min-height: 44px;
+  border-radius: 10px;
+  border: 1px solid var(--color-border, rgba(255, 255, 255, 0.18));
+  background: var(--color-input-bg, rgba(255, 255, 255, 0.06));
+  color: inherit;
+}
+.chat-new-project-hint {
+  font-size: 12px;
+  color: var(--color-text-lo, #a1a1aa);
+}
+.nav-project-lead {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  line-height: 16px;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  background: var(--color-accent-soft, rgba(255, 170, 60, 0.18));
+  color: var(--color-accent, #f5a524);
+  vertical-align: middle;
+}
+.project-brief-view {
+  max-height: 40vh;
+  overflow: auto;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--color-border, rgba(255, 255, 255, 0.12));
+}
+.project-brief-by {
+  font-size: 12px;
+  color: var(--color-text-lo, #a1a1aa);
+}
+.nav-project-fold {
+  width: 22px;
+  height: 24px;
+  flex-shrink: 0;
+}
+.nav-project-fold .nav-chevron {
+  width: 10px;
+  color: var(--nav-muted);
+}
