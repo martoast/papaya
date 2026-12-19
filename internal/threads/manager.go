@@ -297,6 +297,8 @@ type ThreadSpec struct {
 	// ProjectID files the chat in one of its owner's projects (checked by
 	// the caller); "" for none.
 	ProjectID string
+	// ProjectLead makes it that project's lead chat (checked by the caller).
+	ProjectLead bool
 }
 
 // Manager owns the live threads. All methods are safe for concurrent use.
@@ -541,7 +543,7 @@ func (m *Manager) CreateThread(ctx context.Context, caller agent.Caller, spec Th
 		return agent.Thread{}, fmt.Errorf("%w: unknown effort %q", ErrInvalid, eff)
 	}
 	t := agent.Thread{
-		ID: m.cfg.NewID("t"), Owner: caller.Login, Name: spec.Name, Title: spec.Title, ProjectID: spec.ProjectID,
+		ID: m.cfg.NewID("t"), Owner: caller.Login, Name: spec.Name, Title: spec.Title, ProjectID: spec.ProjectID, ProjectLead: spec.ProjectLead && spec.ProjectID != "",
 		Machine: spec.Machine, SSHUser: spec.SSHUser, Cwd: spec.Cwd, Agent: spec.Agent,
 		Account: spec.Account, Model: spec.Model, Effort: eff, PermMode: mode,
 		NativeSessionID: ad.NewSessionID(), Status: agent.ThreadIdle, CreatedAt: now, UpdatedAt: now,

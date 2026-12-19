@@ -875,9 +875,14 @@ func (a *actor) decideSet(c cmdMsg, b *batch) agent.Ack {
 	}
 	project := b.t.ProjectID
 	if cmd.ProjectID != nil && *cmd.ProjectID != b.t.ProjectID {
-		// Only the person, or their Conductor, files a chat in a project.
-		if c.caller.Login != b.t.Owner || (c.caller.AgentOf != "" && !c.caller.AgentConductor) {
-			return nack(cmd, CodeForbidden, "only the chat's owner or their Conductor may move it to a project")
+		// Only the person, or their Conductor, files a chat in a project;
+		// a project's lead moves a chat in no project into its own, or one
+		// of its own out, never a lead and never itself.
+		lead := c.caller.AgentProjectLead
+		byLead := lead != "" && c.caller.AgentOf != a.id && !b.t.ProjectLead &&
+			((b.t.ProjectID == "" && *cmd.ProjectID == lead) || (b.t.ProjectID == lead && *cmd.ProjectID == ""))
+		if c.caller.Login != b.t.Owner || (c.caller.AgentOf != "" && !c.caller.AgentConductor && !byLead) {
+			return nack(cmd, CodeForbidden, "only the chat's owner, their Conductor, or the project's lead (for a chat in no project, or in its own) may move it")
 		}
 		if b.t.Conductor && *cmd.ProjectID != "" {
 			return nack(cmd, CodeInvalid, "the Conductor runs all your chats; it is not put in a project")
@@ -914,6 +919,8 @@ func (a *actor) decideSet(c cmdMsg, b *batch) agent.Ack {
 	b.t.Name = name
 	if project != b.t.ProjectID {
 		b.t.ProjectID = project
+		// A lead that leaves its project is an ordinary chat from then on.
+		b.t.ProjectLead = false
 	}
 	if cmd.Goal != nil {
 		// Only the chat's owner, or their own Conductor, sets its goal
@@ -927,8 +934,9 @@ func (a *actor) decideSet(c cmdMsg, b *batch) agent.Ack {
 			// nothing else (Sol, goals-d047e21 1).
 			return nack(cmd, CodeForbidden, "only Papaya's watcher records a budget notice, and nothing else")
 		}
-		if c.caller.Login != b.t.Owner || (c.caller.AgentOf != "" && !c.caller.AgentConductor && !watcher) {
-			return nack(cmd, CodeForbidden, "only the chat's owner or their Conductor may change its goal")
+		ledBy := c.caller.AgentProjectLead != "" && c.caller.AgentProjectLead == b.t.ProjectID && c.caller.AgentOf != a.id
+		if c.caller.Login != b.t.Owner || (c.caller.AgentOf != "" && !c.caller.AgentConductor && !watcher && !ledBy) {
+			return nack(cmd, CodeForbidden, "only the chat's owner, their Conductor or its project's lead may change its goal")
 		}
 		prev := b.t.Goal.Decode()
 		g, msg := applyGoal(b.t.Goal, *cmd.Goal, c.caller, b.now)

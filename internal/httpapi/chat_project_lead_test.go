@@ -1,0 +1,91 @@
+package httpapi_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/martoast/papaya/internal/agent"
+	"github.com/martoast/papaya/internal/httpapi"
+	"github.com/martoast/papaya/internal/store"
+	"github.com/stretchr/testify/require"
+)
+
+// A project is made with its lead chat (Alex, 2026-12-19): no brief at
+// creation; the lead writes it, starts and gathers the project's chats and
+// sets their goals; nobody else's chats, and one lead per project.
+func TestProjectLead(t *testing.T) {
+	f := newChatFix(t, fixOpts{script: echoAgent(), anyDevice: true, extra: func(o *httpapi.ChatOptions) { o.WatchEvery = -1 }})
+	ctx := context.Background()
+	code, body, _ := f.call(rootPhone, http.MethodPost, "/api/projects", map[string]any{"name": "Boxly"}, "")
+	require.Equal(t, http.StatusCreated, code, string(body))
+	var p agent.Project
+	require.NoError(t, json.Unmarshal(body, &p))
+	require.Empty(t, p.Brief)
+
+	code, body, _ = f.call(rootPhone, http.MethodPost, "/api/threads", map[string]any{"machine": "box", "agent": agent.KindClaude, "cwd": "/w", "name": "Boxly", "projectId": p.ID, "projectLead": true}, "")
+	require.Equal(t, http.StatusCreated, code, string(body))
+	var leadT agent.Thread
+	require.NoError(t, json.Unmarshal(body, &leadT))
+	require.True(t, leadT.ProjectLead)
+	code, _, _ = f.call(rootPhone, http.MethodPost, "/api/threads", map[string]any{"machine": "box", "agent": agent.KindClaude, "cwd": "/w", "name": "second", "projectId": p.ID, "projectLead": true}, "")
+	require.Equal(t, http.StatusConflict, code, "one lead per project")
+	code, body, _ = f.call(rootPhone, http.MethodGet, "/api/projects", nil, "")
+	require.Equal(t, http.StatusOK, code)
+	require.Contains(t, string(body), `"leadId":"`+leadT.ID+`"`)
+
+	lead, _ := f.mem.GetThread(ctx, leadT.ID)
+	// Its tools are listed; an ordinary chat's are not.
+	text, isErr := f.mcp(lead, "set_project_brief", map[string]any{"brief": "Ship the XS box. LEAD-BRIEF"})
+	require.False(t, isErr, text)
+	code, body, _ = f.call(rootPhone, http.MethodGet, "/api/projects", nil, "")
+	require.Contains(t, string(body), "LEAD-BRIEF")
+	require.Contains(t, string(body), `"briefBy":"Boxly"`)
+
+	// A chat it starts is in its project and reads the brief.
+	text, isErr = f.mcp(lead, "start_chat", map[string]any{"machine": "box", "task": "hello worker", "name": "worker"})
+	require.False(t, isErr, text)
+	var worker agent.Thread
+	require.Eventually(t, func() bool {
+		ts, _ := f.mem.ListThreads(ctx, store.ThreadFilter{Owners: []string{root}, IncludeSettled: true})
+		for _, th := range ts {
+			if th.Name == "worker" {
+				worker = th
+				return true
+			}
+		}
+		return false
+	}, 5*time.Second, 10*time.Millisecond)
+	require.Equal(t, p.ID, worker.ProjectID)
+	require.True(t, f.hubWrote(worker.ID, "LEAD-BRIEF"))
+	require.True(t, f.hubWrote(worker.ID, "as its lead"))
+
+	// It gathers a loose chat, sets its goal, and lets it go; it cannot take
+	// a chat of another project, nor change goals outside its project.
+	loose := f.createThread(rootPhone, "", map[string]string{"machine": "box", "name": "loose"})
+	text, isErr = f.mcp(lead, "add_to_project", map[string]any{"name": "loose"})
+	require.False(t, isErr, text)
+	require.Eventually(t, func() bool { th, _ := f.mem.GetThread(ctx, loose.ID); return th.ProjectID == p.ID }, 5*time.Second, 10*time.Millisecond)
+	text, isErr = f.mcp(lead, "set_goal", map[string]any{"name": "loose", "goal": "Price the XS box"})
+	require.False(t, isErr, text)
+	text, isErr = f.mcp(lead, "remove_from_project", map[string]any{"name": "loose"})
+	require.False(t, isErr, text)
+	require.Eventually(t, func() bool { th, _ := f.mem.GetThread(ctx, loose.ID); return th.ProjectID == "" }, 5*time.Second, 10*time.Millisecond)
+	text, isErr = f.mcp(lead, "set_goal", map[string]any{"name": "loose", "goal": "x"})
+	require.True(t, isErr, "outside its project: %s", text)
+
+	code, body, _ = f.call(rootPhone, http.MethodPost, "/api/projects", map[string]any{"name": "Other"}, "")
+	require.Equal(t, http.StatusCreated, code)
+	var o agent.Project
+	require.NoError(t, json.Unmarshal(body, &o))
+	f.createThread(rootPhone, "", map[string]string{"machine": "box", "name": "theirs", "projectId": o.ID})
+	text, isErr = f.mcp(lead, "add_to_project", map[string]any{"name": "theirs"})
+	require.True(t, isErr, "a chat of another project: %s", text)
+
+	// An ordinary chat has none of the lead's tools.
+	w, _ := f.mem.GetThread(ctx, worker.ID)
+	_, isErr = f.mcp(w, "set_project_brief", map[string]any{"brief": "x"})
+	require.True(t, isErr)
+}

@@ -63,11 +63,21 @@ func (a *actor) projectNote(t agent.Thread) (string, string) {
 			". Papaya's send_message reaches them by name, and a name is looked up in this project before anywhere else."
 	}
 	brief := strings.TrimSpace(p.Brief)
-	if brief == "" {
-		brief = "(the person has not written a brief yet)"
+	by := "as the person wrote it"
+	if p.BriefBy != "" && p.BriefBy != "you" {
+		by = fmt.Sprintf("as its lead %q wrote it with the person", p.BriefBy)
 	}
-	return fmt.Sprintf("[Papaya: this chat is in your person's project %q. Its brief, the scope its agents share, as the person wrote it:\n\n%s\n\n%s "+
-		"Work within this project; Papaya tells you again when the brief, the project or its agents change (list_agents shows the project of each agent).]", p.Name, brief, team), seen
+	if t.ProjectLead {
+		if brief == "" {
+			brief = "(none yet: establish it with the person, then write it with set_project_brief)"
+		}
+		return fmt.Sprintf("[Papaya: you are the LEAD of your person's project %q: you set its brief (set_project_brief) and run its chats. The brief now, %s:\n\n%s\n\n%s]", p.Name, by, brief, team), seen
+	}
+	if brief == "" {
+		brief = "(no brief yet)"
+	}
+	return fmt.Sprintf("[Papaya: this chat is in your person's project %q. Its brief, the scope its agents share, %s:\n\n%s\n\n%s "+
+		"Work within this project; Papaya tells you again when the brief, the project or its agents change (list_agents shows the project of each agent).]", p.Name, by, brief, team), seen
 }
 
 func cmpOr(a, b string) string {

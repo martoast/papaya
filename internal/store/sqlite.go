@@ -730,6 +730,7 @@ var handoffColumns = []struct{ table, column, ddl string }{
 	{"threads", "goal", "TEXT NOT NULL DEFAULT ''"},
 	{"threads", "project_id", "TEXT NOT NULL DEFAULT ''"},
 	{"threads", "project_seen", "TEXT NOT NULL DEFAULT ''"},
+	{"threads", "project_lead", "INTEGER NOT NULL DEFAULT 0"},
 }
 
 // projectSchema: projects (agent.Project), and agent names unique per owner
@@ -742,10 +743,12 @@ CREATE TABLE IF NOT EXISTS projects (
 	name       TEXT NOT NULL,
 	brief      TEXT NOT NULL DEFAULT '',
 	rev        INTEGER NOT NULL DEFAULT 1,
+	brief_by   TEXT NOT NULL DEFAULT '',
 	created_at INTEGER NOT NULL,
 	updated_at INTEGER NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_owner_name ON projects(owner, LOWER(name));
+CREATE UNIQUE INDEX IF NOT EXISTS idx_threads_one_project_lead ON threads(project_id) WHERE project_lead = 1 AND archived_at = 0 AND project_id != '';
 DROP INDEX IF EXISTS idx_threads_live_name;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_threads_live_project_name ON threads(owner, project_id, LOWER(name)) WHERE name != '' AND archived_at = 0;`
 
@@ -866,6 +869,18 @@ CREATE TABLE IF NOT EXISTS conductor_timers (
 func extraTables(tx *sql.Tx) error {
 	if _, err := tx.Exec(activityTables); err != nil {
 		return fmt.Errorf("activity tables: %w", err)
+	}
+	if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, owner TEXT NOT NULL, name TEXT NOT NULL, brief TEXT NOT NULL DEFAULT '', rev INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`); err != nil {
+		return fmt.Errorf("projects: %w", err)
+	}
+	var hasBy int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('projects') WHERE name = 'brief_by'`).Scan(&hasBy); err != nil {
+		return err
+	}
+	if hasBy == 0 {
+		if _, err := tx.Exec(`ALTER TABLE projects ADD COLUMN brief_by TEXT NOT NULL DEFAULT ''`); err != nil {
+			return fmt.Errorf("add projects.brief_by: %w", err)
+		}
 	}
 	if _, err := tx.Exec(projectSchema); err != nil {
 		return fmt.Errorf("projects: %w", err)
@@ -1124,7 +1139,7 @@ func (s *SQLite) CreateThread(ctx context.Context, t agent.Thread) error {
 			machine_name, runner_proc, active_run_started_at, last_run_status, last_run_ended_at,
 			attention_kind, attention_text, deleting_at,
 			natives, switch_agent, switch_account, switch_model, switch_effort, conductor, config_dir, background, goal,
-			project_id, project_seen
+			project_id, project_seen, project_lead
 		) VALUES (
 			?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?, ?, ?, ?, ?,
@@ -1136,7 +1151,7 @@ func (s *SQLite) CreateThread(ctx context.Context, t agent.Thread) error {
 			?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?, ?, ?,
-			?, ?
+			?, ?, ?
 		)`,
 		t.ID, t.Owner, t.Name, t.Title, t.Machine, t.SSHUser, t.Cwd, t.WorktreePath, t.Branch,
 		t.Agent, t.Account, t.Model, t.Effort, t.PermMode, t.Access,
@@ -1149,7 +1164,7 @@ func (s *SQLite) CreateThread(ctx context.Context, t agent.Thread) error {
 		t.Attention.Kind, t.Attention.Text, t.DeletingAt,
 		string(t.Natives), t.SwitchAgent, t.SwitchAccount, t.SwitchModel, t.SwitchEffort, boolToInt(t.Conductor), t.ConfigDir,
 		string(t.Background), string(t.Goal),
-		t.ProjectID, t.ProjectSeen,
+		t.ProjectID, t.ProjectSeen, boolToInt(t.ProjectLead),
 	)
 	if isConstraintErr(err) {
 		return ErrConflict
@@ -1171,7 +1186,7 @@ const threadCols = `
 	machine_name, runner_proc, active_run_started_at, last_run_status, last_run_ended_at,
 	attention_kind, attention_text, deleting_at,
 	natives, switch_agent, switch_account, switch_model, switch_effort, conductor, config_dir, background, goal,
-	project_id, project_seen`
+	project_id, project_seen, project_lead`
 
 type rowScanner interface {
 	Scan(dest ...any) error
@@ -1179,7 +1194,7 @@ type rowScanner interface {
 
 func scanThread(r rowScanner) (agent.Thread, error) {
 	var t agent.Thread
-	var nativeOpened, offline, conductor int
+	var nativeOpened, offline, conductor, projectLead int
 	var status, lastRunStatus, natives, background, goal string
 	err := r.Scan(
 		&t.ID, &t.Owner, &t.Name, &t.Title, &t.Machine, &t.SSHUser, &t.Cwd, &t.WorktreePath, &t.Branch,
@@ -1193,7 +1208,7 @@ func scanThread(r rowScanner) (agent.Thread, error) {
 		&t.Attention.Kind, &t.Attention.Text, &t.DeletingAt,
 		&natives, &t.SwitchAgent, &t.SwitchAccount, &t.SwitchModel, &t.SwitchEffort, &conductor, &t.ConfigDir,
 		&background, &goal,
-		&t.ProjectID, &t.ProjectSeen,
+		&t.ProjectID, &t.ProjectSeen, &projectLead,
 	)
 	if err != nil {
 		return agent.Thread{}, err
@@ -1205,6 +1220,7 @@ func scanThread(r rowScanner) (agent.Thread, error) {
 	t.NativeOpened = nativeOpened != 0
 	t.Offline = offline != 0
 	t.Conductor = conductor != 0
+	t.ProjectLead = projectLead != 0
 	t.Status = agent.ThreadStatus(status)
 	return t, nil
 }
@@ -1830,7 +1846,7 @@ func (s *SQLite) CommitBatch(ctx context.Context, threadID string, b Batch) ([]a
 				attention_kind = ?, attention_text = ?, deleting_at = ?,
 				agent = ?, account = ?, natives = ?,
 				switch_agent = ?, switch_account = ?, switch_model = ?, switch_effort = ?,
-				background = ?, goal = ?, project_id = ?, project_seen = ?
+				background = ?, goal = ?, project_id = ?, project_seen = ?, project_lead = ?
 			WHERE id = ?`,
 			th.Name, th.Title, th.Model, th.Effort, th.PermMode,
 			th.NativeSessionID, boolToInt(th.NativeOpened), string(th.Status), th.Phase,
@@ -1845,7 +1861,7 @@ func (s *SQLite) CommitBatch(ctx context.Context, threadID string, b Batch) ([]a
 			th.Attention.Kind, th.Attention.Text, th.DeletingAt,
 			th.Agent, th.Account, string(th.Natives),
 			th.SwitchAgent, th.SwitchAccount, th.SwitchModel, th.SwitchEffort,
-			string(th.Background), string(th.Goal), th.ProjectID, th.ProjectSeen, th.ID,
+			string(th.Background), string(th.Goal), th.ProjectID, th.ProjectSeen, boolToInt(th.ProjectLead), th.ID,
 		)
 		if isConstraintErr(err) {
 			return nil, ErrConflict
@@ -2018,6 +2034,9 @@ func applyThreadPatch(t *agent.Thread, p ThreadPatch) {
 	}
 	if p.ProjectSeen != nil {
 		t.ProjectSeen = *p.ProjectSeen
+	}
+	if p.ProjectLead != nil {
+		t.ProjectLead = *p.ProjectLead
 	}
 	if p.SettledAt != nil {
 		t.SettledAt = *p.SettledAt
@@ -3543,11 +3562,11 @@ func (s *SQLite) RecordCorrection(ctx context.Context, owner, source string, rep
 
 // --- Projects ---
 
-const projectCols = `id, owner, name, brief, rev, created_at, updated_at`
+const projectCols = `id, owner, name, brief, rev, created_at, updated_at, brief_by`
 
 func scanProject(r rowScanner) (agent.Project, error) {
 	var p agent.Project
-	err := r.Scan(&p.ID, &p.Owner, &p.Name, &p.Brief, &p.Rev, &p.CreatedAt, &p.UpdatedAt)
+	err := r.Scan(&p.ID, &p.Owner, &p.Name, &p.Brief, &p.Rev, &p.CreatedAt, &p.UpdatedAt, &p.BriefBy)
 	return p, err
 }
 
@@ -3555,8 +3574,8 @@ func scanProject(r rowScanner) (agent.Project, error) {
 func (s *SQLite) CreateProject(ctx context.Context, p agent.Project) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	_, err := s.writer.ExecContext(ctx, `INSERT INTO projects (`+projectCols+`) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		p.ID, p.Owner, p.Name, p.Brief, p.Rev, p.CreatedAt, p.UpdatedAt)
+	_, err := s.writer.ExecContext(ctx, `INSERT INTO projects (`+projectCols+`) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		p.ID, p.Owner, p.Name, p.Brief, p.Rev, p.CreatedAt, p.UpdatedAt, p.BriefBy)
 	if isConstraintErr(err) {
 		return ErrConflict
 	}
@@ -3594,8 +3613,8 @@ func (s *SQLite) ListProjects(ctx context.Context, owner string) ([]agent.Projec
 func (s *SQLite) UpdateProject(ctx context.Context, p agent.Project) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	res, err := s.writer.ExecContext(ctx, `UPDATE projects SET name = ?, brief = ?, rev = ?, updated_at = ? WHERE id = ?`,
-		p.Name, p.Brief, p.Rev, p.UpdatedAt, p.ID)
+	res, err := s.writer.ExecContext(ctx, `UPDATE projects SET name = ?, brief = ?, rev = ?, updated_at = ?, brief_by = ? WHERE id = ?`,
+		p.Name, p.Brief, p.Rev, p.UpdatedAt, p.BriefBy, p.ID)
 	if isConstraintErr(err) {
 		return ErrConflict
 	}

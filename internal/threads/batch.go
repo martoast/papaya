@@ -1420,6 +1420,7 @@ func diffPatch(old, cur agent.Thread) *store.ThreadPatch {
 	}
 	flag(&p.NativeOpened, old.NativeOpened, cur.NativeOpened)
 	flag(&p.Offline, old.Offline, cur.Offline)
+	flag(&p.ProjectLead, old.ProjectLead, cur.ProjectLead)
 	i64 := func(dst **int64, o, c int64) {
 		if o != c {
 			*dst, changed = &c, true

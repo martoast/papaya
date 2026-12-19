@@ -486,6 +486,11 @@ type Caller struct {
 	// set by the hub that built the caller; it may change the owner's
 	// chats' goals.
 	AgentConductor bool `json:"agentConductor,omitempty"`
+	// AgentProjectLead: the project the calling agent leads (its
+	// Thread.ProjectID when it is the lead), set by the hub; it may set the
+	// goals of that project's chats and move the owner's chats into and
+	// out of it.
+	AgentProjectLead string `json:"agentProjectLead,omitempty"`
 	// PersonQuote, set only by the hub for the Conductor's relay_approval,
 	// is the person's own words from the Conductor's turn they started; the
 	// message carries it (Sender.Approved).

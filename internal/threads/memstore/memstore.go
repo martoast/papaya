@@ -296,6 +296,7 @@ func applyPatch(t agent.Thread, p store.ThreadPatch) agent.Thread {
 	set(&t.PinnedAt, p.PinnedAt)
 	set(&t.ProjectID, p.ProjectID)
 	set(&t.ProjectSeen, p.ProjectSeen)
+	set(&t.ProjectLead, p.ProjectLead)
 	set(&t.SettledAt, p.SettledAt)
 	set(&t.ArchivedAt, p.ArchivedAt)
 	if p.UpdatedAt != 0 {

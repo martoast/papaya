@@ -333,6 +333,10 @@ type Thread struct {
 	// ProjectSeen is the project and brief revision the agent was last told
 	// of ("<id>#<rev>"), so a turn tells it again only after a change. Hub only.
 	ProjectSeen string `json:"-"`
+	// ProjectLead marks the project's lead chat: the session the person
+	// made the project with, which sets its brief and runs its other chats
+	// (a Conductor for one project). At most one live lead per project.
+	ProjectLead bool `json:"projectLead,omitempty"`
 	SettledAt  int64 `json:"settledAt,omitempty"`
 	ArchivedAt int64 `json:"archivedAt,omitempty"`
 	CreatedAt  int64 `json:"createdAt"`
@@ -1218,6 +1222,12 @@ type Project struct {
 	Owner     string `json:"-"`
 	Name      string `json:"name"`
 	Brief     string `json:"brief"`
+	// BriefBy is who wrote the brief last: "you" (the person) or the name
+	// of the project's lead chat.
+	BriefBy string `json:"briefBy,omitempty"`
+	// LeadID is the project's lead chat ("" for none); read from the
+	// chats, never stored.
+	LeadID    string `json:"leadId"`
 	Rev       int64  `json:"rev"`
 	CreatedAt int64  `json:"createdAt"`
 	UpdatedAt int64  `json:"updatedAt"`

@@ -1,13 +1,16 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"strings"
 
 	"github.com/martoast/papaya/internal/agent"
+	"github.com/martoast/papaya/internal/peers"
 	"github.com/martoast/papaya/internal/store"
 )
 
@@ -50,6 +53,10 @@ func (s *Server) listProjects(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not read the projects")
 		return
+	}
+	leads := s.projectLeads(r.Context(), caller.Login)
+	for i := range ps {
+		ps[i].LeadID = leads[ps[i].ID]
 	}
 	writeJSON(w, http.StatusOK, ps)
 }
@@ -101,8 +108,8 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 	}
 	now := s.chat.now().UnixMilli()
 	p := agent.Project{ID: "p_" + randHex(8), Owner: caller.Login, Name: *b.Name, Rev: 1, CreatedAt: now, UpdatedAt: now}
-	if b.Brief != nil {
-		p.Brief = *b.Brief
+	if b.Brief != nil && *b.Brief != "" {
+		p.Brief, p.BriefBy = *b.Brief, "you"
 	}
 	if err := s.chat.opts.Store.CreateProject(r.Context(), p); err != nil {
 		if errors.Is(err, store.ErrConflict) {
@@ -144,7 +151,7 @@ func (s *Server) patchProject(w http.ResponseWriter, r *http.Request) {
 		p.Name, changed = *b.Name, true
 	}
 	if b.Brief != nil && *b.Brief != p.Brief {
-		p.Brief, changed = *b.Brief, true
+		p.Brief, p.BriefBy, changed = *b.Brief, "you", true
 	}
 	if changed {
 		p.Rev++
@@ -159,6 +166,7 @@ func (s *Server) patchProject(w http.ResponseWriter, r *http.Request) {
 		}
 		s.projectsChanged(caller.Login)
 	}
+	p.LeadID = s.projectLeads(r.Context(), caller.Login)[p.ID]
 	writeJSON(w, http.StatusOK, p)
 }
 
@@ -205,4 +213,92 @@ func (s *Server) projectsChanged(login string) {
 	if s.events != nil {
 		s.events.publish(login, map[string]any{"type": "projects"})
 	}
+}
+
+// projectLeads is owner's live project lead chats by project id.
+func (s *Server) projectLeads(ctx context.Context, owner string) map[string]string {
+	out := map[string]string{}
+	ts, err := s.chat.opts.Store.ListThreads(ctx, store.ThreadFilter{Owners: []string{owner}, IncludeSettled: true})
+	if err != nil {
+		return out
+	}
+	for _, t := range ts {
+		if t.ProjectLead && t.ProjectID != "" && t.ArchivedAt == 0 {
+			out[t.ProjectID] = t.ID
+		}
+	}
+	return out
+}
+
+// projectLead is project's live lead chat ("" for none).
+func (s *Server) projectLead(ctx context.Context, owner, project string) (string, error) {
+	ts, err := s.chat.opts.Store.ListThreads(ctx, store.ThreadFilter{Owners: []string{owner}, IncludeSettled: true})
+	if err != nil {
+		return "", err
+	}
+	for _, t := range ts {
+		if t.ProjectLead && t.ProjectID == project && t.ArchivedAt == 0 {
+			return t.ID, nil
+		}
+	}
+	return "", nil
+}
+
+// SetProjectBrief is the project lead's set_project_brief: the brief of the
+// project it leads, written by it (BriefBy its name); each chat in the
+// project is told the new brief at its next turn.
+func (b peerBackend) SetProjectBrief(ctx context.Context, me agent.Thread, brief string) (string, error) {
+	if !me.ProjectLead || me.ProjectID == "" {
+		return "", errors.New("only a project's lead chat sets its brief")
+	}
+	brief = strings.TrimSpace(strings.ReplaceAll(brief, "\x00", ""))
+	if brief == "" || len([]rune(brief)) > agent.MaxProjectBrief {
+		return "", errors.New("the brief must be 1 to 8000 characters")
+	}
+	st := b.s.chat.opts.Store
+	p, err := st.GetProject(ctx, me.ProjectID)
+	if err != nil || p.Owner != me.Owner {
+		return "", errors.New("your project could not be read")
+	}
+	if p.Brief == brief {
+		return "the brief is unchanged", nil
+	}
+	p.Brief, p.BriefBy, p.Rev, p.UpdatedAt = brief, peers.ThreadName(me), p.Rev+1, b.s.chat.now().UnixMilli()
+	if err := st.UpdateProject(ctx, p); err != nil {
+		return "", errors.New("could not save the brief; retry")
+	}
+	b.s.projectsChanged(me.Owner)
+	return fmt.Sprintf("brief of %q saved (revision %d); each chat in the project reads it at its next turn", p.Name, p.Rev), nil
+}
+
+// ProjectMember is the project lead's add_to_project / remove_from_project:
+// one of the person's chats in no project into the lead's project, or one
+// of its chats out of it (threads checks the same).
+func (b peerBackend) ProjectMember(ctx context.Context, me agent.Thread, name string, add bool) (string, error) {
+	if !me.ProjectLead || me.ProjectID == "" {
+		return "", errors.New("only a project's lead chat adds or removes its chats")
+	}
+	sc, err := b.ownerScope(me)
+	if err != nil {
+		return "", err
+	}
+	tg, err := b.resolve(ctx, sc, "chat:"+strings.TrimPrefix(strings.TrimSpace(name), "chat:"))
+	if err != nil {
+		return "", err
+	}
+	t := *tg.chat
+	to := me.ProjectID
+	if !add {
+		to = ""
+	}
+	ack := b.s.chat.opts.Manager.Do(ctx, agentCaller(me, sc, agent.ModeAuto), agent.ClientCommand{
+		Type: agent.CmdThreadSet, ClientID: clientID(), ThreadID: t.ID, ProjectID: &to,
+	})
+	if !ack.OK {
+		return "", errors.New(cmpOr(ack.Error, "it was not moved"))
+	}
+	if add {
+		return peers.ThreadName(t) + " is in your project now; it reads the brief at its next turn", nil
+	}
+	return peers.ThreadName(t) + " left your project", nil
 }

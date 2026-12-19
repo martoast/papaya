@@ -90,7 +90,9 @@ func quoteAll(xs []string) string {
 // SetGoal is the Conductor's set_goal: it changes the chat's own goal
 // (agent.Goal, through thread.set), which the person sees on the chat.
 func (b peerBackend) SetGoal(ctx context.Context, me agent.Thread, name string, e agent.GoalEdit) (string, error) {
-	if !me.Conductor {
+	// A project's lead sets the goals of its project's chats (threads
+	// refuses any other chat for it).
+	if !me.Conductor && !me.ProjectLead {
 		return "", errNotConductor
 	}
 	sc, err := b.ownerScope(me)

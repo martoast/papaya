@@ -174,8 +174,16 @@ func agentCaller(me agent.Thread, sc scope, mode string) agent.Caller {
 	return agent.Caller{
 		Login: me.Owner, Admin: !sc.member, AgentOf: me.ID, Policy: sc.policy,
 		AgentName: peers.ThreadName(me), AgentMachine: me.MachineName, AgentMode: mode,
-		AgentConductor: me.Conductor,
+		AgentConductor: me.Conductor, AgentProjectLead: leadOf(me),
 	}
+}
+
+// leadOf is the project me leads, or "".
+func leadOf(me agent.Thread) string {
+	if me.ProjectLead {
+		return me.ProjectID
+	}
+	return ""
 }
 
 // sourceMode is the mode the calling thread's active run executes at (its
@@ -923,7 +931,7 @@ func (b peerBackend) Start(ctx context.Context, me agent.Thread, req peers.Start
 	}
 	body, _ := json.Marshal(createThreadRequest{
 		Machine: req.Machine, Cwd: req.Folder, Agent: kind, Name: req.Name, Model: req.Model,
-		Effort: req.Effort, PermMode: mode, Account: req.Account,
+		Effort: req.Effort, PermMode: mode, Account: req.Account, ProjectID: leadOf(me),
 	})
 	r := httptest.NewRequest(http.MethodPost, "/api/threads", bytes.NewReader(body)).WithContext(peerRequestContext(ctx, me, sc))
 	r.Header.Set("Content-Type", "application/json")

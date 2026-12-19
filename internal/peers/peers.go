@@ -218,6 +218,14 @@ func (s *Server) call(ctx context.Context, me agent.Thread, name string, raw jso
 		}
 		return s.relayApproval(ctx, me, a.To, a.Text, 0)
 	}
+	if me.ProjectLead && !me.Conductor {
+		switch name {
+		case "set_goal":
+			return s.conductorCall(ctx, me, name, raw)
+		case "set_project_brief", "add_to_project", "remove_from_project":
+			return s.leadCall(ctx, me, name, raw)
+		}
+	}
 	if conductorToolNames[name] {
 		if !me.Conductor {
 			return "", errUnknownTool
@@ -423,6 +431,15 @@ const instructions = "Papaya's own tools. Other coding agents run in Papaya chat
 // toolsFor is the tools thread me is offered: everyone's, and the
 // Conductor's own for a conductor thread.
 func toolsFor(me agent.Thread) []any {
+	if me.ProjectLead && !me.Conductor {
+		out := toolList()
+		for _, t := range conductorTools() {
+			if m, ok := t.(map[string]any); ok && m["name"] == "set_goal" {
+				out = append(out, t)
+			}
+		}
+		return append(out, leadTools()...)
+	}
 	if me.Conductor {
 		// The Conductor's relay_approval (with decision) replaces everyone's.
 		var out []any
@@ -441,6 +458,9 @@ func toolsFor(me agent.Thread) []any {
 func instructionsFor(me agent.Thread) string {
 	if me.Conductor {
 		return instructions + conductorInstructions
+	}
+	if me.ProjectLead {
+		return instructions + leadInstructions
 	}
 	return instructions
 }

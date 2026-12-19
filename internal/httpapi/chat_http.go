@@ -318,6 +318,8 @@ type createThreadRequest struct {
 	Conductor bool `json:"conductor"`
 	// ProjectID files the new chat in one of the caller's projects.
 	ProjectID string `json:"projectId"`
+	// ProjectLead makes it the project's lead chat (one per project).
+	ProjectLead bool `json:"projectLead"`
 }
 
 func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
@@ -408,6 +410,18 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "no such project")
 			return
 		}
+		if req.ProjectLead {
+			if lead, err := s.projectLead(ctx, caller.Login, req.ProjectID); err != nil {
+				writeError(w, http.StatusInternalServerError, "could not read the chats")
+				return
+			} else if lead != "" {
+				writeError(w, http.StatusConflict, "that project already has a lead")
+				return
+			}
+		}
+	} else if req.ProjectLead {
+		writeError(w, http.StatusBadRequest, "a project lead needs its projectId")
+		return
 	}
 	if req.Name != "" {
 		taken, err := s.nameTaken(ctx, caller.Login, req.ProjectID, req.Name)
@@ -556,7 +570,7 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 	cwd := cmp.Or(req.Cwd, home)
 	t, err := c.opts.Threads.CreateThread(withReadSideHeld(ctx), caller, threads.ThreadSpec{
 		Name: req.Name, Machine: target, SSHUser: acct, Cwd: cwd, Agent: req.Agent, Model: req.Model, Effort: req.Effort, PermMode: req.PermMode,
-		Account: req.Account, Conductor: req.Conductor, ProjectID: req.ProjectID,
+		Account: req.Account, Conductor: req.Conductor, ProjectID: req.ProjectID, ProjectLead: req.ProjectLead,
 	})
 	if err != nil {
 		c.claimFailed(ctx, p)

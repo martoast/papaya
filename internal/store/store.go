@@ -103,6 +103,7 @@ type ThreadPatch struct {
 	PinnedAt           *int64
 	ProjectID          *string
 	ProjectSeen        *string
+	ProjectLead        *bool
 	SettledAt          *int64
 	ArchivedAt         *int64
 	UpdatedAt          int64
