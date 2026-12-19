@@ -256,3 +256,37 @@ export function briefByline(project) {
   if (!by || by === 'you') return 'Written by you'
   return `Written by ${by}`
 }
+
+// Switching a project's lead (Alex, 2026-12-19). The hub keeps one live
+// lead a project (thread.set {projectLead} by the person; a second lead is
+// refused), so a switch is: the current lead stops, then the new one starts.
+// A new lead that is refused gives the role back to the one before, so the
+// project is never left without its lead by a failed switch.
+
+/** The project's lead among its chats (rows or threads with projectId/projectLead); null when none. */
+export function currentLead(chats, projectId) {
+  return (chats ?? []).find((c) => c && c.projectId === projectId && c.projectLead === true) ?? null
+}
+
+/**
+ * Makes chat id its project's lead. setLead(id, bool) sends thread.set
+ * {projectLead} and rejects with {words} on a refusal.
+ * @returns {Promise<void>}
+ */
+export async function swapLead(id, projectId, chats, setLead) {
+  const before = currentLead(chats, projectId)
+  if (before?.id === id) return
+  if (before) await setLead(before.id, false)
+  try {
+    await setLead(id, true)
+  } catch (err) {
+    if (before) await Promise.resolve(setLead(before.id, true)).catch(() => {})
+    throw err
+  }
+}
+
+/** The lead entries of a chat's menu: on a project's chat, make it the lead, or (on the lead) stop being it. */
+export function leadItems(row) {
+  if (!row?.projectId) return []
+  return row.projectLead ? [{ id: 'unlead', label: 'Stop being lead' }] : [{ id: 'lead', label: 'Make project lead' }]
+}

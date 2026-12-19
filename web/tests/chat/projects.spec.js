@@ -139,3 +139,38 @@ test('a lead that cannot start takes its new project back', async ({ page }) => 
   expect(hub.creates.map((c) => c.projectLead)).toEqual([true])
   await expect.poll(() => projects.deletes).toEqual(['p1'])
 })
+
+test("a project's lead is switched: from a chat's menu, and to a new lead chat", async ({ page }) => {
+  await page.goto('/healthz')
+  await page.evaluate(() => localStorage.clear())
+  await projectsHub(page, [{ id: 'p1', name: 'Research', brief: 'Find winners.', briefBy: 'Alpha', leadId: 't_a', rev: 1, createdAt: T0, updatedAt: T0 }])
+  const hub = await liveHub(page, {
+    threads: [
+      { ...threadOf({ id: 't_a', name: 'Alpha', machine: 'node:a' }), projectId: 'p1', projectLead: true, machineName: 'hub', updatedAt: T0 - 60_000 },
+      { ...threadOf({ id: 't_b', name: 'Bravo', machine: 'node:a' }), projectId: 'p1', machineName: 'hub', updatedAt: T0 - 30_000 },
+    ],
+  })
+  await page.goto('/')
+  const leads = () => hub.commands.filter((c) => c.type === 'thread.set' && 'projectLead' in c).map((c) => [c.threadId, c.projectLead])
+  // Alpha leads, listed first; Bravo is made the lead from its menu: Alpha stops, then Bravo starts.
+  await expect(group(page, 'Research').locator('.nav-card').first()).toContainText('Lead')
+  await row(page, 'Bravo').click({ button: 'right' })
+  await page.getByRole('menuitem', { name: 'Make project lead' }).click()
+  await expect.poll(leads).toEqual([
+    ['t_a', false],
+    ['t_b', true],
+  ])
+  hub.patch('t_a', { projectLead: false })
+  hub.patch('t_b', { projectLead: true })
+  await expect(row(page, 'Bravo').locator('.nav-project-lead')).toHaveText('Lead')
+  // The project's menu: Change lead… → New lead chat…: Bravo stops, a new lead chat starts in Research.
+  await group(page, 'Research').getByRole('button', { name: 'More for Research' }).click()
+  await page.getByRole('menuitem', { name: 'Change lead…' }).click()
+  const sheet = page.getByRole('dialog', { name: /Lead of “Research”/ })
+  await expect(sheet.getByRole('button', { name: /Bravo/ })).toContainText('lead')
+  await sheet.getByRole('button', { name: 'New lead chat…' }).click()
+  const dlg = page.getByRole('dialog', { name: 'New lead for Research' })
+  await dlg.getByRole('button', { name: /^hub/ }).click()
+  await expect.poll(() => hub.creates.map((c) => [c.projectId, c.projectLead])).toEqual([['p1', true]])
+  expect(leads().slice(2)).toEqual([['t_b', false]])
+})

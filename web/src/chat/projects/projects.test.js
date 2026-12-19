@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { briefByline, cleanProjects, createProjects, deleteProject, groupNav, isFolded, listProjects, projectChipText, projectName, projectProblem, saveProject, setFolded, startProjectLead, PROJECTS_EVENT, MAX_NAME } from './projects.js'
+import { briefByline, cleanProjects, createProjects, deleteProject, groupNav, isFolded, listProjects, projectChipText, projectName, projectProblem, saveProject, setFolded, startProjectLead, swapLead, currentLead, leadItems, PROJECTS_EVENT, MAX_NAME } from './projects.js'
 
 const p = (id, name, over = {}) => ({ id, name, brief: '', rev: 1, createdAt: 1, updatedAt: 1, ...over })
 const row = (id, over = {}) => ({ id, projectId: '', updatedAt: 0, ...over })
@@ -160,4 +160,28 @@ test('the lead is listed first in its project; its chip says Lead; who wrote the
   assert.equal(briefByline({ brief: '' }), '')
   assert.equal(briefByline({ brief: 'x', briefBy: 'you' }), 'Written by you')
   assert.equal(briefByline({ brief: 'x', briefBy: 'Boxly' }), 'Written by Boxly')
+})
+
+test('a lead switch: the current lead stops, then the new one starts; a refusal gives the role back', async () => {
+  const chats = [{ id: 'a', projectId: 'p', projectLead: true }, { id: 'b', projectId: 'p' }, { id: 'c', projectId: 'q', projectLead: true }]
+  assert.equal(currentLead(chats, 'p').id, 'a')
+  assert.equal(currentLead(chats, 'x'), null)
+  const sent = []
+  await swapLead('b', 'p', chats, async (id, lead) => sent.push([id, lead]))
+  assert.deepEqual(sent, [['a', false], ['b', true]])
+  sent.length = 0
+  await swapLead('a', 'p', chats, async (id, lead) => sent.push([id, lead]))
+  assert.deepEqual(sent, [], 'already the lead')
+  sent.length = 0
+  await assert.rejects(
+    swapLead('b', 'p', chats, async (id, lead) => {
+      sent.push([id, lead])
+      if (id === 'b') throw { words: 'Could not make it the lead: nope' }
+    }),
+    (e) => /nope/.test(e.words),
+  )
+  assert.deepEqual(sent, [['a', false], ['b', true], ['a', true]])
+  assert.deepEqual(leadItems({ projectId: '' }), [])
+  assert.deepEqual(leadItems({ projectId: 'p' }).map((i) => i.label), ['Make project lead'])
+  assert.deepEqual(leadItems({ projectId: 'p', projectLead: true }).map((i) => i.label), ['Stop being lead'])
 })

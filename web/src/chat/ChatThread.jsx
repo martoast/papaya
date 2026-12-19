@@ -18,7 +18,7 @@ import { ActivityView } from './conductor/ActivityView.jsx'
 import { GoalBar } from './goal/GoalBar.jsx'
 import { goalMenuLabel, goalOf } from './goal/goal.js'
 import { MoveToProject, useProjects } from './projects/ProjectsUI.jsx'
-import { projectsStore } from './projects/projects.js'
+import { leadItems, projectsStore, swapLead } from './projects/projects.js'
 
 const selectThread = (store, threadId) => store.selectThread(threadId)
 
@@ -150,7 +150,30 @@ export function ChatThread({
   const [moving, setMoving] = useState(false)
   useEffect(() => setMoving(false), [threadId])
   const projectMenu = canGoal ? [{ id: 'project', label: thread?.projectId ? 'Move to another project…' : 'Move to project…', onSelect: () => setMoving(true) }] : []
-  const headerMenu = [...goalMenu, ...projectMenu, ...(Array.isArray(menu) ? menu : [])]
+  // The project's lead, from here too: make this chat the lead (the one
+  // before stops first), or stop being it. A refusal shows by the composer.
+  const [leadError, setLeadError] = useState('')
+  useEffect(() => setLeadError(''), [threadId])
+  const setLead = (id, lead) =>
+    socket.send({ type: 'thread.set', threadId: id, projectLead: lead }).catch((err) => {
+      throw { words: `Could not ${lead ? 'make it the lead' : 'stop it being the lead'}: ${err?.ack?.error || err?.message || err?.code || 'no answer'}` }
+    })
+  const leadMenu = canGoal
+    ? leadItems(thread).map((it) => ({
+        id: it.id,
+        label: it.label,
+        onSelect: () => {
+          setLeadError('')
+          const before = projects.find((p) => p.id === thread.projectId)?.leadId || ''
+          const chats = before && before !== thread.id ? [{ id: before, projectId: thread.projectId, projectLead: true }] : []
+          const run = it.id === 'lead' ? swapLead(thread.id, thread.projectId, chats, setLead) : setLead(thread.id, false)
+          Promise.resolve(run)
+            .then(() => projectsStore().reload())
+            .catch((err) => setLeadError(String(err?.words || 'That did not work.')))
+        },
+      }))
+    : []
+  const headerMenu = [...goalMenu, ...projectMenu, ...leadMenu, ...(Array.isArray(menu) ? menu : [])]
   const moveSheet =
     moving && thread ? (
       <MoveToProject
@@ -186,6 +209,11 @@ export function ChatThread({
       ) : (
         <>
           <Timeline key={threadId} store={store} threadId={threadId} loadItem={loadItem} loadHistory={loadHistory} outbox={outbox} requestsUi={requestsUi} drafts={drafts} phase={phase} caps={caps} session={session} />
+          {leadError ? (
+            <p class="chat-lead-error project-error" role="alert">
+              {leadError}
+            </p>
+          ) : null}
           {canGoal || goal ? (
             <GoalBar key={`goal:${threadId}`} thread={thread} socket={canGoal ? socket : null} editing={goalEditing} onEditing={setGoalEditing} phone={Boolean(onBack)} />
           ) : null}

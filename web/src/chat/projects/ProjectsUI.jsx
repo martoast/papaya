@@ -10,7 +10,7 @@ import { useEffect, useReducer, useState } from 'preact/hooks'
 import { Sheet } from '../sheet/Sheet.jsx'
 import { RowActions } from '../sidebar/RowActions.jsx'
 import { Markdown } from '../markdown/Markdown.jsx'
-import { briefByline, isFolded, MAX_BRIEF, MAX_NAME, projectChipText, projectProblem, projectsStore, setFolded } from './projects.js'
+import { briefByline, currentLead, leadItems, isFolded, MAX_BRIEF, MAX_NAME, projectChipText, projectProblem, projectsStore, setFolded } from './projects.js'
 
 /** The page's projects, kept current. */
 export function useProjects(store = projectsStore()) {
@@ -42,7 +42,7 @@ export const DELETE_PROJECT_TEXT = (name) => `Delete the project “${name}”? 
  * A project's group: its heading and, unless folded, its chats (children).
  * @param {{project: object, count: number, onNew: () => void, onEdit: () => void, onDelete: () => void, children: any, phone?: boolean}} p
  */
-export function ProjectGroup({ project, count, onNew, onEdit, onDelete, onOpenLead = null, children, phone = false }) {
+export function ProjectGroup({ project, count, onNew, onEdit, onDelete, onOpenLead = null, onChangeLead = null, children, phone = false }) {
   const [folded, toggle] = useFold(project.id)
   // With a lead, the name opens the lead's chat (the project's session) and
   // the chevron folds; without one, the whole heading folds.
@@ -50,6 +50,7 @@ export function ProjectGroup({ project, count, onNew, onEdit, onDelete, onOpenLe
   const items = [
     { id: 'new', label: 'New chat here', onSelect: onNew },
     { id: 'edit', label: 'Edit project', onSelect: onEdit },
+    ...(onChangeLead ? [{ id: 'lead', label: 'Change lead…', onSelect: onChangeLead }] : []),
     { id: 'delete', label: 'Delete project', danger: true, onSelect: onDelete },
   ]
   return (
@@ -287,6 +288,72 @@ export function MoveToProject({ row, projects, onMove, onClose, onCreate = null 
 }
 
 /**
+ * The sheet that switches a project's lead: one of its chats (the current
+ * lead marked), or a new lead chat (the New chat dialog in lead mode).
+ * @param {{project: object, rows: object[], onPick: (id: string) => Promise<any>, onNewLead?: (() => void)|null, onClose: () => void}} p
+ */
+export function ChangeLead({ project, rows, onPick, onNewLead = null, onClose }) {
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState('')
+  const lead = currentLead(rows, project.id)
+  const pick = async (id) => {
+    if (busy) return
+    if (id === lead?.id) return onClose()
+    setBusy(id)
+    setError('')
+    try {
+      await onPick(id)
+      onClose()
+    } catch (err) {
+      setError(String(err?.words || err?.message || 'That did not work.'))
+      setBusy('')
+    }
+  }
+  return createPortal(
+    <Sheet open onClose={onClose} title={`Lead of “${project.name}”`} detent={0.6}>
+      <p class="project-hint">The lead is the project's own session: it writes the brief with you and runs the project's chats. One at a time.</p>
+      <ul class="project-moves" aria-label="Chats of the project">
+        {rows.map((r) => {
+          const here = r.id === lead?.id
+          return (
+            <li key={r.id}>
+              <button type="button" class="project-move" aria-current={here ? 'true' : undefined} disabled={!!busy} onClick={() => pick(r.id)}>
+                <span>{r.title}</span>
+                {here ? <span class="project-move-here">lead</span> : busy === r.id ? <span class="project-move-here">Switching…</span> : null}
+              </button>
+            </li>
+          )
+        })}
+        {onNewLead ? (
+          <li key="new">
+            <button
+              type="button"
+              class="project-move"
+              disabled={!!busy}
+              onClick={() => {
+                onClose()
+                onNewLead()
+              }}
+            >
+              <span class="project-move-none" aria-hidden="true">
+                +
+              </span>
+              <span>New lead chat…</span>
+            </button>
+          </li>
+        ) : null}
+      </ul>
+      {error ? (
+        <p class="project-error" role="alert">
+          {error}
+        </p>
+      ) : null}
+    </Sheet>,
+    document.body,
+  )
+}
+
+/**
  * The sheets the sidebar opens for projects, and the actions that open them.
  * @param {{actions: object, store?: object}} p  actions.moveToProject(threadId, projectId)
  */
@@ -297,6 +364,14 @@ export function useProjectSheets(actions, store = projectsStore()) {
   const sheets =
     open?.kind === 'edit' ? (
       <ProjectEditor project={open.project} projects={projects} onSave={(p) => store.save(p)} onDelete={(p) => store.remove(p.id)} onClose={close} />
+    ) : open?.kind === 'lead' ? (
+      <ChangeLead
+        project={open.project}
+        rows={open.rows}
+        onPick={(id) => actions.makeLead(id)}
+        onNewLead={actions.newLeadChat ? () => actions.newLeadChat(open.project.id) : null}
+        onClose={close}
+      />
     ) : open?.kind === 'move' ? (
       <MoveToProject row={open.row} projects={projects} onMove={(id) => actions.moveToProject?.(open.row.id, id)} onCreate={(p) => store.save(p)} onClose={close} />
     ) : null
@@ -309,6 +384,17 @@ export function useProjectSheets(actions, store = projectsStore()) {
     editProject: (project) => setOpen({ kind: 'edit', project }),
     deleteProject: (project, say = () => {}) => store.remove(project.id).catch((err) => say(String(err?.words || 'Could not delete it.'))),
     moveChat: actions.moveToProject ? (row) => setOpen({ kind: 'move', row }) : null,
+    // A project's lead: the switch sheet, and a chat's own menu entries
+    // (each with run; a refusal is said with say).
+    changeLead: actions.makeLead ? (project, rows) => setOpen({ kind: 'lead', project, rows }) : null,
+    leadItems: (row, say = () => {}) => {
+      if (!actions.makeLead || !actions.setLead) return []
+      const fail = (err) => say(String(err?.words || 'That did not work.'))
+      return leadItems(row).map((it) => ({
+        ...it,
+        run: () => Promise.resolve(it.id === 'lead' ? actions.makeLead(row.id) : actions.setLead(row.id, false)).catch(fail),
+      }))
+    },
   }
 }
 

@@ -18,7 +18,7 @@ import { providerInstances } from '../composer/modelGroups.js'
 import { ModelPicker } from '../composer/ModelPicker.jsx'
 import { LazyErrorNotice, useLazyComponent } from '../lazyFallback.jsx'
 import { useProjects } from '../projects/ProjectsUI.jsx'
-import { MAX_NAME, projectProblem, projectsStore, startProjectLead } from '../projects/projects.js'
+import { currentLead, MAX_NAME, projectName, projectProblem, projectsStore, startProjectLead } from '../projects/projects.js'
 
 const defaultLoadImportSession = () => import('./ImportSession.jsx')
 
@@ -70,9 +70,10 @@ function useHosts(loadHosts) {
  * Starts a chat on machine. Resolves with {thread, body} or rejects with
  * {status, message, words} (newThread.js createThread).
  */
-export async function startOn(machine, { create = createThread, storage = globalThis.localStorage, agent = null, selection = null, projectId = '' } = {}) {
+export async function startOn(machine, { create = createThread, storage = globalThis.localStorage, agent = null, selection = null, projectId = '', projectLead = false } = {}) {
   const chosen = selection || agent
   const body = requestBody(machine, chosen, projectId)
+  if (projectLead && projectId) body.projectLead = true
   const thread = await create(body)
   rememberMachine(machine, storage)
   if (selection) rememberModelSelection(selection, storage)
@@ -147,7 +148,7 @@ function useSocketCaps(socket) {
  *   refusal: one already said (a start tried before the list showed); openSetupTerminal: a plain
  *   terminal on a machine that is not ready for chat, to set it up
  */
-export function NewThread({ store, socket = null, onClose, onCreated = () => {}, onOpenExisting = null, create = createThread, loadHosts = fetchHosts, loadAccounts = fetchAccounts, storage = globalThis.localStorage, refusal: initialRefusal = null, openSetupTerminal = null, projectId: initialProject = '', newProject = false, projects: projectsApi = projectsStore() }) {
+export function NewThread({ store, socket = null, onClose, onCreated = () => {}, onOpenExisting = null, create = createThread, loadHosts = fetchHosts, loadAccounts = fetchAccounts, storage = globalThis.localStorage, refusal: initialRefusal = null, openSetupTerminal = null, projectId: initialProject = '', newProject = false, projectLead = false, setLead = null, projects: projectsApi = projectsStore() }) {
   const shell = useShellMachines(store)
   // The project the chat starts in: the one whose + opened this, else none.
   const projects = useProjects()
@@ -209,6 +210,7 @@ export function NewThread({ store, socket = null, onClose, onCreated = () => {},
   const go = async (machine) => {
     if (busy) return
     if (newProject) return goProject(machine)
+    if (projectLead) return goLead(machine)
     setBusy(machine)
     setRefusal(null)
     try {
@@ -216,6 +218,29 @@ export function NewThread({ store, socket = null, onClose, onCreated = () => {},
       onCreated(thread, body)
     } catch (err) {
       setRefusal({ words: err?.words || 'The chat could not be started.', machine, notReady: err?.code === 'machine_not_ready' })
+      setBusy('')
+    }
+  }
+
+  // A new lead chat for the project: the current lead stops first (one lead
+  // a project), and gets the role back when the new one cannot start.
+  const goLead = async (machine) => {
+    setBusy(machine)
+    setRefusal(null)
+    const before = currentLead(store?.selectShell?.()?.threads, projectId)
+    try {
+      if (before && setLead) await setLead(before.id, false)
+    } catch (err) {
+      setRefusal({ words: err?.words || 'The lead could not be changed.', machine })
+      setBusy('')
+      return
+    }
+    try {
+      const { thread, body } = await startOn(machine, { create, storage, selection, projectId, projectLead: true })
+      onCreated(thread, body)
+    } catch (err) {
+      if (before && setLead) await Promise.resolve(setLead(before.id, true)).catch(() => {})
+      setRefusal({ words: err?.words || 'The lead chat could not be started.', machine, notReady: err?.code === 'machine_not_ready' })
       setBusy('')
     }
   }
@@ -268,7 +293,7 @@ export function NewThread({ store, socket = null, onClose, onCreated = () => {},
     <section class="chat-new" aria-labelledby="chat-new-title" onKeyDown={onKey}>
       <div class="chat-new-head">
         <h2 id="chat-new-title" class="chat-new-title" tabIndex={-1} ref={heading}>
-          {newProject ? 'New project' : 'Chat on which machine?'}
+          {newProject ? 'New project' : projectLead ? `New lead for ${projectName(projects, projectId) || 'the project'}` : 'Chat on which machine?'}
         </h2>
         <button type="button" class="chat-btn" onClick={onClose}>
           Close
@@ -325,7 +350,7 @@ export function NewThread({ store, socket = null, onClose, onCreated = () => {},
           }}
         />
       </div>
-      {projects.length && !newProject ? (
+      {projects.length && !newProject && !projectLead ? (
         <label class="chat-new-model chat-new-project">
           <span class="chat-meta">Project</span>
           <select class="chat-new-project-select" aria-label="Project" value={projectId} disabled={!!busy} onChange={(e) => setProjectId(e.currentTarget.value)}>
@@ -358,7 +383,7 @@ export function NewThread({ store, socket = null, onClose, onCreated = () => {},
           </li>
         ))}
       </ul>
-      {choices.some((m) => !m.reason) && !newProject ? (
+      {choices.some((m) => !m.reason) && !newProject && !projectLead ? (
         <button type="button" class="chat-btn chat-new-import-btn" disabled={!!busy} onClick={() => setImporting(true)}>
           Continue an existing session
         </button>

@@ -263,3 +263,6 @@
   width: 10px;
   color: var(--nav-muted);
 }
+.chat-lead-error {
+  margin: 4px 12px;
+}

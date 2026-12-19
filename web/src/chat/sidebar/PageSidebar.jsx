@@ -240,6 +240,7 @@ function chatActions(row, act) {
       settle,
       { id: 'unread', label: 'Mark unread', onSelect: () => act.markUnread(row) },
       ...(act.move ? [{ id: 'move', label: 'Move to project…', onSelect: () => act.move(row) }] : []),
+      ...(act.leadItems ? act.leadItems(row).map((it) => ({ id: it.id, label: it.label, onSelect: it.run })) : []),
       ...(del ? [del] : []),
     ],
     swipe: del ? [settle, del] : [settle],
@@ -444,6 +445,7 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
   const ps = useProjectSheets(actions)
   act.move = ps.moveChat
   act.hasProjects = () => ps.projects.length > 0
+  act.leadItems = (row) => ps.leadItems(row, say)
   const now = Date.now()
   const deleting = (t) => !!actions.isDeleting?.(t.id)
   const nav = buildNav(shell, {
@@ -498,7 +500,7 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
           </button>
         ) : null}
         {grouped.groups.map((g) => (
-          <ProjectGroup key={g.project.id} project={g.project} count={g.rows.length} onOpenLead={onOpen} onNew={() => actions.newChat?.(g.project.id)} onEdit={() => ps.editProject(g.project)} onDelete={() => ps.deleteProject(g.project, say)}>
+          <ProjectGroup key={g.project.id} project={g.project} count={g.rows.length} onOpenLead={onOpen} onChangeLead={ps.changeLead ? () => ps.changeLead(g.project, g.rows) : null} onNew={() => actions.newChat?.(g.project.id)} onEdit={() => ps.editProject(g.project)} onDelete={() => ps.deleteProject(g.project, say)}>
             {g.rows.map((r) => (
               <ChatRow key={r.id} row={r} selected={r.id === selected} onOpen={onOpen} now={now} act={act} />
             ))}

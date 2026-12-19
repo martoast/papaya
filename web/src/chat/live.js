@@ -18,6 +18,7 @@ import { HomeView } from './home/HomeView.jsx'
 import * as threadCache from './threadCache.js'
 import { setForeground, setHomeFront } from './foreground.js'
 import { NewThread, LazyImportSession, fetchAccounts, fetchHosts, seedAccountsHeld, startOn } from './sidebar/NewThread.jsx'
+import { swapLead } from './projects/projects.js'
 import { LazyErrorNotice, openThemeSheetLazy } from './lazyFallback.jsx'
 import { agentChoices } from './sidebar/newThread.js'
 import { lastMachine, machineChoices } from './sidebar/newThread.js'
@@ -581,6 +582,17 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
       homeHold = false
       return sheet(null, '', true)
     },
+    // A project's lead (one a project): set or unset, a switch, a new lead chat.
+    setLead: (id, lead) => socket.send({ type: 'thread.set', threadId: id, projectLead: lead }).catch(refused(lead ? 'make it the lead' : 'stop it being the lead')),
+    makeLead: (id) => {
+      const t = threadById(id)
+      if (!t?.projectId) return Promise.resolve()
+      return swapLead(id, t.projectId, page.store.selectShell().threads, actions.setLead)
+    },
+    newLeadChat: (projectId) => {
+      homeHold = false
+      return sheet(null, projectId, false, true)
+    },
     open: (id) => openById(id),
     settle: (id) => socket.send({ type: 'thread.settle', threadId: id }).catch(refused('settle it')),
     unsettle: (id) => socket.send({ type: 'thread.unsettle', threadId: id }).catch(refused('unsettle it')),
@@ -884,7 +896,7 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
   }
 
   /** The machine list in a sheet (a bottom sheet with a grabber on a phone). */
-  function sheet(refusal, projectId = '', newProject = false) {
+  function sheet(refusal, projectId = '', newProject = false, projectLead = false) {
     return new Promise((resolve) => {
       const root = document.createElement('div')
       root.className = 'chat-new-overlay'
@@ -933,6 +945,8 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
           refusal,
           projectId,
           newProject,
+          projectLead,
+          setLead: actions.setLead,
           openSetupTerminal: openSetupTerminal
             ? (host) => {
                 finish(null)

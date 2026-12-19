@@ -472,6 +472,7 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
       { id: 'rename', label: 'Rename', run: () => setRenaming(row.id) },
       { id: 'unread', label: 'Mark unread', run: () => act.markUnread(row) },
       ...(ps.moveChat ? [{ id: 'move', label: 'Move to project…', run: () => ps.moveChat(row) }] : []),
+      ...ps.leadItems(row, say),
       ...(act.del ? [{ id: 'delete', label: 'Delete', danger: true, run: () => act.del(row) }] : []),
     ]
     setOpenRow(null)
@@ -586,7 +587,7 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
           </button>
         ) : null}
         {grouped.groups.map((g) => (
-          <ProjectGroup key={g.project.id} phone project={g.project} count={g.rows.length} onOpenLead={rowOpen} onNew={() => actions.newChat?.(g.project.id)} onEdit={() => ps.editProject(g.project)} onDelete={() => ps.deleteProject(g.project, say)}>
+          <ProjectGroup key={g.project.id} phone project={g.project} count={g.rows.length} onOpenLead={rowOpen} onChangeLead={ps.changeLead ? () => ps.changeLead(g.project, g.rows) : null} onNew={() => actions.newChat?.(g.project.id)} onEdit={() => ps.editProject(g.project)} onDelete={() => ps.deleteProject(g.project, say)}>
             {g.rows.map((r) => (
               <PhoneRow {...rowProps(r)} />
             ))}
