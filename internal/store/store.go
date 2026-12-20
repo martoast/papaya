@@ -104,6 +104,11 @@ type ThreadPatch struct {
 	ProjectID          *string
 	ProjectSeen        *string
 	ProjectLead        *bool
+	SwitchFor          *string
+	HomeAgent          *string
+	HomeAccount        *string
+	HomeModel          *string
+	HomeEffort         *string
 	SettledAt          *int64
 	ArchivedAt         *int64
 	UpdatedAt          int64

@@ -113,6 +113,7 @@ test('chats shared with me: well-formed, newest first; labels', async () => {
   assert.equal(sharedSub(list[1]), 'alexmartos96 · via Alex')
   assert.equal(sharedHeadLine(list[1]), "alexmartos96's chat · via Alex · Collaborator")
   assert.equal(sharedHeadLine(list[0]), "Someone's chat · via l1 · Viewer")
+  assert.match(sharedHeadLine({ ...list[1], agent: 'claude', model: 'opus' }), /Collaborator · Claude.*alexmartos96's quota$/)
   assert.equal(ownerWord('vel'), 'vel')
   assert.equal(sharedWorking('running'), true)
   assert.equal(sharedWorking('idle'), false)

@@ -16,6 +16,7 @@
 //
 // The pure parts (cleaning, merging items, rewriting media addresses,
 // labels) live here, with the fetches; SharedUI.jsx draws them.
+import { agentName } from '../timeline/agentWords.js'
 
 export const SHARED_EVENT = 'papaya:shared'
 export const ROLES = ['viewer', 'collaborator']
@@ -187,7 +188,10 @@ export function ownerWord(owner) {
 export const sharedSub = (c) => `${ownerWord(c.owner)} · via ${c.linkLabel || c.link}`
 
 /** Its header line: "<owner>'s chat · via <link> · Viewer|Collaborator". */
-export const sharedHeadLine = (c) => `${ownerWord(c.owner)}'s chat · via ${c.linkLabel || c.link} · ${ROLE_WORDS[c.role]?.label ?? 'Viewer'}`
+export const sharedHeadLine = (c) =>
+  `${ownerWord(c.owner)}'s chat · via ${c.linkLabel || c.link} · ${ROLE_WORDS[c.role]?.label ?? 'Viewer'}` +
+  // Which model answers, and whose quota it uses (the owner's, until people bring their own).
+  (str(c.agent) ? ` · ${agentName({ agent: c.agent, model: c.model })}, ${ownerWord(c.owner)}'s quota` : '')
 
 /** Whether the agent is at work (a Stop applies). */
 export const sharedWorking = (status) => ['running', 'starting', 'stopping', 'working', 'waiting'].includes(str(status))

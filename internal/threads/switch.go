@@ -83,6 +83,9 @@ func (a *actor) decideSwitch(c cmdMsg, b *batch) (ack agent.Ack, answered, chose
 	case cmd.Agent != nil && kind != b.t.Agent:
 		account = "" // another agent on the machine's own sign-in
 	}
+	// A choice for the chat is its new default (driver.go): a default kept
+	// while a message's own driver ran is let go.
+	b.t.HomeAgent, b.t.HomeAccount, b.t.HomeModel, b.t.HomeEffort, b.t.SwitchFor = "", "", "", "", ""
 	if kind == b.t.Agent && account == b.t.Account {
 		// The thread's own agent: a pending choice is withdrawn.
 		b.t.SwitchAgent, b.t.SwitchAccount, b.t.SwitchModel, b.t.SwitchEffort = "", "", "", ""
@@ -153,10 +156,23 @@ func (a *actor) syncSwitch() {
 		// The mode changed since the switch was chosen (Sol on 8ff6f8f):
 		// the new agent could not be launched in it.
 		why = fmt.Sprintf("The switch to %s was not made: %s The chat stays with %s.", kind, modeRefusal(ad, kind, b.t.PermMode), b.t.Agent)
+	case b.t.SwitchFor != "" && a.m.cfg.SwitchCheck != nil:
+		// A message's own driver is judged again now (driver.go): an
+		// account taken away while it waited is not used.
+		if msg := a.m.cfg.SwitchCheck(a.ctx, agent.Caller{Login: b.t.Owner}, b.t, kind, account); msg != "" {
+			why = fmt.Sprintf("The message's own model (%s) could not be used: %s It is answered with the chat's own.", agentLabel(kind, b.t.SwitchModel), msg)
+		}
 	}
 	if why != "" {
 		// The choice is dropped and the held runs go to the thread's own
-		// agent.
+		// agent; a message that asked for it is answered by the default.
+		if b.t.SwitchFor != "" {
+			if err := b.dropDriver(b.t.SwitchFor); err != nil {
+				a.fail(err)
+				return
+			}
+		}
+		b.t.SwitchFor = ""
 		b.t.SwitchAgent, b.t.SwitchAccount, b.t.SwitchModel, b.t.SwitchEffort = "", "", "", ""
 		b.putItem(b.notice(noticeID(a.id, "switch", a.m.cfg.NewID("n")), b.managerPos(), "warn", why))
 		if err := b.startNextQueued(); err != nil {
@@ -196,6 +212,13 @@ func (a *actor) syncSwitch() {
 		// its own (Gemini reports none, so they stay empty there).
 		b.t.ContextTokens, b.t.ContextWindow = 0, 0
 	}
+	// A switch the person chose for the chat makes it the default; one made
+	// for a message keeps the default to go back to (driver.go).
+	if b.t.SwitchFor == "" {
+		b.t.HomeAgent, b.t.HomeAccount, b.t.HomeModel, b.t.HomeEffort = "", "", "", ""
+	}
+	b.t.SwitchFor = ""
+	settleHome(&b.t)
 	swap := &adapterSwap{adapter: a.adapter, sess: a.sess}
 	a.adapter, a.sess = ad, ad.NewSession(b.t, batchWriter{a})
 	if err := b.startNextQueued(); err != nil {
@@ -445,4 +468,34 @@ func agentLabel(kind, model string) string {
 		return name + " (" + model + ")"
 	}
 	return name
+}
+
+// dropDriver takes the driver off run's message: it is answered by the
+// chat's default (a driver that can no longer be used).
+func (b *batch) dropDriver(runID string) error {
+	run, ok := b.runs[runID]
+	if !ok {
+		return nil
+	}
+	it, err := b.getItem(run.UserItemID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var um agent.UserMessage
+	if err := json.Unmarshal(it.Payload, &um); err != nil {
+		return fmt.Errorf("user item %s: %w", it.ID, err)
+	}
+	if um.Driver == nil {
+		return nil
+	}
+	um.Driver = nil
+	if it.Payload, err = marshal(um); err != nil {
+		return err
+	}
+	it.UpdatedAt = b.now
+	b.putItem(it)
+	return nil
 }

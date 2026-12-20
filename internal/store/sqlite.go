@@ -731,6 +731,12 @@ var handoffColumns = []struct{ table, column, ddl string }{
 	{"threads", "project_id", "TEXT NOT NULL DEFAULT ''"},
 	{"threads", "project_seen", "TEXT NOT NULL DEFAULT ''"},
 	{"threads", "project_lead", "INTEGER NOT NULL DEFAULT 0"},
+	{"threads", "switch_for", "TEXT NOT NULL DEFAULT ''"},
+	{"threads", "home_agent", "TEXT NOT NULL DEFAULT ''"},
+	{"threads", "home_account", "TEXT NOT NULL DEFAULT ''"},
+	{"threads", "home_model", "TEXT NOT NULL DEFAULT ''"},
+	{"threads", "home_effort", "TEXT NOT NULL DEFAULT ''"},
+	{"runs", "payer", "TEXT NOT NULL DEFAULT ''"},
 }
 
 // projectSchema: projects (agent.Project), and agent names unique per owner
@@ -1150,7 +1156,8 @@ func (s *SQLite) CreateThread(ctx context.Context, t agent.Thread) error {
 			machine_name, runner_proc, active_run_started_at, last_run_status, last_run_ended_at,
 			attention_kind, attention_text, deleting_at,
 			natives, switch_agent, switch_account, switch_model, switch_effort, conductor, config_dir, background, goal,
-			project_id, project_seen, project_lead
+			project_id, project_seen, project_lead,
+			switch_for, home_agent, home_account, home_model, home_effort
 		) VALUES (
 			?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?, ?, ?, ?, ?,
@@ -1162,7 +1169,8 @@ func (s *SQLite) CreateThread(ctx context.Context, t agent.Thread) error {
 			?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?, ?, ?,
-			?, ?, ?
+			?, ?, ?,
+			?, ?, ?, ?, ?
 		)`,
 		t.ID, t.Owner, t.Name, t.Title, t.Machine, t.SSHUser, t.Cwd, t.WorktreePath, t.Branch,
 		t.Agent, t.Account, t.Model, t.Effort, t.PermMode, t.Access,
@@ -1176,6 +1184,7 @@ func (s *SQLite) CreateThread(ctx context.Context, t agent.Thread) error {
 		string(t.Natives), t.SwitchAgent, t.SwitchAccount, t.SwitchModel, t.SwitchEffort, boolToInt(t.Conductor), t.ConfigDir,
 		string(t.Background), string(t.Goal),
 		t.ProjectID, t.ProjectSeen, boolToInt(t.ProjectLead),
+		t.SwitchFor, t.HomeAgent, t.HomeAccount, t.HomeModel, t.HomeEffort,
 	)
 	if isConstraintErr(err) {
 		return ErrConflict
@@ -1197,7 +1206,8 @@ const threadCols = `
 	machine_name, runner_proc, active_run_started_at, last_run_status, last_run_ended_at,
 	attention_kind, attention_text, deleting_at,
 	natives, switch_agent, switch_account, switch_model, switch_effort, conductor, config_dir, background, goal,
-	project_id, project_seen, project_lead`
+	project_id, project_seen, project_lead,
+	switch_for, home_agent, home_account, home_model, home_effort`
 
 type rowScanner interface {
 	Scan(dest ...any) error
@@ -1220,6 +1230,7 @@ func scanThread(r rowScanner) (agent.Thread, error) {
 		&natives, &t.SwitchAgent, &t.SwitchAccount, &t.SwitchModel, &t.SwitchEffort, &conductor, &t.ConfigDir,
 		&background, &goal,
 		&t.ProjectID, &t.ProjectSeen, &projectLead,
+		&t.SwitchFor, &t.HomeAgent, &t.HomeAccount, &t.HomeModel, &t.HomeEffort,
 	)
 	if err != nil {
 		return agent.Thread{}, err
@@ -1561,8 +1572,8 @@ func (s *SQLite) CommitBatch(ctx context.Context, threadID string, b Batch) ([]a
 				output_schema, output_json, requested_at, started_at, completed_at,
 				failure_json, usage_json, checkpoint_before, checkpoint_after,
 				decider_authority, decider_policy, decider_login, decider_node, decider_not_after,
-				agent, account, model, effort, handoff_item_id
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+				agent, account, model, effort, handoff_item_id, payer
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 			-- The decider is written with the run and never changed: an
 			-- update leaves its columns alone.
 			ON CONFLICT(id) DO UPDATE SET
@@ -1588,13 +1599,14 @@ func (s *SQLite) CommitBatch(ctx context.Context, threadID string, b Batch) ([]a
 				account = excluded.account,
 				model = excluded.model,
 				effort = excluded.effort,
-				handoff_item_id = excluded.handoff_item_id`,
+				handoff_item_id = excluded.handoff_item_id,
+				payer = excluded.payer`,
 			r.ID, r.ThreadID, r.Ordinal, r.UserItemID, string(r.Status), r.QueuePos,
 			r.Origin, r.SenderThreadID, r.SenderMode, r.Hop, r.AgentMessageID,
 			[]byte(r.OutputSchema), []byte(r.Output), r.RequestedAt, r.StartedAt, r.CompletedAt,
 			failJSON, []byte(r.Usage), r.CheckpointBefore, r.CheckpointAfter,
 			r.Decider.Authority, r.Decider.Policy, r.Decider.Login, r.Decider.Node, r.Decider.NotAfter,
-			r.Agent, r.Account, r.Model, r.Effort, r.HandoffItemID,
+			r.Agent, r.Account, r.Model, r.Effort, r.HandoffItemID, r.Payer,
 		)
 		if isConstraintErr(err) {
 			return nil, ErrConflict
@@ -1857,7 +1869,8 @@ func (s *SQLite) CommitBatch(ctx context.Context, threadID string, b Batch) ([]a
 				attention_kind = ?, attention_text = ?, deleting_at = ?,
 				agent = ?, account = ?, natives = ?,
 				switch_agent = ?, switch_account = ?, switch_model = ?, switch_effort = ?,
-				background = ?, goal = ?, project_id = ?, project_seen = ?, project_lead = ?
+				background = ?, goal = ?, project_id = ?, project_seen = ?, project_lead = ?,
+				switch_for = ?, home_agent = ?, home_account = ?, home_model = ?, home_effort = ?
 			WHERE id = ?`,
 			th.Name, th.Title, th.Model, th.Effort, th.PermMode,
 			th.NativeSessionID, boolToInt(th.NativeOpened), string(th.Status), th.Phase,
@@ -1872,7 +1885,8 @@ func (s *SQLite) CommitBatch(ctx context.Context, threadID string, b Batch) ([]a
 			th.Attention.Kind, th.Attention.Text, th.DeletingAt,
 			th.Agent, th.Account, string(th.Natives),
 			th.SwitchAgent, th.SwitchAccount, th.SwitchModel, th.SwitchEffort,
-			string(th.Background), string(th.Goal), th.ProjectID, th.ProjectSeen, boolToInt(th.ProjectLead), th.ID,
+			string(th.Background), string(th.Goal), th.ProjectID, th.ProjectSeen, boolToInt(th.ProjectLead),
+			th.SwitchFor, th.HomeAgent, th.HomeAccount, th.HomeModel, th.HomeEffort, th.ID,
 		)
 		if isConstraintErr(err) {
 			return nil, ErrConflict
@@ -2049,6 +2063,14 @@ func applyThreadPatch(t *agent.Thread, p ThreadPatch) {
 	if p.ProjectLead != nil {
 		t.ProjectLead = *p.ProjectLead
 	}
+	for _, f := range []struct {
+		dst *string
+		src *string
+	}{{&t.SwitchFor, p.SwitchFor}, {&t.HomeAgent, p.HomeAgent}, {&t.HomeAccount, p.HomeAccount}, {&t.HomeModel, p.HomeModel}, {&t.HomeEffort, p.HomeEffort}} {
+		if f.src != nil {
+			*f.dst = *f.src
+		}
+	}
 	if p.SettledAt != nil {
 		t.SettledAt = *p.SettledAt
 	}
@@ -2110,7 +2132,7 @@ const runCols = `
 	output_schema, output_json, requested_at, started_at, completed_at,
 	failure_json, usage_json, checkpoint_before, checkpoint_after,
 	decider_authority, decider_policy, decider_login, decider_node, decider_not_after,
-	agent, account, model, effort, handoff_item_id`
+	agent, account, model, effort, handoff_item_id, payer`
 
 func scanRun(r rowScanner) (agent.Run, error) {
 	var run agent.Run
@@ -2122,7 +2144,7 @@ func scanRun(r rowScanner) (agent.Run, error) {
 		&outSchema, &outJSON, &run.RequestedAt, &run.StartedAt, &run.CompletedAt,
 		&failJSON, &usageJSON, &run.CheckpointBefore, &run.CheckpointAfter,
 		&run.Decider.Authority, &run.Decider.Policy, &run.Decider.Login, &run.Decider.Node, &run.Decider.NotAfter,
-		&run.Agent, &run.Account, &run.Model, &run.Effort, &run.HandoffItemID,
+		&run.Agent, &run.Account, &run.Model, &run.Effort, &run.HandoffItemID, &run.Payer,
 	)
 	if err != nil {
 		return agent.Run{}, err

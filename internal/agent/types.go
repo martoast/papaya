@@ -264,6 +264,18 @@ type Thread struct {
 	SwitchAccount string `json:"switchAccount,omitempty"`
 	SwitchModel   string `json:"switchModel,omitempty"`
 	SwitchEffort  string `json:"switchEffort,omitempty"`
+	// SwitchFor is the run a pending switch was made for when one message
+	// asked for another driver (UserMessage.Driver): the chat's default
+	// (Home*) is kept, and the next run without a driver goes back to it.
+	// Empty for a switch the person chose for the chat (thread.set).
+	SwitchFor string `json:"switchFor,omitempty"`
+	// Home* is the chat's default driver while its loaded engine (Agent,
+	// Account, Model, Effort) answers a message that asked for another.
+	// Empty when the loaded engine is the default.
+	HomeAgent   string `json:"homeAgent,omitempty"`
+	HomeAccount string `json:"homeAccount,omitempty"`
+	HomeModel   string `json:"homeModel,omitempty"`
+	HomeEffort  string `json:"homeEffort,omitempty"`
 	// Conductor marks the person's Conductor (internal/conductor): the one
 	// chat per person that runs the others. Set when it is created, never
 	// changed.
@@ -462,6 +474,9 @@ type Run struct {
 	Account string `json:"account,omitempty"`
 	Model   string `json:"model,omitempty"`
 	Effort  string `json:"effort,omitempty"`
+	// Payer is whose subscription or key the run used (the chat's owner
+	// until people bring their own accounts; Driver.Payer).
+	Payer string `json:"payer,omitempty"`
 	// HandoffItemID names the handoff item of a run that began with another
 	// agent's conversation handed over (ItemHandoff).
 	HandoffItemID string `json:"handoffItemId,omitempty"`
@@ -655,6 +670,25 @@ type UserMessage struct {
 	// message staged one: the "interrupted" wording needs that very stop to
 	// have been sent and the run to have ended stopped.
 	StopID string `json:"stopId,omitempty"`
+	// Driver is the agent, account, model and effort this one message asked
+	// to be answered with (Alex, 2026-12-19: the chat is the session, the
+	// model is chosen per message); nil for the chat's own default. Checked
+	// when it was sent and again when it is switched to.
+	Driver *Driver `json:"driver,omitempty"`
+}
+
+// Driver is what answers one turn of a chat: an agent kind, the account it
+// runs on, its model and effort, and whose quota it uses. A chat keeps a
+// default (Thread.Home*, or its loaded engine); a message may name another
+// for itself alone. Empty fields mean the default's.
+type Driver struct {
+	Agent   string `json:"agent,omitempty"`
+	Account string `json:"account,omitempty"`
+	Model   string `json:"model,omitempty"`
+	Effort  string `json:"effort,omitempty"`
+	// Payer is whose quota it uses: the chat's owner in P0 (people bring
+	// their own accounts in P1).
+	Payer string `json:"payer,omitempty"`
 }
 
 type AssistantMessage struct {

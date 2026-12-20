@@ -173,7 +173,10 @@ func (s *session) StopTask(id, taskID string) error {
 
 func (s *session) SetModel(id, model string) error {
 	if model == "" || model == "default" {
-		return fmt.Errorf("claude: %q is not a model id", model) // "default" is a sentinel, never sent
+		// Back to the account's own default (a message's own model ended,
+		// threads/driver.go): set_model with no model, as the SDK's
+		// setModel(undefined). "default" itself is never sent.
+		return s.control(id, "set_model", nil, nil)
 	}
 	return s.control(id, "set_model", map[string]any{"model": model}, nil)
 }

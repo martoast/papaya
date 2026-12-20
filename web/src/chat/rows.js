@@ -22,6 +22,7 @@
 
 import { formatElapsed } from './helpers/tick.js'
 import { agentName, providerOf } from './timeline/agentWords.js'
+import { engineChange } from './composer/driver.js'
 
 const WORK = new Set(['command', 'file_change', 'file_read', 'search', 'web', 'tool'])
 const FINISHED_RUN = new Set(['completed', 'interrupted', 'failed'])
@@ -297,10 +298,22 @@ export function buildRows(all, runs, open = new Set()) {
 export function answeredBy(runs, entries) {
   const rows = new Map()
   const agents = new Set(runs.map((r) => r.agent).filter(Boolean))
-  if (agents.size < 2 && !entries.some((e) => e.type === 'handoff')) return rows
+  if (agents.size >= 2 || entries.some((e) => e.type === 'handoff')) {
+    for (const r of runs) {
+      if (!r.agent) continue
+      rows.set(r.id, { kind: 'by', key: `b:${r.id}`, depth: 0, runId: r.id, label: agentName(r), provider: providerOf(r.agent) })
+    }
+  }
+  // A quiet divider where the model or effort changed between two runs of
+  // the same agent (driver.js; T3's model-switch note): only what changed.
+  let prev = null
   for (const r of runs) {
     if (!r.agent) continue
-    rows.set(r.id, { kind: 'by', key: `b:${r.id}`, depth: 0, runId: r.id, label: agentName(r), provider: providerOf(r.agent) })
+    if (prev && prev.agent === r.agent && !rows.has(r.id)) {
+      const change = engineChange(prev, r)
+      if (change) rows.set(r.id, { kind: 'by', key: `b:${r.id}`, depth: 0, runId: r.id, label: change, provider: providerOf(r.agent) })
+    }
+    prev = r
   }
   return rows
 }

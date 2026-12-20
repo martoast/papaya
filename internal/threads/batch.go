@@ -78,6 +78,9 @@ type entity struct{ kind, id string }
 // batch is one change being built. It works on copies of the actor's state;
 // the actor adopts them only when the store has committed the batch.
 type batch struct {
+	// driver is the checked driver of the message the next addRun stores
+	// (decideSend), consumed by it.
+	driver *agent.Driver
 	a   *actor
 	now int64
 	// quoteExpires goes on the rows written while it is set: the expiry of
@@ -896,7 +899,8 @@ func (b *batch) addRun(status agent.RunStatus, queuePos int, text string, sender
 	}
 	runID, msgID := b.a.m.cfg.NewID("r"), b.a.m.cfg.NewID("m")
 	itemID := userItemID(b.a.id, msgID)
-	payload, err := marshal(agent.UserMessage{Text: text, Intent: intent, Sender: sender})
+	payload, err := marshal(agent.UserMessage{Text: text, Intent: intent, Sender: sender, Driver: b.driver})
+	b.driver = nil
 	if err != nil {
 		return "", "", err
 	}
@@ -997,6 +1001,18 @@ func (b *batch) startRun(run agent.Run) error {
 	if err := json.Unmarshal(it.Payload, &um); err != nil {
 		return fmt.Errorf("user item %s: %w", it.ID, err)
 	}
+	// The engine this run's message asked for (driver.go): another agent
+	// or account holds the run for a switch.
+	setModel, err := b.bringEngine(run, um)
+	if err != nil {
+		return err
+	}
+	if setModel != "" {
+		id := b.a.m.cfg.NewID("o")
+		if err := b.write(kindSet, "", func() error { return b.a.sess.SetModel(id, setModel) }); err != nil {
+			return err
+		}
+	}
 	if it.Status != agent.ItemCompleted {
 		it.Status, it.UpdatedAt = agent.ItemCompleted, b.now
 		b.putItem(it)
@@ -1035,13 +1051,15 @@ func (b *batch) startRun(run agent.Run) error {
 		if err := json.Unmarshal(h.Payload, &ho); err != nil {
 			return fmt.Errorf("handoff item %s: %w", h.ID, err)
 		}
-		text = composeHandoff(ho.Text, um.Text)
+		// The handoff comes first; the message keeps the notes on who sent
+		// it and how (an agent, urgent, voice): they were lost here before.
+		text = composeHandoff(ho.Text, text)
 	}
 	note, seen := b.a.projectNote(b.t)
 	if note != "" {
 		text = note + "\n\n" + text
 	}
-	run.Agent, run.Account, run.Model, run.Effort = b.t.Agent, b.t.Account, b.t.Model, b.t.Effort
+	run.Agent, run.Account, run.Model, run.Effort, run.Payer = b.t.Agent, b.t.Account, b.t.Model, b.t.Effort, b.t.Owner
 	run.Status, run.QueuePos = agent.RunStarting, 0
 	b.t.ActiveRunID, b.t.Status, b.t.LastError, b.t.LastErrorClass = run.ID, agent.ThreadStarting, "", ""
 	if b.a.proc == "" {
@@ -1385,6 +1403,11 @@ func diffPatch(old, cur agent.Thread) *store.ThreadPatch {
 	str(&p.Name, old.Name, cur.Name)
 	str(&p.ProjectID, old.ProjectID, cur.ProjectID)
 	str(&p.ProjectSeen, old.ProjectSeen, cur.ProjectSeen)
+	str(&p.SwitchFor, old.SwitchFor, cur.SwitchFor)
+	str(&p.HomeAgent, old.HomeAgent, cur.HomeAgent)
+	str(&p.HomeAccount, old.HomeAccount, cur.HomeAccount)
+	str(&p.HomeModel, old.HomeModel, cur.HomeModel)
+	str(&p.HomeEffort, old.HomeEffort, cur.HomeEffort)
 	str(&p.Title, old.Title, cur.Title)
 	str(&p.Model, old.Model, cur.Model)
 	str(&p.Effort, old.Effort, cur.Effort)

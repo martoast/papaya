@@ -382,7 +382,7 @@ export function SharedChat({ chat, onBack = null, fetchImpl = (...a) => globalTh
         ) : null}
         <div class="shared-head-text">
           <h2 class="shared-title">{title}</h2>
-          <p class="shared-sub">{sharedHeadLine(chat)}</p>
+          <p class="shared-sub">{sharedHeadLine({ ...chat, ...(thread?.agent ? { agent: thread.agent, model: thread.model } : {}) })}</p>
         </div>
         <span class="shared-dot" data-status={thread.status} title={thread.status} aria-hidden="true" />
       </header>

@@ -505,9 +505,20 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 			sender.ThreadID = c.caller.AgentOf
 		}
 	}
+	if cmd.Driver != nil {
+		d, refused := a.checkDriver(c, b, *cmd.Driver)
+		if refused != nil {
+			return *refused
+		}
+		b.driver = d
+	}
 	active := b.t.ActiveRunID
 	ack := agent.Ack{OK: true}
 	steer := cmd.Mode == agent.SendSteer
+	if b.driver != nil {
+		// A message with its own driver is a turn of its own: it queues.
+		steer = false
+	}
 	urgent := false
 	if sr, isSR := a.sess.(agent.SteerReady); steer && active != "" && isSR && !sr.SteerReady() {
 		steer = false // the agent cannot take one yet (Codex before its turn is announced): it queues
@@ -811,6 +822,20 @@ func (a *actor) decideSet(c cmdMsg, b *batch) agent.Ack {
 		if chosen {
 			// The model and effort were the next agent's (switch.go).
 			cmd.Model, cmd.Effort = nil, nil
+		}
+	}
+	if b.t.HomeAgent != "" {
+		// A message's own driver is loaded now (driver.go): the chat's
+		// default is what changes, and the next run goes to it.
+		if cmd.Effort != nil {
+			eff := strings.TrimSpace(*cmd.Effort)
+			if !validEffortToken(eff) {
+				return nack(cmd, CodeInvalid, fmt.Sprintf("unknown effort %q", eff))
+			}
+			b.t.HomeEffort, cmd.Effort = eff, nil
+		}
+		if cmd.Model != nil {
+			b.t.HomeModel, cmd.Model = *cmd.Model, nil
 		}
 	}
 	if cmd.Effort != nil {

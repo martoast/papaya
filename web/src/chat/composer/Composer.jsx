@@ -31,6 +31,7 @@ import { VoiceButton } from './VoiceButton.jsx'
 import { modelName } from './modelName.js'
 import { modelGroups, currentProvider, modelEfforts, providerInstances, effortLabel, resolveCatalogModel } from './modelGroups.js'
 import { ModelPicker } from './ModelPicker.jsx'
+import { driverFor, driverLabel } from './driver.js'
 import { fetchAccounts } from '../sidebar/NewThread.jsx'
 import { openThemeSheetLazy } from '../lazyFallback.jsx'
 import { Sheet } from '../sheet/Sheet.jsx'
@@ -453,6 +454,14 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
   }, [attached])
   const [stop, setStop] = useState(null) // { at, force, sent } while a stop is under way
   const [picking, setPicking] = useState({}) // field -> value waiting for its ack
+  // "This message only" (driver.js): a pick kept for the next message
+  // instead of changing the chat's default; cleared once sent or on another chat.
+  const [onceMode, setOnceMode] = useState(false)
+  const [onceDriver, setOnceDriver] = useState(null)
+  useEffect(() => {
+    setOnceMode(false)
+    setOnceDriver(null)
+  }, [threadId])
   const area = useRef(null)
   const root = useRef(null)
   const guardUntil = useRef(0)
@@ -648,7 +657,11 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
     sendNow(value, [])
   }
   function sendNow(value, refs) {
-    outbox.send(threadId, value, refs)
+    outbox.send(threadId, value, refs, onceDriver)
+    if (onceDriver) {
+      setOnceDriver(null)
+      setOnceMode(false)
+    }
     announce(active ? 'Queued' : 'Sending', 'send')
     setText('')
     drafts.clear(threadId)
@@ -698,6 +711,10 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
 
   const selectModel = ({ agent: nextAgent, account: nextAccount, model: nextModel, effort: nextEffort }) => {
     if (closedRef.current) return
+    if (onceMode) {
+      setOnceDriver(driverFor(thread, { agent: nextAgent, account: nextAccount, model: nextModel, effort: nextEffort }))
+      return
+    }
     const curAgent = thread?.agent || 'claude'
     const curAccount = thread?.account || ''
     const isCross = nextAgent !== curAgent || (nextAccount || '') !== curAccount
@@ -853,11 +870,16 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
   const unknownCount = closed ? 0 : pending.filter((p) => p.status === 'unknown' || p.status === 'checking' || p.status === 'uncertain').length
   const can = (name) => socket.can?.(name) === true
   const live = online && !closed // controls that send commands
-  const switchPending = !!thread?.switchAgent
-  const activeAgent = thread?.switchAgent || thread?.agent || 'claude'
-  const activeAccount = thread?.switchAgent ? (thread?.switchAccount || '') : (thread?.account || '')
-  const model = picking.model ?? (thread?.switchAgent ? (thread?.switchModel || '') : (thread?.model || ''))
-  const effort = picking.effort ?? (thread?.switchAgent ? (thread?.switchEffort || '') : (thread?.effort || ''))
+  const switchPending = !!thread?.switchAgent && !thread?.switchFor
+  // The picker shows the chat's default: a pending switch the person chose,
+  // else the default kept while one message's own model answers (homeAgent),
+  // else the loaded engine.
+  const chosen = thread?.switchAgent && !thread?.switchFor
+  const home = !chosen && thread?.homeAgent
+  const activeAgent = (chosen ? thread.switchAgent : home ? thread.homeAgent : thread?.agent) || 'claude'
+  const activeAccount = chosen ? thread?.switchAccount || '' : home ? thread?.homeAccount || '' : thread?.account || ''
+  const model = picking.model ?? (chosen ? thread?.switchModel || '' : home ? thread?.homeModel || '' : thread?.model || '')
+  const effort = picking.effort ?? (chosen ? thread?.switchEffort || '' : home ? thread?.homeEffort || '' : thread?.effort || '')
   const permMode = picking.permMode ?? thread?.permMode ?? 'supervised'
   // A chat that has just closed has no thread record any more: what it showed stays, disabled.
   const modePickerWas = useRef(false)
@@ -1059,6 +1081,21 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
                 toggleRef={toggleModelPicker}
               />
               <UsageMeter summary={summarize(limitsFor(caps?.usage, usageKey({ account: activeAccount, driver: activeAgent }, machineName)))} class="chat-composer-usage" />
+              {onceDriver ? (
+                <button type="button" class="chat-once-chip" data-tip="Answered with this model, then back to the chat's own" onClick={() => setOnceDriver(null)} aria-label={`Next message with ${driverLabel(thread, onceDriver)}; remove`}>
+                  Next message: {driverLabel(thread, onceDriver)} ✕
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  class="chat-once-toggle"
+                  aria-pressed={onceMode ? 'true' : 'false'}
+                  data-tip={onceMode ? 'Pick a model for the next message only' : 'Pick a model for this message only (the chat keeps its own)'}
+                  onClick={() => setOnceMode((v) => !v)}
+                >
+                  {onceMode ? 'This message only: pick a model' : 'This message only'}
+                </button>
+              )}
             </span>
             {modePicker ? (
               <label class="chat-pick chat-pick-mode-wrap">

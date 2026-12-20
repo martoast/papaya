@@ -64,6 +64,9 @@ type ClientCommand struct {
 	Text        string   `json:"text,omitempty"`
 	Attachments []string `json:"attachments,omitempty"` // attachment ids
 	Mode        string   `json:"mode,omitempty"`
+	// Driver answers this one message with another agent, account, model
+	// or effort than the chat's default (message.send; nil: the default).
+	Driver *Driver `json:"driver,omitempty"`
 
 	// run.interrupt
 	Force bool `json:"force,omitempty"`
@@ -217,6 +220,17 @@ func (c ClientCommand) Validate() error {
 				return invalid("attachment %q is listed twice", id)
 			}
 			seen[id] = true
+		}
+		if d := c.Driver; d != nil {
+			if len(d.Agent) > 32 || len(d.Account) > 128 || len(d.Model) > 128 || len(d.Effort) > 32 || d.Payer != "" ||
+				strings.ContainsAny(d.Agent+d.Account+d.Model+d.Effort, "\x00\r\n") {
+				return invalid("the driver is malformed (payer is chosen by the hub)")
+			}
+			if d.Agent == "" && d.Account == "" && d.Model == "" && d.Effort == "" {
+				c.Driver = nil
+			} else if c.Mode == SendSteer {
+				return invalid("a message with its own model cannot be steered into a running turn; send it queued")
+			}
 		}
 		switch c.Mode {
 		case "", SendAuto, SendQueue, SendSteer:

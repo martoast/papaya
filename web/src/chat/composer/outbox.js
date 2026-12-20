@@ -211,7 +211,9 @@ export function createOutbox({ socket, store, onRefused, onAccepted = () => {}, 
   const dispatch = (entry) => {
     const { threadId, clientId } = entry
     const ids = (entry.attachments ?? []).map((r) => r.id).filter(Boolean)
-    socket.send({ type: 'message.send', clientId, threadId, text: entry.text, mode: 'auto', ...(ids.length ? { attachments: ids } : {}) }).then(
+    // A message answered by its own model (driver.js) is a turn of its own: queued, never steered.
+    const driver = entry.driver ? { driver: entry.driver } : {}
+    socket.send({ type: 'message.send', clientId, threadId, text: entry.text, mode: entry.driver ? 'queue' : 'auto', ...(ids.length ? { attachments: ids } : {}), ...driver }).then(
       (ack) => settleWith(entry, ack),
       (err) => {
         if (!find(clientId)) return
@@ -243,10 +245,10 @@ export function createOutbox({ socket, store, onRefused, onAccepted = () => {}, 
 
   return {
     /** Sends a message; returns its entry (null for a closed thread). */
-    send(threadId, text, attachments = []) {
+    send(threadId, text, attachments = [], driver = null) {
       if (store.selectThreadState(threadId)?.closed) return null
       const before = new Set(store.selectTimeline(threadId).filter((x) => x.type === 'user_message').map((x) => x.id))
-      const entry = { clientId: newClientId(), threadId, text, attachments, status: 'sending', itemId: null, at: now(), before }
+      const entry = { clientId: newClientId(), threadId, text, attachments, status: 'sending', itemId: null, at: now(), before, ...(driver ? { driver } : {}) }
       replace(threadId, [...list(threadId), entry])
       dispatch(entry)
       return entry
@@ -274,7 +276,7 @@ export function createOutbox({ socket, store, onRefused, onAccepted = () => {}, 
       if (!entry || !socket.can?.('commandStatus')) return null
       socket.forgetCommand?.(clientId)
       remove(threadId, clientId)
-      return this.send(threadId, entry.text, entry.attachments ?? [])
+      return this.send(threadId, entry.text, entry.attachments ?? [], entry.driver ?? null)
     },
 
     edit(threadId, clientId) {
