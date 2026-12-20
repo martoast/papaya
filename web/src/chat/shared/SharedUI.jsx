@@ -24,6 +24,8 @@ import {
   removeShare,
   ROLE_WORDS,
   sendShared,
+  consentSeat,
+  seatWarning,
   shareLine,
   shareProblem,
   sharedHeadLine,
@@ -362,18 +364,26 @@ export function SharedChat({ chat, onBack = null, fetchImpl = (...a) => globalTh
   const [mine, setMine] = useState([])
   const [payer, setPayer] = useState('')
   useEffect(() => {
-    if (!collab || chat.link !== 'local') return
+    if (!collab || chat.link !== 'local' || !chat.seatAllowed) return
     listMyAccounts(fetchImpl).then(setMine, () => setMine([]))
   }, [key])
   const choices = payerChoices(mine)
+  const [consented, setConsented] = useState(false)
+  const [asking, setAsking] = useState(false)
   const send = async (e) => {
     e?.preventDefault?.()
     const t = text.trim()
     if (!t || sending) return
+    const driver = choices.find((c) => c.key === payer)?.driver ?? null
+    if (driver && !(consented || thread.seatConsented || chat.seatConsented)) {
+      // Her own sign-in on someone else's machine: she agrees first (P1).
+      setAsking(true)
+      return
+    }
     setSending(true)
     setSendError('')
     try {
-      await sendShared(chat, t, clientId(), fetchImpl, choices.find((c) => c.key === payer)?.driver ?? null)
+      await sendShared(chat, t, clientId(), fetchImpl, driver)
       setText('')
     } catch (err) {
       setSendError(String(err?.words || 'Not sent.'))
@@ -466,6 +476,30 @@ export function SharedChat({ chat, onBack = null, fetchImpl = (...a) => globalTh
               {sending ? 'Sending…' : 'Send'}
             </button>
           </div>
+          {asking ? (
+            <div class="shared-seat-ask" role="alertdialog" aria-label="Use your own account here?">
+              <p>{seatWarning(ownerWord(chat.owner))}</p>
+              <button
+                type="button"
+                class="lg-pill-btn"
+                onClick={async () => {
+                  try {
+                    await consentSeat(chat, true, fetchImpl)
+                    setConsented(true)
+                    setAsking(false)
+                  } catch (err) {
+                    setSendError(String(err?.words || 'Not recorded.'))
+                    setAsking(false)
+                  }
+                }}
+              >
+                I agree
+              </button>
+              <button type="button" class="lg-pill-btn" onClick={() => (setAsking(false), setPayer(''))}>
+                Use their quota
+              </button>
+            </div>
+          ) : null}
           {sendError ? (
             <p class="share-error" role="alert">
               {sendError}

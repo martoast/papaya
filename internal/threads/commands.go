@@ -523,6 +523,11 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 	if sr, isSR := a.sess.(agent.SteerReady); steer && active != "" && isSR && !sr.SteerReady() {
 		steer = false // the agent cannot take one yet (Codex before its turn is announced): it queues
 	}
+	if r, ok := b.runs[active]; steer && ok && r.Payer != "" && r.Payer != b.t.Owner {
+		// A turn on a teammate's own account (P1): nothing else joins it, so
+		// no one spends their quota but them; it queues.
+		steer = false
+	}
 	if r, ok := b.runs[active]; steer && ok && strings.HasPrefix(r.SenderThreadID, agent.LinkedSenderPrefix) {
 		// A turn a linked Papaya's message started: its last answer goes to
 		// that hub, so nothing of this hub's is steered into it (an answer
@@ -629,7 +634,9 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 			ack.Interrupting = true
 		}
 		ack.RunID, ack.ItemID = runID, itemID
-	case active != "":
+	case active != "" || len(b.queued()) > 0:
+		// Behind the active run, or behind runs held for a switch of agent
+		// (a message's own driver, switch.go): in order, never ahead.
 		runID, itemID, err := b.addRun(agent.RunQueued, len(b.queued())+1, cmd.Text, sender, sm, agent.IntentQueued, b.decider())
 		if err != nil {
 			return nack(cmd, CodeInvalid, err.Error())
@@ -646,11 +653,14 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 		if refused := a.withAttachments(c, b, itemID); refused != nil {
 			return *refused
 		}
+		var refused errDriverRefused
 		if err := b.startRun(b.runs[runID]); errors.Is(err, errSwitchHeld) {
 			// It waits for the switch of agent to the next agent (switch.go).
 			if err := b.startNextQueued(); err != nil {
 				return nack(cmd, CodeBusy, err.Error())
 			}
+		} else if errors.As(err, &refused) {
+			return nack(cmd, CodeForbidden, refused.why)
 		} else if err != nil {
 			return nack(cmd, CodeBusy, err.Error())
 		}

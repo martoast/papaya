@@ -176,6 +176,14 @@ func (Adapter) LaunchSpec(t agent.Thread, opt agent.LaunchOptions) (runner.Spec,
 			// thread's home holds no sign-in, and its sessions for resume.
 			env["CLAUDE_CONFIG_DIR"] = runner.AgentHomePlaceholder
 		}
+		if t.Payer != "" && t.Payer != t.Owner {
+			// A teammate's own account (P1): its own config dir (the
+			// runner's agent home for that payer, Spec.AgentHomeKey), so
+			// it neither reads the owner's settings, hooks, MCP servers and
+			// sessions nor leaves its sign-in there. It starts empty; the
+			// conversation reaches it by handoff, not by resume.
+			env["CLAUDE_CONFIG_DIR"] = runner.AgentHomePlaceholder
+		}
 	} else if t.ConfigDir != "" {
 		env["CLAUDE_CONFIG_DIR"] = t.ConfigDir
 	} else if t.Account != "" && t.Account != agent.AccountMachine {

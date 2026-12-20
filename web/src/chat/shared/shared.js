@@ -171,6 +171,8 @@ export function cleanShared(list) {
       updatedAt: num(c.updatedAt),
       role: cleanRole(c.role),
       project: str(c.project),
+      seatAllowed: c.seatAllowed === true,
+      seatConsented: c.seatConsented === true,
     })
   }
   return out.sort((a, b) => b.updatedAt - a.updatedAt || (sharedKey(a) < sharedKey(b) ? -1 : 1))
@@ -376,3 +378,12 @@ export function groupShared(chats) {
   }
   return groups.sort((a, b) => (a.project ? 0 : 1) - (b.project ? 0 : 1))
 }
+
+/** Her consent that her own sign-in runs on the owner's machine while her turn runs (P1). */
+export async function consentSeat(c, consent, fetchImpl = globalThis.fetch) {
+  return call(fetchImpl, 'POST', `${base(c)}/seat`, { consent })
+}
+
+/** The words she agrees to before her own account answers in someone's chat. */
+export const seatWarning = (owner) =>
+  `Your Claude sign-in will be usable on ${owner}'s machine while your turn runs; ${owner} and their agents on that machine could read it.`

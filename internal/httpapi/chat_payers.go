@@ -89,32 +89,49 @@ func (c *Chat) payerOf(ctx context.Context, who string, t agent.Thread, account 
 	if !c.PooledAccounts(t.Owner) {
 		return "", "your own account runs only on chats of the Papaya's admins"
 	}
-	if !c.seatAllowed(ctx, t, owner) {
+	allowed, consented := c.seatState(ctx, t, owner)
+	if !allowed {
 		return "", "the chat's owner has not allowed your own account on their machine for this share; use their quota, or ask them to allow it"
+	}
+	if !consented {
+		return "", errSeatConsent
 	}
 	return owner, ""
 }
 
-// seatAllowed reports whether chat t is shared with teammate login as a
-// collaborator whose own account may run on the owner's machine.
-func (c *Chat) seatAllowed(ctx context.Context, t agent.Thread, login string) bool {
-	s := c.srv.Load()
-	if s == nil {
-		return false
-	}
+// errSeatConsent: the teammate has not yet agreed to their sign-in running
+// on the owner's machine (the web asks them, then records it).
+const errSeatConsent = "seat-consent: confirm first that your own sign-in may run on the chat owner's machine while your turn runs"
+
+// seatShares are the shares that make teammate login a collaborator of chat
+// t whose own account the owner allowed on their machine.
+func (c *Chat) seatShares(ctx context.Context, t agent.Thread, login string) []agent.Share {
 	all, err := c.opts.Store.ListShares(ctx, t.Owner)
 	if err != nil {
-		return false
+		return nil
 	}
+	var out []agent.Share
 	for _, sh := range all {
 		if sh.LinkID != localShareLink || !strings.EqualFold(sh.Login, login) || sh.Role != agent.ShareCollaborator || !sh.AllowSeat {
 			continue
 		}
 		if (sh.Kind == "thread" && sh.TargetID == t.ID) || (sh.Kind == "project" && t.ProjectID != "" && sh.TargetID == t.ProjectID) {
-			return true
+			out = append(out, sh)
 		}
 	}
-	return false
+	return out
+}
+
+// seatState is whether the owner allowed teammate login's own account on
+// chat t (a share that allows it), and whether she consented on it too.
+func (c *Chat) seatState(ctx context.Context, t agent.Thread, login string) (allowed, consented bool) {
+	for _, sh := range c.seatShares(ctx, t, login) {
+		allowed = true
+		if sh.SeatConsent {
+			consented = true
+		}
+	}
+	return allowed, consented
 }
 
 // TokenRefusal is why chat t's process may not be handed its account's

@@ -968,10 +968,18 @@ func (b *batch) startNextQueued() error {
 			}
 			continue
 		}
+		var refused errDriverRefused
 		if err := b.startRun(next); errors.Is(err, errSwitchHeld) {
 			// The queue waits for the switch of agent (switch.go).
 			q = append([]agent.Run{next}, q...)
 			break
+		} else if errors.As(err, &refused) {
+			// A teammate's own account no longer allowed: their message is
+			// cancelled, never answered on the owner's quota (P1).
+			if err := b.dropQueued(next, "not sent: "+refused.why); err != nil {
+				return err
+			}
+			continue
 		} else if err != nil {
 			return err
 		}

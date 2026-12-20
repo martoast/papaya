@@ -233,6 +233,12 @@ func (s *Server) importNativeSession(w http.ResponseWriter, r *http.Request) {
 	// Account: keep the machine's own sign-in unless the caller explicitly picks a hub account.
 	account := agent.AccountMachine
 	if req.Account != "" && req.Account != agent.AccountMachine {
+		// The same owner rule as a new chat's (P1): the hub's accounts for
+		// an admin, a person's own for them, never another's.
+		if owner, hub, ok := s.chat.accountOwner(req.Account); hub && (!ok || !s.chat.DefaultAccountFor(sc.user, owner)) {
+			writeError(w, http.StatusForbidden, "that account is not yours to use")
+			return
+		}
 		if why := s.hubAccountUsable(req.Account, req.Agent, canon); why != "" {
 			writeError(w, http.StatusBadRequest, why)
 			return

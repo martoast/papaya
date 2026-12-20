@@ -93,6 +93,10 @@ type sharedChat struct {
 	UpdatedAt int64  `json:"updatedAt"`
 	Role      string `json:"role"`
 	Project   string `json:"project,omitempty"`
+	// Seat: on this same Papaya, whether the owner lets this teammate answer
+	// on their own account here, and whether they consented (P1).
+	SeatAllowed   bool `json:"seatAllowed,omitempty"`
+	SeatConsented bool `json:"seatConsented,omitempty"`
 }
 
 type sharedItems struct {
@@ -362,6 +366,9 @@ func (s *Server) sharedItemsCore(w http.ResponseWriter, r *http.Request, l setup
 		return
 	}
 	out := sharedItems{Thread: s.sharedChatOf(r.Context(), t, role), Items: []agent.Item{}}
+	if l.ID == localShareLink {
+		out.Thread.SeatAllowed, out.Thread.SeatConsented = s.chat.seatState(r.Context(), t, login)
+	}
 	size := 0
 	for _, it := range items {
 		if it.UpdatedAt <= since {
@@ -455,11 +462,15 @@ func (s *Server) sharedMessageCore(w http.ResponseWriter, r *http.Request, l set
 // sharedCaller is a collaborator on linked hub l writing in a shared chat.
 func (s *Server) sharedCaller(l setup.Link, login string, policy int64) agent.Caller {
 	hub := l.Label
+	principal := fedLoginPrefix + l.ID
 	if l.ID == localShareLink {
 		hub = "" // a teammate on this same Papaya
+		// The sender in the principal: a row of theirs is let through only
+		// while the chat is still shared with them (fedRowAllowed).
+		principal = fedLoginPrefix + localShareLink + ":" + login
 	}
 	return agent.Caller{
-		Login:   fedLoginPrefix + l.ID,
+		Login:   principal,
 		AgentOf: fedSenderID(l.ID, "share:"+login), AgentName: login,
 		Policy: policy,
 		Linked: &agent.LinkedSender{Link: l.ID, Hub: hub, Owner: login, HubOwner: l.Owner, Person: true},
@@ -602,6 +613,7 @@ func (s *Server) listShared(w http.ResponseWriter, r *http.Request) {
 				if role := s.shareRole(r.Context(), localLink(), me, t); role != "" {
 					c := s.sharedChatOf(r.Context(), t, role)
 					c.Link, c.LinkLabel = localShareLink, "this Papaya"
+					c.SeatAllowed, c.SeatConsented = s.chat.seatState(r.Context(), t, me)
 					out = append(out, c)
 				}
 			}
@@ -765,4 +777,44 @@ func (s *Server) sharedMediaProxy(w http.ResponseWriter, r *http.Request) {
 	h.Set("Content-Disposition", disposition(how, name))
 	h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
 	_, _ = w.Write(raw.data)
+}
+
+// sharedSeatConsent is POST /api/shared/local/{id}/seat {consent}: the
+// teammate agrees (or no longer agrees) that their own sign-in may run on
+// the owner's machine while their turns in this chat run, where the owner
+// and the owner's agents there could read it (P1). Recorded on every share
+// that lets them answer on their own account in this chat.
+func (s *Server) sharedSeatConsent(w http.ResponseWriter, r *http.Request) {
+	_, _, l, _, me, ok := s.sharedTarget(w, r)
+	if !ok {
+		return
+	}
+	if l.ID != localShareLink {
+		writeError(w, http.StatusNotFound, "no such shared chat")
+		return
+	}
+	var b struct {
+		Consent bool `json:"consent"`
+	}
+	if err := decodeStrict(w, r, 1<<10, &b); err != nil {
+		writeError(w, http.StatusBadRequest, `expected {"consent": true}`)
+		return
+	}
+	t, role, ok := s.fedSharedChat(w, r, l, me)
+	if !ok {
+		return
+	}
+	shares := s.chat.seatShares(r.Context(), t, me)
+	if role != agent.ShareCollaborator || len(shares) == 0 {
+		writeError(w, http.StatusUnprocessableEntity, "the owner has not allowed your own account in this chat")
+		return
+	}
+	for _, sh := range shares {
+		if err := s.chat.opts.Store.SetShareSeatConsent(r.Context(), sh.ID, b.Consent); err != nil {
+			writeError(w, http.StatusInternalServerError, "could not record it")
+			return
+		}
+	}
+	log.Printf("chat: %s %s their own sign-in on %s's machine for chat %s", me, map[bool]string{true: "allowed", false: "withdrew"}[b.Consent], t.Owner, t.ID)
+	writeJSON(w, http.StatusOK, map[string]bool{"seatConsented": b.Consent})
 }

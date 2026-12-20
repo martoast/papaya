@@ -73,11 +73,11 @@ func (c *Chat) enrichProviders(list []providers.Provider) []providers.Provider {
 
 // providersJSON returns the current discovered providers as JSON for HelloFrame,
 // or nil when discovery is not configured.
-func (c *Chat) providersJSON() json.RawMessage {
+func (c *Chat) providersJSON(login string) json.RawMessage {
 	if c == nil || c.opts.Providers == nil {
 		return nil
 	}
-	snap := c.enrichProviders(c.opts.Providers.Snapshot())
+	snap := c.providersFor(c.enrichProviders(c.opts.Providers.Snapshot()), login)
 	if len(snap) == 0 {
 		return nil
 	}
@@ -94,18 +94,26 @@ func (c *Chat) BroadcastProviders(list []providers.Provider) {
 		return
 	}
 	snap := c.enrichProviders(list)
-	b, err := json.Marshal(snap)
-	if err != nil {
-		return
-	}
-	frame := agent.ProvidersFrame{Type: agent.FrameProviders, Providers: b}
 	c.sockMu.Lock()
 	socks := make([]*chatSocket, 0, len(c.open))
 	for k := range c.open {
 		socks = append(socks, k)
 	}
 	c.sockMu.Unlock()
+	frames := map[string]agent.ProvidersFrame{}
 	for _, k := range socks {
+		// Each person sees the hub's accounts (an admin) and their own,
+		// never another person's (P1).
+		login := k.facts.login
+		frame, ok := frames[login]
+		if !ok {
+			b, err := json.Marshal(c.providersFor(snap, login))
+			if err != nil {
+				continue
+			}
+			frame = agent.ProvidersFrame{Type: agent.FrameProviders, Providers: b}
+			frames[login] = frame
+		}
 		k.send(frame)
 	}
 }
@@ -216,4 +224,19 @@ func (c *Chat) DialConfiguredMachine(ctx context.Context, machine string) (*Targ
 		return nil, fmt.Errorf("%s has no SSH account configured", m.Name)
 	}
 	return s.dialTarget(ctx, claimKey(rec), user)
+}
+
+// providersFor keeps of list what login may pick: entries of no hub account,
+// the hub's own accounts for an admin, and login's own accounts.
+func (c *Chat) providersFor(list []providers.Provider, login string) []providers.Provider {
+	out := make([]providers.Provider, 0, len(list))
+	for _, p := range list {
+		if owner, hub, ok := c.accountOwner(p.Account); hub {
+			if !ok || !c.DefaultAccountFor(login, owner) {
+				continue
+			}
+		}
+		out = append(out, p)
+	}
+	return out
 }

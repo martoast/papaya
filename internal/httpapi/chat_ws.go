@@ -285,7 +285,7 @@ func (k *chatSocket) helloLocked(approval string, caller agent.Caller) bool {
 	k.helloLogin, k.helloRole = caller.Login, caller.NodeRole
 	caps := chatCapabilities(approval, k.c.linkedTerminal, k.c.deleteThread, k.c.attachmentsOn())
 	caps.Login, caps.NodeRole = caller.Login, caller.NodeRole
-	caps.Providers = k.c.providersJSON()
+	caps.Providers = k.c.providersJSON(k.facts.login)
 	if !k.facts.member {
 		caps.Usage = k.c.usageJSON()
 	}

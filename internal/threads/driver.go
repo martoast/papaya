@@ -132,6 +132,14 @@ func runTarget(t agent.Thread, um agent.UserMessage) (agent.Driver, bool) {
 // for the turn (TurnInput.Model).
 func (b *batch) bringEngine(run agent.Run, um agent.UserMessage) (setModel string, err error) {
 	tgt, once := runTarget(b.t, um)
+	if tgt.Payer != "" {
+		// A teammate's own account (P1): judged again for them at every
+		// start, so a share withdrawn or a consent taken back since stops
+		// their next turn even in a process already open.
+		if msg := b.a.seatRefusal(b.t, tgt); msg != "" {
+			return "", errDriverRefused{msg}
+		}
+	}
 	if tgt.Agent != b.t.Agent || tgt.Account != b.t.Account || tgt.Payer != b.t.Payer {
 		if once {
 			keepHome(&b.t)
@@ -161,4 +169,27 @@ func (b *batch) bringEngine(run agent.Run, um agent.UserMessage) (setModel strin
 		settleHome(&b.t)
 	}
 	return setModel, nil
+}
+
+// errDriverRefused: a run's own driver may no longer be used; the run is
+// cancelled with the reason (never answered on someone else's quota).
+type errDriverRefused struct{ why string }
+
+func (e errDriverRefused) Error() string { return "threads: the message's own model: " + e.why }
+
+// seatRefusal judges driver d (a teammate's own account) for its payer now.
+func (a *actor) seatRefusal(t agent.Thread, d agent.Driver) string {
+	check := a.m.cfg.DriverCheck
+	if check == nil {
+		return ""
+	}
+	caller := agent.Caller{Login: "linked:local:" + d.Payer, AgentOf: "fed:local:share:" + d.Payer, Linked: &agent.LinkedSender{Link: "local", Owner: d.Payer, Person: true}}
+	p, msg := check(a.ctx, caller, t, agent.Driver{Agent: d.Agent, Account: d.Account, Model: d.Model, Effort: d.Effort})
+	if msg != "" {
+		return msg
+	}
+	if p != d.Payer {
+		return "the account is no longer theirs"
+	}
+	return ""
 }

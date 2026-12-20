@@ -29,7 +29,7 @@ func TestPayers(t *testing.T) {
 	th := f.createThread(rootPhone, "", map[string]string{"machine": "box", "name": "builder"})
 	th, _ = f.mem.GetThread(ctx, th.ID)
 	owner := agent.Caller{Login: root}
-	collab := agent.Caller{Login: "linked:local", AgentOf: "fed:local:share:" + alice, Linked: &agent.LinkedSender{Link: "local", Owner: alice, Person: true}}
+	collab := agent.Caller{Login: "linked:local:" + alice, AgentOf: "fed:local:share:" + alice, Linked: &agent.LinkedSender{Link: "local", Owner: alice, Person: true}}
 	drv := func(acct string) agent.Driver { return agent.Driver{Agent: agent.KindClaude, Account: acct} }
 
 	// The owner: the hub's accounts and the machine; never a teammate's.
@@ -57,6 +57,14 @@ func TestPayers(t *testing.T) {
 	code, body, _ = f.call(rootPhone, http.MethodPost, "/api/shares", map[string]any{"kind": "thread", "targetId": th.ID, "linkId": "local", "login": alice, "role": "collaborator"}, "")
 	require.Equal(t, http.StatusCreated, code, string(body))
 	require.Contains(t, string(body), `"allowSeat":true`)
+	// She must consent too: her sign-in runs on the owner's machine.
+	_, msg = f.chat.DriverCheck(ctx, collab, th, drv(vel))
+	require.Contains(t, msg, "seat-consent")
+	code, body, _ = f.call(alicePhone, http.MethodGet, "/api/shared", nil, "")
+	require.Contains(t, string(body), `"seatAllowed":true`)
+	require.NotContains(t, string(body), `"seatConsented":true`)
+	code, body, _ = f.call(alicePhone, http.MethodPost, "/api/shared/local/"+th.ID+"/seat", map[string]any{"consent": true}, "")
+	require.Equal(t, http.StatusOK, code, string(body))
 	p, msg = f.chat.DriverCheck(ctx, collab, th, drv(vel))
 	require.Equal(t, alice, p, msg)
 	th.Payer = alice

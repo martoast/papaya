@@ -416,6 +416,8 @@ type Store interface {
 	// ListShares is every share of owner ("" for all owners).
 	ListShares(ctx context.Context, owner string) ([]agent.Share, error)
 	DeleteShare(ctx context.Context, id string) error
+	// SetShareSeatConsent records the teammate's consent on share id.
+	SetShareSeatConsent(ctx context.Context, id string, consent bool) error
 	ListThreads(ctx context.Context, f ThreadFilter) ([]agent.Thread, error)
 	// DeleteThread removes the thread and everything keyed to it: its runs,
 	// items, requests, events, outbox rows, read marks, attachments and the

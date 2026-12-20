@@ -166,7 +166,7 @@ func (a *actor) syncSwitch() {
 			payer := cmpOr(d.Payer, b.t.Owner)
 			caller := agent.Caller{Login: payer}
 			if payer != b.t.Owner {
-				caller = agent.Caller{Login: "linked:local", AgentOf: "fed:local:share:" + payer, Linked: &agent.LinkedSender{Link: "local", Owner: payer, Person: true}}
+				caller = agent.Caller{Login: "linked:local:" + payer, AgentOf: "fed:local:share:" + payer, Linked: &agent.LinkedSender{Link: "local", Owner: payer, Person: true}}
 			}
 			if p, m := check(a.ctx, caller, b.t, agent.Driver{Agent: kind, Account: account, Model: b.t.SwitchModel, Effort: b.t.SwitchEffort}); m != "" {
 				msg = m
@@ -184,14 +184,26 @@ func (a *actor) syncSwitch() {
 		// The choice is dropped and the held runs go to the thread's own
 		// agent; a message that asked for it is answered by the default.
 		if b.t.SwitchFor != "" {
-			if err := b.dropDriver(b.t.SwitchFor); err != nil {
+			if d := b.runDriver(b.t.SwitchFor); d != nil && d.Payer != "" && d.Payer != b.t.Owner {
+				// A teammate's own account: their message is cancelled,
+				// never answered on the owner's quota.
+				if run, ok := b.runs[b.t.SwitchFor]; ok {
+					if err := b.dropQueued(run, "not sent: "+why); err != nil {
+						a.fail(err)
+						return
+					}
+				}
+				why = ""
+			} else if err := b.dropDriver(b.t.SwitchFor); err != nil {
 				a.fail(err)
 				return
 			}
 		}
 		b.t.SwitchFor = ""
 		b.t.SwitchAgent, b.t.SwitchAccount, b.t.SwitchModel, b.t.SwitchEffort = "", "", "", ""
-		b.putItem(b.notice(noticeID(a.id, "switch", a.m.cfg.NewID("n")), b.managerPos(), "warn", why))
+		if why != "" {
+			b.putItem(b.notice(noticeID(a.id, "switch", a.m.cfg.NewID("n")), b.managerPos(), "warn", why))
+		}
 		if err := b.startNextQueued(); err != nil {
 			a.fail(err)
 			return
@@ -199,7 +211,14 @@ func (a *actor) syncSwitch() {
 		a.commitSwitch(b, nil)
 		return
 	}
-	sameClaudeSession := kind == agent.KindClaude && b.t.Agent == agent.KindClaude && sharesClaudeConfigDir(b.t.Account, account)
+	// A teammate's own Claude account runs in a config dir of its own (P1),
+	// so it never shares the owner's native session: a handoff instead.
+	targetPayer := ""
+	if d := b.runDriver(b.t.SwitchFor); b.t.SwitchFor != "" && d != nil && d.Payer != b.t.Owner {
+		targetPayer = d.Payer
+	}
+	sameClaudeSession := kind == agent.KindClaude && b.t.Agent == agent.KindClaude && sharesClaudeConfigDir(b.t.Account, account) &&
+		targetPayer == "" && b.t.Payer == ""
 	if sameClaudeSession {
 		// Claude 1 <-> Claude 2 <-> machine login all share ~/.claude/projects/:
 		// resume the exact same native session id with the new token, no handoff.

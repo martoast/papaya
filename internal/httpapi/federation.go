@@ -1193,9 +1193,14 @@ func (s *Server) fedRowAllowed(ctx context.Context, d threads.DispatchInfo) bool
 	if !ok {
 		return true
 	}
-	if id == localShareLink {
+	if login, ok := strings.CutPrefix(id, localShareLink+":"); ok {
+		// A teammate's row: only while the chat is shared with that very
+		// teammate as a collaborator.
 		t, err := s.chat.opts.Store.GetThread(ctx, d.ThreadID)
-		return err == nil && s.sharedOver(ctx, localLink(), t)
+		return err == nil && s.shareRole(ctx, localLink(), login, t) == agent.ShareCollaborator
+	}
+	if id == localShareLink {
+		return false // no sender named: never
 	}
 	st := s.store()
 	if st == nil || s.federation() == nil {

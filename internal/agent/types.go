@@ -1297,6 +1297,10 @@ type Share struct {
 	// AllowSeat lets a teammate collaborator run turns on their own account
 	// on the owner's machine (P1; on by default for a teammate).
 	AllowSeat bool `json:"allowSeat,omitempty"`
+	// SeatConsent: the teammate agreed that their own sign-in runs on the
+	// owner's machine while their turn runs, where the owner and the
+	// owner's agents could read it. Both are needed.
+	SeatConsent bool `json:"seatConsent,omitempty"`
 	// LinkLabel is the link's label as this hub knows it; filled when read.
 	LinkLabel string `json:"linkLabel,omitempty"`
 	CreatedAt int64  `json:"createdAt"`

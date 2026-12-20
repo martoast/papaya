@@ -100,10 +100,14 @@ type Spec struct {
 	// must check the hello's Caps for CapCred before it relies on it.
 	CredSocket bool `json:"credSocket,omitempty"`
 	// AgentHomeKey, when set, makes the agent home (AgentHomePlaceholder)
-	// <threadDir>/agent-home-<key> instead of agent-home: a teammate's own
-	// account (P1) never shares a home, its files or its sign-in, with the
-	// owner's. Empty keeps the thread's own home, so existing sessions
-	// still resume.
+	// <threadDir>/agent-home-<key> instead of agent-home, for a teammate's
+	// own account (P1): Codex and Gemini keep their files there, and Claude
+	// Code its config dir (settings, sessions), apart from the owner's.
+	// It does not keep the sign-in from the machine's owner: the process
+	// and its credential socket run as the owner's account, so the owner
+	// and anything they run there could read it while the turn runs (the
+	// teammate consents to that). Empty keeps the thread's own home, so
+	// existing sessions still resume.
 	AgentHomeKey string `json:"agentHomeKey,omitempty"`
 	// CredPipeEnv, when set alongside CredSocket, asks the runner to pass the
 	// first credential token over an inherited pipe fd (never in env/argv/disk)

@@ -132,3 +132,16 @@ func (s *Store) DeleteShare(_ context.Context, id string) error {
 	}
 	return notFound("share", id)
 }
+
+// SetShareSeatConsent implements store.Store.
+func (s *Store) SetShareSeatConsent(_ context.Context, id string, consent bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.shares {
+		if s.shares[i].ID == id {
+			s.shares[i].SeatConsent = consent
+			return nil
+		}
+	}
+	return notFound("share", id)
+}

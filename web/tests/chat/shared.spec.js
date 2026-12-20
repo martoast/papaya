@@ -151,8 +151,9 @@ test('a teammate answers on their own account in a chat shared on this Papaya (P
   await page.evaluate(() => localStorage.clear())
   await liveHub(page, { threads: [{ ...threadOf({ id: 't_a', name: 'Mine', machine: 'node:a' }), machineName: 'hub', updatedAt: T0 }] })
   const messages = []
+  const consents = []
   await page.route('**/api/shared', (route) =>
-    json(route, 200, [{ link: 'local', linkLabel: 'this Papaya', id: 't9', name: 'Boxly pricing', owner: 'alex@example.com', agent: 'claude', status: 'idle', updatedAt: T0, role: 'collaborator' }]),
+    json(route, 200, [{ link: 'local', linkLabel: 'this Papaya', id: 't9', name: 'Boxly pricing', owner: 'alex@example.com', agent: 'claude', status: 'idle', updatedAt: T0, role: 'collaborator', seatAllowed: true }]),
   )
   await page.route('**/api/chat/my-accounts', (route) => json(route, 200, [{ id: 'acct_vel', driver: 'claude', label: 'Claude', owner: 'vel@example.com', state: 'ok' }]))
   await page.route(/\/api\/shared\/local\/t9\/.*/, async (route) => {
@@ -162,6 +163,10 @@ test('a teammate answers on their own account in a chat shared on this Papaya (P
       messages.push(route.request().postDataJSON())
       return json(route, 200, { delivery: 'queued', runId: 'r2' })
     }
+    if (url.pathname.endsWith('/seat')) {
+      consents.push(route.request().postDataJSON())
+      return json(route, 200, { seatConsented: true })
+    }
     return route.fulfill({ status: 404, body: '' })
   })
   await page.goto('/')
@@ -170,6 +175,13 @@ test('a teammate answers on their own account in a chat shared on this Papaya (P
   await expect(picker).toBeVisible()
   await picker.selectOption({ label: 'Your Claude' })
   await page.getByRole('textbox', { name: /Message Boxly pricing/ }).fill('on my own quota')
+  await page.getByRole('button', { name: 'Send' }).click()
+  // She agrees first: her sign-in runs on the owner's machine.
+  const ask = page.getByRole('alertdialog', { name: 'Use your own account here?' })
+  await expect(ask).toContainText("Your Claude sign-in will be usable on alex's machine")
+  expect(messages).toEqual([])
+  await ask.getByRole('button', { name: 'I agree' }).click()
+  await expect.poll(() => consents).toEqual([{ consent: true }])
   await page.getByRole('button', { name: 'Send' }).click()
   await expect.poll(() => messages.map((m) => [m.text, m.driver?.account])).toEqual([['on my own quota', 'hub:acct_vel']])
 })

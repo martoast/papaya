@@ -912,6 +912,15 @@ func extraTables(tx *sql.Tx) error {
 			return fmt.Errorf("add shares.allow_seat: %w", err)
 		}
 	}
+	var hasConsent int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('shares') WHERE name = 'seat_consent'`).Scan(&hasConsent); err != nil {
+		return err
+	}
+	if hasConsent == 0 {
+		if _, err := tx.Exec(`ALTER TABLE shares ADD COLUMN seat_consent INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return fmt.Errorf("add shares.seat_consent: %w", err)
+		}
+	}
 	var n int
 	if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('push_subscriptions') WHERE name = 'tz'`).Scan(&n); err != nil {
 		return err
@@ -3700,7 +3709,7 @@ func (s *SQLite) AddShare(ctx context.Context, sh agent.Share) error {
 
 // ListShares implements Store.
 func (s *SQLite) ListShares(ctx context.Context, owner string) ([]agent.Share, error) {
-	q := `SELECT id, owner, kind, target_id, link_id, login, role, created_at, allow_seat FROM shares`
+	q := `SELECT id, owner, kind, target_id, link_id, login, role, created_at, allow_seat, seat_consent FROM shares`
 	var args []any
 	if owner != "" {
 		q += ` WHERE owner = ?`
@@ -3714,11 +3723,11 @@ func (s *SQLite) ListShares(ctx context.Context, owner string) ([]agent.Share, e
 	out := []agent.Share{}
 	for rows.Next() {
 		var sh agent.Share
-		var seat int
-		if err := rows.Scan(&sh.ID, &sh.Owner, &sh.Kind, &sh.TargetID, &sh.LinkID, &sh.Login, &sh.Role, &sh.CreatedAt, &seat); err != nil {
+		var seat, consent int
+		if err := rows.Scan(&sh.ID, &sh.Owner, &sh.Kind, &sh.TargetID, &sh.LinkID, &sh.Login, &sh.Role, &sh.CreatedAt, &seat, &consent); err != nil {
 			return nil, err
 		}
-		sh.AllowSeat = seat != 0
+		sh.AllowSeat, sh.SeatConsent = seat != 0, consent != 0
 		out = append(out, sh)
 	}
 	return out, rows.Err()
@@ -3729,6 +3738,20 @@ func (s *SQLite) DeleteShare(ctx context.Context, id string) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	res, err := s.writer.ExecContext(ctx, `DELETE FROM shares WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// SetShareSeatConsent implements Store.
+func (s *SQLite) SetShareSeatConsent(ctx context.Context, id string, consent bool) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	res, err := s.writer.ExecContext(ctx, `UPDATE shares SET seat_consent = ? WHERE id = ?`, boolToInt(consent), id)
 	if err != nil {
 		return err
 	}
