@@ -30,9 +30,13 @@ export function useFold(id) {
   return [folded, toggle]
 }
 
-const FolderIcon = () => (
+const FolderIcon = ({ open = false }) => (
   <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true">
-    <path d="M1.8 4.2a1 1 0 0 1 1-1h3.4l1.4 1.6h5.6a1 1 0 0 1 1 1v6.4a1 1 0 0 1-1 1H2.8a1 1 0 0 1-1-1z" />
+    {open ? (
+      <path d="M1.8 12.2V4.2a1 1 0 0 1 1-1h3.4l1.4 1.6h4.6a1 1 0 0 1 1 1v1.4M1.8 12.2l1.7-4.6a1 1 0 0 1 .9-.6h9.4a.6.6 0 0 1 .6.8l-1.5 4.1a.9.9 0 0 1-.9.5H1.8z" />
+    ) : (
+      <path d="M1.8 4.2a1 1 0 0 1 1-1h3.4l1.4 1.6h5.6a1 1 0 0 1 1 1v6.4a1 1 0 0 1-1 1H2.8a1 1 0 0 1-1-1z" />
+    )}
   </svg>
 )
 
@@ -42,11 +46,10 @@ export const DELETE_PROJECT_TEXT = (name) => `Delete the project “${name}”? 
  * A project's group: its heading and, unless folded, its chats (children).
  * @param {{project: object, count: number, onNew: () => void, onEdit: () => void, onDelete: () => void, children: any, phone?: boolean}} p
  */
-export function ProjectGroup({ project, count, onNew, onEdit, onDelete, onOpenLead = null, onChangeLead = null, onShare = null, children, phone = false }) {
+export function ProjectGroup({ project, count, onNew, onEdit, onDelete, onChangeLead = null, onShare = null, children, phone = false }) {
   const [folded, toggle] = useFold(project.id)
-  // With a lead, the name opens the lead's chat (the project's session) and
-  // the chevron folds; without one, the whole heading folds.
-  const lead = Boolean(project.leadId && onOpenLead)
+  // The whole heading opens and closes the folder (Alex, 2026-12-20: no
+  // chevron); the lead is a chat in the list like the others.
   const items = [
     { id: 'new', label: 'New chat here', onSelect: onNew },
     { id: 'edit', label: 'Edit project', onSelect: onEdit },
@@ -60,29 +63,11 @@ export function ProjectGroup({ project, count, onNew, onEdit, onDelete, onOpenLe
         <RowActions label={project.name} items={items} confirm={{ text: DELETE_PROJECT_TEXT(project.name), action: 'Delete', onConfirm: onDelete }}>
           {(rowProps) => (
             <div class="nav-project-head-row">
-              {lead ? (
-                <>
-                  <button type="button" class="nav-icon nav-project-fold" aria-expanded={folded ? 'false' : 'true'} aria-label={`${folded ? 'Show' : 'Hide'} the chats of ${project.name}`} onClick={toggle}>
-                    <span class="nav-chevron" aria-hidden="true">
-                      {folded ? '›' : '⌄'}
-                    </span>
-                  </button>
-                  <button type="button" class="nav-shelf-head nav-project-head" title={project.brief ? project.brief.slice(0, 300) : `Open the lead of ${project.name}`} onClick={() => onOpenLead(project.leadId)} {...rowProps}>
-                    <FolderIcon />
-                    <span class="nav-project-title">{project.name}</span>
-                    <span class="nav-shelf-count">{count}</span>
-                  </button>
-                </>
-              ) : (
-                <button type="button" class="nav-shelf-head nav-project-head" aria-expanded={folded ? 'false' : 'true'} title={project.brief ? project.brief.slice(0, 300) : undefined} onClick={toggle} {...rowProps}>
-                  <span class="nav-chevron" aria-hidden="true">
-                    {folded ? '›' : '⌄'}
-                  </span>
-                  <FolderIcon />
-                  <span class="nav-project-title">{project.name}</span>
-                  <span class="nav-shelf-count">{count}</span>
-                </button>
-              )}
+              <button type="button" class="nav-shelf-head nav-project-head" aria-expanded={folded ? 'false' : 'true'} title={project.brief ? project.brief.slice(0, 300) : undefined} onClick={toggle} {...rowProps}>
+                <FolderIcon open={!folded} />
+                <span class="nav-project-title">{project.name}</span>
+                <span class="nav-shelf-count">{count}</span>
+              </button>
               <button type="button" class="nav-icon nav-project-add" aria-label={`New chat in ${project.name}`} title={`New chat in ${project.name}`} onClick={onNew}>
                 +
               </button>

@@ -82,12 +82,15 @@ test('projects group chats; a new project, a chat moved into it, + starts a chat
   ])
   await expect(group(page, 'Boxly').locator('.nav-card').first()).toContainText('Lead')
 
-  // With its lead known, the project's name opens the lead's chat.
+  // Even with a lead, the whole heading opens and closes the folder (Alex:
+  // no chevron); the lead is opened from its row like any chat.
   projects.projects.find((p) => p.id === 'p2').leadId = 't_new1'
   await page.evaluate(() => window.dispatchEvent(new Event('papaya:projects')))
-  await row(page, 'Alpha').click()
+  await expect(group(page, 'Boxly').locator('.nav-chevron')).toHaveCount(0)
   await group(page, 'Boxly').locator('.nav-project-head').click()
-  await expect(page.locator('.chat-host[data-chat-tab-id="chat:t_new1"]')).toBeVisible()
+  await expect(group(page, 'Boxly').locator('.nav-card')).toHaveCount(0)
+  await group(page, 'Boxly').locator('.nav-project-head').click()
+  await expect(group(page, 'Boxly').locator('.nav-card').first()).toContainText('Lead')
 
   // The open chat shows its project by its title.
   await row(page, 'Alpha').click()

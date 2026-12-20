@@ -589,7 +589,7 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
           </button>
         ) : null}
         {grouped.groups.map((g) => (
-          <ProjectGroup key={g.project.id} phone project={g.project} count={g.rows.length} onOpenLead={rowOpen} onChangeLead={ps.changeLead ? () => ps.changeLead(g.project, g.rows) : null} onNew={() => actions.newChat?.(g.project.id)} onEdit={() => ps.editProject(g.project)} onDelete={() => ps.deleteProject(g.project, say)} onShare={() => share.shareProject(g.project)}>
+          <ProjectGroup key={g.project.id} phone project={g.project} count={g.rows.length} onChangeLead={ps.changeLead ? () => ps.changeLead(g.project, g.rows) : null} onNew={() => actions.newChat?.(g.project.id)} onEdit={() => ps.editProject(g.project)} onDelete={() => ps.deleteProject(g.project, say)} onShare={() => share.shareProject(g.project)}>
             {g.rows.map((r) => (
               <PhoneRow {...rowProps(r)} />
             ))}
