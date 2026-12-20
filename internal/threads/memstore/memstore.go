@@ -303,6 +303,7 @@ func applyPatch(t agent.Thread, p store.ThreadPatch) agent.Thread {
 	set(&t.HomeAccount, p.HomeAccount)
 	set(&t.HomeModel, p.HomeModel)
 	set(&t.HomeEffort, p.HomeEffort)
+	set(&t.Payer, p.Payer)
 	set(&t.SettledAt, p.SettledAt)
 	set(&t.ArchivedAt, p.ArchivedAt)
 	if p.UpdatedAt != 0 {

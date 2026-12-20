@@ -459,13 +459,21 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 	// One source of truth (Alex, 2026-12-05): every provider runs on a hub
 	// account; with none chosen, the hub's first usable one for that agent.
 	// A team member's chats never run on the hub's (the admin's) accounts.
+	// A person's own accounts are theirs to use too (P1); another's never.
 	pooled := s.chat.PooledAccounts(caller.Login)
-	if _, hub := agent.HubAccountID(req.Account); hub && !pooled {
-		writeError(w, http.StatusForbidden, errPooledForMember)
+	if owner, hub, ok := s.chat.accountOwner(req.Account); hub && (!ok || (owner == "" && !pooled) || (owner != "" && !strings.EqualFold(owner, caller.Login))) {
+		if owner == "" {
+			writeError(w, http.StatusForbidden, errPooledForMember)
+		} else {
+			writeError(w, http.StatusForbidden, "that account is someone else's")
+		}
 		return
 	}
-	if pooled && req.Account == "" && s.chat.opts.ProviderAccounts != nil && s.chat.opts.ProviderAccounts.Vault != nil {
+	if req.Account == "" && s.chat.opts.ProviderAccounts != nil && s.chat.opts.ProviderAccounts.Vault != nil {
 		for _, in := range s.chat.opts.ProviderAccounts.Vault.For(req.Agent, canon) {
+			if !s.chat.DefaultAccountFor(caller.Login, in.Owner) {
+				continue
+			}
 			if in.State != vault.StateNeedsSignIn {
 				req.Account = agent.HubAccountPrefix + in.ID
 				break

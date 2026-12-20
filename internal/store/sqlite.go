@@ -736,6 +736,7 @@ var handoffColumns = []struct{ table, column, ddl string }{
 	{"threads", "home_account", "TEXT NOT NULL DEFAULT ''"},
 	{"threads", "home_model", "TEXT NOT NULL DEFAULT ''"},
 	{"threads", "home_effort", "TEXT NOT NULL DEFAULT ''"},
+	{"threads", "payer", "TEXT NOT NULL DEFAULT ''"},
 	{"runs", "payer", "TEXT NOT NULL DEFAULT ''"},
 }
 
@@ -901,6 +902,15 @@ func extraTables(tx *sql.Tx) error {
 	}
 	if _, err := tx.Exec(projectSchema); err != nil {
 		return fmt.Errorf("projects: %w", err)
+	}
+	var hasSeat int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('shares') WHERE name = 'allow_seat'`).Scan(&hasSeat); err != nil {
+		return err
+	}
+	if hasSeat == 0 {
+		if _, err := tx.Exec(`ALTER TABLE shares ADD COLUMN allow_seat INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return fmt.Errorf("add shares.allow_seat: %w", err)
+		}
 	}
 	var n int
 	if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('push_subscriptions') WHERE name = 'tz'`).Scan(&n); err != nil {
@@ -1157,7 +1167,7 @@ func (s *SQLite) CreateThread(ctx context.Context, t agent.Thread) error {
 			attention_kind, attention_text, deleting_at,
 			natives, switch_agent, switch_account, switch_model, switch_effort, conductor, config_dir, background, goal,
 			project_id, project_seen, project_lead,
-			switch_for, home_agent, home_account, home_model, home_effort
+			switch_for, home_agent, home_account, home_model, home_effort, payer
 		) VALUES (
 			?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?, ?, ?, ?, ?,
@@ -1170,7 +1180,7 @@ func (s *SQLite) CreateThread(ctx context.Context, t agent.Thread) error {
 			?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?, ?, ?,
 			?, ?, ?,
-			?, ?, ?, ?, ?
+			?, ?, ?, ?, ?, ?
 		)`,
 		t.ID, t.Owner, t.Name, t.Title, t.Machine, t.SSHUser, t.Cwd, t.WorktreePath, t.Branch,
 		t.Agent, t.Account, t.Model, t.Effort, t.PermMode, t.Access,
@@ -1184,7 +1194,7 @@ func (s *SQLite) CreateThread(ctx context.Context, t agent.Thread) error {
 		string(t.Natives), t.SwitchAgent, t.SwitchAccount, t.SwitchModel, t.SwitchEffort, boolToInt(t.Conductor), t.ConfigDir,
 		string(t.Background), string(t.Goal),
 		t.ProjectID, t.ProjectSeen, boolToInt(t.ProjectLead),
-		t.SwitchFor, t.HomeAgent, t.HomeAccount, t.HomeModel, t.HomeEffort,
+		t.SwitchFor, t.HomeAgent, t.HomeAccount, t.HomeModel, t.HomeEffort, t.Payer,
 	)
 	if isConstraintErr(err) {
 		return ErrConflict
@@ -1207,7 +1217,7 @@ const threadCols = `
 	attention_kind, attention_text, deleting_at,
 	natives, switch_agent, switch_account, switch_model, switch_effort, conductor, config_dir, background, goal,
 	project_id, project_seen, project_lead,
-	switch_for, home_agent, home_account, home_model, home_effort`
+	switch_for, home_agent, home_account, home_model, home_effort, payer`
 
 type rowScanner interface {
 	Scan(dest ...any) error
@@ -1230,7 +1240,7 @@ func scanThread(r rowScanner) (agent.Thread, error) {
 		&natives, &t.SwitchAgent, &t.SwitchAccount, &t.SwitchModel, &t.SwitchEffort, &conductor, &t.ConfigDir,
 		&background, &goal,
 		&t.ProjectID, &t.ProjectSeen, &projectLead,
-		&t.SwitchFor, &t.HomeAgent, &t.HomeAccount, &t.HomeModel, &t.HomeEffort,
+		&t.SwitchFor, &t.HomeAgent, &t.HomeAccount, &t.HomeModel, &t.HomeEffort, &t.Payer,
 	)
 	if err != nil {
 		return agent.Thread{}, err
@@ -1870,7 +1880,7 @@ func (s *SQLite) CommitBatch(ctx context.Context, threadID string, b Batch) ([]a
 				agent = ?, account = ?, natives = ?,
 				switch_agent = ?, switch_account = ?, switch_model = ?, switch_effort = ?,
 				background = ?, goal = ?, project_id = ?, project_seen = ?, project_lead = ?,
-				switch_for = ?, home_agent = ?, home_account = ?, home_model = ?, home_effort = ?
+				switch_for = ?, home_agent = ?, home_account = ?, home_model = ?, home_effort = ?, payer = ?
 			WHERE id = ?`,
 			th.Name, th.Title, th.Model, th.Effort, th.PermMode,
 			th.NativeSessionID, boolToInt(th.NativeOpened), string(th.Status), th.Phase,
@@ -1886,7 +1896,7 @@ func (s *SQLite) CommitBatch(ctx context.Context, threadID string, b Batch) ([]a
 			th.Agent, th.Account, string(th.Natives),
 			th.SwitchAgent, th.SwitchAccount, th.SwitchModel, th.SwitchEffort,
 			string(th.Background), string(th.Goal), th.ProjectID, th.ProjectSeen, boolToInt(th.ProjectLead),
-			th.SwitchFor, th.HomeAgent, th.HomeAccount, th.HomeModel, th.HomeEffort, th.ID,
+			th.SwitchFor, th.HomeAgent, th.HomeAccount, th.HomeModel, th.HomeEffort, th.Payer, th.ID,
 		)
 		if isConstraintErr(err) {
 			return nil, ErrConflict
@@ -2066,7 +2076,7 @@ func applyThreadPatch(t *agent.Thread, p ThreadPatch) {
 	for _, f := range []struct {
 		dst *string
 		src *string
-	}{{&t.SwitchFor, p.SwitchFor}, {&t.HomeAgent, p.HomeAgent}, {&t.HomeAccount, p.HomeAccount}, {&t.HomeModel, p.HomeModel}, {&t.HomeEffort, p.HomeEffort}} {
+	}{{&t.SwitchFor, p.SwitchFor}, {&t.HomeAgent, p.HomeAgent}, {&t.HomeAccount, p.HomeAccount}, {&t.HomeModel, p.HomeModel}, {&t.HomeEffort, p.HomeEffort}, {&t.Payer, p.Payer}} {
 		if f.src != nil {
 			*f.dst = *f.src
 		}
@@ -3680,8 +3690,8 @@ func (s *SQLite) DeleteProject(ctx context.Context, id string) error {
 func (s *SQLite) AddShare(ctx context.Context, sh agent.Share) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	_, err := s.writer.ExecContext(ctx, `INSERT INTO shares (id, owner, kind, target_id, link_id, login, role, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		sh.ID, sh.Owner, sh.Kind, sh.TargetID, sh.LinkID, sh.Login, sh.Role, sh.CreatedAt)
+	_, err := s.writer.ExecContext(ctx, `INSERT INTO shares (id, owner, kind, target_id, link_id, login, role, created_at, allow_seat) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		sh.ID, sh.Owner, sh.Kind, sh.TargetID, sh.LinkID, sh.Login, sh.Role, sh.CreatedAt, boolToInt(sh.AllowSeat))
 	if isConstraintErr(err) {
 		return ErrConflict
 	}
@@ -3690,7 +3700,7 @@ func (s *SQLite) AddShare(ctx context.Context, sh agent.Share) error {
 
 // ListShares implements Store.
 func (s *SQLite) ListShares(ctx context.Context, owner string) ([]agent.Share, error) {
-	q := `SELECT id, owner, kind, target_id, link_id, login, role, created_at FROM shares`
+	q := `SELECT id, owner, kind, target_id, link_id, login, role, created_at, allow_seat FROM shares`
 	var args []any
 	if owner != "" {
 		q += ` WHERE owner = ?`
@@ -3704,9 +3714,11 @@ func (s *SQLite) ListShares(ctx context.Context, owner string) ([]agent.Share, e
 	out := []agent.Share{}
 	for rows.Next() {
 		var sh agent.Share
-		if err := rows.Scan(&sh.ID, &sh.Owner, &sh.Kind, &sh.TargetID, &sh.LinkID, &sh.Login, &sh.Role, &sh.CreatedAt); err != nil {
+		var seat int
+		if err := rows.Scan(&sh.ID, &sh.Owner, &sh.Kind, &sh.TargetID, &sh.LinkID, &sh.Login, &sh.Role, &sh.CreatedAt, &seat); err != nil {
 			return nil, err
 		}
+		sh.AllowSeat = seat != 0
 		out = append(out, sh)
 	}
 	return out, rows.Err()

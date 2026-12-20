@@ -156,10 +156,27 @@ func (a *actor) syncSwitch() {
 		// The mode changed since the switch was chosen (Sol on 8ff6f8f):
 		// the new agent could not be launched in it.
 		why = fmt.Sprintf("The switch to %s was not made: %s The chat stays with %s.", kind, modeRefusal(ad, kind, b.t.PermMode), b.t.Agent)
-	case b.t.SwitchFor != "" && a.m.cfg.SwitchCheck != nil:
-		// A message's own driver is judged again now (driver.go): an
-		// account taken away while it waited is not used.
-		if msg := a.m.cfg.SwitchCheck(a.ctx, agent.Caller{Login: b.t.Owner}, b.t, kind, account); msg != "" {
+	case b.t.SwitchFor != "":
+		// A message's own driver is judged again now (driver.go), for whoever
+		// pays for it: an account taken away, or a share withdrawn, while it
+		// waited is not used.
+		msg := ""
+		d := b.runDriver(b.t.SwitchFor)
+		if check := a.m.cfg.DriverCheck; check != nil && d != nil {
+			payer := cmpOr(d.Payer, b.t.Owner)
+			caller := agent.Caller{Login: payer}
+			if payer != b.t.Owner {
+				caller = agent.Caller{Login: "linked:local", AgentOf: "fed:local:share:" + payer, Linked: &agent.LinkedSender{Link: "local", Owner: payer, Person: true}}
+			}
+			if p, m := check(a.ctx, caller, b.t, agent.Driver{Agent: kind, Account: account, Model: b.t.SwitchModel, Effort: b.t.SwitchEffort}); m != "" {
+				msg = m
+			} else if p != payer {
+				msg = "the account's owner changed."
+			}
+		} else if check := a.m.cfg.SwitchCheck; check != nil {
+			msg = check(a.ctx, agent.Caller{Login: b.t.Owner}, b.t, kind, account)
+		}
+		if msg != "" {
 			why = fmt.Sprintf("The message's own model (%s) could not be used: %s It is answered with the chat's own.", agentLabel(kind, b.t.SwitchModel), msg)
 		}
 	}
@@ -214,8 +231,12 @@ func (a *actor) syncSwitch() {
 	}
 	// A switch the person chose for the chat makes it the default; one made
 	// for a message keeps the default to go back to (driver.go).
+	b.t.Payer = ""
 	if b.t.SwitchFor == "" {
 		b.t.HomeAgent, b.t.HomeAccount, b.t.HomeModel, b.t.HomeEffort = "", "", "", ""
+	} else if d := b.runDriver(b.t.SwitchFor); d != nil && d.Payer != b.t.Owner {
+		// Run on a teammate's own account: its process closes after the run.
+		b.t.Payer = d.Payer
 	}
 	b.t.SwitchFor = ""
 	settleHome(&b.t)
@@ -498,4 +519,21 @@ func (b *batch) dropDriver(runID string) error {
 	it.UpdatedAt = b.now
 	b.putItem(it)
 	return nil
+}
+
+// runDriver is the driver run's message asked for, or nil.
+func (b *batch) runDriver(runID string) *agent.Driver {
+	run, ok := b.runs[runID]
+	if !ok {
+		return nil
+	}
+	it, err := b.getItem(run.UserItemID)
+	if err != nil {
+		return nil
+	}
+	var um agent.UserMessage
+	if json.Unmarshal(it.Payload, &um) != nil {
+		return nil
+	}
+	return um.Driver
 }

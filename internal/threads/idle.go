@@ -98,7 +98,9 @@ func (a *actor) noteActivity(at int64) {
 func (a *actor) idleReady() bool {
 	// A switch of agent waits for the process to close (switch.go): the
 	// runs queued for the next agent do not keep it open.
-	switching := switchPending(a.thread) || a.rotateDue(a.thread)
+	// A process on a teammate's own account (Thread.Payer) closes once its
+	// run ends: their credential is held no longer than their turn.
+	switching := switchPending(a.thread) || a.rotateDue(a.thread) || a.thread.Payer != ""
 	// Background work the agent started (subagents, a swarm, a background
 	// command, a watcher) runs inside its process: closing it for being idle
 	// would kill that work (Alex, 2026-12-14: a chat's helpers and builds kept
@@ -136,7 +138,7 @@ func (a *actor) syncIdle() {
 	}
 	a.stopIdleTimer()
 	wait := a.m.cfg.IdleCloseAfter - time.Duration(a.m.now()-a.idleAt)*time.Millisecond
-	if wait <= 0 || a.thread.SettledAt != 0 || switchPending(a.thread) || a.rotateDue(a.thread) {
+	if wait <= 0 || a.thread.SettledAt != 0 || switchPending(a.thread) || a.rotateDue(a.thread) || a.thread.Payer != "" {
 		// A settled thread's agent is closed at once (thread.settle).
 		a.idleDue()
 		return

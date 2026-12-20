@@ -1153,6 +1153,12 @@ el('accounts-item').addEventListener('click', () =>
     .then((m) => m.openAccounts(el('overlays')))
     .catch((err) => notice(`could not open accounts: ${err.message}`, 'error')),
 )
+// Your accounts: the person's own subscriptions (P1). Loaded only when opened.
+el('my-accounts-item')?.addEventListener('click', () =>
+  import('./chat/myaccounts/index.js')
+    .then((m) => m.openMyAccounts(el('overlays')))
+    .catch((err) => notice(`could not open your accounts: ${err.message}`, 'error')),
+)
 // Linked Papayas (chat): other people's hubs whose agents may message ours. Loaded only when opened.
 el('links-item').addEventListener('click', () =>
   import('./chat/links/index.js')
@@ -1307,6 +1313,7 @@ function sideMenu() {
   return [
     { id: 'settings', label: 'Machines', onSelect: () => el('settings').click(), dot: shown('settings-dot') },
     { id: 'accounts', label: 'Accounts', onSelect: () => el('accounts-item').click(), hidden: !shown('accounts-item') },
+    { id: 'my-accounts', label: 'Your accounts', onSelect: () => el('my-accounts-item').click(), hidden: !el('my-accounts-item') },
     { id: 'team', label: 'Team', onSelect: () => el('team-item').click(), hidden: !shown('team-item') },
     { id: 'links', label: 'Linked Papayas', onSelect: () => el('links-item').click(), hidden: !shown('links-item') },
     { id: 'themes', label: 'Themes', onSelect: () => el('themes-item').click(), hidden: !el('themes-item') },

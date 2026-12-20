@@ -77,7 +77,11 @@ func (Credential) GoString() string { return "[secret]" }
 
 // Info is what may be shown about an account: no secret.
 type Info struct {
-	ID       string `json:"id"`
+	ID string `json:"id"`
+	// Owner is the person who added it and pays for it (Alex, 2026-12-19:
+	// teammates bring their own accounts); "" for the hub's own accounts,
+	// which are its admins'.
+	Owner    string `json:"owner,omitempty"`
 	Driver   string `json:"driver"`
 	Kind     string `json:"kind"`
 	Label    string `json:"label"`
@@ -101,6 +105,8 @@ type Info struct {
 
 // NewAccount is an enrollment.
 type NewAccount struct {
+	// Owner: the person it is theirs (Info.Owner); "" for the hub's own.
+	Owner                               string
 	Driver, Kind, Label, Identity, Plan string
 	Gateway                             string // Info.Gateway
 	// For KindAPIKey: APIKey. For KindSubscription: RefreshToken, and the
@@ -177,6 +183,7 @@ type Refresher func(ctx context.Context, st Stored) (Rotation, error)
 
 type record struct {
 	ID           string   `json:"id"`
+	Owner        string   `json:"owner,omitempty"`
 	Driver       string   `json:"driver"`
 	Kind         string   `json:"kind"`
 	Label        string   `json:"label"`
@@ -370,7 +377,7 @@ func (v *Vault) note(e Event) {
 
 func info(r *record) Info {
 	return Info{
-		ID: r.ID, Driver: r.Driver, Kind: r.Kind, Label: r.Label, Identity: r.Identity, Plan: r.Plan, Gateway: r.Gateway,
+		ID: r.ID, Owner: r.Owner, Driver: r.Driver, Kind: r.Kind, Label: r.Label, Identity: r.Identity, Plan: r.Plan, Gateway: r.Gateway,
 		State: r.State, AllMachines: r.AllMachines, Excluded: append([]string{}, r.Excluded...),
 		Machines: append([]string{}, r.Machines...), AddedAt: r.AddedAt, RotatedAt: r.RotatedAt, UsedAt: r.UsedAt,
 	}
@@ -440,7 +447,7 @@ func (v *Vault) Enroll(by string, a NewAccount) (Info, error) {
 		return Info{}, err
 	}
 	r := &record{
-		ID: "acct_" + hex.EncodeToString(b[:]), Driver: a.Driver, Kind: a.Kind, Label: a.Label, Identity: a.Identity,
+		ID: "acct_" + hex.EncodeToString(b[:]), Owner: a.Owner, Driver: a.Driver, Kind: a.Kind, Label: a.Label, Identity: a.Identity,
 		Plan: a.Plan, Gateway: a.Gateway, State: StateOK, AllMachines: !a.OnlyGranted, Machines: []string{}, AddedAt: v.now(),
 		APIKey: a.APIKey, RefreshToken: a.RefreshToken, AccessToken: a.AccessToken, AccountID: a.AccountID, ExpiresAt: a.ExpiresAt, ClientID: a.ClientID,
 	}
@@ -816,4 +823,15 @@ func GatewayURL(g string) string {
 		return "https://openrouter.ai/api"
 	}
 	return ""
+}
+
+// Get is one account, without secrets.
+func (v *Vault) Get(id string) (Info, bool) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	r, ok := v.recs[id]
+	if !ok {
+		return Info{}, false
+	}
+	return info(r), true
 }

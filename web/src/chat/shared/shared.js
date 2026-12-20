@@ -89,8 +89,11 @@ export async function listShares({ threadId = '', projectId = '' }, fetchImpl = 
   }
 }
 
-export async function addShare({ kind, targetId, linkId, login, role }, fetchImpl = globalThis.fetch) {
-  const s = await call(fetchImpl, 'POST', '/api/shares', { kind: kind === 'project' ? 'project' : 'thread', targetId, linkId: wireLinkId(linkId), login: str(login).trim(), role: cleanRole(role) })
+export async function addShare({ kind, targetId, linkId, login, role, allowSeat }, fetchImpl = globalThis.fetch) {
+  const body = { kind: kind === 'project' ? 'project' : 'thread', targetId, linkId: wireLinkId(linkId), login: str(login).trim(), role: cleanRole(role) }
+  // A teammate collaborator may answer on their own account here (P1): on unless turned off.
+  if (typeof allowSeat === 'boolean' && body.linkId === 'local' && body.role === 'collaborator') body.allowSeat = allowSeat
+  const s = await call(fetchImpl, 'POST', '/api/shares', body)
   return cleanShares([s])[0] ?? null
 }
 
@@ -217,8 +220,9 @@ export async function fetchItems(c, since = 0, fetchImpl = globalThis.fetch) {
   return { thread: data?.thread && typeof data.thread === 'object' ? data.thread : {}, items: Array.isArray(data?.items) ? data.items : [] }
 }
 
-export async function sendShared(c, text, clientId, fetchImpl = globalThis.fetch) {
-  return call(fetchImpl, 'POST', `${base(c)}/messages`, { text, clientId })
+export async function sendShared(c, text, clientId, fetchImpl = globalThis.fetch, driver = null) {
+  // driver: answered on the sender's own account (a teammate, P1); none: the owner's quota.
+  return call(fetchImpl, 'POST', `${base(c)}/messages`, driver ? { text, clientId, driver } : { text, clientId })
 }
 
 export async function stopShared(c, fetchImpl = globalThis.fetch) {

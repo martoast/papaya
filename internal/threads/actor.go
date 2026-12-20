@@ -86,6 +86,8 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -951,6 +953,11 @@ func (a *actor) connect() {
 		lt, opt := a.launchFor()
 		lt.Account = a.effectiveAccount(lt)
 		spec, err := a.adapter.LaunchSpec(lt, opt)
+		if err == nil && lt.Payer != "" && lt.Payer != lt.Owner {
+			// A teammate's own account runs in a home of its own (P1).
+			sum := sha256.Sum256([]byte(lt.Payer + "\x00" + lt.Account))
+			spec.AgentHomeKey = hex.EncodeToString(sum[:6])
+		}
 		if err != nil {
 			// failStart ends the run the rows belong to, so the next look
 			// finds nothing that needs an agent.

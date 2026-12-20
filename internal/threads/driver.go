@@ -53,8 +53,12 @@ func settleHome(t *agent.Thread) {
 // message runs on the chat's default.
 func (a *actor) checkDriver(c cmdMsg, b *batch, d agent.Driver) (*agent.Driver, *agent.Ack) {
 	cmd := c.cmd
-	if c.caller.AgentOf != "" || c.caller.Linked != nil || c.caller.TeamMessage {
-		ack := nack(cmd, CodeForbidden, "only the person chooses the model a message is answered with")
+	// The person, or a teammate the chat is shared with on this same
+	// Papaya (a collaborator, who may bring their own account): never an
+	// agent, nor anyone on a linked Papaya.
+	collaborator := c.caller.Linked != nil && c.caller.Linked.Person && c.caller.Linked.Link == "local"
+	if (c.caller.AgentOf != "" && !collaborator) || (c.caller.Linked != nil && !collaborator) || c.caller.TeamMessage {
+		ack := nack(cmd, CodeForbidden, "only a person chooses the model a message is answered with")
 		return nil, &ack
 	}
 	home := homeOf(b.t)
@@ -83,7 +87,15 @@ func (a *actor) checkDriver(c cmdMsg, b *batch, d agent.Driver) (*agent.Driver, 
 		ack := nack(cmd, CodeInvalid, msg)
 		return nil, &ack
 	}
-	if loaded := engine(b.t); tgt.Agent != loaded.Agent || tgt.Account != loaded.Account {
+	payer := b.t.Owner
+	if check := a.m.cfg.DriverCheck; check != nil {
+		p, msg := check(a.ctx, c.caller, b.t, tgt)
+		if msg != "" {
+			ack := nack(cmd, CodeForbidden, msg)
+			return nil, &ack
+		}
+		payer = p
+	} else if loaded := engine(b.t); tgt.Agent != loaded.Agent || tgt.Account != loaded.Account {
 		if check := a.m.cfg.SwitchCheck; check != nil {
 			if msg := check(a.ctx, c.caller, b.t, tgt.Agent, tgt.Account); msg != "" {
 				ack := nack(cmd, CodeForbidden, msg)
@@ -91,10 +103,10 @@ func (a *actor) checkDriver(c cmdMsg, b *batch, d agent.Driver) (*agent.Driver, 
 			}
 		}
 	}
-	if sameEngine(tgt, home) {
+	if sameEngine(tgt, home) && (payer == "" || payer == b.t.Owner) {
 		return nil, nil
 	}
-	tgt.Payer = b.t.Owner
+	tgt.Payer = payer
 	return &tgt, nil
 }
 
@@ -106,8 +118,10 @@ func runTarget(t agent.Thread, um agent.UserMessage) (agent.Driver, bool) {
 		return home, false
 	}
 	d := *um.Driver
-	d.Payer = ""
-	return d, !sameEngine(d, home)
+	if d.Payer == t.Owner {
+		d.Payer = ""
+	}
+	return d, !sameEngine(d, home) || d.Payer != ""
 }
 
 // bringEngine brings the loaded engine to the driver run's message asks
@@ -118,7 +132,7 @@ func runTarget(t agent.Thread, um agent.UserMessage) (agent.Driver, bool) {
 // for the turn (TurnInput.Model).
 func (b *batch) bringEngine(run agent.Run, um agent.UserMessage) (setModel string, err error) {
 	tgt, once := runTarget(b.t, um)
-	if tgt.Agent != b.t.Agent || tgt.Account != b.t.Account {
+	if tgt.Agent != b.t.Agent || tgt.Account != b.t.Account || tgt.Payer != b.t.Payer {
 		if once {
 			keepHome(&b.t)
 			b.t.SwitchFor = run.ID

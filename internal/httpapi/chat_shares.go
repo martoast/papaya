@@ -142,6 +142,9 @@ func (s *Server) createShare(w http.ResponseWriter, r *http.Request) {
 		LinkID   string `json:"linkId"`
 		Login    string `json:"login"`
 		Role     string `json:"role"`
+		// AllowSeat: a teammate collaborator may run turns on their own
+		// account on the owner's machine; default on for a teammate.
+		AllowSeat *bool `json:"allowSeat"`
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10))
 	dec.DisallowUnknownFields()
@@ -197,6 +200,9 @@ func (s *Server) createShare(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sh := agent.Share{ID: "sh_" + randHex(8), Owner: caller.Login, Kind: b.Kind, TargetID: b.TargetID, LinkID: l.ID, Login: b.Login, Role: b.Role, CreatedAt: s.chat.now().UnixMilli()}
+	if l.ID == localShareLink && b.Role == agent.ShareCollaborator {
+		sh.AllowSeat = b.AllowSeat == nil || *b.AllowSeat
+	}
 	if err := s.chat.opts.Store.AddShare(ctx, sh); err != nil {
 		if errors.Is(err, store.ErrConflict) {
 			writeError(w, http.StatusConflict, "already shared with that person; remove it first to change the role")
@@ -392,7 +398,7 @@ func (s *Server) fedSharedMessage(w http.ResponseWriter, r *http.Request) {
 	s.sharedMessageCore(w, r, l, login, m.Text, m.ClientID)
 }
 
-func (s *Server) sharedMessageCore(w http.ResponseWriter, r *http.Request, l setup.Link, login, text, clientID string) {
+func (s *Server) sharedMessageCore(w http.ResponseWriter, r *http.Request, l setup.Link, login, text, clientID string, drv ...*agent.Driver) {
 	m := struct{ Text, ClientID string }{text, clientID}
 	t, role, ok := s.fedSharedChat(w, r, l, login)
 	if !ok {
@@ -414,7 +420,30 @@ func (s *Server) sharedMessageCore(w http.ResponseWriter, r *http.Request, l set
 		writeError(w, http.StatusServiceUnavailable, "could not check access; retry")
 		return
 	}
-	d, _, err := peerBackend{s: s}.deliverID(r.Context(), s.sharedCaller(l, login, policy), target{chat: &t}, m.Text, agent.SendQueue, "share-"+m.ClientID)
+	var d peers.Delivery
+	if len(drv) > 0 && drv[0] != nil {
+		// A teammate's message with its own model (P1): the thread judges
+		// it (DriverCheck), and its run is paid by whoever owns the account.
+		if l.ID != localShareLink {
+			writeError(w, http.StatusUnprocessableEntity, "a person on a linked Papaya answers with the owner's model for now")
+			return
+		}
+		ack := s.chat.opts.Manager.Do(r.Context(), s.sharedCaller(l, login, policy), agent.ClientCommand{
+			Type: agent.CmdMessageSend, ClientID: "share-" + m.ClientID, ThreadID: t.ID, Text: m.Text, Mode: agent.SendQueue, Driver: drv[0],
+		})
+		if !ack.OK {
+			code := http.StatusConflict
+			if ack.Code == "forbidden" {
+				code = http.StatusUnprocessableEntity
+			}
+			writeError(w, code, cmpOr(ack.Error, "the message was not taken"))
+			return
+		}
+		d = peers.Delivery{To: peers.ThreadName(t), Kind: "chat", Delivery: "queued", RunID: ack.RunID}
+		writeJSON(w, http.StatusOK, fedDelivery{To: d.To, RunID: d.RunID, Delivery: d.Delivery})
+		return
+	}
+	d, _, err = peerBackend{s: s}.deliverID(r.Context(), s.sharedCaller(l, login, policy), target{chat: &t}, m.Text, agent.SendQueue, "share-"+m.ClientID)
 	if err != nil {
 		writeError(w, http.StatusConflict, err.Error())
 		return
@@ -652,8 +681,9 @@ func (s *Server) sharedMessageProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var b struct {
-		Text     string `json:"text"`
-		ClientID string `json:"clientId"`
+		Text     string        `json:"text"`
+		ClientID string        `json:"clientId"`
+		Driver   *agent.Driver `json:"driver"`
 	}
 	if err := decodeStrict(w, r, fedMaxRequest, &b); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid message")
@@ -663,7 +693,11 @@ func (s *Server) sharedMessageProxy(w http.ResponseWriter, r *http.Request) {
 		b.ClientID = randHex(12)
 	}
 	if l.ID == localShareLink {
-		s.sharedMessageCore(w, r, l, me, b.Text, b.ClientID)
+		s.sharedMessageCore(w, r, l, me, b.Text, b.ClientID, b.Driver)
+		return
+	}
+	if b.Driver != nil {
+		writeError(w, http.StatusUnprocessableEntity, "a chat on a linked Papaya answers with its owner's model for now")
 		return
 	}
 	var got fedDelivery

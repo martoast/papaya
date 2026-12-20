@@ -415,6 +415,10 @@ func Open(o Options) (*Chat, error) {
 			// A closure, like machine: c is assigned below (NewChat), and a
 			// method value taken now would bind the nil *Chat.
 			pooled: func(owner string) bool { return c.PooledAccounts(owner) },
+			// Whose account a process runs on, judged for its payer (a
+			// teammate's own, on a chat shared with them; P1).
+			refusal:    func(ctx context.Context, t agent.Thread) string { return c.TokenRefusal(ctx, t) },
+			defaultFor: func(owner, accountOwner string) bool { return c.DefaultAccountFor(owner, accountOwner) },
 		}
 	}
 	// The accounts' usage limits (internal/usage), told to the admins'
@@ -467,6 +471,10 @@ func Open(o Options) (*Chat, error) {
 		// A switch to another agent's account is judged as a new thread's.
 		SwitchCheck: func(ctx context.Context, caller agent.Caller, t agent.Thread, kind, account string) string {
 			return c.SwitchCheck(ctx, caller, t, kind, account)
+		},
+		// A message's own model, judged for whoever pays for it (P1).
+		DriverCheck: func(ctx context.Context, caller agent.Caller, t agent.Thread, d agent.Driver) (string, string) {
+			return c.DriverCheck(ctx, caller, t, d)
 		},
 		// Papaya's own MCP tools (agent-to-agent messaging): every agent is
 		// offered them and the hub answers them (httpapi/chat_peers.go).
@@ -841,6 +849,11 @@ type hubCreds struct {
 	// admin's only. A team member never gets a pooled reusable credential
 	// (reviews/team-mode-requirements.md, "pooled provider access").
 	pooled func(owner string) bool
+	// refusal, when set, judges the process's account for its payer
+	// (Thread.Payer, or the owner) instead of pooled; defaultFor whether a
+	// hub account of accountOwner may be owner's default.
+	refusal    func(ctx context.Context, t agent.Thread) string
+	defaultFor func(owner, accountOwner string) bool
 }
 
 // credMargin is how close to its expiry the vault asks the provider for a new
@@ -882,7 +895,11 @@ func (h hubCreds) Token(ctx context.Context, t agent.Thread, proc string) (strin
 	if err != nil {
 		return "", 0, err
 	}
-	if h.pooled != nil && !h.pooled(t.Owner) {
+	if h.refusal != nil {
+		if msg := h.refusal(ctx, t); msg != "" {
+			return "", 0, fmt.Errorf("%w: %s", threads.ErrCredentialFinal, msg)
+		}
+	} else if h.pooled != nil && !h.pooled(t.Owner) {
 		return "", 0, fmt.Errorf("%w: the hub's accounts are the admin's; a team member's chat runs on its machine's own sign-in", threads.ErrCredentialFinal)
 	}
 	margin := credMarginFor(t.Agent).Milliseconds()
@@ -913,7 +930,7 @@ func (h hubCreds) Token(ctx context.Context, t agent.Thread, proc string) (strin
 }
 
 func (h hubCreds) DefaultAccount(agentKind, machineKey, owner string) string {
-	if h.v == nil || (h.pooled != nil && !h.pooled(owner)) {
+	if h.v == nil || (h.defaultFor == nil && h.pooled != nil && !h.pooled(owner)) {
 		return ""
 	}
 	name := h.machine(machineKey)
@@ -921,6 +938,9 @@ func (h hubCreds) DefaultAccount(agentKind, machineKey, owner string) string {
 		return ""
 	}
 	for _, in := range h.v.For(agentKind, name) {
+		if h.defaultFor != nil && !h.defaultFor(owner, in.Owner) {
+			continue // the hub's for an admin; a person's own for them
+		}
 		if in.State != vault.StateNeedsSignIn {
 			return agent.HubAccountPrefix + in.ID
 		}

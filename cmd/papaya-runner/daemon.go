@@ -465,7 +465,7 @@ func runDaemon(cfg daemonConfig) error {
 			if v != runner.AgentHomePlaceholder {
 				continue
 			}
-			home, err := agentHome(cfg.threadDir)
+			home, err := agentHome(cfg.threadDir, cfg.spec.AgentHomeKey)
 			if err != nil {
 				stdinRead.Close()
 				stdinWrite.Close()

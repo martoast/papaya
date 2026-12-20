@@ -99,6 +99,12 @@ type Spec struct {
 	// RunnerPlaceholder in Argv (cred.go). Old runners ignore it: the hub
 	// must check the hello's Caps for CapCred before it relies on it.
 	CredSocket bool `json:"credSocket,omitempty"`
+	// AgentHomeKey, when set, makes the agent home (AgentHomePlaceholder)
+	// <threadDir>/agent-home-<key> instead of agent-home: a teammate's own
+	// account (P1) never shares a home, its files or its sign-in, with the
+	// owner's. Empty keeps the thread's own home, so existing sessions
+	// still resume.
+	AgentHomeKey string `json:"agentHomeKey,omitempty"`
 	// CredPipeEnv, when set alongside CredSocket, asks the runner to pass the
 	// first credential token over an inherited pipe fd (never in env/argv/disk)
 	// and announce its fd number in this environment variable (e.g.

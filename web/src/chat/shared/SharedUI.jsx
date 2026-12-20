@@ -9,6 +9,7 @@ import { Sheet } from '../sheet/Sheet.jsx'
 import { TimelineCtx } from '../timeline/context.js'
 import { viewFor } from '../timeline/items.jsx'
 import { useFold } from '../projects/ProjectsUI.jsx'
+import { listMyAccounts, payerChoices } from '../myaccounts/myaccounts.js'
 import {
   activeLinks,
   addShare,
@@ -58,6 +59,7 @@ export function ShareSheet({ kind, targetId, title, onClose, fetchImpl = (...a) 
   const [linkId, setLinkId] = useState('')
   const [login, setLogin] = useState('')
   const [role, setRole] = useState('viewer')
+  const [allowSeat, setAllowSeat] = useState(true)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const reload = () =>
@@ -90,7 +92,7 @@ export function ShareSheet({ kind, targetId, title, onClose, fetchImpl = (...a) 
     setBusy(true)
     setError('')
     try {
-      await addShare({ kind, targetId, linkId, login, role }, fetchImpl)
+      await addShare({ kind, targetId, linkId, login, role, allowSeat }, fetchImpl)
       await reload()
     } catch (err) {
       setError(String(err?.words || 'That did not work.'))
@@ -165,6 +167,12 @@ export function ShareSheet({ kind, targetId, title, onClose, fetchImpl = (...a) 
                   </label>
                 ))}
               </fieldset>
+              {role === 'collaborator' && String(linkId).startsWith('local:') ? (
+                <label class="share-field share-seat">
+                  <input type="checkbox" checked={allowSeat} onChange={(e) => setAllowSeat(e.currentTarget.checked)} />
+                  <span>They may answer on their own account (paid by them, on your machine); otherwise your quota</span>
+                </label>
+              ) : null}
               <button type="submit" class="lg-pill-btn share-add" disabled={busy}>
                 {busy ? 'Sharing…' : 'Share'}
               </button>
@@ -349,6 +357,15 @@ export function SharedChat({ chat, onBack = null, fetchImpl = (...a) => globalTh
   const ctx = useMemo(() => sharedCtx(chat, toggle), [key])
   const collab = chat.role === 'collaborator'
   const working = sharedWorking(thread.status)
+  // Whose quota answers (P1): the owner's, or one of your own accounts, for
+  // a chat shared on this same Papaya.
+  const [mine, setMine] = useState([])
+  const [payer, setPayer] = useState('')
+  useEffect(() => {
+    if (!collab || chat.link !== 'local') return
+    listMyAccounts(fetchImpl).then(setMine, () => setMine([]))
+  }, [key])
+  const choices = payerChoices(mine)
   const send = async (e) => {
     e?.preventDefault?.()
     const t = text.trim()
@@ -356,7 +373,7 @@ export function SharedChat({ chat, onBack = null, fetchImpl = (...a) => globalTh
     setSending(true)
     setSendError('')
     try {
-      await sendShared(chat, t, clientId(), fetchImpl)
+      await sendShared(chat, t, clientId(), fetchImpl, choices.find((c) => c.key === payer)?.driver ?? null)
       setText('')
     } catch (err) {
       setSendError(String(err?.words || 'Not sent.'))
@@ -428,6 +445,18 @@ export function SharedChat({ chat, onBack = null, fetchImpl = (...a) => globalTh
             }}
           />
           <div class="shared-actions">
+            {choices.length > 1 ? (
+              <label class="shared-payer">
+                <span class="chat-sr">Answer with</span>
+                <select value={payer} onChange={(e) => setPayer(e.currentTarget.value)} aria-label="Answer with">
+                  {choices.map((c) => (
+                    <option key={c.key} value={c.key}>
+                      {c.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
             {working ? (
               <button type="button" class="lg-pill-btn shared-stop" onClick={stop}>
                 Stop

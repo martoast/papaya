@@ -145,3 +145,31 @@ test('a viewer reads only', async ({ page }) => {
   await page.locator('#side .nav-card', { hasText: 'Mine' }).click()
   await expect(page.locator('.shared-layer')).toHaveCount(0)
 })
+
+test('a teammate answers on their own account in a chat shared on this Papaya (P1)', async ({ page }) => {
+  await page.goto('/healthz')
+  await page.evaluate(() => localStorage.clear())
+  await liveHub(page, { threads: [{ ...threadOf({ id: 't_a', name: 'Mine', machine: 'node:a' }), machineName: 'hub', updatedAt: T0 }] })
+  const messages = []
+  await page.route('**/api/shared', (route) =>
+    json(route, 200, [{ link: 'local', linkLabel: 'this Papaya', id: 't9', name: 'Boxly pricing', owner: 'alex@example.com', agent: 'claude', status: 'idle', updatedAt: T0, role: 'collaborator' }]),
+  )
+  await page.route('**/api/chat/my-accounts', (route) => json(route, 200, [{ id: 'acct_vel', driver: 'claude', label: 'Claude', owner: 'vel@example.com', state: 'ok' }]))
+  await page.route(/\/api\/shared\/local\/t9\/.*/, async (route) => {
+    const url = new URL(route.request().url())
+    if (url.pathname.endsWith('/items')) return json(route, 200, { thread: { status: 'idle', name: 'Boxly pricing' }, items: [] })
+    if (url.pathname.endsWith('/messages')) {
+      messages.push(route.request().postDataJSON())
+      return json(route, 200, { delivery: 'queued', runId: 'r2' })
+    }
+    return route.fulfill({ status: 404, body: '' })
+  })
+  await page.goto('/')
+  await page.getByRole('region', { name: 'Shared with me' }).locator('.shared-row', { hasText: 'Boxly pricing' }).click()
+  const picker = page.getByRole('combobox', { name: 'Answer with' })
+  await expect(picker).toBeVisible()
+  await picker.selectOption({ label: 'Your Claude' })
+  await page.getByRole('textbox', { name: /Message Boxly pricing/ }).fill('on my own quota')
+  await page.getByRole('button', { name: 'Send' }).click()
+  await expect.poll(() => messages.map((m) => [m.text, m.driver?.account])).toEqual([['on my own quota', 'hub:acct_vel']])
+})

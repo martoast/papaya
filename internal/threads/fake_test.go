@@ -1090,6 +1090,10 @@ type harness struct {
 	// alone); switchCheck is its Config.SwitchCheck.
 	adapters    map[string]agent.Adapter
 	switchCheck func(context.Context, agent.Caller, agent.Thread, string, string) string
+	// driverCheck is its Config.DriverCheck.
+	driverCheck func(context.Context, agent.Caller, agent.Thread, agent.Driver) (string, string)
+	// visible is its Config.Visible (nil: none).
+	visible func(agent.Caller, agent.Thread) bool
 	// rotationSeed is the manager's Config.RotationSeed (nil: none).
 	rotationSeed func(context.Context, agent.Thread) string
 	// mcp answers the agents' Papaya tool calls (Config.MCP).
@@ -1116,7 +1120,7 @@ func (h *harness) newManager() *Manager {
 		adapters = map[string]agent.Adapter{agent.KindClaude: h.adapter}
 	}
 	m := New(Config{
-		Store: h.st, Adapters: adapters, Runners: h.r, SwitchCheck: h.switchCheck,
+		Store: h.st, Adapters: adapters, Runners: h.r, SwitchCheck: h.switchCheck, DriverCheck: h.driverCheck, Visible: h.visible,
 		Now: func() int64 { return testNow + h.clock.Load() }, NewID: h.newID,
 		Backoff:        func(int) time.Duration { return h.backoff },
 		NewTimer:       h.timers.newTimer,

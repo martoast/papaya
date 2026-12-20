@@ -315,6 +315,16 @@ export function answeredBy(runs, entries) {
     }
     prev = r
   }
+  // Who paid (P1): once a chat's runs had more than one payer (a teammate on
+  // their own account), each answer says whose quota it used.
+  const payers = new Set(runs.map((r) => r.payer).filter(Boolean))
+  if (payers.size > 1) {
+    for (const r of runs) {
+      if (!r.agent || !r.payer) continue
+      const base = rows.get(r.id) ?? { kind: 'by', key: `b:${r.id}`, depth: 0, runId: r.id, label: agentName(r), provider: providerOf(r.agent) }
+      rows.set(r.id, { ...base, label: `${base.label} · paid by ${String(r.payer).split('@')[0]}` })
+    }
+  }
   return rows
 }
 

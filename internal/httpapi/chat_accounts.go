@@ -1143,9 +1143,19 @@ func (s *Server) hubAccountUsable(account, agentKind, machine string) string {
 // must be one of this Papaya's for that agent, allowed on the thread's
 // machine, and signed in. The machine's own sign-in is checked when the
 // agent starts there.
-func (c *Chat) SwitchCheck(_ context.Context, _ agent.Caller, t agent.Thread, kind, account string) string {
-	if _, hub := agent.HubAccountID(account); hub && !c.PooledAccounts(t.Owner) {
-		return errPooledForMember
+func (c *Chat) SwitchCheck(ctx context.Context, caller agent.Caller, t agent.Thread, kind, account string) string {
+	// A chat's default runs on its owner's quota: the hub's accounts for an
+	// admin, or the owner's own (P1). Another person's account is for one
+	// message of theirs (DriverCheck).
+	payer, msg := c.payerOf(ctx, t.Owner, t, account)
+	if msg != "" {
+		if owner, hub, _ := c.accountOwner(account); hub && owner == "" {
+			return errPooledForMember
+		}
+		return msg
+	}
+	if !strings.EqualFold(payer, t.Owner) {
+		return "a chat's own model runs on its owner's accounts"
 	}
 	return hubAccountUsable(c.opts.ProviderAccounts, account, kind, c.MachineState(t.Machine).Name)
 }

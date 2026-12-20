@@ -741,10 +741,29 @@ func (d *daemon) handleCred(sub *subscriber, hf runner.HubFrame) (string, error)
 // <threadDir>/agent-home, made 0700 when missing. It is used only when it is
 // a real directory of this account with mode 0700: a symlink or a directory
 // someone else made under that name fails the start.
-func agentHome(threadDir string) (string, error) {
+func agentHome(threadDir string, key ...string) (string, error) {
 	d := filepath.Join(threadDir, "agent-home")
+	if len(key) > 0 && key[0] != "" {
+		// A teammate's own account (Spec.AgentHomeKey): a home of its own.
+		if !validHomeKey(key[0]) {
+			return "", fmt.Errorf("agent home key %q is not valid", key[0])
+		}
+		d += "-" + key[0]
+	}
 	if !privateSubdir(d, true) {
 		return "", fmt.Errorf("%s is not a private directory of this account", d)
 	}
 	return d, nil
+}
+
+func validHomeKey(k string) bool {
+	if len(k) == 0 || len(k) > 32 {
+		return false
+	}
+	for _, c := range k {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
 }

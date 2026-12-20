@@ -20,3 +20,13 @@ test('the timeline divider shows only what changed between runs', () => {
   assert.equal(engineChange({ agent: 'claude', model: '' }, { agent: 'codex', model: 'gpt-6' }), 'Claude default → Codex gpt-6')
   assert.equal(engineChange({}, { agent: 'codex' }), null)
 })
+
+import { answeredBy } from '../rows.js'
+
+test('answers say who paid once a chat had more than one payer', () => {
+  const one = answeredBy([{ id: 'r1', agent: 'claude', model: 'opus', payer: 'alex@x' }, { id: 'r2', agent: 'claude', model: 'opus', payer: 'alex@x' }], [])
+  assert.equal(one.size, 0)
+  const two = answeredBy([{ id: 'r1', agent: 'claude', model: 'opus', payer: 'alex@x' }, { id: 'r2', agent: 'claude', model: 'opus', payer: 'vel@y' }], [])
+  assert.match(two.get('r2').label, /paid by vel$/)
+  assert.match(two.get('r1').label, /paid by alex$/)
+})

@@ -19,6 +19,7 @@ import (
 type fakeCreds struct {
 	mu       sync.Mutex
 	calls    []string // proc of every Token call
+	payers   []string // "<payer>|<account>" of every Token call
 	released []string
 	next     []fakeAnswer // answers in order; the last one repeats
 }
@@ -33,6 +34,7 @@ func (f *fakeCreds) Token(_ context.Context, t agent.Thread, proc string) (strin
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, proc)
+	f.payers = append(f.payers, t.Payer+"|"+t.Account)
 	a := f.next[0]
 	if len(f.next) > 1 {
 		f.next = f.next[1:]

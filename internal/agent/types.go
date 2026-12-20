@@ -276,6 +276,10 @@ type Thread struct {
 	HomeAccount string `json:"homeAccount,omitempty"`
 	HomeModel   string `json:"homeModel,omitempty"`
 	HomeEffort  string `json:"homeEffort,omitempty"`
+	// Payer is whose account the loaded engine runs on when it is not the
+	// chat owner's (a teammate's own account, on a chat shared with them);
+	// "" for the owner. Its process is closed once its run ends.
+	Payer string `json:"payer,omitempty"`
 	// Conductor marks the person's Conductor (internal/conductor): the one
 	// chat per person that runs the others. Set when it is created, never
 	// changed.
@@ -339,7 +343,7 @@ type Thread struct {
 	// QueuedCount is how many runs wait behind the active one.
 	QueuedCount int `json:"queuedCount,omitempty"`
 
-	PinnedAt   int64 `json:"pinnedAt,omitempty"`
+	PinnedAt int64 `json:"pinnedAt,omitempty"`
 	// ProjectID is the project the chat is in ("" for none; Project).
 	ProjectID string `json:"projectId,omitempty"`
 	// ProjectSeen is the project and brief revision the agent was last told
@@ -348,11 +352,11 @@ type Thread struct {
 	// ProjectLead marks the project's lead chat: the session the person
 	// made the project with, which sets its brief and runs its other chats
 	// (a Conductor for one project). At most one live lead per project.
-	ProjectLead bool `json:"projectLead,omitempty"`
-	SettledAt  int64 `json:"settledAt,omitempty"`
-	ArchivedAt int64 `json:"archivedAt,omitempty"`
-	CreatedAt  int64 `json:"createdAt"`
-	UpdatedAt  int64 `json:"updatedAt"`
+	ProjectLead bool  `json:"projectLead,omitempty"`
+	SettledAt   int64 `json:"settledAt,omitempty"`
+	ArchivedAt  int64 `json:"archivedAt,omitempty"`
+	CreatedAt   int64 `json:"createdAt"`
+	UpdatedAt   int64 `json:"updatedAt"`
 }
 
 // Attention is something about a thread the person must act on.
@@ -1255,10 +1259,10 @@ func (j *GoalJSON) UnmarshalJSON(b []byte) error {
 // messages. Rev rises on every change of the name or brief; a chat is told
 // the brief again at its next turn after a change (Thread.ProjectSeen).
 type Project struct {
-	ID        string `json:"id"`
-	Owner     string `json:"-"`
-	Name      string `json:"name"`
-	Brief     string `json:"brief"`
+	ID    string `json:"id"`
+	Owner string `json:"-"`
+	Name  string `json:"name"`
+	Brief string `json:"brief"`
 	// BriefBy is who wrote the brief last: "you" (the person) or the name
 	// of the project's lead chat.
 	BriefBy string `json:"briefBy,omitempty"`
@@ -1290,6 +1294,9 @@ type Share struct {
 	LinkID   string `json:"linkId"`
 	Login    string `json:"login"`
 	Role     string `json:"role"` // ShareViewer | ShareCollaborator
+	// AllowSeat lets a teammate collaborator run turns on their own account
+	// on the owner's machine (P1; on by default for a teammate).
+	AllowSeat bool `json:"allowSeat,omitempty"`
 	// LinkLabel is the link's label as this hub knows it; filled when read.
 	LinkLabel string `json:"linkLabel,omitempty"`
 	CreatedAt int64  `json:"createdAt"`

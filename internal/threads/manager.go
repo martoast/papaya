@@ -80,6 +80,13 @@ type Config struct {
 	// and account (switch.go) the way a new thread's agent and account are
 	// judged: it returns the words of a refusal, or "" to allow it.
 	SwitchCheck func(ctx context.Context, caller agent.Caller, t agent.Thread, kind, account string) string
+	// DriverCheck, when set, judges a message's own driver (driver.go) for
+	// its sender: whose account it is (the payer: the chat's owner, or a
+	// teammate the chat is shared with, on their own account) and whether
+	// that sender may use it here; it returns the payer, or the words of a
+	// refusal. Without it, only the owner's accounts are judged, by
+	// SwitchCheck.
+	DriverCheck func(ctx context.Context, caller agent.Caller, t agent.Thread, d agent.Driver) (payer, refusal string)
 	// Runners reaches papaya-runner on the machines.
 	Runners runner.Client
 	// Now returns the time in unix milliseconds. Nil uses the system clock.

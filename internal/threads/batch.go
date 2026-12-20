@@ -1059,7 +1059,7 @@ func (b *batch) startRun(run agent.Run) error {
 	if note != "" {
 		text = note + "\n\n" + text
 	}
-	run.Agent, run.Account, run.Model, run.Effort, run.Payer = b.t.Agent, b.t.Account, b.t.Model, b.t.Effort, b.t.Owner
+	run.Agent, run.Account, run.Model, run.Effort, run.Payer = b.t.Agent, b.t.Account, b.t.Model, b.t.Effort, cmpOr(b.t.Payer, b.t.Owner)
 	run.Status, run.QueuePos = agent.RunStarting, 0
 	b.t.ActiveRunID, b.t.Status, b.t.LastError, b.t.LastErrorClass = run.ID, agent.ThreadStarting, "", ""
 	if b.a.proc == "" {
@@ -1408,6 +1408,7 @@ func diffPatch(old, cur agent.Thread) *store.ThreadPatch {
 	str(&p.HomeAccount, old.HomeAccount, cur.HomeAccount)
 	str(&p.HomeModel, old.HomeModel, cur.HomeModel)
 	str(&p.HomeEffort, old.HomeEffort, cur.HomeEffort)
+	str(&p.Payer, old.Payer, cur.Payer)
 	str(&p.Title, old.Title, cur.Title)
 	str(&p.Model, old.Model, cur.Model)
 	str(&p.Effort, old.Effort, cur.Effort)
