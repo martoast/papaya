@@ -65,6 +65,8 @@ test('chats of a known project go under it, newest first; the rest stay; settled
 test('folded groups are remembered per project', () => {
   const m = new Map()
   const storage = { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, v), removeItem: (k) => m.delete(k) }
+  assert.equal(isFolded('pa', storage), true) // closed by default
+  setFolded('pa', false, storage)
   assert.equal(isFolded('pa', storage), false)
   setFolded('pa', true, storage)
   assert.equal(isFolded('pa', storage), true)

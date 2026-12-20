@@ -48,6 +48,10 @@ test('projects group chats; a new project, a chat moved into it, + starts a chat
   })
   await page.goto('/')
 
+  // Folders start closed (Alex: all open was too much); the heading opens one.
+  await expect(group(page, 'Research').locator('.nav-card')).toHaveCount(0)
+  await group(page, 'Research').locator('.nav-project-head').click()
+
   // Alpha under Research; Bravo outside any project.
   await expect(group(page, 'Research').locator('.nav-card', { hasText: 'Alpha' })).toBeVisible()
   await expect(group(page, 'Research').locator('.nav-card', { hasText: 'Bravo' })).toHaveCount(0)
@@ -163,6 +167,7 @@ test("a project's lead is switched: from a chat's menu, and to a new lead chat",
   })
   await page.goto('/')
   const leads = () => hub.commands.filter((c) => c.type === 'thread.set' && 'projectLead' in c).map((c) => [c.threadId, c.projectLead])
+  await group(page, 'Research').locator('.nav-project-head').click()
   // Alpha leads, listed first; Bravo is made the lead from its menu: Alpha stops, then Bravo starts.
   await expect(group(page, 'Research').locator('.nav-card').first()).toContainText('Lead')
   await row(page, 'Bravo').click({ button: 'right' })

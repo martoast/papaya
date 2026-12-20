@@ -48,10 +48,15 @@ export const DELETE_PROJECT_TEXT = (name) => `Delete the project “${name}”? 
  */
 export function ProjectGroup({ project, count, onNew, onEdit, onDelete, onChangeLead = null, onShare = null, children, phone = false }) {
   const [folded, toggle] = useFold(project.id)
+  // A chat started with + shows in its group: the folder opens.
+  const add = () => {
+    if (folded) toggle()
+    onNew()
+  }
   // The whole heading opens and closes the folder (Alex, 2026-12-20: no
   // chevron); the lead is a chat in the list like the others.
   const items = [
-    { id: 'new', label: 'New chat here', onSelect: onNew },
+    { id: 'new', label: 'New chat here', onSelect: add },
     { id: 'edit', label: 'Edit project', onSelect: onEdit },
     ...(onChangeLead ? [{ id: 'lead', label: 'Change lead…', onSelect: onChangeLead }] : []),
     ...(onShare ? [{ id: 'share', label: 'Share…', onSelect: onShare }] : []),
@@ -68,7 +73,7 @@ export function ProjectGroup({ project, count, onNew, onEdit, onDelete, onChange
                 <span class="nav-project-title">{project.name}</span>
                 <span class="nav-shelf-count">{count}</span>
               </button>
-              <button type="button" class="nav-icon nav-project-add" aria-label={`New chat in ${project.name}`} title={`New chat in ${project.name}`} onClick={onNew}>
+              <button type="button" class="nav-icon nav-project-add" aria-label={`New chat in ${project.name}`} title={`New chat in ${project.name}`} onClick={add}>
                 +
               </button>
             </div>

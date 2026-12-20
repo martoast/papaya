@@ -91,17 +91,17 @@ export const foldKey = (id) => `papaya.project.folded.${id}`
 /** Whether project id's group is folded, in this browser. */
 export function isFolded(id, storage = globalThis.localStorage) {
   try {
-    return storage?.getItem(foldKey(id)) === '1'
+    // Closed unless opened here (Alex, 2026-12-20: all open was too much).
+    return storage?.getItem(foldKey(id)) !== '0'
   } catch {
-    return false
+    return true
   }
 }
 
 /** Remembers whether project id's group is folded. */
 export function setFolded(id, folded, storage = globalThis.localStorage) {
   try {
-    if (folded) storage?.setItem(foldKey(id), '1')
-    else storage?.removeItem(foldKey(id))
+    storage?.setItem(foldKey(id), folded ? '1' : '0')
   } catch {
     // kept for this page only
   }
@@ -150,7 +150,10 @@ export async function saveProject({ id = '', name, brief = '' }, fetchImpl = glo
   // A new project is made by its name alone (its lead writes the brief).
   const body = id || String(brief) ? { name: String(name).trim(), brief: String(brief) } : { name: String(name).trim() }
   const p = id ? await call(fetchImpl, 'PATCH', `/api/projects/${encodeURIComponent(id)}`, body) : await call(fetchImpl, 'POST', '/api/projects', body)
-  return cleanProjects([p])[0] ?? null
+  const made = cleanProjects([p])[0] ?? null
+  // A project just made here shows open: its first chat is the one in hand.
+  if (!id && made?.id) setFolded(made.id, false)
+  return made
 }
 
 /** Deletes a project; its chats stay, outside any project. */
