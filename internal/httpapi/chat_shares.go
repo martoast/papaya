@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/martoast/papaya/internal/agent"
+	"github.com/martoast/papaya/internal/attach"
 	"github.com/martoast/papaya/internal/peers"
 	"github.com/martoast/papaya/internal/setup"
 	"github.com/martoast/papaya/internal/store"
@@ -432,6 +433,29 @@ func (s *Server) fedSharedMedia(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mid := r.PathValue("mid")
+	if attach.ValidID(mid) && s.chat.opts.Attachments != nil {
+		// A file a person attached to a message in it.
+		a, err := s.chat.opts.Store.GetAttachment(r.Context(), mid)
+		if err != nil || a.ThreadID != t.ID {
+			writeError(w, http.StatusNotFound, "no such file")
+			return
+		}
+		f, err := s.chat.opts.Attachments.Open(a.Path)
+		if err != nil {
+			writeError(w, http.StatusNotFound, "no such file")
+			return
+		}
+		defer f.Close()
+		typ := "application/octet-stream"
+		if a.Kind == agent.AttachImage && slices.Contains(agent.ImageTypes, a.Mime) {
+			typ = a.Mime
+		}
+		w.Header().Set("Content-Type", typ)
+		w.Header().Set("Content-Disposition", disposition("attachment", a.Name))
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.Copy(w, io.LimitReader(f, MaxShareBytes))
+		return
+	}
 	if !agent.ValidMediaID(mid) || s.chat.opts.Media == nil {
 		writeError(w, http.StatusNotFound, "no such file")
 		return
@@ -589,7 +613,7 @@ func (s *Server) sharedMediaProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mid := r.PathValue("mid")
-	if !agent.ValidMediaID(mid) {
+	if !agent.ValidMediaID(mid) && !attach.ValidID(mid) {
 		writeError(w, http.StatusNotFound, "no such file")
 		return
 	}
@@ -601,7 +625,7 @@ func (s *Server) sharedMediaProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mime := raw.mime
-	if !slices.Contains(MediaTypes, mime) {
+	if !slices.Contains(MediaTypes, mime) && !slices.Contains(agent.ImageTypes, mime) {
 		mime = "application/octet-stream"
 	}
 	h := w.Header()
