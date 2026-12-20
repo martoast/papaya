@@ -109,7 +109,7 @@ for (const vp of [
     await expect(row).toContainText('Collaborator')
     await row.click()
     const chat = page.locator('.shared-layer .shared-chat')
-    await expect(chat.locator('.shared-sub')).toHaveText("alex's chat · via Alex's Papaya · Collaborator")
+    await expect(chat.locator('.shared-sub')).toHaveText("alex's chat · via Alex's Papaya · Collaborator · Claude, alex's quota")
     await expect(chat).toContainText('Price the XS box please')
     await expect(chat.locator('strong')).toHaveText('$1,200 MXN')
     await expect(chat).toContainText('Waiting for alex to answer (an approval).')
