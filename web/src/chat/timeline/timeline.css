@@ -285,3 +285,35 @@
   width: 100%;
   height: 40px;
 }
+
+/* A document the agent handed over: a download card. */
+.chat .chat-media-file {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: 420px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+  background: color-mix(in srgb, currentColor 4%, transparent);
+  color: inherit;
+  text-decoration: none;
+}
+.chat .chat-media-file:hover { background: color-mix(in srgb, currentColor 9%, transparent); }
+.chat .chat-media-file-icon {
+  flex: none;
+  min-width: 40px;
+  height: 40px;
+  padding: 0 6px;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  background: var(--color-accent, #ff6b4a);
+  color: #fff;
+}
+.chat .chat-media-file-text { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.chat .chat-media-file-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat .chat-media-file-get { flex: none; font-size: 18px; opacity: 0.7; }

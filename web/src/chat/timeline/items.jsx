@@ -651,6 +651,19 @@ function Unknown({ entry }) {
   return <p class="chat-notice chat-muted">{str(entry.type)}</p>
 }
 
+// fileBadge is a document's short type label (PDF, XLSX…), fileMeta its
+// type and size, for the download card.
+export function fileBadge(f) {
+  const ext = (str(f?.name).match(/\.([a-z0-9]{1,5})$/i)?.[1] ?? '').toUpperCase()
+  if (ext) return ext
+  return str(f?.mime) === 'application/pdf' ? 'PDF' : 'FILE'
+}
+export function fileMeta(f) {
+  const n = Number(f?.size) || 0
+  const size = n >= 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`
+  return `${fileBadge(f)} · ${size} · tap to download`
+}
+
 // A picture, video or audio file the agent shared with papaya-share (proof
 // of its work, a voice note): the picture as a thumbnail (tap: full screen),
 // the video and the audio playable in place, streamed from the hub (it
@@ -663,6 +676,18 @@ function MediaItem({ entry }) {
     <figure class="chat-media">
       {f.kind === 'video' ? (
         <video class="chat-media-video" src={attachmentUrl(f)} controls playsinline preload="metadata" aria-label={caption || str(f.name) || 'Video'} />
+      ) : f.kind === 'file' ? (
+        // A document the agent fetched for the person (Alex, 2026-12-19: "get
+        // me that PDF"): a card to open or save it; the hub serves it only as
+        // a download.
+        <a class="chat-media-file" href={attachmentUrl(f)} download={str(f.name) || true} aria-label={`Download ${str(f.name) || 'file'}`}>
+          <span class="chat-media-file-icon" aria-hidden="true">{fileBadge(f)}</span>
+          <span class="chat-media-file-text">
+            <span class="chat-media-file-name">{str(f.name) || 'File'}</span>
+            <span class="chat-media-file-meta chat-meta">{fileMeta(f)}</span>
+          </span>
+          <span class="chat-media-file-get" aria-hidden="true">↓</span>
+        </a>
       ) : f.kind === 'audio' ? (
         // A voice note or a sample (Alex, 2026-12-13): the browser's own
         // player (play, pause, the time, seeking: the hub answers ranges).

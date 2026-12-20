@@ -122,6 +122,11 @@ func MediaKind(mime string) string {
 		return "video"
 	case strings.HasPrefix(mime, "audio/"):
 		return "audio" // a voice note, a sample (Alex, 2026-12-13)
+	case strings.HasPrefix(mime, "image/"):
+		return AttachImage
+	}
+	if mime != "" {
+		return "file" // a document to download (Alex, 2026-12-19)
 	}
 	return AttachImage
 }

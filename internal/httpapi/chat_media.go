@@ -29,7 +29,7 @@ import (
 )
 
 // MediaTypes are the only types a media file is stored or served as.
-var MediaTypes = []string{"image/png", "image/jpeg", "image/gif", "image/webp", "video/mp4", "audio/ogg", "audio/mpeg", "audio/wav", "audio/mp4"}
+var MediaTypes = append([]string{"image/png", "image/jpeg", "image/gif", "image/webp", "video/mp4", "audio/ogg", "audio/mpeg", "audio/wav", "audio/mp4"}, attach.DocTypes...)
 
 // StoreMedia keeps blob b as media of thread threadID (owner its owner) from
 // source (agent.MediaFrom*). Storing an id already kept does nothing: a
@@ -181,7 +181,12 @@ func (s *Server) getMedia(w http.ResponseWriter, r *http.Request) {
 	h.Set("Cache-Control", "no-store")
 	h.Set("ETag", `"`+m.SHA256+`"`)
 	h.Set("Content-Type", m.Mime)
-	h.Set("Content-Disposition", disposition("inline", m.Name))
+	how := "inline"
+	if agent.MediaKind(m.Mime) == "file" {
+		// A document is downloaded, never opened in Papaya's own origin.
+		how = "attachment"
+	}
+	h.Set("Content-Disposition", disposition(how, m.Name))
 	h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
 	http.ServeContent(gw, r, "", time.UnixMilli(m.CreatedAt), file)
 }

@@ -18,13 +18,13 @@ import (
 // ShareResult is what share_file answers.
 type ShareResult struct {
 	Name string `json:"name"`
-	Kind string `json:"kind"` // image | video | audio
+	Kind string `json:"kind"` // image | video | audio | file
 	Size int64  `json:"size"`
 }
 
 func shareTool() map[string]any {
 	return map[string]any{"name": "share_file", "_meta": map[string]any{"anthropic/alwaysLoad": true},
-		"description": "Show the person a picture, video or audio file you made (a screenshot, a screen recording, a voice note or sample) in this chat, so they can review it; audio plays in the chat. PNG, JPEG, GIF, MP4, or audio as OGG (Opus/Vorbis), MP3, WAV or M4A; at most 50 MB. For audio the person may play on an iPhone prefer MP3 or M4A (Safari may not play OGG). Use it at the end of a task as proof of what you did. The same as running `papaya-share <file> [caption]`.",
+		"description": "Give the person a file in this chat: a picture, video or audio file you made (a screenshot, a screen recording, a voice note or sample) shows and plays there; any other file (a PDF, a spreadsheet, a document, a zip, a CSV) arrives as a download card they can open or save. At most 50 MB. When the person asks you to get them a file (\"get me that PDF\"), download it to your machine and share it with this tool. For audio the person may play on an iPhone prefer MP3 or M4A (Safari may not play OGG). Use it at the end of a task as proof of what you did. The same as running `papaya-share <file> [caption]`.",
 		"inputSchema": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"path"},
 			"properties": map[string]any{
 				"path":    map[string]any{"type": "string", "description": "Absolute path of the file on your machine."},

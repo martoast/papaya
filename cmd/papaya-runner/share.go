@@ -9,11 +9,9 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
-	"github.com/martoast/papaya/internal/attach"
 )
 
 // papaya-share <file> [caption]: show the person a picture or video in the
@@ -83,11 +81,8 @@ func checkShareFile(p string) error {
 	case fi.Size() > shareMaxBytes:
 		return fmt.Errorf("%s is %.1f MB; at most 50 MB can be shared", p, float64(fi.Size())/(1<<20))
 	}
-	head := make([]byte, 512)
-	n, _ := io.ReadFull(f, head)
-	if t := attach.ShareType(head[:n]); !slices.Contains(attach.ShareTypes, t) {
-		return fmt.Errorf("%s is %s; only PNG, JPEG, GIF, MP4 and audio (OGG, MP3, WAV, M4A) can be shared", p, t)
-	}
+	// Any file may be shared: media shows in the chat, anything else is a
+	// download there (attach.ShareMime, decided again by the hub).
 	return nil
 }
 

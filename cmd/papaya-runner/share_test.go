@@ -85,8 +85,6 @@ func TestShareReportsTheHubsRefusal(t *testing.T) {
 
 func TestShareRefusesBeforeCallingTheHub(t *testing.T) {
 	dir := t.TempDir()
-	html := filepath.Join(dir, "page.png")
-	require.NoError(t, os.WriteFile(html, []byte("<html><script>x</script></html>"), 0o600))
 	empty := filepath.Join(dir, "empty.png")
 	require.NoError(t, os.WriteFile(empty, nil, 0o600))
 	big := filepath.Join(dir, "big.mp4")
@@ -98,7 +96,7 @@ func TestShareRefusesBeforeCallingTheHub(t *testing.T) {
 	t.Setenv("PAPAYA_MCP_TOKEN", "tok")
 	t.Setenv("PAPAYA_MCP_PROC", "p1")
 	for file, want := range map[string]string{
-		html: "only PNG, JPEG, GIF, MP4 and audio", empty: "is empty", big: "at most 50 MB", dir: "not a regular file",
+		empty: "is empty", big: "at most 50 MB", dir: "not a regular file",
 		filepath.Join(dir, "missing.png"): "cannot read",
 	} {
 		err := cmdShare([]string{file}, &bytes.Buffer{})

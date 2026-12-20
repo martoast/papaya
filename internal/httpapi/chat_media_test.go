@@ -204,6 +204,7 @@ func TestShareFile(t *testing.T) {
 		"/home/dev/shots/login page.png": img,
 		"/tmp/rec/run.mp4":               mp4,
 		"/tmp/page.png":                  []byte("<html><script>alert(1)</script></html>"),
+		"/tmp/invoice.pdf":               []byte("%PDF-1.7\n1 0 obj\n<<>>\nendobj\n"),
 	}
 	var fetched []string
 	fetch := func(_ context.Context, th agent.Thread, p string, max int64) ([]byte, error) {
@@ -238,7 +239,6 @@ func TestShareFile(t *testing.T) {
 	require.Contains(t, text, `"kind": "video"`)
 
 	for path, want := range map[string]string{
-		"/tmp/page.png": "only PNG, JPEG, GIF, MP4 and audio",
 		"/tmp/huge.mp4": "larger than 50 MB",
 		"/tmp/gone.png": "no such file",
 		"relative.png":  "absolute",
@@ -261,6 +261,23 @@ func TestShareFile(t *testing.T) {
 		}
 	}
 	require.Len(t, shared, 2)
+	defer func() {
+		// Any other file is a download (Alex, 2026-12-19): a PDF as itself,
+		// HTML posing as a picture as a plain download; never inline.
+		for p, mime := range map[string]string{"/tmp/invoice.pdf": "application/pdf", "/tmp/page.png": "application/octet-stream"} {
+			text, isErr := f.shareCall(th, map[string]any{"path": p})
+			require.Falsef(t, isErr, "%s", text)
+			require.Contains(t, text, `"kind": "file"`)
+			items, _, _ := f.mem.ListItems(context.Background(), th.ID, 0, "")
+			var m agent.Media
+			require.NoError(t, json.Unmarshal(items[len(items)-1].Payload, &m))
+			require.Equal(t, mime, m.File.Mime)
+			code, _, resp := f.callOrigin(rootPhone, "GET", "/api/media/"+m.File.ID, nil, "", false)
+			require.Equal(t, http.StatusOK, code)
+			require.Equal(t, mime, resp.Header.Get("Content-Type"))
+			require.True(t, strings.HasPrefix(resp.Header.Get("Content-Disposition"), "attachment"), resp.Header.Get("Content-Disposition"))
+		}
+	}()
 	require.Equal(t, "The login page after the fix", shared[0].Caption)
 	require.Equal(t, "image", shared[0].File.Kind)
 	require.Equal(t, "video", shared[1].File.Kind)

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"path"
-	"slices"
 	"strings"
 	"unicode"
 
@@ -36,9 +35,6 @@ import (
 // (up to 50 MB) in memory while it is checked and kept.
 var shareSlots = make(chan struct{}, 2)
 
-// shareTypes are what a shared file may be, decided from its bytes.
-var shareTypes = attach.ShareTypes
-
 func (b peerBackend) Share(ctx context.Context, me agent.Thread, p, caption string) (peers.ShareResult, error) {
 	c := b.s.chat
 	if c.opts.Media == nil || c.opts.FetchFile == nil || c.opts.Manager == nil {
@@ -62,10 +58,7 @@ func (b peerBackend) Share(ctx context.Context, me agent.Thread, p, caption stri
 	case len(data) == 0:
 		return peers.ShareResult{}, errors.New("the file is empty")
 	}
-	mime := attach.ShareType(data)
-	if !slices.Contains(shareTypes, mime) {
-		return peers.ShareResult{}, fmt.Errorf("the file is %s; only PNG, JPEG, GIF, MP4 and audio (OGG, MP3, WAV, M4A) can be shared", mime)
-	}
+	mime := attach.ShareMime(data, path.Base(p))
 	var rnd [16]byte
 	if _, err := rand.Read(rnd[:]); err != nil {
 		return peers.ShareResult{}, err
