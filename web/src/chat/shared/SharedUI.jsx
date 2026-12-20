@@ -25,6 +25,8 @@ import {
   ROLE_WORDS,
   sendShared,
   sendAway,
+  awayState,
+  sendAwayAnswer,
   consentSeat,
   seatWarning,
   shareLine,
@@ -373,6 +375,19 @@ export function SharedChat({ chat, onBack = null, fetchImpl = (...a) => globalTh
   const awayable = collab && chat.link !== 'local'
   const [awayOn, setAwayOn] = useState(false)
   const [awayNote, setAwayNote] = useState('')
+  const [awayAuto, setAwayAuto] = useState(false)
+  const [away, setAway] = useState(null) // her latest away turn, while it matters
+  useEffect(() => {
+    if (!away || (away.status !== 'running' && away.status !== 'pending')) return
+    const t = setInterval(() => {
+      awayState(chat, fetchImpl).then((st) => {
+        setAway(st)
+        if (st.status === 'sent') setAwayNote('Sent to the chat.')
+        if (st.status === 'failed') setAwayNote('Your Papaya could not answer it.')
+      }, () => {})
+    }, 2000)
+    return () => clearInterval(t)
+  }, [away?.status, key])
   const [consented, setConsented] = useState(false)
   const [asking, setAsking] = useState(false)
   const send = async (e) => {
@@ -383,9 +398,10 @@ export function SharedChat({ chat, onBack = null, fetchImpl = (...a) => globalTh
       setSending(true)
       setSendError('')
       try {
-        await sendAway(chat, t, fetchImpl)
+        await sendAway(chat, t, fetchImpl, awayAuto)
         setText('')
-        setAwayNote('Answering on your Papaya; the answer appears here when it is done.')
+        setAway({ status: 'running' })
+        setAwayNote(awayAuto ? 'Answering on your Papaya; it is sent to the chat when done (unless it used a tool).' : 'Answering on your Papaya; you read the answer here before it is sent.')
       } catch (err) {
         setSendError(String(err?.words || err?.message || 'Not sent.'))
       }
@@ -479,6 +495,12 @@ export function SharedChat({ chat, onBack = null, fetchImpl = (...a) => globalTh
                 <span>Answer on my Papaya with my own model</span>
               </label>
             ) : null}
+            {awayable && awayOn ? (
+              <label class="shared-away">
+                <input type="checkbox" checked={awayAuto} onChange={(e) => setAwayAuto(e.currentTarget.checked)} />
+                <span>Send the answer without asking me</span>
+              </label>
+            ) : null}
             {choices.length > 1 ? (
               <label class="shared-payer">
                 <span class="chat-sr">Answer with</span>
@@ -501,6 +523,29 @@ export function SharedChat({ chat, onBack = null, fetchImpl = (...a) => globalTh
             </button>
           </div>
           {awayNote ? <p class="share-muted">{awayNote}</p> : null}
+          {away?.status === 'ready' ? (
+            <div class="shared-away-ready" role="region" aria-label="Your Papaya's answer">
+              <p class="share-muted">
+                Your Papaya's answer ({away.model}){away.usedTools ? ' — it used a tool; read it before sending' : ''}:
+              </p>
+              <div class="shared-away-answer">{away.answer}</div>
+              <button
+                type="button"
+                class="lg-pill-btn"
+                onClick={() =>
+                  sendAwayAnswer(chat, away.lease, fetchImpl).then(
+                    () => (setAway({ ...away, status: 'sent' }), setAwayNote('Sent to the chat.')),
+                    (err) => setSendError(String(err?.words || err?.message || 'Not sent.')),
+                  )
+                }
+              >
+                Send to {ownerWord(chat.owner)}'s chat
+              </button>
+              <button type="button" class="lg-pill-btn" onClick={() => (setAway(null), setAwayNote('Not sent.'))}>
+                Discard
+              </button>
+            </div>
+          ) : null}
           {asking ? (
             <div class="shared-seat-ask" role="alertdialog" aria-label="Use your own account here?">
               <p>{seatWarning(ownerWord(chat.owner))}</p>

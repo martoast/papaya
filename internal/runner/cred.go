@@ -54,6 +54,11 @@ const (
 	// thread: an agent's own home, holding its history for resume and never
 	// a sign-in of the machine's (docs/chat/19-providers.md, 19.13).
 	AgentHomePlaceholder = "{{papaya:agent-home}}"
+	// ScratchPlaceholder, as a whole Spec.Cwd, is replaced by the runner with
+	// <threadDir>/scratch: an empty private folder of that thread's own, made
+	// when missing (an away turn's working folder, P2: none of the person's
+	// files). A runner too old to know it refuses the start (no such folder).
+	ScratchPlaceholder = "{{papaya:scratch}}"
 )
 
 var (

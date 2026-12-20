@@ -1078,6 +1078,8 @@ func (s *Server) chatRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/shared/{link}/{id}/interrupt", s.browserOnly(s.sharedInterruptProxy))
 	mux.HandleFunc("POST /api/shared/{link}/{id}/seat", s.browserOnly(s.sharedSeatConsent))
 	mux.HandleFunc("POST /api/shared/{link}/{id}/away", s.browserOnly(s.sharedAwayProxy))
+	mux.HandleFunc("GET /api/shared/{link}/{id}/away", s.sharedAwayState)
+	mux.HandleFunc("POST /api/shared/{link}/{id}/away/{lease}/send", s.browserOnly(s.sharedAwaySend))
 	mux.HandleFunc("GET /api/shared/{link}/{id}/media/{mid}", s.sharedMediaProxy)
 	mux.HandleFunc("GET /api/projects", s.listProjects)
 	mux.HandleFunc("POST /api/projects", s.browserOnly(s.createProject))

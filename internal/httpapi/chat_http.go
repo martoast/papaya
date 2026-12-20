@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/martoast/papaya/internal/agent"
+	"github.com/martoast/papaya/internal/runner"
 	"github.com/martoast/papaya/internal/store"
 	"github.com/martoast/papaya/internal/threads"
 	"github.com/martoast/papaya/internal/vault"
@@ -342,7 +343,7 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 	case req.Machine == "":
 		writeError(w, http.StatusBadRequest, "machine is required")
 		return
-	case req.Cwd != "" && !path.IsAbs(req.Cwd):
+	case req.Cwd != "" && !path.IsAbs(req.Cwd) && req.Cwd != runner.ScratchPlaceholder:
 		// An empty folder means the account's home there (resolveAccount);
 		// a relative one would depend on where the agent happens to start.
 		writeError(w, http.StatusBadRequest, "cwd must be an absolute path, or empty for the account's home folder")

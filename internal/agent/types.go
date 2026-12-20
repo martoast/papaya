@@ -589,6 +589,11 @@ const SenderSystem = "system"
 // own watcher: a report from the hub, neither an agent's nor the person's.
 const WatcherSender = "papaya:watcher"
 
+// AwaySender is the Sender.ThreadID (and Caller.AgentOf) of an away turn's
+// message (P2): Papaya's, carrying the other chat's untrusted text; its run
+// never goes above supervised.
+const AwaySender = "papaya:away"
+
 type Sender struct {
 	Kind     string `json:"kind"` // human | agent | system
 	Name     string `json:"name,omitempty"`

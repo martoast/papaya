@@ -191,6 +191,7 @@ test('on a linked Papaya, a collaborator answers on their own Papaya with their 
   await page.evaluate(() => localStorage.clear())
   await liveHub(page, { threads: [{ ...threadOf({ id: 't_a', name: 'Mine', machine: 'node:a' }), machineName: 'hub', updatedAt: T0 }] })
   const aways = []
+  const sends = []
   const items = [
     { id: 'u1', type: 'user_message', status: 'completed', pos: 1, payload: { text: 'Price the XS box' }, updatedAt: T0 - 9000 },
     { id: 'aw1', type: 'away', status: 'completed', pos: 2, payload: { from: 'vel@example.com', hub: 'Vel', model: 'Claude opus', question: 'Cheaper option?', answer: 'Try **$1,000 MXN**.' }, updatedAt: T0 - 8000 },
@@ -201,9 +202,14 @@ test('on a linked Papaya, a collaborator answers on their own Papaya with their 
   await page.route(/\/api\/shared\/l1\/t9\/.*/, async (route) => {
     const url = new URL(route.request().url())
     if (url.pathname.endsWith('/items')) return json(route, 200, { thread: { status: 'idle', name: 'Boxly pricing' }, items: Number(url.searchParams.get('since')) ? [] : items })
-    if (url.pathname.endsWith('/away')) {
+    if (url.pathname.endsWith('/away') && route.request().method() === 'POST') {
       aways.push(route.request().postDataJSON())
       return json(route, 200, { lease: 'aw1', mirror: 't_m', runId: 'r_m' })
+    }
+    if (url.pathname.endsWith('/away')) return json(route, 200, { status: 'ready', lease: 'aw1', answer: 'MY-ANSWER', model: 'Claude opus', usedTools: false })
+    if (url.pathname.endsWith('/away/aw1/send')) {
+      sends.push(1)
+      return json(route, 200, { status: 'sent' })
     }
     return route.fulfill({ status: 404, body: '' })
   })
@@ -216,5 +222,11 @@ test('on a linked Papaya, a collaborator answers on their own Papaya with their 
   await chat.getByRole('textbox', { name: /Message Boxly pricing/ }).fill('my take')
   await chat.getByRole('button', { name: 'Send' }).click()
   await expect.poll(() => aways).toEqual([{ text: 'my take' }])
-  await expect(chat).toContainText('Answering on your Papaya')
+  // She reads it before it is sent.
+  const ready = chat.getByRole('region', { name: "Your Papaya's answer" })
+  await expect(ready).toContainText('MY-ANSWER')
+  expect(sends).toEqual([])
+  await ready.getByRole('button', { name: "Send to alex's chat" }).click()
+  await expect.poll(() => sends.length).toBe(1)
+  await expect(chat).toContainText('Sent to the chat.')
 })

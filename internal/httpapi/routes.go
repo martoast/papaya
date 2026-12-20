@@ -71,6 +71,9 @@ type Server struct {
 	// awayState is the away turns' leases and cursors (chat_away.go).
 	awayOnce  sync.Once
 	awayState *awayLeases
+	// awayPend is the collaborator's side: answers waiting to be sent.
+	awayPendOnce sync.Once
+	awayPend     *awayPendingStore
 	hub         *hub.Hub
 	auth        *tsnode.Auth
 	status      Statuser

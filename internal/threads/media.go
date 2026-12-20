@@ -132,7 +132,9 @@ func (a *actor) postAway(mm mediaMsg) error {
 		ID: mm.itemID, ThreadID: a.id, Pos: b.managerPos(), Type: agent.ItemAway, Status: agent.ItemCompleted,
 		Payload: payload, StartedAt: b.now, CompletedAt: b.now, UpdatedAt: b.now,
 	})
-	note := fmt.Sprintf("%q on the linked Papaya %q asked, and their own model (%s) answered on their Papaya, with no access to this machine:\nQ: %s\nA: %s",
+	// Quoted whole (as a linked sender's words are, peer.go): nothing in
+	// them can close this note or read as one of Papaya's own headers.
+	note := fmt.Sprintf("%q on the linked Papaya %q asked, and their own model (%q) answered on their Papaya, with no access to this machine; question %q; answer %q.",
 		mm.away.From, mm.away.Hub, mm.away.Model, mm.away.Question, mm.away.Answer)
 	b.t.AwayNote = trimAwayNote(b.t.AwayNote + note + "\n\n")
 	if err := a.commit(b); err != nil {

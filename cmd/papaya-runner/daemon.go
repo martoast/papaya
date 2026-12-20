@@ -291,6 +291,13 @@ func runDaemon(cfg daemonConfig) error {
 			return fmt.Errorf("agent config dir preflight: %w", err)
 		}
 	}
+	if cfg.spec.Cwd == runner.ScratchPlaceholder {
+		d := filepath.Join(cfg.threadDir, "scratch")
+		if !privateSubdir(d, true) {
+			return fmt.Errorf("%s is not a private directory of this account", d)
+		}
+		cfg.spec.Cwd = d
+	}
 	if cfg.spec.Cwd != "" {
 		if err := checkOwnedDir(cfg.spec.Cwd); err != nil {
 			return fmt.Errorf("project folder preflight: %w", err)

@@ -378,7 +378,9 @@ func (s *Server) fedAdmit(w http.ResponseWriter, r *http.Request, active bool) (
 		return setup.Link{}, nil, false
 	}
 	lim := f.inRead
-	if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/messages") {
+	if r.Method == http.MethodPost && (strings.HasSuffix(r.URL.Path, "/messages") || strings.Contains(r.URL.Path, "/away")) {
+		// A message, and every away-turn call (claim, answer, release): the
+		// message budget, not the reads'.
 		lim = f.inMsg
 	}
 	if !lim.allow(l.ID, time.Now()) {

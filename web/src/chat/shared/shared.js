@@ -393,6 +393,16 @@ export const seatWarning = (owner) =>
  * their own Papaya (a chat of theirs made for it), the answer posted back
  * into the shared chat. Text only crosses.
  */
-export async function sendAway(c, text, fetchImpl = globalThis.fetch) {
-  return call(fetchImpl, 'POST', `${base(c)}/away`, { text })
+export async function sendAway(c, text, fetchImpl = globalThis.fetch, autoPost = false) {
+  return call(fetchImpl, 'POST', `${base(c)}/away`, autoPost ? { text, autoPost: true } : { text })
+}
+
+/** Her latest away turn: {status: none|running|ready|sent|refused|failed, lease, answer, model, usedTools}. */
+export async function awayState(c, fetchImpl = globalThis.fetch) {
+  return call(fetchImpl, 'GET', `${base(c)}/away`)
+}
+
+/** Sends the answer she read back into the shared chat. */
+export async function sendAwayAnswer(c, lease, fetchImpl = globalThis.fetch) {
+  return call(fetchImpl, 'POST', `${base(c)}/away/${enc(lease)}/send`)
 }
