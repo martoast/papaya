@@ -305,6 +305,8 @@ func applyPatch(t agent.Thread, p store.ThreadPatch) agent.Thread {
 	set(&t.HomeEffort, p.HomeEffort)
 	set(&t.Payer, p.Payer)
 	set(&t.AwayNote, p.AwayNote)
+	set(&t.Digest, p.Digest)
+	set(&t.DigestTo, p.DigestTo)
 	set(&t.SettledAt, p.SettledAt)
 	set(&t.ArchivedAt, p.ArchivedAt)
 	if p.UpdatedAt != 0 {

@@ -234,7 +234,17 @@ func (a *actor) syncSwitch() {
 			natives = natives.With(old)
 		}
 		b.switchFrom = &old
+		compacted := false
 		if prev, ok := natives.Find(kind, account); ok && prev.Opened && !prev.Broken {
+			// Another engine compacted the conversation since it last ran:
+			// it starts fresh with a handoff, never resumed stale (T3).
+			var err error
+			if compacted, err = b.compactedSince(prev.LastRun); err != nil {
+				a.fail(err)
+				return
+			}
+		}
+		if prev, ok := natives.Find(kind, account); ok && prev.Opened && !prev.Broken && !compacted {
 			b.t.NativeSessionID, b.t.NativeOpened = prev.ID, true
 			b.resumeAfter = prev.LastRun
 		} else {
@@ -329,6 +339,19 @@ func (b *batch) addHandoff(run *agent.Run, um agent.UserMessage) error {
 	if b.switchFrom != nil && b.t.NativeOpened {
 		strategy, after = agent.HandoffDelta, b.resumeAfter
 	}
+	// A full handoff carries the digest of the older runs and the newer
+	// ones in full (digest.go); the digest is extended when it lags.
+	digested := false
+	if strategy == agent.HandoffFull {
+		if upTo := run.Ordinal - 1 - DigestKeepRecent; upTo-b.t.DigestTo >= DigestEvery {
+			if err := b.extendDigest(upTo); err != nil {
+				return err
+			}
+		}
+		if b.t.DigestTo > 0 && b.t.Digest != "" {
+			after, digested = b.t.DigestTo, true
+		}
+	}
 	ordinal := map[string]int{}
 	label := map[string]string{}
 	fromSet := map[string]bool{}
@@ -368,6 +391,18 @@ func (b *batch) addHandoff(run *agent.Run, um agent.UserMessage) error {
 		ThreadID: b.a.id, From: fromNames, To: agentLabel(b.t.Agent, b.t.Model), Items: items,
 		RunOrdinal: ordinal, RunAgent: label, WindowTokens: b.t.ContextWindow, MessageBytes: msgBytes,
 	})
+	if strategy == agent.HandoffFull && (len(res.Omitted) > 0 || res.OmittedMore > 0) && run.Ordinal-1-DigestKeepRecent > b.t.DigestTo {
+		// What is not digested yet would not fit: digest more, and build
+		// again from after it.
+		if err := b.extendDigest(run.Ordinal - 1 - DigestKeepRecent); err != nil {
+			return err
+		}
+		return b.addHandoff(run, um)
+	}
+	if digested {
+		res.Text = fmt.Sprintf("Earlier in this chat, runs 1 to %d, as Papaya's digest (what was asked and finally answered; quoted):\n%s\n", b.t.DigestTo, b.t.Digest) + res.Text
+		res.Bytes = len(res.Text)
+	}
 	h := agent.Handoff{
 		From: from, To: agent.HandoffEnd{Agent: b.t.Agent, Account: b.t.Account, Model: b.t.Model},
 		Strategy: strategy, FromRun: res.FromRun, ToRun: res.ToRun, Included: res.Included,

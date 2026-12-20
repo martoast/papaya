@@ -1425,6 +1425,11 @@ func diffPatch(old, cur agent.Thread) *store.ThreadPatch {
 	str(&p.HomeEffort, old.HomeEffort, cur.HomeEffort)
 	str(&p.Payer, old.Payer, cur.Payer)
 	str(&p.AwayNote, old.AwayNote, cur.AwayNote)
+	str(&p.Digest, old.Digest, cur.Digest)
+	if old.DigestTo != cur.DigestTo {
+		v := cur.DigestTo
+		p.DigestTo, changed = &v, true
+	}
 	str(&p.Title, old.Title, cur.Title)
 	str(&p.Model, old.Model, cur.Model)
 	str(&p.Effort, old.Effort, cur.Effort)

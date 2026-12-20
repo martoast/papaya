@@ -738,6 +738,8 @@ var handoffColumns = []struct{ table, column, ddl string }{
 	{"threads", "home_effort", "TEXT NOT NULL DEFAULT ''"},
 	{"threads", "payer", "TEXT NOT NULL DEFAULT ''"},
 	{"threads", "away_note", "TEXT NOT NULL DEFAULT ''"},
+	{"threads", "digest", "TEXT NOT NULL DEFAULT ''"},
+	{"threads", "digest_to", "INTEGER NOT NULL DEFAULT 0"},
 	{"runs", "payer", "TEXT NOT NULL DEFAULT ''"},
 }
 
@@ -1177,7 +1179,7 @@ func (s *SQLite) CreateThread(ctx context.Context, t agent.Thread) error {
 			attention_kind, attention_text, deleting_at,
 			natives, switch_agent, switch_account, switch_model, switch_effort, conductor, config_dir, background, goal,
 			project_id, project_seen, project_lead,
-			switch_for, home_agent, home_account, home_model, home_effort, payer, away_note
+			switch_for, home_agent, home_account, home_model, home_effort, payer, away_note, digest, digest_to
 		) VALUES (
 			?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?, ?, ?, ?, ?,
@@ -1190,7 +1192,7 @@ func (s *SQLite) CreateThread(ctx context.Context, t agent.Thread) error {
 			?, ?, ?, ?, ?,
 			?, ?, ?, ?, ?, ?, ?,
 			?, ?, ?,
-			?, ?, ?, ?, ?, ?, ?
+			?, ?, ?, ?, ?, ?, ?, ?, ?
 		)`,
 		t.ID, t.Owner, t.Name, t.Title, t.Machine, t.SSHUser, t.Cwd, t.WorktreePath, t.Branch,
 		t.Agent, t.Account, t.Model, t.Effort, t.PermMode, t.Access,
@@ -1204,7 +1206,7 @@ func (s *SQLite) CreateThread(ctx context.Context, t agent.Thread) error {
 		string(t.Natives), t.SwitchAgent, t.SwitchAccount, t.SwitchModel, t.SwitchEffort, boolToInt(t.Conductor), t.ConfigDir,
 		string(t.Background), string(t.Goal),
 		t.ProjectID, t.ProjectSeen, boolToInt(t.ProjectLead),
-		t.SwitchFor, t.HomeAgent, t.HomeAccount, t.HomeModel, t.HomeEffort, t.Payer, t.AwayNote,
+		t.SwitchFor, t.HomeAgent, t.HomeAccount, t.HomeModel, t.HomeEffort, t.Payer, t.AwayNote, t.Digest, t.DigestTo,
 	)
 	if isConstraintErr(err) {
 		return ErrConflict
@@ -1227,7 +1229,7 @@ const threadCols = `
 	attention_kind, attention_text, deleting_at,
 	natives, switch_agent, switch_account, switch_model, switch_effort, conductor, config_dir, background, goal,
 	project_id, project_seen, project_lead,
-	switch_for, home_agent, home_account, home_model, home_effort, payer, away_note`
+	switch_for, home_agent, home_account, home_model, home_effort, payer, away_note, digest, digest_to`
 
 type rowScanner interface {
 	Scan(dest ...any) error
@@ -1250,7 +1252,7 @@ func scanThread(r rowScanner) (agent.Thread, error) {
 		&natives, &t.SwitchAgent, &t.SwitchAccount, &t.SwitchModel, &t.SwitchEffort, &conductor, &t.ConfigDir,
 		&background, &goal,
 		&t.ProjectID, &t.ProjectSeen, &projectLead,
-		&t.SwitchFor, &t.HomeAgent, &t.HomeAccount, &t.HomeModel, &t.HomeEffort, &t.Payer, &t.AwayNote,
+		&t.SwitchFor, &t.HomeAgent, &t.HomeAccount, &t.HomeModel, &t.HomeEffort, &t.Payer, &t.AwayNote, &t.Digest, &t.DigestTo,
 	)
 	if err != nil {
 		return agent.Thread{}, err
@@ -1890,7 +1892,7 @@ func (s *SQLite) CommitBatch(ctx context.Context, threadID string, b Batch) ([]a
 				agent = ?, account = ?, natives = ?,
 				switch_agent = ?, switch_account = ?, switch_model = ?, switch_effort = ?,
 				background = ?, goal = ?, project_id = ?, project_seen = ?, project_lead = ?,
-				switch_for = ?, home_agent = ?, home_account = ?, home_model = ?, home_effort = ?, payer = ?, away_note = ?
+				switch_for = ?, home_agent = ?, home_account = ?, home_model = ?, home_effort = ?, payer = ?, away_note = ?, digest = ?, digest_to = ?
 			WHERE id = ?`,
 			th.Name, th.Title, th.Model, th.Effort, th.PermMode,
 			th.NativeSessionID, boolToInt(th.NativeOpened), string(th.Status), th.Phase,
@@ -1906,7 +1908,7 @@ func (s *SQLite) CommitBatch(ctx context.Context, threadID string, b Batch) ([]a
 			th.Agent, th.Account, string(th.Natives),
 			th.SwitchAgent, th.SwitchAccount, th.SwitchModel, th.SwitchEffort,
 			string(th.Background), string(th.Goal), th.ProjectID, th.ProjectSeen, boolToInt(th.ProjectLead),
-			th.SwitchFor, th.HomeAgent, th.HomeAccount, th.HomeModel, th.HomeEffort, th.Payer, th.AwayNote, th.ID,
+			th.SwitchFor, th.HomeAgent, th.HomeAccount, th.HomeModel, th.HomeEffort, th.Payer, th.AwayNote, th.Digest, th.DigestTo, th.ID,
 		)
 		if isConstraintErr(err) {
 			return nil, ErrConflict
@@ -2083,10 +2085,13 @@ func applyThreadPatch(t *agent.Thread, p ThreadPatch) {
 	if p.ProjectLead != nil {
 		t.ProjectLead = *p.ProjectLead
 	}
+	if p.DigestTo != nil {
+		t.DigestTo = *p.DigestTo
+	}
 	for _, f := range []struct {
 		dst *string
 		src *string
-	}{{&t.SwitchFor, p.SwitchFor}, {&t.HomeAgent, p.HomeAgent}, {&t.HomeAccount, p.HomeAccount}, {&t.HomeModel, p.HomeModel}, {&t.HomeEffort, p.HomeEffort}, {&t.Payer, p.Payer}, {&t.AwayNote, p.AwayNote}} {
+	}{{&t.SwitchFor, p.SwitchFor}, {&t.HomeAgent, p.HomeAgent}, {&t.HomeAccount, p.HomeAccount}, {&t.HomeModel, p.HomeModel}, {&t.HomeEffort, p.HomeEffort}, {&t.Payer, p.Payer}, {&t.AwayNote, p.AwayNote}, {&t.Digest, p.Digest}} {
 		if f.src != nil {
 			*f.dst = *f.src
 		}

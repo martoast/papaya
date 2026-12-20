@@ -111,6 +111,8 @@ type ThreadPatch struct {
 	HomeEffort         *string
 	Payer              *string
 	AwayNote           *string
+	Digest             *string
+	DigestTo           *int
 	SettledAt          *int64
 	ArchivedAt         *int64
 	UpdatedAt          int64

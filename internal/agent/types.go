@@ -284,6 +284,12 @@ type Thread struct {
 	// answered in this chat since the agent's last turn (AwayAnswer), told
 	// to the agent at the start of its next turn, then cleared. Hub only.
 	AwayNote string `json:"-"`
+	// Digest is a rolling text digest of the chat's runs up to DigestTo
+	// (P4): what each person asked and each agent finally answered, built by
+	// Papaya from the transcript (no model). A full handoff carries it and
+	// only the runs after it, so a long chat hands over cheaply. Hub only.
+	Digest   string `json:"-"`
+	DigestTo int    `json:"-"`
 	// Conductor marks the person's Conductor (internal/conductor): the one
 	// chat per person that runs the others. Set when it is created, never
 	// changed.
