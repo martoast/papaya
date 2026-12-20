@@ -185,6 +185,7 @@ export function ChatThread({
         projects={projects}
         onMove={(projectId) => socket.send({ type: 'thread.set', threadId: thread.id, projectId })}
         onCreate={(p) => projectsStore().save(p)}
+        onLead={() => setLead(thread.id, true)}
         onClose={() => setMoving(false)}
       />
     ) : null

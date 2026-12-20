@@ -186,13 +186,15 @@ export function ProjectEditor({ project, projects, onSave, onDelete = null, onCl
  * The sheet that moves a chat to a project, or out of any.
  * @param {{row: object, projects: object[], onMove: (projectId: string) => Promise<any>, onClose: () => void}} p
  */
-export function MoveToProject({ row, projects, onMove, onClose, onCreate = null }) {
+export function MoveToProject({ row, projects, onMove, onClose, onCreate = null, onLead = null }) {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState('')
   const [naming, setNaming] = useState(!projects.length && Boolean(onCreate))
-  const [name, setName] = useState('')
+  const [name, setName] = useState(row.title || '')
   // A new project made right here, and the chat moved into it (Alex: on the
   // phone, with no project yet, there was no way to start one from a chat).
+  // The chat it is made from leads it (Alex, 2026-12-20: "make that a
+  // project and have this session be the lead").
   const create = async (e) => {
     e?.preventDefault?.()
     const n = name.trim()
@@ -202,6 +204,7 @@ export function MoveToProject({ row, projects, onMove, onClose, onCreate = null 
     try {
       const p = await onCreate({ name: n, brief: '' })
       await onMove(p.id)
+      if (onLead) await onLead()
       onClose()
     } catch (err) {
       setError(String(err?.words || err?.message || 'That did not work.'))
@@ -251,8 +254,9 @@ export function MoveToProject({ row, projects, onMove, onClose, onCreate = null 
                   onInput={(e) => setName(e.currentTarget.value)}
                 />
                 <button type="submit" class="lg-pill-btn" disabled={!name.trim() || !!busy}>
-                  {busy === 'new' ? 'Creating…' : 'Create and move'}
+                  {busy === 'new' ? 'Creating…' : onLead ? 'Create' : 'Create and move'}
                 </button>
+                {onLead ? <span class="project-hint project-move-lead-hint">“{row.title}” moves into it as its lead.</span> : null}
               </form>
             ) : (
               <button type="button" class="project-move" disabled={!!busy} onClick={() => setNaming(true)}>
@@ -359,7 +363,14 @@ export function useProjectSheets(actions, store = projectsStore()) {
         onClose={close}
       />
     ) : open?.kind === 'move' ? (
-      <MoveToProject row={open.row} projects={projects} onMove={(id) => actions.moveToProject?.(open.row.id, id)} onCreate={(p) => store.save(p)} onClose={close} />
+      <MoveToProject
+        row={open.row}
+        projects={projects}
+        onMove={(id) => actions.moveToProject?.(open.row.id, id)}
+        onCreate={(p) => store.save(p)}
+        onLead={actions.setLead ? () => actions.setLead(open.row.id, true) : null}
+        onClose={close}
+      />
     ) : null
   return {
     projects,

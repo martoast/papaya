@@ -121,10 +121,18 @@ test('with no project yet, a chat moves into a new one from its own menu (Alex: 
   await page.locator('.chat-host[data-chat-tab-id="chat:t_b"]').getByRole('button', { name: 'More options' }).click()
   await page.getByRole('menuitem', { name: 'Move to project…' }).click()
   const sheet = page.getByRole('dialog', { name: /Move “Bravo”/ })
+  // The name starts as the chat's; the chat leads the project it is made from.
+  await expect(sheet.getByRole('textbox', { name: 'New project name' })).toHaveValue('Bravo')
+  await expect(sheet).toContainText('“Bravo” moves into it as its lead.')
   await sheet.getByRole('textbox', { name: 'New project name' }).fill('Boxly')
-  await sheet.getByRole('button', { name: 'Create and move' }).click()
+  await sheet.getByRole('button', { name: 'Create' }).click()
   await expect.poll(() => projects.posts).toEqual([{ name: 'Boxly' }])
-  await expect.poll(() => hub.commands.filter((c) => c.type === 'thread.set').map((c) => [c.threadId, c.projectId])).toEqual([['t_b', 'p1']])
+  await expect
+    .poll(() => hub.commands.filter((c) => c.type === 'thread.set').map((c) => [c.threadId, c.projectId ?? null, c.projectLead ?? null]))
+    .toEqual([
+      ['t_b', 'p1', null],
+      ['t_b', null, true],
+    ])
   await expect(sheet).toHaveCount(0)
 })
 

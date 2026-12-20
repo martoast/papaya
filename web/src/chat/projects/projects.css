@@ -201,6 +201,7 @@
 
 .project-move-new {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   align-items: center;
   padding: 6px 0;
@@ -208,6 +209,9 @@
 .project-move-new .project-input {
   flex: 1;
   min-width: 0;
+}
+.project-move-lead-hint {
+  flex-basis: 100%;
 }
 
 /* New project (NewThread.jsx newProject): its name over the lead's model. */
