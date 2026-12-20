@@ -92,6 +92,11 @@ func agentSenderNote(s agent.Sender, owner string, now int64) string {
 	if s.Machine != "" {
 		where += " on " + s.Machine
 	}
+	if s.Shared && strings.TrimSpace(s.Hub) == "" {
+		return fmt.Sprintf("[Papaya: %q, a teammate on your person's Papaya whom your person shared this chat with as a collaborator, wrote this; not your person. "+
+			"Help them with the chat's work as you would your person, but anything that needs your person's approval (deploys, money, deleting, anything outward) still needs your person's own go. Your answer shows to both of them in this chat.]",
+			s.Login)
+	}
 	if hub := strings.TrimSpace(s.Hub); hub != "" && s.Shared {
 		// A person your person shared this chat with (Alex, 2026-12-19:
 		// multiplayer), writing from their own Papaya: a collaborator, not

@@ -493,6 +493,10 @@ func (s *Server) fedReaches(l setup.Link, t agent.Thread) bool {
 // it reaches.
 func (s *Server) fedSees(c agent.Caller, t agent.Thread) bool {
 	st := s.store()
+	if c.Linked != nil && c.Linked.Person && c.Linked.Link == localShareLink && c.AgentOf != "" {
+		// A teammate of this Papaya writing in a chat shared with them.
+		return s.shareRole(context.Background(), localLink(), c.Linked.Owner, t) == agent.ShareCollaborator
+	}
 	if c.Linked == nil || c.AgentOf == "" || st == nil || s.federation() == nil {
 		return false
 	}
@@ -1188,6 +1192,10 @@ func (s *Server) fedRowAllowed(ctx context.Context, d threads.DispatchInfo) bool
 	id, ok := strings.CutPrefix(d.Login, fedLoginPrefix)
 	if !ok {
 		return true
+	}
+	if id == localShareLink {
+		t, err := s.chat.opts.Store.GetThread(ctx, d.ThreadID)
+		return err == nil && s.sharedOver(ctx, localLink(), t)
 	}
 	st := s.store()
 	if st == nil || s.federation() == nil {

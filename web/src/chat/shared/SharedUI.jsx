@@ -133,15 +133,15 @@ export function ShareSheet({ kind, targetId, title, onClose, fetchImpl = (...a) 
         <section aria-label="Share with someone">
           <h3 class="share-h">Share with someone</h3>
           {links === null ? (
-            <p class="share-muted">Loading your linked Papayas…</p>
+            <p class="share-muted">Loading who you can share with…</p>
           ) : !links.length ? (
             <p class="share-muted" role="note">
-              Link a Papaya first in Settings &gt; Linked Papayas.
+              Add a teammate in Settings &gt; Team, or link a Papaya in Settings &gt; Linked Papayas.
             </p>
           ) : (
             <form class="share-form" onSubmit={add}>
               <label class="share-field">
-                <span>Linked Papaya</span>
+                <span>Share with</span>
                 <select value={linkId} onChange={(e) => pickLink(e.currentTarget.value)}>
                   {links.map((l) => (
                     <option key={l.id} value={l.id}>

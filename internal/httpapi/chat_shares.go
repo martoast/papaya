@@ -50,6 +50,26 @@ import (
 // A refusal of the share itself (view only) is 422, never 403: 403 on this
 // protocol means the hub refuses the link, and the caller marks it down.
 
+// localShareLink stands for this hub's own team (Alex, 2026-12-19: Vel is a
+// member of his Papaya): a chat shared with a team member over it is read
+// and written by that member on this hub, through the same rules.
+const localShareLink = "local"
+
+func localLink() setup.Link { return setup.Link{ID: localShareLink, Label: "this Papaya"} }
+
+// shareLink is the link a share names: the local one, or a linked Papaya.
+func (s *Server) shareLink(id string) (setup.Link, bool) {
+	if id == localShareLink {
+		return localLink(), true
+	}
+	st := s.store()
+	if st == nil {
+		return setup.Link{}, false
+	}
+	l, ok := st.Link(id)
+	return l, ok && l.ConfirmedAt != 0
+}
+
 // shareItemsMax is how many of a chat's newest items one read returns;
 // shareItemMax the largest item handed over whole.
 const (
@@ -99,7 +119,9 @@ func (s *Server) listShares(w http.ResponseWriter, r *http.Request) {
 			(q.Get("projectId") != "" && (sh.Kind != "project" || sh.TargetID != q.Get("projectId"))) {
 			continue
 		}
-		if st := s.store(); st != nil {
+		if sh.LinkID == localShareLink {
+			sh.LinkLabel = "this Papaya"
+		} else if st := s.store(); st != nil {
 			if l, ok := st.Link(sh.LinkID); ok {
 				sh.LinkLabel = l.Label
 			}
@@ -142,13 +164,23 @@ func (s *Server) createShare(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	st := s.store()
 	if st == nil {
-		writeError(w, http.StatusServiceUnavailable, "linked Papayas are not available on this hub")
+		writeError(w, http.StatusServiceUnavailable, "sharing is not available on this hub")
 		return
 	}
-	l, ok := st.Link(b.LinkID)
-	if !ok {
-		writeError(w, http.StatusBadRequest, "no such linked Papaya")
-		return
+	var l setup.Link
+	if b.LinkID == localShareLink {
+		// A person on this Papaya's own team.
+		if !st.IsMember(b.Login) && (s.auth == nil || !s.auth.IsAdmin(b.Login)) || strings.EqualFold(b.Login, caller.Login) {
+			writeError(w, http.StatusBadRequest, "that login is not on this Papaya's team")
+			return
+		}
+		l = localLink()
+	} else {
+		var ok bool
+		if l, ok = st.Link(b.LinkID); !ok {
+			writeError(w, http.StatusBadRequest, "no such linked Papaya")
+			return
+		}
 	}
 	if b.Kind == "thread" {
 		t, err := s.chat.opts.Store.GetThread(ctx, b.TargetID)
@@ -309,6 +341,10 @@ func (s *Server) fedSharedItems(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	s.sharedItemsCore(w, r, l, login)
+}
+
+func (s *Server) sharedItemsCore(w http.ResponseWriter, r *http.Request, l setup.Link, login string) {
 	t, role, ok := s.fedSharedChat(w, r, l, login)
 	if !ok {
 		return
@@ -353,6 +389,11 @@ func (s *Server) fedSharedMessage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	s.sharedMessageCore(w, r, l, login, m.Text, m.ClientID)
+}
+
+func (s *Server) sharedMessageCore(w http.ResponseWriter, r *http.Request, l setup.Link, login, text, clientID string) {
+	m := struct{ Text, ClientID string }{text, clientID}
 	t, role, ok := s.fedSharedChat(w, r, l, login)
 	if !ok {
 		return
@@ -384,11 +425,15 @@ func (s *Server) fedSharedMessage(w http.ResponseWriter, r *http.Request) {
 
 // sharedCaller is a collaborator on linked hub l writing in a shared chat.
 func (s *Server) sharedCaller(l setup.Link, login string, policy int64) agent.Caller {
+	hub := l.Label
+	if l.ID == localShareLink {
+		hub = "" // a teammate on this same Papaya
+	}
 	return agent.Caller{
 		Login:   fedLoginPrefix + l.ID,
 		AgentOf: fedSenderID(l.ID, "share:"+login), AgentName: login,
 		Policy: policy,
-		Linked: &agent.LinkedSender{Link: l.ID, Hub: l.Label, Owner: login, HubOwner: l.Owner, Person: true},
+		Linked: &agent.LinkedSender{Link: l.ID, Hub: hub, Owner: login, HubOwner: l.Owner, Person: true},
 	}
 }
 
@@ -404,6 +449,10 @@ func (s *Server) fedSharedInterrupt(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	s.sharedInterruptCore(w, r, l, login)
+}
+
+func (s *Server) sharedInterruptCore(w http.ResponseWriter, r *http.Request, l setup.Link, login string) {
 	t, role, ok := s.fedSharedChat(w, r, l, login)
 	if !ok {
 		return
@@ -428,6 +477,10 @@ func (s *Server) fedSharedMedia(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	s.sharedMediaCore(w, r, l, login)
+}
+
+func (s *Server) sharedMediaCore(w http.ResponseWriter, r *http.Request, l setup.Link, login string) {
 	t, _, ok := s.fedSharedChat(w, r, l, login)
 	if !ok {
 		return
@@ -493,7 +546,7 @@ func (s *Server) sharedLinks(w http.ResponseWriter, r *http.Request) (*federatio
 	}
 	fed, st := s.federation(), s.store()
 	if fed == nil || st == nil {
-		return nil, nil, nil, sc.user, true
+		return nil, st, nil, sc.user, true
 	}
 	var out []setup.Link
 	for _, l := range st.Links() {
@@ -510,6 +563,21 @@ func (s *Server) listShared(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := []sharedChat{}
+	// Shared with them by people on this same Papaya.
+	if s.chat != nil && s.chat.opts.Store != nil {
+		if ts, err := s.chat.opts.Store.ListThreads(r.Context(), store.ThreadFilter{IncludeSettled: true}); err == nil {
+			for _, t := range ts {
+				if t.Owner == me {
+					continue
+				}
+				if role := s.shareRole(r.Context(), localLink(), me, t); role != "" {
+					c := s.sharedChatOf(r.Context(), t, role)
+					c.Link, c.LinkLabel = localShareLink, "this Papaya"
+					out = append(out, c)
+				}
+			}
+		}
+	}
 	for _, l := range links {
 		var got []sharedChat
 		ctx, cancel := context.WithTimeout(r.Context(), fedListTimeout)
@@ -538,6 +606,9 @@ func (s *Server) sharedTarget(w http.ResponseWriter, r *http.Request) (*federati
 		return nil, nil, setup.Link{}, "", "", false
 	}
 	id := r.PathValue("id")
+	if r.PathValue("link") == localShareLink && fedToken(id) {
+		return fed, st, localLink(), id, me, true
+	}
 	for _, l := range links {
 		if l.ID == r.PathValue("link") && fedToken(id) {
 			return fed, st, l, id, me, true
@@ -559,6 +630,10 @@ func fedProxyError(w http.ResponseWriter, err error) {
 func (s *Server) sharedItemsProxy(w http.ResponseWriter, r *http.Request) {
 	fed, st, l, id, me, ok := s.sharedTarget(w, r)
 	if !ok {
+		return
+	}
+	if l.ID == localShareLink {
+		s.sharedItemsCore(w, r, l, me)
 		return
 	}
 	var got sharedItems
@@ -587,6 +662,10 @@ func (s *Server) sharedMessageProxy(w http.ResponseWriter, r *http.Request) {
 	if !fedToken(b.ClientID) {
 		b.ClientID = randHex(12)
 	}
+	if l.ID == localShareLink {
+		s.sharedMessageCore(w, r, l, me, b.Text, b.ClientID)
+		return
+	}
 	var got fedDelivery
 	if err := fed.do(r.Context(), st, l, http.MethodPost, fedPrefix+"shared/"+fedURLPath(id)+"/messages", map[string]string{"for": me, "text": b.Text, "clientId": b.ClientID}, &got); err != nil {
 		fedProxyError(w, err)
@@ -600,6 +679,10 @@ func (s *Server) sharedInterruptProxy(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if l.ID == localShareLink {
+		s.sharedInterruptCore(w, r, l, me)
+		return
+	}
 	if err := fed.do(r.Context(), st, l, http.MethodPost, fedPrefix+"shared/"+fedURLPath(id)+"/interrupt", map[string]string{"for": me}, nil); err != nil {
 		fedProxyError(w, err)
 		return
@@ -610,6 +693,10 @@ func (s *Server) sharedInterruptProxy(w http.ResponseWriter, r *http.Request) {
 func (s *Server) sharedMediaProxy(w http.ResponseWriter, r *http.Request) {
 	fed, st, l, id, me, ok := s.sharedTarget(w, r)
 	if !ok {
+		return
+	}
+	if l.ID == localShareLink {
+		s.sharedMediaCore(w, r, l, me)
 		return
 	}
 	mid := r.PathValue("mid")

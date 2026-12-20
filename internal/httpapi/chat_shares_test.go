@@ -81,3 +81,32 @@ func TestSharedChatAcrossLinkedPapayas(t *testing.T) {
 	code, _, _ = b.f.call(rootPhone, http.MethodGet, "/api/shared/"+lb.ID+"/"+aT.ID+"/items", nil, b.rootS)
 	require.Equal(t, http.StatusNotFound, code)
 }
+
+// A chat shared with a teammate on the same Papaya (Alex, 2026-12-19: Vel
+// is on his team): she lists it, reads it and, as a collaborator, writes in
+// it as herself; none of his other chats.
+func TestSharedChatWithATeammate(t *testing.T) {
+	f := newChatFix(t, fixOpts{script: echoAgent(), anyDevice: true})
+	th := f.createThread(rootPhone, "", map[string]string{"machine": "box", "name": "helper"})
+	other := f.createThread(rootPhone, "", map[string]string{"machine": "box", "name": "private"})
+	code, body, _ := f.call(rootPhone, http.MethodPost, "/api/shares", map[string]any{"kind": "thread", "targetId": th.ID, "linkId": "local", "login": "nobody@example.com", "role": "viewer"}, "")
+	require.Equal(t, http.StatusBadRequest, code, "not on the team: %s", body)
+	code, body, _ = f.call(rootPhone, http.MethodPost, "/api/shares", map[string]any{"kind": "thread", "targetId": th.ID, "linkId": "local", "login": alice, "role": "collaborator"}, "")
+	require.Equal(t, http.StatusCreated, code, string(body))
+
+	code, body, _ = f.call(alicePhone, http.MethodGet, "/api/shared", nil, "")
+	require.Equal(t, http.StatusOK, code, string(body))
+	require.Contains(t, string(body), th.ID)
+	require.Contains(t, string(body), `"link":"local"`)
+	require.NotContains(t, string(body), other.ID)
+	code, body, _ = f.call(alicePhone, http.MethodPost, "/api/shared/local/"+th.ID+"/messages", map[string]any{"text": "ALICE-WORDS", "clientId": "c9aaaaaaaaaa"}, "")
+	require.Equal(t, http.StatusOK, code, string(body))
+	require.True(t, f.hubWrote(th.ID, "ALICE-WORDS"))
+	require.True(t, f.hubWrote(th.ID, "a teammate on your person's Papaya"))
+	require.Eventually(t, func() bool {
+		_, body, _ := f.call(alicePhone, http.MethodGet, "/api/shared/local/"+th.ID+"/items?since=0", nil, "")
+		return strings.Contains(string(body), "ALICE-WORDS")
+	}, 5*time.Second, 20*time.Millisecond)
+	code, _, _ = f.call(alicePhone, http.MethodGet, "/api/shared/local/"+other.ID+"/items", nil, "")
+	require.Equal(t, http.StatusNotFound, code)
+}

@@ -60,7 +60,7 @@ test('shares are well-formed, each once, newest first; roles default to viewer',
 })
 
 test('a new share needs a link, a login and a role', () => {
-  assert.equal(shareProblem({ linkId: '', login: 'a', role: 'viewer' }), 'Pick a linked Papaya.')
+  assert.equal(shareProblem({ linkId: '', login: 'a', role: 'viewer' }), 'Pick who to share it with.')
   assert.equal(shareProblem({ linkId: 'l', login: ' ', role: 'viewer' }), 'Say whose login on that Papaya.')
   assert.match(shareProblem({ linkId: 'l', login: 'a b', role: 'viewer' }), /login/)
   assert.equal(shareProblem({ linkId: 'l', login: 'vel@x', role: 'admin' }), 'Pick Viewer or Collaborator.')
@@ -83,6 +83,15 @@ test('the owner side talks to /api/shares and the active links only', async () =
   await removeShare('s1', f)
   assert.deepEqual(await activeLinks(f), [{ id: 'l1', label: 'Vel', owner: 'vel@x' }])
   assert.deepEqual(await activeLinks(fake({ 'GET /api/federation/links': res(403, { error: 'forbidden' }) })), [], 'a member sees no links')
+  // People on this Papaya's team come first, sent as linkId "local".
+  const team = fake({
+    'GET /api/team': res(200, { members: [{ login: 'vel@x', machines: [] }] }),
+    'GET /api/federation/links': res(200, { links: [] }),
+    'POST /api/shares': res(201, { id: 's3', kind: 'thread', targetId: 't1', linkId: 'local', login: 'vel@x', role: 'collaborator', createdAt: 3 }),
+  })
+  assert.deepEqual(await activeLinks(team), [{ id: 'local:vel@x', label: 'vel@x (on your Papaya)', owner: 'vel@x' }])
+  await addShare({ kind: 'thread', targetId: 't1', linkId: 'local:vel@x', login: 'vel@x', role: 'collaborator' }, team)
+  assert.equal(team.calls.at(-1).body.linkId, 'local')
   await assert.rejects(addShare({ kind: 'thread', targetId: 't', linkId: 'l', login: 'v', role: 'viewer' }, fake({ 'POST /api/shares': res(409, { error: 'already shared' }) })), { words: 'already shared' })
 })
 

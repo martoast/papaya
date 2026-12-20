@@ -89,7 +89,7 @@ export async function listShares({ threadId = '', projectId = '' }, fetchImpl = 
 }
 
 export async function addShare({ kind, targetId, linkId, login, role }, fetchImpl = globalThis.fetch) {
-  const s = await call(fetchImpl, 'POST', '/api/shares', { kind: kind === 'project' ? 'project' : 'thread', targetId, linkId, login: str(login).trim(), role: cleanRole(role) })
+  const s = await call(fetchImpl, 'POST', '/api/shares', { kind: kind === 'project' ? 'project' : 'thread', targetId, linkId: wireLinkId(linkId), login: str(login).trim(), role: cleanRole(role) })
   return cleanShares([s])[0] ?? null
 }
 
@@ -97,22 +97,34 @@ export async function removeShare(id, fetchImpl = globalThis.fetch) {
   await call(fetchImpl, 'DELETE', `/api/shares/${enc(id)}`)
 }
 
-/** The linked Papayas a chat can be shared to now: the active links. A person who may not see links gets none. */
+/**
+ * Where a chat can be shared to now: each person on this Papaya's team
+ * (id "local:<login>", sent as linkId "local"), then the active linked
+ * Papayas. A person who may see neither gets none.
+ */
 export async function activeLinks(fetchImpl = globalThis.fetch) {
+  const team = await call(fetchImpl, 'GET', '/api/team').catch(() => null)
+  const members = Array.isArray(team?.members) ? team.members : []
+  const out = members.filter((m) => str(m?.login)).map((m) => ({ id: `local:${str(m.login)}`, label: `${str(m.login)} (on your Papaya)`, owner: str(m.login) }))
   let data
   try {
     data = await call(fetchImpl, 'GET', '/api/federation/links')
   } catch (err) {
-    if (err?.status === 403 || err?.status === 404) return []
+    if (err?.status === 403 || err?.status === 404) return out
     throw err
   }
   const links = Array.isArray(data?.links) ? data.links : []
-  return links.filter((l) => l?.status === 'active' && str(l.id)).map((l) => ({ id: str(l.id), label: str(l.label) || str(l.url), owner: str(l.owner) }))
+  return out.concat(links.filter((l) => l?.status === 'active' && str(l.id)).map((l) => ({ id: str(l.id), label: str(l.label) || str(l.url), owner: str(l.owner) })))
+}
+
+/** The linkId a choice is sent as: "local" for a person on this Papaya. */
+export function wireLinkId(id) {
+  return str(id).startsWith('local:') ? 'local' : str(id)
 }
 
 /** What's wrong with a new share, in words; '' when it can be sent. */
 export function shareProblem({ linkId, login, role }) {
-  if (!str(linkId)) return 'Pick a linked Papaya.'
+  if (!str(linkId)) return 'Pick who to share it with.'
   const l = str(login).trim()
   if (!l) return 'Say whose login on that Papaya.'
   if (l.length > 200 || /\s/.test(l)) return 'That does not look like a login.'
