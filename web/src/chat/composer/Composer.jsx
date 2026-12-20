@@ -454,8 +454,9 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
   }, [attached])
   const [stop, setStop] = useState(null) // { at, force, sent } while a stop is under way
   const [picking, setPicking] = useState({}) // field -> value waiting for its ack
-  // "This message only" (driver.js): a pick kept for the next message
-  // instead of changing the chat's default; cleared once sent or on another chat.
+  // A pick for the next message only (driver.js): the button was removed
+  // (Alex, 2026-12-20: picking a model just changes the chat's); kept so a
+  // one-message driver can be wired again without the plumbing.
   const [onceMode, setOnceMode] = useState(false)
   const [onceDriver, setOnceDriver] = useState(null)
   useEffect(() => {
@@ -1081,21 +1082,6 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
                 toggleRef={toggleModelPicker}
               />
               <UsageMeter summary={summarize(limitsFor(caps?.usage, usageKey({ account: activeAccount, driver: activeAgent }, machineName)))} class="chat-composer-usage" />
-              {onceDriver ? (
-                <button type="button" class="chat-once-chip" data-tip="Answered with this model, then back to the chat's own" onClick={() => setOnceDriver(null)} aria-label={`Next message with ${driverLabel(thread, onceDriver)}; remove`}>
-                  Next message: {driverLabel(thread, onceDriver)} ✕
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  class="chat-once-toggle"
-                  aria-pressed={onceMode ? 'true' : 'false'}
-                  data-tip={onceMode ? 'Pick a model for the next message only' : 'Pick a model for this message only (the chat keeps its own)'}
-                  onClick={() => setOnceMode((v) => !v)}
-                >
-                  {onceMode ? 'This message only: pick a model' : 'This message only'}
-                </button>
-              )}
             </span>
             {modePicker ? (
               <label class="chat-pick chat-pick-mode-wrap">
