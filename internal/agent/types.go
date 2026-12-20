@@ -586,6 +586,9 @@ type Sender struct {
 	// HubOwner the link's owner, whose node the tailnet named).
 	Hub      string `json:"hub,omitempty"`
 	HubOwner string `json:"hubOwner,omitempty"`
+	// Shared: a person the chat's owner shared it with (agent.Share), on
+	// the linked Papaya Hub, wrote this, not an agent.
+	Shared bool `json:"shared,omitempty"`
 }
 
 // PersonQuote is what a person said to their Conductor in a turn they
@@ -1237,4 +1240,29 @@ type Project struct {
 const (
 	MaxProjectName  = 60
 	MaxProjectBrief = 8000
+)
+
+// Share gives a person on a linked Papaya a view of one of its owner's chats,
+// or of every chat in one of the owner's projects (Alex, 2026-12-19:
+// "multiplayer like Google Drive"). The session stays on the owner's hub and
+// machines; the other hub shows it to that person and passes on what they
+// may do: a viewer reads it live, a collaborator may also message the agent
+// and stop its turn. Approvals stay the owner's.
+type Share struct {
+	ID       string `json:"id"`
+	Owner    string `json:"-"`
+	Kind     string `json:"kind"` // "thread" | "project"
+	TargetID string `json:"targetId"`
+	LinkID   string `json:"linkId"`
+	Login    string `json:"login"`
+	Role     string `json:"role"` // ShareViewer | ShareCollaborator
+	// LinkLabel is the link's label as this hub knows it; filled when read.
+	LinkLabel string `json:"linkLabel,omitempty"`
+	CreatedAt int64  `json:"createdAt"`
+}
+
+// Share roles.
+const (
+	ShareViewer       = "viewer"
+	ShareCollaborator = "collaborator"
 )

@@ -313,6 +313,11 @@ func (s *Server) federationHandler() http.Handler {
 	mux.HandleFunc("GET "+fedPrefix+"agents", s.fedListAgents)
 	mux.HandleFunc("POST "+fedPrefix+"messages", s.fedMessage)
 	mux.HandleFunc("GET "+fedPrefix+"runs/{id}", s.fedRunState)
+	mux.HandleFunc("GET "+fedPrefix+"shared", s.fedShared)
+	mux.HandleFunc("GET "+fedPrefix+"shared/{id}/items", s.fedSharedItems)
+	mux.HandleFunc("POST "+fedPrefix+"shared/{id}/messages", s.fedSharedMessage)
+	mux.HandleFunc("POST "+fedPrefix+"shared/{id}/interrupt", s.fedSharedInterrupt)
+	mux.HandleFunc("GET "+fedPrefix+"shared/{id}/media/{mid}", s.fedSharedMedia)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// A browser never calls these; a page of any origin that tried
 		// would act on its visitor's tailnet identity.
@@ -492,7 +497,15 @@ func (s *Server) fedSees(c agent.Caller, t agent.Thread) bool {
 		return false
 	}
 	l, ok := st.Link(c.Linked.Link)
-	return ok && l.ConfirmedAt != 0 && s.fedReaches(l, t)
+	if !ok || l.ConfirmedAt == 0 {
+		return false
+	}
+	if c.Linked.Person {
+		// A person writing in a chat shared with them: only that chat, and
+		// only while it is still shared with them as a collaborator.
+		return s.shareRole(context.Background(), l, c.Linked.Owner, t) == agent.ShareCollaborator
+	}
+	return s.fedReaches(l, t)
 }
 
 func (s *Server) fedListAgents(w http.ResponseWriter, r *http.Request) {
@@ -724,9 +737,13 @@ func (f *federation) call(ctx context.Context, l setup.Link, method, path string
 		tr.TLSClientConfig = f.d.TLS.Clone()
 	}
 	defer tr.CloseIdleConnections()
+	timeout := fedTimeout
+	if _, raw := out.(*fedRawAnswer); raw {
+		timeout = 3 * time.Minute // a file of up to 50 MB
+	}
 	client := &http.Client{
 		Transport:     tr,
-		Timeout:       fedTimeout,
+		Timeout:       timeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	var rd io.Reader
@@ -755,8 +772,13 @@ func (f *federation) call(ctx context.Context, l setup.Link, method, path string
 		return res, errFedUnreachable
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, fedMaxAnswer+1))
-	if err != nil || len(data) > fedMaxAnswer {
+	limit := int64(fedMaxAnswer)
+	rawOut, isRaw := out.(*fedRawAnswer)
+	if isRaw {
+		limit = rawOut.max
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil || int64(len(data)) > limit {
 		return res, errFedUnreachable
 	}
 	switch {
@@ -783,12 +805,24 @@ func (f *federation) call(ctx context.Context, l setup.Link, method, path string
 	default:
 		return res, errFedUnreachable
 	}
+	if isRaw {
+		rawOut.data, rawOut.mime, rawOut.disposition = data, resp.Header.Get("Content-Type"), resp.Header.Get("Content-Disposition")
+		return res, nil
+	}
 	if out != nil {
 		if err := json.Unmarshal(data, out); err != nil {
 			return res, errFedUnreachable
 		}
 	}
 	return res, nil
+}
+
+// fedRawAnswer takes a call's answer as bytes (a shared chat's media file),
+// up to max, instead of JSON.
+type fedRawAnswer struct {
+	max               int64
+	data              []byte
+	mime, disposition string
 }
 
 // do is call for every request but the hello: a refusal means the other
@@ -1164,7 +1198,7 @@ func (s *Server) fedRowAllowed(ctx context.Context, d threads.DispatchInfo) bool
 		return false
 	}
 	t, err := s.chat.opts.Store.GetThread(ctx, d.ThreadID)
-	return err == nil && s.fedReaches(l, t)
+	return err == nil && (s.fedReaches(l, t) || s.sharedOver(ctx, l, t))
 }
 
 // fedLoginPrefix starts the principal of a linked hub's messages

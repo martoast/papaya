@@ -540,6 +540,9 @@ type LinkedSender struct {
 	Hub      string `json:"hub"`
 	Owner    string `json:"owner"`
 	HubOwner string `json:"hubOwner,omitempty"`
+	// Person: a person on that hub writing in a chat shared with them as a
+	// collaborator (agent.Share), not an agent. Owner is their login.
+	Person bool `json:"person,omitempty"`
 }
 
 // LinkedSenderPrefix starts the SenderThreadID of every run a linked

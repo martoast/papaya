@@ -42,6 +42,7 @@ type Store struct {
 
 	threads  map[string]agent.Thread
 	projects map[string]agent.Project
+	shares   []agent.Share
 	ledgers  map[string]ledger
 	runs     map[string]agent.Run
 	items    map[string]agent.Item

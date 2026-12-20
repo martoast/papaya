@@ -748,6 +748,17 @@ CREATE TABLE IF NOT EXISTS projects (
 	updated_at INTEGER NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_owner_name ON projects(owner, LOWER(name));
+CREATE TABLE IF NOT EXISTS shares (
+	id         TEXT PRIMARY KEY,
+	owner      TEXT NOT NULL,
+	kind       TEXT NOT NULL,
+	target_id  TEXT NOT NULL,
+	link_id    TEXT NOT NULL,
+	login      TEXT NOT NULL,
+	role       TEXT NOT NULL,
+	created_at INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_shares_unique ON shares(kind, target_id, link_id, LOWER(login));
 CREATE UNIQUE INDEX IF NOT EXISTS idx_threads_one_project_lead ON threads(project_id) WHERE project_lead = 1 AND archived_at = 0 AND project_id != '';
 DROP INDEX IF EXISTS idx_threads_live_name;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_threads_live_project_name ON threads(owner, project_id, LOWER(name)) WHERE name != '' AND archived_at = 0;`
@@ -3632,6 +3643,58 @@ func (s *SQLite) DeleteProject(ctx context.Context, id string) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	res, err := s.writer.ExecContext(ctx, `DELETE FROM projects WHERE id = ?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// --- Shares ---
+
+// AddShare implements Store.
+func (s *SQLite) AddShare(ctx context.Context, sh agent.Share) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err := s.writer.ExecContext(ctx, `INSERT INTO shares (id, owner, kind, target_id, link_id, login, role, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		sh.ID, sh.Owner, sh.Kind, sh.TargetID, sh.LinkID, sh.Login, sh.Role, sh.CreatedAt)
+	if isConstraintErr(err) {
+		return ErrConflict
+	}
+	return err
+}
+
+// ListShares implements Store.
+func (s *SQLite) ListShares(ctx context.Context, owner string) ([]agent.Share, error) {
+	q := `SELECT id, owner, kind, target_id, link_id, login, role, created_at FROM shares`
+	var args []any
+	if owner != "" {
+		q += ` WHERE owner = ?`
+		args = append(args, owner)
+	}
+	rows, err := s.reader.QueryContext(ctx, q+` ORDER BY created_at, id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []agent.Share{}
+	for rows.Next() {
+		var sh agent.Share
+		if err := rows.Scan(&sh.ID, &sh.Owner, &sh.Kind, &sh.TargetID, &sh.LinkID, &sh.Login, &sh.Role, &sh.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, sh)
+	}
+	return out, rows.Err()
+}
+
+// DeleteShare implements Store.
+func (s *SQLite) DeleteShare(ctx context.Context, id string) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	res, err := s.writer.ExecContext(ctx, `DELETE FROM shares WHERE id = ?`, id)
 	if err != nil {
 		return err
 	}

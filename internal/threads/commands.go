@@ -493,7 +493,7 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 		if l := c.caller.Linked; l != nil {
 			// Another person's agent on a linked Papaya: named with that hub
 			// and the owner it reports; never a Conductor of this hub.
-			sender.Login, sender.Hub, sender.HubOwner, sender.Conductor = l.Owner, l.Hub, l.HubOwner, false
+			sender.Login, sender.Hub, sender.HubOwner, sender.Conductor, sender.Shared = l.Owner, l.Hub, l.HubOwner, false, l.Person
 		}
 		if q := c.caller.PersonQuote; q != nil && c.caller.Linked == nil && !c.caller.TeamMessage && q.Login == c.caller.Login && q.Login == b.t.Owner && q.ToID == a.id &&
 			(c.caller.AgentConductor || q.Via != "decision") &&

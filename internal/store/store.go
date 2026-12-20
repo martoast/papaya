@@ -402,6 +402,14 @@ type Store interface {
 	UpdateProject(ctx context.Context, p agent.Project) error
 	// DeleteProject removes it; the chats in it are left in no project.
 	DeleteProject(ctx context.Context, id string) error
+
+	// --- Shares (agent.Share) ---
+	// AddShare fails with ErrConflict when the same target is already
+	// shared with the same person over the same link.
+	AddShare(ctx context.Context, sh agent.Share) error
+	// ListShares is every share of owner ("" for all owners).
+	ListShares(ctx context.Context, owner string) ([]agent.Share, error)
+	DeleteShare(ctx context.Context, id string) error
 	ListThreads(ctx context.Context, f ThreadFilter) ([]agent.Thread, error)
 	// DeleteThread removes the thread and everything keyed to it: its runs,
 	// items, requests, events, outbox rows, read marks, attachments and the

@@ -1,0 +1,83 @@
+package httpapi_test
+
+import (
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/martoast/papaya/internal/agent"
+	"github.com/stretchr/testify/require"
+)
+
+// A chat shared with a person on a linked Papaya (Alex, 2026-12-19): listed
+// on their own hub, read live through it; a collaborator writes in it as
+// themselves (never the owner) and may stop it, a viewer only reads; taken
+// back, it is gone. Nothing else of the owner's crosses.
+func TestSharedChatAcrossLinkedPapayas(t *testing.T) {
+	a, b, aT, _ := linked(t)
+	la := a.links(t)[0]
+	lb := b.links(t)[0]
+	other := a.f.createThread(rootPhone, a.rootS, map[string]string{"machine": "box", "name": "private"})
+
+	// Not shared yet: b sees nothing, and cannot read it by id.
+	code, body, _ := b.f.call(rootPhone, http.MethodGet, "/api/shared", nil, b.rootS)
+	require.Equal(t, http.StatusOK, code, string(body))
+	require.JSONEq(t, `[]`, string(body))
+	code, _, _ = b.f.call(rootPhone, http.MethodGet, "/api/shared/"+lb.ID+"/"+aT.ID+"/items", nil, b.rootS)
+	require.Equal(t, http.StatusNotFound, code)
+
+	// a shares helper with b's root as a viewer.
+	code, body, _ = a.f.call(rootPhone, http.MethodPost, "/api/shares", map[string]any{"kind": "thread", "targetId": aT.ID, "linkId": la.ID, "login": root, "role": "viewer"}, a.rootS)
+	require.Equal(t, http.StatusCreated, code, string(body))
+	var sh agent.Share
+	require.NoError(t, json.Unmarshal(body, &sh))
+	code, _, _ = a.f.call(rootPhone, http.MethodPost, "/api/shares", map[string]any{"kind": "thread", "targetId": aT.ID, "linkId": la.ID, "login": root, "role": "collaborator"}, a.rootS)
+	require.Equal(t, http.StatusConflict, code)
+
+	code, body, _ = b.f.call(rootPhone, http.MethodGet, "/api/shared", nil, b.rootS)
+	require.Equal(t, http.StatusOK, code, string(body))
+	require.Contains(t, string(body), aT.ID)
+	require.Contains(t, string(body), `"role":"viewer"`)
+	require.Contains(t, string(body), `"linkLabel":"ay"`)
+	require.NotContains(t, string(body), other.ID, "only what was shared")
+
+	// Its items read through b; a viewer cannot write.
+	ack := a.f.dial(rootPhone, dialOpts{cookie: a.rootS}).do(map[string]any{"type": agent.CmdMessageSend, "threadId": aT.ID, "text": "OWNER-WORDS"})
+	require.Truef(t, ack.OK, "%s", ack.raw)
+	require.Eventually(t, func() bool {
+		_, body, _ := b.f.call(rootPhone, http.MethodGet, "/api/shared/"+lb.ID+"/"+aT.ID+"/items?since=0", nil, b.rootS)
+		return strings.Contains(string(body), "OWNER-WORDS")
+	}, 5*time.Second, 20*time.Millisecond)
+	code, body, _ = b.f.call(rootPhone, http.MethodPost, "/api/shared/"+lb.ID+"/"+aT.ID+"/messages", map[string]any{"text": "hi", "clientId": "c1aaaaaaaaaa"}, b.rootS)
+	require.Equal(t, http.StatusUnprocessableEntity, code, string(body))
+
+	// As a collaborator, b's person writes in it, as themselves.
+	code, _, _ = a.f.call(rootPhone, http.MethodDelete, "/api/shares/"+sh.ID, nil, a.rootS)
+	require.Equal(t, http.StatusNoContent, code)
+	code, body, _ = a.f.call(rootPhone, http.MethodPost, "/api/shares", map[string]any{"kind": "thread", "targetId": aT.ID, "linkId": la.ID, "login": root, "role": "collaborator"}, a.rootS)
+	require.Equal(t, http.StatusCreated, code, string(body))
+	require.NoError(t, json.Unmarshal(body, &sh))
+	code, body, _ = b.f.call(rootPhone, http.MethodPost, "/api/shared/"+lb.ID+"/"+aT.ID+"/messages", map[string]any{"text": "COLLAB-WORDS", "clientId": "c2aaaaaaaaaa"}, b.rootS)
+	require.Equal(t, http.StatusOK, code, string(body))
+	require.True(t, a.f.hubWrote(aT.ID, "COLLAB-WORDS"))
+	require.True(t, a.f.hubWrote(aT.ID, "whom your person shared this chat with as a collaborator"))
+	// A stop reaches the chat (nothing runs now: refused as such, not as
+	// a stranger's).
+	_, body, _ = b.f.call(rootPhone, http.MethodPost, "/api/shared/"+lb.ID+"/"+aT.ID+"/interrupt", map[string]any{}, b.rootS)
+	require.NotContains(t, string(body), "only a message")
+	require.NotContains(t, string(body), "no such shared chat")
+	// It cannot reach the private chat by its id.
+	code, _, _ = b.f.call(rootPhone, http.MethodPost, "/api/shared/"+lb.ID+"/"+other.ID+"/messages", map[string]any{"text": "x", "clientId": "c3aaaaaaaaaa"}, b.rootS)
+	require.Equal(t, http.StatusNotFound, code)
+
+	// Taken back: gone from b.
+	code, _, _ = a.f.call(rootPhone, http.MethodDelete, "/api/shares/"+sh.ID, nil, a.rootS)
+	require.Equal(t, http.StatusNoContent, code)
+	code, body, _ = b.f.call(rootPhone, http.MethodGet, "/api/shared", nil, b.rootS)
+	require.Equal(t, http.StatusOK, code)
+	require.JSONEq(t, `[]`, string(body))
+	code, _, _ = b.f.call(rootPhone, http.MethodGet, "/api/shared/"+lb.ID+"/"+aT.ID+"/items", nil, b.rootS)
+	require.Equal(t, http.StatusNotFound, code)
+}

@@ -93,3 +93,42 @@ func (s *Store) DeleteProject(_ context.Context, id string) error {
 	delete(s.projects, id)
 	return nil
 }
+
+// AddShare implements store.Store.
+func (s *Store) AddShare(_ context.Context, sh agent.Share) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, o := range s.shares {
+		if o.ID == sh.ID || (o.Kind == sh.Kind && o.TargetID == sh.TargetID && o.LinkID == sh.LinkID && strings.EqualFold(o.Login, sh.Login)) {
+			return fmt.Errorf("%w: already shared", store.ErrConflict)
+		}
+	}
+	s.shares = append(s.shares, sh)
+	return nil
+}
+
+// ListShares implements store.Store.
+func (s *Store) ListShares(_ context.Context, owner string) ([]agent.Share, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := []agent.Share{}
+	for _, sh := range s.shares {
+		if owner == "" || sh.Owner == owner {
+			out = append(out, sh)
+		}
+	}
+	return out, nil
+}
+
+// DeleteShare implements store.Store.
+func (s *Store) DeleteShare(_ context.Context, id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, sh := range s.shares {
+		if sh.ID == id {
+			s.shares = append(s.shares[:i], s.shares[i+1:]...)
+			return nil
+		}
+	}
+	return notFound("share", id)
+}

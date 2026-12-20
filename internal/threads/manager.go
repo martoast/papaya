@@ -610,7 +610,8 @@ func (m *Manager) Do(ctx context.Context, caller agent.Caller, cmd agent.ClientC
 	if err := cmd.Validate(); err != nil {
 		return nack(cmd, CodeInvalid, err.Error())
 	}
-	if (caller.TeamMessage || caller.Linked != nil) && cmd.Type != agent.CmdMessageSend {
+	if (caller.TeamMessage || caller.Linked != nil) && cmd.Type != agent.CmdMessageSend &&
+		!(caller.Linked != nil && caller.Linked.Person && cmd.Type == agent.CmdRunInterrupt) {
 		// Across owners, or from a linked Papaya, a message is all that
 		// crosses: never a stop, a setting or an answer.
 		return nack(cmd, CodeForbidden, "only a message can be sent to that chat")
