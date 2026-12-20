@@ -42,7 +42,7 @@ export const DELETE_PROJECT_TEXT = (name) => `Delete the project “${name}”? 
  * A project's group: its heading and, unless folded, its chats (children).
  * @param {{project: object, count: number, onNew: () => void, onEdit: () => void, onDelete: () => void, children: any, phone?: boolean}} p
  */
-export function ProjectGroup({ project, count, onNew, onEdit, onDelete, onOpenLead = null, onChangeLead = null, children, phone = false }) {
+export function ProjectGroup({ project, count, onNew, onEdit, onDelete, onOpenLead = null, onChangeLead = null, onShare = null, children, phone = false }) {
   const [folded, toggle] = useFold(project.id)
   // With a lead, the name opens the lead's chat (the project's session) and
   // the chevron folds; without one, the whole heading folds.
@@ -51,6 +51,7 @@ export function ProjectGroup({ project, count, onNew, onEdit, onDelete, onOpenLe
     { id: 'new', label: 'New chat here', onSelect: onNew },
     { id: 'edit', label: 'Edit project', onSelect: onEdit },
     ...(onChangeLead ? [{ id: 'lead', label: 'Change lead…', onSelect: onChangeLead }] : []),
+    ...(onShare ? [{ id: 'share', label: 'Share…', onSelect: onShare }] : []),
     { id: 'delete', label: 'Delete project', danger: true, onSelect: onDelete },
   ]
   return (

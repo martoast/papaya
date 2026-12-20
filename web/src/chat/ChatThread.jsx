@@ -18,6 +18,7 @@ import { ActivityView } from './conductor/ActivityView.jsx'
 import { GoalBar } from './goal/GoalBar.jsx'
 import { goalMenuLabel, goalOf } from './goal/goal.js'
 import { MoveToProject, useProjects } from './projects/ProjectsUI.jsx'
+import { useShareSheet } from './shared/SharedUI.jsx'
 import { leadItems, projectsStore, swapLead } from './projects/projects.js'
 
 const selectThread = (store, threadId) => store.selectThread(threadId)
@@ -173,7 +174,10 @@ export function ChatThread({
         },
       }))
     : []
-  const headerMenu = [...goalMenu, ...projectMenu, ...leadMenu, ...(Array.isArray(menu) ? menu : [])]
+  // Share it with a person on a linked Papaya (shared/; Alex: "like Google Drive").
+  const share = useShareSheet()
+  const shareMenu = canGoal ? [{ id: 'share', label: 'Share…', onSelect: () => share.shareChat(thread.id, thread.name || thread.title) }] : []
+  const headerMenu = [...goalMenu, ...projectMenu, ...leadMenu, ...shareMenu, ...(Array.isArray(menu) ? menu : [])]
   const moveSheet =
     moving && thread ? (
       <MoveToProject
@@ -188,6 +192,7 @@ export function ChatThread({
   return (
     <section class="chat" data-thread-id={threadId} ref={root} data-stale={stale ? 'true' : undefined}>
       {moveSheet}
+      {share.sheet}
       <div class="chat-sr" aria-live="polite" ref={regionA} />
       <div class="chat-sr" aria-live="polite" ref={regionB} />
       <ChatHeader

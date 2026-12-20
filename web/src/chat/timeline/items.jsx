@@ -42,17 +42,21 @@ const FOLD_AT_REM = 22 // folds only when it at least doubles what is shown (14.
 // (GET /api/attachments/{id}), to whoever may see the chat.
 // Media an agent produced (tool pictures, papaya-share) have "med" ids and
 // their own route, served whether or not attachments are on.
-const attachmentUrl = (a) => (str(a?.id).startsWith('med') ? `/api/media/${encodeURIComponent(str(a?.id))}` : `/api/attachments/${encodeURIComponent(str(a?.id))}`)
+// base: a shared chat's media path on the receiver's hub (shared/), under
+// which every file of the owner's chat is fetched.
+const attachmentUrl = (a, base = '') =>
+  base ? `${base}/${encodeURIComponent(str(a?.id))}` : str(a?.id).startsWith('med') ? `/api/media/${encodeURIComponent(str(a?.id))}` : `/api/attachments/${encodeURIComponent(str(a?.id))}`
+const useMediaBase = () => str(useContext(TimelineCtx)?.mediaBase)
 
 // The hub answers no-store, so each image is fetched once and kept as an
 // object URL for the page's life (not re-requested on every render). A
 // refusal (404: gone, or no longer visible) is not kept: it is tried again
 // next time the message is drawn.
 const imageUrls = new Map() // id -> Promise<string>
-function imageUrl(a) {
-  const id = str(a?.id)
+function imageUrl(a, base = '') {
+  const id = base + '|' + str(a?.id)
   if (!imageUrls.has(id)) {
-    const p = fetch(attachmentUrl(a), { credentials: 'same-origin' })
+    const p = fetch(attachmentUrl(a, base), { credentials: 'same-origin' })
       .then((r) => (r.ok ? r.blob() : Promise.reject(new Error(String(r.status)))))
       .then((b) => URL.createObjectURL(b))
     p.catch(() => imageUrls.delete(id))
@@ -61,18 +65,19 @@ function imageUrl(a) {
   return imageUrls.get(id)
 }
 function useImageUrl(a) {
+  const base = useMediaBase()
   const [url, setUrl] = useState('')
   const [failed, setFailed] = useState(false)
   useEffect(() => {
     let live = true
-    imageUrl(a).then(
+    imageUrl(a, base).then(
       (u) => live && setUrl(u),
       () => live && setFailed(true),
     )
     return () => {
       live = false
     }
-  }, [a?.id])
+  }, [a?.id, base])
   return { url, failed }
 }
 
@@ -109,6 +114,7 @@ function Viewer({ image, onClose }) {
 function Attachments({ list }) {
   const [shown, setShown] = useState(null)
   const filesOn = useContext(TimelineCtx)?.filesOn === true
+  const base = useMediaBase()
   if (!Array.isArray(list) || !list.length) return null
   const images = list.filter((a) => a?.kind === 'image' && a?.id)
   const files = list.filter((a) => !(a?.kind === 'image' && a?.id))
@@ -128,7 +134,7 @@ function Attachments({ list }) {
           {files.map((a, i) => (
             <li key={a?.id ?? i} class="chat-chip" title={str(a?.name)}>
               {a?.id && filesOn ? (
-                <a class="chat-chip-name" href={attachmentUrl(a)} target="_blank" rel="noopener noreferrer">
+                <a class="chat-chip-name" href={attachmentUrl(a, base)} target="_blank" rel="noopener noreferrer">
                   {str(a?.name) || 'file'}
                 </a>
               ) : (
@@ -669,18 +675,19 @@ export function fileMeta(f) {
 // the video and the audio playable in place, streamed from the hub (it
 // answers ranges, so seeking works), with the agent's caption under it.
 function MediaItem({ entry }) {
+  const base = useMediaBase()
   const f = entry.payload?.file ?? {}
   const caption = str(entry.payload?.caption)
   if (!str(f.id).startsWith('med')) return null
   return (
     <figure class="chat-media">
       {f.kind === 'video' ? (
-        <video class="chat-media-video" src={attachmentUrl(f)} controls playsinline preload="metadata" aria-label={caption || str(f.name) || 'Video'} />
+        <video class="chat-media-video" src={attachmentUrl(f, base)} controls playsinline preload="metadata" aria-label={caption || str(f.name) || 'Video'} />
       ) : f.kind === 'file' ? (
         // A document the agent fetched for the person (Alex, 2026-12-19: "get
         // me that PDF"): a card to open or save it; the hub serves it only as
         // a download.
-        <a class="chat-media-file" href={attachmentUrl(f)} download={str(f.name) || true} aria-label={`Download ${str(f.name) || 'file'}`}>
+        <a class="chat-media-file" href={attachmentUrl(f, base)} download={str(f.name) || true} aria-label={`Download ${str(f.name) || 'file'}`}>
           <span class="chat-media-file-icon" aria-hidden="true">{fileBadge(f)}</span>
           <span class="chat-media-file-text">
             <span class="chat-media-file-name">{str(f.name) || 'File'}</span>
@@ -693,7 +700,7 @@ function MediaItem({ entry }) {
         // player (play, pause, the time, seeking: the hub answers ranges).
         <div class="chat-media-audio">
           <span class="chat-media-audio-name chat-meta">{str(f.name) || 'Audio'}</span>
-          <audio class="chat-media-audio-player" src={attachmentUrl(f)} controls preload="metadata" aria-label={caption || str(f.name) || 'Audio'} />
+          <audio class="chat-media-audio-player" src={attachmentUrl(f, base)} controls preload="metadata" aria-label={caption || str(f.name) || 'Audio'} />
         </div>
       ) : (
         <Attachments list={[{ ...f, kind: 'image' }]} />

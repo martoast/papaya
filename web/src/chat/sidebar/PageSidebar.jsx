@@ -19,6 +19,7 @@ import { PresenceIcon } from '../conductor/CallBar.jsx'
 import { NotifyBanner } from '../devices/NotifyBanner.jsx'
 import { WaitingShelf } from '../waiting/WaitingView.jsx'
 import { ProjectGroup, useProjectSheets } from '../projects/ProjectsUI.jsx'
+import { SharedChatLayer, SharedGroup, useShareSheet } from '../shared/SharedUI.jsx'
 import { groupNav } from '../projects/projects.js'
 
 export function useShell(store) {
@@ -443,6 +444,7 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
   const { act, notice, say } = useRowActs(actions)
   // Projects (projects/): the chats of each under its heading.
   const ps = useProjectSheets(actions)
+  const share = useShareSheet()
   act.move = ps.moveChat
   act.hasProjects = () => ps.projects.length > 0
   act.leadItems = (row) => ps.leadItems(row, say)
@@ -500,12 +502,13 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
           </button>
         ) : null}
         {grouped.groups.map((g) => (
-          <ProjectGroup key={g.project.id} project={g.project} count={g.rows.length} onOpenLead={onOpen} onChangeLead={ps.changeLead ? () => ps.changeLead(g.project, g.rows) : null} onNew={() => actions.newChat?.(g.project.id)} onEdit={() => ps.editProject(g.project)} onDelete={() => ps.deleteProject(g.project, say)}>
+          <ProjectGroup key={g.project.id} project={g.project} count={g.rows.length} onOpenLead={onOpen} onChangeLead={ps.changeLead ? () => ps.changeLead(g.project, g.rows) : null} onNew={() => actions.newChat?.(g.project.id)} onEdit={() => ps.editProject(g.project)} onDelete={() => ps.deleteProject(g.project, say)} onShare={() => share.shareProject(g.project)}>
             {g.rows.map((r) => (
               <ChatRow key={r.id} row={r} selected={r.id === selected} onOpen={onOpen} now={now} act={act} />
             ))}
           </ProjectGroup>
         ))}
+        {!query ? <SharedGroup /> : null}
         <ul class="nav-list">
           {regularRows.map((r) => (
             <ChatRow key={r.id} row={r} selected={r.id === selected} onOpen={onOpen} now={now} act={act} />
@@ -532,6 +535,8 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
       </div>
       <Notice notice={notice} />
       {ps.sheets}
+      {share.sheet}
+      <SharedChatLayer />
       <div class="nav-foot">
         {conductor && !places ? (
           <div class="nav-voice">

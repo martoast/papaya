@@ -13,6 +13,7 @@ import { createContext } from 'preact'
  * @property {ReturnType<import('../requests/ui.js').createRequestsUi>|null} requestsUi
  * @property {(() => string)|null} takeDraft  takes the composer's text (feedback for Deny or Keep planning)
  * @property {((text: string, from?: Element) => void)|null} putBack  puts a message that was not sent back in the composer
+ * @property {string} [mediaBase]  a shared chat's media path on this hub (shared/): its files are fetched under it
  */
 
 /** @type {import('preact').Context<TimelineContext|null>} */
