@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  groupShared,
   activeLinks,
   addShare,
   cleanShared,
@@ -178,4 +179,13 @@ test('the list is loaded on first use and on the shared event', async () => {
   await s.reload()
   assert.ok(n >= 2)
   s.stop()
+})
+
+test('shared chats group by their owner\'s project, loose ones last', () => {
+  const g = groupShared([
+    { link: 'local', owner: 'a', project: '', id: 'x' },
+    { link: 'local', owner: 'a', project: 'Boxly', id: 'y' },
+    { link: 'local', owner: 'a', project: 'Boxly', id: 'z' },
+  ])
+  assert.deepEqual(g.map((x) => [x.project, x.chats.map((c) => c.id)]), [['Boxly', ['y', 'z']], ['', ['x']]])
 })

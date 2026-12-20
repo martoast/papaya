@@ -110,3 +110,46 @@ func TestSharedChatWithATeammate(t *testing.T) {
 	code, _, _ = f.call(alicePhone, http.MethodGet, "/api/shared/local/"+other.ID+"/items", nil, "")
 	require.Equal(t, http.StatusNotFound, code)
 }
+
+// A project shared with a teammate (Alex): she gets the same access to every
+// chat in it, ones added later too; a chat that leaves the project leaves
+// her list; chats outside it never show.
+func TestSharedProjectWithATeammate(t *testing.T) {
+	f := newChatFix(t, fixOpts{script: echoAgent(), anyDevice: true})
+	code, body, _ := f.call(rootPhone, http.MethodPost, "/api/projects", map[string]any{"name": "Boxly"}, "")
+	require.Equal(t, http.StatusCreated, code, string(body))
+	var p agent.Project
+	require.NoError(t, json.Unmarshal(body, &p))
+	a1 := f.createThread(rootPhone, "", map[string]string{"machine": "box", "name": "one", "projectId": p.ID})
+	outside := f.createThread(rootPhone, "", map[string]string{"machine": "box", "name": "outside"})
+	code, body, _ = f.call(rootPhone, http.MethodPost, "/api/shares", map[string]any{"kind": "project", "targetId": p.ID, "linkId": "local", "login": alice, "role": "collaborator"}, "")
+	require.Equal(t, http.StatusCreated, code, string(body))
+	// A chat added to the project later is shared too.
+	a2 := f.createThread(rootPhone, "", map[string]string{"machine": "box", "name": "two", "projectId": p.ID})
+
+	list := func() string {
+		code, body, _ := f.call(alicePhone, http.MethodGet, "/api/shared", nil, "")
+		require.Equal(t, http.StatusOK, code, string(body))
+		return string(body)
+	}
+	got := list()
+	require.Contains(t, got, a1.ID)
+	require.Contains(t, got, a2.ID)
+	require.Contains(t, got, `"project":"Boxly"`)
+	require.NotContains(t, got, outside.ID)
+	for _, id := range []string{a1.ID, a2.ID} {
+		code, body, _ := f.call(alicePhone, http.MethodPost, "/api/shared/local/"+id+"/messages", map[string]any{"text": "HI-" + id, "clientId": "cl" + strings.Repeat("a", 10) + strings.ReplaceAll(id, "_", "")}, "")
+		require.Equal(t, http.StatusOK, code, string(body))
+		require.True(t, f.hubWrote(id, "HI-"+id))
+	}
+	code, _, _ = f.call(alicePhone, http.MethodPost, "/api/shared/local/"+outside.ID+"/messages", map[string]any{"text": "x", "clientId": "cxxxxxxxxxxx"}, "")
+	require.Equal(t, http.StatusNotFound, code)
+
+	// Moved out of the project: no longer hers to see.
+	w := f.dial(rootPhone, dialOpts{})
+	none := ""
+	ack := w.do(map[string]any{"type": agent.CmdThreadSet, "threadId": a2.ID, "projectId": none})
+	require.Truef(t, ack.OK, "%s", ack.raw)
+	require.Eventually(t, func() bool { return !strings.Contains(list(), a2.ID) }, 5*time.Second, 20*time.Millisecond)
+	require.Contains(t, list(), a1.ID)
+}

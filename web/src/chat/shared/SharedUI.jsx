@@ -34,6 +34,7 @@ import {
   sharedWorking,
   stopShared,
   ownerWord,
+  groupShared,
 } from './shared.js'
 
 const ShareIcon = () => (
@@ -232,7 +233,14 @@ export function SharedGroup({ phone = false }) {
       </button>
       {folded ? null : (
         <ul class={phone ? 'ph-list nav-shared-list' : 'nav-list nav-shared-list'}>
-          {chats.map((c) => {
+          {groupShared(chats).flatMap((g) => [
+            g.project ? (
+              <li key={`g:${g.key}`} class="shared-project-head">
+                <span aria-hidden="true">▸</span> {g.project}
+                <span class="shared-project-owner"> · {ownerWord(g.owner)}'s project</span>
+              </li>
+            ) : null,
+            ...g.chats.map((c) => {
             const key = sharedKey(c)
             const here = open && sharedKey(open) === key
             return (
@@ -249,7 +257,8 @@ export function SharedGroup({ phone = false }) {
                 </button>
               </li>
             )
-          })}
+          }),
+          ])}
         </ul>
       )}
     </section>

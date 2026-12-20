@@ -348,3 +348,23 @@ export function openSharedStore() {
   openStore ??= createOpenShared()
   return openStore
 }
+
+/**
+ * Shared chats grouped as their owner shared them (Alex: a shared project
+ * shows as that project, with all its chats): one group per owner and
+ * project, then the chats in no project as a group with no name. Order kept.
+ * @returns {{key: string, project: string, owner: string, chats: object[]}[]}
+ */
+export function groupShared(chats) {
+  const groups = []
+  const at = new Map()
+  for (const c of chats ?? []) {
+    const key = c.project ? `${c.link}/${c.owner}/${c.project}` : ''
+    if (!at.has(key)) {
+      at.set(key, groups.length)
+      groups.push({ key, project: c.project || '', owner: c.owner || '', chats: [] })
+    }
+    groups[at.get(key)].chats.push(c)
+  }
+  return groups.sort((a, b) => (a.project ? 0 : 1) - (b.project ? 0 : 1))
+}
