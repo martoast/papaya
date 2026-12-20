@@ -477,8 +477,10 @@ func TestControlOutcomes(t *testing.T) {
 	if len(ups) != 2 || !ups[0].Control.Verified || ups[1].Thread == nil || *ups[1].Thread.PermMode != agent.ModeAuto {
 		t.Fatalf("a confirmed mode change: %+v", ups)
 	}
-	if err := s.SetModel("o_4", "default"); err == nil || len(c.writes) != 0 {
-		t.Error("\"default\" was sent as a model id")
+	// "default" is never sent as a model id: it asks for the account's own
+	// default (set_model with no model; threads/driver.go).
+	if err := s.SetModel("o_4", "default"); err != nil || len(c.writes) != 1 || dig(c.writes[0].Line, "request", "model") != nil {
+		t.Errorf("back to the default model: err %v, writes %q", err, c.writes)
 	}
 }
 
