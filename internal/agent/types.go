@@ -280,6 +280,10 @@ type Thread struct {
 	// chat owner's (a teammate's own account, on a chat shared with them);
 	// "" for the owner. Its process is closed once its run ends.
 	Payer string `json:"payer,omitempty"`
+	// AwayNote is what people on linked Papayas asked and their own models
+	// answered in this chat since the agent's last turn (AwayAnswer), told
+	// to the agent at the start of its next turn, then cleared. Hub only.
+	AwayNote string `json:"-"`
 	// Conductor marks the person's Conductor (internal/conductor): the one
 	// chat per person that runs the others. Set when it is created, never
 	// changed.
@@ -546,6 +550,7 @@ const (
 	ItemInterrupt        = "interrupt"         // Interrupt
 	ItemHandoff          = "handoff"           // Handoff
 	ItemMedia            = "media"             // Media
+	ItemAway             = "away"              // AwayAnswer
 )
 
 // Item is one entry of a thread's timeline. Payload holds the type-specific
@@ -1311,3 +1316,16 @@ const (
 	ShareViewer       = "viewer"
 	ShareCollaborator = "collaborator"
 )
+
+// AwayAnswer is a turn a person on a linked Papaya took in a chat shared with
+// them (P2, an "away seat"): their question, answered by their own model on
+// their own Papaya and machine, with no access to the owner's files, posted
+// back into the owner's chat as text. It carries no authority: the owner's
+// agent reads it as what was said, never as the owner's word.
+type AwayAnswer struct {
+	From     string `json:"from"`  // their login
+	Hub      string `json:"hub"`   // the linked Papaya, as the owner's hub names it
+	Model    string `json:"model"` // what answered, as their hub reports it
+	Question string `json:"question"`
+	Answer   string `json:"answer"`
+}

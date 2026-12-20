@@ -24,6 +24,7 @@ import {
   removeShare,
   ROLE_WORDS,
   sendShared,
+  sendAway,
   consentSeat,
   seatWarning,
   shareLine,
@@ -368,12 +369,29 @@ export function SharedChat({ chat, onBack = null, fetchImpl = (...a) => globalTh
     listMyAccounts(fetchImpl).then(setMine, () => setMine([]))
   }, [key])
   const choices = payerChoices(mine)
+  // A chat on someone else's Papaya: answer here with your own model (P2).
+  const awayable = collab && chat.link !== 'local'
+  const [awayOn, setAwayOn] = useState(false)
+  const [awayNote, setAwayNote] = useState('')
   const [consented, setConsented] = useState(false)
   const [asking, setAsking] = useState(false)
   const send = async (e) => {
     e?.preventDefault?.()
     const t = text.trim()
     if (!t || sending) return
+    if (awayable && awayOn) {
+      setSending(true)
+      setSendError('')
+      try {
+        await sendAway(chat, t, fetchImpl)
+        setText('')
+        setAwayNote('Answering on your Papaya; the answer appears here when it is done.')
+      } catch (err) {
+        setSendError(String(err?.words || err?.message || 'Not sent.'))
+      }
+      setSending(false)
+      return
+    }
     const driver = choices.find((c) => c.key === payer)?.driver ?? null
     if (driver && !(consented || thread.seatConsented || chat.seatConsented)) {
       // Her own sign-in on someone else's machine: she agrees first (P1).
@@ -455,6 +473,12 @@ export function SharedChat({ chat, onBack = null, fetchImpl = (...a) => globalTh
             }}
           />
           <div class="shared-actions">
+            {awayable ? (
+              <label class="shared-away">
+                <input type="checkbox" checked={awayOn} onChange={(e) => setAwayOn(e.currentTarget.checked)} />
+                <span>Answer on my Papaya with my own model</span>
+              </label>
+            ) : null}
             {choices.length > 1 ? (
               <label class="shared-payer">
                 <span class="chat-sr">Answer with</span>
@@ -476,6 +500,7 @@ export function SharedChat({ chat, onBack = null, fetchImpl = (...a) => globalTh
               {sending ? 'Sending…' : 'Send'}
             </button>
           </div>
+          {awayNote ? <p class="share-muted">{awayNote}</p> : null}
           {asking ? (
             <div class="shared-seat-ask" role="alertdialog" aria-label="Use your own account here?">
               <p>{seatWarning(ownerWord(chat.owner))}</p>

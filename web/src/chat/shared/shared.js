@@ -387,3 +387,12 @@ export async function consentSeat(c, consent, fetchImpl = globalThis.fetch) {
 /** The words she agrees to before her own account answers in someone's chat. */
 export const seatWarning = (owner) =>
   `Your Claude sign-in will be usable on ${owner}'s machine while your turn runs; ${owner} and their agents on that machine could read it.`
+
+/**
+ * An away turn (P2): the question answered by the person's own model on
+ * their own Papaya (a chat of theirs made for it), the answer posted back
+ * into the shared chat. Text only crosses.
+ */
+export async function sendAway(c, text, fetchImpl = globalThis.fetch) {
+  return call(fetchImpl, 'POST', `${base(c)}/away`, { text })
+}

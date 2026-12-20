@@ -185,3 +185,36 @@ test('a teammate answers on their own account in a chat shared on this Papaya (P
   await page.getByRole('button', { name: 'Send' }).click()
   await expect.poll(() => messages.map((m) => [m.text, m.driver?.account])).toEqual([['on my own quota', 'hub:acct_vel']])
 })
+
+test('on a linked Papaya, a collaborator answers on their own Papaya with their own model (P2)', async ({ page }) => {
+  await page.goto('/healthz')
+  await page.evaluate(() => localStorage.clear())
+  await liveHub(page, { threads: [{ ...threadOf({ id: 't_a', name: 'Mine', machine: 'node:a' }), machineName: 'hub', updatedAt: T0 }] })
+  const aways = []
+  const items = [
+    { id: 'u1', type: 'user_message', status: 'completed', pos: 1, payload: { text: 'Price the XS box' }, updatedAt: T0 - 9000 },
+    { id: 'aw1', type: 'away', status: 'completed', pos: 2, payload: { from: 'vel@example.com', hub: 'Vel', model: 'Claude opus', question: 'Cheaper option?', answer: 'Try **$1,000 MXN**.' }, updatedAt: T0 - 8000 },
+  ]
+  await page.route('**/api/shared', (route) =>
+    json(route, 200, [{ link: 'l1', linkLabel: "Alex's Papaya", id: 't9', name: 'Boxly pricing', owner: 'alex@example.com', agent: 'claude', status: 'idle', updatedAt: T0, role: 'collaborator' }]),
+  )
+  await page.route(/\/api\/shared\/l1\/t9\/.*/, async (route) => {
+    const url = new URL(route.request().url())
+    if (url.pathname.endsWith('/items')) return json(route, 200, { thread: { status: 'idle', name: 'Boxly pricing' }, items: Number(url.searchParams.get('since')) ? [] : items })
+    if (url.pathname.endsWith('/away')) {
+      aways.push(route.request().postDataJSON())
+      return json(route, 200, { lease: 'aw1', mirror: 't_m', runId: 'r_m' })
+    }
+    return route.fulfill({ status: 404, body: '' })
+  })
+  await page.goto('/')
+  await page.getByRole('region', { name: 'Shared with me' }).locator('.shared-row', { hasText: 'Boxly pricing' }).click()
+  const chat = page.locator('.shared-layer .shared-chat')
+  await expect(chat.locator('.chat-away-head')).toHaveText('vel answered with Claude opus on their Papaya (Vel)')
+  await expect(chat.locator('.chat-away-answer strong')).toHaveText('$1,000 MXN')
+  await chat.getByRole('checkbox', { name: 'Answer on my Papaya with my own model' }).check()
+  await chat.getByRole('textbox', { name: /Message Boxly pricing/ }).fill('my take')
+  await chat.getByRole('button', { name: 'Send' }).click()
+  await expect.poll(() => aways).toEqual([{ text: 'my take' }])
+  await expect(chat).toContainText('Answering on your Papaya')
+})

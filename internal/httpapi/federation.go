@@ -318,6 +318,9 @@ func (s *Server) federationHandler() http.Handler {
 	mux.HandleFunc("POST "+fedPrefix+"shared/{id}/messages", s.fedSharedMessage)
 	mux.HandleFunc("POST "+fedPrefix+"shared/{id}/interrupt", s.fedSharedInterrupt)
 	mux.HandleFunc("GET "+fedPrefix+"shared/{id}/media/{mid}", s.fedSharedMedia)
+	mux.HandleFunc("POST "+fedPrefix+"shared/{id}/away", s.fedAwayClaim)
+	mux.HandleFunc("POST "+fedPrefix+"shared/{id}/away/{lease}", s.fedAwayResult)
+	mux.HandleFunc("POST "+fedPrefix+"shared/{id}/away/{lease}/release", s.fedAwayRelease)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// A browser never calls these; a page of any origin that tried
 		// would act on its visitor's tailnet identity.

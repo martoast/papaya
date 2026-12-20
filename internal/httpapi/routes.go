@@ -68,6 +68,9 @@ type Options struct {
 // Server holds the handler dependencies.
 type Server struct {
 	notifyLimit notifyLimiter
+	// awayState is the away turns' leases and cursors (chat_away.go).
+	awayOnce  sync.Once
+	awayState *awayLeases
 	hub         *hub.Hub
 	auth        *tsnode.Auth
 	status      Statuser

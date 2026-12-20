@@ -317,3 +317,14 @@
 .chat .chat-media-file-text { display: flex; flex-direction: column; min-width: 0; flex: 1; }
 .chat .chat-media-file-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat .chat-media-file-get { flex: none; font-size: 18px; opacity: 0.7; }
+
+/* An away answer (P2): someone's own model, on their own Papaya. */
+.chat .chat-away {
+  margin: 0;
+  padding: 10px 14px;
+  border-left: 3px solid color-mix(in srgb, currentColor 30%, transparent);
+  border-radius: 6px;
+  background: color-mix(in srgb, currentColor 4%, transparent);
+}
+.chat .chat-away-head { margin-bottom: 6px; }
+.chat .chat-away-question { margin: 0 0 6px; }

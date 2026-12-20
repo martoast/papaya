@@ -110,6 +110,7 @@ type ThreadPatch struct {
 	HomeModel          *string
 	HomeEffort         *string
 	Payer              *string
+	AwayNote           *string
 	SettledAt          *int64
 	ArchivedAt         *int64
 	UpdatedAt          int64

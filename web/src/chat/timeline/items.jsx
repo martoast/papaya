@@ -710,6 +710,28 @@ function MediaItem({ entry }) {
   )
 }
 
+// An away answer (P2): a person on a linked Papaya asked in this shared
+// chat and their own model answered on their own Papaya, with no access to
+// this machine. Text only; theirs, never this chat's agent's.
+function AwayItem({ entry }) {
+  const p = entry.payload ?? {}
+  const who = str(p.from).split('@')[0] || 'Someone'
+  return (
+    <figure class="chat-away">
+      <figcaption class="chat-away-head chat-meta">
+        {who} answered with {str(p.model) || 'their own model'} on {str(p.hub) ? `their Papaya (${str(p.hub)})` : 'their Papaya'}
+      </figcaption>
+      <p class="chat-away-question">
+        <span class="chat-meta">{who} asked: </span>
+        {str(p.question)}
+      </p>
+      <div class="chat-away-answer">
+        <Markdown text={str(p.answer)} />
+      </div>
+    </figure>
+  )
+}
+
 export const VIEWS = {
   user_message: UserMessage,
   assistant_message: AssistantText,
@@ -730,6 +752,7 @@ export const VIEWS = {
   compaction: Compaction,
   handoff: Handoff,
   media: MediaItem,
+  away: AwayItem,
   checkpoint: Checkpoint,
   interrupt: Interrupt,
   agent_message: AgentMessageItem,
