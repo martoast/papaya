@@ -42,7 +42,7 @@ test('projects group chats; a new project, a chat moved into it, + starts a chat
   const projects = await projectsHub(page, [{ id: 'p1', name: 'Research', brief: 'Find winners.', rev: 1, createdAt: T0, updatedAt: T0 }])
   const hub = await liveHub(page, {
     threads: [
-      { ...threadOf({ id: 't_a', name: 'Alpha', machine: 'node:a' }), projectId: 'p1', machineName: 'hub', updatedAt: T0 - 60_000 },
+      { ...threadOf({ id: 't_a', name: 'Alpha', machine: 'node:a', status: 'running' }), projectId: 'p1', machineName: 'hub', updatedAt: T0 - 60_000 },
       { ...threadOf({ id: 't_b', name: 'Bravo', machine: 'node:a' }), machineName: 'hub', updatedAt: T0 - 120_000 },
     ],
   })
@@ -50,6 +50,8 @@ test('projects group chats; a new project, a chat moved into it, + starts a chat
 
   // Folders start closed (Alex: all open was too much); the heading opens one.
   await expect(group(page, 'Research').locator('.nav-card')).toHaveCount(0)
+  // A closed folder still says what its chats do: Alpha is working.
+  await expect(group(page, 'Research').locator('.nav-project-status [data-status="working"]')).toContainText('Working')
   await group(page, 'Research').locator('.nav-project-head').click()
 
   // Alpha under Research; Bravo outside any project.

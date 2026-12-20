@@ -20,7 +20,7 @@ import { NotifyBanner } from '../devices/NotifyBanner.jsx'
 import { WaitingShelf } from '../waiting/WaitingView.jsx'
 import { ProjectGroup, useProjectSheets } from '../projects/ProjectsUI.jsx'
 import { SharedChatLayer, SharedGroup, useShareSheet } from '../shared/SharedUI.jsx'
-import { groupNav } from '../projects/projects.js'
+import { groupNav, projectStatus } from '../projects/projects.js'
 
 export function useShell(store) {
   const [, bump] = useReducer((n) => n + 1, 0)
@@ -83,6 +83,12 @@ export const STATUS_ICON = {
   failed: svg(<path d="M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11M8 5.5v3M8 10.5h0" />),
   unread: svg(<path d="M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11M5.5 8l1.8 1.8 3.2-3.6" />),
   deleting: svg(<path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.7 8.5h5.6l.7-8.5" />),
+}
+
+// A project's heading status (projects.js projectStatus), like a row's.
+function projectSlot(rows, now) {
+  const st = projectStatus(rows)
+  return st ? <StatusSlot row={st} now={now} /> : null
 }
 
 function StatusSlot({ row, now }) {
@@ -502,7 +508,7 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
           </button>
         ) : null}
         {grouped.groups.map((g) => (
-          <ProjectGroup key={g.project.id} project={g.project} count={g.rows.length} onChangeLead={ps.changeLead ? () => ps.changeLead(g.project, g.rows) : null} onNew={() => actions.newChat?.(g.project.id)} onEdit={() => ps.editProject(g.project)} onDelete={() => ps.deleteProject(g.project, say)} onShare={() => share.shareProject(g.project)}>
+          <ProjectGroup key={g.project.id} project={g.project} count={g.rows.length} status={projectSlot(g.rows, now)} onChangeLead={ps.changeLead ? () => ps.changeLead(g.project, g.rows) : null} onNew={() => actions.newChat?.(g.project.id)} onEdit={() => ps.editProject(g.project)} onDelete={() => ps.deleteProject(g.project, say)} onShare={() => share.shareProject(g.project)}>
             {g.rows.map((r) => (
               <ChatRow key={r.id} row={r} selected={r.id === selected} onOpen={onOpen} now={now} act={act} />
             ))}

@@ -46,7 +46,7 @@ export const DELETE_PROJECT_TEXT = (name) => `Delete the project “${name}”? 
  * A project's group: its heading and, unless folded, its chats (children).
  * @param {{project: object, count: number, onNew: () => void, onEdit: () => void, onDelete: () => void, children: any, phone?: boolean}} p
  */
-export function ProjectGroup({ project, count, onNew, onEdit, onDelete, onChangeLead = null, onShare = null, children, phone = false }) {
+export function ProjectGroup({ project, count, status = null, onNew, onEdit, onDelete, onChangeLead = null, onShare = null, children, phone = false }) {
   const [folded, toggle] = useFold(project.id)
   // A chat started with + shows in its group: the folder opens.
   const add = () => {
@@ -71,6 +71,7 @@ export function ProjectGroup({ project, count, onNew, onEdit, onDelete, onChange
               <button type="button" class="nav-shelf-head nav-project-head" aria-expanded={folded ? 'false' : 'true'} title={project.brief ? project.brief.slice(0, 300) : undefined} onClick={toggle} {...rowProps}>
                 <FolderIcon open={!folded} />
                 <span class="nav-project-title">{project.name}</span>
+                {status ? <span class="nav-project-status">{status}</span> : null}
                 <span class="nav-shelf-count">{count}</span>
               </button>
               <button type="button" class="nav-icon nav-project-add" aria-label={`New chat in ${project.name}`} title={`New chat in ${project.name}`} onClick={add}>

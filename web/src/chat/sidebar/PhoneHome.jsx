@@ -30,7 +30,7 @@ import { PLACE_ICON, withConductorDot } from './PageSidebar.jsx'
 import { phoneBar, settingsItems } from './appNav.js'
 import { ProjectGroup, useProjectSheets } from '../projects/ProjectsUI.jsx'
 import { SharedChatLayer, SharedGroup, useShareSheet } from '../shared/SharedUI.jsx'
-import { groupNav } from '../projects/projects.js'
+import { groupNav, projectStatus } from '../projects/projects.js'
 
 const LONG_PRESS_MS = 500
 
@@ -589,7 +589,7 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
           </button>
         ) : null}
         {grouped.groups.map((g) => (
-          <ProjectGroup key={g.project.id} phone project={g.project} count={g.rows.length} onChangeLead={ps.changeLead ? () => ps.changeLead(g.project, g.rows) : null} onNew={() => actions.newChat?.(g.project.id)} onEdit={() => ps.editProject(g.project)} onDelete={() => ps.deleteProject(g.project, say)} onShare={() => share.shareProject(g.project)}>
+          <ProjectGroup key={g.project.id} phone project={g.project} count={g.rows.length} status={projectStatus(g.rows) ? <Slot row={projectStatus(g.rows)} now={now} /> : null} onChangeLead={ps.changeLead ? () => ps.changeLead(g.project, g.rows) : null} onNew={() => actions.newChat?.(g.project.id)} onEdit={() => ps.editProject(g.project)} onDelete={() => ps.deleteProject(g.project, say)} onShare={() => share.shareProject(g.project)}>
             {g.rows.map((r) => (
               <PhoneRow {...rowProps(r)} />
             ))}

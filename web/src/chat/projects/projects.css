@@ -270,3 +270,15 @@
 .chat-lead-error {
   margin: 4px 12px;
 }
+
+/* A project's status on its heading (projects.js projectStatus): pushed right, before the count. */
+.nav-project-status {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  font-weight: 500;
+}
+.nav-project-status + .nav-shelf-count {
+  margin-left: 8px;
+}

@@ -85,6 +85,41 @@ export function groupNav(nav, projects, { query = '' } = {}) {
   return { groups, rows, working }
 }
 
+// A project's status on its heading (Alex, 2026-12-20: "show the agents are
+// working, like the status of the individual sessions"), so a closed folder
+// still says what its chats are doing: the most pressing of its chats'
+// statuses (needs you, then working, then background, limited, done), how
+// many share it, and their names in the tooltip. null when all are idle.
+const PROJECT_STATUS = [
+  { status: 'approval', of: ['approval'], word: 'Needs you', tip: 'Waiting for your approval' },
+  { status: 'answer', of: ['answer'], word: 'Needs you', tip: 'Waiting for your answer' },
+  { status: 'failed', of: ['failed'], word: 'Failed', tip: 'Failed' },
+  { status: 'working', of: ['working', 'setup'], word: 'Working', tip: 'Working' },
+  { status: 'background', of: ['background'], word: 'Background', tip: 'Running in the background' },
+  { status: 'limited', of: ['limited'], word: 'Limited', tip: 'Usage limit reached' },
+  { status: 'unread', of: ['unread'], word: 'Done', tip: 'A new result' },
+]
+
+/** The heading's status for a project's rows (navModel rows), or null. */
+export function projectStatus(rows) {
+  const live = (rows ?? []).filter((r) => r && !r.deleting)
+  for (const s of PROJECT_STATUS) {
+    const hit = live.filter((r) => s.of.includes(r.status))
+    if (!hit.length) continue
+    const working = live.filter((r) => r.status === 'working' || r.status === 'setup')
+    const also = s.status !== 'working' && working.length ? ` · ${working.length} working` : ''
+    return {
+      status: s.status,
+      word: s.word,
+      note: hit.length > 1 ? `${hit.length}` : '',
+      tip: `${s.tip}: ${hit.map((r) => r.title).join(', ')}.${also ? ` Also working: ${working.map((r) => r.title).join(', ')}.` : ''}`,
+      age: '',
+      since: 0,
+    }
+  }
+  return null
+}
+
 /** The localStorage key that remembers whether a project's group is folded. */
 export const foldKey = (id) => `papaya.project.folded.${id}`
 
