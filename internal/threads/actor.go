@@ -228,6 +228,8 @@ type link struct {
 	jobs   chan sendJob
 	wg     sync.WaitGroup
 	gate   handoff // the reservation of this link's sender (top of this file)
+	// stopped: the runner said at hello that no process runs (lostProc).
+	stopped bool
 	// machine is the thread's machine, for the dispatch gate; copied here
 	// so the sender never reads the actor's state.
 	machine string
@@ -1292,11 +1294,12 @@ func (a *actor) handleConnResult(r connResult) {
 		}
 	}
 	a.installLink(r.conn)
+	a.link.stopped = !agentRunning(r.hello)
 	if agentRunning(r.hello) {
 		// An agent runs: whatever failed to start it before is over.
 		a.provFail = provFailure{}
 	}
-	if a.provFail.n == 0 {
+	if a.provFail.n == 0 && !a.lostProc() {
 		// While starts keep failing, the stopped runner they left behind
 		// is no sign that the agent can be reached: the thread stays offline.
 		a.setOffline(false)
@@ -1322,6 +1325,14 @@ func (a *actor) logReplaced(logID string) {
 		a.fail(err)
 	}
 }
+
+// lostProc reports whether the connection is to a runner that has ended while
+// the log, as far as it was read, shows its process running: the end was
+// never written, and the runner could not prove it either (it writes it when
+// it can: cmd/papaya-runner lost.go). Reaching such a runner is no recovery:
+// the backoff goes on and the thread stays offline, instead of going back and
+// forth at the shortest wait for ever.
+func (a *actor) lostProc() bool { return a.link != nil && a.link.stopped && a.proc != "" }
 
 func (a *actor) installLink(conn runner.Conn) {
 	a.linkSeq++
@@ -1476,6 +1487,9 @@ func (a *actor) detach() {
 	a.dropLink()
 	a.flushQuiet()
 	if expected {
+		if a.provFail.n == 0 {
+			a.setOffline(false) // the end may have been read after synced (lostProc)
+		}
 		a.expectedEnd()
 		return
 	}
@@ -1546,7 +1560,14 @@ func (a *actor) handleFrame(f frameMsg) {
 		a.answerMCP(f.frame)
 	case "synced":
 		a.linkSynced = true
-		a.caughtUp()
+		if !a.lostProc() {
+			a.caughtUp()
+			if a.provFail.n == 0 {
+				// The process a stopped runner's log showed running has its
+				// end now (handleConnResult left the thread offline for it).
+				a.setOffline(false)
+			}
+		}
 		a.setWarm()
 	case "err":
 		// An error no request claimed: it drops the connection only when it

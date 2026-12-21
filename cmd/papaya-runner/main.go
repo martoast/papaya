@@ -402,6 +402,7 @@ func inspectThreadDir(dir string) error {
 }
 
 func attachStopped(dir, threadID string, after int64, stdout io.Writer) error {
+	settleLost(dir)
 	evLog, err := OpenEventLog(dir, 0)
 	if err != nil {
 		return err
