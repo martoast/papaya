@@ -1803,15 +1803,36 @@ func (c *sshConn) Stop(ctx context.Context, proc string, force bool) error {
 	}
 }
 
+// CloseWait bounds how long Close waits for the remote end to finish the
+// session. A machine whose connection died without a reset (a sleeping Mac,
+// a network that drops packets) never answers the close: an unbounded wait
+// held the thread's actor, and with it every command and subscription of
+// the chat, for as long as the connection stayed half-open (2026-12-21,
+// the Iron man chats on the Mac mini: "This thread no longer exists").
+var CloseWait = 5 * time.Second
+
 func (c *sshConn) Close() error {
 	var err error
 	c.closeOp.Do(func() {
 		close(c.closeCh)
 		c.failPendingWaiters(io.EOF)
 		err = c.ex.Close()
-		<-c.done
+		deadline := time.Now().Add(CloseWait)
+		select {
+		case <-c.done:
+		case <-time.After(CloseWait):
+			// The reader goes on until the transport gives up; nothing waits for it.
+		}
 		c.releaseLease()
-		_ = c.ex.Wait()
+		waited := make(chan struct{})
+		go func() {
+			_ = c.ex.Wait()
+			close(waited)
+		}()
+		select {
+		case <-waited:
+		case <-time.After(max(0, time.Until(deadline))):
+		}
 	})
 	return err
 }
