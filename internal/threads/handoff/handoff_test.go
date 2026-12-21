@@ -130,7 +130,7 @@ func TestBudget(t *testing.T) {
 		t.Errorf("cap is bounded: %d", got)
 	}
 	// A 40k window keeps 20k for work (half), 20k*4 bytes minus the message.
-	if got := Budget(Input{WindowTokens: 40_000, CapTokens: 64_000, MessageBytes: 10_000}); got != 64_000 {
+	if got := Budget(Input{WindowTokens: 40_000, CapTokens: 64_000, MessageBytes: 10_000}); got != 86_000 {
 		t.Errorf("window 40k: %d", got)
 	}
 	if got := Budget(Input{WindowTokens: 20_000, CapTokens: 64_000, MessageBytes: 10_000}); got != 30_000 {

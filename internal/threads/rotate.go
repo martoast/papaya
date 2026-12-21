@@ -39,14 +39,11 @@ func (a *actor) rotateDue(t agent.Thread) bool {
 // rotate moves the Conductor to a fresh session of its own agent and starts
 // the held run with the seed (syncSwitch has checked that it may).
 func (a *actor) rotate(b *batch) {
-	old := agent.NativeSession{
-		Agent: b.t.Agent, Account: b.t.Account, ID: b.t.NativeSessionID, Opened: b.t.NativeOpened,
-		LastRun: b.queued()[0].Ordinal - 1,
-	}
+	old := b.currentSession()
 	b.switchFrom, b.rotation = &old, true
 	b.seed = a.m.cfg.RotationSeed(a.ctx, b.t)
 	b.t.NativeSessionID, b.t.NativeOpened = a.adapter.NewSessionID(), false
-	b.t.ContextTokens = 0
+	b.t.ContextTokens, b.t.ProjectSeen = 0, "" // told of its project again
 	swap := &adapterSwap{adapter: a.adapter, sess: a.sess}
 	a.sess = a.adapter.NewSession(b.t, batchWriter{a})
 	if err := b.startNextQueued(); err != nil {

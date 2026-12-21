@@ -40,6 +40,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/martoast/papaya/internal/agent"
@@ -142,10 +143,7 @@ func (a *actor) syncSwitch() {
 		a.rotate(b)
 		return
 	}
-	old := agent.NativeSession{
-		Agent: b.t.Agent, Account: b.t.Account, ID: b.t.NativeSessionID, Opened: b.t.NativeOpened,
-		LastRun: b.queued()[0].Ordinal - 1,
-	}
+	old := b.currentSession()
 	kind, account := b.t.SwitchAgent, b.t.SwitchAccount
 	ad, ok := a.m.cfg.Adapters[kind]
 	why := ""
@@ -234,21 +232,16 @@ func (a *actor) syncSwitch() {
 			natives = natives.With(old)
 		}
 		b.switchFrom = &old
-		compacted := false
-		if prev, ok := natives.Find(kind, account); ok && prev.Opened && !prev.Broken {
-			// Another engine compacted the conversation since it last ran:
-			// it starts fresh with a handoff, never resumed stale (T3).
-			var err error
-			if compacted, err = b.compactedSince(prev.LastRun); err != nil {
-				a.fail(err)
-				return
-			}
-		}
-		if prev, ok := natives.Find(kind, account); ok && prev.Opened && !prev.Broken && !compacted {
-			b.t.NativeSessionID, b.t.NativeOpened = prev.ID, true
+		// An engine that compacted its own context meanwhile changes nothing
+		// here: what the returning one missed comes from Papaya's transcript,
+		// which is never compacted, so its session is resumed (Alex's review,
+		// 2026-12-21; T3 starts fresh).
+		if prev, ok := savedSession(natives, kind, account, targetPayer); ok {
+			b.t.NativeSessionID, b.t.NativeOpened, b.t.ProjectSeen = prev.ID, true, prev.Seen
 			b.resumeAfter = prev.LastRun
+			natives = natives.Without(prev.Agent, prev.Account)
 		} else {
-			b.t.NativeSessionID, b.t.NativeOpened = ad.NewSessionID(), false
+			b.t.NativeSessionID, b.t.NativeOpened, b.t.ProjectSeen = ad.NewSessionID(), false, ""
 		}
 		b.t.Natives = natives.Without(kind, account)
 		b.t.Agent, b.t.Account = kind, account
@@ -293,6 +286,85 @@ func sharesClaudeConfigDir(a, b string) bool {
 	return isShared(a) && isShared(b)
 }
 
+// currentSession is the loaded engine's native session as it is kept when the
+// engine changes: what it has been told, and how far it followed the chat.
+func (b *batch) currentSession() agent.NativeSession {
+	s := agent.NativeSession{
+		Agent: b.t.Agent, Account: b.t.Account, ID: b.t.NativeSessionID, Opened: b.t.NativeOpened,
+		Payer: b.t.Payer, Seen: b.t.ProjectSeen, LastRun: b.lowestQueued() - 1,
+	}
+	// A delta it never received: it still knows only what came before it.
+	if h, ok := b.undelivered(); ok && h.Strategy == agent.HandoffDelta {
+		s.LastRun = min(s.LastRun, h.After)
+	}
+	return s
+}
+
+// lowestQueued is the lowest ordinal still waiting to run (one past the last
+// run when none waits). An urgent message runs before older ones, so the
+// next run is not always the lowest.
+func (b *batch) lowestQueued() int {
+	low, last := 0, 0
+	for _, r := range b.runs {
+		last = max(last, r.Ordinal)
+		if r.Status == agent.RunQueued && (low == 0 || r.Ordinal < low) {
+			low = r.Ordinal
+		}
+	}
+	if low == 0 {
+		return last + 1
+	}
+	return low
+}
+
+// undelivered is the handoff the loaded engine should have begun with when
+// it never reached it: no run since has reached the agent.
+func (b *batch) undelivered() (agent.Handoff, bool) {
+	var runs []agent.Run
+	for _, r := range b.runs {
+		if r.Status != agent.RunQueued {
+			runs = append(runs, r)
+		}
+	}
+	slices.SortFunc(runs, func(x, y agent.Run) int { return y.Ordinal - x.Ordinal })
+	for _, r := range runs {
+		// As settleHandoffs judges it.
+		if r.StartedAt != 0 || r.Status == agent.RunRunning || r.Status == agent.RunWaiting || r.Status == agent.RunCompleted {
+			return agent.Handoff{}, false
+		}
+		if r.HandoffItemID == "" {
+			continue
+		}
+		it, err := b.getItem(r.HandoffItemID)
+		var h agent.Handoff
+		if err != nil || json.Unmarshal(it.Payload, &h) != nil {
+			return agent.Handoff{}, false
+		}
+		return h, true
+	}
+	return agent.Handoff{}, false
+}
+
+// savedSession is the session to resume for an engine: its own, or for
+// Claude the newest of any account that keeps its sessions in the same place
+// (sharesClaudeConfigDir). A session on a teammate's account is theirs alone.
+func savedSession(natives agent.NativeList, kind, account, payer string) (agent.NativeSession, bool) {
+	var best agent.NativeSession
+	found := false
+	for _, s := range natives.List() {
+		if s.Agent != kind || !s.Opened || s.Broken || s.Payer != payer {
+			continue
+		}
+		if s.Account != account && !(kind == agent.KindClaude && payer == "" && sharesClaudeConfigDir(s.Account, account)) {
+			continue
+		}
+		if !found || s.LastRun > best.LastRun || (s.LastRun == best.LastRun && s.Account == account) {
+			best, found = s, true
+		}
+	}
+	return best, found
+}
+
 // adapterSwap is what the actor ran with before a switch, to go back to if
 // the switch cannot be stored.
 type adapterSwap struct {
@@ -320,8 +392,8 @@ func composeHandoff(text, message string) string { return ho.Compose(text, messa
 func handoffItemID(threadID, runID string) string { return threadID + "/handoff:" + runID }
 
 // needsHandoff reports whether run must begin with a handoff: the thread
-// has just switched (switchFrom), or it had other agents and its session
-// has not opened yet.
+// has just switched (switchFrom), it had other agents and its session has
+// not opened yet, or the handoff it should have had never arrived.
 func (b *batch) needsHandoff(run agent.Run) bool {
 	if run.HandoffItemID != "" || run.Origin == agent.OriginSelf {
 		return false
@@ -329,28 +401,58 @@ func (b *batch) needsHandoff(run agent.Run) bool {
 	if b.switchFrom != nil {
 		return true
 	}
-	return !b.t.NativeOpened && b.t.Natives != ""
+	if !b.t.NativeOpened && b.t.Natives != "" {
+		return true
+	}
+	_, ok := b.undelivered()
+	return ok
 }
 
 // addHandoff builds the handoff for run, stores its item just before the
 // run's message, and names it on the run.
 func (b *batch) addHandoff(run *agent.Run, um agent.UserMessage) error {
 	strategy, after := agent.HandoffFull, 0
-	if b.switchFrom != nil && b.t.NativeOpened {
+	switch lost, again := b.undelivered(); {
+	case b.switchFrom != nil && !b.rotation && b.t.NativeOpened:
 		strategy, after = agent.HandoffDelta, b.resumeAfter
+	case b.switchFrom == nil && again:
+		// The last one never arrived: the same again, with what has been
+		// said since, and the project's brief it carried.
+		b.t.ProjectSeen = ""
+		if lost.Strategy == agent.HandoffDelta && b.t.NativeOpened {
+			strategy, after = agent.HandoffDelta, lost.After
+		}
+		if lost.Rotation && b.a.m.cfg.RotationSeed != nil {
+			b.rotation, b.seed = true, b.a.m.cfg.RotationSeed(b.a.ctx, b.t)
+		}
 	}
-	// A full handoff carries the digest of the older runs and the newer
-	// ones in full (digest.go); the digest is extended when it lags.
-	digested := false
+	knew := after // what a delta's agent already has
+	window := b.targetWindow()
+	capTokens := ho.CapFor(window)
+	// A larger handoff carries more of the newest runs in full.
+	keep := DigestKeepRecent * capTokens / ho.DefaultCapTokens
+	// A run still waiting is not part of what happened yet.
+	past := min(run.Ordinal, b.lowestQueued()) - 1
+	// The older runs go over as a digest and the newer ones in full
+	// (digest.go): the chat's own, extended when it lags, or for a delta one
+	// of the runs that agent missed.
+	digest, digestTo := "", 0
 	if strategy == agent.HandoffFull {
-		if upTo := run.Ordinal - 1 - DigestKeepRecent; upTo-b.t.DigestTo >= DigestEvery {
+		if upTo := past - keep; upTo-b.t.DigestTo >= DigestEvery {
 			if err := b.extendDigest(upTo); err != nil {
 				return err
 			}
 		}
 		if b.t.DigestTo > 0 && b.t.Digest != "" {
-			after, digested = b.t.DigestTo, true
+			digest, digestTo = b.t.Digest, b.t.DigestTo
+			after = max(0, min(b.t.DigestTo, past-keep))
 		}
+	} else if upTo := past - keep; upTo-after >= DigestEvery {
+		lines, err := b.digestLines(after, upTo)
+		if err != nil {
+			return err
+		}
+		digest, digestTo, after = trimDigest(lines, DigestMax), upTo, upTo
 	}
 	ordinal := map[string]int{}
 	label := map[string]string{}
@@ -358,7 +460,7 @@ func (b *batch) addHandoff(run *agent.Run, um agent.UserMessage) error {
 	var from []agent.HandoffEnd
 	var fromNames []string
 	for _, r := range b.runs {
-		if r.Ordinal <= after || r.Ordinal >= run.Ordinal {
+		if r.Ordinal <= after || r.ID == run.ID || r.Status == agent.RunQueued {
 			continue
 		}
 		ordinal[r.ID] = r.Ordinal
@@ -389,24 +491,25 @@ func (b *batch) addHandoff(run *agent.Run, um agent.UserMessage) error {
 	}
 	res := ho.Build(ho.Input{
 		ThreadID: b.a.id, From: fromNames, To: agentLabel(b.t.Agent, b.t.Model), Items: items,
-		RunOrdinal: ordinal, RunAgent: label, WindowTokens: b.t.ContextWindow, MessageBytes: msgBytes,
+		RunOrdinal: ordinal, RunAgent: label, WindowTokens: window, CapTokens: capTokens, MessageBytes: msgBytes,
+		ReservedBytes: len(digest) + len(b.seed),
 	})
-	if strategy == agent.HandoffFull && (len(res.Omitted) > 0 || res.OmittedMore > 0) && run.Ordinal-1-DigestKeepRecent > b.t.DigestTo {
+	if upTo := past - DigestKeepRecent; strategy == agent.HandoffFull && (len(res.Omitted) > 0 || res.OmittedMore > 0) && upTo > b.t.DigestTo {
 		// What is not digested yet would not fit: digest more, and build
 		// again from after it.
-		if err := b.extendDigest(run.Ordinal - 1 - DigestKeepRecent); err != nil {
+		if err := b.extendDigest(upTo); err != nil {
 			return err
 		}
 		return b.addHandoff(run, um)
 	}
-	if digested {
-		res.Text = fmt.Sprintf("Earlier in this chat, runs 1 to %d, as Papaya's digest (what was asked and finally answered; quoted):\n%s\n", b.t.DigestTo, b.t.Digest) + res.Text
+	if digest != "" {
+		res.Text = fmt.Sprintf("Earlier in this chat, runs %d to %d, as Papaya's digest (what was asked and finally answered; quoted):\n%s\n", knew+1, digestTo, digest) + res.Text
 		res.Bytes = len(res.Text)
 	}
 	h := agent.Handoff{
 		From: from, To: agent.HandoffEnd{Agent: b.t.Agent, Account: b.t.Account, Model: b.t.Model},
 		Strategy: strategy, FromRun: res.FromRun, ToRun: res.ToRun, Included: res.Included,
-		Omitted: res.Omitted, OmittedMore: res.OmittedMore, Bytes: res.Bytes, Text: res.Text,
+		Omitted: res.Omitted, OmittedMore: res.OmittedMore, Bytes: res.Bytes, Text: res.Text, After: knew,
 	}
 	if b.rotation {
 		h.Rotation = true
@@ -432,6 +535,26 @@ func (b *batch) addHandoff(run *agent.Run, um agent.UserMessage) error {
 	}
 	run.HandoffItemID = id
 	return nil
+}
+
+// targetWindow is the context window of the engine a handoff is for: what it
+// reported here, else what the same model last reported in another of the
+// owner's chats (0: not known).
+func (b *batch) targetWindow() int {
+	if b.t.ContextWindow > 0 {
+		return b.t.ContextWindow
+	}
+	ts, err := b.a.store().ListThreads(b.a.ctx, store.ThreadFilter{Owners: []string{b.t.Owner}, IncludeSettled: true})
+	if err != nil {
+		return 0
+	}
+	window, at := 0, int64(-1)
+	for _, t := range ts {
+		if t.Agent == b.t.Agent && t.Model == b.t.Model && t.ContextWindow > 0 && t.UpdatedAt > at {
+			window, at = t.ContextWindow, t.UpdatedAt
+		}
+	}
+	return window
 }
 
 // coveredItems reads the thread's items of the covered runs, oldest first.
@@ -471,7 +594,11 @@ func (b *batch) coveredItems(ordinal map[string]int) ([]agent.Item, error) {
 	for i := len(pages) - 1; i >= 0; i-- {
 		for _, it := range pages[i] {
 			if _, ok := ordinal[it.RunID]; !ok {
-				continue
+				// What was asked and answered on a linked Papaya belongs to no
+				// run; it goes with the runs around it.
+				if it.Type != agent.ItemAway || len(out) == 0 {
+					continue
+				}
 			}
 			if cur, ok := b.items[it.ID]; ok {
 				it = cur

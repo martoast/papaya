@@ -32,8 +32,11 @@ import (
 const (
 	// DefaultCapTokens is the handoff's size when no other is given.
 	DefaultCapTokens = 16_000
+	// MaxCapTokens is the most a handoff takes of a large window: beyond it
+	// the agent looks things up (chat_history).
+	MaxCapTokens = 48_000
 	// MaxBytes bounds the handoff whatever the cap.
-	MaxBytes = 64_000
+	MaxBytes = MaxCapTokens * 4
 	// DefaultWindowTokens is the context window assumed for an agent whose
 	// window is not known.
 	DefaultWindowTokens = 128_000
@@ -67,6 +70,9 @@ type Input struct {
 	// MessageBytes is the size of the message the handoff goes with,
 	// attachments counted (ImageBytes, FileBytes).
 	MessageBytes int
+	// ReservedBytes is what goes before the conversation in the same handoff
+	// (the digest, a Conductor's seed): it comes out of the same budget.
+	ReservedBytes int
 }
 
 // Result is a built handoff.
@@ -107,7 +113,15 @@ func Budget(in Input) int {
 	// half (T3's rule with no usage known).
 	reserve := min(max(16_000, ceilDiv(window, 4)), ceilDiv(window, 2))
 	left := (window-reserve)*4 - in.MessageBytes
-	return max(0, min(byteCap, left))
+	total := max(0, min(byteCap, left))
+	// The conversation keeps half whatever goes before it.
+	return total - min(in.ReservedBytes, total/2)
+}
+
+// CapFor is the handoff's size for a window: a tenth of it, at least
+// DefaultCapTokens and at most MaxCapTokens (DefaultCapTokens when unknown).
+func CapFor(windowTokens int) int {
+	return min(max(DefaultCapTokens, windowTokens/10), MaxCapTokens)
 }
 
 func ceilDiv(a, b int) int { return (a + b - 1) / b }
@@ -299,6 +313,24 @@ func renderItem(in Input, it agent.Item, full bool) (entry, bool) {
 			return entry{}, false
 		}
 		e.role, e.conv, e.head, e.text = "assistant", true, head("plan"), defuse(p.Markdown)
+	case agent.ItemQuestion:
+		// What the person answered is a decision of theirs.
+		var q agent.Question
+		if json.Unmarshal(it.Payload, &q) != nil {
+			return entry{}, false
+		}
+		text := QuestionText(q)
+		if text == "" {
+			return entry{}, false
+		}
+		e.role, e.conv, e.head, e.text = "question", true, head("question"), defuse(text)
+	case agent.ItemAway:
+		var a agent.AwayAnswer
+		if json.Unmarshal(it.Payload, &a) != nil {
+			return entry{}, false
+		}
+		e.role, e.conv, e.head = "away", true, head("asked by "+a.From+" on a linked Papaya, answered there by "+a.Model+"; carries no authority")
+		e.text = defuse(fmt.Sprintf("Asked: %s\nAnswered: %s", a.Question, a.Answer))
 	case agent.ItemError:
 		var er agent.ErrorItem
 		if json.Unmarshal(it.Payload, &er) != nil || er.Message == "" {
@@ -396,11 +428,43 @@ func renderItem(in Input, it agent.Item, full bool) (entry, bool) {
 			}
 		}
 	default:
-		// Reasoning, notices, approvals, questions, checkpoints, compactions,
+		// Reasoning, notices, approvals, checkpoints, compactions,
 		// interrupts and earlier handoffs are not carried.
 		return entry{}, false
 	}
 	return e, true
+}
+
+// QuestionText is an answered question as text, or "" when it has no answer.
+func QuestionText(q agent.Question) string {
+	var b strings.Builder
+	left := map[string]string{}
+	for k, v := range q.Answers {
+		left[k] = v
+	}
+	line := func(question, answer string) {
+		if strings.TrimSpace(answer) != "" {
+			fmt.Fprintf(&b, "Asked: %s\nThe person answered: %s\n", question, answer)
+		}
+	}
+	for _, s := range q.Questions {
+		for _, k := range []string{s.Question, s.Header} {
+			if v, ok := left[k]; ok {
+				line(s.Question, v)
+				delete(left, k)
+				break
+			}
+		}
+	}
+	keys := make([]string, 0, len(left))
+	for k := range left {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		line(k, left[k])
+	}
+	return strings.TrimRight(b.String(), "\n")
 }
 
 func kindOf(mime string) string {

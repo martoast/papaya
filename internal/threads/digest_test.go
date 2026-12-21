@@ -57,10 +57,10 @@ func compactingAgent() scriptFunc {
 	}
 }
 
-// T3's rule: an engine compacted the conversation after another last ran;
-// switching back starts that one fresh with a handoff, never resuming its
-// stale session.
-func TestSwitchBackAfterACompactionStartsFresh(t *testing.T) {
+// An engine that compacted its own context does not cost the other its
+// session: what that one missed comes from Papaya's transcript, which is
+// never compacted.
+func TestSwitchBackAfterACompactionResumes(t *testing.T) {
 	h := switchHarness(t)
 	th := h.create(compactingAgent())
 	h.send(th.ID, "the code word is papaya-17")
@@ -89,11 +89,11 @@ func TestSwitchBackAfterACompactionStartsFresh(t *testing.T) {
 	h.r.mu.Lock()
 	specs := slices.Clone(h.r.specs)
 	h.r.mu.Unlock()
-	if slices.Contains(specs[len(specs)-1].Argv, "--resume") {
-		t.Fatalf("a session compacted past must not be resumed: %v", specs[len(specs)-1].Argv)
+	if !slices.Contains(specs[len(specs)-1].Argv, "--resume") {
+		t.Fatalf("its session must be resumed: %v", specs[len(specs)-1].Argv)
 	}
 	_, ho := handoffOf(t, h, h.runs(th.ID)[2].HandoffItemID)
-	if ho.Strategy != agent.HandoffFull {
-		t.Fatalf("a full handoff instead: %+v", ho)
+	if ho.Strategy != agent.HandoffDelta || !strings.Contains(ho.Text, "COMPACT please") {
+		t.Fatalf("with what it missed: %+v", ho)
 	}
 }

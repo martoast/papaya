@@ -910,6 +910,9 @@ type Handoff struct {
 	// agent (its context was filling up): the text begins with its ledger
 	// and the overview, then the recent conversation.
 	Rotation bool `json:"rotation,omitempty"`
+	// After is the last run the agent already knew, for a delta: a handoff
+	// that did not arrive is made again from there.
+	After int `json:"after,omitempty"`
 }
 
 // NativeSession is a native session a thread had with one agent account.
@@ -924,6 +927,12 @@ type NativeSession struct {
 	// Broken: its delivery failed in a way that may have left history in
 	// it; a switch back starts a new session instead.
 	Broken bool `json:"broken,omitempty"`
+	// Payer is whose account the session ran on when it was not the chat
+	// owner's: it lives in a home of their own (Thread.Payer).
+	Payer string `json:"payer,omitempty"`
+	// Seen is what the session was told of the chat's project
+	// (Thread.ProjectSeen): each session is told for itself.
+	Seen string `json:"seen,omitempty"`
 }
 
 // NativeList is a thread's earlier native sessions as JSON, so Thread stays
