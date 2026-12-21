@@ -550,3 +550,53 @@ func TestConductorRunsOnAnyAgent(t *testing.T) {
 		t.Fatalf("a Conductor on another agent was refused: %v", err)
 	}
 }
+
+// A chat in full access switches to an agent that cannot run it: it goes on
+// in auto, and says so. Full access never comes back by itself.
+func TestSwitchFromFullAccessGoesOnInAuto(t *testing.T) {
+	h := switchHarness(t)
+	h.adapters[kindOther] = noLiveMode{otherKind{claude.Adapter{}, kindOther}}
+	h.m.Close()
+	h.m = h.newManager()
+	th, err := h.m.CreateThread(context.Background(), alice, ThreadSpec{Machine: "m1", SSHUser: "dev", Cwd: "/home/dev/p", Agent: agent.KindClaude, PermMode: agent.ModeFull})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.r.setScript(th.ID, openingAgent(nil))
+	h.send(th.ID, "one")
+	h.waitIdle(th.ID, 1)
+	if ack := chooseAgent(h, th.ID, kindOther, ""); !ack.OK {
+		t.Fatalf("refused: %+v", ack)
+	}
+	if got := h.thread(th.ID); got.PermMode != agent.ModeFull {
+		t.Fatalf("the choice alone changed the mode: %q", got.PermMode)
+	}
+	closeOld(t, h, th.ID, 1)
+	h.send(th.ID, "two")
+	h.waitIdle(th.ID, 2)
+	if got := h.thread(th.ID); got.Agent != kindOther || got.PermMode != agent.ModeAuto || !hasNotice(h, th.ID, "in Auto now") {
+		t.Fatalf("agent %q mode %q", got.Agent, got.PermMode)
+	}
+	h.r.mu.Lock()
+	argv := strings.Join(h.r.specs[1].Argv, " ")
+	h.r.mu.Unlock()
+	if !strings.Contains(argv, "--permission-mode auto") {
+		t.Fatalf("launched as %s", argv)
+	}
+	chooseAgent(h, th.ID, agent.KindClaude, "")
+	closeOld(t, h, th.ID, 2)
+	h.send(th.ID, "three")
+	h.waitIdle(th.ID, 3)
+	if got := h.thread(th.ID); got.Agent != agent.KindClaude || got.PermMode != agent.ModeAuto {
+		t.Fatalf("back: agent %q mode %q", got.Agent, got.PermMode)
+	}
+}
+
+// noLiveMode is an adapter whose mode is fixed at launch, as Codex and Gemini.
+type noLiveMode struct{ agent.Adapter }
+
+func (n noLiveMode) Capabilities() agent.Caps {
+	c := n.Adapter.Capabilities()
+	c.LiveModeSwitch = false
+	return c
+}

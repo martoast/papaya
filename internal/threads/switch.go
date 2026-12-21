@@ -67,6 +67,17 @@ func modeRefusal(ad agent.Adapter, kind, mode string) string {
 	return ""
 }
 
+// switchMode is the permission mode a thread in mode has with adapter ad: full
+// access becomes auto where the agent cannot run it. Most chats run in full
+// access, and refusing them kept every one from leaving Claude (found
+// 2026-12-21). A switch only ever lowers a mode; the person raises it.
+func switchMode(ad agent.Adapter, mode string) string {
+	if mode == agent.ModeFull && !ad.Capabilities().LiveModeSwitch {
+		return agent.ModeAuto
+	}
+	return mode
+}
+
 // decideSwitch handles the agent and account of a thread.set. It reports
 // whether the command is answered (refused) and whether a switch was chosen;
 // on a switch, the model and effort of the command are the new agent's and
@@ -103,7 +114,7 @@ func (a *actor) decideSwitch(c cmdMsg, b *batch) (ack agent.Ack, answered, chose
 	if cmd.PermMode != nil {
 		mode = *cmd.PermMode
 	}
-	if msg := modeRefusal(ad, kind, mode); msg != "" {
+	if msg := modeRefusal(ad, kind, switchMode(ad, mode)); msg != "" {
 		return nack(cmd, CodeInvalid, msg), true, false
 	}
 	if check := a.m.cfg.SwitchCheck; check != nil {
@@ -150,10 +161,10 @@ func (a *actor) syncSwitch() {
 	switch {
 	case !ok:
 		why = fmt.Sprintf("The %s agent is no longer on this hub; the chat stays with %s.", kind, b.t.Agent)
-	case modeRefusal(ad, kind, b.t.PermMode) != "":
+	case modeRefusal(ad, kind, switchMode(ad, b.t.PermMode)) != "":
 		// The mode changed since the switch was chosen (Sol on 8ff6f8f):
 		// the new agent could not be launched in it.
-		why = fmt.Sprintf("The switch to %s was not made: %s The chat stays with %s.", kind, modeRefusal(ad, kind, b.t.PermMode), b.t.Agent)
+		why = fmt.Sprintf("The switch to %s was not made: %s The chat stays with %s.", kind, modeRefusal(ad, kind, switchMode(ad, b.t.PermMode)), b.t.Agent)
 	case b.t.SwitchFor != "":
 		// A message's own driver is judged again now (driver.go), for whoever
 		// pays for it: an account taken away, or a share withdrawn, while it
@@ -250,6 +261,11 @@ func (a *actor) syncSwitch() {
 		// The context counters were the old agent's; the new one reports
 		// its own (Gemini reports none, so they stay empty there).
 		b.t.ContextTokens, b.t.ContextWindow = 0, 0
+	}
+	if mode := switchMode(ad, b.t.PermMode); mode != b.t.PermMode {
+		b.t.PermMode = mode
+		b.putItem(b.notice(noticeID(a.id, "switchmode", a.m.cfg.NewID("n")), b.managerPos(), "info",
+			fmt.Sprintf("%s cannot run in full access, so this chat is in Auto now. After switching back to Claude you can turn full access on again.", agentLabel(kind, ""))))
 	}
 	// A switch the person chose for the chat makes it the default; one made
 	// for a message keeps the default to go back to (driver.go).

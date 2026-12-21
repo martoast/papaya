@@ -728,7 +728,9 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
     }
     setPicking((p) => ({ ...p, model: nextModel, effort: nextEffort }))
     setError('')
-    socket.send(cmd).then(
+    // Resolves to false when it was refused: the picker closes, so the reason
+    // under it can be read.
+    return socket.send(cmd).then(
       () => setPicking((p) => ({ ...p, model: undefined, effort: undefined })),
       (err) => {
         setPicking((p) => ({ ...p, model: undefined, effort: undefined }))
@@ -737,6 +739,7 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
             ? 'The change may not have arrived. Check the picker once it is connected.'
             : `Could not change it: ${err?.ack?.error || err?.message || err?.code}`,
         )
+        return false
       },
     )
   }

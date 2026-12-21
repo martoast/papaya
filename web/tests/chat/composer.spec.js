@@ -114,6 +114,16 @@ test('a refused send puts the text back with the reason', async ({ page }) => {
   await noMismatches(page)
 })
 
+test('a refused model change closes the picker, so the reason can be read', async ({ page }) => {
+  await open(page)
+  await expect.poll(() => waitingFor(page)).toBe('message.send')
+  await mock(page, () => window.papayaChatMock.refuseNext({ code: 'invalid', error: 'that model is not available.' }))
+  await page.getByRole('button', { name: /^Model:/ }).click()
+  await page.locator('.chat-mp-popover').getByRole('option', { name: 'Sonnet', exact: true }).click()
+  await expect(page.locator('.chat-banner-error')).toContainText('Could not change it: that model is not available.')
+  await expect(page.locator('.chat-mp-popover')).toHaveCount(0)
+})
+
 test('a draft survives a reload', async ({ page }) => {
   await open(page, '01-plain-answer')
   await input(page).fill('half a thought')

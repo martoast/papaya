@@ -183,12 +183,14 @@ export function ModelPicker({
   const pickModel = (inst, m) => {
     if (!inst || !m) return
     const nextEff = effectiveEffort(m, inst.driver === agent && inst.account === (account || '') ? effort : '')
-    onSelect({
-      agent: inst.driver,
-      account: inst.account,
-      model: m.id,
-      effort: nextEff,
-    })
+    Promise.resolve(
+      onSelect({
+        agent: inst.driver,
+        account: inst.account,
+        model: m.id,
+        effort: nextEff,
+      }),
+    ).then((ok) => ok === false && setOpen(false))
     setRailKey(inst.key)
     if (!m.efforts?.length) setOpen(false)
   }
