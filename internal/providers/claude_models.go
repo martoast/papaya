@@ -17,6 +17,17 @@ type claudeCatalogEntry struct {
 // claudeCatalog is the curated Claude Code model list gated by installed CLI
 // version (Claude Code does not expose a model-list RPC). Aliases are kept.
 var claudeCatalog = []claudeCatalogEntry{
+	// Opus and Sonnet 5.6 (2026-12-21): the aliases still name 5.5 in Claude
+	// Code 2.1.354, so the new models are listed by their ids; Opus 5.6 is
+	// the default where the CLI knows it (Alex: "now there is 5.6").
+	{
+		ID: "claude-opus-5-6", Label: "Opus 5.6", IsDefault: true, MinVersion: "2.1.354",
+		Efforts: []string{"low", "medium", "high", "max"}, DefaultEffort: "medium",
+	},
+	{
+		ID: "claude-sonnet-5-6", Label: "Sonnet 5.6", MinVersion: "2.1.354",
+		Efforts: []string{"low", "medium", "high", "max"}, DefaultEffort: "medium",
+	},
 	{
 		ID: "opus", Label: "Opus", IsDefault: true,
 		Efforts: []string{"low", "medium", "high", "max"}, DefaultEffort: "medium",
@@ -35,14 +46,19 @@ var claudeCatalog = []claudeCatalogEntry{
 // (empty cliVersion includes all baseline aliases).
 func ClaudeModels(cliVersion string) []Model {
 	out := make([]Model, 0, len(claudeCatalog))
+	haveDefault := false
 	for _, c := range claudeCatalog {
-		if c.MinVersion != "" && cliVersion != "" && compareSemver(cliVersion, c.MinVersion) < 0 {
+		// A model newer than the CLI is left out; so is one gated by a
+		// version when the version is not known.
+		if c.MinVersion != "" && (cliVersion == "" || compareSemver(cliVersion, c.MinVersion) < 0) {
 			continue
 		}
+		def := c.IsDefault && !haveDefault
+		haveDefault = haveDefault || def
 		out = append(out, Model{
 			ID:            c.ID,
 			Label:         c.Label,
-			IsDefault:     c.IsDefault,
+			IsDefault:     def,
 			Efforts:       append([]string(nil), c.Efforts...),
 			DefaultEffort: c.DefaultEffort,
 		})
