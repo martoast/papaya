@@ -977,6 +977,17 @@ func (a *actor) decideSet(c cmdMsg, b *batch) agent.Ack {
 		}
 		b.t.ProjectLead = *cmd.ProjectLead
 	}
+	if cmd.Notes != nil {
+		// The chat's own agent keeps them (chat_state), nobody else.
+		if c.caller.AgentOf != a.id {
+			return nack(cmd, CodeForbidden, "only the chat's own agent keeps its notes")
+		}
+		n := strings.TrimSpace(strings.ReplaceAll(*cmd.Notes, "\x00", ""))
+		if len([]rune(n)) > agent.MaxChatNotes {
+			return nack(cmd, CodeInvalid, fmt.Sprintf("the notes are at most %d characters", agent.MaxChatNotes))
+		}
+		b.t.Notes, b.t.NotesTo = n, b.lowestQueued()-1
+	}
 	if cmd.Goal != nil {
 		// Only the chat's owner, or their own Conductor, sets its goal
 		// (Sol, goals-9aad0e9 finding 1): not an admin for a teammate, not

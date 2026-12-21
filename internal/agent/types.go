@@ -290,6 +290,11 @@ type Thread struct {
 	// only the runs after it, so a long chat hands over cheaply. Hub only.
 	Digest   string `json:"-"`
 	DigestTo int    `json:"-"`
+	// Notes are what the chat's agents keep for whichever model answers next
+	// (the chat_state tool): decisions, rules, what is open. NotesTo is the
+	// last run when they were written. Hub only.
+	Notes   string `json:"-"`
+	NotesTo int    `json:"-"`
 	// Conductor marks the person's Conductor (internal/conductor): the one
 	// chat per person that runs the others. Set when it is created, never
 	// changed.
@@ -914,6 +919,9 @@ type Handoff struct {
 	// that did not arrive is made again from there.
 	After int `json:"after,omitempty"`
 }
+
+// MaxChatNotes bounds Thread.Notes, in characters.
+const MaxChatNotes = 6000
 
 // NativeSession is a native session a thread had with one agent account.
 type NativeSession struct {

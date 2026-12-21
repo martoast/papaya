@@ -426,13 +426,17 @@ func (b *batch) addHandoff(run *agent.Run, um agent.UserMessage) error {
 			b.rotation, b.seed = true, b.a.m.cfg.RotationSeed(b.a.ctx, b.t)
 		}
 	}
+	// A run still waiting is not part of what happened yet.
+	past := min(run.Ordinal, b.lowestQueued()) - 1
+	state, err := b.chatState(past)
+	if err != nil {
+		return err
+	}
 	knew := after // what a delta's agent already has
 	window := b.targetWindow()
 	capTokens := ho.CapFor(window)
 	// A larger handoff carries more of the newest runs in full.
 	keep := DigestKeepRecent * capTokens / ho.DefaultCapTokens
-	// A run still waiting is not part of what happened yet.
-	past := min(run.Ordinal, b.lowestQueued()) - 1
 	// The older runs go over as a digest and the newer ones in full
 	// (digest.go): the chat's own, extended when it lags, or for a delta one
 	// of the runs that agent missed.
@@ -492,7 +496,7 @@ func (b *batch) addHandoff(run *agent.Run, um agent.UserMessage) error {
 	res := ho.Build(ho.Input{
 		ThreadID: b.a.id, From: fromNames, To: agentLabel(b.t.Agent, b.t.Model), Items: items,
 		RunOrdinal: ordinal, RunAgent: label, WindowTokens: window, CapTokens: capTokens, MessageBytes: msgBytes,
-		ReservedBytes: len(digest) + len(b.seed),
+		ReservedBytes: len(state) + len(digest) + len(b.seed),
 	})
 	if upTo := past - DigestKeepRecent; strategy == agent.HandoffFull && (len(res.Omitted) > 0 || res.OmittedMore > 0) && upTo > b.t.DigestTo {
 		// What is not digested yet would not fit: digest more, and build
@@ -504,6 +508,10 @@ func (b *batch) addHandoff(run *agent.Run, um agent.UserMessage) error {
 	}
 	if digest != "" {
 		res.Text = fmt.Sprintf("Earlier in this chat, runs %d to %d, as Papaya's digest (what was asked and finally answered; quoted):\n%s\n", knew+1, digestTo, digest) + res.Text
+		res.Bytes = len(res.Text)
+	}
+	if state != "" {
+		res.Text = state + "\n" + res.Text
 		res.Bytes = len(res.Text)
 	}
 	h := agent.Handoff{

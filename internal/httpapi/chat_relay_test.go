@@ -50,19 +50,22 @@ func TestRelayApproval(t *testing.T) {
 		}
 	}
 
+	// Another chat, whose turn is the person's alone (builder may still hold
+	// the turn the relayed words opened: they say HOLD).
+	helper := f.createThread(rootPhone, "", map[string]string{"machine": "box", "name": "helper", "cwd": "/work/helper"})
 	// An agent's message joins the Conductor's turn: the person's authority
 	// is gone, and so is any go to relay.
-	ack = w.do(map[string]any{"type": agent.CmdMessageSend, "threadId": builder.ID, "text": "HOLD work"})
+	ack = w.do(map[string]any{"type": agent.CmdMessageSend, "threadId": helper.ID, "text": "HOLD work"})
 	require.Truef(t, ack.OK, "%s", ack.raw)
-	b, _ := f.mem.GetThread(context.Background(), builder.ID)
+	b, _ := f.mem.GetThread(context.Background(), helper.ID)
 	text, isErr = f.mcp(b, "send_message", map[string]any{"to": "Conductor", "text": "news from builder"})
 	require.False(t, isErr, text)
 	text, isErr = f.mcp(cond(), "relay_approval", map[string]any{"to": "builder", "text": "deploy again"})
 	require.True(t, isErr, "relayed from a turn an agent joined: %s", text)
 
 	// Any agent relays its person's go from a turn they started (Alex,
-	// 2026-12-16): builder's turn is the person's own.
-	b, _ = f.mem.GetThread(context.Background(), builder.ID)
+	// 2026-12-16): helper's turn is the person's own.
+	b, _ = f.mem.GetThread(context.Background(), helper.ID)
 	text, isErr = f.mcp(b, "relay_approval", map[string]any{"to": "Conductor", "text": "Alex says go"})
 	require.False(t, isErr, text)
 	require.True(t, f.hubWrote(condID, `Papaya verified quote, relayed by the agent `), "the verified header from an agent")

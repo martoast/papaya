@@ -57,6 +57,10 @@ type ClientCommand struct {
 	Type     string `json:"type"`
 	ClientID string `json:"clientId,omitempty"`
 
+	// Notes replaces Thread.Notes: set by the hub for the chat's own agent
+	// (chat_state), never read from a browser's or another hub's command.
+	Notes *string `json:"-"`
+
 	ThreadID string `json:"threadId,omitempty"`
 	AfterSeq *int64 `json:"afterSeq,omitempty"` // subscribe: resume cursor
 
@@ -266,7 +270,7 @@ func (c ClientCommand) Validate() error {
 		if err := needThread(); err != nil {
 			return err
 		}
-		if c.Model == nil && c.Effort == nil && c.PermMode == nil && c.Title == nil && c.Name == nil && c.Pinned == nil && c.ProjectID == nil && c.ProjectLead == nil &&
+		if c.Model == nil && c.Effort == nil && c.PermMode == nil && c.Title == nil && c.Name == nil && c.Pinned == nil && c.ProjectID == nil && c.ProjectLead == nil && c.Notes == nil &&
 			c.Agent == nil && c.Account == nil && c.Goal == nil {
 			return invalid("thread.set changes nothing")
 		}

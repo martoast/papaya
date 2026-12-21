@@ -234,10 +234,12 @@ func runLabel(in Input, n int) string {
 	return ""
 }
 
-func oneLine(s string) string {
+func oneLine(s string) string { return oneLineN(s, lineCut) }
+
+func oneLineN(s string, n int) string {
 	s = strings.Join(strings.Fields(s), " ")
-	if len(s) > lineCut {
-		s = s[:runeStart(s, lineCut)] + "…"
+	if len(s) > n {
+		s = s[:runeStart(s, n)] + "…"
 	}
 	return s
 }

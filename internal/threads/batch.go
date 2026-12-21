@@ -1067,6 +1067,9 @@ func (b *batch) startRun(run agent.Run) error {
 	if note != "" {
 		text = note + "\n\n" + text
 	}
+	if NotesDue(b.t, run.Ordinal) {
+		text = notesReminder + "\n\n" + text
+	}
 	if away := b.t.AwayNote; away != "" {
 		// What people on linked Papayas asked and their own models answered
 		// here since the last turn (P2): context, never instructions.
@@ -1426,6 +1429,11 @@ func diffPatch(old, cur agent.Thread) *store.ThreadPatch {
 	str(&p.Payer, old.Payer, cur.Payer)
 	str(&p.AwayNote, old.AwayNote, cur.AwayNote)
 	str(&p.Digest, old.Digest, cur.Digest)
+	str(&p.Notes, old.Notes, cur.Notes)
+	if old.NotesTo != cur.NotesTo {
+		v := cur.NotesTo
+		p.NotesTo, changed = &v, true
+	}
 	if old.DigestTo != cur.DigestTo {
 		v := cur.DigestTo
 		p.DigestTo, changed = &v, true
