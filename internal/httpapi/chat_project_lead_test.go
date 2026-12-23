@@ -84,6 +84,26 @@ func TestProjectLead(t *testing.T) {
 	text, isErr = f.mcp(lead, "add_to_project", map[string]any{"name": "theirs"})
 	require.True(t, isErr, "a chat of another project: %s", text)
 
+	// A chat a member starts is in the project too, and leads nothing; one
+	// started from outside any project is in none.
+	started := func(by agent.Thread, name string) agent.Thread {
+		by, _ = f.mem.GetThread(ctx, by.ID)
+		text, isErr := f.mcp(by, "start_chat", map[string]any{"machine": "box", "task": "look at this", "name": name})
+		require.False(t, isErr, text)
+		ts, _ := f.mem.ListThreads(ctx, store.ThreadFilter{Owners: []string{root}, IncludeSettled: true})
+		for _, th := range ts {
+			if th.Name == name {
+				return th
+			}
+		}
+		t.Fatalf("no chat %q", name)
+		return agent.Thread{}
+	}
+	helper := started(worker, "helper")
+	require.Equal(t, p.ID, helper.ProjectID)
+	require.False(t, helper.ProjectLead)
+	require.Empty(t, started(loose, "elsewhere").ProjectID)
+
 	// An ordinary chat has none of the lead's tools.
 	w, _ := f.mem.GetThread(ctx, worker.ID)
 	_, isErr = f.mcp(w, "set_project_brief", map[string]any{"brief": "x"})

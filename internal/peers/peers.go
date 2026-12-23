@@ -424,7 +424,7 @@ func reply(id json.RawMessage, result any, e *rpcErr) json.RawMessage {
 const instructions = "Papaya's own tools. Other coding agents run in Papaya chats and terminal tabs on Alex's machines. " +
 	"list_agents shows them; send_message reaches one by name (a chat starts or queues a turn, a tab gets the text typed in); " +
 	"wait_for_agent blocks until that agent's turn ends and returns its answer (a turn ending is not the task being done: read the answer); read_agent shows its recent output; " +
-	"start_chat opens a new chat with a task on a machine (delegation); interrupt_agent stops a chat's turn. " +
+	"start_chat opens a new chat with a task on a machine (delegation), in your own project when you are in one; interrupt_agent stops a chat's turn. " +
 	"chat_history reads your own chat's whole conversation (an outline, one message with everything done in it, one item in full, or a search): when you took this chat over from another model, or an earlier detail (an exact error, a command's output, a file's diff) is not in front of you, read it there instead of guessing or asking the person. " +
 	"chat_state holds what any model needs to take this chat over: keep its notes current with it when something is decided, a rule is set or work is left open (short, plain, the whole notes each time). " +
 	"share_file (or the papaya-share command) shows the person a screenshot or video you made, in this chat, as proof of your work, and hands them any file they asked for (a PDF, a spreadsheet: they get a download in the chat). " +

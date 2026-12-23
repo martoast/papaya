@@ -929,9 +929,12 @@ func (b peerBackend) Start(ctx context.Context, me agent.Thread, req peers.Start
 	if kind == "" {
 		kind = agent.KindClaude
 	}
+	// A chat started from a project's chat, its lead's or a member's, is in
+	// that project (Alex, 2026-12-23: a member's helpers all landed outside
+	// it). The Conductor is in none.
 	body, _ := json.Marshal(createThreadRequest{
 		Machine: req.Machine, Cwd: req.Folder, Agent: kind, Name: req.Name, Model: req.Model,
-		Effort: req.Effort, PermMode: mode, Account: req.Account, ProjectID: leadOf(me),
+		Effort: req.Effort, PermMode: mode, Account: req.Account, ProjectID: me.ProjectID,
 	})
 	r := httptest.NewRequest(http.MethodPost, "/api/threads", bytes.NewReader(body)).WithContext(peerRequestContext(ctx, me, sc))
 	r.Header.Set("Content-Type", "application/json")
