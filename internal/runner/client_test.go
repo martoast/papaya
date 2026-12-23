@@ -63,6 +63,10 @@ type faultSSHServer struct {
 	mu           sync.Mutex
 	conns        []net.Conn
 	stopOnce     sync.Once
+	// maxSessions, when set, refuses further sessions on a connection as
+	// sshd does past its MaxSessions; onRefused is told.
+	maxSessions int
+	onRefused   func()
 }
 
 func newFaultSSHServer(t *testing.T, handler func(user, cmd string, ch ssh.Channel, req *ssh.Request)) *faultSSHServer {
@@ -109,6 +113,7 @@ func (s *faultSSHServer) serveConn(nc net.Conn, cfg *ssh.ServerConfig) {
 	}
 	defer sc.Close()
 	go ssh.DiscardRequests(reqs)
+	var open atomic.Int32
 	for newCh := range chans {
 		if newCh.ChannelType() != "session" {
 			_ = newCh.Reject(ssh.UnknownChannelType, "only session")
@@ -117,11 +122,18 @@ func (s *faultSSHServer) serveConn(nc net.Conn, cfg *ssh.ServerConfig) {
 		if s.onNewSession != nil && s.onNewSession(newCh) {
 			continue
 		}
+		if s.maxSessions > 0 && int(open.Load()) >= s.maxSessions {
+			s.onRefused()
+			_ = newCh.Reject(ssh.ConnectionFailed, "open failed")
+			continue
+		}
 		ch, chReqs, err := newCh.Accept()
 		if err != nil {
 			continue
 		}
+		open.Add(1)
 		go func(ch ssh.Channel, chReqs <-chan *ssh.Request, user string) {
+			defer open.Add(-1)
 			for req := range chReqs {
 				if req.Type == "exec" {
 					var payload struct{ Command string }

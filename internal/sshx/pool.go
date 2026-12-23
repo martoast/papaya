@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"slices"
 	"sync"
 	"time"
 
@@ -16,6 +17,14 @@ var errPoolClosed = errors.New("connection pool closed during dial")
 
 const (
 	keepaliveInterval = 20 * time.Second
+
+	// maxPerConn is how many users share one connection before another is
+	// dialed to the same host. A user is a chat's attach, a tab or a short
+	// command, each a session on it, and sshd takes 10 sessions a connection
+	// by default (MaxSessions) and refuses the next with "open failed": nine
+	// chats working on one Mac left no room to start another (2026-12-22).
+	// Three are left over for a user that briefly opens more than one.
+	maxPerConn = 7
 
 	// keepaliveTimeout bounds how long a keepalive may wait for its reply.
 	//
@@ -71,12 +80,13 @@ type deathListener struct {
 //
 // SSH multiplexes channels natively, so ten tabs across two hosts should cost
 // two TCP dials and two handshakes, not ten of each. Opening a connection per
-// tab is the mistake this type exists to prevent.
+// tab is the mistake this type exists to prevent. A host with more than
+// maxPerConn users at once gets one more connection for each maxPerConn.
 type Pool struct {
 	mu      sync.Mutex
 	dialer  Dialer
 	cfg     Config
-	clients map[clientKey]*pooledClient
+	clients map[clientKey][]*pooledClient
 
 	// OnDeath is invoked when a pooled connection dies underneath its users, so
 	// the hub can mark every dependent session closed. A tab must never show a
@@ -134,11 +144,12 @@ func NewPool(d Dialer, cfg Config) *Pool {
 	return &Pool{
 		dialer:  d,
 		cfg:     cfg,
-		clients: make(map[clientKey]*pooledClient),
+		clients: make(map[clientKey][]*pooledClient),
 	}
 }
 
-// Acquire returns a client for (host, user), dialing only if none is pooled.
+// Acquire returns a client for (host, user), dialing only if none is pooled
+// or every pooled one has its share of users (maxPerConn).
 // The caller must pair every successful Acquire with exactly one Release; a
 // failed Acquire needs none.
 //
@@ -177,14 +188,17 @@ func (p *Pool) acquire(ctx context.Context, k clientKey, verify ConnVerifier) (*
 	host, user := k.Host, k.User
 
 	p.mu.Lock()
-	if pc, ok := p.clients[k]; ok {
-		pc.refs++
-		p.mu.Unlock()
-		return p.await(ctx, k, pc)
+	for _, pc := range p.clients[k] {
+		if pc.refs < maxPerConn {
+			pc.refs++
+			p.mu.Unlock()
+			return p.await(ctx, k, pc)
+		}
 	}
 
 	pc := &pooledClient{refs: 1, keepStop: make(chan struct{}), ready: make(chan struct{})}
-	p.clients[k] = pc
+	p.clients[k] = append(p.clients[k], pc)
+	nth := len(p.clients[k])
 	p.mu.Unlock()
 
 	c, err := DialVerified(ctx, p.dialer, host, user, p.cfg, verify)
@@ -194,18 +208,21 @@ func (p *Pool) acquire(ctx context.Context, k clientKey, verify ConnVerifier) (*
 		pc.err = err
 		// Withdraw only our own entry: a later dial for the same key may
 		// already have replaced it.
-		if cur, ok := p.clients[k]; ok && cur == pc {
-			delete(p.clients, k)
-		}
+		p.unmap(k, pc)
+		full := p.shareFull(ctx, k, err)
 		p.mu.Unlock()
 		close(pc.ready)
+		if full != nil {
+			log.Printf("pool: another connection to %s@%s failed (%v); sharing a full one", user, host, err)
+			return full.client, p.releaser(k, full), nil
+		}
 		return nil, nil, err
 	}
 
 	// CloseAll may have run while this dial was in flight. Handing back a
 	// connection the pool no longer tracks would leak it, along with the two
 	// goroutines below.
-	if cur, ok := p.clients[k]; !ok || cur != pc {
+	if !slices.Contains(p.clients[k], pc) {
 		p.mu.Unlock()
 		pc.err = errPoolClosed
 		close(pc.ready)
@@ -220,8 +237,49 @@ func (p *Pool) acquire(ctx context.Context, k clientKey, verify ConnVerifier) (*
 	go p.keepalive(pc)
 	go p.watch(k, pc)
 
-	log.Printf("pool: dialed %s@%s", user, host)
+	if nth > 1 {
+		log.Printf("pool: dialed %s@%s (connection %d: the others have %d users each)", user, host, nth, maxPerConn)
+	} else {
+		log.Printf("pool: dialed %s@%s", user, host)
+	}
 	return c, p.releaser(k, pc), nil
+}
+
+// shareFull takes a reference on the least used live connection of k when a
+// further one could not be dialed (err): the host answers on it, so it is
+// shared past maxPerConn, as every connection was before there was a limit.
+// nil when there is none, or when what answered the dial is not the machine
+// it must be. The caller holds p.mu.
+func (p *Pool) shareFull(ctx context.Context, k clientKey, err error) *pooledClient {
+	var refused *EndpointRefusedError
+	if errors.As(err, &refused) || ctx.Err() != nil {
+		return nil
+	}
+	var full *pooledClient
+	for _, o := range p.clients[k] {
+		if o.client != nil && (full == nil || o.refs < full.refs) {
+			full = o
+		}
+	}
+	if full != nil {
+		full.refs++
+	}
+	return full
+}
+
+// unmap takes pc out of the connections of k and reports whether it was
+// there. The caller holds p.mu.
+func (p *Pool) unmap(k clientKey, pc *pooledClient) bool {
+	i := slices.Index(p.clients[k], pc)
+	if i < 0 {
+		return false
+	}
+	if rest := slices.Delete(slices.Clone(p.clients[k]), i, i+1); len(rest) > 0 {
+		p.clients[k] = rest
+	} else {
+		delete(p.clients, k)
+	}
+	return true
 }
 
 // await waits for an in-flight dial on an entry this caller already holds a
@@ -242,6 +300,12 @@ func (p *Pool) await(ctx context.Context, k clientKey, pc *pooledClient) (*ssh.C
 
 	if pc.err != nil {
 		p.drop(pc)
+		p.mu.Lock()
+		full := p.shareFull(ctx, k, pc.err)
+		p.mu.Unlock()
+		if full != nil {
+			return full.client, p.releaser(k, full), nil
+		}
 		return nil, nil, pc.err
 	}
 	return pc.client, p.releaser(k, pc), nil
@@ -290,12 +354,9 @@ func (p *Pool) release(k clientKey, pc *pooledClient) {
 	// An entry already unmapped — by watch() after the connection died, or by
 	// CloseAll — is somebody else's business now. Deleting by key here is what
 	// would remove a replacement that has since taken this key.
-	cur, ok := p.clients[k]
-	if !ok || cur != pc {
+	if !p.unmap(k, pc) {
 		return
 	}
-
-	delete(p.clients, k)
 	close(pc.keepStop)
 	closeClient(pc)
 	log.Printf("pool: closed %s@%s (no remaining sessions)", k.User, k.Host)
@@ -351,8 +412,7 @@ func (p *Pool) watch(k clientKey, pc *pooledClient) {
 	p.mu.Lock()
 	// Only evict if this exact client is still the pooled one; a newer dial for
 	// the same key must not be torn down by an older connection's death.
-	if cur, ok := p.clients[k]; ok && cur == pc {
-		delete(p.clients, k)
+	if p.unmap(k, pc) {
 		select {
 		case <-pc.keepStop:
 		default:
@@ -381,25 +441,31 @@ func (p *Pool) watch(k clientKey, pc *pooledClient) {
 func (p *Pool) Len() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return len(p.clients)
+	n := 0
+	for _, pcs := range p.clients {
+		n += len(pcs)
+	}
+	return n
 }
 
-// Refs reports the reference count for a connection, or 0 if not pooled.
+// Refs reports the references held on (host, user)'s connections, 0 if none
+// is pooled.
 func (p *Pool) Refs(host, user string) int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if pc, ok := p.clients[clientKey{Host: host, User: user}]; ok {
-		return pc.refs
+	n := 0
+	for _, pc := range p.clients[clientKey{Host: host, User: user}] {
+		n += pc.refs
 	}
-	return 0
+	return n
 }
 
 // CloseAll tears down every pooled connection.
 func (p *Pool) CloseAll() {
 	p.mu.Lock()
 	clients := make([]*pooledClient, 0, len(p.clients))
-	for k, pc := range p.clients {
-		clients = append(clients, pc)
+	for k, pcs := range p.clients {
+		clients = append(clients, pcs...)
 		delete(p.clients, k)
 	}
 	p.mu.Unlock()

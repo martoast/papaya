@@ -446,9 +446,9 @@ func TestRealPoolMultiplexing(t *testing.T) {
 		wss = append(wss, ws)
 	}
 
-	require.Equal(t, int32(1), st.Dialer.Dials.Load(),
-		"10 tabs on one host must open exactly one connection")
-	require.Equal(t, 1, st.Pool.Len())
+	require.Equal(t, int32(2), st.Dialer.Dials.Load(),
+		"10 tabs on one host share two connections (sshd takes 10 sessions on each)")
+	require.Equal(t, 2, st.Pool.Len())
 
 	// Every tab must work independently on that shared connection.
 	for i, ws := range wss {

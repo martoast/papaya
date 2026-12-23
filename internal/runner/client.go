@@ -56,6 +56,9 @@ var (
 	// MaxPendingOpens stalled session-open attempts in flight, preventing
 	// unbounded goroutine and channel-open buildup.
 	ErrTransportStalled = errors.New("runner: ssh transport stalled (max pending session opens reached)")
+	// ErrSessionRefused is returned when the machine's SSH server takes no
+	// further session on the connection.
+	ErrSessionRefused = errors.New("the machine's SSH server refused another session (it may have too many open on one connection: MaxSessions); try again in a moment")
 )
 
 var safeThreadIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
@@ -352,6 +355,10 @@ func (c *SSHClient) openExecBounded(ctx context.Context, client *ssh.Client, cmd
 	select {
 	case r := <-sessCh:
 		if r.err != nil {
+			var refused *ssh.OpenChannelError
+			if errors.As(r.err, &refused) {
+				return nil, fmt.Errorf("%w: %w", ErrSessionRefused, r.err)
+			}
 			return nil, r.err
 		}
 		sess = r.sess
@@ -746,6 +753,10 @@ func (c *SSHClient) ProbeReadyOn(ctx context.Context, sshClient *ssh.Client, age
 		why := strings.TrimSpace(string(stderr))
 		if why == "" && err != nil {
 			why = err.Error()
+			// Only the check itself, once it ran, blames the folder.
+			if exit := (*ssh.ExitError)(nil); !errors.As(err, &exit) {
+				return true, fmt.Errorf("papaya-runner could not be checked there: %w", err)
+			}
 		}
 		return true, fmt.Errorf("papaya-runner cannot be installed there (%s); make that folder private to the account (owned by it, not writable by group or others)", why)
 	}

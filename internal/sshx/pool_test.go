@@ -36,14 +36,93 @@ func TestPoolReusesOneConnection(t *testing.T) {
 	p, d := newTestPool(t, map[string]string{"devbox-1": srv.Addr}, srv.KnownHostsFile(t, "devbox-1"))
 
 	ctx := testCtx(t)
-	for i := 0; i < 10; i++ {
+	for i := 0; i < 7; i++ {
 		_, _, err := p.Acquire(ctx, "devbox-1", "tester")
 		require.NoError(t, err)
 	}
 
-	require.Equal(t, int32(1), d.Dials.Load(), "10 tabs on one host must dial once")
+	require.Equal(t, int32(1), d.Dials.Load(), "7 tabs on one host must dial once")
 	require.Equal(t, 1, p.Len())
-	require.Equal(t, 10, p.Refs("devbox-1", "tester"))
+	require.Equal(t, 7, p.Refs("devbox-1", "tester"))
+}
+
+// sshd refuses an 11th session on a connection (MaxSessions): past seven
+// users a second connection is dialed, a place freed on the first is used
+// again before a third, and each closes with its own last user.
+func TestPoolDialsAnotherWhenFull(t *testing.T) {
+	srv := harness.NewSSHServer(t, harness.AuthNone)
+	p, d := newTestPool(t, map[string]string{"devbox-1": srv.Addr}, srv.KnownHostsFile(t, "devbox-1"))
+	ctx := testCtx(t)
+	users := map[*ssh.Client][]func(){}
+	var first *ssh.Client
+	for i := 0; i < 20; i++ {
+		c, release, err := p.Acquire(ctx, "devbox-1", "tester")
+		require.NoError(t, err)
+		if first == nil {
+			first = c
+		}
+		users[c] = append(users[c], release)
+	}
+	require.Equal(t, int32(3), d.Dials.Load())
+	require.Equal(t, 3, p.Len())
+	require.Equal(t, 20, p.Refs("devbox-1", "tester"))
+	for _, rs := range users {
+		require.LessOrEqual(t, len(rs), 7)
+	}
+	users[first][0]()
+	c, release, err := p.Acquire(ctx, "devbox-1", "tester")
+	require.NoError(t, err)
+	require.Same(t, first, c, "a freed place is used again")
+	users[first][0] = release
+	for _, release := range users[first] {
+		release()
+	}
+	require.Equal(t, 2, p.Len(), "the first closed with its last user; the others stay")
+	require.Equal(t, 13, p.Refs("devbox-1", "tester"))
+	for c, rs := range users {
+		if c != first {
+			_, _, err := c.SendRequest("keepalive@openssh.com", true, nil)
+			require.NoError(t, err, "a connection still in use was closed")
+			for _, release := range rs {
+				release()
+			}
+		}
+	}
+	require.Equal(t, 0, p.Len())
+}
+
+// A host that takes no second connection goes on sharing the first.
+func TestPoolSharesAFullOneWhenNoOtherIsTaken(t *testing.T) {
+	srv := harness.NewSSHServer(t, harness.AuthNone)
+	kh := srv.KnownHostsFile(t, "devbox-1")
+	d := &onceDialer{Dialer: harness.NewCountingDialer(map[string]string{"devbox-1": srv.Addr})}
+	p := sshx.NewPool(d, sshx.Config{UseTailscaleSSH: true, KnownHostsPath: kh})
+	t.Cleanup(p.CloseAll)
+	ctx := testCtx(t)
+	var first *ssh.Client
+	for i := 0; i < 9; i++ {
+		c, _, err := p.Acquire(ctx, "devbox-1", "tester")
+		require.NoError(t, err)
+		if first == nil {
+			first = c
+		}
+		require.Same(t, first, c)
+	}
+	require.Equal(t, 1, p.Len())
+	require.Equal(t, 9, p.Refs("devbox-1", "tester"))
+}
+
+// onceDialer dials once; every later dial fails.
+type onceDialer struct {
+	sshx.Dialer
+	n atomic.Int32
+}
+
+func (o *onceDialer) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	if o.n.Add(1) > 1 {
+		return nil, errors.New("connection refused")
+	}
+	return o.Dialer.DialContext(ctx, network, addr)
 }
 
 // TestTenTabsTwoHostsTwoDials is §6.1: the connection math from the spec.
@@ -109,15 +188,14 @@ func TestPoolReleaseClosesLastReference(t *testing.T) {
 
 // TestPoolConcurrentAcquireRelease hammers the refcount from many goroutines.
 //
-// A baseline reference is held for the duration so the expected dial count is
-// deterministic: without it, a moment where every worker happens to be between
-// Release and Acquire would legitimately close and redial the connection.
+// A baseline reference is held for the duration: its connection must be the
+// same, and open, to the end, whatever further ones come and go beside it.
 func TestPoolConcurrentAcquireRelease(t *testing.T) {
 	srv := harness.NewSSHServer(t, harness.AuthNone)
 	p, d := newTestPool(t, map[string]string{"devbox-1": srv.Addr}, srv.KnownHostsFile(t, "devbox-1"))
 
 	ctx := testCtx(t)
-	_, releaseBaseline, err := p.Acquire(ctx, "devbox-1", "tester") // baseline reference
+	baseline, releaseBaseline, err := p.Acquire(ctx, "devbox-1", "tester")
 	require.NoError(t, err)
 
 	var wg sync.WaitGroup
@@ -141,8 +219,11 @@ func TestPoolConcurrentAcquireRelease(t *testing.T) {
 	}
 	wg.Wait()
 
-	require.Equal(t, int32(1), d.Dials.Load(), "the connection must never have been redialed")
+	require.Greater(t, d.Dials.Load(), int32(1), "51 users do not fit one connection")
 	require.Equal(t, 1, p.Refs("devbox-1", "tester"), "only the baseline reference should remain")
+	require.Equal(t, 1, p.Len(), "and only its connection")
+	_, _, err = baseline.SendRequest("keepalive@openssh.com", true, nil)
+	require.NoError(t, err, "the connection in use all along was closed")
 
 	releaseBaseline()
 	require.Equal(t, 0, p.Len(), "pool must be empty once every reference is dropped")
@@ -427,7 +508,7 @@ func TestPoolConcurrentAcquireDialsOnce(t *testing.T) {
 	}()
 	<-dialing
 
-	const waiters = 8
+	const waiters = 6 // with the first, one connection's share
 	var wg sync.WaitGroup
 	errs := make(chan error, waiters)
 	for i := 0; i < waiters; i++ {
@@ -448,7 +529,7 @@ func TestPoolConcurrentAcquireDialsOnce(t *testing.T) {
 	}
 
 	require.Equal(t, int32(1), d.Dials.Load(),
-		"nine callers racing on a cold pool must still produce one connection")
+		"seven callers racing on a cold pool must still produce one connection")
 	require.Equal(t, 1, p.Len())
 	require.Equal(t, waiters+1, p.Refs("devbox-1", "tester"),
 		"every successful Acquire must hold exactly one reference")
