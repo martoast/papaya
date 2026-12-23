@@ -14,6 +14,7 @@ import { RequestCard } from '../requests/RequestCard.jsx'
 import { interruptText, senderName } from '../rowText.js'
 import { useThreadValue } from './Timeline.jsx'
 import { agentName, agentWord } from './agentWords.js'
+import { VideoClip } from './VideoClip.jsx'
 
 const str = (v) => (typeof v === 'string' ? v : '')
 const num = (v) => (Number.isFinite(v) ? v : 0)
@@ -682,7 +683,7 @@ function MediaItem({ entry }) {
   return (
     <figure class="chat-media">
       {f.kind === 'video' ? (
-        <video class="chat-media-video" src={attachmentUrl(f, base)} controls playsinline preload="metadata" aria-label={caption || str(f.name) || 'Video'} />
+        <VideoClip src={attachmentUrl(f, base)} size={num(f.size)} label={caption || str(f.name) || 'Video'} />
       ) : f.kind === 'file' ? (
         // A document the agent fetched for the person (Alex, 2026-12-19: "get
         // me that PDF"): a card to open or save it; the hub serves it only as
