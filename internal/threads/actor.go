@@ -1320,6 +1320,63 @@ func (a *actor) handleConnResult(r connResult) {
 	a.pump()
 }
 
+// settleOrphan ends a run that nothing can end any more: the runner has no
+// process, its log is read to the end, and the run's message is not waiting
+// for a process either. Its process's exit was read as a line already dealt
+// with (a power cut lost the log's last lines, and the exit written since took
+// a number this hub had read; 2026-12-23), so no line will ever close it, and
+// the chat showed working, with no agent, for ever.
+func (a *actor) settleOrphan() {
+	if a.broken != nil || a.link == nil || !a.link.stopped || a.proc != "" || a.startAsked || a.thread.ActiveRunID == "" {
+		return
+	}
+	rows, err := a.store().PendingOutbox(a.ctx, a.id)
+	if err != nil {
+		a.fail(fmt.Errorf("read outbox: %w", err))
+		return
+	}
+	b := a.newBatch()
+	run := b.runs[b.t.ActiveRunID]
+	turn := msgOfItem(a.id, run.UserItemID)
+	if slices.ContainsFunc(rows, func(r store.OutboxEntry) bool { return r.ID == turn && r.Kind == kindTurn }) {
+		return // the next process gets it
+	}
+	status, why := agent.RunFailed, &agent.Failure{Class: agent.FailAgentExit, Message: msgOrphan}
+	forced := a.forced
+	if forced != nil && forced.runID == run.ID {
+		// It was being stopped: that is how it ended.
+		status, why = agent.RunInterrupted, nil
+		b.settleForced(forced)
+		b.t.LastError, b.t.LastErrorClass = "", ""
+	}
+	// What it asked has nobody left to hear the answer.
+	open, err := a.store().ListPendingRequests(a.ctx, a.id)
+	if err != nil {
+		a.fail(fmt.Errorf("read requests: %w", err))
+		return
+	}
+	for _, r := range open {
+		if err := b.cancelRequest(r.ID, b.now); err != nil {
+			a.fail(err)
+			return
+		}
+	}
+	b.t.RunnerProc = ""
+	if err := b.endRun(status, why, nil); err != nil {
+		a.fail(err)
+		return
+	}
+	if err := a.commit(b); err != nil {
+		a.fail(err)
+		return
+	}
+	if forced != nil {
+		a.forcedOver(forced)
+	}
+}
+
+const msgOrphan = "the agent ended while Papaya could not reach its machine; send a message to go on from there"
+
 // logReplaced stops the thread for good in this actor: the runner's log has
 // another identity than the one the stored progress refers to, so none of its
 // lines can be placed. The thread fails visibly and sends are refused.
@@ -1580,6 +1637,7 @@ func (a *actor) handleFrame(f frameMsg) {
 				a.setOffline(false)
 			}
 		}
+		a.settleOrphan()
 		a.setWarm()
 	case "err":
 		// An error no request claimed: it drops the connection only when it
