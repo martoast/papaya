@@ -700,7 +700,32 @@ type UserMessage struct {
 	// model is chosen per message); nil for the chat's own default. Checked
 	// when it was sent and again when it is switched to.
 	Driver *Driver `json:"driver,omitempty"`
+	// ReplyTo is the earlier message of the chat this one answers, as the
+	// hub read it when the message was sent (threads: reply.go).
+	ReplyTo *ReplyRef `json:"replyTo,omitempty"`
 }
+
+// ReplyRef is a message another one replies to (swiped, or picked from its
+// menu): which one, who said it, and what it said or showed.
+type ReplyRef struct {
+	ItemID string `json:"itemId"`
+	From   string `json:"from"`           // ReplyFrom*
+	Name   string `json:"name,omitempty"` // the agent or person, for ReplyFromOther
+	Text   string `json:"text,omitempty"` // at most MaxReplyQuote characters of it
+	// Cut: Text is not the whole message.
+	Cut  bool           `json:"cut,omitempty"`
+	File *AttachmentRef `json:"file,omitempty"` // the picture, video or file it is or carries first
+}
+
+// Who said the message a reply answers.
+const (
+	ReplyFromPerson = "person" // the chat's owner
+	ReplyFromAgent  = "agent"  // the chat's own agent
+	ReplyFromOther  = "other"  // another agent, or a person the chat is shared with
+)
+
+// MaxReplyQuote bounds the words kept of a message replied to, in characters.
+const MaxReplyQuote = 1500
 
 // Driver is what answers one turn of a chat: an agent kind, the account it
 // runs on, its model and effort, and whose quota it uses. A chat keeps a

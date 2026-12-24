@@ -512,6 +512,17 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 		}
 		b.driver = d
 	}
+	b.reply = nil
+	if cmd.ReplyTo != "" {
+		if sender.Kind != agent.OriginHuman {
+			return nack(cmd, CodeInvalid, "only a person replies to one message")
+		}
+		r, why := b.replyRef(cmd.ReplyTo)
+		if r == nil {
+			return nack(cmd, CodeInvalid, why)
+		}
+		b.reply = r
+	}
 	active := b.t.ActiveRunID
 	ack := agent.Ack{OK: true}
 	steer := cmd.Mode == agent.SendSteer
@@ -565,7 +576,7 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 		return nack(cmd, CodeInvalid, "attachments cannot be sent into a running turn yet; send the message without steering to queue it")
 	case active != "" && steer && !a.retiredRunning():
 		msgID := a.m.cfg.NewID("m")
-		payload, err := marshal(agent.UserMessage{Text: cmd.Text, Intent: agent.IntentSteer, Steer: agent.SteerPending, Sender: sender, SenderMode: sm})
+		payload, err := marshal(agent.UserMessage{Text: cmd.Text, Intent: agent.IntentSteer, Steer: agent.SteerPending, Sender: sender, SenderMode: sm, ReplyTo: b.reply})
 		if err != nil {
 			return nack(cmd, CodeInvalid, err.Error())
 		}
@@ -574,7 +585,8 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 			Status: agent.ItemPending, Payload: payload, StartedAt: b.now, UpdatedAt: b.now,
 		}
 		b.putItem(it)
-		text := cmd.Text
+		text := withReply(b.reply, cmd.Text)
+		b.reply = nil
 		if fromAgent {
 			// The agent reads who sent it, as for a turn of its own.
 			text = agentSenderNote(sender, a.thread.Owner, b.now) + "\n\n" + text

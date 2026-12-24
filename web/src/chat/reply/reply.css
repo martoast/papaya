@@ -1,0 +1,138 @@
+/* A quoted message (ReplyQuote.jsx), the swipe that starts a reply and the
+   menu of a message (ReplyGestures.jsx). */
+.chat .chat-reply {
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+  border-left: 3px solid var(--color-accent, #58a6ff);
+  border-radius: 8px;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  overflow: hidden;
+}
+.chat .chat-reply-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border: none;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.chat button.chat-reply-body {
+  cursor: pointer;
+}
+.chat .chat-reply-words {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.chat .chat-reply-who {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--color-accent, #58a6ff);
+}
+.chat .chat-reply-text {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: 13px;
+  opacity: 0.8;
+}
+.chat .chat-reply-text svg {
+  flex: none;
+}
+.chat .chat-reply-text > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat .chat-reply-thumb {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 6px;
+  object-fit: cover;
+  background: #000;
+}
+.chat .chat-reply-clear {
+  flex: none;
+  width: 36px;
+  border: none;
+  background: none;
+  color: inherit;
+  font-size: 20px;
+  opacity: 0.7;
+  cursor: pointer;
+}
+.chat .chat-composer-area > .chat-reply {
+  margin: 0 6px 6px;
+  border-radius: 12px;
+  /* Solid: the conversation (or a theme's scene) runs behind the composer. */
+  background: color-mix(in srgb, var(--color-text-hi, #f2f2f7) 9%, var(--color-surface-1, #121318));
+}
+.chat .chat-bubble > .chat-reply {
+  margin-bottom: 6px;
+}
+@media (pointer: coarse) {
+  .chat .chat-reply-clear {
+    width: 44px;
+  }
+}
+
+/* What the row holds moves under the finger and uncovers the arrow; the row
+   itself stays, since it clips what is outside it (content-visibility). */
+.chat .chat-row[data-swiping] {
+  position: relative;
+}
+.chat .chat-row[data-swiping] > * {
+  transform: translateX(var(--swipe, 0px));
+}
+.chat .chat-row[data-swiping='back'] > * {
+  transition: transform 160ms ease-out;
+}
+.chat .chat-row[data-swiping]::before {
+  content: '';
+  position: absolute;
+  left: 14px;
+  top: 50%;
+  width: 32px;
+  height: 32px;
+  margin-top: -16px;
+  border-radius: 50%;
+  background: color-mix(in srgb, currentColor 16%, transparent)
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 7 4 12l5 5M4 12h10a6 6 0 0 1 6 6'/%3E%3C/svg%3E")
+    center / 18px no-repeat;
+  opacity: var(--swiped, 0);
+  transform: scale(calc(0.6 + 0.4 * var(--swiped, 0)));
+}
+.chat .chat-row[data-swiping='armed']::before {
+  background-color: var(--color-accent, #58a6ff);
+}
+.chat .chat-row[data-flash] {
+  animation: chat-reply-flash 1.4s ease-out;
+  border-radius: 10px;
+}
+@keyframes chat-reply-flash {
+  0%,
+  40% {
+    background: color-mix(in srgb, var(--color-accent, #58a6ff) 22%, transparent);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat .chat-row[data-swiping='back'] > * {
+    transition: none;
+  }
+}
+.chat-msg-menu-link {
+  display: flex;
+  align-items: center;
+  text-decoration: none;
+  box-sizing: border-box;
+}

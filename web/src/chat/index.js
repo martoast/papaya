@@ -5,6 +5,7 @@
 // One store per socket: every view on the same socket shares it, and the
 // thread is subscribed while at least one view shows it.
 
+import { replies } from './reply/reply.js'
 import { h, render } from 'preact'
 import { ChatShell } from './ChatShell.jsx'
 import { createUnread } from './sidebar/unread.js'
@@ -85,6 +86,7 @@ function attach(socket) {
         drafts.restore(threadId, text, reason)
         if (back?.attachments?.length) attachmentQueue(socket).restore(threadId, back.attachments, back.stale)
       },
+      onReplyBack: (threadId, quote) => replies.restore(threadId, quote),
       onAccepted: (_threadId, entry) => attachmentQueue(socket).release(entry.attachments),
     })
     entry = {

@@ -73,14 +73,19 @@ function safeStorage() {
  * @param {{selectEntry: Function, selectTimeline: Function, subscribe: Function, selectThreadState: Function}} o.store
  * @param {(threadId: string, text: string, reason: string, back?: {attachments: object[], stale: string[]}) => void} o.onRefused
  *   puts the text back, with the message's attachments (stale: the ids the hub no longer takes)
+ * @param {(threadId: string, quote: object) => void} [o.onReplyBack]  a message that came back was a reply: to what (reply/reply.js)
  * @param {(threadId: string, entry: object) => void} [o.onAccepted]  the hub took the message (its attachments are claimed)
  * @param {Storage|null} [o.storage]
  * @param {() => string} [o.newClientId]
  * @param {() => number} [o.now]
  */
-export function createOutbox({ socket, store, onRefused, onAccepted = () => {}, storage = safeStorage(), newClientId = () => crypto.randomUUID(), now = () => Date.now() }) {
+export function createOutbox({ socket, store, onRefused, onAccepted = () => {}, onReplyBack = () => {}, storage = safeStorage(), newClientId = () => crypto.randomUUID(), now = () => Date.now() }) {
   // The text goes back; the attachments with it when the message had some.
-  const refuse = (threadId, text, reason, back) => (back ? onRefused(threadId, text, reason, back) : onRefused(threadId, text, reason))
+  const refuse = (entry, reason, back) => {
+    const { threadId, text, reply } = entry
+    if (reply) onReplyBack(threadId, reply)
+    return back ? onRefused(threadId, text, reason, back) : onRefused(threadId, text, reason)
+  }
   const byThread = new Map() // threadId -> Pending[]
   const listeners = new Map()
   const watching = new Map() // threadId -> unsubscribe from the store
@@ -90,7 +95,7 @@ export function createOutbox({ socket, store, onRefused, onAccepted = () => {}, 
     try {
       const keep = all()
         .filter((e) => UNSETTLED.has(e.status))
-        .map(({ clientId, threadId, text, at, status, answered, attachments }) => ({ clientId, threadId, text, at, uncertain: status === 'uncertain', answered: answered === true, ...(attachments?.length ? { attachments } : {}) }))
+        .map(({ clientId, threadId, text, at, status, answered, attachments, reply }) => ({ clientId, threadId, text, at, uncertain: status === 'uncertain', answered: answered === true, ...(attachments?.length ? { attachments } : {}), ...(reply ? { reply } : {}) }))
       if (keep.length) storage?.setItem(STORE_KEY, JSON.stringify(keep))
       else storage?.removeItem(STORE_KEY)
     } catch {
@@ -156,7 +161,7 @@ export function createOutbox({ socket, store, onRefused, onAccepted = () => {}, 
     // it was not applied. The words go back.
     remove(threadId, clientId)
     socket.forgetCommand?.(clientId)
-    refuse(threadId, entry.text, sendErrorText({ code: ack.code, ack }), giveBack(entry, ack))
+    refuse(entry, sendErrorText({ code: ack.code, ack }), giveBack(entry, ack))
   }
 
   // After a failed lookup: unknown again, asked again after a pause (and on
@@ -213,7 +218,7 @@ export function createOutbox({ socket, store, onRefused, onAccepted = () => {}, 
     const ids = (entry.attachments ?? []).map((r) => r.id).filter(Boolean)
     // A message answered by its own model (driver.js) is a turn of its own: queued, never steered.
     const driver = entry.driver ? { driver: entry.driver } : {}
-    socket.send({ type: 'message.send', clientId, threadId, text: entry.text, mode: entry.driver ? 'queue' : 'auto', ...(ids.length ? { attachments: ids } : {}), ...driver }).then(
+    socket.send({ type: 'message.send', clientId, threadId, text: entry.text, mode: entry.driver ? 'queue' : 'auto', ...(ids.length ? { attachments: ids } : {}), ...(entry.reply ? { replyTo: entry.reply.itemId } : {}), ...driver }).then(
       (ack) => settleWith(entry, ack),
       (err) => {
         if (!find(clientId)) return
@@ -224,7 +229,7 @@ export function createOutbox({ socket, store, onRefused, onAccepted = () => {}, 
         }
         remove(threadId, clientId)
         socket.forgetCommand?.(clientId)
-        refuse(threadId, entry.text, sendErrorText(err), giveBack(entry, { ...err?.ack, code: err?.ack?.code ?? err?.code }))
+        refuse(entry, sendErrorText(err), giveBack(entry, { ...err?.ack, code: err?.ack?.code ?? err?.code }))
       },
     )
   }
@@ -235,7 +240,7 @@ export function createOutbox({ socket, store, onRefused, onAccepted = () => {}, 
     for (const e of Array.isArray(saved) ? saved : []) {
       if (!e || typeof e.clientId !== 'string' || typeof e.threadId !== 'string') continue
       const attachments = Array.isArray(e.attachments) ? e.attachments.filter((r) => r && typeof r.id === 'string') : []
-      const entry = { clientId: e.clientId, threadId: e.threadId, text: String(e.text ?? ''), attachments, at: e.at ?? 0, status: e.uncertain ? 'uncertain' : 'unknown', answered: e.answered === true, itemId: null }
+      const entry = { clientId: e.clientId, threadId: e.threadId, text: String(e.text ?? ''), attachments, at: e.at ?? 0, status: e.uncertain ? 'uncertain' : 'unknown', answered: e.answered === true, itemId: null, ...(e.reply && typeof e.reply.itemId === 'string' ? { reply: e.reply } : {}) }
       byThread.set(e.threadId, [...list(e.threadId), entry])
     }
   } catch {
@@ -245,10 +250,10 @@ export function createOutbox({ socket, store, onRefused, onAccepted = () => {}, 
 
   return {
     /** Sends a message; returns its entry (null for a closed thread). */
-    send(threadId, text, attachments = [], driver = null) {
+    send(threadId, text, attachments = [], driver = null, reply = null) {
       if (store.selectThreadState(threadId)?.closed) return null
       const before = new Set(store.selectTimeline(threadId).filter((x) => x.type === 'user_message').map((x) => x.id))
-      const entry = { clientId: newClientId(), threadId, text, attachments, status: 'sending', itemId: null, at: now(), before, ...(driver ? { driver } : {}) }
+      const entry = { clientId: newClientId(), threadId, text, attachments, status: 'sending', itemId: null, at: now(), before, ...(driver ? { driver } : {}), ...(reply ? { reply } : {}) }
       replace(threadId, [...list(threadId), entry])
       dispatch(entry)
       return entry
@@ -262,7 +267,7 @@ export function createOutbox({ socket, store, onRefused, onAccepted = () => {}, 
       const entry = list(threadId).find((e) => e.clientId === clientId && (e.status === 'unknown' || e.status === 'uncertain' || e.status === 'checking'))
       if (!entry) return
       // A copy: the images too, marked to upload again (the attempt may have claimed them).
-      refuse(threadId, entry.text, '', giveBack(entry, { code: 'conflict' }))
+      refuse(entry, '', giveBack(entry, { code: 'conflict' }))
       update(threadId, clientId, { copied: true })
     },
 
@@ -276,7 +281,7 @@ export function createOutbox({ socket, store, onRefused, onAccepted = () => {}, 
       if (!entry || !socket.can?.('commandStatus')) return null
       socket.forgetCommand?.(clientId)
       remove(threadId, clientId)
-      return this.send(threadId, entry.text, entry.attachments ?? [], entry.driver ?? null)
+      return this.send(threadId, entry.text, entry.attachments ?? [], entry.driver ?? null, entry.reply ?? null)
     },
 
     edit(threadId, clientId) {
@@ -284,7 +289,7 @@ export function createOutbox({ socket, store, onRefused, onAccepted = () => {}, 
       if (!entry || !socket.can?.('commandStatus')) return
       socket.forgetCommand?.(clientId)
       remove(threadId, clientId)
-      refuse(threadId, entry.text, '', giveBack(entry, null))
+      refuse(entry, '', giveBack(entry, null))
     },
 
     /** The thread was closed (forbidden, not found): its attempts go, for good. */

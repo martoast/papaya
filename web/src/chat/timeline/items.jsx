@@ -15,6 +15,7 @@ import { interruptText, senderName } from '../rowText.js'
 import { useThreadValue } from './Timeline.jsx'
 import { agentName, agentWord } from './agentWords.js'
 import { VideoClip } from './VideoClip.jsx'
+import { ReplyQuote } from '../reply/ReplyQuote.jsx'
 
 const str = (v) => (typeof v === 'string' ? v : '')
 const num = (v) => (Number.isFinite(v) ? v : 0)
@@ -45,7 +46,7 @@ const FOLD_AT_REM = 22 // folds only when it at least doubles what is shown (14.
 // their own route, served whether or not attachments are on.
 // base: a shared chat's media path on the receiver's hub (shared/), under
 // which every file of the owner's chat is fetched.
-const attachmentUrl = (a, base = '') =>
+export const attachmentUrl = (a, base = '') =>
   base ? `${base}/${encodeURIComponent(str(a?.id))}` : str(a?.id).startsWith('med') ? `/api/media/${encodeURIComponent(str(a?.id))}` : `/api/attachments/${encodeURIComponent(str(a?.id))}`
 const useMediaBase = () => str(useContext(TimelineCtx)?.mediaBase)
 
@@ -192,6 +193,7 @@ function UserBubble({ entry }) {
   return (
     <div class="chat-user">
       <div class="chat-bubble" data-folded={long && !open ? 'true' : undefined}>
+        <SentReply quote={p.replyTo} />
         <div class="chat-bubble-body" ref={body}>
           <Markdown text={str(p.text)} breaks />
         </div>
@@ -229,6 +231,27 @@ function UserBubble({ entry }) {
       ) : null}
     </div>
   )
+}
+
+/** The picture (or a video's first one) beside a quoted message. */
+export function ReplyThumb({ file }) {
+  const base = useMediaBase()
+  const kind = /^(image|video)\//.exec(str(file?.mime))?.[1]
+  if (!kind || !str(file?.id)) return null
+  if (kind === 'video') return <video class="chat-reply-thumb" src={`${attachmentUrl(file, base)}#t=0.1`} muted playsinline preload="metadata" aria-hidden="true" tabIndex={-1} />
+  return <ReplyImage file={file} />
+}
+
+function ReplyImage({ file }) {
+  const { url } = useImageUrl(file)
+  return url ? <img class="chat-reply-thumb" src={url} alt="" /> : null
+}
+
+/** The message a sent one replies to: a tap goes to it when it is shown. */
+export function SentReply({ quote }) {
+  const ctx = useContext(TimelineCtx)
+  if (!quote?.itemId) return null
+  return <ReplyQuote quote={quote} agent={agentWord(ctx?.store?.selectThread?.(ctx.threadId)?.agent)} thumb={<ReplyThumb file={quote.file} />} onOpen={ctx?.goTo ? () => ctx.goTo(quote.itemId) : null} />
 }
 
 /** A message from another agent: one folded line that opens. */

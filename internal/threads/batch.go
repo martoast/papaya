@@ -81,6 +81,8 @@ type batch struct {
 	// driver is the checked driver of the message the next addRun stores
 	// (decideSend), consumed by it.
 	driver *agent.Driver
+	// reply is what the next message added replies to (reply.go).
+	reply *agent.ReplyRef
 	a   *actor
 	now int64
 	// quoteExpires goes on the rows written while it is set: the expiry of
@@ -817,6 +819,7 @@ func (b *batch) requeueSteers(runID string) error {
 		// in the order they were sent.
 		// The run is the steer's sender's, decided when the steer was: it
 		// takes the authorisation stored with the steer's row.
+		b.reply = um.ReplyTo
 		if _, _, err := b.addRun(agent.RunQueued, 0, um.Text, um.Sender, s.senderMode, agent.IntentQueued, deciderOf(rows[i])); err != nil {
 			return err
 		}
@@ -899,8 +902,8 @@ func (b *batch) addRun(status agent.RunStatus, queuePos int, text string, sender
 	}
 	runID, msgID := b.a.m.cfg.NewID("r"), b.a.m.cfg.NewID("m")
 	itemID := userItemID(b.a.id, msgID)
-	payload, err := marshal(agent.UserMessage{Text: text, Intent: intent, Sender: sender, Driver: b.driver})
-	b.driver = nil
+	payload, err := marshal(agent.UserMessage{Text: text, Intent: intent, Sender: sender, Driver: b.driver, ReplyTo: b.reply})
+	b.driver, b.reply = nil, nil
 	if err != nil {
 		return "", "", err
 	}
@@ -1030,7 +1033,7 @@ func (b *batch) startRun(run agent.Run) error {
 			return err
 		}
 	}
-	text := um.Text
+	text := withReply(um.ReplyTo, um.Text)
 	switch um.Sender.Kind {
 	case agent.OriginAgent:
 		text = agentSenderNote(um.Sender, b.t.Owner, b.now) + "\n\n" + text

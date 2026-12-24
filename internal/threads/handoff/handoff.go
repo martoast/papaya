@@ -286,6 +286,13 @@ func renderItem(in Input, it agent.Item, full bool) (entry, bool) {
 			return entry{}, false
 		}
 		text := defuse(um.Text)
+		if r := um.ReplyTo; r != nil {
+			q := oneLine(r.Text)
+			if r.File != nil {
+				q = strings.TrimSpace(r.File.Name + " " + q)
+			}
+			text = fmt.Sprintf("(replying to item %s: %q)\n%s", r.ItemID, q, text)
+		}
 		for _, a := range um.Attachments {
 			text += fmt.Sprintf("\n[attached %s: %s, not carried over]", kindOf(a.Mime), a.Name)
 		}

@@ -14,7 +14,9 @@ import { phoneSubtitle } from '../header/header.js'
 import { threadMachineName } from '../machineName.js'
 import { Elapsed, Spinner, Toggle, useDelayed } from './bits.jsx'
 import { TimelineCtx } from './context.js'
-import { viewFor } from './items.jsx'
+import { attachmentUrl, SentReply, viewFor } from './items.jsx'
+import { ReplyGestures } from '../reply/ReplyGestures.jsx'
+import { replies } from '../reply/reply.js'
 import { ProviderMark } from '../composer/Composer.jsx'
 import { agentName, providerOf } from './agentWords.js'
 
@@ -231,6 +233,8 @@ function EarlierTurns({ store, threadId, cursor, gen, loadHistory, scroller }) {
   )
 }
 
+const foldKeysOf = (rows, runId) => rows.filter((r) => r.kind === 'fold' && r.runId === runId).map((r) => r.key)
+
 const NO_PENDING = Object.freeze([])
 
 function usePending(outbox, threadId) {
@@ -259,6 +263,7 @@ function PendingRow({ entry, outbox, closed, canDecide }) {
     <li class="chat-row chat-pending" data-row-key={`p:${entry.clientId}`} data-status={entry.status}>
       <div class="chat-user">
         <div class="chat-bubble">
+          <SentReply quote={entry.reply} />
           <div class="chat-bubble-body chat-md-plain">{entry.text}</div>
         </div>
         {open ? (
@@ -394,6 +399,9 @@ export function Timeline({ store, threadId, loadItem = null, loadHistory = null,
     return () => cancelAnimationFrame(a)
   }, [loaded, hasHidden, winKey])
 
+  const rowsRef = useRef(rows)
+  rowsRef.current = rows
+  const goTo = useRef(null)
   const toggle = useCallback((key) => {
     setOpen((prev) => {
       const next = new Set(prev)
@@ -417,6 +425,23 @@ export function Timeline({ store, threadId, loadItem = null, loadHistory = null,
       // Files (not images) are off in this release: no link to one (limits.files).
       filesOn: caps?.limits?.files === true,
       session,
+      // A quoted message, when it is on the page: brought into view and shown.
+      goTo: (goTo.current = (id, again = false) => {
+        const find = () => contentEl.current?.querySelector(`.chat-row[data-item-id="${CSS.escape(id)}"]`)
+        const row = find()
+        if (!row) {
+          // Folded away in its finished turn: the turn's folds open first.
+          const entry = again ? null : store.selectEntry(threadId, id)
+          if (!entry?.runId) return
+          setOpen((prev) => new Set([...prev, ...foldKeysOf(rowsRef.current, entry.runId)]))
+          requestAnimationFrame(() => requestAnimationFrame(() => goTo.current(id, true)))
+          return
+        }
+        row.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' })
+        delete row.dataset.flash
+        requestAnimationFrame(() => (row.dataset.flash = ''))
+        setTimeout(() => delete row.dataset.flash, 1500)
+      }),
       // Keep planning and Deny take what the person typed as feedback.
       takeDraft: drafts ? () => drafts.take(threadId) : null,
       // A message that was not sent goes back into the composer, in front of
@@ -511,6 +536,18 @@ export function Timeline({ store, threadId, loadItem = null, loadHistory = null,
           </div>
           <div class="chat-spacer" ref={spacerEl} aria-hidden="true" />
         </div>
+        {outbox && !closed ? (
+          <ReplyGestures
+            el={contentEl}
+            entryOf={(id) => store.selectEntry(threadId, id)}
+            fileUrl={attachmentUrl}
+            onReply={(quote) => {
+              replies.set(threadId, quote)
+              // Within the gesture, so a phone's keyboard comes up.
+              scrollEl.current?.closest('.chat')?.querySelector('.chat-input')?.focus()
+            }}
+          />
+        ) : null}
         {jump ? (
           <button
             type="button"

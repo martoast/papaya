@@ -17,6 +17,10 @@
 // - Banners above the composer keep a fixed order and never trade places.
 
 import './composer.css'
+import { replies } from '../reply/reply.js'
+import { ReplyQuote } from '../reply/ReplyQuote.jsx'
+import { ReplyThumb } from '../timeline/items.jsx'
+import { agentWord } from '../timeline/agentWords.js'
 import { UsageMeter } from '../usage/UsageBars.jsx'
 import { limitsFor, summarize, usageKey } from '../usage/usage.js'
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
@@ -594,6 +598,14 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
     return () => clearTimeout(t)
   }, [stop])
 
+  // The message being replied to (reply/): picked in the timeline.
+  const [replying, setReplying] = useState(() => replies.get(threadId))
+  useEffect(() => {
+    const sync = () => setReplying(replies.get(threadId))
+    sync()
+    return replies.subscribe(threadId, sync)
+  }, [threadId])
+
   const onInput = (e) => {
     const v = e.currentTarget.value
     setText(v)
@@ -643,7 +655,8 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
     }
     // A reply while a request waits answers it (04 4.7): an approval or a plan
     // is declined with the text as feedback; a question takes it as the answer.
-    if (answerable && requestsUi) {
+    // One to a message they picked is about that message, not the request.
+    if (answerable && requestsUi && !replies.get(threadId)) {
       const request = answerable
       setText('')
       drafts.clear(threadId)
@@ -658,7 +671,8 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
     sendNow(value, [])
   }
   function sendNow(value, refs) {
-    outbox.send(threadId, value, refs, onceDriver)
+    outbox.send(threadId, value, refs, onceDriver, replies.get(threadId))
+    replies.set(threadId, null)
     if (onceDriver) {
       setOnceDriver(null)
       setOnceMode(false)
@@ -782,6 +796,11 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
 
   const onKeyDown = (e) => {
     if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return
+    if (e.key === 'Escape' && replies.get(threadId)) {
+      e.preventDefault()
+      replies.set(threadId, null)
+      return
+    }
     if (matches(e, 'send') && !coarse()) {
       e.preventDefault()
       send()
@@ -974,6 +993,8 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
           setError('That message went to the agent before your change was saved. Your new wording is in the box below.')
         }}
       />
+      {/* Over the box, not in it: on a phone the box is one tight row. */}
+      {replying ? <ReplyQuote quote={replying} agent={agentWord(thread?.agent)} thumb={<ReplyThumb file={replying.file} />} onClear={() => replies.set(threadId, null)} /> : null}
       <form
         class="chat-composer"
         data-expanded={expanded ? 'true' : 'false'}

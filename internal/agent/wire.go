@@ -71,6 +71,9 @@ type ClientCommand struct {
 	// Driver answers this one message with another agent, account, model
 	// or effort than the chat's default (message.send; nil: the default).
 	Driver *Driver `json:"driver,omitempty"`
+	// ReplyTo is the id of the chat's item this message replies to
+	// (message.send, by a person).
+	ReplyTo string `json:"replyTo,omitempty"`
 
 	// run.interrupt
 	Force bool `json:"force,omitempty"`
@@ -211,6 +214,9 @@ func (c ClientCommand) Validate() error {
 		}
 		if len(c.Text) > MaxPromptChars {
 			return invalid("text is over %d characters", MaxPromptChars)
+		}
+		if len(c.ReplyTo) > 300 {
+			return invalid("replyTo is too long")
 		}
 		if len(c.Attachments) > MaxAttachments {
 			return invalid("more than %d attachments", MaxAttachments)

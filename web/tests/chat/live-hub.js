@@ -274,6 +274,13 @@ export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.nam
     return json(route, 201, t)
   })
 
+  // What the hub keeps of the message a reply answers (internal/threads/reply.go).
+  const replyOf = (threadId, itemId) => {
+    const it = (hub.items.get(threadId) ?? []).find((x) => x.id === itemId)
+    const p = it?.payload ?? {}
+    return { itemId, from: it?.type === 'user_message' ? 'person' : 'agent', text: p.text ?? p.caption ?? '', ...(p.file ? { file: p.file } : {}) }
+  }
+
   // One run per message: the user message, running, streamed text, the answer, completed.
   const run = async (threadId, command) => {
     const runs = hub.runs.get(threadId) ?? []
@@ -284,7 +291,7 @@ export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.nam
     return {
       ack: { type: 'ack', clientId: command.clientId, ok: true, runId, itemId: userId },
       play: async () => {
-        event(threadId, 'item', { id: userId, threadId, runId, pos, type: 'user_message', status: 'completed', payload: { text: command.text, intent: 'turn', sender: { kind: 'human', login: 'owner@example.com' }, ...(command.attachments?.length ? { attachments: command.attachments.map((id) => hub.uploads.find((u) => u.id === id)).filter(Boolean).map(({ threadId: _t, ...ref }) => ref) } : {}) }, updatedAt: T0 })
+        event(threadId, 'item', { id: userId, threadId, runId, pos, type: 'user_message', status: 'completed', payload: { text: command.text, intent: 'turn', sender: { kind: 'human', login: 'owner@example.com' }, ...(command.replyTo ? { replyTo: replyOf(threadId, command.replyTo) } : {}), ...(command.attachments?.length ? { attachments: command.attachments.map((id) => hub.uploads.find((u) => u.id === id)).filter(Boolean).map(({ threadId: _t, ...ref }) => ref) } : {}) }, updatedAt: T0 })
         event(threadId, 'run', { id: runId, threadId, ordinal: n, userItemId: userId, status: 'running', origin: 'human', hop: 0, requestedAt: T0, startedAt: T0 })
         event(threadId, 'thread', { status: 'running', activeRunId: runId })
         const textId = `claude:msg_${n}:text:0`
