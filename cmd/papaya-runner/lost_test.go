@@ -119,3 +119,80 @@ func TestLostProcessLeftAlone(t *testing.T) {
 		t.Fatalf("a living runner's process was declared ended: %+v", exits)
 	}
 }
+
+// The hub had read lines the power cut lost: the exit comes after them, and
+// the next process's lines too; once.
+func TestLostLinesAreFilledBeforeTheExit(t *testing.T) {
+	dir := lostThread(t, deadPID(t), startEv) // two lines on the disk
+	const read = 40                           // the hub had read 40
+	after := func(n int64) (lines []runner.RunnerFrame) {
+		var out bytes.Buffer
+		if err := attachStopped(dir, "t", n, &out); err != nil {
+			t.Fatal(err)
+		}
+		for _, raw := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+			var f runner.RunnerFrame
+			if err := json.Unmarshal([]byte(raw), &f); err != nil {
+				t.Fatal(err)
+			}
+			if f.Kind == "line" {
+				lines = append(lines, f)
+			}
+		}
+		return lines
+	}
+	got := after(read)
+	if len(got) != 1 || got[0].Seq != read+1 {
+		t.Fatalf("the hub must read the exit right after its place: %+v", got)
+	}
+	if ev, _ := runnerEvent(runner.Line{Src: got[0].Src, Line: got[0].Line}); ev.Event != runner.EventExit || ev.Proc != "p.1" {
+		t.Fatalf("%+v", ev)
+	}
+	if again := after(read + 1); len(again) != 0 {
+		t.Fatalf("written again: %+v", again)
+	}
+	// An older runner wrote the exit too early, where the hub never reads.
+	dir = lostThread(t, deadPID(t), startEv, runner.Event{Event: runner.EventExit, Proc: "p.1", Reason: reasonRestarted, Code: -1})
+	if got := after(read); len(got) != 1 || got[0].Seq != read+1 {
+		t.Fatalf("an exit before the hub's place: %+v", got)
+	}
+	// The log stays whole: it opens, and goes on from there.
+	l, err := OpenEventLog(dir, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if l.LastSeq() != read+1 {
+		t.Fatalf("last %d", l.LastSeq())
+	}
+	// A place far beyond is another log's: nothing is written.
+	if got := after(maxLostLines * 2); len(got) != 0 || l.LastSeq() != read+1 {
+		t.Fatalf("%+v", got)
+	}
+}
+
+// Stopping an agent whose machine restarted succeeds, though its pid may
+// name another program now (here: this test).
+func TestStopAfterARestart(t *testing.T) {
+	old := bootTime
+	t.Cleanup(func() { bootTime = old })
+	state := t.TempDir()
+	dir := filepath.Join(state, "threads", "t")
+	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(lostThread(t, os.Getpid(), startEv), dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	bootTime = func() time.Time { return time.Now().Add(time.Minute) }
+	var out bytes.Buffer
+	if err := cmdStop(state, []string{"--thread", "t", "--force", "--timeout", "2s"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), `"stopped"`) {
+		t.Fatal(out.String())
+	}
+}

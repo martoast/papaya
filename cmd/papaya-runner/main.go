@@ -402,7 +402,7 @@ func inspectThreadDir(dir string) error {
 }
 
 func attachStopped(dir, threadID string, after int64, stdout io.Writer) error {
-	settleLost(dir)
+	settleLost(dir, after)
 	evLog, err := OpenEventLog(dir, 0)
 	if err != nil {
 		return err
@@ -565,6 +565,12 @@ func cmdStop(stateDir string, args []string, stdout io.Writer) error {
 			}
 			conn.Close()
 		}
+	}
+
+	// Nothing of it is left (its runner was cut off, the machine restarted):
+	// that is a stop, whatever the process ids name by now.
+	if settleLost(dir, 0) {
+		return writeFrame(stdout, runner.RunnerFrame{Kind: "state", State: runner.StateStopped})
 	}
 
 	// Path B: socket was absent, disconnected, or failed to confirm. Require

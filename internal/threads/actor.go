@@ -1079,6 +1079,18 @@ func (a *actor) dial(job connJob) (res connResult) {
 		return connResult{job: job, started: true}
 	}
 	conn, err := rc.Attach(a.ctx, t, a.id, job.after, job.gen)
+	if err == nil {
+		// A stopped runner whose log ends before what this hub has read lost
+		// its last lines (a power cut). The current runner fills them in and
+		// writes the exit where it will be read (cmd/papaya-runner lost.go);
+		// one from before that is replaced first.
+		if h := conn.Hello(); !agentRunning(h) && h.LastSeq < job.after && h.LogID != "" && h.LogID == job.logID {
+			if _, ierr := rc.EnsureBinary(a.ctx, t); ierr == nil {
+				conn.Close()
+				conn, err = rc.Attach(a.ctx, t, a.id, job.after, job.gen)
+			}
+		}
+	}
 	if !job.start {
 		if err != nil {
 			return connResult{job: job, err: fmt.Errorf("attach: %w", err)}
