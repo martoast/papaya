@@ -1655,6 +1655,13 @@ func (a *actor) stopRetired() {
 	if !a.retiredRunning() || a.link == nil || a.stopLink == a.link.id {
 		return
 	}
+	if a.link.stopped {
+		// No process runs there: there is nothing to stop, and the log says
+		// how it ended. A stop asked of such a runner fails as its connection
+		// ends, and dropped the connection before that end was read, each
+		// time anew (2026-12-23: a chat stopped while its Mac was down).
+		return
+	}
 	l, proc := a.link, a.retired
 	a.stopLink, a.stopOut = l.id, true
 	l.wg.Add(1)

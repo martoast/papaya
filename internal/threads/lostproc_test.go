@@ -1,8 +1,11 @@
 package threads
 
 import (
+	"context"
 	"encoding/json"
+	"io"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -106,7 +109,7 @@ func TestLostLinesBringTheRunnerUpToDate(t *testing.T) {
 	proc := ft.proc
 	ft.proc, ft.procSeq = "", 0
 	read := len(ft.log)
-	ft.log = ft.log[:read-1:read-1]
+	ft.log = ft.log[: read-1 : read-1]
 	before := h.r.ensured
 	h.r.mu.Unlock()
 	h.r.breakConns(th.ID)
@@ -125,5 +128,85 @@ func TestLostLinesBringTheRunnerUpToDate(t *testing.T) {
 	h.waitIdle(th.ID, 2)
 	if r := h.runs(th.ID)[1]; r.Status != agent.RunCompleted || h.thread(th.ID).Offline {
 		t.Fatalf("the next message: %+v", r)
+	}
+}
+
+// eofStops makes a Stop fail at once while no process runs, as a stopped
+// runner's connection does when it ends.
+type eofStops struct{ *fakeRunner }
+
+func (r eofStops) Attach(ctx context.Context, t runner.Target, id string, after, gen int64) (runner.Conn, error) {
+	c, err := r.fakeRunner.Attach(ctx, t, id, after, gen)
+	if err != nil {
+		return nil, err
+	}
+	return eofStopConn{c, r.fakeRunner, id}, nil
+}
+
+type eofStopConn struct {
+	runner.Conn
+	r  *fakeRunner
+	id string
+}
+
+func (c eofStopConn) Stop(ctx context.Context, proc string, force bool) error {
+	if c.r.running(c.id) == "" {
+		return io.EOF
+	}
+	return c.Conn.Stop(ctx, proc, force)
+}
+
+// Next lets the failed stop be heard before the log is.
+func (c eofStopConn) Next(ctx context.Context) (runner.RunnerFrame, error) {
+	if c.r.running(c.id) == "" {
+		time.Sleep(2 * time.Millisecond)
+	}
+	return c.Conn.Next(ctx)
+}
+
+// A stop forced while the machine was down does not keep the chat from
+// reading that its agent ended: the run ends as stopped, and what waited runs.
+func TestForcedStopWhileTheMachineWasDown(t *testing.T) {
+	h := newHarness(t)
+	var hold atomic.Bool
+	hold.Store(true)
+	echo := echoAgent()
+	h.rebuild(func(c *Config) {
+		c.Backoff = func(int) time.Duration { return 0 }
+		c.Runners = eofStops{h.r}
+	})
+	th := h.create(scriptFunc(func(line json.RawMessage) []json.RawMessage {
+		var m struct {
+			Type string `json:"type"`
+		}
+		_ = json.Unmarshal(line, &m)
+		if m.Type == "user" && hold.Load() {
+			return nil
+		}
+		return echo(line)
+	}))
+	h.send(th.ID, "working")
+	waitFor(t, "the turn written", func() bool { return len(userLines(h, th.ID)) == 1 })
+	h.r.mu.Lock()
+	h.r.endOnExit, h.r.failAtt = true, 1<<30 // the machine is down
+	ft := h.r.threads[th.ID]
+	proc := ft.proc
+	ft.proc, ft.procSeq = "", 0
+	h.r.mu.Unlock()
+	h.r.breakConns(th.ID)
+	waitFor(t, "offline", func() bool { return h.thread(th.ID).Offline })
+	h.do(alice, agent.ClientCommand{Type: agent.CmdRunInterrupt, ThreadID: th.ID, Force: true})
+	h.send(th.ID, "back to work")
+
+	// It is up again, and its runner has written how the process ended.
+	hold.Store(false)
+	h.r.mu.Lock()
+	ft.event(runner.Event{Event: runner.EventExit, Proc: proc, Reason: "the machine restarted", Code: -1})
+	h.r.failAtt = 0
+	h.r.mu.Unlock()
+	h.waitIdle(th.ID, 2)
+	rs := h.runs(th.ID)
+	if rs[0].Status.Active() || rs[1].Status != agent.RunCompleted || h.thread(th.ID).Offline {
+		t.Fatalf("runs %s, %s; offline %v", rs[0].Status, rs[1].Status, h.thread(th.ID).Offline)
 	}
 }
