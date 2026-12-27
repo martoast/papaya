@@ -159,3 +159,39 @@ func TestClassifyIgnoresCodexDaemon(t *testing.T) {
 		t.Fatalf("a chat's codex app-server classified as %q", k)
 	}
 }
+
+// Reading one session marks it live by its folder only while no newer session
+// of that folder exists.
+func TestReadClaudeLiveOnlyWhenNewestInFolder(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, ".claude", "projects", "-w")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write := func(id string, age time.Duration) {
+		p := filepath.Join(dir, id+".jsonl")
+		row := `{"type":"user","sessionId":"` + id + `","cwd":"/w","message":{"role":"user","content":"hi"}}` + "\n"
+		if err := os.WriteFile(p, []byte(row), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		at := time.Now().Add(-age)
+		if err := os.Chtimes(p, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	older, newer := "11111111-2222-3333-4444-555555555555", "22222222-3333-4444-5555-666666666666"
+	write(older, time.Hour)
+	write(newer, time.Minute)
+	procs := []liveProc{{PID: 7, Agent: "claude", Cmdline: "claude", Cwd: "/w"}}
+	for id, want := range map[string]bool{older: false, newer: true} {
+		for _, cfg := range []string{"", filepath.Join(home, ".claude")} {
+			tr, err := readNativeTranscript(home, "claude", id, cfg, 50, procs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tr.Session.Live != want {
+				t.Errorf("%s (config %q): live = %v, want %v", id, cfg, tr.Session.Live, want)
+			}
+		}
+	}
+}

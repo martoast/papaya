@@ -92,7 +92,7 @@ export function resolveCatalogModel(inst, model = '', _effort = '') {
 
   const prov = inst?.provider || providerOf(model)
   if (prov === 'claude') {
-    const m = String(model).match(/^claude-(?:[0-9.-]+-)?(opus|sonnet|haiku)(?:[-@].*)?$/i)
+    const m = String(model).match(/^claude-(?:[0-9.-]+-)?(opus|sonnet|haiku|fable)(?:[-@].*)?$/i)
     if (m) {
       const alias = m[1].toLowerCase()
       const found = list.find((x) => x.id.toLowerCase() === alias)

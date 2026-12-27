@@ -534,6 +534,32 @@ func scanClaudeSessions(home string, procs []liveProc) []scannedFile {
 	return out
 }
 
+// newestClaudeInCwd says whether no other session of the same folder was
+// written after this one. Claude keeps a folder's sessions in one directory,
+// and only the files newer than this one are opened.
+func newestClaudeInCwd(path string, info os.FileInfo, cwd string) bool {
+	if cwd == "" {
+		return false
+	}
+	matches, _ := filepath.Glob(filepath.Join(filepath.Dir(path), "*.jsonl"))
+	for _, p := range matches {
+		base := filepath.Base(p)
+		if p == path || strings.HasPrefix(base, "agent-") || !validNativeSessionIDRe.MatchString(strings.TrimSuffix(base, ".jsonl")) {
+			continue
+		}
+		fi, err := os.Stat(p)
+		if err != nil || fi.IsDir() || fi.Size() == 0 || !fi.ModTime().After(info.ModTime()) {
+			continue
+		}
+		var o runner.NativeSession
+		peekClaudeMeta(p, &o)
+		if o.Cwd != "" && filepath.Clean(o.Cwd) == filepath.Clean(cwd) {
+			return false
+		}
+	}
+	return true
+}
+
 func peekClaudeMeta(path string, s *runner.NativeSession) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -880,21 +906,33 @@ func readNativeTranscript(home, agentKind, sessionID, configDir string, maxItems
 	}
 
 	// Check if this session is live right now.
-	allScanned := scanNativeSessions(home, agentKind, defaultScanLimit, procs)
-	newestInCwd := false
-	for _, sc := range allScanned {
-		if sc.ID == sessionID {
-			sess.Live = sc.Live
-			sess.LivePID = sc.LivePID
-			sess.TmuxSession = sc.TmuxSession
-			sess.TmuxPane = sc.TmuxPane
-			newestInCwd = true
-			break
+	if agentKind == "claude" {
+		// Only the sessions beside this one can share its folder: reading the
+		// head of every session on the machine took up to 26 s on a box with
+		// thousands of them.
+		m := sess
+		if m.ConfigDir != "" && filepath.Clean(m.ConfigDir) == filepath.Join(home, ".claude") {
+			m.ConfigDir = ""
 		}
-	}
-	if !newestInCwd {
-		live, pid, ts, tp := matchLiveSession(sess, filePath, procs, false)
-		sess.Live, sess.LivePID, sess.TmuxSession, sess.TmuxPane = live, pid, ts, tp
+		newest := newestClaudeInCwd(filePath, info, sess.Cwd)
+		sess.Live, sess.LivePID, sess.TmuxSession, sess.TmuxPane = matchLiveSession(m, filePath, procs, newest)
+	} else {
+		allScanned := scanNativeSessions(home, agentKind, defaultScanLimit, procs)
+		newestInCwd := false
+		for _, sc := range allScanned {
+			if sc.ID == sessionID {
+				sess.Live = sc.Live
+				sess.LivePID = sc.LivePID
+				sess.TmuxSession = sc.TmuxSession
+				sess.TmuxPane = sc.TmuxPane
+				newestInCwd = true
+				break
+			}
+		}
+		if !newestInCwd {
+			live, pid, ts, tp := matchLiveSession(sess, filePath, procs, false)
+			sess.Live, sess.LivePID, sess.TmuxSession, sess.TmuxPane = live, pid, ts, tp
+		}
 	}
 
 	total := len(items)

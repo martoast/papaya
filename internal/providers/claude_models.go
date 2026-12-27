@@ -28,6 +28,11 @@ var claudeCatalog = []claudeCatalogEntry{
 		ID: "claude-sonnet-5-6", Label: "Sonnet 5.6", MinVersion: "2.1.354",
 		Efforts: []string{"low", "medium", "high", "max"}, DefaultEffort: "medium",
 	},
+	// Fable 5.2 (2026-12-27): never the default; the person picks it.
+	{
+		ID: "claude-fable-5-2", Label: "Fable 5.2", MinVersion: "2.1.354",
+		Efforts: []string{"low", "medium", "high", "max"}, DefaultEffort: "medium",
+	},
 	{
 		ID: "opus", Label: "Opus", IsDefault: true,
 		Efforts: []string{"low", "medium", "high", "max"}, DefaultEffort: "medium",

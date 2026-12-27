@@ -16,7 +16,7 @@ func TestClaudeModels56GatedAndDefault(t *testing.T) {
 		return
 	}
 	got, def := ids(ClaudeModels("2.1.354"))
-	if len(got) != 5 || got[0] != "claude-opus-5-6" || got[1] != "claude-sonnet-5-6" || def != "claude-opus-5-6" {
+	if len(got) != 6 || got[0] != "claude-opus-5-6" || got[1] != "claude-sonnet-5-6" || got[2] != "claude-fable-5-2" || def != "claude-opus-5-6" {
 		t.Errorf("2.1.354: %v default %s", got, def)
 	}
 	for _, v := range []string{"2.1.339", ""} {
