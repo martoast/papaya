@@ -1,7 +1,9 @@
 package codex
 
 import (
+	"encoding/base64"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/martoast/papaya/internal/agent"
@@ -93,11 +95,28 @@ func (s *session) StartTurn(in agent.TurnInput) error {
 	if in.MessageID == "" {
 		return fmt.Errorf("codex: a message needs an id")
 	}
-	if len(in.Attachments) > 0 {
-		return fmt.Errorf("codex: attachments are not available yet")
+	var input []map[string]any
+	var redact []string
+	growth := 0
+	for i, a := range in.Attachments {
+		if a.Kind != agent.AttachImage || !slices.Contains(agent.ImageTypes, a.Mime) {
+			return fmt.Errorf("codex: only PNG and JPEG images are supported")
+		}
+		data := a.Placeholder
+		if len(a.Data) > 0 && len(a.Data) <= agent.MaxImageBytes {
+			data = base64.StdEncoding.EncodeToString(a.Data)
+		} else if len(a.Data) == 0 && data != "" && a.Size > 0 && a.Size <= agent.MaxImageBytes {
+			growth += base64.StdEncoding.EncodedLen(int(a.Size)) - len(data)
+		} else {
+			return fmt.Errorf("codex: missing or oversized image %q", a.Name)
+		}
+		input = append(input, map[string]any{"type": "image", "url": "data:" + a.Mime + ";base64," + data})
+		redact = append(redact, fmt.Sprintf("/params/input/%d/url", i))
 	}
-	if in.Text == "" {
-		return fmt.Errorf("codex: a message needs text")
+	if in.Text != "" {
+		input = append(input, map[string]any{"type": "text", "text": in.Text})
+	} else if len(input) == 0 {
+		return fmt.Errorf("codex: a message needs text or an image")
 	}
 	placeholder := agent.SessionPlaceholder(s.thread.ID)
 	if strings.Contains(in.Text, placeholder) || strings.Contains(in.MessageID, placeholder) {
@@ -111,7 +130,7 @@ func (s *session) StartTurn(in agent.TurnInput) error {
 	}
 	params := map[string]any{
 		"threadId":            placeholder,
-		"input":               []map[string]any{{"type": "text", "text": in.Text}},
+		"input":               input,
 		"clientUserMessageId": in.MessageID,
 		"approvalPolicy":      pol.approval,
 		"approvalsReviewer":   pol.reviewer,
@@ -123,7 +142,11 @@ func (s *session) StartTurn(in agent.TurnInput) error {
 	if in.Effort != "" {
 		params["effort"] = in.Effort
 	}
-	return s.request(in.MessageID, "turn/start", params)
+	line := mustJSON(map[string]any{"id": in.MessageID, "method": "turn/start", "params": params})
+	if len(line)+growth > agent.MaxInlineEncodedSize {
+		return fmt.Errorf("codex: message too large, send fewer or smaller images")
+	}
+	return s.w.Write(in.MessageID, line, redact)
 }
 
 // Steer adds a message to the running turn (turn/steer), on the turn Codex
@@ -135,7 +158,7 @@ func (s *session) Steer(in agent.TurnInput) error {
 		return fmt.Errorf("codex: a steer needs an id and text")
 	}
 	if len(in.Attachments) > 0 {
-		return fmt.Errorf("codex: attachments are not available yet")
+		return fmt.Errorf("codex: queue images as a new message")
 	}
 	if !s.SteerReady() {
 		return fmt.Errorf("codex: no announced turn to add the message to yet")

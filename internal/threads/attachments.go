@@ -55,6 +55,7 @@ const reasonAttachPrefix = "an attachment could not be delivered: "
 // and the stored bytes that replace it.
 type inlineRef struct {
 	placeholder string
+	prefix      string // Codex embeds the bytes in a data URL.
 	file        string // hub file name
 	size        int64
 	sha256      string
@@ -180,7 +181,14 @@ func (a *actor) rowAttachments(row store.OutboxEntry) (inl []inlineRef, problem 
 		if !ref.Inline {
 			return nil, reasonAttachPrefix + fmt.Sprintf("%q is not an image", ref.Name), nil
 		}
-		inl = append(inl, inlineRef{placeholder: agent.InlinePlaceholder(msgOfItem(a.id, it.ID), at.ID), file: at.Path, size: at.Size, sha256: at.SHA256})
+		prefix := ""
+		if a.thread.Agent == agent.KindCodex {
+			if !slices.Contains(agent.ImageTypes, at.Mime) {
+				return nil, reasonAttachPrefix + "unsupported image type", nil
+			}
+			prefix = "data:" + at.Mime + ";base64,"
+		}
+		inl = append(inl, inlineRef{prefix: prefix, placeholder: agent.InlinePlaceholder(msgOfItem(a.id, it.ID), at.ID), file: at.Path, size: at.Size, sha256: at.SHA256})
 	}
 	return inl, "", nil
 }
@@ -198,12 +206,13 @@ func inflate(line []byte, inl []inlineRef, att Attachments) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		quoted := []byte(`"` + in.placeholder + `"`)
+		quoted := []byte(`"` + in.prefix + in.placeholder + `"`)
 		if bytes.Count(line, quoted) != 1 {
 			return nil, fmt.Errorf("the line does not hold the image's place exactly once")
 		}
-		enc := make([]byte, 0, base64.StdEncoding.EncodedLen(len(data))+2)
+		enc := make([]byte, 0, base64.StdEncoding.EncodedLen(len(data))+2+len(in.prefix))
 		enc = append(enc, '"')
+		enc = append(enc, in.prefix...)
 		enc = base64.StdEncoding.AppendEncode(enc, data)
 		enc = append(enc, '"')
 		line = bytes.Replace(line, quoted, enc, 1)

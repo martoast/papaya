@@ -491,14 +491,13 @@ func TestStartTurnPlaceholder(t *testing.T) {
 		{MessageID: placeholder, Text: "hi"},
 		{MessageID: "", Text: "hi"},
 		{MessageID: "m2", Text: ""},
-		{MessageID: "m2", Text: "look", Attachments: []agent.SentAttachment{{AttachmentRef: agent.AttachmentRef{ID: "a1", Name: "a.png", Mime: "image/png", Kind: agent.AttachImage, Size: 4}, Data: []byte("data")}}},
 		{MessageID: "m2", Text: "look", Attachments: []agent.SentAttachment{{AttachmentRef: agent.AttachmentRef{ID: "a1", Name: "a.txt", Kind: agent.AttachFile}, RemotePath: "/tmp/a.txt"}}},
 	} {
 		if err := h.s.StartTurn(in); err == nil || len(h.take()) != 0 {
 			t.Errorf("StartTurn(%+v) = %v", in, err)
 		}
 	}
-	if err := h.s.StartTurn(agent.TurnInput{MessageID: "m2", Text: "x", Attachments: []agent.SentAttachment{{}}}); err == nil || err.Error() != "codex: attachments are not available yet" {
+	if err := h.s.StartTurn(agent.TurnInput{MessageID: "m2", Text: "x", Attachments: []agent.SentAttachment{{}}}); err == nil {
 		t.Errorf("attachments: %v", err)
 	}
 }
@@ -1060,5 +1059,32 @@ func TestLaunchSpecHubAccount(t *testing.T) {
 	// "hub:" alone names no account.
 	if _, ok := agent.HubAccountID(agent.HubAccountPrefix); ok {
 		t.Error(`"hub:" was taken for an account`)
+	}
+}
+
+func TestCodexInlineImages(t *testing.T) {
+	h := started(t, agent.ModeAuto)
+	a := agent.SentAttachment{AttachmentRef: agent.AttachmentRef{Kind: agent.AttachImage, Mime: "image/png", Size: 4}, Placeholder: "papaya-inline:m:a"}
+	b := agent.SentAttachment{AttachmentRef: agent.AttachmentRef{Kind: agent.AttachImage, Mime: "image/jpeg"}, Data: []byte("data")}
+	for _, text := range []string{"", "look"} {
+		h.must(h.s.StartTurn(agent.TurnInput{MessageID: "m", Text: text, Attachments: []agent.SentAttachment{a, b}}))
+		w := h.take()[0]
+		var msg struct {
+			Params struct{ Input []map[string]string }
+		}
+		if err := json.Unmarshal(w.line, &msg); err != nil {
+			t.Fatal(err)
+		}
+		want := []map[string]string{{"type": "image", "url": "data:image/png;base64," + a.Placeholder}, {"type": "image", "url": "data:image/jpeg;base64,ZGF0YQ=="}}
+		if text != "" {
+			want = append(want, map[string]string{"type": "text", "text": text})
+		}
+		if !reflect.DeepEqual(msg.Params.Input, want) || !slices.Equal(w.redact, []string{"/params/input/0/url", "/params/input/1/url"}) {
+			t.Fatalf("%s %v", w.line, w.redact)
+		}
+	}
+	a.Size = agent.MaxImageBytes
+	if err := h.s.StartTurn(agent.TurnInput{MessageID: "m", Attachments: []agent.SentAttachment{a, a, a, a, a}}); err == nil {
+		t.Fatal("oversize accepted")
 	}
 }
