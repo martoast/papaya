@@ -41,9 +41,9 @@ function Check({ check }) {
           url = URL.createObjectURL(b)
           setSrc(url)
           setErr('')
-        } else setErr('The picture could not be loaded.')
+        } else setErr(`Can’t show the picture here. Open the tab on ${check.host} to continue.`)
       } catch {
-        setErr('The picture could not be loaded.')
+        setErr(`Can’t show the picture here. Open the tab on ${check.host} to continue.`)
       }
       setTimeout(next, SHOT_MS)
     }
@@ -54,7 +54,7 @@ function Check({ check }) {
       clearInterval(tick)
       if (url) URL.revokeObjectURL(url)
     }
-  }, [check.id])
+  }, [check.id, check.live])
   const send = (phase, e) => {
     const rect = img.current?.getBoundingClientRect()
     if (!rect || !rect.width) return
@@ -78,9 +78,9 @@ function Check({ check }) {
           {left(check.until, now)}
         </span>
       </header>
-      <p class="hc-how">
+      {check.live && src && !err && <p class="hc-how">
         Tap the check in the picture, or press and hold it if it asks you to. Your touch goes to the browser on {check.host}.
-      </p>
+      </p>}
       {!check.live ? (
         <p class="hc-wait">{check.message || `It is waiting on ${check.host}: it cannot be shown here.`}</p>
       ) : src ? (
@@ -114,7 +114,7 @@ function Check({ check }) {
           onContextMenu={(e) => e.preventDefault()}
         />
       ) : (
-        <p class="hc-wait">Loading the picture…</p>
+        err ? null : <p class="hc-wait">Loading the picture…</p>
       )}
       {err ? (
         <p class="hc-err" role="alert">
