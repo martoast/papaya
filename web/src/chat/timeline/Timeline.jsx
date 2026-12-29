@@ -6,6 +6,7 @@
 // so a streaming answer re-renders only its own row.
 
 import './timeline.css'
+import { HumanChecks } from '../humancheck/HumanCheck.jsx'
 import { Component } from 'preact'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'preact/hooks'
 import { createRowBuilder } from '../rows.js'
@@ -527,6 +528,7 @@ export function Timeline({ store, threadId, loadItem = null, loadHistory = null,
                 return distFromTail < revealed ? <MemoChunk key={`b:${distFromTail}`} rows={chunk} ctx={ctx} /> : null
               })}
               <MemoChunk key="tail" rows={tailRows} ctx={ctx} />
+              {loaded && !closed && <HumanChecks store={store} threadId={threadId} />}
               {closed ? null : <SwitchPending thread={thread} />}
               {/* A sent entry stays until its committed item replaces it, so it never blinks. */}
               {closed

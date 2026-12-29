@@ -37,7 +37,7 @@ func TestNeedsYouRecord(t *testing.T) {
 func TestVisibleChecks(t *testing.T) {
 	s := &Server{chat: &Chat{}}
 	live := func(id, forLogin string) humanCheckReading {
-		return humanCheckReading{target: "node:x", rec: needsYouRecord{Kind: "human_check", ID: id, TS: 1_797_290_000_000, WaitS: 60, For: forLogin}}
+		return humanCheckReading{target: "node:x", rec: needsYouRecord{Kind: "human_check", ID: id, ThreadID: "source", ThreadName: "Helper", TS: 1_797_290_000_000, WaitS: 60, For: forLogin}}
 	}
 	s.chat.humanChecks.recs = map[string]humanCheckReading{"a": live("1", "bro@x"), "b": live("2", ""), "c": live("3", "other@x")}
 	ids := func(f connFacts) map[string]bool {
@@ -46,6 +46,9 @@ func TestVisibleChecks(t *testing.T) {
 			m[c.ID] = true
 		}
 		return m
+	}
+	if rows := s.visibleChecks(connFacts{login: "bro@x", member: true}, 1_797_290_000_500); len(rows) != 1 || rows[0].ThreadID != "source" || rows[0].ThreadName != "Helper" {
+		t.Fatalf("missing source chat: %+v", rows)
 	}
 	if got := ids(connFacts{login: "bro@x", member: true}); !got["1"] || got["2"] || got["3"] {
 		t.Fatalf("the brother sees %v", got)

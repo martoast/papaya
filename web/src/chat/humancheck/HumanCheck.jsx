@@ -1,13 +1,9 @@
-// A human check Colibrí waits on (a "confirm you're human" checkbox, a press
-// and hold; Alex, 2026-12-14): a card over every screen with a live picture
-// of that browser tab. The person's own pointer on the picture (a tap, a
-// press and hold, a drag) is passed to the tab as theirs, from wherever they
-// are. Papaya never presses anything by itself.
-
-import { h, render } from 'preact'
+// Live, ephemeral message in the source chat and its project lead.
+// Only the person's own gestures on the picture are forwarded.
+import { h } from 'preact'
 import { useEffect, useRef, useState } from 'preact/hooks'
 import './humancheck.css'
-import { fraction, left } from './humancheck.js'
+import { fraction, left, sourceFor } from './humancheck.js'
 
 const LIST_MS = 4000
 const SHOT_MS = 900
@@ -19,7 +15,7 @@ async function getJSON(url) {
   return r.json()
 }
 
-function Check({ check }) {
+function Check({ check, sender }) {
   const [src, setSrc] = useState('')
   const [now, setNow] = useState(Date.now())
   const [err, setErr] = useState('')
@@ -32,7 +28,7 @@ function Check({ check }) {
     let alive = true
     let url = ''
     const next = async () => {
-      if (!alive) return
+      if (!alive || Date.now() >= check.until) return
       try {
         const r = await fetch(`/api/chat/humancheck/${encodeURIComponent(check.id)}/screen?t=${Date.now()}`, { credentials: 'same-origin' })
         if (r.ok) {
@@ -72,17 +68,15 @@ function Check({ check }) {
       })
       .catch(() => setErr('That did not reach the tab.'))
   }
+  if (now >= check.until) return null
   return (
-    <section class="hc-card" role="dialog" aria-label={`${check.site || 'A site'} wants you to confirm you're human`}>
-      <header class="hc-head">
-        <span class="hc-title">{check.site || 'A site'} wants you to confirm you're human</span>
-        <span class="hc-time" aria-label="Time left">
-          {left(check.until, now)}
-        </span>
-      </header>
-      {check.live && src && !err && <p class="hc-how">
-        Tap the check in the picture, or press and hold it if it asks you to. Your touch goes to the browser on {check.host}.
-      </p>}
+    <li class="hc-card" aria-label="Verification request">
+      <div class="hc-head">
+        <strong class="hc-sender">{sender}</strong>
+        <span class="hc-host">{check.host}</span>
+        <span class="hc-time" aria-label="Time left">{left(check.until, now)}</span>
+      </div>
+      <p class="hc-title">{check.site || 'This site'} needs a human check.</p>
       {!check.live ? (
         <p class="hc-wait">{check.message || `It is waiting on ${check.host}: it cannot be shown here.`}</p>
       ) : src ? (
@@ -124,11 +118,11 @@ function Check({ check }) {
           {err}
         </p>
       ) : null}
-    </section>
+    </li>
   )
 }
 
-function HumanChecks() {
+export function HumanChecks({ store, threadId }) {
   const [checks, setChecks] = useState([])
   useEffect(() => {
     let alive = true
@@ -152,20 +146,10 @@ function HumanChecks() {
     }
   }, [])
   if (!checks.length) return null
-  return (
-    <div class="hc-layer">
-      {checks.map((c) => (
-        <Check key={c.id} check={c} />
-      ))}
-    </div>
-  )
-}
-
-/** Mounts the human-check card over the page. */
-export function mountHumanChecks(doc = document) {
-  const host = doc.createElement('div')
-  host.className = 'hc-host'
-  doc.body.appendChild(host)
-  render(h(HumanChecks, {}), host)
-  return host
+  const threads = store.selectShell().threads
+  return checks.map((check) => {
+    const from = sourceFor(check, threadId, threads)
+    if (!from) return null
+    return <Check key={check.id} check={check} sender={from.name || from.title || 'Agent'} />
+  })
 }

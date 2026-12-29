@@ -1,65 +1,52 @@
-.hc-layer {
-  position: fixed;
-  right: 16px;
-  bottom: 16px;
-  z-index: 60;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  width: min(560px, calc(100vw - 32px));
-  max-height: calc(100dvh - 32px);
-  overflow-y: auto;
-}
-.hc-card {
-  padding: 14px;
-  border: 1px solid color-mix(in srgb, var(--color-state-warn, #d29922) 60%, transparent);
-  border-radius: 16px;
+.chat .hc-card {
+  box-sizing: border-box;
+  width: min(100%, 27rem);
+  margin-block: 1rem;
+  padding: 0.75rem;
+  border: 1px solid color-mix(in srgb, var(--color-text-hi, #f2f2f7) 14%, transparent);
+  border-radius: 14px;
   background: var(--color-surface-1, #111318);
   color: var(--color-text-hi, #f2f2f7);
-  box-shadow: 0 16px 48px rgb(0 0 0 / 0.5);
+  overflow-wrap: anywhere;
 }
 .hc-head {
   display: flex;
   align-items: baseline;
-  gap: 12px;
+  gap: 0.5rem;
+  font-size: 0.8rem;
 }
-.hc-title {
-  flex: 1;
-  font-size: 16px;
-  font-weight: 600;
+.hc-sender {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hc-host, .hc-wait {
+  color: var(--color-text-lo, #9a9aa6);
 }
 .hc-time {
-  font-variant-numeric: tabular-nums;
+  margin-left: auto;
   color: var(--color-state-warn, #d29922);
+  font-variant-numeric: tabular-nums;
 }
-.hc-how {
-  margin: 6px 0 10px;
-  color: var(--color-text-lo, #9a9aa6);
-  font-size: 14px;
+.hc-title, .hc-wait, .hc-err {
+  margin: 0.3rem 0 0;
+  line-height: 1.4;
+  font-size: 0.9375rem;
 }
 .hc-shot {
   display: block;
-  width: 100%;
-  border-radius: 10px;
+  width: auto;
+  max-width: 100%;
+  max-height: min(32dvh, 17rem);
+  margin: 0.65rem auto 0;
+  border-radius: 8px;
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
   cursor: pointer;
 }
-.hc-wait,
-.hc-err {
-  margin: 8px 0 0;
-  font-size: 14px;
-}
 .hc-err {
   color: var(--color-state-err, #f85149);
-}
-@media (max-width: 767px) {
-  .hc-layer {
-    right: 8px;
-    left: 8px;
-    bottom: 8px;
-    width: auto;
-  }
 }

@@ -35,12 +35,14 @@ const humanCheckFresh = 3 * time.Second
 
 // HumanCheck is one check as the person is shown it.
 type HumanCheck struct {
-	ID      string `json:"id"`
-	Host    string `json:"host"`
-	Site    string `json:"site"`
-	URL     string `json:"url,omitempty"`
-	Shape   string `json:"shape,omitempty"` // "checkbox" | "other"
-	Message string `json:"message,omitempty"`
+	ThreadID   string `json:"threadId,omitempty"`
+	ThreadName string `json:"threadName,omitempty"`
+	ID         string `json:"id"`
+	Host       string `json:"host"`
+	Site       string `json:"site"`
+	URL        string `json:"url,omitempty"`
+	Shape      string `json:"shape,omitempty"` // "checkbox" | "other"
+	Message    string `json:"message,omitempty"`
 	// Until is when Colibrí stops waiting (unix ms).
 	Until int64 `json:"until"`
 	// Live: Papaya can show the tab and pass the person's pointer to it;
@@ -50,18 +52,20 @@ type HumanCheck struct {
 
 // needsYouRecord is Colibrí's record (one, the latest).
 type needsYouRecord struct {
-	Kind      string `json:"kind"` // human_check | human_check_resolved
-	ID        string `json:"id"`
-	TS        int64  `json:"ts"`
-	Host      string `json:"host"`
-	URL       string `json:"url"`
-	Site      string `json:"site"`
-	Shape     string `json:"shape"`
-	Reachable bool   `json:"reachable"`
-	WaitS     int64  `json:"wait_s"`
-	Msg       string `json:"msg"`
-	For       string `json:"for"`
-	Devtools  *struct {
+	ThreadID   string `json:"threadId"`
+	ThreadName string `json:"threadName"`
+	Kind       string `json:"kind"` // human_check | human_check_resolved
+	ID         string `json:"id"`
+	TS         int64  `json:"ts"`
+	Host       string `json:"host"`
+	URL        string `json:"url"`
+	Site       string `json:"site"`
+	Shape      string `json:"shape"`
+	Reachable  bool   `json:"reachable"`
+	WaitS      int64  `json:"wait_s"`
+	Msg        string `json:"msg"`
+	For        string `json:"for"`
+	Devtools   *struct {
 		Port     int    `json:"port"`
 		TargetID string `json:"targetId"`
 	} `json:"devtools"`
@@ -218,7 +222,7 @@ func (s *Server) visibleChecks(f connFacts, now int64) []struct {
 		out = append(out, struct {
 			HumanCheck
 			reading humanCheckReading
-		}{HumanCheck{ID: r.ID, Host: firstNonEmpty(r.Host, name), Site: r.Site, URL: r.URL, Shape: r.Shape, Message: r.Msg, Until: until, Live: r.live()}, rd})
+		}{HumanCheck{ThreadID: r.ThreadID, ThreadName: r.ThreadName, ID: r.ID, Host: firstNonEmpty(r.Host, name), Site: r.Site, URL: r.URL, Shape: r.Shape, Message: r.Msg, Until: until, Live: r.live()}, rd})
 	}
 	return out
 }
