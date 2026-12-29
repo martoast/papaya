@@ -29,6 +29,7 @@ import (
 	"fmt"
 	"github.com/martoast/papaya/internal/usage"
 	"log"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -78,6 +79,7 @@ type entity struct{ kind, id string }
 // batch is one change being built. It works on copies of the actor's state;
 // the actor adopts them only when the store has committed the batch.
 type batch struct {
+	runsChanged bool // putRun has made a private copy of the actor snapshot
 	// driver is the checked driver of the message the next addRun stores
 	// (decideSend), consumed by it.
 	driver *agent.Driver
@@ -152,12 +154,8 @@ type batch struct {
 }
 
 func (a *actor) newBatch() *batch {
-	runs := make(map[string]agent.Run, len(a.runs))
-	for id, r := range a.runs {
-		runs[id] = r
-	}
 	return &batch{
-		a: a, now: a.m.now(), t: a.thread, runs: runs, steers: slices.Clone(a.steers),
+		a: a, now: a.m.now(), t: a.thread, runs: a.runs, steers: slices.Clone(a.steers),
 		items: map[string]agent.Item{}, reqs: map[string]agent.Request{}, upsert: map[string]agent.Request{},
 		seen: map[entity]bool{}, maxPos: a.maxPos, mode: a.mode,
 	}
@@ -221,6 +219,15 @@ func (b *batch) putRequest(r agent.Request) {
 
 func (b *batch) putRun(r agent.Run) {
 	r.ThreadID = b.a.id
+	// Most runner frames only stream text. Keep the committed map immutable
+	// until this batch actually changes a run, even on a failed transaction.
+	if !b.runsChanged {
+		b.runs = maps.Clone(b.runs)
+		if b.runs == nil {
+			b.runs = make(map[string]agent.Run)
+		}
+		b.runsChanged = true
+	}
 	b.runs[r.ID] = r
 	b.touch(agent.EventRun, r.ID)
 }
@@ -1178,9 +1185,11 @@ func (b *batch) unattend(kind string) {
 // leaves them, so it changes in the same commit as the runs it describes and
 // reaches a shell subscriber with that commit's thread event.
 func (b *batch) syncStatus() {
-	b.t.QueuedCount = len(b.queued())
+	if b.runsChanged || !b.a.runSummaryReady {
+		b.t.QueuedCount = len(b.queued())
+		b.t.LastRunStatus, b.t.LastRunEndedAt = lastFinished(b.runs)
+	}
 	b.t.ActiveRunStartedAt = b.runs[b.t.ActiveRunID].StartedAt // 0 with no active run
-	b.t.LastRunStatus, b.t.LastRunEndedAt = lastFinished(b.runs)
 	run, ok := b.runs[b.t.ActiveRunID]
 	if !ok || b.keepStatus || b.t.Status == agent.ThreadStopping {
 		return
@@ -1311,6 +1320,7 @@ func (a *actor) commit(b *batch) error {
 		return err
 	}
 	a.thread = b.t
+	a.runSummaryReady = true
 	if len(evs) > 0 {
 		a.thread.LastSeq = evs[len(evs)-1].Seq
 	}

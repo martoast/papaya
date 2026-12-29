@@ -373,6 +373,7 @@ type steerRef struct {
 
 // actor is the single goroutine that owns one thread.
 type actor struct {
+	runSummaryReady bool // queue and completion summary matches the committed runs
 	m       *Manager
 	id      string
 	adapter agent.Adapter
@@ -682,6 +683,7 @@ func (a *actor) load() error {
 	if err != nil {
 		return err
 	}
+	a.runSummaryReady = false
 	a.runs = make(map[string]agent.Run, len(runs))
 	for _, r := range runs {
 		a.runs[r.ID] = r
