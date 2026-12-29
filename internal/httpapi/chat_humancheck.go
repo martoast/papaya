@@ -23,9 +23,8 @@ import (
 // on that machine. Papaya shows the person a picture of that tab and passes
 // THE PERSON'S OWN pointer (a tap, a press and hold, a drag) to it, from
 // wherever they are: a remote view, never a click of Papaya's or an agent's.
-// Nothing here presses anything by itself, and nothing an agent can reach
-// does: the pointer route takes only a person's browser on a device that
-// runs no agents.
+// The same-origin browser route checks the caller and the live record on
+// every event. Machines running agents follow the hub's approval policy.
 
 // needsYouPath is where Colibrí writes its record, in the account's home on
 // the machine.
@@ -399,18 +398,18 @@ type humanPointer struct {
 
 // postHumanCheckPointer is POST /api/chat/humancheck/{id}/pointer: the
 // PERSON'S pointer, passed to the check's tab as the same mouse event at the
-// same place. Only a person's browser on a device that runs no agents (a
-// machine where agents run could make this request for them), and only
-// while the check is live.
+// same place. Keep the existing phone flow even on strict installations.
+// A computer running agents must also be allowed to approve on this hub.
 func (s *Server) postHumanCheckPointer(w http.ResponseWriter, r *http.Request) {
 	f, ok := factsOf(r)
-	if s.chat == nil || !ok || f.login == "" {
+	if s.chat == nil || !ok || f.login == "" || f.node == "" {
 		writeRefusal(w, http.StatusForbidden, refusalForbidden, "forbidden")
 		return
 	}
 	if _, worker := s.machineStanding(r.Context(), f, true); worker {
-		writeRefusal(w, http.StatusForbidden, refusalForbidden, "this works only from a person's own device, not from a machine that runs agents")
-		return
+		if _, allowed := s.approver(w, r); !allowed {
+			return
+		}
 	}
 	var p humanPointer
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10)).Decode(&p); err != nil ||

@@ -26,6 +26,7 @@ function Check({ check }) {
   const img = useRef(null)
   const down = useRef(false)
   const lastMove = useRef(0)
+  const pending = useRef(Promise.resolve())
   // A fresh picture about once a second, the next asked only when the last came.
   useEffect(() => {
     let alive = true
@@ -59,12 +60,13 @@ function Check({ check }) {
     const rect = img.current?.getBoundingClientRect()
     if (!rect || !rect.width) return
     const { x, y } = fraction(e, rect)
-    fetch(`/api/chat/humancheck/${encodeURIComponent(check.id)}/pointer`, {
+    // A quick tap can otherwise release before the remote press arrives.
+    pending.current = pending.current.then(() => fetch(`/api/chat/humancheck/${encodeURIComponent(check.id)}/pointer`, {
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ phase, x, y }),
-    })
+    }))
       .then((r) => {
         if (!r.ok) return r.json().then((b) => setErr(b?.error || 'That did not reach the tab.'), () => setErr('That did not reach the tab.'))
       })
@@ -91,23 +93,24 @@ function Check({ check }) {
           alt={`The page on ${check.host}: tap it as you would the page itself`}
           draggable={false}
           onPointerDown={(e) => {
+            if (!e.isTrusted || !e.isPrimary || e.button !== 0) return
             e.preventDefault()
             e.currentTarget.setPointerCapture?.(e.pointerId)
             down.current = true
             send('down', e)
           }}
           onPointerMove={(e) => {
-            if (!down.current || Date.now() - lastMove.current < MOVE_MS) return
+            if (!e.isTrusted || !e.isPrimary || !down.current || Date.now() - lastMove.current < MOVE_MS) return
             lastMove.current = Date.now()
             send('move', e)
           }}
           onPointerUp={(e) => {
-            if (!down.current) return
+            if (!e.isTrusted || !e.isPrimary || !down.current) return
             down.current = false
             send('up', e)
           }}
           onPointerCancel={(e) => {
-            if (!down.current) return
+            if (!e.isTrusted || !e.isPrimary || !down.current) return
             down.current = false
             send('up', e)
           }}
