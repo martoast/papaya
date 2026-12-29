@@ -6,8 +6,8 @@ import './humancheck.css'
 import { fraction, left, sourceFor } from './humancheck.js'
 
 const LIST_MS = 4000
-const SHOT_MS = 900
-const MOVE_MS = 150
+const SHOT_MS = 350
+const MOVE_MS = 32
 
 async function getJSON(url) {
   const r = await fetch(url, { credentials: 'same-origin', headers: { Accept: 'application/json' } })
@@ -23,39 +23,93 @@ function Check({ check, sender }) {
   const down = useRef(false)
   const lastMove = useRef(0)
   const pending = useRef(Promise.resolve())
-  // A fresh picture about once a second, the next asked only when the last came.
+  const card = useRef(null)
+  const stream = useRef(null)
+  const [visible, setVisible] = useState(false)
   useEffect(() => {
-    let alive = true
-    let url = ''
-    const next = async () => {
-      if (!alive || Date.now() >= check.until) return
-      try {
-        const r = await fetch(`/api/chat/humancheck/${encodeURIComponent(check.id)}/screen?t=${Date.now()}`, { credentials: 'same-origin' })
-        if (r.ok) {
-          const b = await r.blob()
-          if (!alive) return
-          if (url) URL.revokeObjectURL(url)
-          url = URL.createObjectURL(b)
-          setSrc(url)
-          setErr('')
-        } else setErr(`Can’t show the picture here. Open the tab on ${check.host} to continue.`)
-      } catch {
-        setErr(`Can’t show the picture here. Open the tab on ${check.host} to continue.`)
-      }
-      setTimeout(next, SHOT_MS)
-    }
-    if (check.live) next()
+    let inView = true
+    const update = () => setVisible(inView && document.visibilityState === 'visible')
+    const observer = new IntersectionObserver(([entry]) => {
+      inView = entry.isIntersecting
+      update()
+    })
+    observer.observe(card.current)
+    document.addEventListener('visibilitychange', update)
     const tick = setInterval(() => setNow(Date.now()), 1000)
     return () => {
-      alive = false
       clearInterval(tick)
+      observer.disconnect()
+      document.removeEventListener('visibilitychange', update)
+    }
+  }, [])
+  const expired = now >= check.until
+  useEffect(() => {
+    if (!visible || !check.live || expired) return
+    let alive = true
+    let url = ''
+    let fallback = false
+    let timer
+    const base = `/api/chat/humancheck/${encodeURIComponent(check.id)}`
+    const paint = (blob) => {
+      if (!alive) return
+      const previous = url
+      url = URL.createObjectURL(blob)
+      setSrc(url)
+      setErr('')
+      if (previous) URL.revokeObjectURL(previous)
+    }
+    const next = async () => {
+      if (!alive) return
+      try {
+        const r = await fetch(`${base}/screen?t=${Date.now()}`, { credentials: 'same-origin' })
+        if (r.status === 404) { if (alive) setSrc(''); return }
+        if (!r.ok) throw new Error()
+        paint(await r.blob())
+      } catch {
+        if (alive) setErr(`Can’t show the picture here. Open the tab on ${check.host} to continue.`)
+      }
+      if (alive) timer = setTimeout(next, SHOT_MS)
+    }
+    const dest = new URL(base + '/stream', location.href)
+    dest.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
+    const ws = new WebSocket(dest)
+    const usePictures = () => {
+      if (!alive || fallback) return
+      fallback = true
+      clearTimeout(timer)
+      stream.current = null
+      down.current = false
+      setSrc('')
+      ws.close()
+      next()
+    }
+    ws.onmessage = ({ data }) => {
+      if (!alive || fallback || !(data instanceof Blob)) return
+      clearTimeout(timer)
+      stream.current = ws
+      paint(data)
+    }
+    ws.onclose = usePictures
+    // Some background tabs and older browsers cannot start a screencast.
+    timer = setTimeout(usePictures, 2200)
+    return () => {
+      alive = false
+      clearTimeout(timer)
+      stream.current = null
+      down.current = false
+      ws.close()
       if (url) URL.revokeObjectURL(url)
     }
-  }, [check.id, check.live])
+  }, [check.id, check.live, visible, expired])
   const send = (phase, e) => {
     const rect = img.current?.getBoundingClientRect()
     if (!rect || !rect.width) return
     const { x, y } = fraction(e, rect)
+    const ws = stream.current
+    if (ws) {
+      if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ phase, x, y }))
+      return
+    }
     // A quick tap can otherwise release before the remote press arrives.
     pending.current = pending.current.then(() => fetch(`/api/chat/humancheck/${encodeURIComponent(check.id)}/pointer`, {
       method: 'POST',
@@ -70,7 +124,7 @@ function Check({ check, sender }) {
   }
   if (now >= check.until) return null
   return (
-    <li class="hc-card" aria-label="Verification request">
+    <li ref={card} class="hc-card" aria-label="Verification request">
       <div class="hc-head">
         <strong class="hc-sender">{sender}</strong>
         <span class="hc-host">{check.host}</span>

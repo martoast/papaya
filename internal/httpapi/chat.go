@@ -1037,6 +1037,7 @@ func (s *Server) chatRoutes(mux *http.ServeMux) {
 	// A human check Colibrí waits on: its picture, and the person's own
 	// pointer passed to it (chat_humancheck.go).
 	mux.HandleFunc("GET /api/chat/humancheck", s.getHumanChecks)
+	mux.HandleFunc("GET /api/chat/humancheck/{id}/stream", s.chatBrowserOnly(s.streamHumanCheck))
 	mux.HandleFunc("GET /api/chat/humancheck/{id}/screen", s.getHumanCheckScreen)
 	mux.HandleFunc("POST /api/chat/humancheck/{id}/pointer", s.chatBrowserOnly(s.postHumanCheckPointer))
 	mux.HandleFunc("GET /api/chat/home/done/{id}", s.getHomeDone)

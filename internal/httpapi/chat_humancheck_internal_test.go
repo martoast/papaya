@@ -60,3 +60,36 @@ func TestVisibleChecks(t *testing.T) {
 		t.Fatalf("an expired check is shown: %v", got)
 	}
 }
+
+func TestHumanCheckStreamScope(t *testing.T) {
+	var r needsYouRecord
+	if err := json.Unmarshal([]byte(`{"kind":"human_check","id":"test","ts":1700000000000,"wait_s":60,"threadId":"a","devtools":{"port":9222,"targetId":"abc"}}`), &r); err != nil {
+		t.Fatal(err)
+	}
+	if !sameCheck(r, r, r.TS+1) || sameCheck(r, r, r.liveUntil()) {
+		t.Fatal("incorrect live window")
+	}
+	for _, change := range []string{`{"for":"other"}`, `{"threadId":"other"}`, `{"id":"new"}`, `{"kind":"human_check_resolved"}`, `{"devtools":{"port":9333,"targetId":"other"}}`} {
+		var other needsYouRecord
+		b, _ := json.Marshal(r)
+		json.Unmarshal(b, &other)
+		json.Unmarshal([]byte(change), &other)
+		if sameCheck(r, other, r.TS+1) {
+			t.Fatal(change)
+		}
+	}
+	p := humanPointer{Phase: "down", X: .25, Y: .5}
+	ev := p.event(1200, 720)
+	if !p.valid() || ev["x"] != 300.0 || ev["y"] != 360.0 || ev["type"] != "mousePressed" {
+		t.Fatal(ev)
+	}
+	p.X = 1.1
+	if p.valid() {
+		t.Fatal("outside frame")
+	}
+	p.X = 0
+	p.Phase = "click"
+	if p.valid() {
+		t.Fatal("unexpected command")
+	}
+}

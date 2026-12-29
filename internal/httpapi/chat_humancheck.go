@@ -96,11 +96,12 @@ type humanChecks struct {
 }
 
 type humanCheckReading struct {
-	rec    needsYouRecord
-	target string // the verified target key it was read over ("" for a terminal-only machine)
-	host   string // the host dialled when there is no verified target
-	user   string
-	at     time.Time
+	machine string
+	rec     needsYouRecord
+	target  string // the verified target key it was read over ("" for a terminal-only machine)
+	host    string // the host dialled when there is no verified target
+	user    string
+	at      time.Time
 }
 
 // sshTo is a connection to the machine a reading came from: its verified
@@ -165,7 +166,7 @@ func (s *Server) refreshHumanChecks(ctx context.Context) {
 
 // readNeedsYou reads Colibrí's record on a machine.
 func (s *Server) readNeedsYou(ctx context.Context, machine string) (needsYouRecord, humanCheckReading, error) {
-	rd := humanCheckReading{user: s.sshUserFor(machine)}
+	rd := humanCheckReading{machine: machine, user: s.sshUserFor(machine)}
 	if _, id, err := s.canonicalTarget(ctx, machine); err == nil && s.chatAllowed()[machine] {
 		rd.target = claimKey(id)
 	} else {
@@ -417,7 +418,7 @@ func (s *Server) postHumanCheckPointer(w http.ResponseWriter, r *http.Request) {
 	}
 	var p humanPointer
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10)).Decode(&p); err != nil ||
-		(p.Phase != "down" && p.Phase != "move" && p.Phase != "up") || p.X < 0 || p.X > 1 || p.Y < 0 || p.Y > 1 {
+		!p.valid() {
 		writeError(w, http.StatusBadRequest, `expected {"phase":"down|move|up","x":0..1,"y":0..1}`)
 		return
 	}
@@ -444,8 +445,23 @@ func (s *Server) postHumanCheckPointer(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadGateway, "could not read the tab's size")
 		return
 	}
+	ev := p.event(lm.CSSVisualViewport.ClientWidth, lm.CSSVisualViewport.ClientHeight)
+	if err := cdp.call("Input.dispatchMouseEvent", ev, nil); err != nil {
+		writeError(w, http.StatusBadGateway, "could not pass it on")
+		return
+	}
+	if p.Phase != "move" {
+		log.Printf("humancheck: %s %s on %s (check %s, from node %s)", f.login, p.Phase, rec.Site, rec.ID, f.node)
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (p humanPointer) valid() bool {
+	return (p.Phase == "down" || p.Phase == "move" || p.Phase == "up") && p.X >= 0 && p.X <= 1 && p.Y >= 0 && p.Y <= 1
+}
+func (p humanPointer) event(width, height float64) map[string]any {
 	ev := map[string]any{
-		"x": p.X * lm.CSSVisualViewport.ClientWidth, "y": p.Y * lm.CSSVisualViewport.ClientHeight,
+		"x": p.X * width, "y": p.Y * height,
 		"button": "left", "pointerType": "mouse",
 	}
 	switch p.Phase {
@@ -457,12 +473,5 @@ func (s *Server) postHumanCheckPointer(w http.ResponseWriter, r *http.Request) {
 		ev["type"], ev["buttons"] = "mouseMoved", 1
 		ev["button"] = "none"
 	}
-	if err := cdp.call("Input.dispatchMouseEvent", ev, nil); err != nil {
-		writeError(w, http.StatusBadGateway, "could not pass it on")
-		return
-	}
-	if p.Phase != "move" {
-		log.Printf("humancheck: %s %s on %s (check %s, from node %s)", f.login, p.Phase, rec.Site, rec.ID, f.node)
-	}
-	w.WriteHeader(http.StatusNoContent)
+	return ev
 }
