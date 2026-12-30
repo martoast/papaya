@@ -32,6 +32,8 @@ type Statuser interface {
 
 // Options configures the HTTP layer.
 type Options struct {
+	// UIReleases optionally points to a trusted read-only directory of built frontends.
+	UIReleases string
 	// Update tells the admin about a newer Papaya release (internal/update);
 	// nil: GET /api/update says nothing is known.
 	Update interface{ Status() update.Status }
@@ -194,14 +196,18 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) staticHandler() http.Handler {
-	if s.static == nil {
+	return releaseHandler(s.opts.UIReleases, version.Version, s.static)
+}
+
+func serveStatic(static fs.FS) http.Handler {
+	if static == nil {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "web assets not built: run `make web` or `npm --prefix web run build`",
 				http.StatusServiceUnavailable)
 		})
 	}
-	fileServer := http.FileServer(http.FS(s.static))
-	assets := newAssetCache(s.static)
+	fileServer := http.FileServer(http.FS(static))
+	assets := newAssetCache(static)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Vite names everything under /assets/ by a hash of its content, so a
 		// given URL can never change: the browser may keep it for good. Before

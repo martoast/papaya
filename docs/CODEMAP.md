@@ -114,3 +114,19 @@ go test ./internal/httpapi -run '^TestHomePage'
 [Architecture checks](../test/arch/arch_test.go) cover boundaries such as listeners, WebSocket writers and host keys. [Chatflow](../test/chatflow/doc.go) exercises real wiring with a fake CLI. [Browser fixtures](../web/tests/chat/live-hub.js) can simulate delays, access changes and disconnects. A mocked browser pass alone cannot establish real SSH or database latency.
 
 When moving an entry point, update its link and nearest test here. Keep [design history](chat/README.md) for rationale. Check current behavior against code and focused tests.
+
+### Updating the UI without restarting the hub
+
+[Release handler](../internal/httpapi/releases.go) · [Switch and fallback tests](../internal/httpapi/releases_test.go)
+
+By default the hub serves its embedded build. For independent UI releases, set
+`PAPAYA_UI_RELEASES` to a dedicated read-only mount containing only trusted
+production builds. Create a new immutable directory per build and atomically
+replace a relative symlink named for the running hub version with its directory
+name. Keep previous hashed assets available for tabs still open. Never mount
+the data volume or a source checkout here.
+
+Verify the served HTML and scripts before accepting the switch. Restore the
+old link to roll back, or remove it for the embedded build. A different hub
+version uses its own link. UI releases must remain compatible with the running
+API. Changes to storage formats or migrations require a verified backup.

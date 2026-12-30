@@ -279,6 +279,7 @@ func run(addr string, verbose bool) error {
 	api := httpapi.NewWithTranscriber(h,
 		auth,
 		node, web.Assets(), transcriber, httpapi.Options{
+			UIReleases: os.Getenv("PAPAYA_UI_RELEASES"),
 			DefaultSSHUser:     cfg.SSHUser,
 			StaticHosts:        append(append([]string(nil), cfg.Hosts...), store.Hosts()...),
 			MaxUploadBytes:     cfg.MaxUploadBytes,
