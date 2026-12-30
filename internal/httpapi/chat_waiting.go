@@ -194,6 +194,11 @@ func (s *Server) waitingFor(ctx context.Context, login string) ([]WaitingItem, e
 	if err != nil {
 		return nil, err
 	}
+	return s.waitingForChats(ctx, login, cs)
+}
+
+// cs is the already scoped, owner-only list shared with Home.
+func (s *Server) waitingForChats(ctx context.Context, login string, cs []agent.Thread) ([]WaitingItem, error) {
 	c := s.chat
 	var out []WaitingItem
 	for _, t := range cs {

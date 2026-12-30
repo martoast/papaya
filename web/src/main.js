@@ -775,7 +775,10 @@ async function resync() {
 // socket alive, in parallel with resync's checks. resync still handles the
 // rare case of sessions the server has forgotten.
 function wake() {
-  for (const tab of tabs.all()) tab.wake()
+  const open = tabs.all()
+  // Home owns the shell connection even before anyone opens a chat tab.
+  if (!open.some((tab) => tab.kind === 'chat')) chatReady.then((chat) => chat?.live.connection.wake())
+  for (const tab of open) tab.wake()
   resync()
 }
 
@@ -793,7 +796,7 @@ window.addEventListener('pageshow', (e) => {
 const reconnectBtn = el('reconnect')
 reconnectBtn?.addEventListener('click', () => {
   notice('reconnecting…')
-  resync()
+  wake()
 })
 
 function refreshReconnectButton() {

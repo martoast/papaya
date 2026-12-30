@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -2392,6 +2393,34 @@ func listItemsTx(ctx context.Context, q queryer, threadID string, limit int, bef
 		next = encodeCursor(threadID, items[0].Pos, items[0].ID)
 	}
 	return items, next, nil
+}
+
+// RecentDialogue returns only the message fields used by Home and the
+// watcher. Limit the indexed timeline first, so a long stretch of tool
+// calls cannot resurrect a question outside the last 40 items.
+func (s *SQLite) RecentDialogue(ctx context.Context, threadID string) ([]agent.Item, error) {
+	rows, err := s.reader.QueryContext(ctx, `
+		SELECT type, CASE WHEN type = ? THEN payload_json END, started_at, completed_at, updated_at
+		FROM items WHERE thread_id = ? ORDER BY pos DESC, id DESC LIMIT 40`,
+		agent.ItemAssistantMessage, threadID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []agent.Item
+	for rows.Next() {
+		var it agent.Item
+		var payload []byte
+		if err := rows.Scan(&it.Type, &payload, &it.StartedAt, &it.CompletedAt, &it.UpdatedAt); err != nil {
+			return nil, err
+		}
+		if it.Type == agent.ItemUserMessage || it.Type == agent.ItemAssistantMessage {
+			it.Payload = payload
+			items = append(items, it)
+		}
+	}
+	slices.Reverse(items)
+	return items, rows.Err()
 }
 
 func (s *SQLite) ListItems(ctx context.Context, threadID string, limit int, before string) ([]agent.Item, string, error) {

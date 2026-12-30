@@ -197,3 +197,35 @@ test('phone routine updates keep Home mounted without reloading, a new hello rec
   hub.sendHello({ approval: 'paused' })
   await expect.poll(() => hub.homeLoads).toBeGreaterThan(count)
 })
+
+test('phone Home wakes its socket without a chat tab and replaces only a silent connection', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const hub = await liveHub(page, { phoneTab: 'home', threads: [], linkedTerminal: false, home: homeWith('q_1') })
+  await page.goto('/')
+  const greeting = page.locator('.ph-pane .home-greeting')
+  await expect(greeting).toBeVisible()
+  await expect(page.locator('.chat-host')).toHaveCount(0)
+  const wake = () => page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  const count = hub.helloCount
+  await wake()
+  await expect.poll(() => hub.pings).toBeGreaterThan(0)
+  await page.waitForTimeout(1200)
+  expect(hub.helloCount).toBe(count)
+  hub.silent = true
+  await wake()
+  await expect.poll(() => hub.helloCount, { timeout: 2500 }).toBe(count + 1)
+  await expect(greeting).toBeVisible()
+})
+
+test('returning phone preloads Home while desktop skips the phone bundle', async ({ page }) => {
+  await liveHub(page, { phoneTab: 'home', threads: [], linkedTerminal: false, home: homeWith('q_1') })
+  await page.addInitScript(() => localStorage.setItem('papaya.chat.mode', 'on'))
+  for (const width of [390, 1280]) {
+    await page.setViewportSize({ width, height: 844 })
+    await page.goto('/')
+    await expect(page.locator('.home-greeting').first()).toBeVisible()
+    const preload = page.locator('link[rel="modulepreload"][href*="/PhoneHome-"]')
+    if (width === 390) await expect(preload.first()).toBeAttached()
+    else await expect(preload).toHaveCount(0)
+  }
+})

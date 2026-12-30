@@ -117,7 +117,7 @@ func (s *Server) homeFor(ctx context.Context, login string) (HomeView, map[strin
 	if err != nil {
 		return v, nil, err
 	}
-	needs, err := s.waitingFor(ctx, login)
+	needs, err := s.waitingForChats(ctx, login, cs)
 	if err != nil {
 		return v, nil, err
 	}

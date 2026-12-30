@@ -36,7 +36,11 @@
         var cur = document.currentScript
         var head = document.head
         if (cur && head) {
-          var jsList = cur.getAttribute('data-chat-js')
+          var phone = typeof matchMedia === 'function' && matchMedia('(max-width: 767px)').matches
+          var assets = function (kind) {
+            return [cur.getAttribute('data-chat-' + kind), phone && cur.getAttribute('data-phone-' + kind)].filter(Boolean).join(',')
+          }
+          var jsList = assets('js')
           if (jsList) {
             var jsUrls = jsList.split(',')
             for (var i = 0; i < jsUrls.length; i++) {
@@ -48,7 +52,7 @@
               head.appendChild(jl)
             }
           }
-          var cssList = cur.getAttribute('data-chat-css')
+          var cssList = assets('css')
           if (cssList) {
             var cssUrls = cssList.split(',')
             for (var j = 0; j < cssUrls.length; j++) {

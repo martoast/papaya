@@ -20,6 +20,8 @@ import { systemClock } from './helpers/clock.js'
 export const BACKOFF_START_MS = 500
 export const BACKOFF_MAX_MS = 10_000
 export const PING_TIMEOUT_MS = 3000
+export const FAST_PING_MS = 1000
+const HANDSHAKE_MS = 10_000
 
 /** The wait before reconnect attempt n (0-based). */
 export const backoff = (n) => Math.min(BACKOFF_START_MS * 2 ** n, BACKOFF_MAX_MS)
@@ -34,6 +36,7 @@ export function createConnection({ socket, reachability, clock = systemClock }) 
   let attempt = 0
   let timer = null
   let pingTimer = null
+  let handshake = null
   let closing = false // a close the page asked for: no reconnect
   let waitingForRoute = null // unsubscribe from reachability while it is down
   let disposed = false
@@ -53,9 +56,9 @@ export function createConnection({ socket, reachability, clock = systemClock }) 
   // Probe, then reopen; if the hub is not reachable, wait for it to be.
   const attemptNow = async () => {
     timer = null
-    if (disposed || socket.state === 'open') return
+    if (disposed || socket.state !== 'closed') return
     const ok = await reachability.check()
-    if (disposed || socket.state === 'open') return
+    if (disposed || socket.state !== 'closed') return
     if (!ok) {
       setPhase('unreachable')
       if (!waitingForRoute) {
@@ -85,7 +88,17 @@ export function createConnection({ socket, reachability, clock = systemClock }) 
     timer = clock.setTimeout(attemptNow, backoff(attempt))
   }
 
+  // A suspended browser can also strand a half-open handshake. Give it
+  // one deadline, without restarting it on every focus or resync event.
+  const watchHandshake = () => {
+    clock.clearTimeout(handshake)
+    handshake = socket.state === 'connecting'
+      ? clock.setTimeout(() => { if (!disposed && socket.state === 'connecting') socket.close() }, HANDSHAKE_MS)
+      : null
+  }
+  watchHandshake()
   const offState = socket.watchState((state) => {
+    watchHandshake()
     if (state === 'open') {
       attempt = 0
       cancel()
@@ -124,14 +137,25 @@ export function createConnection({ socket, reachability, clock = systemClock }) 
       }
       if (pingTimer !== null) return
       socket.send({ type: 'ping' }).catch(() => {})
-      pingTimer = clock.setTimeout(() => {
+      const replace = () => {
         pingTimer = null
         // Looked open, did not answer: replace it now (no backoff).
         closing = true
         socket.close()
         attempt = 0
         attemptNow()
-      }, PING_TIMEOUT_MS)
+      }
+      const started = clock.now()
+      const pending = pingTimer = clock.setTimeout(replace, PING_TIMEOUT_MS)
+      // Share resync's route probe. If HTTP is already back but the old
+      // socket stays silent, don't wait out the slow-network allowance.
+      reachability.check().then((up) => {
+        if (!up || disposed || pingTimer !== pending) return
+        const elapsed = clock.now() - started
+        if (elapsed > FAST_PING_MS / 3) return
+        clock.clearTimeout(pending)
+        pingTimer = clock.setTimeout(replace, FAST_PING_MS - elapsed)
+      })
     },
 
     /**
@@ -152,7 +176,7 @@ export function createConnection({ socket, reachability, clock = systemClock }) 
 
     /** Drop the backoff and try now (after a probe). */
     reconnectNow() {
-      if (disposed || socket.state === 'open') return
+      if (disposed || socket.state !== 'closed') return
       cancel()
       attempt = 0
       attemptNow()
@@ -166,6 +190,7 @@ export function createConnection({ socket, reachability, clock = systemClock }) 
 
     dispose() {
       disposed = true
+      clock.clearTimeout(handshake)
       cancel()
       clock.clearTimeout(pingTimer)
       waitingForRoute?.()

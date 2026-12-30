@@ -473,12 +473,20 @@ func tailBlocks(s string, n int) string {
 // lastAgentWords is the newest assistant message of a chat, whether it is
 // the newest message of all (nobody wrote after it), and when it was written.
 func (c *Chat) lastAgentWords(ctx context.Context, threadID string) (string, bool, int64) {
-	snap, err := c.opts.Store.Snapshot(ctx, threadID, 40)
+	var items []agent.Item
+	var err error
+	if reader, ok := c.opts.Store.(interface {
+		RecentDialogue(context.Context, string) ([]agent.Item, error)
+	}); ok {
+		items, err = reader.RecentDialogue(ctx, threadID)
+	} else {
+		items, _, err = c.opts.Store.ListItems(ctx, threadID, 40, "")
+	}
 	if err != nil {
 		return "", false, 0
 	}
 	text, last, at := "", false, int64(0)
-	for _, it := range snap.Items {
+	for _, it := range items {
 		switch it.Type {
 		case agent.ItemUserMessage:
 			last = false

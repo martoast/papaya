@@ -1420,3 +1420,31 @@ func TestChatSnapshotPagesRuns(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, full.Runs, 80)
 }
+
+func TestRecentDialogue(t *testing.T) {
+	s, _ := openTestDB(t, "t1", "t2")
+	var batch store.Batch
+	for i := 1; i <= 41; i++ {
+		batch.Items = append(batch.Items, agent.Item{ID: fmt.Sprint(i), Pos: int64(i), Type: agent.ItemCommand})
+	}
+	for _, n := range []int{0, 1, 39} {
+		batch.Items[n].Type = agent.ItemAssistantMessage
+		batch.Items[n].Payload = []byte(`{"text":"Ready?"}`)
+		batch.Items[n].UpdatedAt = int64(n + 1)
+	}
+	batch.Items[40].Type = agent.ItemUserMessage
+	batch.Items[40].Payload = []byte(`{"text":"Yes"}`)
+	_, err := s.CommitBatch(ctx, "t1", batch)
+	require.NoError(t, err)
+	items, err := s.RecentDialogue(ctx, "t1")
+	require.NoError(t, err)
+	require.Len(t, items, 3)
+	require.Equal(t, int64(2), items[0].UpdatedAt)
+	require.Equal(t, int64(40), items[1].UpdatedAt)
+	require.JSONEq(t, `{"text":"Ready?"}`, string(items[1].Payload))
+	require.Equal(t, agent.ItemUserMessage, items[2].Type)
+	require.Empty(t, items[2].Payload)
+	other, err := s.RecentDialogue(ctx, "t2")
+	require.NoError(t, err)
+	require.Empty(t, other)
+}

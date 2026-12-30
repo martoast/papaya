@@ -323,6 +323,11 @@ export async function liveHub(page, { machines = HOSTS.map((h) => ({ name: h.nam
     ws.send(JSON.stringify({ type: 'hello', capabilities: hub.hello }))
     ws.onMessage(async (data) => {
       const cmd = JSON.parse(String(data))
+      if (cmd.type === 'ping') {
+        hub.pings = (hub.pings ?? 0) + 1
+        if (!hub.silent) ws.send(JSON.stringify({ type: 'pong' }))
+        return
+      }
       if (cmd.type === 'shell.subscribe') {
         ws.shell = true
         // A test can hold the shell's first answer (a slow hub, a cold start).

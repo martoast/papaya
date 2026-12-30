@@ -57,6 +57,18 @@ const chatPreload = () => ({
       const attrs = []
       if (js.size) attrs.push(`data-chat-js="${[...js].join(',')}"`)
       if (css.size) attrs.push(`data-chat-css="${[...css].join(',')}"`)
+      // The phone landing page is a dynamic import. Only add its extra
+      // dependencies, leaving the shared graph in the chat lists above.
+      const phone = Object.values(bundle).find((item) =>
+        item.type === 'chunk' && item.facadeModuleId?.endsWith('/src/chat/sidebar/PhoneHome.jsx'))
+      if (phone) {
+        const sharedCSS = new Set(css)
+        js.clear()
+        walk(phone.fileName)
+        const styles = [...css].filter((file) => !sharedCSS.has(file))
+        if (js.size) attrs.push(`data-phone-js="${[...js].join(',')}"`)
+        if (styles.length) attrs.push(`data-phone-css="${styles.join(',')}"`)
+      }
       if (!attrs.length) return html
       return html.replace('<script src="/boot.js"></script>', `<script src="/boot.js" ${attrs.join(' ')}></script>`)
     },
