@@ -192,3 +192,33 @@ test("a project's lead is switched: from a chat's menu, and to a new lead chat",
   await expect.poll(() => hub.creates.map((c) => [c.projectId, c.projectLead])).toEqual([['p1', true]])
   expect(leads().slice(2)).toEqual([['t_b', false]])
 })
+
+for (const width of [1280, 390]) {
+  test('settling a project moves the folder and all chats together and restores them at ' + width, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 })
+    await page.goto('/healthz')
+    await page.evaluate(() => localStorage.clear())
+    await projectsHub(page, [{ id: 'p1', name: 'Research', leadId: 't_a' }])
+    const hub = await liveHub(page, { threads: ['Alpha', 'Beta', 'Other'].map((name, i) => ({
+      ...threadOf({ id: ['t_a', 't_b', 't_c'][i], name, machine: 'node:a' }),
+      projectId: i < 2 ? 'p1' : '', projectLead: i === 0, updatedAt: T0 - i,
+    })) })
+    await page.goto('/')
+    const folder = page.locator('[data-project="p1"] .nav-project-head:visible')
+    await folder.click({ button: 'right' })
+    await page.getByRole('menuitem', { name: 'Settle project', exact: true }).click()
+    await expect.poll(() => hub.threads.map((t) => !!t.settledAt)).toEqual([true, true, false])
+    await expect(folder).toHaveCount(0)
+    const shelf = page.locator('[data-shelf="settled"]:visible')
+    await shelf.locator('button').first().click()
+    await expect(shelf.locator('.nav-project-head')).toBeVisible()
+    await folder.click()
+    await expect(shelf.locator('.nav-project-chats')).toContainText('Alpha')
+    await expect(shelf.locator('.nav-project-chats')).toContainText('Beta')
+    await folder.click({ button: 'right' })
+    await page.getByRole('menuitem', { name: 'Unsettle project' }).click()
+    await expect.poll(() => hub.threads.map((t) => !!t.settledAt)).toEqual([false, false, false])
+    await expect(shelf).toHaveCount(0)
+    await expect(folder).toBeVisible()
+  })
+}

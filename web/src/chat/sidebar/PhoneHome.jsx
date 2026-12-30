@@ -30,7 +30,7 @@ import { PLACE_ICON, withConductorDot } from './PageSidebar.jsx'
 import { phoneBar, settingsItems } from './appNav.js'
 import { ProjectGroup, useProjectSheets } from '../projects/ProjectsUI.jsx'
 import { SharedChatLayer, SharedGroup, useShareSheet } from '../shared/SharedUI.jsx'
-import { groupNav, projectStatus } from '../projects/projects.js'
+import { groupNav, settleProject, projectStatus } from '../projects/projects.js'
 
 const LONG_PRESS_MS = 500
 
@@ -448,7 +448,27 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
   const shown = query ? model(query) : nav
   // The Conductor's chat is a row like any other; its call lives in the
   // dock (Alex: a card on top of the list "looks bad").
-  const grouped = groupNav(shown, ps.projects, { query })
+  const grouped = groupNav(shown, ps.projects, { query, all: nav })
+  const renderProject = (g) => (
+    <ProjectGroup
+      key={g.project.id}
+      phone
+      project={g.project}
+      settled={g.settled}
+      onSettle={g.members.length ? () => settleProject(g, actions, say) : null}
+      count={g.rows.length}
+      status={projectStatus(g.rows) ? <Slot row={projectStatus(g.rows)} now={now} /> : null}
+      onChangeLead={!g.settled && ps.changeLead ? () => ps.changeLead(g.project, g.rows) : null}
+      onNew={() => actions.newChat?.(g.project.id)}
+      onEdit={() => ps.editProject(g.project)}
+      onDelete={() => ps.deleteProject(g.project, say)}
+      onShare={() => share.shareProject(g.project)}
+    >
+      {g.rows.map((r) => (
+        <PhoneRow {...rowProps(r)} />
+      ))}
+    </ProjectGroup>
+  )
   const regularRows = grouped.rows
   const workingRows = grouped.working
   const terms = terminals()
@@ -588,13 +608,7 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
             <span>New project</span>
           </button>
         ) : null}
-        {grouped.groups.map((g) => (
-          <ProjectGroup key={g.project.id} phone project={g.project} count={g.rows.length} status={projectStatus(g.rows) ? <Slot row={projectStatus(g.rows)} now={now} /> : null} onChangeLead={ps.changeLead ? () => ps.changeLead(g.project, g.rows) : null} onNew={() => actions.newChat?.(g.project.id)} onEdit={() => ps.editProject(g.project)} onDelete={() => ps.deleteProject(g.project, say)} onShare={() => share.shareProject(g.project)}>
-            {g.rows.map((r) => (
-              <PhoneRow {...rowProps(r)} />
-            ))}
-          </ProjectGroup>
-        ))}
+        {grouped.groups.map(renderProject)}
         {!query ? <SharedGroup phone /> : null}
         <ul class="ph-list">
           {regularRows.map((r) => (
@@ -612,13 +626,14 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
         ) : null}
         {shown.settled.length ? (
           <Shelf id="settled" label="Settled" count={shown.settled.length} open={settledOpen} onToggle={() => setSettledOpen((o) => !o)}>
-            {shown.settled.slice(0, settledShown).map((r) => (
+            {grouped.settledGroups.map((g) => <li key={g.project.id}>{renderProject(g)}</li>)}
+            {grouped.settled.slice(0, settledShown).map((r) => (
               <PhoneRow {...rowProps(r, true)} />
             ))}
-            {shown.settled.length > settledShown ? (
+            {grouped.settled.length > settledShown ? (
               <li class="ph-li">
                 <button type="button" class="ph-more" onClick={() => setSettledShown((n) => n + 25)}>
-                  Show more ({shown.settled.length - settledShown} settled hidden)
+                  Show more ({grouped.settled.length - settledShown} settled hidden)
                 </button>
               </li>
             ) : null}

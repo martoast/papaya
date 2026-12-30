@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { briefByline, cleanProjects, createProjects, deleteProject, groupNav, isFolded, listProjects, projectChipText, projectName, projectProblem, saveProject, setFolded, startProjectLead, swapLead, currentLead, leadItems, PROJECTS_EVENT, MAX_NAME } from './projects.js'
+import { briefByline, cleanProjects, createProjects, deleteProject, groupNav, settleProject, isFolded, listProjects, projectChipText, projectName, projectProblem, saveProject, setFolded, startProjectLead, swapLead, currentLead, leadItems, PROJECTS_EVENT, MAX_NAME } from './projects.js'
 
 const p = (id, name, over = {}) => ({ id, name, brief: '', rev: 1, createdAt: 1, updatedAt: 1, ...over })
 const row = (id, over = {}) => ({ id, projectId: '', updatedAt: 0, ...over })
@@ -204,4 +204,25 @@ test("a project's heading status: the most pressing of its chats', counted, name
   assert.equal(n.note, '')
   assert.match(n.tip, /Also working: A\./)
   assert.equal(projectStatus([r('A', 'unread'), { ...r('B', 'working'), deleting: true }]).word, 'Done')
+})
+
+test('settling includes the lead and hidden chats, reports busy ones, and undo preserves prior settlements', async () => {
+  const project = p('p', 'Work')
+  const lead = row('l', { projectId: 'p', projectLead: true })
+  const busy = row('b', { projectId: 'p', title: 'Busy' })
+  const old = row('o', { projectId: 'p', settled: true })
+  const all = { rows: [lead, row('other')], working: [busy], settled: [old] }
+  const g = groupNav({ rows: [lead] }, [project], { query: 'lead', all }).groups[0]
+  const sent = []
+  const actions = { settle: async (id) => { sent.push(id); if (id === 'b') throw Error('busy') }, unsettle: (id) => sent.push('-' + id) }
+  let notice
+  await settleProject(g, actions, (text, undo) => { notice = { text, undo } })
+  assert.match(notice.text, /Busy/)
+  await notice.undo()
+  assert.deepEqual(sent, ['l', 'b', '-l'])
+  const done = groupNav({ settled: [old, { ...lead, settled: true }, row('loose', { settled: true })] }, [project])
+  assert.equal(done.groups.length, 0)
+  assert.deepEqual(done.settledGroups[0].rows.map((r) => r.id), ['l', 'o'])
+  assert.deepEqual(done.settled.map((r) => r.id), ['loose'])
+  assert.equal(groupNav({ settled: [old] }, [project], { query: 'old', all }).settledGroups.length, 0)
 })

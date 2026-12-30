@@ -61,28 +61,62 @@ const newest = (a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || (a.id < b.id
 // The project's lead first, then the newest.
 const leadThenNewest = (a, b) => (b.projectLead ? 1 : 0) - (a.projectLead ? 1 : 0) || newest(a, b)
 
-/**
- * The sidebar's list with projects (navModel.js buildNav's result): every
- * chat of a known project (in the list or the Working shelf; settled ones
- * stay in Settled) under its project, newest first; the others where they
- * were. Every project shows, empty ones too (their + starts a chat in them),
- * except while searching, when only projects with a match do.
- * @returns {{groups: {project: object, rows: object[]}[], rows: object[], working: object[]}}
- */
-export function groupNav(nav, projects, { query = '' } = {}) {
-  const known = new Map(projects.map((p) => [p.id, []]))
-  const keep = (list) =>
-    list.filter((r) => {
-      const g = r.projectId ? known.get(r.projectId) : null
-      if (!g) return true
-      g.push(r)
+// A folder follows its last chat into Settled. Derive that state from
+// the complete list so search cannot hide a member from a bulk action.
+export function groupNav(nav, projects, { query = '', all = nav } = {}) {
+  const known = new Map(projects.map((project) => [project.id, { project, rows: [], members: [] }]))
+  for (const row of [...(all.rows ?? []), ...(all.working ?? []), ...(all.settled ?? [])]) {
+    known.get(row.projectId)?.members.push(row)
+  }
+  for (const g of known.values()) g.settled = g.members.length > 0 && g.members.every((r) => r.settled)
+  const keep = (list, settled = false) =>
+    (list ?? []).filter((r) => {
+      const g = known.get(r.projectId)
+      if (!g || g.settled !== settled) return true
+      g.rows.push(r)
       return false
     })
-  const rows = keep(nav.rows ?? [])
-  const working = keep(nav.working ?? [])
-  const searching = query.trim() !== ''
-  const groups = projects.map((p) => ({ project: p, rows: known.get(p.id).sort(leadThenNewest) })).filter((g) => !searching || g.rows.length)
-  return { groups, rows, working }
+  const rows = keep(nav.rows)
+  const working = keep(nav.working)
+  const settled = keep(nav.settled, true)
+  const groups = []
+  const settledGroups = []
+  for (const g of known.values()) {
+    if (query.trim() && !g.rows.length) continue
+    g.rows.sort(leadThenNewest)
+    if (g.settled) settledGroups.push(g)
+    else groups.push(g)
+  }
+  return { groups, rows, working, settledGroups, settled }
+}
+
+// Use the same server-side permission and busy checks as an individual
+// chat. Bound concurrency and undo only the changes acknowledged by the hub.
+export async function settleProject(group, actions, say, undo = false) {
+  const restore = group.settled
+  const pending = group.members.filter((r) => !!r.settled === restore)
+  const changed = []
+  const skipped = []
+  async function worker() {
+    while (pending.length) {
+      const row = pending.shift()
+      try {
+        if (row.deleting) skipped.push(row)
+        else {
+          await (restore ? actions.unsettle(row.id) : actions.settle(row.id))
+          changed.push({ ...row, settled: !restore })
+        }
+      } catch {
+        skipped.push(row)
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(3, pending.length) }, worker))
+  const verb = restore ? 'Unsettled' : 'Settled'
+  const message = skipped.length
+    ? verb + ' ' + changed.length + '. Unchanged: ' + skipped.slice(0, 2).map((r) => r.title).join(', ') + (skipped.length > 2 ? ' and ' + (skipped.length - 2) + ' more' : '') + '.'
+    : verb + ' “' + group.project.name + '”.'
+  say(message, changed.length && !undo ? () => settleProject({ ...group, settled: !restore, members: changed }, actions, say, true) : null)
 }
 
 // A project's status on its heading (Alex, 2026-12-20: "show the agents are

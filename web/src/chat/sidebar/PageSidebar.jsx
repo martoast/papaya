@@ -20,7 +20,7 @@ import { NotifyBanner } from '../devices/NotifyBanner.jsx'
 import { WaitingShelf } from '../waiting/WaitingView.jsx'
 import { ProjectGroup, useProjectSheets } from '../projects/ProjectsUI.jsx'
 import { SharedChatLayer, SharedGroup, useShareSheet } from '../shared/SharedUI.jsx'
-import { groupNav, projectStatus } from '../projects/projects.js'
+import { groupNav, settleProject, projectStatus } from '../projects/projects.js'
 
 export function useShell(store) {
   const [, bump] = useReducer((n) => n + 1, 0)
@@ -475,7 +475,26 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
   const shown = query ? buildNav(shell, { deleting, isUnread: (t) => unread?.isUnread(t) ?? false, hasNew: (t) => unread?.hasNew(t) ?? false, attentionSeen: (t) => unread?.attentionSeen(t) ?? false, machineName, query, selected, connection: phase, approval: approval() || 'here', now }) : nav
   // The Conductor's chat is a row like any other; its call and "Hey
   // Jarvis" live in the footer (Alex: the card on top "doesn't look great").
-  const grouped = groupNav(shown, ps.projects, { query })
+  const grouped = groupNav(shown, ps.projects, { query, all: nav })
+  const renderProject = (g) => (
+    <ProjectGroup
+      key={g.project.id}
+      project={g.project}
+      settled={g.settled}
+      onSettle={g.members.length ? () => settleProject(g, actions, say) : null}
+      count={g.rows.length}
+      status={projectSlot(g.rows, now)}
+      onChangeLead={!g.settled && ps.changeLead ? () => ps.changeLead(g.project, g.rows) : null}
+      onNew={() => actions.newChat?.(g.project.id)}
+      onEdit={() => ps.editProject(g.project)}
+      onDelete={() => ps.deleteProject(g.project, say)}
+      onShare={() => share.shareProject(g.project)}
+    >
+      {g.rows.map((r) => (
+        <ChatRow key={r.id} row={r} selected={r.id === selected} onOpen={onOpen} now={now} act={act} />
+      ))}
+    </ProjectGroup>
+  )
   const regularRows = grouped.rows
   const workingRows = grouped.working
   const empty = shell.seq !== null && !shown.rows.length && !shown.working.length && !shown.settled.length && !grouped.groups.length
@@ -507,13 +526,7 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
             <span>New project</span>
           </button>
         ) : null}
-        {grouped.groups.map((g) => (
-          <ProjectGroup key={g.project.id} project={g.project} count={g.rows.length} status={projectSlot(g.rows, now)} onChangeLead={ps.changeLead ? () => ps.changeLead(g.project, g.rows) : null} onNew={() => actions.newChat?.(g.project.id)} onEdit={() => ps.editProject(g.project)} onDelete={() => ps.deleteProject(g.project, say)} onShare={() => share.shareProject(g.project)}>
-            {g.rows.map((r) => (
-              <ChatRow key={r.id} row={r} selected={r.id === selected} onOpen={onOpen} now={now} act={act} />
-            ))}
-          </ProjectGroup>
-        ))}
+        {grouped.groups.map(renderProject)}
         {!query ? <SharedGroup /> : null}
         <ul class="nav-list">
           {regularRows.map((r) => (
@@ -532,7 +545,8 @@ export function PageSidebar({ store, unread = null, getSelected, onOpen, onNew, 
           ) : null}
           {shown.settled.length ? (
             <Shelf id="settled" label="Settled" count={shown.settled.length} open={settledOpen} onToggle={toggleSettled}>
-              {shown.settled.map((r) => (
+              {grouped.settledGroups.map((g) => <li key={g.project.id}>{renderProject(g)}</li>)}
+              {grouped.settled.map((r) => (
                 <SlimRow key={r.id} row={r} selected={r.id === selected} onOpen={onOpen} act={act} />
               ))}
             </Shelf>
