@@ -1139,7 +1139,13 @@ func (a *actor) handleSub(r subReq) error {
 		}
 	}
 	if initial == nil {
-		snap, err := a.store().Snapshot(a.ctx, a.id, 200)
+		snapshot := a.store().Snapshot
+		if paged, ok := a.store().(interface {
+			ChatSnapshot(context.Context, string, int) (store.Snapshot, error)
+		}); ok {
+			snapshot = paged.ChatSnapshot
+		}
+		snap, err := snapshot(a.ctx, a.id, 40)
 		if err != nil {
 			return fmt.Errorf("threads: snapshot: %w", err)
 		}

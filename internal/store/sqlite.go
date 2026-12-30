@@ -2115,6 +2115,16 @@ func applyThreadPatch(t *agent.Thread, p ThreadPatch) {
 // --- Snapshot (single WAL read transaction, 12 R2) ---
 
 func (s *SQLite) Snapshot(ctx context.Context, threadID string, itemLimit int) (Snapshot, error) {
+	return s.snapshot(ctx, threadID, itemLimit, false)
+}
+
+// ChatSnapshot returns the visible window and its run metadata in one read
+// transaction. Internal consumers of Snapshot still get the full run list.
+func (s *SQLite) ChatSnapshot(ctx context.Context, threadID string, itemLimit int) (Snapshot, error) {
+	return s.snapshot(ctx, threadID, itemLimit, true)
+}
+
+func (s *SQLite) snapshot(ctx context.Context, threadID string, itemLimit int, window bool) (Snapshot, error) {
 	tx, err := s.reader.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return Snapshot{}, err
@@ -2129,17 +2139,22 @@ func (s *SQLite) Snapshot(ctx context.Context, threadID string, itemLimit int) (
 		return Snapshot{}, err
 	}
 
-	runs, err := queryRuns(ctx, tx, `SELECT `+runCols+` FROM runs WHERE thread_id = ? ORDER BY ordinal ASC`, threadID)
-	if err != nil {
-		return Snapshot{}, err
-	}
-
 	reqs, err := queryRequests(ctx, tx, `SELECT `+reqCols+` FROM requests WHERE thread_id = ? AND status = ? ORDER BY created_at ASC, id ASC`, threadID, agent.ReqPending)
 	if err != nil {
 		return Snapshot{}, err
 	}
 
 	items, cursor, err := listItemsTx(ctx, tx, threadID, itemLimit, "")
+	if err != nil {
+		return Snapshot{}, err
+	}
+
+	var runs []agent.Run
+	if window {
+		runs, err = pageRuns(ctx, tx, threadID, items, true)
+	} else {
+		runs, err = queryRuns(ctx, tx, `SELECT `+runCols+` FROM runs WHERE thread_id = ? ORDER BY ordinal ASC`, threadID)
+	}
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -2212,6 +2227,38 @@ func queryRuns(ctx context.Context, q queryer, query string, args ...any) ([]age
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// PageRuns supplies author, model and status for previously unseen turns.
+func (s *SQLite) PageRuns(ctx context.Context, threadID string, items []agent.Item) ([]agent.Run, error) {
+	return pageRuns(ctx, s.reader, threadID, items, false)
+}
+
+func pageRuns(ctx context.Context, q queryer, threadID string, items []agent.Item, initial bool) ([]agent.Run, error) {
+	args := []any{threadID}
+	seen := map[string]bool{}
+	for _, it := range items {
+		if it.RunID != "" && !seen[it.RunID] {
+			seen[it.RunID] = true
+			args = append(args, it.RunID)
+		}
+	}
+	if len(seen) == 0 && !initial {
+		return nil, nil
+	}
+	filter := "0"
+	if len(seen) > 0 {
+		filter = "id IN (" + strings.TrimSuffix(strings.Repeat("?,", len(seen)), ",") + ")"
+	}
+	if initial {
+		// Keep live and queued runs even before they have a visible item.
+		// A representative of each provider/payer preserves attribution
+		// when the change happened before this page.
+		filter += ` OR status IN ('starting','running','waiting','queued')
+			OR ordinal IN (SELECT MAX(ordinal) FROM runs WHERE thread_id=? GROUP BY agent,payer)`
+		args = append(args, threadID)
+	}
+	return queryRuns(ctx, q, `SELECT `+runCols+` FROM runs WHERE thread_id=? AND (`+filter+`) ORDER BY ordinal ASC`, args...)
 }
 
 func (s *SQLite) GetRun(ctx context.Context, id string) (agent.Run, error) {

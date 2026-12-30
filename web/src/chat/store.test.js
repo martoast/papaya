@@ -417,3 +417,13 @@ test('dropThread removes a deleted chat at once and keeps the shell seq', () => 
   assert.deepEqual(store.selectShell().threads.map((t) => t.id).sort(), ['b', 'c'])
   assert.equal(store.dropThread('zzz'), false)
 })
+
+test('older pages restore run attribution without overwriting a live run', () => {
+  const store = createStore()
+  store.apply(snap({ runs: [{ id: 'b', ordinal: 2, status: 'completed' }] }))
+  const page = { items: [], runs: [{ id: 'a', ordinal: 1, agent: 'claude' }, { id: 'b', ordinal: 2, status: 'running' }] }
+  assert.equal(store.applyHistory('t', page, 'stale'), false)
+  assert.equal(store.selectThreadState('t').runs.length, 1)
+  assert.equal(store.applyHistory('t', page, 'c1'), true)
+  assert.deepEqual(store.selectThreadState('t').runs, [page.runs[0], { id: 'b', ordinal: 2, status: 'completed' }])
+})

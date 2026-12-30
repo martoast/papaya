@@ -28,6 +28,25 @@ const row = (page, text) => page.locator('.ph-pane[data-pane="chats"] .ph-row', 
 test.describe('phone', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
 
+  test('scrolling across chats requests no history, a tap opens exactly one', async ({ page }) => {
+    await clean(page)
+    const settled = Array.from({ length: 120 }, (_, i) => ({ ...threadOf({ id: 't_old' + i, name: 'Older ' + i }), settledAt: T0 }))
+    const hub = await liveHub(page, { threads: [...threads(), ...settled], linkedTerminal: false })
+    await page.goto('/')
+    const chat = row(page, 'Release notes')
+    await expect(chat).toBeVisible()
+    const before = hub.subscribes ?? 0
+    const touch = { pointerType: 'touch', pointerId: 4, clientX: 100, clientY: 150, button: 0 }
+    await chat.dispatchEvent('pointerdown', touch)
+    await chat.dispatchEvent('pointermove', { ...touch, clientY: 90 })
+    await chat.dispatchEvent('pointercancel', touch)
+    await page.waitForTimeout(150)
+    expect(hub.subscribes ?? 0).toBe(before)
+    await chat.tap()
+    await expect(page.locator('.chat-host[data-chat-tab-id="chat:t_b"]')).toBeVisible()
+    await expect.poll(() => hub.subscribes).toBe(before + 1)
+  })
+
   test('home: a header, T3 two-line rows, the tab bar with Compose; no sidebar chrome', async ({ page }) => {
     await clean(page)
     const { deleteThread, ...hello } = HELLO
@@ -103,7 +122,7 @@ test.describe('phone', () => {
     await page.waitForTimeout(650)
     await r.dispatchEvent('pointerup', { pointerType: 'touch', pointerId: 3, clientX: box.x + 100, clientY: box.y + 20, isPrimary: true })
     const menu = page.getByRole('menu')
-    await expect(menu.getByRole('menuitem')).toHaveText(['Settle', 'Rename', 'Mark unread'])
+    await expect(menu.getByRole('menuitem')).toHaveText(['Settle', 'Rename', 'Mark unread', 'Move to project…'])
     await page.screenshot({ path: `${DIR}/menu-390.png` })
     await menu.getByRole('menuitem', { name: 'Rename' }).tap()
     await page.getByRole('textbox', { name: 'New name for Release notes' }).fill('Notes for 0.5')

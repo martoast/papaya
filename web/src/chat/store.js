@@ -343,7 +343,7 @@ export function createStore() {
      * Adds a page of earlier items from GET /api/threads/{id}/history.
      * Items already present keep the committed version the socket gave.
      * @param {string} threadId
-     * @param {{items?: object[], nextCursor?: string|null}} page
+     * @param {{items?: object[], runs?: object[], nextCursor?: string|null}} page
      * @param {string} cursor  the cursor the page was asked with; a stale page is dropped
      * @param {number} [gen]   the state's generation when it was asked; a page from before a snapshot or closure is dropped
      */
@@ -354,7 +354,11 @@ export function createStore() {
       const known = new Set(state.items.map((i) => i.id))
       const older = (Array.isArray(page?.items) ? page.items : []).filter((i) => i && typeof i.id === 'string' && !known.has(i.id))
       const items = older.length ? [...state.items, ...older].sort(compareItems) : state.items
-      return setThread(threadId, { ...state, items, historyCursor: page?.nextCursor ?? null })
+      // A live run update may have overtaken the history response.
+      const runIds = new Set(state.runs.map((r) => r.id))
+      const prior = (Array.isArray(page?.runs) ? page.runs : []).filter((r) => r && typeof r.id === 'string' && !runIds.has(r.id))
+      const runs = prior.length ? [...state.runs, ...prior].sort(compareRuns) : state.runs
+      return setThread(threadId, { ...state, items, runs, historyCursor: page?.nextCursor ?? null })
     },
 
     /**

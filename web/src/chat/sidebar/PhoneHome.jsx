@@ -127,7 +127,8 @@ function PhoneRow({ row, now, onOpen, act, openRow, setOpenRow, onMenu, renaming
   const onPointerDown = (e) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return
     swallow.current = false
-    act.prefetch?.(row) // the load starts with the press, before the page opens
+    // A finger down can be the start of a scroll, swipe or long press.
+    if (e.pointerType === 'mouse') act.prefetch?.(row)
     const start = isOpen ? -ACTION_W : 0
     drag.current = { x0: e.clientX, y0: e.clientY, start, dx: start, moved: false, horizontal: null, id: e.pointerId }
     drag.current.timer = setTimeout(() => {
@@ -160,12 +161,15 @@ function PhoneRow({ row, now, onOpen, act, openRow, setOpenRow, onMenu, renaming
     set(s.offset, false)
     li.current?.toggleAttribute('data-armed', s.armed)
   }
-  const onPointerUp = () => {
+  const onPointerUp = (e) => {
     const d = drag.current
     drag.current = null
     if (!d) return
     clearTimeout(d.timer)
-    if (!d.horizontal) return
+    if (!d.horizontal) {
+      if (!d.moved && !isOpen && e.pointerType !== 'mouse') act.prefetch?.(row)
+      return
+    }
     swallow.current = true
     const r = release(d.dx, width(), 1, isOpen)
     li.current?.removeAttribute('data-armed')

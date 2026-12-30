@@ -210,21 +210,42 @@ class MemoChunk extends Component {
   }
 }
 
-function EarlierTurns({ store, threadId, cursor, gen, loadHistory, scroller }) {
+function EarlierTurns({ store, threadId, cursor, gen, loadHistory, scroller, scrollEl }) {
   const [phase, setPhase] = useState('idle')
   const loading = useDelayed(phase === 'loading' ? 'Loading…' : null)
-  if (!cursor || !loadHistory) return null
+  const pending = useRef(false)
   const load = () => {
+    if (pending.current) return
+    pending.current = true
     setPhase('loading')
     loadHistory(threadId, cursor).then(
       (page) => {
+        pending.current = false
         scroller.current?.holdPosition()
         store.applyHistory(threadId, page, cursor, gen)
         setPhase('idle')
       },
-      () => setPhase('failed'),
+      () => {
+        pending.current = false
+        setPhase('failed')
+      },
     )
   }
+  // Fetch only on the way up. Opening the chat and anchoring a prepended
+  // page must not cause another automatic download.
+  useEffect(() => {
+    const el = scrollEl.current
+    if (!el || !cursor || !loadHistory || phase !== 'idle' || !matchMedia('(max-width: 767px)').matches) return
+    let previous = el.scrollTop
+    const onScroll = () => {
+      const top = el.scrollTop
+      if (top < previous && top < 300 && el.dataset.following === 'false') load()
+      previous = top
+    }
+    el.addEventListener('scroll', onScroll, { passive: true })
+    return () => el.removeEventListener('scroll', onScroll)
+  }, [threadId, cursor, gen, loadHistory, phase])
+  if (!cursor || !loadHistory) return null
   return (
     <div class="chat-earlier">
       <button type="button" class="chat-link" disabled={phase === 'loading'} onClick={load}>
@@ -508,7 +529,7 @@ export function Timeline({ store, threadId, loadItem = null, loadHistory = null,
               </div>
             ) : null}
             {!hasHidden ? (
-              <EarlierTurns store={store} threadId={threadId} cursor={cursor} gen={gen} loadHistory={loadHistory} scroller={scroller} />
+              <EarlierTurns store={store} threadId={threadId} cursor={cursor} gen={gen} loadHistory={loadHistory} scroller={scroller} scrollEl={scrollEl} />
             ) : null}
             {closed ? (
               <p class="chat-closed" role="status">

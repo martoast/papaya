@@ -740,6 +740,7 @@ func (s *Server) nameTaken(ctx context.Context, owner, project, name string) (bo
 
 // HistoryPage is GET /api/threads/{id}/history.
 type HistoryPage struct {
+	Runs       []agent.Run  `json:"runs,omitempty"`
 	Items      []agent.Item `json:"items"`
 	NextCursor string       `json:"nextCursor,omitempty"`
 }
@@ -786,7 +787,17 @@ func (s *Server) threadHistory(w http.ResponseWriter, r *http.Request) {
 	if items == nil {
 		items = []agent.Item{}
 	}
-	writeJSON(w, http.StatusOK, HistoryPage{Items: items, NextCursor: next})
+	var runs []agent.Run
+	if paged, ok := s.chat.opts.Store.(interface {
+		PageRuns(context.Context, string, []agent.Item) ([]agent.Run, error)
+	}); ok {
+		runs, err = paged.PageRuns(r.Context(), t.ID, items)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "could not read the earlier turns")
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, HistoryPage{Items: items, Runs: runs, NextCursor: next})
 }
 
 func (s *Server) getItem(w http.ResponseWriter, r *http.Request) {

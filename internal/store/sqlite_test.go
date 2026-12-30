@@ -1387,3 +1387,36 @@ func TestThreadSidebarFieldsRoundTrip(t *testing.T) {
 	require.Len(t, list, 1)
 	require.Equal(t, th, list[0], "a listed thread reads as the thread itself")
 }
+
+func TestChatSnapshotPagesRuns(t *testing.T) {
+	s, _ := openTestDB(t, "t1", "t2")
+	var batch store.Batch
+	for i := 1; i <= 80; i++ {
+		id := fmt.Sprint(i)
+		batch.Runs = append(batch.Runs, agent.Run{ID: id, Ordinal: i, Status: agent.RunCompleted, Agent: "claude", Payer: "one"})
+		batch.Items = append(batch.Items, agent.Item{ID: "i" + id, RunID: id, Pos: int64(i)})
+	}
+	batch.Runs[0].Payer = "two"
+	batch.Runs[1].Status = agent.RunQueued
+	batch.Runs[2].Status = agent.RunWaiting
+	_, err := s.CommitBatch(ctx, "t1", batch)
+	require.NoError(t, err)
+	snap, err := s.ChatSnapshot(ctx, "t1", 40)
+	require.NoError(t, err)
+	require.Len(t, snap.Items, 40)
+	require.Len(t, snap.Runs, 43)
+	require.Equal(t, "41", snap.Runs[3].ID)
+	items, next, err := s.ListItems(ctx, "t1", 40, snap.HistoryCursor)
+	require.NoError(t, err)
+	require.Empty(t, next)
+	old, err := s.PageRuns(ctx, "t1", items)
+	require.NoError(t, err)
+	require.Len(t, old, 40)
+	require.Equal(t, "40", old[39].ID)
+	foreign, err := s.PageRuns(ctx, "t2", items)
+	require.NoError(t, err)
+	require.Empty(t, foreign)
+	full, err := s.Snapshot(ctx, "t1", 40)
+	require.NoError(t, err)
+	require.Len(t, full.Runs, 80)
+}
