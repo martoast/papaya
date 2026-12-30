@@ -1080,3 +1080,13 @@
   border-color: var(--color-accent, #ff6b4a);
   color: var(--color-accent, #ff6b4a);
 }
+.chat .chat-composer .chat-send-later {
+  border: 0;
+  background: none;
+  color: var(--chat-text-muted);
+  padding: 0;
+  width: 34px;
+  min-width: 34px;
+  height: 40px;
+}
+.chat .chat-composer .chat-send-later:hover { color: var(--chat-text); }

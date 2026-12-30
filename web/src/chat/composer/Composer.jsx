@@ -1,8 +1,5 @@
-// The composer (package U4), pilot scope from 12: send, queue (a message
-// sent while the agent works waits behind it), stop and force stop, drafts,
-// the model and permission pickers. Steering, the effort picker and
-// attachments come after the pilot (attachments wait for the hub side).
-//
+// Text follows the active turn when possible. The clock requests a separate
+// turn. The hub decides against live state so a stale page cannot force delivery.
 // Rules held here (14 as amended by 12 Part 5):
 // - A valid Send clears the composer and shows the message in the same
 //   paint (outbox.js); a refusal puts the text back in front of anything
@@ -213,7 +210,7 @@ const selectQueuedWords = (store, id) =>
 // the queue and its attachments) or removed before it reaches the agent.
 // A message that starts while its new wording is still being typed gives the
 // wording back through onLost, so it is never thrown away.
-function Queue({ store, threadId, runs, socket, editable, live, onError, onLost, announce }) {
+function Queue({ store, threadId, runs, socket, editable, canJoin, live, onError, onLost, announce }) {
   const [editing, setEditing] = useState(null) // { runId, was, text } while a message is being reworded
   const [busy, setBusy] = useState('') // the run whose change waits for its answer
   const field = useRef(null)
@@ -290,6 +287,8 @@ function Queue({ store, threadId, runs, socket, editable, live, onError, onLost,
     <ol class="chat-queue" aria-label="Queued messages">
       {queued.map((r) => {
         const text = textOf(r)
+        const message = store.selectEntry(threadId, r.userItemId)?.payload
+        const promote = canJoin && message?.sender?.kind === 'human' && !message.attachments?.length && !message.driver && !message.joinRun
         const waiting = busy === r.id
         if (editing?.runId === r.id)
           return (
@@ -316,10 +315,16 @@ function Queue({ store, threadId, runs, socket, editable, live, onError, onLost,
           )
         return (
           <li key={r.id} class="chat-queue-item" data-busy={waiting ? 'true' : undefined}>
-            <span class="chat-meta">Queued</span>
+            <span class="chat-meta">{message?.joinRun && canJoin ? 'Starting…' : 'Queued'}</span>
             <span class="chat-queue-text">{text.split('\n')[0]}</span>
             {editable ? (
               <span class="chat-queue-acts">
+                {promote ? (
+                  <button type="button" class="chat-queue-act" aria-label="Send waiting message now" data-tip="Send now" disabled={waiting || !live}
+                    onPointerDown={(e) => e.preventDefault()} onClick={() => change(r, { op: 'promote' }, 'sent', () => announce('Sending to the active turn', 'queue'))}>
+                    <SendArrowIcon />
+                  </button>
+                ) : null}
                 <button type="button" class="chat-queue-act" aria-label="Edit waiting message" title="Edit" disabled={waiting || !live} onClick={() => setEditing({ runId: r.id, was: text, text })}>
                   <PencilIcon />
                 </button>
@@ -627,7 +632,7 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
     })
   }
 
-  const send = () => {
+  const send = (later = false) => {
     if (closed || Date.now() < guardUntil.current) return
     const value = text.replace(/\s+$/, '')
     const withFiles = attached.length > 0 && !answerable
@@ -668,16 +673,16 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
       })
       return
     }
-    sendNow(value, [])
+    sendNow(value, [], later)
   }
-  function sendNow(value, refs) {
-    outbox.send(threadId, value, refs, onceDriver, replies.get(threadId))
+  function sendNow(value, refs, later = false) {
+    outbox.send(threadId, value, refs, onceDriver, replies.get(threadId), later)
     replies.set(threadId, null)
     if (onceDriver) {
       setOnceDriver(null)
       setOnceMode(false)
     }
-    announce(active ? 'Queued' : 'Sending', 'send')
+    announce(later ? 'Queued' : 'Sending', 'send')
     setText('')
     drafts.clear(threadId)
     recallAt.current = -1
@@ -941,11 +946,14 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
   const stopping = stop !== null || status === 'stopping'
   const name = thread ? chatTitle(thread) : 'New chat'
 
-  let placeholder = 'Ask anything'
+  const canJoin = can('steer') && (status === 'running' || status === 'starting') && !stopping && !request &&
+    !thread?.switchAgent && !thread?.homeAgent && !thread?.payer && ['codex', 'claude'].includes(activeAgent)
+  const followUp = canJoin && !onceDriver && !attached.length
+  let placeholder = followUp ? 'Add a message while working' : 'Ask anything'
   if (request?.kind === 'question') placeholder = 'Type your own answer, or leave this blank to use the selected option'
   else if (answerable) placeholder = 'Send a message to decline and redirect the agent'
   // What the main button does now.
-  const primary = answerable ? (answerable.kind === 'question' ? 'Answer' : answerable.kind === 'plan' ? 'Keep planning' : 'Decline') : active ? 'Queue' : 'Send'
+  const primary = answerable ? (answerable.kind === 'question' ? 'Answer' : answerable.kind === 'plan' ? 'Keep planning' : 'Decline') : active && !followUp ? 'Queue' : 'Send'
 
   return (
     <div class="chat-composer-area" ref={root}>
@@ -984,6 +992,7 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
         runs={runs}
         socket={socket}
         editable={can('queueEdit')}
+        canJoin={canJoin}
         live={live}
         announce={announce}
         onError={setError}
@@ -1136,6 +1145,13 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
               onNotice={(msg) => announce(msg, 'voice')}
             />
             <span class="chat-composer-actions">
+              {followUp && text.trim() && !closed ? (
+                <button type="button" class="chat-btn chat-send-later" aria-label="Queue for later" data-tip="Send after this turn" onPointerDown={keepFocus} onClick={() => send(true)}>
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                    <circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" />
+                  </svg>
+                </button>
+              ) : null}
               {active && !closed ? (
                 stopping ? (
                   <button
@@ -1156,13 +1172,13 @@ export function Composer({ store, threadId, socket, outbox, drafts, requestsUi =
                   </button>
                 )
               ) : null}
-              {!active || text.trim() ? (
+              {!active || text.trim() || attached.length ? (
                 <button
                   type="submit"
                   class={answerable ? 'chat-btn chat-btn-primary chat-send-answer' : 'chat-btn chat-btn-primary chat-send-circle'}
                   aria-label={answerable ? primary : undefined}
                   disabled={(!text.trim() && !(attached.length && !answerable)) || closed !== null || waiting}
-                  data-tip={answerable ? `${primary}, with what you typed` : active ? 'Queue: sent when the agent finishes' : 'Send'}
+                  data-tip={answerable ? `${primary}, with what you typed` : followUp ? 'Send into the current turn' : active ? 'Queue: sent when the agent finishes' : 'Send'}
                   data-tip-key="send"
                   onPointerDown={keepFocus}
                 >

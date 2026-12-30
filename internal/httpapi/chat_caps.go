@@ -22,10 +22,6 @@ const (
 	// plan mode (the approved plan-exit transition is not built), so no
 	// thread may enter it, on creation or by thread.set.
 	pilotPlanMode = false
-	// pilotSteer: the pilot leaves steering out (docs/chat/12, Part 1, the
-	// accepted "should" findings); a send in steer mode is refused rather
-	// than turned into a queued message the person did not ask for.
-	pilotSteer = false
 	// pilotLinkedTerminal: a terminal opened for a chat (POST /api/sessions
 	// with {thread}) is off in this release. QA keeps it out of the main
 	// instance until two findings are fixed (reviews/
@@ -78,9 +74,9 @@ func chatCapabilities(approval string, linkedTerminal, deleteThread, attachments
 	c := ChatCapabilities{
 		CommandStatus: true,
 		PlanMode:      planModeAvailable(),
-		Steer:         caps.Steer && pilotSteer,
+		Steer:         caps.Steer,
 		// A queued message can be removed or reworded (threads
-		// decideQueueEdit); moving one is refused there.
+		// decideQueueEdit); or sent into compatible active turns.
 		QueueEdit:   true,
 		Attachments: attachments,
 		ApproveHere: approval == agent.ApprovalHere,

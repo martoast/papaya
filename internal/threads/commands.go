@@ -419,6 +419,21 @@ func (a *actor) decideQueueEdit(c cmdMsg, b *batch) agent.Ack {
 		return nack(cmd, CodeBusy, fmt.Sprintf("user item %s: %v", it.ID, err))
 	}
 	switch cmd.Op {
+	case agent.QueuePromote:
+		if c.caller.AgentOf != "" || c.caller.Linked != nil || c.caller.Login != b.t.Owner ||
+			run.Decider.Login != c.caller.Login || (run.Decider.Authority == store.AuthorityPerson && !c.caller.MayApprove(b.now)) ||
+			!b.canJoin(senderMode(c.caller, b.now)) {
+			return nack(cmd, CodeForbidden, "this message must wait for its own turn")
+		}
+		id, err := b.promote(run, it, um)
+		if err != nil {
+			return nack(cmd, CodeInvalid, err.Error())
+		}
+		if err = b.startNextQueued(); err != nil {
+			return nack(cmd, CodeBusy, err.Error())
+		}
+		b.audit = append(b.audit, auditOf(c.caller, a.thread, b.now, cmd.Type+"."+cmd.Op, run.ID))
+		return agent.Ack{OK: true, RunID: b.t.ActiveRunID, ItemID: id}
 	case agent.QueueCancel:
 		um.Removed = true
 		it.Status, it.CompletedAt = agent.ItemCancelled, b.now
@@ -526,6 +541,16 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 	active := b.t.ActiveRunID
 	ack := agent.Ack{OK: true}
 	steer := cmd.Mode == agent.SendSteer
+	joinOnStart := false
+	if !fromAgent && (cmd.Mode == agent.SendAuto || steer) {
+		steer = c.caller.Linked == nil && c.caller.Login == b.t.Owner && len(cmd.Attachments) == 0 &&
+			b.driver == nil && b.canJoin(sm)
+		if sr, ok := a.sess.(agent.SteerReady); steer && ok && !sr.SteerReady() {
+			// Keep a durable, editable fallback until the adapter knows the turn ID.
+			joinOnStart = true
+			steer = false
+		}
+	}
 	if b.driver != nil {
 		// A message with its own driver is a turn of its own: it queues.
 		steer = false
@@ -575,43 +600,20 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 	case active != "" && steer && !a.retiredRunning() && len(cmd.Attachments) > 0:
 		return nack(cmd, CodeInvalid, "attachments cannot be sent into a running turn yet; send the message without steering to queue it")
 	case active != "" && steer && !a.retiredRunning():
-		msgID := a.m.cfg.NewID("m")
-		payload, err := marshal(agent.UserMessage{Text: cmd.Text, Intent: agent.IntentSteer, Steer: agent.SteerPending, Sender: sender, SenderMode: sm, ReplyTo: b.reply})
-		if err != nil {
-			return nack(cmd, CodeInvalid, err.Error())
-		}
-		it := agent.Item{
-			ID: userItemID(a.id, msgID), RunID: active, Pos: b.managerPos(), Type: agent.ItemUserMessage,
-			Status: agent.ItemPending, Payload: payload, StartedAt: b.now, UpdatedAt: b.now,
-		}
-		b.putItem(it)
-		text := withReply(b.reply, cmd.Text)
+		itemID, err := b.joinTurn(cmd.Text, sender, sm, b.reply)
 		b.reply = nil
-		if fromAgent {
-			// The agent reads who sent it, as for a turn of its own.
-			text = agentSenderNote(sender, a.thread.Owner, b.now) + "\n\n" + text
-		}
-		b.quoteExpires = quoteDeadline(sender, text)
-		err = b.write(kindSteer, "", func() error {
-			return a.sess.Steer(agent.TurnInput{RunID: active, MessageID: msgID, Text: text})
-		})
-		b.quoteExpires = 0
 		if err != nil {
 			return nack(cmd, CodeInvalid, err.Error())
 		}
-		b.steers = append(b.steers, steerRef{msgID: msgID, itemID: it.ID, runID: active, senderMode: sm})
 		if fromAgent {
 			// The turn carries an agent's words now: it loses the person's
 			// authority for good (taint, rebuilt from this item at load),
 			// and its ceiling drops to the agent's, so a later raise of the
 			// thread's mode cannot lift what runs on the agent's words.
 			a.taint(active)
-			if r := b.runs[active]; agent.ModeRank(ceiling(r)) > agent.ModeRank(sm) {
-				r.SenderMode = sm
-				b.putRun(r)
-			}
+
 		}
-		ack.RunID, ack.ItemID = active, it.ID
+		ack.RunID, ack.ItemID = active, itemID
 	case active != "" && urgent:
 		// First in the queue, then the running turn is interrupted: the
 		// message runs as soon as it stops. A stop that cannot be sent
@@ -652,6 +654,19 @@ func (a *actor) decideSend(c cmdMsg, b *batch) agent.Ack {
 		runID, itemID, err := b.addRun(agent.RunQueued, len(b.queued())+1, cmd.Text, sender, sm, agent.IntentQueued, b.decider())
 		if err != nil {
 			return nack(cmd, CodeInvalid, err.Error())
+		}
+		if joinOnStart {
+			it := b.items[itemID]
+			var msg agent.UserMessage
+			if err := json.Unmarshal(it.Payload, &msg); err != nil {
+				return nack(cmd, CodeInvalid, err.Error())
+			}
+			msg.JoinRun = active
+			it.Payload, err = marshal(msg)
+			if err != nil {
+				return nack(cmd, CodeInvalid, err.Error())
+			}
+			b.putItem(it)
 		}
 		if refused := a.withAttachments(c, b, itemID); refused != nil {
 			return *refused

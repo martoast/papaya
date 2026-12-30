@@ -627,7 +627,7 @@ func (m *Manager) Do(ctx context.Context, caller agent.Caller, cmd agent.ClientC
 	case agent.CmdMessageSend, agent.CmdRunInterrupt, agent.CmdTaskStop, agent.CmdRequestRespond, agent.CmdThreadSet,
 		agent.CmdThreadSettle, agent.CmdThreadUnsettle:
 	case agent.CmdQueueEdit:
-		if cmd.Op != agent.QueueCancel && cmd.Op != agent.QueueEdit {
+		if cmd.Op != agent.QueueCancel && cmd.Op != agent.QueueEdit && cmd.Op != agent.QueuePromote {
 			return nack(cmd, CodeInvalid, "moving a queued message is not available yet")
 		}
 	default:

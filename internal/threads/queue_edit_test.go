@@ -143,10 +143,8 @@ func TestQueueEditWordsOnlyByItsSender(t *testing.T) {
 // run that does not exist is not found.
 func TestQueueEditRefusals(t *testing.T) {
 	h, th, _, second, _ := queueTwo(t)
-	for _, op := range []string{agent.QueueReorder, agent.QueuePromote} {
-		if ack := h.do(alice, agent.ClientCommand{Type: agent.CmdQueueEdit, ThreadID: th.ID, RunID: second.RunID, Op: op}); ack.OK || ack.Code != CodeInvalid {
-			t.Fatalf("%s: %+v", op, ack)
-		}
+	if ack := h.do(alice, agent.ClientCommand{Type: agent.CmdQueueEdit, ThreadID: th.ID, RunID: second.RunID, Op: agent.QueueReorder}); ack.OK || ack.Code != CodeInvalid {
+		t.Fatalf("reorder: %+v", ack)
 	}
 	if ack := h.do(alice, agent.ClientCommand{Type: agent.CmdQueueEdit, RunID: "r-none", Op: agent.QueueCancel}); ack.OK || ack.Code != CodeNotFound {
 		t.Fatalf("an unknown run: %+v", ack)

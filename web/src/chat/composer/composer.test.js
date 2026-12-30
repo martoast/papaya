@@ -324,3 +324,17 @@ test('an accepted message hands its attachments over; an unsettled one keeps the
   const again = createOutbox({ socket: fakeSocket(), store, storage, onRefused: () => {}, newClientId: () => 'c9' })
   assert.deepEqual(again.list('t')[0].attachments, [refs[0]])
 })
+
+test('queue for later stays explicit after losing the ack and reloading', async () => {
+  const storage = memoryStorage()
+  const first = setup({ storage })
+  first.outbox.send('t', 'wait', [], null, null, true)
+  assert.equal(first.socket.sent[0].command.mode, 'queue')
+  first.socket.sent[0].reject(unknownErr())
+  await tick()
+  const second = setup({ storage, caps: ['commandStatus'] })
+  second.socket.statuses[0].resolve({ state: 'none' })
+  await tick()
+  second.outbox.sendAgain('t', 'c1')
+  assert.equal(second.socket.sent[0].command.mode, 'queue')
+})

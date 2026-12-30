@@ -85,8 +85,8 @@ type batch struct {
 	driver *agent.Driver
 	// reply is what the next message added replies to (reply.go).
 	reply *agent.ReplyRef
-	a   *actor
-	now int64
+	a     *actor
+	now   int64
 	// quoteExpires goes on the rows written while it is set: the expiry of
 	// the verified selection their line carries (quoteDeadline).
 	quoteExpires int64
@@ -386,6 +386,9 @@ func (b *batch) applyUpdates(ups []agent.Update, line runner.Line) error {
 			err = b.cancelRequest(u.RequestCancelled, line.Time)
 		case u.Run != nil:
 			b.runUpdate(*u.Run)
+			if u.Run.Status == agent.RunRunning {
+				err = b.joinOnStart()
+			}
 		case u.Thread != nil:
 			b.threadDelta(*u.Thread)
 		case u.Steer != nil:
@@ -546,6 +549,13 @@ func (b *batch) threadDelta(d agent.ThreadDelta) {
 		b.t.NativeOpened = true
 	}
 	if d.Model != nil {
+		// The first Codex session resolves "default" to a concrete model.
+		// This is still the same turn, not a user switching models.
+		if r, ok := b.runs[b.t.ActiveRunID]; ok && b.t.Agent == agent.KindCodex &&
+			(r.Model == "" || r.Model == "default") && b.t.Model == r.Model {
+			r.Model = *d.Model
+			b.putRun(r)
+		}
 		b.t.Model = *d.Model
 	}
 	if d.PermMode != nil {
@@ -635,6 +645,7 @@ func (b *batch) steerRefused(msgID string, it agent.Item, um agent.UserMessage) 
 	}
 	it.Status, it.UpdatedAt = agent.ItemCompleted, b.now
 	b.putItem(it)
+	b.reply = um.ReplyTo
 	if _, _, err := b.addRun(agent.RunQueued, 0, um.Text, um.Sender, sm, agent.IntentQueued, dec); err != nil {
 		return err
 	}

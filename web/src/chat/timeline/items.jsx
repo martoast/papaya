@@ -212,6 +212,8 @@ function UserBubble({ entry }) {
   const ctx = useContext(TimelineCtx)
   const run = useRun(entry.runId)
   const notSent = NOT_SENT.has(run?.status ?? null)
+  const delivery = p.steer === 'delivered' ? 'Delivered' : p.steer === 'requeued' ? 'Moved to queue' :
+    run?.status === 'running' || run?.status === 'starting' ? 'Sending…' : 'Delivery unconfirmed'
   const isVoice = p.sender?.via === 'voice' || run?.origin === 'voice'
   const isImported = p.sender?.via === 'import' || p.imported === true
   const body = useRef(null)
@@ -259,7 +261,7 @@ function UserBubble({ entry }) {
             </span>
           ) : null}
           {(isVoice || isImported) && (p.intent === 'steer' || p.intent === 'queued') ? ' · ' : null}
-          {p.intent === 'steer' ? 'Steer' : p.intent === 'queued' ? 'Queued' : null}
+          {p.intent === 'steer' ? delivery : p.intent === 'queued' ? 'Sent from queue' : null}
         </span>
       ) : null}
     </div>

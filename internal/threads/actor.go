@@ -374,13 +374,13 @@ type steerRef struct {
 // actor is the single goroutine that owns one thread.
 type actor struct {
 	runSummaryReady bool // queue and completion summary matches the committed runs
-	m       *Manager
-	id      string
-	adapter agent.Adapter
-	sess    agent.Session
-	ctx     context.Context
-	cancel  context.CancelFunc
-	done    chan struct{}
+	m               *Manager
+	id              string
+	adapter         agent.Adapter
+	sess            agent.Session
+	ctx             context.Context
+	cancel          context.CancelFunc
+	done            chan struct{}
 
 	cmds     chan cmdMsg
 	machines chan machineMsg
@@ -1668,6 +1668,22 @@ func (a *actor) setWarm() {
 			return
 		}
 		a.reconcileBackground()
+		// A message may arrive during replay, after turn/started was already
+		// committed. Replayed lines rebuild the session without applying
+		// their updates again, so drain that burst once the tail is current.
+		if a.thread.QueuedCount > 0 && a.thread.ActiveRunID != "" {
+			b := a.newBatch()
+			if err := b.joinOnStart(); err != nil {
+				a.fail(err)
+				return
+			}
+			if len(b.outbox) > 0 {
+				if err := a.commit(b); err != nil {
+					a.fail(err)
+					return
+				}
+			}
+		}
 		parked := a.parked
 		a.parked = nil
 		for _, c := range parked {

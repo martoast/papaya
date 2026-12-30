@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -199,7 +200,7 @@ func TestThePilotRefusesPlanMode(t *testing.T) {
 // unless a test turns it off (fixOpts.deleteOff).
 func pilotCaps(approval, login, nodeRole string) httpapi.ChatCapabilities {
 	return httpapi.ChatCapabilities{
-		CommandStatus: true, PlanMode: false, Steer: false, QueueEdit: true, Attachments: false, DeleteThread: true,
+		CommandStatus: true, PlanMode: false, Steer: true, QueueEdit: true, Attachments: false, DeleteThread: true,
 		ApproveHere: approval == agent.ApprovalHere, Approval: approval, Models: []string{"default", "opus", "sonnet", "haiku"},
 		Login: login, NodeRole: nodeRole,
 	}
@@ -294,7 +295,7 @@ func TestApproveHereFollowsTheCallerOnAnOpenSocket(t *testing.T) {
 }
 
 // What the capabilities say is unavailable is refused by the hub, before the
-// manager, with nothing written: a steer, a queue edit, attachments.
+// manager, with nothing written: attachments.
 func TestUnavailableCommandsAreRefusedAsInvalid(t *testing.T) {
 	f := newChatFix(t, fixOpts{})
 	phone := f.bootstrap()
@@ -307,8 +308,6 @@ func TestUnavailableCommandsAreRefusedAsInvalid(t *testing.T) {
 		cmd  map[string]any
 		want string
 	}{
-		{"steer-1", map[string]any{"type": agent.CmdMessageSend, "threadId": th.ID, "text": "now", "mode": agent.SendSteer},
-			"steering is not available yet; send the message to queue it behind the current run"},
 		{"attach-1", map[string]any{"type": agent.CmdMessageSend, "threadId": th.ID, "text": "see", "attachments": []string{"a-1"}},
 			"attachments are not available yet"},
 	} {
@@ -336,4 +335,36 @@ func TestHelloSaysLoginAndNodeRole(t *testing.T) {
 	w2 := f.dial(alicePhone, dialOpts{})
 	require.Equal(t, alice, w2.hello.Capabilities.Login)
 	require.Equal(t, agent.NodeWorker, w2.hello.Capabilities.NodeRole)
+}
+
+func TestFollowUpFromBrowser(t *testing.T) {
+	hold := holdAgent()
+	f := newChatFix(t, fixOpts{script: func(line json.RawMessage) []json.RawMessage {
+		if strings.Contains(string(line), "blue trim") {
+			return nil
+		}
+		return hold(line)
+	}})
+	phone := f.bootstrap()
+	th := f.createThread(rootPhone, phone, map[string]string{"machine": "box"})
+	w := f.dial(rootPhone, dialOpts{cookie: phone})
+	send := func(id, text, mode string) agent.Ack {
+		a := w.sendAs(id, map[string]any{"type": agent.CmdMessageSend, "threadId": th.ID, "text": text, "mode": mode})
+		require.True(t, a.OK, a.Error)
+		return a
+	}
+	first := send("first", "HOLD design", "auto")
+	require.NotEmpty(t, first.RunID)
+	require.Equal(t, first.RunID, send("follow", "blue trim", "auto").RunID)
+	require.Equal(t, first.RunID, send("follow", "blue trim", "auto").RunID)
+	require.NotEqual(t, first.RunID, send("later", "separate task", "queue").RunID)
+	require.Eventually(t, func() bool {
+		n := 0
+		for _, l := range f.runners.receivedLines() {
+			if strings.Contains(string(l), "blue trim") && strings.Contains(string(l), `"next"`) {
+				n++
+			}
+		}
+		return n == 1
+	}, 5*time.Second, 10*time.Millisecond)
 }

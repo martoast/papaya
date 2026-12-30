@@ -675,6 +675,9 @@ const (
 )
 
 type UserMessage struct {
+	// JoinRun binds text sent during engine startup to that exact turn.
+	// Older versions simply run it as an ordinary queued message.
+	JoinRun     string          `json:"joinRun,omitempty"`
 	Text        string          `json:"text"`
 	Attachments []AttachmentRef `json:"attachments,omitempty"`
 	Intent      string          `json:"intent"`

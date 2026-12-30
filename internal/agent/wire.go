@@ -44,7 +44,7 @@ const (
 
 // Send modes.
 const (
-	SendAuto  = "auto"  // start if idle, otherwise queue
+	SendAuto  = "auto"  // join a compatible running turn, otherwise start or queue
 	SendQueue = "queue" // always behind the active run
 	SendSteer = "steer" // into the active run
 )
@@ -118,8 +118,8 @@ type ClientCommand struct {
 }
 
 // queue.edit ops. Cancel takes a queued message off the queue; edit replaces
-// its words (NewText). Reorder and promote are named by the contract and not
-// carried out yet.
+// its words (NewText). Promote sends a waiting message into the current turn.
+// Reorder is reserved.
 const (
 	QueueCancel  = "cancel"
 	QueueEdit    = "edit"
