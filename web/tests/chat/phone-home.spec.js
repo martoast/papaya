@@ -47,6 +47,34 @@ test.describe('phone', () => {
     await expect.poll(() => hub.subscribes).toBe(before + 1)
   })
 
+  test('opening a search result paints the newest rows first and Back restores the full list', async ({ page }) => {
+    await clean(page)
+    const hub = await liveHub(page, { threads: threads(), linkedTerminal: false })
+    hub.items.set('t_b', Array.from({ length: 40 }, (_, i) => ({
+      id: 'note_' + i, threadId: 't_b', runId: 'run_' + i, pos: i + 1,
+      type: 'assistant_message', status: 'completed', payload: { text: 'Note ' + i, final: true }, updatedAt: T0 + i,
+    })))
+    await page.goto('/')
+    await page.getByRole('button', { name: 'Search chats' }).tap()
+    await page.getByRole('searchbox', { name: 'Search chats' }).fill('release')
+    await expect(row(page, 'Rate limit')).toHaveCount(0)
+    await page.evaluate(() => {
+      const observer = new MutationObserver(() => {
+        if (!document.querySelector('[data-item-id="note_39"]')) return
+        window.firstRows = document.querySelectorAll('[data-item-id^="note_"]').length
+        observer.disconnect()
+      })
+      observer.observe(document.body, { childList: true, subtree: true })
+    })
+    await row(page, 'Release notes').tap()
+    await expect(page.locator('[data-item-id="note_0"]')).toHaveCount(1)
+    expect(await page.evaluate(() => window.firstRows)).toBe(10)
+    await expect(page.locator('[data-item-id="note_39"]')).toBeInViewport()
+    await page.getByRole('button', { name: 'Back to chats' }).tap()
+    await expect(row(page, 'Rate limit')).toBeVisible()
+    await expect(row(page, 'Release notes')).toBeVisible()
+  })
+
   test('home: a header, T3 two-line rows, the tab bar with Compose; no sidebar chrome', async ({ page }) => {
     await clean(page)
     const { deleteThread, ...hello } = HELLO

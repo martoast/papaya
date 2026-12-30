@@ -201,6 +201,7 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
     else pendingTerminals.set(session.thread, session)
   }
   // Phone: the sidebar is the home screen; a chat or terminal opens over it.
+  let sidePending = false
   const setView = (v) => {
     if (!nav) return
     const was = document.body.dataset.view
@@ -211,7 +212,10 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
     syncForeground()
     // The phone's Home (PhoneHome) is in front only while the home view is:
     // it hears the change (after this turn, once the page is built).
-    if (was !== v) queueMicrotask(() => renderSide())
+    if (was !== v && !sidePending) {
+      sidePending = true
+      queueMicrotask(() => { if (sidePending) renderSide() })
+    }
   }
   // The chat in front (foreground.js): the active chat page, unless a phone
   // shows its home over it. Only it may answer a request (Sol).
@@ -638,7 +642,7 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
       page.store.dropThread(id) // gone now: the row does not wait for the shell
       renderSide()
     },
-    isDeleting: (id) => deleting(threadById(id)),
+    isDeleting: (id, thread = threadById(id)) => deleting(thread),
     // Loading on intent: a press or a hover on a row starts the thread's load.
     prefetch: (id) => {
       if (tabs.get(tabIdFor(id))) return
@@ -736,6 +740,7 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
   if (phoneQuery?.matches) loadPhoneHome()
   phoneQuery?.addEventListener?.('change', () => renderSide())
   function renderSide() {
+    sidePending = false
     if (!side) return
     const phone = phoneQuery?.matches === true
     if (phone && !phoneHomeComp && !phoneHomeFailed && !phoneHomeLoading) {

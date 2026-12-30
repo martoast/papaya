@@ -16,6 +16,7 @@
 // Desktop keeps PageSidebar; this is chosen below 768 px (live.js).
 
 import './phoneHome.css'
+import { Component } from 'preact'
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
 import { buildNav, elapsed } from './navModel.js'
 import { useShell, useTick, useUnread, useConnectionPhase, STATUS_ICON, KIND, BASE_TITLE } from './PageSidebar.jsx'
@@ -353,6 +354,18 @@ function Shelf({ id, label, count, open, onToggle, children }) {
   )
 }
 
+// Opening a chat changes selection, focus and unread state together. Keep
+// the covered list mounted for scroll position without diffing every row.
+// Membership changes still flow through, and Back always renders fresh.
+class ChatList extends Component {
+  shouldComponentUpdate(next) {
+    return !next.covered || next.shell !== this.props.shell || next.projects !== this.props.projects
+  }
+  render({ children }) {
+    return children()
+  }
+}
+
 /**
  * @param {object} p  PageSidebar's props, plus resumable: {list, resume, resumeAll}|null and storage
  */
@@ -363,7 +376,8 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
   useEffect(() => {
     if (shell.seq !== null) unread?.adopt(shell.threads)
   }, [shell])
-  useTick(globalThis.document?.body?.dataset.view === 'main' ? 0 : 1000)
+  const covered = globalThis.document?.body?.dataset.view === 'main'
+  useTick(covered ? 0 : 1000)
   const selected = getSelected()
   useEffect(() => {
     const t = shell.threads.find((x) => x.id === selected)
@@ -431,7 +445,7 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
   const ps = useProjectSheets(actions)
   const share = useShareSheet()
   const now = Date.now()
-  const deleting = (t) => !!actions.isDeleting?.(t.id)
+  const deleting = (t) => !!actions.isDeleting?.(t.id, t)
   const model = (q) =>
     buildNav(shell, {
       deleting,
@@ -612,37 +626,41 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
             <span>New project</span>
           </button>
         ) : null}
-        {grouped.groups.map(renderProject)}
-        {!query ? <SharedGroup phone /> : null}
-        <ul class="ph-list">
-          {regularRows.map((r) => (
-            <PhoneRow {...rowProps(r)} />
-          ))}
-        </ul>
-        <WaitingShelf onOpen={onOpen} variant="phone" onShowAll={home ? () => setTab('home') : null} />
-        <NotifyBanner />
-        {workingRows.length ? (
-          <Shelf id="working" label="Working" count={workingRows.length} open={workingOpen} onToggle={() => setWorkingOpen((o) => !o)}>
-            {workingRows.map((r) => (
-              <PhoneRow {...rowProps(r)} />
-            ))}
-          </Shelf>
-        ) : null}
-        {shown.settled.length ? (
-          <Shelf id="settled" label="Settled" count={shown.settled.length} open={settledOpen} onToggle={() => setSettledOpen((o) => !o)}>
-            {grouped.settledGroups.map((g) => <li key={g.project.id}>{renderProject(g)}</li>)}
-            {grouped.settled.slice(0, settledShown).map((r) => (
-              <PhoneRow {...rowProps(r, true)} />
-            ))}
-            {grouped.settled.length > settledShown ? (
-              <li class="ph-li">
-                <button type="button" class="ph-more" onClick={() => setSettledShown((n) => n + 25)}>
-                  Show more ({grouped.settled.length - settledShown} settled hidden)
-                </button>
-              </li>
+        <ChatList covered={covered} shell={shell} projects={ps.projects}>
+          {() => <>
+            {grouped.groups.map(renderProject)}
+            {!query ? <SharedGroup phone /> : null}
+            <ul class="ph-list">
+              {regularRows.map((r) => (
+                <PhoneRow {...rowProps(r)} />
+              ))}
+            </ul>
+            <WaitingShelf onOpen={onOpen} variant="phone" onShowAll={home ? () => setTab('home') : null} />
+            <NotifyBanner />
+            {workingRows.length ? (
+              <Shelf id="working" label="Working" count={workingRows.length} open={workingOpen} onToggle={() => setWorkingOpen((o) => !o)}>
+                {workingRows.map((r) => (
+                  <PhoneRow {...rowProps(r)} />
+                ))}
+              </Shelf>
             ) : null}
-          </Shelf>
-        ) : null}
+            {shown.settled.length ? (
+              <Shelf id="settled" label="Settled" count={shown.settled.length} open={settledOpen} onToggle={() => setSettledOpen((o) => !o)}>
+                {grouped.settledGroups.map((g) => <li key={g.project.id}>{renderProject(g)}</li>)}
+                {grouped.settled.slice(0, settledShown).map((r) => (
+                  <PhoneRow {...rowProps(r, true)} />
+                ))}
+                {grouped.settled.length > settledShown ? (
+                  <li class="ph-li">
+                    <button type="button" class="ph-more" onClick={() => setSettledShown((n) => n + 25)}>
+                      Show more ({grouped.settled.length - settledShown} settled hidden)
+                    </button>
+                  </li>
+                ) : null}
+              </Shelf>
+            ) : null}
+          </>}
+        </ChatList>
       </div>
 
       <div class="ph-pane" data-pane="terminals" hidden={tab !== 'terminals'} inert={drawer}>

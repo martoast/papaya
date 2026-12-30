@@ -24,7 +24,10 @@ import { agentName, providerOf } from './agentWords.js'
 const EMPTY = Object.freeze([])
 // Initial row window rendered on frame 1 when opening a long thread so first
 // paint stays O(1); earlier rows backfill on subsequent animation frames.
+// A phone fits fewer rows. Paint the newest messages before formatting
+// older markdown, keeping the same snapshot and scroll anchors.
 const INITIAL_WINDOW = 24
+const PHONE_WINDOW = 10
 const CHUNK_SIZE = 48
 const selectEntries = (store, id) => store.selectTimeline(id)
 const selectThread = (store, id) => store.selectThread(id)
@@ -348,6 +351,7 @@ export function Timeline({ store, threadId, loadItem = null, loadHistory = null,
   // MemoChunk per animation frame (newest-first, closest to the viewport first).
   // Fixed sibling chunk slots let Preact skip already-mounted chunks in O(1),
   // bounding per-frame work and keeping input responsive during backfill.
+  const initialWindow = useRef(matchMedia('(max-width: 767px)').matches ? PHONE_WINDOW : INITIAL_WINDOW).current
   const winKey = `${threadId}:${gen}`
   const [backfill, setBackfill] = useState({ key: winKey, tailKey: null, revealed: 0, done: false })
   const active = backfill.key === winKey ? backfill : { key: winKey, tailKey: null, revealed: 0, done: false }
@@ -356,8 +360,8 @@ export function Timeline({ store, threadId, loadItem = null, loadHistory = null,
     if (active.tailKey !== null) {
       const idx = rows.findIndex((r) => r.key === active.tailKey)
       if (idx > 0) splitIdx = idx
-    } else if (!active.done && rows.length > INITIAL_WINDOW) {
-      splitIdx = rows.length - INITIAL_WINDOW
+    } else if (!active.done && rows.length > initialWindow) {
+      splitIdx = rows.length - initialWindow
     }
   }
   const chunks = []
