@@ -9,6 +9,7 @@ import { replies } from './reply/reply.js'
 import { h, render } from 'preact'
 import { ChatShell } from './ChatShell.jsx'
 import { createUnread } from './sidebar/unread.js'
+import { createNoticeList } from './humancheck/noticeList.js'
 import { createStore } from './store.js'
 import { createOutbox } from './composer/outbox.js'
 import { attachmentQueue } from './composer/attachmentQueue.js'
@@ -62,7 +63,10 @@ function attach(socket) {
   let entry = attached.get(socket)
   if (!entry) {
     const store = createStore()
+    // Pausable views inherit this same subscription from the socket store.
+    store.noticeList = createNoticeList()
     socket.listen((frame) => {
+      if (frame?.type === 'hello') store.noticeList.identity(true)
       store.apply(frame)
       // A closed thread (forbidden, not found) keeps nothing it could act on.
       if (frame?.type === 'thread.closed' && (frame.code === 'forbidden' || frame.code === 'not_found')) {
@@ -76,7 +80,10 @@ function attach(socket) {
     })
     // Streaming overlays never survive a closed or reopening socket (12 R2).
     socket.watchState((state) => {
-      if (state !== 'open') store.disconnected()
+      if (state !== 'open') {
+        store.noticeList.identity(false)
+        store.disconnected()
+      }
     })
     const drafts = sharedDrafts()
     const outbox = createOutbox({

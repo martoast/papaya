@@ -5,15 +5,8 @@ import { useEffect, useRef, useState } from 'preact/hooks'
 import './humancheck.css'
 import { fraction, left, sourceFor } from './humancheck.js'
 
-const LIST_MS = 4000
 const SHOT_MS = 350
 const MOVE_MS = 32
-
-async function getJSON(url) {
-  const r = await fetch(url, { credentials: 'same-origin', headers: { Accept: 'application/json' } })
-  if (!r.ok) throw new Error(String(r.status))
-  return r.json()
-}
 
 function Check({ check, sender }) {
   const [src, setSrc] = useState('')
@@ -178,27 +171,7 @@ function Check({ check, sender }) {
 
 export function HumanChecks({ store, threadId }) {
   const [checks, setChecks] = useState([])
-  useEffect(() => {
-    let alive = true
-    let timer = 0
-    const poll = async () => {
-      if (!alive) return
-      if (document.visibilityState === 'visible') {
-        try {
-          const l = await getJSON('/api/chat/humancheck')
-          if (alive) setChecks(Array.isArray(l) ? l : [])
-        } catch {
-          // keep what was shown; the next poll tries again
-        }
-      }
-      timer = setTimeout(poll, LIST_MS)
-    }
-    poll()
-    return () => {
-      alive = false
-      clearTimeout(timer)
-    }
-  }, [])
+  useEffect(() => store.noticeList?.subscribe(setChecks), [store])
   if (!checks.length) return null
   const threads = store.selectShell().threads
   return checks.map((check) => {

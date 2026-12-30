@@ -1,23 +1,23 @@
 # Performance review
 
-[Back to the code map](CODEMAP.md) · Reviewed against `ef037f1`. These are investigation targets. Only the first has a measured browser result. Priority reflects likely reach, cost and risk.
+[Back to the code map](CODEMAP.md) · The initial review used `ef037f1`. The first finding is fixed and measured. The rest are candidates to benchmark, ordered by likely reach, cost and risk.
 
 | Start here | Evidence | What success looks like |
 | --- | --- | --- |
-| 1. Duplicate requests from retained chats | Reproduced in mobile Chromium | One list request per interval per visible page |
+| 1. Duplicate requests from retained chats | Fixed · 12 → 3 in mobile Chromium | One list request per interval per visible page |
 | 2. Reading one history item | Large read visible in source | Work for one item stays bounded as history grows |
 | 3. Waiting for a teammate's reply | Full run scan on a permission check | One scoped lookup, with the same refusals |
 | 4. Home refresh bursts | Several independent refresh triggers | No redundant concurrent reads, no stale permissions |
 
-## 1 · Share one notice list across retained chats
+## 1 · Resolved · One notice list across retained chats
 
-**Observed** — With a 390 × 844 touch viewport, an empty mocked list and the document visible, one mounted chat made **3** requests in 12.5 seconds. Four mounted chats made **12** in the same interval. This measures requests, not battery drain or user-visible latency.
+**Observed** — With a 390 × 844 touch viewport, an empty mocked list and the document visible, one mounted chat made **3** requests in 12.5 seconds. Four mounted chats made **12** before the change and **3** after it. One chat still made **3**. This measures requests, not battery drain or user-visible latency.
 
-[openThread](../web/src/chat/live.js) keeps up to four recent chat pages mounted. Each loaded [Timeline](../web/src/chat/timeline/Timeline.jsx) mounts [HumanChecks](../web/src/chat/humancheck/HumanCheck.jsx), whose four-second timer checks document visibility. A covered tab can share the same visible document.
+[openThread](../web/src/chat/live.js) keeps up to four recent chat pages mounted. Each loaded [Timeline](../web/src/chat/timeline/Timeline.jsx) mounts [HumanChecks](../web/src/chat/humancheck/HumanCheck.jsx). The [socket store](../web/src/chat/index.js) now gives those views a single [notice list](../web/src/chat/humancheck/noticeList.js). The four-second interval starts after each response.
 
 **Reproduce** — Use [liveHub](../web/tests/chat/live-hub.js) with four synthetic threads and `linkedTerminal: false`. Intercept `GET /api/chat/humancheck` with an empty JSON array. Open the first thread, allow its first poll to finish, reset the counter and sample for 12.5 seconds. Use Back and open the other three in sequence, then repeat. Count list requests only. No live sites or personal data are needed.
 
-**Try** — Give the page one in-memory list subscription per authenticated connection. Keep [sourceFor](../web/src/chat/humancheck/humancheck.js) filtering per thread. Invalidate on identity change and reject stale replies. Stop polling with no subscribers or a hidden document. Refresh once on return. Test the count, filtering and teardown with [routing tests](../web/src/chat/humancheck/humancheck.test.js) and a browser fixture.
+**Regression checks** — [Lifecycle tests](../web/src/chat/humancheck/noticeList.test.js) cover visibility, teardown, access loss and stale responses. [Routing tests](../web/src/chat/humancheck/humancheck.test.js) check who sees a notice. The [phone test](../web/tests/chat/notice-list.spec.js) holds a synthetic list request open while switching chats and checks that a new identity triggers one fresh read.
 
 ## 2 · Bound the work for a single history lookup
 
