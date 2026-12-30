@@ -1,4 +1,8 @@
-# AGENTS.md — setting up papaya on this machine
+# AGENTS.md — working on Papaya
+
+For code changes, start with the [code map](docs/CODEMAP.md) and [performance review](docs/PERFORMANCE.md). The map links common symptoms to the responsible code and focused tests.
+
+## Setting up Papaya on this machine
 
 You are setting up **papaya** on an always-on Linux host. It is a web terminal
 that lives on a Tailscale tailnet and SSHes out to other machines on that

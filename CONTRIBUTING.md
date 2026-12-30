@@ -1,8 +1,6 @@
 # Contributing
 
-Thanks for helping. Papaya is small on purpose: one binary, no database, the
-tailnet as the only login. Changes that keep it that way are the easiest to
-accept.
+Thanks for helping. The [code map](docs/CODEMAP.md) traces the browser, Go hub and target runner. The hub stores chat state in SQLite and uses tailnet identity for access.
 
 - **Open an issue first** for anything bigger than a bug fix, so we can agree on
   the shape before you spend time on it.

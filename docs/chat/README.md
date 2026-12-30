@@ -1,6 +1,6 @@
 # Papaya Chat: plan
 
-Status: plan only. Nothing here is built. Branch `chat`, started 2026-12-01.
+> **Historical design plan** · Started 2026-12-01 on the `chat` branch. For the current implementation, use the [code map](../CODEMAP.md) and [performance review](../PERFORMANCE.md).
 
 Papaya today puts a terminal in the browser. This plan turns it into a chat
 interface for coding agents, modeled on [T3 Code](https://github.com/pingdotgg/t3code),

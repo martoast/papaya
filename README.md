@@ -644,6 +644,8 @@ escape sequence would exfiltrate whatever was last copied, the moment it was
 
 ## Development
 
+Start with the [code map](docs/CODEMAP.md) for feature locations, request paths and focused tests. The [performance review](docs/PERFORMANCE.md) separates measured bottlenecks from ideas to benchmark.
+
 ```bash
 make help              # list targets
 make test              # unit + full-stack tests with the race detector
