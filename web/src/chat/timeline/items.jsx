@@ -4,7 +4,7 @@
 // buttons and keys come in U5.
 
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks'
-import { createPortal } from 'preact/compat'
+import { useGallery } from './Gallery.jsx'
 import { Markdown } from '../markdown/Markdown.jsx'
 import { formatElapsed } from '../helpers/tick.js'
 import { Elapsed, Spinner, Toggle, WithBody } from './bits.jsx'
@@ -100,7 +100,8 @@ function useImageUrl(a) {
   return { url, failed }
 }
 
-function Thumb({ image, onOpen }) {
+function Thumb({ image }) {
+  const [trigger, viewer] = useGallery(image, ImageSlide)
   const { url, failed } = useImageUrl(image)
   if (failed)
     return (
@@ -109,40 +110,45 @@ function Thumb({ image, onOpen }) {
       </span>
     )
   return (
-    <button type="button" class="chat-attach-image" aria-label={`Open ${str(image.name) || 'image'}`} onClick={onOpen} disabled={!url}>
+    <>
+    <button type="button" class="chat-attach-image" aria-label={`Open ${str(image.name) || 'image'}`} {...trigger} disabled={!url}>
       {url ? <img src={url} alt={str(image.name)} decoding="async" /> : <span class="chat-attach-image-wait" />}
     </button>
+    {viewer}
+    </>
   )
 }
 
-function Viewer({ image, onClose }) {
-  const { url } = useImageUrl(image)
-  const close = useRef(null)
+function ImageSlide({ image }) {
+  const { url, failed } = useImageUrl(image)
   const stage = useRef(null)
   const picture = useRef(null)
   useLayoutEffect(() => {
-    const previous = document.activeElement
-    close.current?.focus({ preventScroll: true })
-    return () => { if (previous?.isConnected) previous.focus({ preventScroll: true }) }
-  }, [])
-  useLayoutEffect(() => {
     if (url) return bindImageZoom(stage.current, picture.current)
   }, [url])
-  return createPortal(
-    <div class="chat-viewer" role="dialog" aria-modal="true" aria-label={str(image.name) || 'Image'} onKeyDown={(e) => e.key === 'Escape' && onClose()}>
-      <div class="chat-viewer-stage" ref={stage}>
-        {url ? <img ref={picture} class="chat-viewer-img" draggable={false} src={url} alt={str(image.name)} /> : null}
-      </div>
-      <button type="button" class="chat-viewer-close" ref={close} aria-label="Close" onClick={onClose}>
-        ×
+  return (
+    <div class="chat-viewer-stage" ref={stage}>
+      {url ? <img ref={picture} class="chat-viewer-img" draggable={false} src={url} alt={str(image.name)} /> : failed ? 'Image unavailable' : 'Loading…'}
+    </div>
+  )
+}
+
+function GalleryVideo({ file, src, label }) {
+  const [trigger, viewer] = useGallery(file, ImageSlide)
+  return (
+    <div class="chat-gallery-clip">
+      <VideoClip src={src} size={num(file.size)} label={label} />
+      <button type="button" class="chat-gallery-open" aria-label="Open video in gallery" {...trigger}>
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+          <path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6" />
+        </svg>
       </button>
-    </div>,
-    document.body,
+      {viewer}
+    </div>
   )
 }
 
 function Attachments({ list }) {
-  const [shown, setShown] = useState(null)
   const filesOn = useContext(TimelineCtx)?.filesOn === true
   const base = useMediaBase()
   if (!Array.isArray(list) || !list.length) return null
@@ -154,7 +160,7 @@ function Attachments({ list }) {
         <ul class="chat-attach-images">
           {images.map((a) => (
             <li key={a.id}>
-              <Thumb image={a} onOpen={() => setShown(a)} />
+              <Thumb image={a} />
             </li>
           ))}
         </ul>
@@ -175,7 +181,6 @@ function Attachments({ list }) {
           ))}
         </ul>
       ) : null}
-      {shown ? <Viewer image={shown} onClose={() => setShown(null)} /> : null}
     </>
   )
 }
@@ -734,7 +739,7 @@ function MediaItem({ entry }) {
   return (
     <figure class="chat-media">
       {f.kind === 'video' ? (
-        <VideoClip src={attachmentUrl(f, base)} size={num(f.size)} label={caption || str(f.name) || 'Video'} />
+        <GalleryVideo file={f} src={attachmentUrl(f, base)} label={caption || str(f.name) || 'Video'} />
       ) : f.kind === 'file' ? (
         // A document the agent fetched for the person (Alex, 2026-12-19: "get
         // me that PDF"): a card to open or save it; the hub serves it only as

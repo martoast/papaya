@@ -9,6 +9,9 @@ test('pinch, lift one finger, pan and double tap a shared picture without leavin
   hub.items.set('t_a', [{
     id: 'media:' + id, threadId: 't_a', runId: 'r_1', pos: 1, type: 'media', status: 'completed',
     payload: { file: { id, kind: 'image', name: 'proof.png', mime: 'image/png' } }, updatedAt: Date.now(),
+  }, {
+    id: 'media:second', threadId: 't_a', runId: 'r_1', pos: 2, type: 'media', status: 'completed',
+    payload: { file: { id: 'med' + '6'.repeat(32), kind: 'image', name: 'second.png' } }, updatedAt: Date.now(),
   }])
   const png = await page.evaluate(() => {
     const c = document.createElement('canvas')
@@ -48,6 +51,15 @@ test('pinch, lift one finger, pan and double tap a shared picture without leavin
   await page.touchscreen.tap(180, 420)
   await expect.poll(async () => (await picture.boundingBox()).width).toBeCloseTo(original.width, 0)
   await expect(page.locator('body')).toHaveAttribute('data-view', 'main')
+  await expect(picture).toHaveAttribute('alt', 'proof.png')
+  await send('touchStart', 310)
+  await send('touchMove', 90)
+  await send('touchEnd')
+  await expect(picture).toHaveAttribute('alt', 'second.png')
+  await send('touchStart', 90)
+  await send('touchMove', 310)
+  await send('touchEnd')
+  await expect(picture).toHaveAttribute('alt', 'proof.png')
   await page.locator('.chat-viewer-close').tap()
   await expect(picture).toHaveCount(0)
   await expect(thumb).toBeVisible()

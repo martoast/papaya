@@ -124,3 +124,50 @@ test('less motion asked for: the first picture shows and nothing plays', async (
   expect(await paused(video)).toBe(true)
   expect(await video.evaluate((v) => v.currentTime)).toBeCloseTo(0.1, 1)
 })
+
+test('browse a screenshot, a video and a shared photo in timeline order', async ({ page }) => {
+  const inline = await openClip(page)
+  await expect.poll(() => paused(inline)).toBe(false)
+  await page.getByRole('button', { name: 'Open video in gallery' }).click()
+  const gallery = page.locator('.chat-viewer')
+  const clip = gallery.locator('video')
+  await expect(clip).toHaveJSProperty('videoWidth', 160)
+  await expect.poll(() => paused(inline)).toBe(true)
+  await expect.poll(() => paused(clip)).toBe(false)
+  await expect(gallery).toContainText('2 / 3')
+  await expect(gallery).toContainText('Logging in after the fix')
+  await page.keyboard.press('ArrowRight')
+  await expect(gallery.locator('img')).toHaveAttribute('alt', 'after.png')
+  await expect(gallery).toContainText('The button, fixed')
+  await expect(gallery.getByLabel('Next media')).toBeDisabled()
+  await gallery.getByLabel('Previous media').click()
+  await expect(clip).toBeVisible()
+  await page.keyboard.press('ArrowLeft')
+  await expect(gallery.getByLabel('Previous media')).toBeDisabled()
+  await expect(gallery.locator('img')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(gallery).toHaveCount(0)
+  await expect.poll(() => paused(inline)).toBe(false)
+})
+
+test.describe('touch gallery', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+  test('swipe from a playing video to the next photo and back', async ({ page }) => {
+    await openClip(page)
+    await page.getByLabel('Open video in gallery').tap()
+    const clip = page.locator('.chat-viewer video')
+    await expect.poll(() => paused(clip)).toBe(false)
+    const client = await page.context().newCDPSession(page)
+    async function swipe(from, to) {
+      for (const [type, x] of [['touchStart', from], ['touchMove', to], ['touchEnd', null]]) {
+        await client.send('Input.dispatchTouchEvent', { type, touchPoints: x ? [{ x, y: 390 }] : [] })
+      }
+    }
+    await swipe(300, 80)
+    await expect(page.locator('.chat-viewer-img')).toHaveAttribute('alt', 'after.png')
+    await swipe(80, 300)
+    await expect(clip).toBeVisible()
+    await page.getByLabel('Close', { exact: true }).last().tap()
+    await expect(page.locator('.chat-viewer')).toHaveCount(0)
+  })
+})

@@ -32,7 +32,7 @@ export function VideoClip({ src, size = 0, label }) {
     let shown = false
     const sync = () => {
       if (theirs) return
-      if (shown && !document.hidden) {
+      if (shown && !document.hidden && !v.dataset.covered) {
         // As a property: browsers let only a muted video play by itself.
         v.muted = true
         v.loop = true
@@ -62,11 +62,13 @@ export function VideoClip({ src, size = 0, label }) {
     seen.observe(v)
     v.addEventListener('pause', onPause)
     v.addEventListener('volumechange', onVolume)
+    v.addEventListener('gallerychange', sync)
     document.addEventListener('visibilitychange', sync)
     return () => {
       seen.disconnect()
       v.removeEventListener('pause', onPause)
       v.removeEventListener('volumechange', onVolume)
+      v.removeEventListener('gallerychange', sync)
       document.removeEventListener('visibilitychange', sync)
     }
   }, [src, size])

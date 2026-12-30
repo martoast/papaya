@@ -169,7 +169,14 @@
   max-height: 240px;
   object-fit: cover;
 }
-.chat-viewer {
+.chat-viewer[open] {
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  border: 0;
+  color: white;
   position: fixed;
   inset: 0;
   z-index: 70;
@@ -205,6 +212,7 @@
   object-fit: contain;
 }
 .chat-viewer-close {
+  z-index: 1;
   position: absolute;
   top: max(10px, env(safe-area-inset-top));
   right: 10px;
@@ -212,9 +220,63 @@
   height: 44px;
   border: 0;
   border-radius: 50%;
-  background: rgb(255 255 255 / 0.14);
+  background: #181b23db;
   color: #fff;
   font-size: 24px;
+  cursor: pointer;
+}
+.chat-viewer::backdrop { background: #06080d; }
+.chat-gallery-nav {
+  position: absolute;
+  top: max(10px, env(safe-area-inset-top));
+  display: flex;
+  align-items: center;
+  background: #181b23db;
+  border-radius: 24px;
+  font: 14px system-ui;
+  font-variant-numeric: tabular-nums;
+  gap: 6px;
+}
+.chat-gallery-nav button, .chat .chat-gallery-open {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: transparent;
+  color: white;
+  border: none;
+  font: 28px/1 system-ui;
+  cursor: pointer;
+}
+.chat-gallery-nav button:disabled { opacity: .35; cursor: default; }
+.chat-gallery-nav button:enabled:hover { background: #ffffff24; }
+.chat-gallery-caption {
+  position: absolute;
+  bottom: max(10px, env(safe-area-inset-bottom));
+  max-width: min(90%, 680px);
+  max-height: 10%;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  background: #10121bd9;
+  border-radius: 14px;
+  padding: 6px 14px;
+  text-align: center;
+  font: 14px/1.4 system-ui;
+}
+.chat .chat-gallery-clip { position: relative; width: fit-content; max-width: 100%; }
+.chat .chat-gallery-open {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  background: #10121bbf;
+}
+.chat-viewer .chat-media-video {
+  width: 100%;
+  height: 100%;
+  max-height: calc(100% - 128px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  object-fit: contain;
+
 }
 .chat .chat-attach-image-wait {
   display: block;
