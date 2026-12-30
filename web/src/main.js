@@ -1201,6 +1201,9 @@ async function initChat() {
     }
     preloadTerminal().catch(() => {})
   }
+  // Start the phone UI alongside the chat connection, without making
+  // desktop clients download it. live.js still handles chunk failure.
+  if (chatHint && matchMedia('(max-width: 767px)').matches) import('./chat/sidebar/PhoneHome.jsx').catch(() => {})
   const livePreload = chatHint ? import('./chat/live.js').catch(() => null) : null
 
   try {

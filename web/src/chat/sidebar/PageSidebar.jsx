@@ -31,6 +31,7 @@ export function useShell(store) {
 export function useTick(ms) {
   const [, bump] = useReducer((n) => n + 1, 0)
   useEffect(() => {
+    if (!ms) return
     const t = setInterval(bump, ms)
     return () => clearInterval(t)
   }, [ms])

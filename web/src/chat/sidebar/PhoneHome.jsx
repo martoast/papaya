@@ -363,7 +363,7 @@ export function PhoneHome({ store, unread = null, getSelected, onOpen, onNew, te
   useEffect(() => {
     if (shell.seq !== null) unread?.adopt(shell.threads)
   }, [shell])
-  useTick(1000)
+  useTick(globalThis.document?.body?.dataset.view === 'main' ? 0 : 1000)
   const selected = getSelected()
   useEffect(() => {
     const t = shell.threads.find((x) => x.id === selected)

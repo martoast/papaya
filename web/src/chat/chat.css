@@ -2806,3 +2806,9 @@ body[data-nav='side'][data-main='chat'] #dock:has(#keypad[data-chat='true']) {
 .notify-banner-text {
   flex: 1 1 200px;
 }
+
+.chat-phone-start {
+  padding: calc(env(safe-area-inset-top) + 16px) 18px;
+  font-size: 18px;
+  font-weight: 650;
+}

@@ -179,3 +179,21 @@ test.describe('phone', () => {
     expect(responses(hub)[0].requestId).toBe('q_1')
   })
 })
+
+test('phone routine updates keep Home mounted without reloading, a new hello rechecks access', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const hub = await start(page)
+  const greeting = page.locator('.ph-pane .home-greeting')
+  await expect(greeting).toBeVisible()
+  const handle = await greeting.elementHandle()
+  const count = hub.homeLoads
+  for (const ws of hub.sockets) {
+    ws.send(JSON.stringify({ type: 'usage', usage: { accounts: [] } }))
+    ws.send(JSON.stringify({ type: 'providers', providers: [] }))
+  }
+  await page.waitForTimeout(350)
+  expect(hub.homeLoads).toBe(count)
+  expect(await handle.evaluate((el) => el.isConnected)).toBe(true)
+  hub.sendHello({ approval: 'paused' })
+  await expect.poll(() => hub.homeLoads).toBeGreaterThan(count)
+})

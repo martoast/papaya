@@ -97,9 +97,9 @@ export function createSocket({
   const NO_CAPS = Object.freeze({ models: Object.freeze([]) })
   let caps = NO_CAPS
   const capListeners = new Set()
-  const setCaps = (next) => {
+  const setCaps = (next, source = 'identity') => {
     caps = next
-    for (const fn of [...capListeners]) fn(caps)
+    for (const fn of [...capListeners]) fn(caps, source)
   }
   const statusWaiters = new Map() // clientId -> { resolve, reject, timer }
   let ws = null
@@ -179,11 +179,11 @@ export function createSocket({
       )
     }
     if (frame.type === 'providers' && Array.isArray(frame.providers)) {
-      setCaps(Object.freeze({ ...(caps || {}), providers: frame.providers }))
+      setCaps(Object.freeze({ ...(caps || {}), providers: frame.providers }), 'providers')
     }
     // Every account's usage limits (admins only; internal/usage).
     if (frame.type === 'usage' && frame.usage && typeof frame.usage === 'object') {
-      setCaps(Object.freeze({ ...(caps || {}), usage: frame.usage }))
+      setCaps(Object.freeze({ ...(caps || {}), usage: frame.usage }), 'usage')
     }
     // An ack with a client id is always the outcome of that command itself.
     if (frame.type === 'ack') settle(frame)

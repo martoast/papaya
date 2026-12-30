@@ -146,7 +146,10 @@ export function homeKit(socket) {
     outbox: entry.outbox,
     approval: () => socket.capabilities?.()?.approval ?? 'here',
     // A new hello (identity, policy, approval): Home loads again from nothing.
-    watchIdentity: (fn) => socket.watchCapabilities?.(fn) ?? (() => {}),
+    watchIdentity: (fn) => socket.watchCapabilities?.((caps, source) => {
+      // Quota and model updates leave the authority unchanged.
+      if (source !== 'providers' && source !== 'usage') fn(caps)
+    }) ?? (() => {}),
     hold: (id) => entry.hold(id),
     release: (id) => entry.release(id),
   }

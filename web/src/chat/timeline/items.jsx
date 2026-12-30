@@ -14,6 +14,7 @@ import { RequestCard } from '../requests/RequestCard.jsx'
 import { interruptText, senderName } from '../rowText.js'
 import { useThreadValue } from './Timeline.jsx'
 import { agentName, agentWord } from './agentWords.js'
+import { bindImageZoom } from './imageZoom.js'
 import { VideoClip } from './VideoClip.jsx'
 import { ReplyQuote } from '../reply/ReplyQuote.jsx'
 
@@ -51,10 +52,11 @@ export const attachmentUrl = (a, base = '') =>
 const useMediaBase = () => str(useContext(TimelineCtx)?.mediaBase)
 
 // The hub answers no-store, so each image is fetched once and kept as an
-// object URL for the page's life (not re-requested on every render). A
+// shared object URL while mounted. Release retired pictures so long phone
+// sessions do not retain every full-size image ever opened. A
 // refusal (404: gone, or no longer visible) is not kept: it is tried again
 // next time the message is drawn.
-const imageUrls = new Map() // id -> Promise<string>
+const imageUrls = new Map() // id -> shared download, reference count and expiry
 function imageUrl(a, base = '') {
   const id = base + '|' + str(a?.id)
   if (!imageUrls.has(id)) {
@@ -62,9 +64,22 @@ function imageUrl(a, base = '') {
       .then((r) => (r.ok ? r.blob() : Promise.reject(new Error(String(r.status)))))
       .then((b) => URL.createObjectURL(b))
     p.catch(() => imageUrls.delete(id))
-    imageUrls.set(id, p)
+    imageUrls.set(id, { promise: p, users: 0, timer: null })
   }
-  return imageUrls.get(id)
+  const entry = imageUrls.get(id)
+  clearTimeout(entry.timer)
+  entry.users++
+  return {
+    promise: entry.promise,
+    release() {
+      if (--entry.users) return
+      entry.timer = setTimeout(() => {
+        if (imageUrls.get(id) !== entry || entry.users) return
+        imageUrls.delete(id)
+        entry.promise.then((url) => URL.revokeObjectURL(url), () => {})
+      }, 15000)
+    },
+  }
 }
 function useImageUrl(a) {
   const base = useMediaBase()
@@ -72,12 +87,14 @@ function useImageUrl(a) {
   const [failed, setFailed] = useState(false)
   useEffect(() => {
     let live = true
-    imageUrl(a, base).then(
+    const image = imageUrl(a, base)
+    image.promise.then(
       (u) => live && setUrl(u),
       () => live && setFailed(true),
     )
     return () => {
       live = false
+      image.release()
     }
   }, [a?.id, base])
   return { url, failed }
@@ -101,10 +118,21 @@ function Thumb({ image, onOpen }) {
 function Viewer({ image, onClose }) {
   const { url } = useImageUrl(image)
   const close = useRef(null)
-  useLayoutEffect(() => close.current?.focus(), [])
+  const stage = useRef(null)
+  const picture = useRef(null)
+  useLayoutEffect(() => {
+    const previous = document.activeElement
+    close.current?.focus({ preventScroll: true })
+    return () => { if (previous?.isConnected) previous.focus({ preventScroll: true }) }
+  }, [])
+  useLayoutEffect(() => {
+    if (url) return bindImageZoom(stage.current, picture.current)
+  }, [url])
   return createPortal(
-    <div class="chat-viewer" role="dialog" aria-modal="true" aria-label={str(image.name) || 'Image'} onClick={onClose} onKeyDown={(e) => e.key === 'Escape' && onClose()}>
-      {url ? <img class="chat-viewer-img" src={url} alt={str(image.name)} /> : null}
+    <div class="chat-viewer" role="dialog" aria-modal="true" aria-label={str(image.name) || 'Image'} onKeyDown={(e) => e.key === 'Escape' && onClose()}>
+      <div class="chat-viewer-stage" ref={stage}>
+        {url ? <img ref={picture} class="chat-viewer-img" draggable={false} src={url} alt={str(image.name)} /> : null}
+      </div>
       <button type="button" class="chat-viewer-close" ref={close} aria-label="Close" onClick={onClose}>
         ×
       </button>

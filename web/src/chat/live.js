@@ -733,12 +733,19 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
         renderSide()
       })
   }
+  if (phoneQuery?.matches) loadPhoneHome()
   phoneQuery?.addEventListener?.('change', () => renderSide())
   function renderSide() {
     if (!side) return
     const phone = phoneQuery?.matches === true
     if (phone && !phoneHomeComp && !phoneHomeFailed && !phoneHomeLoading) {
       loadPhoneHome()
+    }
+    // Do not mount the desktop sidebar (and its subscriptions) for one
+    // frame while the phone chunk loads. Keep it as the error fallback.
+    if (phone && !phoneHomeComp && !phoneHomeFailed) {
+      render(h('div', { class: 'chat-phone-start', role: 'status' }, 'Papaya'), side)
+      return
     }
     const props = sideProps()
     if (phone && !phoneHomeComp) {
