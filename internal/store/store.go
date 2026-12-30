@@ -460,6 +460,8 @@ type Store interface {
 	// --- Runs & Queue ---
 	GetRun(ctx context.Context, id string) (agent.Run, error)
 	ListRuns(ctx context.Context, threadID string) ([]agent.Run, error)
+	// RunStartedAfter checks for an actual start strictly after at, including ended runs.
+	RunStartedAfter(ctx context.Context, threadID string, at int64) (bool, error)
 	NextQueuedRun(ctx context.Context, threadID string) (agent.Run, bool, error)
 
 	// --- Items ---
@@ -492,6 +494,8 @@ type Store interface {
 	// Outbox rows are added through Batch.Outbox, in the same transaction as
 	// the state change that caused them.
 	PendingOutbox(ctx context.Context, threadID string) ([]OutboxEntry, error)
+	// UnknownOutbox returns only uncertain deliveries, in insertion order.
+	UnknownOutbox(ctx context.Context, threadID string) ([]OutboxEntry, error)
 	// ListOutbox returns every row of a thread in insertion order, whatever
 	// its state. Outbox state changes go through Batch.OutboxStates.
 	ListOutbox(ctx context.Context, threadID string) ([]OutboxEntry, error)

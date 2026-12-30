@@ -760,10 +760,18 @@ func TestOutboxForwardOnlyTransitionsAndThreadPatch(t *testing.T) {
 		OutboxStates: []store.OutboxState{{ID: "ob-unk", State: store.OutboxUnknown}},
 	})
 	require.NoError(t, err)
+	unknown, err := s.UnknownOutbox(ctx, "t1")
+	require.NoError(t, err)
+	require.Len(t, unknown, 1)
+	require.Equal(t, "ob-unk", unknown[0].ID)
 	_, err = s.CommitBatch(ctx, "t1", store.Batch{
 		OutboxStates: []store.OutboxState{{ID: "ob-unk", State: store.OutboxSent, SentSeq: 11}},
 	})
 	require.NoError(t, err)
+
+	unknown, err = s.UnknownOutbox(ctx, "t1")
+	require.NoError(t, err)
+	require.Empty(t, unknown)
 
 	// sent is final: sent -> undeliverable must fail.
 	_, err = s.CommitBatch(ctx, "t1", store.Batch{
@@ -1447,4 +1455,22 @@ func TestRecentDialogue(t *testing.T) {
 	other, err := s.RecentDialogue(ctx, "t2")
 	require.NoError(t, err)
 	require.Empty(t, other)
+}
+
+func TestRunStartedAfter(t *testing.T) {
+	s, _ := openTestDB(t, "t1", "t2")
+	_, err := s.CommitBatch(ctx, "t1", store.Batch{Runs: []agent.Run{
+		{ID: "finished", Ordinal: 1, Status: agent.RunCompleted, StartedAt: 100, CompletedAt: 120},
+		{ID: "queued", Ordinal: 2, Status: agent.RunQueued, RequestedAt: 150},
+	}})
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		thread string
+		at     int64
+		want   bool
+	}{{"t1", 99, true}, {"t1", 100, false}, {"t1", 115, false}, {"t2", 99, false}} {
+		found, err := s.RunStartedAfter(ctx, tc.thread, tc.at)
+		require.NoError(t, err)
+		require.Equal(t, tc.want, found)
+	}
 }

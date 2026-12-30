@@ -276,16 +276,8 @@ func (s *Server) homeFor(ctx context.Context, login string) (HomeView, map[strin
 // runStartedAfter reports whether any run of t actually started after at
 // (it moved on since a notice, whether that run is still going or ended).
 func (c *Chat) runStartedAfter(ctx context.Context, t agent.Thread, at int64) bool {
-	runs, err := c.opts.Store.ListRuns(ctx, t.ID)
-	if err != nil {
-		return false
-	}
-	for _, r := range runs {
-		if r.StartedAt > at {
-			return true
-		}
-	}
-	return false
+	found, err := c.opts.Store.RunStartedAfter(ctx, t.ID, at)
+	return err == nil && found
 }
 
 // getHome is GET /api/chat/home: the caller's Home, handed to the

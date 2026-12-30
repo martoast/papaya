@@ -813,6 +813,17 @@ func (s *Store) ListRuns(_ context.Context, threadID string) ([]agent.Run, error
 	return s.runsLocked(threadID), nil
 }
 
+func (s *Store) RunStartedAfter(_ context.Context, threadID string, at int64) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, r := range s.runs {
+		if r.ThreadID == threadID && r.StartedAt > at {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // runsLocked returns copies of the thread's runs ordered by Ordinal. The
 // caller holds s.mu.
 func (s *Store) runsLocked(threadID string) []agent.Run {
@@ -1065,11 +1076,19 @@ func (s *Store) findOutbox(id string) int {
 
 // PendingOutbox implements store.Store, in insertion order.
 func (s *Store) PendingOutbox(_ context.Context, threadID string) ([]store.OutboxEntry, error) {
+	return s.outboxByState(threadID, store.OutboxPending)
+}
+
+func (s *Store) UnknownOutbox(_ context.Context, threadID string) ([]store.OutboxEntry, error) {
+	return s.outboxByState(threadID, store.OutboxUnknown)
+}
+
+func (s *Store) outboxByState(threadID, state string) ([]store.OutboxEntry, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var out []store.OutboxEntry
 	for _, r := range s.outbox {
-		if r.ThreadID == threadID && r.State == store.OutboxPending {
+		if r.ThreadID == threadID && r.State == state {
 			out = append(out, cloneOutbox(r))
 		}
 	}

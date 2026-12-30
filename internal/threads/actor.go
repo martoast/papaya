@@ -2155,15 +2155,11 @@ func (b *batch) settleRows(marks []mark, line *runner.Line) error {
 	if slices.ContainsFunc(marks, func(mk mark) bool {
 		return mk.state == store.OutboxSent && !slices.ContainsFunc(rows, func(r store.OutboxEntry) bool { return r.ID == mk.row.ID })
 	}) {
-		all, err := b.a.store().ListOutbox(b.a.ctx, b.a.id)
+		unknown, err := b.a.store().UnknownOutbox(b.a.ctx, b.a.id)
 		if err != nil {
 			return fmt.Errorf("read outbox: %w", err)
 		}
-		for _, r := range all {
-			if r.State == store.OutboxUnknown {
-				rows = append(rows, r)
-			}
-		}
+		rows = append(rows, unknown...)
 	}
 	for i, mk := range marks {
 		j := slices.IndexFunc(rows, func(r store.OutboxEntry) bool { return r.ID == mk.row.ID })

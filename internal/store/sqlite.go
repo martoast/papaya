@@ -891,6 +891,9 @@ CREATE TABLE IF NOT EXISTS conductor_timers (
 // after the push table, and adds push_subscriptions.tz to a database an
 // older hub made (an older hub ignores both).
 func extraTables(tx *sql.Tx) error {
+	if _, err := tx.Exec(`CREATE INDEX IF NOT EXISTS idx_runs_thread_started ON runs(thread_id, started_at)`); err != nil {
+		return fmt.Errorf("run start index: %w", err)
+	}
 	if _, err := tx.Exec(activityTables); err != nil {
 		return fmt.Errorf("activity tables: %w", err)
 	}
@@ -2274,6 +2277,12 @@ func (s *SQLite) ListRuns(ctx context.Context, threadID string) ([]agent.Run, er
 	return queryRuns(ctx, s.reader, `SELECT `+runCols+` FROM runs WHERE thread_id = ? ORDER BY ordinal ASC`, threadID)
 }
 
+func (s *SQLite) RunStartedAfter(ctx context.Context, threadID string, at int64) (bool, error) {
+	var found bool
+	err := s.reader.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM runs WHERE thread_id = ? AND started_at > ?)`, threadID, at).Scan(&found)
+	return found, err
+}
+
 func (s *SQLite) NextQueuedRun(ctx context.Context, threadID string) (agent.Run, bool, error) {
 	r, err := scanRun(s.reader.QueryRowContext(ctx,
 		`SELECT `+runCols+` FROM runs WHERE thread_id = ? AND status = ? ORDER BY queue_pos ASC, ordinal ASC LIMIT 1`,
@@ -2647,11 +2656,19 @@ func (s *SQLite) PruneEventsBefore(ctx context.Context, cutoffMs int64) (int64, 
 // --- Outbox ---
 
 func (s *SQLite) PendingOutbox(ctx context.Context, threadID string) ([]OutboxEntry, error) {
+	return s.outboxByState(ctx, threadID, OutboxPending)
+}
+
+func (s *SQLite) UnknownOutbox(ctx context.Context, threadID string) ([]OutboxEntry, error) {
+	return s.outboxByState(ctx, threadID, OutboxUnknown)
+}
+
+func (s *SQLite) outboxByState(ctx context.Context, threadID, state string) ([]OutboxEntry, error) {
 	return s.queryOutbox(ctx, `
 		SELECT id, thread_id, kind, request_id, line_json, redact_json, state, reason, sent_seq, proc, created_at,
 			authority, policy, login, node, not_after, quote_expires
 		FROM outbox WHERE thread_id = ? AND state = ? ORDER BY seq ASC`,
-		threadID, OutboxPending,
+		threadID, state,
 	)
 }
 
