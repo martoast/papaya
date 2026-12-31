@@ -1215,7 +1215,13 @@ async function initChat() {
       caps = await bootCapabilities()
     } catch {
       earlySocket?.close()
+      // Don't silently drop a returning chat user onto an empty terminal.
+      if (chatHint && window.__papayaLaunch) {
+        window.__papayaLaunch.fail()
+        return null
+      }
       // Papaya not reachable at launch: the plain page, which says so.
+      window.__papayaLaunch?.finish()
       delete document.documentElement.dataset.chat
       return null
     }
@@ -1227,6 +1233,7 @@ async function initChat() {
       // no storage: every launch decides late, as before
     }
     if (!chatOn) {
+      window.__papayaLaunch?.finish()
       earlySocket?.close()
       delete document.documentElement.dataset.chat
       preloadTerminal().catch(() => {})
@@ -1286,6 +1293,7 @@ async function initChat() {
         }
       },
     })
+    window.__papayaLaunch?.finish()
     return { live, module: m, linked }
   } catch (err) {
     earlySocket?.close()
@@ -1346,7 +1354,11 @@ function adoptChatTerminal(session) {
 }
 document.addEventListener('papaya:chat-pane', () => updateStatusLeft())
 
+if (fixtureMode) window.__papayaLaunch?.finish()
+// boot.js itself may have failed to download. The module can still run.
+if (!window.__papayaLaunch) document.getElementById('papaya-launch')?.remove()
 const chatReady = fixtureMode ? Promise.resolve(null) : initChat().catch((err) => {
+  window.__papayaLaunch?.fail()
   notice(`chat could not start: ${err.message}`, 'error')
   return null
 })

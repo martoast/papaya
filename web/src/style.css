@@ -647,3 +647,6 @@ html[data-chat='on'] {
   background: var(--color-accent); color: #120d0a;
 }
 #update-sheet .up-notes { display: inline-block; margin-top: 12px; font-size: 13px; color: var(--color-accent); }
+
+/* The link works without JS too. Hide it during a normal startup. */
+html[data-launching] #launch-retry:not([data-failed]) { visibility: hidden; }

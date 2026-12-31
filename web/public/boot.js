@@ -15,6 +15,55 @@
 // wipe on take/close) and __papayaEarlyCaps, both deleted on adoption or close.
 (function () {
   'use strict'
+  // This classic script also runs on an old index whose hashed entry has
+  // disappeared. Recover before the app exists, once per navigation, even
+  // without storage. Keep the original deep link until startup succeeds.
+  var original = new URL(location.href)
+  var retried = original.searchParams.has('_papayaRetry')
+  if (retried) {
+    original.searchParams.delete('_papayaRetry')
+    history.replaceState(history.state, '', original.href)
+  }
+  var finished = false
+  var timerID = setTimeout(function () {
+    // Older releases have no startup panel and no ready signal.
+    if (document.getElementById('papaya-launch')) fail()
+    else finish()
+  }, 10000)
+  function finish() {
+    finished = true
+    delete document.documentElement.dataset.launching
+    clearTimeout(timerID)
+    window.removeEventListener('error', assetError, true)
+    document.getElementById('papaya-launch')?.remove()
+    delete window.__papayaLaunch
+  }
+  function fail() {
+    if (finished) return
+    clearTimeout(timerID)
+    if (!retried) {
+      retried = true
+      var fresh = new URL(original.href)
+      fresh.searchParams.set('_papayaRetry', String(Date.now()))
+      location.replace(fresh.href)
+      return
+    }
+    var status = document.getElementById('launch-status')
+    if (status) status.textContent = "Papaya couldn't finish opening. Check your connection and try again."
+    var retry = document.getElementById('launch-retry')
+    if (retry) {
+      retry.href = original.href
+      retry.dataset.failed = 'true'
+    }
+  }
+  function assetError(event) {
+    var node = event.target
+    if (node?.tagName === 'SCRIPT' && node.type === 'module' && node.src) fail()
+    if (node?.tagName === 'LINK' && node.rel === 'stylesheet' && /\/assets\/index-[^/]+\.css$/.test(node.href)) fail()
+  }
+  window.__papayaLaunch = { finish: finish, fail: fail }
+  window.addEventListener('error', assetError, true)
+  document.documentElement.dataset.launching = 'true'
   var EARLY_TIMEOUT_MS = 10000
   var EARLY_MAX_BYTES = 262144
   try {

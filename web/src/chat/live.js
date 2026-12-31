@@ -723,8 +723,15 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
   const loadPhoneHome = () => {
     if (phoneHomeLoading) return
     phoneHomeLoading = true
+    // A suspended connection can leave import() pending indefinitely. Keep
+    // navigation usable even then, and adopt the phone view if it arrives.
+    const slow = setTimeout(() => {
+      phoneHomeFailed = true
+      renderSide()
+    }, 8000)
     import('./sidebar/PhoneHome.jsx')
       .then((m) => {
+        clearTimeout(slow)
         if (!m?.PhoneHome) throw new Error('missing PhoneHome export')
         phoneHomeComp = m.PhoneHome
         phoneHomeLoading = false
@@ -732,6 +739,7 @@ export function startChat({ tabs, overlays, adopt = (s, o) => tabs.add(s, o), no
         renderSide()
       })
       .catch(() => {
+        clearTimeout(slow)
         phoneHomeLoading = false
         phoneHomeFailed = true
         renderSide()

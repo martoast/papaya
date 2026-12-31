@@ -65,7 +65,8 @@ async function navigateOrExplain(request) {
   const timer = setTimeout(() => control.abort(), NETWORK_TIMEOUT_MS)
 
   try {
-    return await fetch(request, { signal: control.signal })
+    // Always get the current entry page. Hashed assets keep their normal cache.
+    return await fetch(request, { signal: control.signal, cache: 'no-store' })
   } catch {
     return (await caches.match(FALLBACK)) || syntheticFallback()
   } finally {

@@ -37,6 +37,13 @@
 
   <!-- h-dvh, not h-screen: dynamic viewport height accounts for mobile browser chrome. -->
   <body class="h-dvh bg-surface-0 text-text-hi font-ui antialiased overflow-hidden">
+    <!-- Static, independent of the app bundle. A failed module must still
+         leave a readable screen and a way back in. -->
+    <div id="papaya-launch" style="position:fixed;inset:0;z-index:9999;background:#090d1b;color:#edf0ff;display:grid;place-content:center;text-align:center;font:16px system-ui">
+      <strong style="font-size:24px;letter-spacing:-.6px">Papaya</strong>
+      <p id="launch-status" role="status" style="color:#abb6d4;margin:10px 24px">Opening…</p>
+      <a id="launch-retry" href="" style="color:#ffac83;padding:14px">Try again</a>
+    </div>
     <!-- The light the glass bends: a warm glow behind everything (glass.css). -->
     <div id="ambient" aria-hidden="true"></div>
     <!-- keypad.js resizes this to the visual viewport while the soft keyboard
