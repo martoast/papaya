@@ -120,6 +120,24 @@ func (s *Server) listThemes(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, b.String())
 		return
 	}
+	if r.URL.Query().Get("format") == "picker" {
+		// One request for every swatch and tab view. Keep scene code and
+		// image data out of the catalog, even for user-created themes.
+		type entry struct {
+			themes.Summary
+			View activeView `json:"view"`
+		}
+		catalog := make([]entry, 0, len(list))
+		for _, summary := range list {
+			t, err := s.themes.Get(summary.Name)
+			if err != nil {
+				continue // removed since List
+			}
+			catalog = append(catalog, entry{summary, viewOf(t)})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"active": active, "themes": catalog})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"active": active, "themes": list})
 }
 

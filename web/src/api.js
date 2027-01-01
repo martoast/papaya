@@ -50,7 +50,7 @@ export const api = {
 
   capabilities: () => request('GET', '/api/capabilities'),
   setVoiceKey: (key) => request('PUT', '/api/voice/key', { key }),
-  themes: () => request('GET', '/api/themes'),
+  themes: () => request('GET', '/api/themes?format=picker'),
   theme: (name) => request('GET', `/api/themes/${encodeURIComponent(name)}`),
   useTheme: (name) => request('POST', '/api/themes/active', { name }),
   deleteVoiceKey: () => request('DELETE', '/api/voice/key'),

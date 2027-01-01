@@ -165,11 +165,17 @@ test('themes can be switched from the menu', async ({ page }) => {
   await resetSessions(page) // no tabs: the picker sets the theme every tab follows
   try {
     await page.click('#more')
+    const catalog = []
+    page.on('request', (req) => {
+      const u = new URL(req.url())
+      if (u.pathname.startsWith('/api/themes') || (u.pathname === '/api/theme' && u.searchParams.has('name'))) catalog.push(u.pathname)
+    })
     await page.click('#themes-item')
     const picker = page.locator('#theme-picker')
     await expect(picker).toBeVisible()
     await expect(picker.locator('[data-theme="default"]')).toHaveAttribute('aria-pressed', 'true')
     await expect(picker.locator('[data-theme="synthwave"]')).toBeVisible()
+    expect(catalog).toEqual(['/api/themes'])
     await picker.locator('[data-theme="synthwave"]').click()
     await expect(picker.locator('[data-theme="synthwave"]')).toHaveAttribute('aria-pressed', 'true')
     await expect

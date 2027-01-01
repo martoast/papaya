@@ -79,6 +79,12 @@ func TestAThemePushedAndSwitchedToIsWhatBrowsersGet(t *testing.T) {
 	require.Contains(t, body, `"sceneUrl":"/theme/scene/koi?v=`)
 	require.NotContains(t, body, "papaya.scene", "the scene source is not handed to the page")
 
+	_, body, _ = do(t, "GET", url+"/api/themes?format=picker", "", "")
+	require.Contains(t, body, `"active":"koi"`)
+	require.Contains(t, body, `"accent":"#ff8a3d"`)
+	require.Contains(t, body, `"sceneUrl":"/theme/scene/koi?v=`)
+	require.NotContains(t, body, "papaya.scene")
+
 	// Pushing theme.json again keeps the scene already saved.
 	do(t, "PUT", url+"/api/themes/koi", "application/json", koi)
 	_, body, _ = do(t, "GET", url+"/api/themes/koi", "", "")

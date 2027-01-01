@@ -174,9 +174,11 @@ export async function setTabTheme(id, name, { remote = true } = {}) {
   if (saved) await saved
 }
 
-// prefetch loads themes' views ahead of a tap (the picker calls it on open).
-export function prefetch(names) {
-  return Promise.all(names.map((n) => ensureView(n)))
+// The picker response contains the same safe views as /api/theme.
+export function rememberThemeViews(themes) {
+  for (const t of themes) {
+    if (t.view?.name === t.name) views.set(t.name, t.view)
+  }
 }
 
 // tabIds lists the tabs this page knows, for "use on all tabs".

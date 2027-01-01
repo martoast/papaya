@@ -11,7 +11,7 @@
 // Agents still build themes with papaya-theme; a new one appears here.
 
 import { api } from './api.js'
-import { tabThemeName, setTabTheme, tabIds, prefetch } from './themes.js'
+import { tabThemeName, setTabTheme, tabIds, rememberThemeViews } from './themes.js'
 
 const DEFAULT = {
   name: 'default',
@@ -139,14 +139,12 @@ export async function showThemePicker({ tab = null } = {}) {
 
   try {
     const list = await api.themes()
-    const details = await Promise.all(
-      list.themes.map((t) => api.theme(t.name).then((d) => ({ ...t, colors: d.colors })).catch(() => t)),
-    )
-    all = [DEFAULT, ...details]
+    if (!root.isConnected) return
+    const details = list.themes || []
+    rememberThemeViews(details)
+    all = [DEFAULT, ...details.map((t) => ({ ...t, colors: t.view?.colors }))]
     active = tab ? tabThemeName(tab.id) : list.active || 'default'
     paint()
-    // Ready before the tap: switching then applies with nothing to fetch.
-    prefetch(details.map((t) => t.name))
     // Start each row where the current theme is (sideways only: the sheet
     // itself stays at the top).
     const on = body.querySelector('.tp-card.is-on')

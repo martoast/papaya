@@ -38,8 +38,14 @@ test('themes on a phone: from Settings, from a chat and from a terminal; each ap
 
   // 1. Settings › Appearance.
   await phonePlace(page, 'Settings')
+  const catalog = []
+  page.on('request', (req) => {
+    const u = new URL(req.url())
+    if (u.pathname.startsWith('/api/themes') || (u.pathname === '/api/theme' && u.searchParams.has('name'))) catalog.push(u.pathname)
+  })
   await page.locator('.ph-setting[data-menu="themes"]').tap()
   await expect(sheet(page).locator('.theme-row').first()).toBeVisible()
+  expect(catalog).toEqual(['/api/themes'])
   await expect(sheet(page).locator('.theme-row[aria-checked="true"]')).toHaveCount(1)
   await page.screenshot({ path: 'test-results/phone-theme/sheet-390.png' })
   await pick(page, 'night-reef')

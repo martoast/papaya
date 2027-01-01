@@ -32,9 +32,9 @@ export function ThemeSheet({ onClose }) {
   const [error, setError] = useState('')
   useEffect(() => {
     let live = true
-    getJSON('/api/themes')
-      .then(async (list) => {
-        const details = await Promise.all((list.themes || []).map((t) => getJSON(`/api/themes/${encodeURIComponent(t.name)}`).then((d) => ({ ...t, colors: d.colors || {} })).catch(() => ({ ...t, colors: {} }))))
+    getJSON('/api/themes?format=picker')
+      .then((list) => {
+        const details = (list.themes || []).map((t) => ({ ...t, colors: t.view?.colors || {} }))
         if (!live) return
         setThemes([{ name: 'default', title: 'Papaya', colors: {} }, ...details.filter((t) => t.name !== 'default')])
         setActive(list.active || 'default')
