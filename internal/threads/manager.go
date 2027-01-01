@@ -924,3 +924,12 @@ func auditOf(c agent.Caller, t agent.Thread, now int64, action, target string) s
 		Target: target, Outcome: "ok", Policy: c.Policy, Node: c.Node,
 	}
 }
+
+// HumanInputPending reports an undelivered human follow-up, excluding
+// explicit queue entries and messages from other agents.
+func (m *Manager) HumanInputPending(threadID string) bool {
+	m.mu.Lock()
+	a := m.actors[threadID]
+	m.mu.Unlock()
+	return a != nil && a.humanPending.Load()
+}

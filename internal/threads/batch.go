@@ -1345,6 +1345,7 @@ func (a *actor) commit(b *batch) error {
 		a.resetQuiet()
 	}
 	a.runs, a.steers, a.maxPos = b.runs, b.steers, b.maxPos
+	a.publishPendingInput()
 	a.adoptMode(b.mode)
 	for _, it := range sb.Items {
 		if !it.Streaming {

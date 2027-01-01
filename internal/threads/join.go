@@ -60,7 +60,7 @@ func (b *batch) joinTurn(words string, sender agent.Sender, sm string, reply *ag
 		b.putRun(r)
 	}
 	b.putItem(it)
-	b.steers = append(b.steers, steerRef{msgID: msgID, itemID: it.ID, runID: active, senderMode: sm})
+	b.steers = append(b.steers, steerRef{human: sender.Kind == agent.OriginHuman, msgID: msgID, itemID: it.ID, runID: active, senderMode: sm})
 
 	return it.ID, nil
 }

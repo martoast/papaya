@@ -361,6 +361,7 @@ const msgLogReplaced = "The agent's log on the machine was replaced; start a new
 
 // steerRef is a steer that has not been confirmed delivered.
 type steerRef struct {
+	human  bool
 	msgID  string
 	itemID string
 	runID  string
@@ -428,7 +429,8 @@ type actor struct {
 	// running (agent.BackgroundReporter), set by the actor's loop after every
 	// event and read from other goroutines (Manager.BackgroundWork): after its
 	// turn ended, such an agent carries on by itself when a task finishes.
-	bgWork atomic.Bool
+	bgWork       atomic.Bool
+	humanPending atomic.Bool
 	// retired is an agent process that broke the approval protocol (the
 	// adapter's Update.Fatal) or runs above the permission mode it is allowed
 	// (mode.go): it is fenced (nothing more is dispatched to it) and stopped.
@@ -698,7 +700,12 @@ func (a *actor) load() error {
 	if err := a.loadSteers(); err != nil {
 		return err
 	}
+	a.publishPendingInput()
 	return a.resumeForced()
+}
+
+func (a *actor) publishPendingInput() {
+	a.humanPending.Store(slices.ContainsFunc(a.steers, func(s steerRef) bool { return s.human && s.runID == a.thread.ActiveRunID }))
 }
 
 // loadSteers finds the steers of the active run that were never confirmed,
@@ -755,7 +762,7 @@ func (a *actor) loadSteers() error {
 				if sm == "" {
 					sm = agent.ModeAuto // stored before ceilings were kept: only people steered then
 				}
-				found = append(found, steerRef{msgID: msgOfItem(a.id, it.ID), itemID: it.ID, runID: run.ID, senderMode: sm})
+				found = append(found, steerRef{human: um.Sender.Kind == agent.OriginHuman, msgID: msgOfItem(a.id, it.ID), itemID: it.ID, runID: run.ID, senderMode: sm})
 			}
 		}
 		if next == "" {

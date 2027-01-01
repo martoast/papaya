@@ -504,3 +504,36 @@ func condTurn(t *testing.T, f *chatFix, w *wsc, condID string) {
 		return err == nil && c.ActiveRunID != ""
 	}, 5*time.Second, 10*time.Millisecond)
 }
+
+func TestWaitForAgentYieldsToHumanFollowUp(t *testing.T) {
+	hold := holdAgent()
+	f := newChatFix(t, fixOpts{script: func(line json.RawMessage) []json.RawMessage {
+		if strings.Contains(string(line), "pending follow-up") {
+			return nil
+		}
+		return hold(line)
+	}})
+	phone := f.bootstrap()
+	src := f.createThread(rootPhone, phone, map[string]string{"machine": "box", "name": "lead"})
+	work := f.createThread(rootPhone, phone, map[string]string{"machine": "box", "name": "worker"})
+	w := f.dial(rootPhone, dialOpts{cookie: phone})
+	condTurn(t, f, w, src.ID)
+	condTurn(t, f, w, work.ID)
+	require.Eventually(t, func() bool {
+		c, err := f.mem.GetThread(context.Background(), src.ID)
+		return err == nil && c.Status == agent.ThreadRunning
+	}, 5*time.Second, 10*time.Millisecond)
+	queued := w.do(map[string]any{"type": agent.CmdMessageSend, "threadId": src.ID, "mode": agent.SendQueue, "text": "save for later"})
+	require.True(t, queued.OK, "%s", queued.raw)
+	before, failed := f.mcp(src, "wait_for_agent", map[string]any{"name": "worker", "timeoutSec": 2})
+	require.False(t, failed, before)
+	require.JSONEq(t, `{"name":"worker","status":"working","timedOut":true}`, before)
+	ack := w.do(map[string]any{"type": agent.CmdMessageSend, "threadId": src.ID, "mode": agent.SendAuto, "text": "pending follow-up"})
+	require.True(t, ack.OK, "%s", ack.raw)
+	txt, bad := f.mcp(src, "wait_for_agent", map[string]any{"name": "worker", "timeoutSec": 5})
+	require.False(t, bad, txt)
+	require.Contains(t, txt, "Your person sent a follow-up")
+	target, err := f.mem.GetThread(context.Background(), work.ID)
+	require.NoError(t, err)
+	require.Equal(t, agent.ThreadRunning, target.Status)
+}

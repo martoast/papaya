@@ -822,6 +822,9 @@ func (b peerBackend) wait(ctx context.Context, me agent.Thread, name, runID stri
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	st := b.s.chat.opts.Store
+	// Claude can hold input until this tool returns. Leave the target running.
+	yield := func() bool { m := b.s.chat.opts.Manager; return m != nil && m.HumanInputPending(me.ID) }
+	waiting := peers.WaitResult{Name: name, Status: "working", Note: "Your person sent a follow-up. Read it now. The other agent is still working."}
 	if tg.tab != nil {
 		sess := tg.tab
 		v := sess.View()
@@ -836,6 +839,9 @@ func (b peerBackend) wait(ctx context.Context, me agent.Thread, name, runID stri
 				out, _ := sess.Screen(context.Background(), peers.DefaultLines)
 				return peers.WaitResult{Name: v.Name, Status: "working", TimedOut: true, Text: out}, sess.ID, nil
 			case <-tick.C:
+				if yield() {
+					return waiting, sess.ID, nil
+				}
 			}
 		}
 	}
@@ -869,6 +875,9 @@ func (b peerBackend) wait(ctx context.Context, me agent.Thread, name, runID stri
 		case <-ctx.Done():
 			return peers.WaitResult{Name: peers.ThreadName(t), Status: "working", TimedOut: true}, t.ID, nil
 		case <-tick.C:
+			if yield() {
+				return waiting, t.ID, nil
+			}
 		}
 	}
 }
