@@ -244,7 +244,7 @@ func TestStagedStart(t *testing.T) {
 	h.must(h.s.OpenSession("s2", agent.LaunchOptions{}))
 	ws = h.take()
 	want = map[string]any{"id": "s2", "method": "thread/resume", "params": map[string]any{
-		"threadId": testNative, "cwd": "/work/repo", "approvalPolicy": "untrusted", "approvalsReviewer": "user", "sandbox": "read-only",
+		"threadId": testNative, "excludeTurns": true, "cwd": "/work/repo", "approvalPolicy": "untrusted", "approvalsReviewer": "user", "sandbox": "read-only",
 	}}
 	if got := decode[map[string]any](t, ws[2].line); !reflect.DeepEqual(got, want) {
 		t.Errorf("thread/resume line = %s", ws[2].line)

@@ -73,6 +73,9 @@ func (s *session) OpenSession(id string, opt agent.LaunchOptions) error {
 			return fmt.Errorf("codex: thread %s has a session id that cannot be resumed", s.thread.ID)
 		}
 		method, params["threadId"] = "thread/resume", s.known
+		// Papaya already stores the transcript. Returning it again can exceed
+		// the runner line limit and lose the entire resume acknowledgement.
+		params["excludeTurns"] = true
 	}
 	if err := s.w.Write(id+".n", mustJSON(map[string]any{"method": "initialized"}), nil); err != nil {
 		return err
