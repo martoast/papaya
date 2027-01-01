@@ -422,6 +422,9 @@ func reply(id json.RawMessage, result any, e *rpcErr) json.RawMessage {
 }
 
 const instructions = "Papaya's own tools. Other coding agents run in Papaya chats and terminal tabs on Alex's machines. " +
+	"On a CAPTCHA or human check, pause immediately and keep the exact tab open. Use the browser's Papaya handoff where supported. Colibrí can publish an interactive card in the requesting chat and its project lead chat. " +
+	"Alert the person or project lead immediately with the site, machine and blocked task. If the card is unavailable or unconfirmed, say so now. A screenshot is not interactive. Never send private URLs or tokens. " +
+	"Only the person solves it. Do not click through, retry elsewhere or continue until the same tab is clear. A dismissed card is not proof. " +
 	"list_agents shows them; send_message reaches one by name (a chat starts or queues a turn, a tab gets the text typed in); " +
 	"wait_for_agent blocks until that agent's turn ends and returns its answer (a turn ending is not the task being done: read the answer); read_agent shows its recent output; " +
 	"start_chat opens a new chat with a task on a machine (delegation), in your own project when you are in one; interrupt_agent stops a chat's turn. " +

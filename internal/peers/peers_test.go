@@ -195,3 +195,13 @@ func TestShareFileArguments(t *testing.T) {
 		t.Errorf("the backend was called for refused arguments: %v", fb.shared)
 	}
 }
+
+func TestHumanCheckInstructionsForEveryRole(t *testing.T) {
+	for _, me := range []agent.Thread{{}, {ProjectLead: true}, {Conductor: true}} {
+		for _, phrase := range []string{"CAPTCHA", "keep the exact tab open", "interactive card", "unavailable or unconfirmed", "Only the person solves it"} {
+			if !strings.Contains(instructionsFor(me), phrase) {
+				t.Errorf("missing %q for lead=%v conductor=%v", phrase, me.ProjectLead, me.Conductor)
+			}
+		}
+	}
+}
