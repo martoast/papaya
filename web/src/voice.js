@@ -3,6 +3,8 @@
 //
 // The OpenAI key never reaches this file — the browser talks only to papaya.
 
+import { dictationMic } from './microphone.js'
+
 const PREFERRED_TYPES = [
   'audio/webm;codecs=opus',
   'audio/webm',
@@ -97,10 +99,12 @@ export class VoiceRecorder {
       return
     }
 
+    const deviceId = dictationMic()
     let stream
     try {
       stream = await navigator.mediaDevices.getUserMedia({
         audio: {
+          ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
           echoCancellation: true,
           noiseSuppression: true,
           autoGainControl: true,
@@ -109,7 +113,7 @@ export class VoiceRecorder {
     } catch (err) {
       const denied = err?.name === 'NotAllowedError' || err?.name === 'SecurityError'
       this.onNotice?.(
-        denied ? 'microphone permission denied' : 'no microphone available',
+        denied ? 'microphone permission denied' : deviceId ? 'Selected mic unavailable. Choose another in Settings → Microphone.' : 'no microphone available',
         'error',
       )
       return

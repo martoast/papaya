@@ -5,6 +5,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'preact/hooks'
 import { api } from '../../api.js'
+import { chooseMicrophone } from '../../microphone.js'
 import { VoiceRecorder, transcribeThread, micAvailable, micUnavailableReason } from '../../voice.js'
 import { WaveformMeter } from '../../waveform.js'
 import { showVoiceSetup } from '../../voicesetup.js'
@@ -277,7 +278,12 @@ export function VoiceButton({ threadId, disabled = false, keepFocus, onTranscrip
         aria-busy={state === 'transcribing' ? 'true' : undefined}
         data-voice-state={state}
         data-setup={needsSetup ? 'true' : undefined}
-        data-tip={tip}
+        data-tip={state === 'idle' ? tip + ' · Right-click to choose microphone' : tip}
+        onContextMenu={(e) => {
+          if (state !== 'idle') return
+          e.preventDefault()
+          chooseMicrophone()
+        }}
         onPointerDown={keepFocus}
         onClick={onClick}
       >

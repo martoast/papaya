@@ -1,4 +1,5 @@
 import './style.css'
+import { chooseMicrophone } from './microphone.js'
 
 import { api } from './api.js'
 import { TabManager, MAX_TABS } from './tabs.js'
@@ -1330,6 +1331,7 @@ function sideMenu() {
     { id: 'my-accounts', label: 'Your accounts', onSelect: () => el('my-accounts-item').click(), hidden: !el('my-accounts-item') },
     { id: 'team', label: 'Team', onSelect: () => el('team-item').click(), hidden: !shown('team-item') },
     { id: 'links', label: 'Linked Papayas', onSelect: () => el('links-item').click(), hidden: !shown('links-item') },
+    { id: 'microphone', label: 'Microphone', onSelect: chooseMicrophone },
     { id: 'themes', label: 'Themes', onSelect: () => el('themes-item').click(), hidden: !el('themes-item') },
     { id: 'install', label: 'Add to Home Screen', onSelect: () => el('install-app').click(), hidden: !shown('install-app') },
     { id: 'update', label: 'Update Papaya', onSelect: () => showUpdate(), hidden: !updateStatus()?.available, dot: true },
@@ -1443,6 +1445,7 @@ if (window.matchMedia('(pointer: coarse)').matches) {
   el('dock').appendChild(el('mic'))
 }
 
+el('microphone-item').addEventListener('click', chooseMicrophone)
 el('themes-item').addEventListener('click', () => {
   // A chat is not a server session: with one in front the picker sets the
   // owner's theme (a per-tab theme is a terminal's).

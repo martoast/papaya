@@ -141,3 +141,43 @@ test.describe('phone 390x844 touch voice', () => {
     expect(posts).toEqual([{ thread: 't_new1', session: null }])
   })
 })
+
+test('dictation microphone stays pinned when the browser default changes and never falls back silently', async ({ page }) => {
+  const { view } = await setupVoicePage(page)
+  await page.evaluate(() => {
+    const media = navigator.mediaDevices
+    const get = media.getUserMedia
+    window.requests = []
+    media.enumerateDevices = async () => [
+      { kind: 'audioinput', deviceId: 'default', label: 'Default - Phone' },
+      { kind: 'audioinput', deviceId: 'cam', label: 'Webcam mic' },
+      { kind: 'audioinput', deviceId: 'phone', label: 'Phone' },
+      { kind: 'audiooutput', deviceId: 'speaker', label: 'Speaker' },
+    ]
+    media.getUserMedia = async ({ audio }) => {
+      window.requests.push(audio.deviceId?.exact || 'default')
+      if (window.unplugged) throw new DOMException('Unavailable', 'OverconstrainedError')
+      return get()
+    }
+  })
+  const mic = view.locator('.chat-comp-mic')
+  await mic.click({ button: 'right' })
+  const picker = page.getByRole('dialog', { name: 'Microphone' })
+  await expect(picker.getByRole('radio')).toHaveCount(3)
+  await picker.getByText('Webcam mic').click()
+  await picker.getByText('Done').click()
+  expect(await page.evaluate(() => window.requests)).toEqual([])
+  await mic.click()
+  await expect(mic).toHaveAttribute('data-voice-state', 'recording')
+  await page.keyboard.press('Escape')
+  await expect(mic).toHaveAttribute('data-voice-state', 'idle')
+  await page.evaluate(() => { window.unplugged = true })
+  await mic.click()
+  await expect(view.getByText(/Selected mic unavailable/).first()).toBeVisible()
+  expect(await page.evaluate(() => window.requests)).toEqual(['cam', 'cam'])
+  await page.locator('#rail .rail-place[data-place="settings"]').click()
+  await page.locator('.app-setting[data-menu="microphone"]').click()
+  await expect(picker.getByRole('radio', { name: 'Webcam mic' })).toBeChecked()
+  await picker.getByText('Default - Phone').click()
+  expect(await page.evaluate(() => localStorage.getItem('papaya.dictationMic'))).toBeNull()
+})
